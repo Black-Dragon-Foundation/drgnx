@@ -279,8 +279,17 @@ mod window {
                     .await
                     .expect("the editor never said hello to the hub")
             });
-            // the first frame's callback and its log line settle first
-            vag::wakeups(b, pid, Duration::from_secs(1)).unwrap();
+            // the first frame's callback and its log line settle first: one-second windows until one counts nothing (a
+            // loaded machine settles later than a free one; the bound only ends an editor that never goes quiet)
+            let mut quiet = false;
+            for _ in 0..30 {
+                let w = vag::wakeups(b, pid, Duration::from_secs(1)).unwrap();
+                quiet = w.total == 0;
+                if quiet {
+                    break;
+                }
+            }
+            assert!(quiet, "the editor never went quiet after its first frame");
             assert_eq!(stub.connections(), 1, "the link is ready before the count");
             let w = vag::wakeups(b, pid, Duration::from_secs(10)).unwrap();
             assert_eq!(w.total, 0, "{:?}", w.per_thread);
