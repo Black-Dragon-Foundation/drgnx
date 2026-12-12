@@ -125,8 +125,8 @@ fn an_unchanged_window_commits_no_frame() {
         let mut app = shown(b, (1440, 900));
         assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
         assert!(app.commit(b).is_none());
-        // the next real change (a project opens) damages its own bounds, not the whole window: the title, and the left
-        // dock, which shows the project's Explorer
+        // the next real change (a project opens) damages its own bounds, not the whole window: the title, the left
+        // dock, which shows the project's Explorer, and the editor card, where the start page was
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
@@ -140,13 +140,17 @@ fn an_unchanged_window_commits_no_frame() {
             .0;
         let dock = app.cards(W)[0];
         let (dock_x, dock_w) = (dock.x.0 as i32, dock.w.0 as i32);
+        let editor = app.cards(W)[1];
+        let (ed_x, ed_w) = (editor.x.0 as i32, editor.w.0 as i32);
         for r in damage {
             let in_title = r.y >= 0 && r.y + r.h <= title_h && r.area() < 1440 * title_h as u64;
             let in_dock =
                 r.x >= dock_x && r.x + r.w <= dock_x + dock_w && r.area() < (dock_w as u64) * 900;
+            let in_editor =
+                r.x >= ed_x && r.x + r.w <= ed_x + ed_w && r.area() < (ed_w as u64) * 900;
             assert!(
-                in_title || in_dock,
-                "damage {r:?} is outside the title row and the left dock {dock:?}"
+                in_title || in_dock || in_editor,
+                "damage {r:?} is outside the title row, the left dock {dock:?} and the editor card {editor:?}"
             );
         }
     })
@@ -420,14 +424,22 @@ mod live_frame_path {
                 };
                 let status_h = kvardi::Lp(24.0).to_px(&s).0 as usize;
                 let above = px.len() - 1440 * m as usize * status_h;
-                let diff = px[..above]
+                // the start page's hub line says the same about the live link: its rows are the one band that may differ
+                let width = 1440 * m as usize;
+                let rows: Vec<usize> = px[..above]
                     .iter()
                     .zip(&scene[..above])
-                    .filter(|(a, b)| a != b)
-                    .count();
-                assert_eq!(
-                    diff, 0,
-                    "s{m}: {diff} pixels of the live window differ from the scene"
+                    .enumerate()
+                    .filter(|(_, (a, b))| a != b)
+                    .map(|(i, _)| i / width)
+                    .collect();
+                let band = match (rows.first(), rows.last()) {
+                    (Some(a), Some(z)) => z - a,
+                    _ => 0,
+                };
+                assert!(
+                    band <= 80 * m as usize,
+                    "s{m}: the live window differs from the scene over {band} rows, more than the start page's hub line"
                 );
             }
         })

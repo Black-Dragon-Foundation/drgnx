@@ -226,8 +226,15 @@ impl App {
         let draft = snap.read();
         let parts = self.chrome_parts(snap.parts(), &draft);
         self.chrome.sync(&mut self.engine, parts);
-        // the start page: shown while the window has no project
-        let no_project = self.project.is_none();
+        // the start page: shown while the window has no project and no document of its own (a tab in a group), so it
+        // never covers a document
+        let no_project = self.project.is_none()
+            && !self.wins.values().any(|w| {
+                draft
+                    .groups(*w)
+                    .iter()
+                    .any(|g| !draft.tabs_of(*g).is_empty())
+            });
         let away = self
             .link
             .as_ref()

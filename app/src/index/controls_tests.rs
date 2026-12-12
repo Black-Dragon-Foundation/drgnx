@@ -43,10 +43,11 @@ const WHYS: [PauseWhy; 8] = [
     PauseWhy::StoreSlow,
 ];
 
-const PAUSE: &str = "Pause the index";
-const RESUME: &str = "Resume the index";
-const STOP: &str = "Stop the index";
-const DELETE: &str = "Delete the index";
+// a button shows its command's id when the documents hold no registry (as here): the id names the button
+const PAUSE: &str = "index.pause";
+const RESUME: &str = "index.resume";
+const STOP: &str = "index.stop";
+const DELETE: &str = "index.delete";
 
 /// The text of the `index` document over what HELD holds now, in a pane of its own.
 fn shown(b: &saman::Blocking, e: &mut Engine, held: Held) -> String {

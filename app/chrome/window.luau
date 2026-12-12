@@ -20,7 +20,11 @@ local function centre(ui, s, axis, v)
     if ui.field(s, "focused") then opts.ring = "accent" end
     ui.card(opts, function(ui)
       ui.show(group)
-      if ui.field(s, "focused") then ui.show(ui.field(v, "crumbs")) end
+      if ui.field(s, "focused") then
+        ui.show(ui.field(v, "crumbs"))
+        -- a window with no project and no document: its editor area is the start page
+        ui.when(function() return v.welcome end, function(ui) ui.embed("welcome", ui.field(v, "start")) end)
+      end
     end)
     return
   end
@@ -66,14 +70,10 @@ ui.doc("window", function(ui, v)
           dock(ui, ui.field(v, "left_header"), tonumber(w), ui.field(v, "left_focus"), function() return v.left_view .. "|" .. v.left_gen end)
         end
       end)
-      -- the centre: the start page while the window has no project (the key is -1), else the groups
-      ui.switch(function() return v.welcome and -1 or v.tree_gen end, function(ui, k)
+      ui.switch(function() return v.tree_gen end, function(ui)
+        local root = ui.field(v, "center")
         ui.row({ width = { fill = 1 }, height = "fill", gap = GAP }, function(ui)
-          if tonumber(k) < 0 then
-            ui.embed("welcome", ui.field(v, "start"))
-          else
-            centre(ui, ui.field(v, "center"), nil, v)
-          end
+          centre(ui, root, nil, v)
         end)
       end)
       ui.switch(function() return v.right and (v.right_folded and 44 or v.right_width) or 0 end, function(ui, w)
