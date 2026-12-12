@@ -355,9 +355,13 @@ never passes it, `MemoryMax` never by more than 512 MiB, and `MemoryMax` never c
 
 `classify(&ExitEvidence)` tells kills apart, so a kill never reads as red. First match wins:
 
-1. we evicted it: `Evicted`. The hub does not end such a job: it goes back to the queue (`Requeue::Ladder`, "its runner's
-   memory ladder evicted it" in `jobs why`) with no end, so the jobs that need it keep waiting; a job that may not run
-   again (`restartable` off) ends `evicted`. The ladder does not pick an attempt again once its kill reason is written;
+1. we evicted it: `Evicted`. The hub does not end such a job at once: it counts the eviction on the job (`Job::evictions`,
+   in the store, so a restart keeps it; `Basis::evictions` is that count) and sends it back to the queue
+   (`Requeue::Ladder`, "its runner's memory ladder evicted it" in `jobs why`) with no end, so the jobs that need it keep
+   waiting. The eviction that reaches `evict-max` (2 by default), and any eviction of a job that may not run again
+   (`restartable` off), ends it `evicted`; the end names the count, `evict-max` and what the machine had at its last
+   report (`jobs why`). A host build (an image: `podman build` run by job-exec) is stopped by job-exec when it sees the
+   kill reason, never by `podman kill`. The ladder does not pick an attempt again once its kill reason is written;
 2. a reason written before our kill (`kill_reason`: the disk guard, the ladder, a setup refusal, a key not
    delivered): `Infra(reason)`;
 3. the job slice's `oom_kill` grew: `Oom` (re-run once at × 1.5);

@@ -882,7 +882,7 @@ impl Queue {
                     let e = expect(c);
                     let running = st.local_running(effs);
                     let exp = st.expected_on(&job.spec, LOCAL);
-                    let basis = st.basis_on(&job.spec, q.place.sizing.as_ref(), LOCAL);
+                    let basis = st.basis_on(&job.spec, q.place.sizing.as_ref(), LOCAL, q.evictions);
                     match self.local.admit_with(
                         b,
                         job,
@@ -1157,6 +1157,7 @@ impl Queue {
                     &job.spec,
                     q.place.sizing.as_ref(),
                     name,
+                    q.evictions,
                 ))),
             });
         }

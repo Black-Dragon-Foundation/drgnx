@@ -65,7 +65,8 @@ pub struct SizingSettings {
     pub danger_settle_s: u64,
     /// A victim must free this share of the deficit, percent.
     pub free_share_pct: u64,
-    /// Evictions of one job before its next attempt runs as a probe.
+    /// Evictions of one job by its runners' memory ladders: the hub ends a job `evicted` at the one that reaches it (the
+    /// store counts them, [`Basis::evictions`](crate::grant::Basis)).
     pub evict_max: u32,
     pub triggers: Triggers,
 }

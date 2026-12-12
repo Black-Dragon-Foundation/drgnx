@@ -670,7 +670,7 @@ impl Queue {
             .phase
             .site()
             .map_or_else(|| LOCAL.to_string(), |s| s.name().to_string());
-        let basis = st.basis_on(&q.spec, q.place.sizing.as_ref(), &machine);
+        let basis = st.basis_on(&q.spec, q.place.sizing.as_ref(), &machine, q.evictions);
         let rows: Vec<forseti::HistRow> = st
             .history_of(&forseti::history_key(&q.spec))
             .into_iter()
@@ -700,6 +700,12 @@ impl Queue {
             _ => None,
         };
         lines.extend(why::oom_lines(&q.oom_grants, end));
+        if q.evictions > 0 {
+            lines.push(format!(
+                "evictions: {} by its runners' memory ladders; the job ends at {} (evict-max)",
+                q.evictions, basis.settings.evict_max
+            ));
+        }
         lines
     }
 

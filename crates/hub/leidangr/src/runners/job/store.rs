@@ -1203,6 +1203,8 @@ impl Store {
                 Event::Exited(code) => j.exit = *code,
                 // the attempt's grant stays with the job, in the transaction that decides its next one
                 Event::Oom(run) if j.phase.ended().is_none() => j.oom_grants.push(run.grant),
+                // each eviction of its attempts is counted in the transaction that sends it back, or ends it
+                Event::Evicted(_) if j.phase.ended().is_none() => j.evictions += 1,
                 _ => {}
             }
             let ended = phase.ended().cloned().filter(|_| j.phase.ended().is_none());

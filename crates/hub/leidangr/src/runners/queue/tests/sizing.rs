@@ -73,6 +73,28 @@ fn jobs_why_lists_the_sizing_of_its_key() {
     .unwrap();
 }
 
+/// [D] pure (job-sizing design §5.5): the sizing basis of a job carries the evictions the job had (what the store counted),
+/// where `evict-max` of them make the next attempt a probe: it was a constant 0, so no job ever reached it
+#[test]
+fn the_basis_carries_the_evictions_the_job_had() {
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            let spec = blank_spec("x1");
+            let seen = q.core(move |st| {
+                (
+                    st.basis_on(&spec, None, LOCAL, 0).evictions,
+                    st.basis_on(&spec, None, LOCAL, 2).evictions,
+                )
+            });
+            assert_eq!(seen, (0, 2));
+        })
+        .unwrap();
+    })
+    .unwrap();
+}
+
 /// [D] pure (job-sizing design §5.9): a project's `jobs.sizing` table in a job's placement can make a job's rules
 /// safer and never looser than the user's table
 #[test]
@@ -87,9 +109,13 @@ fn a_projects_sizing_table_reaches_the_basis_only_when_safer() {
             let looser = json!({"cap-margin": 1.1});
             let margins = q.core(move |st| {
                 (
-                    st.basis_on(&spec, None, LOCAL).settings.cap_margin,
-                    st.basis_on(&spec, Some(&safer), LOCAL).settings.cap_margin,
-                    st.basis_on(&spec, Some(&looser), LOCAL).settings.cap_margin,
+                    st.basis_on(&spec, None, LOCAL, 0).settings.cap_margin,
+                    st.basis_on(&spec, Some(&safer), LOCAL, 0)
+                        .settings
+                        .cap_margin,
+                    st.basis_on(&spec, Some(&looser), LOCAL, 0)
+                        .settings
+                        .cap_margin,
                 )
             });
             assert_eq!(margins.0, 1.4);

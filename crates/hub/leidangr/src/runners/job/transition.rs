@@ -39,6 +39,15 @@ pub struct OomRun {
     pub max: u32,
 }
 
+/// An attempt its runner's memory ladder evicted: the rule that decides between another run and the end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvictRun {
+    /// `evict-max`: the evictions after which the job ends instead of going back to the queue.
+    pub max: u32,
+    /// What the hub knows of the machine's memory then, for the end's text.
+    pub state: String,
+}
+
 /// What happens to a job.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -76,6 +85,9 @@ pub enum Event {
     },
     /// Its current attempt ended `oom` ([`OomRun`]): it goes back to the queue larger, or it ends `oom` for its reason.
     Oom(OomRun),
+    /// Its current attempt was evicted by its runner's memory ladder ([`EvictRun`]): the machine was short of memory, which
+    /// says nothing of the job. It goes back to the queue, counted, until `evict-max` evictions end it `evicted`.
+    Evicted(EvictRun),
     /// Its runner can't be heard: GRACE_UNTIL when its attempt keeps running there, none when it ends with the link.
     LinkLost { grace_until: Option<u64> },
     /// Its runner listed the detached attempt again.
@@ -232,6 +244,29 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 How::Lost(runner.into()),
             )
         }
+    };
+    // the end of a job its runner's ladder evicted for the `evict-max`th time (or that may not run again): `evicted`, with
+    // the count and what the machine had
+    let evicted_end = |site: Site, run: &EvictRun| -> (Phase, Vec<Effect>) {
+        let n = job.evictions.saturating_add(1);
+        let times = if n == 1 {
+            "once".to_string()
+        } else {
+            format!("{n} times")
+        };
+        let detail = format!(
+            "evicted {times} by its runner's memory ladder (evict-max {}); {}",
+            run.max, run.state
+        );
+        end_with(
+            Verdict::Evicted,
+            How::Ran(site),
+            Some(Failure::Infra {
+                class: "evicted".into(),
+                detail,
+            }),
+            None,
+        )
     };
     let same = || Ok((job.phase.clone(), vec![]));
     match (&job.phase, ev) {
@@ -508,8 +543,8 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             )
         }
         // an attempt its runner's memory ladder evicted: the machine was short of memory, which says nothing of the job. It
-        // goes back to the queue with its reason and no end, so the jobs that need it keep waiting for it; one that may not
-        // run again (or is never queued) ends `evicted`
+        // goes back to the queue with its reason and no end, so the jobs that need it keep waiting for it; the `evict-max`th
+        // eviction, and one of a job that may not run again (or is never queued), end it `evicted`
         (
             Phase::Running {
                 site: Site::Runner(_),
@@ -518,13 +553,24 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             | Phase::Starting {
                 site: Site::Runner(_),
                 ..
-            },
-            Event::Verdict {
-                verdict: Verdict::Evicted,
-                ..
-            },
-        ) if job.spec.restartable && !matches!(job.kind, Kind::Server | Kind::Canary) => {
+            }
+            | Phase::Offered { .. }
+            | Phase::Detached { .. },
+            Event::Evicted(run),
+        ) if job.spec.restartable
+            && !matches!(job.kind, Kind::Server | Kind::Canary)
+            && job.evictions.saturating_add(1) < run.max =>
+        {
             Ok(requeue(Requeue::Ladder))
+        }
+        (Phase::Running { site, .. } | Phase::Starting { site, .. }, Event::Evicted(run)) => {
+            Ok(evicted_end(site.clone(), run))
+        }
+        (Phase::Offered { runner, .. } | Phase::Detached { runner, .. }, Event::Evicted(run)) => {
+            Ok(evicted_end(Site::Runner(runner.clone()), run))
+        }
+        (Phase::Stopping { stop, .. }, Event::Evicted(_)) => {
+            Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))
         }
         (
             Phase::Running { site, .. } | Phase::Starting { site, .. },
