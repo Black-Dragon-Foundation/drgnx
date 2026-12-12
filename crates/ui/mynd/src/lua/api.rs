@@ -270,7 +270,12 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                 b.fill(token(&v)?);
             }
             "ring" => {
-                b.ring(token(&v)?);
+                // `ring = "current"`: the block's own colour, where the theme has such rings (high contrast)
+                if matches!(&v, Value::String(s) if s.to_str().is_ok_and(|s| s == "current")) {
+                    b.ring_current();
+                } else {
+                    b.ring(token(&v)?);
+                }
             }
             "round" => {
                 b.round(token(&v)?);
@@ -320,7 +325,6 @@ fn token(v: &Value) -> mlua::Result<mot::Token> {
         "info-tint" => T::InfoTint,
         "attention-tint" => T::AttentionTint,
         "accent-tint" => T::AccentTint,
-        "tint-ring" => T::TintRing,
         "a1" => T::A1,
         "a2" => T::A2,
         "a3" => T::A3,

@@ -113,6 +113,67 @@ fn a_keycap_and_a_page_title_are_forms_of_the_kit() {
     .unwrap();
 }
 
+const CHIP: &str = r#"
+local ui = require "drgnx.ui"
+ui.doc("chip", function(ui)
+  ui.row({ fill = "warn-tint", ring = "current", colour = "warn", round = "r-chip", pad = 6 }, function(ui)
+    ui.text("Hub away", { colour = "warn" })
+  end)
+end)
+"#;
+
+/// The rings of THEME's frame of the `chip` document: their colours.
+fn chip_rings(theme: &str) -> Vec<u32> {
+    let mut rings = Vec::new();
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut w = win(theme);
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(b, &sb, "chip.luau", CHIP);
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let i = docs
+            .open(&mut e, "chip", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        let commits = frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        rings = common::content_prims(&commits)
+            .into_iter()
+            .filter_map(|p| match p {
+                glitnir::prim::Prim::Ring { argb, .. } => Some(argb),
+                _ => None,
+            })
+            .collect();
+    })
+    .unwrap();
+    rings
+}
+
+#[test]
+fn a_ring_of_the_current_colour_is_drawn_only_in_a_theme_that_has_such_rings() {
+    let warn = |theme: &str| {
+        mot::Theme::builtin()
+            .into_iter()
+            .find(|t| t.name() == theme)
+            .expect("the theme")
+            .colour(mot::Token::Warn)
+            .to_argb()
+    };
+    // high contrast: a hairline in the item's own colour (the look's `currentColor`)
+    assert!(
+        chip_rings("high-contrast").contains(&warn("high-contrast")),
+        "no ring in the chip's colour in high contrast"
+    );
+    // dark and light: the tint is the mark, no ring
+    assert!(
+        !chip_rings("dark").contains(&warn("dark")),
+        "a ring of the chip's colour in the dark theme"
+    );
+    assert!(
+        !chip_rings("light").contains(&warn("light")),
+        "a ring of the chip's colour in the light theme"
+    );
+}
+
 const HOST_WITH: &str = r#"
 local ui = require "drgnx.ui"
 ui.doc("host-with", function(ui, thing)

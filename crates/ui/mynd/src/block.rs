@@ -246,6 +246,9 @@ pub(crate) struct Mods {
     /// The block's own surface (a colour token), its ring (a colour token) and its corner radius (a metric token).
     pub fill: Option<mot::Token>,
     pub ring: Option<mot::Token>,
+    /// A hairline in the block's own colour (`colour`, else the text colour), drawn when the theme gives
+    /// `ring-current` is not clear (high contrast): the look's `currentColor` ring on a tinted item.
+    pub ring_current: bool,
     pub round: Option<mot::Token>,
     /// The colour of a text or an icon, instead of its style's.
     pub colour: Option<mot::Token>,

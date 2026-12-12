@@ -157,9 +157,9 @@ kind = "colour"
 doc = "accent chip background"
 
 [[token]]
-name = "tint-ring"
+name = "ring-current"
 kind = "colour"
-doc = "the ring of a tinted line (clear, except in high contrast, where the tints are clear and the line has a hairline)"
+doc = "the switch for an item's ring in its own text colour: clear draws none, opaque (high contrast, where the tints are clear) draws it"
 
 [[token]]
 name = "add-bg"

@@ -180,6 +180,17 @@ impl Emit<'_> {
                 argb: t.colour(ring).to_argb(),
             });
         }
+        // the look's `currentColor` ring on a tinted item: the block's own colour, in a theme that has such rings
+        if n.mods.ring_current && own && t.colour(Token::RingCurrent).a > 0 {
+            let (_, text) = text_style(n.mods.style, false);
+            self.push(Prim::Ring {
+                id: name.item(6),
+                rect: r,
+                radius,
+                width: hairline(s),
+                argb: t.colour(n.mods.colour.unwrap_or(text)).to_argb(),
+            });
+        }
         // the hover link's blocks lie under their content
         if self.linked.contains(&b) {
             self.push(Prim::Ring {

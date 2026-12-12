@@ -44,7 +44,7 @@ ui.doc("welcome", function(ui, s)
       end)
       -- the one status line at the foot: a hub that is away says why, with what needs it (the draft's `.inplace.warn`)
       ui.when(function() return s.away ~= "" end, function(ui)
-        ui.row({ center = true, gap = 8, pad = { x = 9, y = 7 }, fill = "warn-tint", ring = "tint-ring", round = "r-btn" }, function(ui)
+        ui.row({ center = true, gap = 8, pad = { x = 9, y = 7 }, fill = "warn-tint", ring = "current", round = "r-btn" }, function(ui)
           ui.icon("unplug", { colour = "warn" })
           ui.text(function() return s.away .. " Search, agents and the index need it; files open without it." end,
                   { style = "subtle", colour = "fg" })

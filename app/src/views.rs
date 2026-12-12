@@ -79,6 +79,7 @@ impl mynd::Present for Head {
                         ui.label("Changed")
                             .fill(T::AccentTint)
                             .colour(T::Accent)
+                            .ring_current()
                             .round(T::RChip);
                     },
                 );
@@ -88,6 +89,7 @@ impl mynd::Present for Head {
                         ui.label("Hub away")
                             .fill(T::WarnTint)
                             .colour(T::Warn)
+                            .ring_current()
                             .round(T::RChip);
                     },
                 );
@@ -132,7 +134,7 @@ impl mynd::Present for Head {
                         ui.text(move |r| h.get(r).away);
                     })
                     .fill(T::WarnTint)
-                    .ring(T::TintRing)
+                    .ring_current()
                     .round(T::RBtn);
                 },
             );
