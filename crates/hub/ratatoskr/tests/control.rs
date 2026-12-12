@@ -35,6 +35,16 @@ fn block_workers(b: &saman::Blocking, socket: &Path, ms: u64) {
     assert_eq!(answer["result"], json!(true), "{answer}");
 }
 
+/// [`block_workers`] that holds until a dump the user asked for is written (MS only guards a dump that never comes): the
+/// stall lasts as long as the row needs it, whatever the machine's speed.
+fn block_workers_until_dump(b: &saman::Blocking, socket: &Path, ms: u64) {
+    let mut c = Client::open(b, socket);
+    c.send(json!({"id": 1, "method": "__test_block_workers",
+        "params": {"ms": ms, "until_dump": true}}));
+    let (answer, _) = c.answer(1);
+    assert_eq!(answer["result"], json!(true), "{answer}");
+}
+
 /// The control socket's `status` once both canaries read as stale, and how long that answer took.
 fn stale_status(b2: &saman::Blocking, ctl: &Path) -> (Value, Duration) {
     skuld::wait_until("both canaries read as stale", 30, || {
@@ -294,7 +304,7 @@ fn hub_stacks_returns_a_dump_path_during_a_stall() {
         let (hub, socket, ctl) = started(b, &root);
         let mut bridge = Bridge::start(b, &root);
         bridge.handshake(b);
-        block_workers(b, &socket, 8000);
+        block_workers_until_dump(b, &socket, 30_000);
         stale_status(b, &ctl);
         bridge.send(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
         "params": {"name": "hub_stacks", "arguments": {}}}));
@@ -308,7 +318,8 @@ fn hub_stacks_returns_a_dump_path_during_a_stall() {
             "{path} is not under {}",
             root.log_dir().display()
         );
-        assert!(eitri::fs::present(b, Path::new(path)), "{text}");
+        // the answer names the file; the dump thread writes it a moment later
+        assert!(!dump_text(b, path).is_empty(), "{text}");
         if cfg!(target_os = "linux") {
             assert!(text.contains("ratatoskr stacks dump"), "{text}");
         }
@@ -369,15 +380,15 @@ fn a_dump_during_a_real_stall_does_not_start_the_task_dump() {
     saman::entry(|b| {
         let root = Root::new(b);
         let (hub, socket, ctl) = started(b, &root);
-        block_workers(b, &socket, 6000);
-        stale_status(b, &ctl);
+        block_workers_until_dump(b, &socket, 30_000);
+        // the status taken in the stall, before the dump that ends it
+        let (status, _) = stale_status(b, &ctl);
         let asked = ask(b, &ctl, "stacks", Duration::from_secs(5)).unwrap();
         let text = dump_text(b, asked["path"].as_str().expect("a path"));
         if cfg!(target_os = "linux") {
             assert!(text.contains("== runtime tasks ==\nnot run:"), "{text}");
             assert!(text.contains("test:block"), "{text}");
         }
-        let status = ask(b, &ctl, "status", Duration::from_secs(5)).unwrap();
         assert_eq!(status["stalled"], json!(true), "{status}");
         assert_eq!(status["own_work"]["holds"], json!({}), "{status}");
         hub.end(b);
