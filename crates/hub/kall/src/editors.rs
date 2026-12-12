@@ -397,7 +397,7 @@ impl Editors {
     pub fn ui_answered(&self, conn: u64, req: u64, answer: Result<Value, String>) -> bool {
         let mut calls = lock(&self.ui_calls);
         match calls.get(&req) {
-            Some((to, _)) if *to <= conn.max(*to) => {}
+            Some((to, _)) if *to == conn => {}
             _ => return false,
         }
         match calls.remove(&req) {
