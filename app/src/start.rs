@@ -41,6 +41,8 @@ tafl::model! {
         pub shown: bool,
         /// There is a recent project to list.
         pub has_recent: bool,
+        /// Why the hub is away (the link's typed state in words), empty when it answers: the page's one status line.
+        pub away: String,
         pub recent: List<Recent>,
     }
 }
@@ -62,6 +64,15 @@ impl mynd::Present for Recent {
             .style(mynd::Style::Subtle)
             .colour(T::Muted);
             ui.text(move |r| it.key(r)).style(mynd::Style::Subtle);
+            // a folder that is gone can be taken out of the list: the X
+            ui.when(
+                move |r| it.missing(r),
+                move |ui| {
+                    ui.icon(|_| mynd::Icon("x"))
+                        .colour(T::Subtle)
+                        .press("welcome.forget", Some(it.erase()));
+                },
+            );
         })
         // a click on the row runs the type's default command (the app takes it: `App::press`)
         .press("welcome.open-recent", Some(it.erase()));
@@ -122,6 +133,8 @@ pub struct Welcome {
     gone: Vec<bool>,
     /// The rows asked to open, taken by the app.
     opens: Rc<RefCell<Vec<tafl::AnyObj>>>,
+    /// The rows asked to be forgotten (the X of a gone folder), taken by the app.
+    forgets: Rc<RefCell<Vec<tafl::AnyObj>>>,
 }
 
 impl Welcome {
@@ -142,6 +155,7 @@ impl Welcome {
             w.insert(Start {
                 shown: false,
                 has_recent: false,
+                away: String::new(),
                 recent: list,
             })
         });
@@ -154,6 +168,7 @@ impl Welcome {
             roots: Vec::new(),
             gone: Vec::new(),
             opens: Rc::default(),
+            forgets: Rc::default(),
         }
     }
 
@@ -178,6 +193,24 @@ impl Welcome {
                 Ok(())
             },
         );
+        let out = self.forgets.clone();
+        docs.command::<Recent>(
+            "welcome.forget",
+            move |_w: &mut tafl::Wr, row: Obj<Recent>| {
+                out.borrow_mut().push(row.erase());
+                Ok(())
+            },
+        );
+    }
+
+    /// ROOT is out of the list (the file's one writer took it out): the rows follow at the next [`Welcome::sync`].
+    pub fn forget(&mut self, root: &Path) {
+        if let Some(i) = self.roots.iter().position(|r| r == root) {
+            self.roots.remove(i);
+            if i < self.gone.len() {
+                self.gone.remove(i);
+            }
+        }
     }
 
     /// The list is ROOTS (the file's, newest first); GONE says which are no folder any more ([`gone`]).
@@ -199,7 +232,16 @@ impl Welcome {
 
     /// The rows asked to open since the last call, as their places in the list.
     pub fn take_opens(&self, e: &mut Engine) -> Vec<usize> {
-        let asked = std::mem::take(&mut *self.opens.borrow_mut());
+        self.places(e, &self.opens)
+    }
+
+    /// The rows asked to be forgotten since the last call, as their places in the list.
+    pub fn take_forgets(&self, e: &mut Engine) -> Vec<usize> {
+        self.places(e, &self.forgets)
+    }
+
+    fn places(&self, e: &mut Engine, from: &Rc<RefCell<Vec<tafl::AnyObj>>>) -> Vec<usize> {
+        let asked = std::mem::take(&mut *from.borrow_mut());
         let rows = self.rows(e);
         asked
             .into_iter()
@@ -215,13 +257,17 @@ impl Welcome {
 
     /// The one writer: the models hold the roots, and the page shows unless a project is open (PROJECT_OPEN). A row keeps
     /// its object while its place in the list holds. True when anything changed.
-    pub fn sync(&self, e: &mut Engine, project_open: bool) -> bool {
+    pub fn sync(&self, e: &mut Engine, project_open: bool, away: &str) -> bool {
         let want = rows_of(&self.roots, &self.gone);
         let have = self.rows(e);
         let now = self.state(e);
         let same_rows =
             have.len() == want.len() && have.iter().zip(&want).all(|((_, h), w)| h == w);
-        if same_rows && now.shown == !project_open && now.has_recent == !want.is_empty() {
+        if same_rows
+            && now.shown == !project_open
+            && now.has_recent == !want.is_empty()
+            && now.away == away
+        {
             return false;
         }
         let (start, list) = (self.start, self.list);
@@ -241,6 +287,7 @@ impl Welcome {
             start.update(w, |m| {
                 m.shown = !project_open;
                 m.has_recent = !want.is_empty();
+                m.away = away.to_owned();
             });
         });
         true
@@ -271,6 +318,16 @@ impl crate::frame::App {
                 }
             }
         }
+        for i in self.welcome.take_forgets(&mut self.engine) {
+            match self.open_command(
+                b,
+                "project.forget-recent",
+                serde_json::json!({ "index": i }),
+            ) {
+                Ok(c) => out = c,
+                Err(e) => tracing::warn!("recent project {i} was not forgotten: {e}"),
+            }
+        }
         Ok(out)
     }
 
@@ -281,7 +338,7 @@ impl crate::frame::App {
         arg: Option<tafl::AnyObj>,
     ) -> crate::frame::Changed {
         match (id, arg) {
-            ("welcome.open-recent", Some(row)) => {
+            ("welcome.open-recent" | "welcome.forget", Some(row)) => {
                 if let Err(e) = self.docs.documents().run(
                     &mut self.engine,
                     &bod::CommandId::from(id),

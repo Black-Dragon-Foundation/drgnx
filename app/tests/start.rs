@@ -89,6 +89,13 @@ fn a_gone_folder_stays_listed_and_opening_the_start_action_asks_for_a_folder(b) 
     app.press(W, "welcome.open-recent", Some(gone.erase()));
     assert_eq!(app.run_start(b).unwrap(), Changed::Nothing);
     assert!(app.project().is_none() && app.start_state().shown);
+    // its X takes it out of the list: the page and the file both
+    app.press(W, "welcome.forget", Some(gone.erase()));
+    assert_eq!(app.run_start(b).unwrap(), Changed::Redraw);
+    let rows: Vec<String> = app.start_rows().into_iter().map(|(_, r)| r.name).collect();
+    assert_eq!(rows, ["one"]);
+    let kept = Recent::at(Files::in_dir(dir.path()).recent.clone()).list(b).unwrap();
+    assert_eq!(kept, [one.clone()]);
     // the Start column's action asks for a folder, though no Explorer is made yet
     app.press(W, "file.open-folder", None);
     assert_eq!(app.take_file_intents(), vec![drgnx::explorer::Intent::OpenFolder]);

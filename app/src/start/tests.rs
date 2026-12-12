@@ -75,11 +75,25 @@ fn the_newest_root_is_first_once_and_the_list_has_a_most() {
 }
 
 #[test]
+fn the_page_says_why_the_hub_is_away_and_says_nothing_when_it_answers() {
+    saman::entry(|b| {
+        let mut p = page(b, &["a"]);
+        assert!(p.w.sync(&mut p.e, false, "the socket refused the connection"));
+        let t = p.text();
+        assert!(t.contains("Hub not connected"), "{t}");
+        assert!(t.contains("the socket refused the connection"), "{t}");
+        assert!(p.w.sync(&mut p.e, false, ""));
+        assert!(!p.text().contains("Hub not connected"));
+    })
+    .unwrap();
+}
+
+#[test]
 fn shown_only_while_there_is_no_project() {
     saman::entry(|b| {
         let mut p = page(b, &["a"]);
         // no project: the page shows, with its name, its two sections and its rows
-        assert!(p.w.sync(&mut p.e, false));
+        assert!(p.w.sync(&mut p.e, false, ""));
         let t = p.text();
         assert!(
             t.contains("drgnx") && t.contains("Open a project to start."),
@@ -87,13 +101,13 @@ fn shown_only_while_there_is_no_project() {
         );
         assert!(t.contains("Recent") && t.contains("Start"), "{t}");
         // a project opens: the page is gone
-        assert!(p.w.sync(&mut p.e, true));
+        assert!(p.w.sync(&mut p.e, true, ""));
         let s = p.w.state(&mut p.e);
         assert!(!s.shown, "{s:?}");
         let t = p.text();
         assert!(!t.contains("Open a project to start."), "{t}");
         // the same inputs change nothing
-        assert!(!p.w.sync(&mut p.e, true));
+        assert!(!p.w.sync(&mut p.e, true, ""));
     })
     .unwrap();
 }
@@ -108,7 +122,7 @@ fn rows_have_keys_and_a_gone_folder_says_so() {
         let mut gone = vec![false; 10];
         gone[1] = true;
         p.w.set_recent(roots(&refs), gone);
-        p.w.sync(&mut p.e, false);
+        p.w.sync(&mut p.e, false, "");
         let rows: Vec<Recent> = p.w.rows(&mut p.e).into_iter().map(|(_, r)| r).collect();
         let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
         assert_eq!(keys, ["1", "2", "3", "4", "5", "6", "7", "8", "9", ""]);
@@ -122,7 +136,7 @@ fn rows_have_keys_and_a_gone_folder_says_so() {
 fn recent_projects_are_presentations() {
     saman::entry(|b| {
         let mut p = page(b, &["alpha", "beta"]);
-        p.w.sync(&mut p.e, false);
+        p.w.sync(&mut p.e, false, "");
         let rows: Vec<Recent> = p.w.rows(&mut p.e).into_iter().map(|(_, r)| r).collect();
         assert_eq!(
             rows.iter()

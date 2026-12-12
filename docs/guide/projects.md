@@ -64,6 +64,7 @@ part above its results.
 
 A window with no project shows the start page in its editor area, and only then: once you open a project the page is gone
 and does not come back on its own. It lists the recent projects, the newest first, numbered `1` to `9` for the first nine,
-and an "Open folder" action. A folder that is gone stays in the list and says "Folder not found". A click on a
+and an "Open folder" action. A folder that is gone stays in the list, says "Folder not found" and has an X that takes it out of the list
+(`project.forget-recent`, also in the palette). When the hub is away, one line at the foot of the page says why. A click on a
 project opens it. Opening is local, so the page works when the hub is not there. The `welcome` part draws the page (see
 [customising](customising.md)).

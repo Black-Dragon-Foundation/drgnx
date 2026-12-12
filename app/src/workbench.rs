@@ -228,7 +228,12 @@ impl App {
         self.chrome.sync(&mut self.engine, parts);
         // the start page: shown while the window has no project
         let no_project = self.project.is_none();
-        self.welcome.sync(&mut self.engine, !no_project);
+        let away = self
+            .link
+            .as_ref()
+            .map(|l| crate::views::away_text(&l.hub().state()))
+            .unwrap_or_default();
+        self.welcome.sync(&mut self.engine, !no_project, &away);
         let objs = ChromeObjs {
             start: self.welcome.start(),
             title: self.chrome.title().obj(),
@@ -378,7 +383,7 @@ impl App {
                 Changed::Nothing
             }
             // the start page's rows and button
-            "welcome.open-recent" => self.welcome_press(id, arg),
+            "welcome.open-recent" | "welcome.forget" => self.welcome_press(id, arg),
             // with no project the Explorer is not made: the start page's own action takes it
             "file.open-folder" if self.project.is_none() => self.welcome_press(id, arg),
             // the Explorer's rows, head and cards
