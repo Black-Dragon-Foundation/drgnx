@@ -157,6 +157,34 @@ create table spend_day (day integer not null, job text, task text, agent text, p
 create index spend_day_job on spend_day(job);
 ";
 
+/// The view `edge`: the links of the three kinds schema 6 had as a table, current and between live entities. The number
+/// is [`SENTINEL`] (a test holds it to that).
+const EDGE_VIEW: &str = "create view edge as
+select case when s.kind = 'file' then substr(s.id, 6) else s.id end as src,
+  case when d.kind = 'file' then substr(d.id, 6) else d.id end as dst,
+  case l.kind when 'on_branch' then 'on-branch' else l.kind end as kind,
+  l.origin as origin,
+  l.source as source
+from link l join entity s on s.n = l.src join entity d on d.n = l.dst
+where l.tx_to = 4611686018427387904 and s.retired_tx is null and d.retired_tx is null
+  and l.kind in ('derives', 'implements', 'on_branch');";
+
+/// 21 to 22 (no migration-era data is left to keep): the `imported` flag of `tx` (txs synthesized at a migration) goes,
+/// and so does the `ledger-of` kept as `relates` with `data.was`, which the view `edge` read.
+const DROP_IMPORTED: &str = "
+alter table tx drop column imported;
+drop view edge;
+create view edge as
+select case when s.kind = 'file' then substr(s.id, 6) else s.id end as src,
+  case when d.kind = 'file' then substr(d.id, 6) else d.id end as dst,
+  case l.kind when 'on_branch' then 'on-branch' else l.kind end as kind,
+  l.origin as origin,
+  l.source as source
+from link l join entity s on s.n = l.src join entity d on d.n = l.dst
+where l.tx_to = 4611686018427387904 and s.retired_tx is null and d.retired_tx is null
+  and l.kind in ('derives', 'implements', 'on_branch');
+";
+
 /// Schema 6's five tables as views over the graph's current, non-retired rows, with their exact columns in order.
 fn views() -> String {
     format!(
@@ -179,15 +207,7 @@ where e.retired_tx is null
   and (e.kind in ('spec', 'plan', 'step', 'todo', 'ruling', 'commit', 'branch')
        or (e.kind = 'task' and json_extract(e.data, '$.job') is null));
 
-create view edge as
-select case when s.kind = 'file' then substr(s.id, 6) else s.id end as src,
-  case when d.kind = 'file' then substr(d.id, 6) else d.id end as dst,
-  coalesce(json_extract(l.data, '$.was'), case l.kind when 'on_branch' then 'on-branch' else l.kind end) as kind,
-  l.origin as origin,
-  l.source as source
-from link l join entity s on s.n = l.src join entity d on d.n = l.dst
-where l.tx_to = {SENTINEL} and s.retired_tx is null and d.retired_tx is null
-  and (l.kind in ('derives', 'implements', 'on_branch') or json_extract(l.data, '$.was') is not null);
+{EDGE_VIEW}
 
 create view jtask as
 select substr(e.id, 6) as id,
@@ -250,11 +270,18 @@ pub static CHAIN: urdr::Schema = urdr::Schema {
     number: urdr::schema::NumberIn::WorkKv,
     base: 20,
     create,
-    steps: &[urdr::schema::Step {
-        to: 21,
-        up: urdr::schema::Up::Sql(SPEND_DAY),
-        foreign_keys_off: false,
-    }],
+    steps: &[
+        urdr::schema::Step {
+            to: 21,
+            up: urdr::schema::Up::Sql(SPEND_DAY),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 22,
+            up: urdr::schema::Up::Sql(DROP_IMPORTED),
+            foreign_keys_off: false,
+        },
+    ],
     refill: urdr::schema::Refill::Records,
 };
 
@@ -469,7 +496,8 @@ mod tests {
             make_file(b, &file).unwrap();
             let c = Connection::open(&file).unwrap();
             c.execute_batch(
-                "drop table spend_day; update kv set value = '20' where key = 'schema';
+                "drop table spend_day; alter table tx add column imported integer not null default 0;
+                 update kv set value = '20' where key = 'schema';
                  insert into spend (at, job, provider, input, output, cost, status) values (1, 'j', 'p', 3, 4, 0.5, 200);",
             )
             .unwrap();
@@ -490,6 +518,55 @@ mod tests {
             );
         })
         .unwrap();
+    }
+
+    /// A file of schema 21 has the `imported` flag on its txs and the `edge` view that reads `data.was`: the step takes
+    /// the column and the reading away, keeps every tx, and the view still answers.
+    #[test]
+    fn a_file_of_schema_21_loses_the_imported_flag_and_keeps_its_txs() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("work.db");
+            make_file(b, &file).unwrap();
+            let c = Connection::open(&file).unwrap();
+            c.execute_batch(
+                "alter table tx add column imported integer not null default 0;
+                 insert into tx (at, actor, class, imported) values (1, 'old', 'user', 1);
+                 update kv set value = '21' where key = 'schema';",
+            )
+            .unwrap();
+            drop(c);
+            let rule = open_rule(b, &file);
+            let mut conn = Connection::open(&file).unwrap();
+            assert_eq!(
+                rule(b, &mut conn, &file),
+                OpenOutcome::Ready { schema: SCHEMA }
+            );
+            let flag: i64 = conn
+                .query_row(
+                    "select count(*) from pragma_table_info('tx') where name = 'imported'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let kept: i64 = conn
+                .query_row("select count(*) from tx where actor = 'old'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            let edges: i64 = conn
+                .query_row("select count(*) from edge", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!((flag, kept, edges), (0, 1, 0));
+        })
+        .unwrap();
+    }
+
+    /// The text of `EDGE_VIEW` and of the step names the sentinel as a number: it is [`SENTINEL`].
+    #[test]
+    fn the_edge_view_names_the_sentinel() {
+        assert!(EDGE_VIEW.contains(&format!("tx_to = {SENTINEL}")));
+        assert!(DROP_IMPORTED.contains(&format!("tx_to = {SENTINEL}")));
     }
 
     /// work.db is a source store: a file of another schema, older or newer, is refused at hub start and left as it is

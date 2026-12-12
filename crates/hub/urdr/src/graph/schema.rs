@@ -39,7 +39,6 @@ create table tx (
   req text,
   state text not null default 'committed',
   reverts integer,
-  imported integer not null default 0,
   note text,
   answer text);
 create index tx_at on tx(at);

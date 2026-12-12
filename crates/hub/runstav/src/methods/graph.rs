@@ -82,7 +82,7 @@ pub enum LinkOrigin {
 }
 
 /// One link a source holds, by the ids of its ends.  `kind` is a link kind of storage §5.4 (`on-branch` is read as
-/// `on_branch`); `ledger-of` (a ledger's plan) is kept as `relates` with `data.was`.
+/// `on_branch`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct ParsedLink {
     pub src: ParsedId,
@@ -274,9 +274,6 @@ pub struct EntityAnswer {
     pub entity: Value,
     /// The authors: `{created: {tx, actor, class, at}, updated: {…}}`.
     pub by: Value,
-    /// An as-of read of a version whose tx was synthesized (its time is only approximate).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approximate: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<Vec<Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -347,7 +344,7 @@ pub struct HistoryParams {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryAnswer {
-    /// Each version: `{ver, tx, at, actor, class, tool, session, fields, imported}`.
+    /// Each version: `{ver, tx, at, actor, class, tool, session, fields}`.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub versions: Vec<Value>,
 }

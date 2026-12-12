@@ -57,7 +57,7 @@ nothing else in the process writes it, and no request runs SQLite on its caller'
     its own keeps its own error. If SQLite rolls the whole transaction back mid-batch (a full disk, an I/O error),
     the batch answers the same way.
 - **The `tx` row.** Every request inserts its `tx` row first, from its `TxMeta` (actor, class, session, profile,
-  job, project, tool, req, state, reverts, imported, note). `tx.at` is `max(now, previous at)`: the previous one is
+  job, project, tool, req, state, reverts, note). `tx.at` is `max(now, previous at)`: the previous one is
   read from the file once at open, so a clock that steps back never reorders time.
 - **Request keys** (call 3, call 7). With `TxMeta.req` set, the writer looks `(actor, req)` up inside the batch's
   transaction before running anything.
@@ -132,7 +132,7 @@ rule, for kind `option` (below, "Settings history and grants").
 
 - **As of a tx.** `tx_at(conn, at)` is the last tx at or before a time. `entity_as_of(conn, n, tx)` answers the
   current row if `updated_tx <= tx`, else the `entity_hist` row that held at `tx` (one seek on `entity_hist_tx`:
-  the first `tx_to` past `tx`), none before creation. `approximate` is true when that version's tx is `imported`.
+  the first `tx_to` past `tx`), none before creation.
   Every `entity_hist` row keeps its version's lease, origin and `retired_tx` (written by `to_hist` with the fields),
   so an old version answers them as they were: an entity retired and later brought back is retired as of the time
   between, a lease held then is held; the source is the entity's. `links_as_of(conn, n, kinds, direction,
@@ -342,7 +342,7 @@ own daily and weekly copies; the register only removes what is old and unneeded 
   folder.
 - **Import** is idempotent by `id` and `ver`: a record present at that version or later is skipped; an older one is
   updated (the old row goes to `entity_hist`); an absent one is created at the record's `ver`. One tx per 500
-  records (`actor` and `tool` `import`, class `system`, `imported = 0`: real versions). A different kind under an
+  records (`actor` and `tool` `import`, class `system`: real versions). A different kind under an
   existing id, a bad line, or a link with a missing end is refused with its line number. Because the class is
   `system`, kinds the guard reserves for the user are refused too.
 
@@ -668,7 +668,7 @@ stays the truth for a setting; the store records its history as entities of kind
 
 ## One schema, no migrations (before launch)
 
-`work.db` has one schema, `norn::schema` (`SCHEMA` = `runstav::registry::SCHEMA`, 20 now): the tables, the views and
+`work.db` has one schema, `norn::schema` (`SCHEMA` = `runstav::registry::SCHEMA`, 22 now; 21 added `spend_day`, 22 took the migration-era `tx.imported` flag and the `ledger-of` reading of the view `edge` away: a step each, `norn::schema::CHAIN`): the tables, the views and
 `GRAPH_DDL` as one batch. The graph writer's opening rule (`norn::schema::open_rule(path)`) looks at the file first
 (`urdr::reset_unless_schema`, the one decision for every store):
 
@@ -929,7 +929,7 @@ Every other `graph/*` method and `tasks/*` are the front's, class `user` only (h
 tool the method's name); another class is `not-allowed` at the registry, and `graph/grants` refuses one again itself.
 
 - **Reads:** `graph/entity {id, as_of?, include?: [links|notes|history]}` → `{entity, by: {created, updated},
-  approximate?, links?, notes?, history?}`; `graph/neighbors` and `graph/path` (`max_depth` 1 to 6, default 3; kinds
+  links?, notes?, history?}`; `graph/neighbors` and `graph/path` (`max_depth` 1 to 6, default 3; kinds
   required past 3) walk with the walk budgets and answer `truncated` and `hidden`; `graph/history {id, since?}` →
   `{versions}`. The user's scope is everything.
 - **`graph/sql {sql, params?, deadline_ms?, rows?}`** → `{columns, rows, truncated}`: one read-only `SELECT` through

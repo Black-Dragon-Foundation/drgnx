@@ -267,15 +267,15 @@ fn rows_of(conn: &Connection, ids: &[i64], as_of: Option<i64>) -> rusqlite::Resu
     let mut out = Vec::new();
     if let Some(t) = as_of {
         for &n in ids {
-            if let Some(a) = hist::entity_as_of(conn, n, t)?
-                && a.ent.retired_tx.is_none()
+            if let Some(e) = hist::entity_as_of(conn, n, t)?
+                && e.retired_tx.is_none()
             {
                 out.push(Row {
-                    n: a.ent.n,
-                    project: a.ent.project,
-                    kind: a.ent.kind,
-                    id: a.ent.id,
-                    title: a.ent.title,
+                    n: e.n,
+                    project: e.project,
+                    kind: e.kind,
+                    id: e.id,
+                    title: e.title,
                 });
             }
         }

@@ -26136,13 +26136,6 @@
         "additionalProperties": false,
         "description": "One entity with who wrote it (`by` of its creating and its last tx); the store's columns as they are.",
         "properties": {
-          "approximate": {
-            "description": "An as-of read of a version whose tx was synthesized (its time is only approximate).",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
           "by": {
             "description": "The authors: `{created: {tx, actor, class, at}, updated: {…}}`."
           },
@@ -26822,7 +26815,7 @@
         "properties": {
           "versions": {
             "default": [],
-            "description": "Each version: `{ver, tx, at, actor, class, tool, session, fields, imported}`.",
+            "description": "Each version: `{ver, tx, at, actor, class, tool, session, fields}`.",
             "items": true,
             "type": "array"
           }
@@ -27387,7 +27380,7 @@
             "type": "object"
           },
           "ParsedLink": {
-            "description": "One link a source holds, by the ids of its ends.  `kind` is a link kind of storage §5.4 (`on-branch` is read as\n`on_branch`); `ledger-of` (a ledger's plan) is kept as `relates` with `data.was`.",
+            "description": "One link a source holds, by the ids of its ends.  `kind` is a link kind of storage §5.4 (`on-branch` is read as\n`on_branch`).",
             "properties": {
               "dst": {
                 "maxLength": 4352,
@@ -61207,5 +61200,5 @@
   "proto": 1,
   "proto_min": 1,
   "records": 2,
-  "schema": 21
+  "schema": 22
 }

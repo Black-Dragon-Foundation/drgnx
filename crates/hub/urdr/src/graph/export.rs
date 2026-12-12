@@ -151,7 +151,6 @@ struct TxLine {
     req: Option<String>,
     state: String,
     reverts: Option<i64>,
-    imported: i64,
     note: Option<String>,
 }
 
@@ -423,7 +422,7 @@ fn export_sync(
             let mut stmt = read
             .prepare(
                 "select id, at, actor, class, session, profile, job, project, tool, req, state, reverts, \
-                 imported, note from tx where id >= ?1 order by id",
+                 note from tx where id >= ?1 order by id",
             )
             .map_err(sql)?;
             let rows = stmt
@@ -441,8 +440,7 @@ fn export_sync(
                         req: r.get(9)?,
                         state: r.get(10)?,
                         reverts: r.get(11)?,
-                        imported: r.get(12)?,
-                        note: r.get(13)?,
+                        note: r.get(12)?,
                     })
                 })
                 .map_err(sql)?;
@@ -759,8 +757,7 @@ where
     while records.peek().is_some() {
         let chunk: Vec<(u64, T)> = records.by_ref().take(CHUNK).collect();
         let each = each.clone();
-        let mut meta = TxMeta::new("import", Class::System, "import");
-        meta.imported = false;
+        let meta = TxMeta::new("import", Class::System, "import");
         let out = writer
             .write(meta, move |tx| {
                 let mut out = ChunkOut::default();
@@ -1364,64 +1361,65 @@ mod tests {
     #[test]
     fn import_is_idempotent_by_ver() {
         saman::entry(|b2| {
-        saman::block_on_current(async {
-            let a = db(b2);
-            let (an, _, _) = seed(&a).await;
-            retitle(&a.h, an, "A2").await;
-            let dir = a.root.join("export").join("e");
-            export(&a.pool, dir.clone(), Opts::default(), all()).await;
-            let b = db(b2);
-            let r = import(&b.h, dir.clone(), all()).await;
-            assert_eq!(r.error, None);
-            assert_eq!((r.entities, r.links, r.skipped), (3, 2, 0));
-            let once = ents_of(&b).await;
-            let r = import(&b.h, dir.clone(), all()).await;
-            assert_eq!((r.entities, r.links, r.skipped), (0, 0, 5));
-            assert_eq!(ents_of(&b).await, once);
-            // A newer version of one record updates it, keeping the old one in history.
-            retitle(&a.h, an, "A3").await;
-            export(&a.pool, dir.clone(), Opts::default(), all()).await;
-            let r = import(&b.h, dir.clone(), all()).await;
-            assert_eq!((r.entities, r.skipped), (1, 4));
-            let mut want = ents_of(&a).await;
-            want.retain(|e| e.1 != "spec");
-            assert_eq!(want, ents_of(&b).await);
-            let hist: i64 = b
-                .pool
-                .with(|_b, c| {
-                    c.query_row("select count(*) from entity_hist", [], |r| r.get(0))
+            saman::block_on_current(async {
+                let a = db(b2);
+                let (an, _, _) = seed(&a).await;
+                retitle(&a.h, an, "A2").await;
+                let dir = a.root.join("export").join("e");
+                export(&a.pool, dir.clone(), Opts::default(), all()).await;
+                let b = db(b2);
+                let r = import(&b.h, dir.clone(), all()).await;
+                assert_eq!(r.error, None);
+                assert_eq!((r.entities, r.links, r.skipped), (3, 2, 0));
+                let once = ents_of(&b).await;
+                let r = import(&b.h, dir.clone(), all()).await;
+                assert_eq!((r.entities, r.links, r.skipped), (0, 0, 5));
+                assert_eq!(ents_of(&b).await, once);
+                // A newer version of one record updates it, keeping the old one in history.
+                retitle(&a.h, an, "A3").await;
+                export(&a.pool, dir.clone(), Opts::default(), all()).await;
+                let r = import(&b.h, dir.clone(), all()).await;
+                assert_eq!((r.entities, r.skipped), (1, 4));
+                let mut want = ents_of(&a).await;
+                want.retain(|e| e.1 != "spec");
+                assert_eq!(want, ents_of(&b).await);
+                let hist: i64 = b
+                    .pool
+                    .with(|_b, c| {
+                        c.query_row("select count(*) from entity_hist", [], |r| r.get(0))
+                            .unwrap()
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(hist, 1);
+                // The imported txs are real versions.
+                let imported: i64 = b
+                    .pool
+                    .with(|_b, c| {
+                        c.query_row(
+                            "select count(*) from tx where actor = 'import' and tool = 'import'",
+                            [],
+                            |r| r.get(0),
+                        )
                         .unwrap()
-                })
-                .await
-                .unwrap();
-            assert_eq!(hist, 1);
-            // The imported txs are real versions.
-            let imported: i64 = b
-                .pool
-                .with(|_b, c| {
-                    c.query_row(
-                        "select count(*) from tx where actor = 'import' and tool = 'import' and imported = 0",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .unwrap()
-                })
-                .await
-                .unwrap();
-            assert!(imported >= 1);
-            // The same id under another kind is refused, with its line.
-            put(&b.h, "task:z", "task", "Z", Origin::Recorded).await;
-            let c = db(b2);
-            put(&c.h, "task:z", "note", "Z", Origin::Recorded).await;
-            let zdir = c.root.join("export").join("z");
-            export(&c.pool, zdir.clone(), Opts::default(), all()).await;
-            let r = import(&b.h, zdir, all()).await;
-            assert_eq!(r.entities, 0);
-            assert_eq!(r.refused.len(), 1);
-            assert_eq!(r.refused[0].0, 1);
-            assert!(r.refused[0].1.contains("task:z"));
+                    })
+                    .await
+                    .unwrap();
+                assert!(imported >= 1);
+                // The same id under another kind is refused, with its line.
+                put(&b.h, "task:z", "task", "Z", Origin::Recorded).await;
+                let c = db(b2);
+                put(&c.h, "task:z", "note", "Z", Origin::Recorded).await;
+                let zdir = c.root.join("export").join("z");
+                export(&c.pool, zdir.clone(), Opts::default(), all()).await;
+                let r = import(&b.h, zdir, all()).await;
+                assert_eq!(r.entities, 0);
+                assert_eq!(r.refused.len(), 1);
+                assert_eq!(r.refused[0].0, 1);
+                assert!(r.refused[0].1.contains("task:z"));
+            })
         })
-    }).unwrap();
+        .unwrap();
     }
 
     #[test]

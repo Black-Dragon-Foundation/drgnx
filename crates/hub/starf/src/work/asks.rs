@@ -323,17 +323,12 @@ pub struct Written {
     pub tx: i64,
     /// The transaction's session (none: the user, the hub, the scan).
     pub session: Option<String>,
-    /// Brought in by an import.
-    pub imported: bool,
     pub entity: String,
     pub kind: String,
 }
 
-/// The event W is, if a session wrote it: imports and writes without a session are none.
+/// The event W is, if a session wrote it: writes without a session are none.
 pub fn write_of(w: &Written) -> Option<AskEv> {
-    if w.imported {
-        return None;
-    }
     Some(AskEv::GraphWrite {
         session: w.session.clone()?,
         entity: w.entity.clone(),
@@ -510,7 +505,7 @@ fn read_written(c: &Tx, since: Option<i64>) -> Result<Seen, CoordError> {
         return Ok(nothing);
     };
     let by_sessions: i64 = c.query_row(
-        "select count(*) from tx where id > ?1 and id <= ?2 and session is not null and imported = 0",
+        "select count(*) from tx where id > ?1 and id <= ?2 and session is not null",
         (since, last),
         |r| r.get(0),
     )?;
@@ -519,7 +514,7 @@ fn read_written(c: &Tx, since: Option<i64>) -> Result<Seen, CoordError> {
     }
     let mut q = c.prepare(
         "select t.session, coalesce(t.tool, ''), e.id, t.at from entity e join tx t on t.id = e.created_tx \
-         where e.created_tx > ?1 and e.created_tx <= ?2 and t.session is not null and t.imported = 0 \
+         where e.created_tx > ?1 and e.created_tx <= ?2 and t.session is not null \
          and t.state = 'committed' \
          and (e.kind = 'decision' or (e.kind = 'note' and json_extract(e.data, '$.kind') = 'finding')) \
          order by e.created_tx, e.n",
@@ -535,7 +530,7 @@ fn read_written(c: &Tx, since: Option<i64>) -> Result<Seen, CoordError> {
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut q = c.prepare(
-        "select x.tx, e.id, e.kind, t.session, t.imported from \
+        "select x.tx, e.id, e.kind, t.session from \
          (select n, updated_tx as tx from entity where updated_tx > ?1 and updated_tx <= ?2 \
           union select n, tx_from from entity_hist where tx_from > ?1 and tx_from <= ?2) x \
          join entity e on e.n = x.n join tx t on t.id = x.tx \
@@ -548,7 +543,6 @@ fn read_written(c: &Tx, since: Option<i64>) -> Result<Seen, CoordError> {
                 entity: r.get(1)?,
                 kind: r.get(2)?,
                 session: r.get(3)?,
-                imported: r.get::<_, i64>(4)? != 0,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
