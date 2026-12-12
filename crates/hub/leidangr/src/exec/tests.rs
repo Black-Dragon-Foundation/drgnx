@@ -1806,12 +1806,14 @@ fn ran(b2: &saman::Blocking, d: &Path) -> Vec<String> {
 #[test]
 fn a_graceful_stop_ends_networked_jobs() {
     saman::entry(|b| {
-        // every wait of this test, and the hold itself, ends within it: a side that never comes fails the test by name
-        const BOUND: Duration = Duration::from_secs(10);
+        // A hang guard, not a requirement: every wait of this test, and the hold itself, ends within it, so a side that
+        // never comes fails the test by name. The graceful stop has no time bound of its own to test here (its ack is an
+        // event), and a wall-clock bound a loaded machine can pass is a flake: only a hang reaches this one.
+        const HANG: Duration = Duration::from_secs(240);
         async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
-            stund::real::timeout(BOUND, f)
+            stund::real::timeout(HANG, f)
                 .await
-                .unwrap_or_else(|_| panic!("{what} did not come within {BOUND:?}"))
+                .unwrap_or_else(|_| panic!("hung: {what} did not come within {HANG:?}"))
         }
         saman::block_on_current(async move {
             let d = tempfile::tempdir().unwrap();
@@ -1823,7 +1825,7 @@ fn a_graceful_stop_ends_networked_jobs() {
                     Box::pin(async move {
                         saman::delivered(tx.send(id.clone()), "test: a launch is held");
                         // a release that never comes lets the launch go on at the bound: the test's own waits name the side
-                        match stund::real::timeout(BOUND, go.wait_for(|g| *g)).await {
+                        match stund::real::timeout(HANG, go.wait_for(|g| *g)).await {
                             Ok(_) => {}
                             Err(stund::Elapsed) => {
                                 tracing::warn!(
