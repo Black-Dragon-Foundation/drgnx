@@ -296,6 +296,24 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   not read shows the reason, each as a row under the folder. A folder with more entries than one window shows how many
   are left.
 - **Compact folders.** An open folder whose only entry is a folder shares its row (`src/app`).
+- **The head, shared.** `app/src/views.rs` holds what every view of the left dock and the panes reads the same way: the
+  `Head` model (the card's title row, the "Changed" chip, "Listing…", the buttons, the filter field with its count, the
+  hub-away note), `away_text` (the hub link's typed state as one sentence: `Hub not connected: no hub is running.`),
+  `matches` (the filter's rule: the query is in the name, without regard to case) and `count_line` (`5 of 9,412`). The
+  Explorer's `sync` is the one writer of its `Head`; the Search view and the index controls read the same words.
+- **Filter and "Changed".** `App::explorer_filter` takes the typed text (the focus's key routing calls it; Esc is the empty
+  text). A filter or the chip narrows the rows; a folder whose listing is here opens to show what it holds that passes, and
+  one that holds none leaves. The count is of the folders listed (open or kept), never of the whole tree: the hub lists
+  only those.
+- **Whole folders.** A folder with more entries than one window (5,000) shows `N more. Filter to find one or show all.`;
+  `file.show-all` lists it again with the method's most (20,000).
+- **States.** The first listing is three bars (one for a folder), with no animation: nothing moves while nothing changes.
+  An empty project is a card with its two actions (`file.new`, `file.open-folder`). A hub that is away shows a chip and a
+  note under the head; the rows stay.
+- **Clicks.** A click on a row runs `file.preview` through `App::press`; the head's buttons and the cards' buttons run
+  `explorer.filter`, `explorer.toggle-changed`, `explorer.collapse-all`, `file.new`, `file.open-folder` and
+  `file.show-all`. What asks the disk or the window (new file, open folder, rename, move) waits as an intent for the app
+  (`App::take_file_intents`).
 - **Commands.** A click runs `file.preview`: a file goes to the preview tab, a folder opens or closes. `file.open` is the
   command of a double click (a tab of its own, focused); `mynd` has no double click, so the viewer pane that owns the
   gesture runs it. `file.reveal`, `file.rename`, `file.copy-path` and `file.move` (a row dropped on a folder) ask the
