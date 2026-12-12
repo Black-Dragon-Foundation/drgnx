@@ -142,6 +142,9 @@ pub struct App {
     pub(crate) wins: BTreeMap<u64, smidja::WinId>,
     /// The documents of the windows: the Luau parts and the frame (docs/guide/customising.md).
     pub(crate) docs: ChromeDocs,
+    /// The agents that called the UI's agent API, in the order they first called: an agent's number is its place here
+    /// (what tafl writes as the origin of its commands).
+    pub(crate) agents: Vec<String>,
     /// Window actions that wait for the run loop (it owns the shell): closed, minimised, maximised.
     pub(crate) shell_acts: Vec<(u64, WindowAct)>,
     /// What tells the UI thread that the hub link's state changed.
@@ -270,6 +273,7 @@ impl App {
             views: models::view::Views::default(),
             wins: BTreeMap::new(),
             docs,
+            agents: Vec::new(),
             shell_acts: Vec::new(),
             _hub_watch,
             windows: BTreeMap::new(),

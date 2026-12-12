@@ -1085,6 +1085,16 @@ impl Front {
                     .collect();
                 Ok(json!(self.editors.explained(p.req, rows)))
             }
+            // the agent API of the UI: the editor's answer to an agent's ui-call (kall::editors)
+            Params::UiAnswered(p) => {
+                let answer = if p.ok {
+                    Ok(p.result
+                        .map_or(Value::Null, |o| Value::Object(o.into_inner())))
+                } else {
+                    Err(p.error.unwrap_or_default())
+                };
+                Ok(json!(self.editors.ui_answered(p.req, answer)))
+            }
             // the pair door: the editor's answers to pair-apply, pair-reconcile and pair-read (crate::pair::door)
             Params::PairAnswer(p) => Ok(json!(self.pair.answer(s.conn, p))),
             Params::PairReadAnswer(p) => Ok(json!(self.pair.read_answer(s.conn, p))),

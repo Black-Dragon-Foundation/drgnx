@@ -14,7 +14,8 @@ change to the package needs the version bump it deserves.
   to an interface the host provides, a new interface, type or import is additive: from 1.0 the major and the minor version, below 1.0 (as cargo
   reads it) the minor and the patch version. Comments and docs are not the API.
 - The editor implements the generated `Api` trait once; both hosts call it.
-- Supported WIT: bool, the integers, floats, string, enum, a record of those (no record inside a record), a list of those or of such records (a record in a list holds no list), and `result<T, E>` or
+- Supported WIT: bool, the integers, floats, string, enum, a record of those (no record inside a record), a list of those or of such records (a record in a list holds no list), a variant whose cases hold nothing or one
+  value that has no list in it (in Luau a table `{ kind = "case", value = payload }`), and `result<T, E>` or
   `result<_, E>` as a result, E an enum or a record. The API's error is the record `error { kind, message }`.
   `mal-gen` checks every position and refuses anything else with the WIT name.
 - **Resources** (an interface the host provides may declare `resource`): the editor owns the thing, the extension holds a

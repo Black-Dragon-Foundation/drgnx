@@ -3,7 +3,9 @@
 
 use crate::cell::CellId;
 use crate::engine::Engine;
+use crate::model::{AnyObj, ModelRef};
 use crate::propagate::{ALL, CLOCK, FORMULA, OBJECT};
+use crate::splice::Key;
 
 /// What a cell is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -30,6 +32,23 @@ pub struct Upstream {
 }
 
 impl Engine {
+    /// The model object with key K when it is alive and of type TY: an agent's reference (type and key) back to its
+    /// object. A key of a freed cell, or of an object of another type, is none.
+    pub fn object(&self, k: Key, ty: &str) -> Option<AnyObj> {
+        let core = &self.core;
+        let c = k.cell();
+        if !core.is_live(c) {
+            return None;
+        }
+        let g = core.g.borrow();
+        let u = c.idx as usize;
+        if g.flags[u] & OBJECT == 0 {
+            return None;
+        }
+        let schema = g.node[u].as_ref()?.schema()?;
+        (schema.name == ty).then(|| AnyObj::new(ModelRef { cell: c, aux: 0 }, schema.name))
+    }
+
     /// The sources cell C read the last time it ran, in the order it read them (none for a state, or a formula that
     /// never ran: pull it first). A cell that is gone has none.
     pub fn sources(&self, c: CellId) -> Vec<Upstream> {

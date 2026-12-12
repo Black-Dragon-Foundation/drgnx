@@ -108,6 +108,8 @@ pub struct Documents {
     pub(crate) text: crate::view::Texts,
     /// The states shared by every instance of a document (`Ui::state_shared`), kept across a rebuild.
     pub(crate) shared: crate::ui::Shared,
+    /// The agent API's subscriptions and the log of commands that ran (`crate::agent`).
+    pub(crate) agent: crate::agent::State,
 }
 
 impl Documents {

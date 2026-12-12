@@ -47,6 +47,7 @@ fn tool_names_are_the_lisp_names() {
             n.as_str(),
             "settings_get"
                 | "settings_change"
+                | "ui_call"
                 | "report_submit"
                 | "plan_read"
                 | "plan_write"

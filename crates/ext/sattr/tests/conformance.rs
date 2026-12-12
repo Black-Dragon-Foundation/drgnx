@@ -22,8 +22,16 @@ fn world_functions() -> BTreeSet<String> {
     for item in r.worlds[w].imports.values() {
         if let WorldItem::Interface { id, .. } = item {
             let i = &r.interfaces[*id];
+            let iface = i.name.clone().unwrap_or_default();
             for f in i.functions.keys() {
-                out.insert(format!("{}.{f}", i.name.clone().unwrap_or_default()));
+                // a resource's constructor and methods are bound as `interface.resource.new` and `.method`
+                if let Some(r) = f.strip_prefix("[constructor]") {
+                    out.insert(format!("{iface}.{r}.new"));
+                } else if let Some(m) = f.strip_prefix("[method]") {
+                    out.insert(format!("{iface}.{m}"));
+                } else {
+                    out.insert(format!("{iface}.{f}"));
+                }
             }
         }
     }

@@ -661,6 +661,14 @@ impl Hub for ToolHub {
         Box::pin(self.editors.propose(event, wait))
     }
 
+    fn ui_call(
+        &self,
+        call: runstav::methods::ui::UiCall,
+        wait: Duration,
+    ) -> BoxFuture<'_, Option<Result<Value, String>>> {
+        Box::pin(self.editors.ui_call(call, wait))
+    }
+
     fn explain(
         &self,
         scope: runstav::methods::settings::SettingScope,

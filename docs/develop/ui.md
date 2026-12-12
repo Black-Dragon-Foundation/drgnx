@@ -230,3 +230,33 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
 **Hits.** `hit(window, at)` walks the last frame's places from the last instance opened down. At each level it takes
 the last child that holds the point (a child drawn later lies over an earlier one). It gives the chain of blocks from
 the innermost out and the innermost object and type.
+
+## The agent API
+
+An agent sees the UI as the user does: typed objects and their commands, never pixels. `mynd::agent` holds it.
+
+- **Panes** (`Documents::panes`). The open documents with a number, a document name, a window and whether the focus is in
+  them.
+- **Read** (`Documents::read(e, pane, rows)`). A pane's text, line by line. A presentation is one line, `[File main.rs]`,
+  and has a mark: its line, its label, its address (pane and block) and its object (type and key). Rows cut the lines.
+- **Commands** (`Documents::commands_of`). The menu of an object's type, the default first, less every command the
+  agent's `Grants` do not allow. A grant is a command id, or `family.*`. The grants come with each call; the editor
+  keeps no list of its own.
+- **Run** (`Documents::agent_run`). Runs a command on objects as `Origin::Agent(n)`. A command that is not granted is
+  refused before anything is looked up. A key of an object that is gone, or of another type, names nothing.
+- **Subscriptions** (`subscribe`, `poll`, `unsubscribe`). A poll gives summaries: counts of the splices of each
+  collection in the pane (inserted, removed, moved, or a restart with the length), the focus coming and going, the
+  objects shown and gone, and the commands that ran. Never the rows: only data crosses, and an agent asks for the rows it
+  wants with `read`.
+
+The app serves them as the `bod` commands `ui.panes`, `ui.read`, `ui.commands`, `ui.run`, `ui.subscribe`, `ui.poll` and
+`ui.unsubscribe`, all with the `Agent` exposure (`App::agent_ui`). Over the wire, the `ui_call` tool of the hub sends
+`ui-call` to the oldest editor connection and waits at most 5 s for its `ui/answered`. The grants a call carries are
+empty until the permission matrix names UI commands: an agent reads and follows panes and runs nothing.
+
+**For extensions** the WIT interface `ui` (`crates/ext/mal/drgnx.wit`) lets an extension declare a model type
+(`register-type`: a name and typed fields), make an object of it (the resource `model`) and patch it with one version
+per `patch` call, show a document (`show`) and read a pane (`read`). There is no row type: a list on screen is a
+document over models. A script's patch is applied at once; a component's waits for the next frame
+(`Editor::apply_queued_patches`). Types are the extension's own (`<extension>.<type>`). `sattr::editor::UiSurface` is
+what the editor's owner of the UI implements.

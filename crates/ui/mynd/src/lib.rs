@@ -6,6 +6,7 @@
 //! stable ids) and their exact damage, and answers hits. Input, focus, keys, fields, typed drag and drop, and the
 //! meaning (accessibility) cells build on the same blocks.
 
+mod agent;
 mod block;
 mod commands;
 mod damage;
@@ -34,6 +35,7 @@ mod value;
 pub mod view;
 mod why;
 
+pub use agent::{Address, Event, Grants, Mark, ObjRef, PaneInfo, Projection, SubId};
 pub use block::{Axis, BlockId, BlockName, InstanceId, Pad, Role, Size, Style};
 pub use drag::{Drag, ShapeDrag};
 pub use form::{Form, Level};

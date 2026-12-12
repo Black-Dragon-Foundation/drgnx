@@ -399,6 +399,7 @@
   "term/text-range": ["user"],
   "term/visible": ["user"],
   "timeline/get": ["user"],
+  "ui/answered": ["user"],
   "view/ack": ["user"],
   "view/env": ["user"],
   "view/resync": ["user"],

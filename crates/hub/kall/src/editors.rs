@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use runstav::methods::settings::{EditorAnswer, Explain, Proposed, SettingScope};
+use runstav::methods::ui::UiCall;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
@@ -30,6 +31,8 @@ pub struct Editors {
     explains: Mutex<HashMap<u64, oneshot::Sender<Vec<Value>>>>,
     /// The gives waiting for the editor's `agents/wheel/saved`, by request.
     saves: Mutex<HashMap<u64, oneshot::Sender<Vec<String>>>>,
+    /// The agents' UI calls waiting for the editor's `ui/answered`, by request.
+    ui_calls: Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
     next: AtomicU64,
     /// What waits on the user across the sessions, derived from their snapshots (`agents-attention`).
     attention: Mutex<Attention>,
@@ -345,6 +348,34 @@ impl Editors {
         got.ok().and_then(Result::ok).unwrap_or_default()
     }
 
+    /// `ui-call` CALL to the oldest editor (the one that owns the panes), and its `ui/answered` waited for at most
+    /// WAIT. `None`: no editor, or none answered in time; else the editor's result, or its error text.
+    pub async fn ui_call(&self, call: UiCall, wait: Duration) -> Option<Result<Value, String>> {
+        if !self.present() {
+            return None;
+        }
+        let req = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        let (s, rx) = oneshot::channel();
+        // waited for before it is sent, so an answer never comes before its waiter
+        lock(&self.ui_calls).insert(req, s);
+        let call = UiCall { req, ..call };
+        if !self.send_one("ui-call", json!(call)) {
+            lock(&self.ui_calls).remove(&req);
+            return None;
+        }
+        let got = crate::clock::timeout(wait, rx).await;
+        lock(&self.ui_calls).remove(&req);
+        got.ok()?.ok()
+    }
+
+    /// The editor's `ui/answered` for REQ: true when a tool was waiting for it.
+    pub fn ui_answered(&self, req: u64, answer: Result<Value, String>) -> bool {
+        match lock(&self.ui_calls).remove(&req) {
+            Some(s) => s.send(answer).is_ok(),
+            None => false,
+        }
+    }
+
     /// The editor's `agents/wheel/saved` for REQ: true when a give was waiting for it.
     pub fn wheel_saved(&self, req: u64, unsaved: Vec<String>) -> bool {
         match lock(&self.saves).remove(&req) {
@@ -465,6 +496,80 @@ mod tests {
             assert!(lock(&e.confirms).is_empty());
             e.gone(7);
             assert!(!e.present());
+        })
+    }
+
+    fn ui_call(command: &str) -> UiCall {
+        UiCall {
+            req: 0,
+            agent: "agent:s1".into(),
+            grants: vec!["file.*".into()],
+            command: command.into(),
+            args: json!({}),
+        }
+    }
+
+    #[test]
+    fn an_agent_ui_call_is_routed_to_the_owning_editor() {
+        saman::block_on_current(async move {
+            let e = Arc::new(Editors::default());
+            // no editor: no answer, and nothing waits
+            assert_eq!(
+                e.ui_call(ui_call("ui.panes"), Duration::from_secs(5)).await,
+                None
+            );
+            assert!(!e.ui_answered(1, Ok(json!({}))));
+            let (old, newer) = (Arc::new(Outbox::new(1)), Arc::new(Outbox::new(2)));
+            e.subscribe(1, old.clone());
+            e.subscribe(2, newer.clone());
+            let waiting = {
+                let e = e.clone();
+                crate::clock::spawn_untracked(module_path!(), async move {
+                    e.ui_call(ui_call("ui.panes"), Duration::from_secs(10))
+                        .await
+                })
+            };
+            tokio::task::yield_now().await;
+            // the oldest editor has the call, with the agent, its grants and a request number; no other editor has it
+            let sent = lines(&old);
+            let call = sent
+                .iter()
+                .find(|l| l["event"] == "ui-call")
+                .expect("the call");
+            assert_eq!(call["data"]["command"], "ui.panes");
+            assert_eq!(call["data"]["agent"], "agent:s1");
+            assert_eq!(call["data"]["grants"], json!(["file.*"]));
+            assert!(lines(&newer).iter().all(|l| l["event"] != "ui-call"));
+            let req = call["data"]["req"].as_u64().unwrap();
+            assert!(
+                !e.ui_answered(req + 1, Ok(json!({}))),
+                "another request's answer"
+            );
+            assert!(e.ui_answered(req, Ok(json!({ "panes": [] }))));
+            assert_eq!(waiting.await.unwrap(), Some(Ok(json!({ "panes": [] }))));
+            // the editor's refusal is the answer
+            let refused = {
+                let e = e.clone();
+                crate::clock::spawn_untracked(module_path!(), async move {
+                    e.ui_call(ui_call("ui.run"), Duration::from_secs(10)).await
+                })
+            };
+            tokio::task::yield_now().await;
+            let req = lines(&old)
+                .iter()
+                .rev()
+                .find(|l| l["event"] == "ui-call")
+                .and_then(|l| l["data"]["req"].as_u64())
+                .unwrap();
+            assert!(e.ui_answered(req, Err("not granted".into())));
+            assert_eq!(refused.await.unwrap(), Some(Err("not granted".into())));
+            // no answer in time: none, and the waiter is gone
+            assert_eq!(
+                e.ui_call(ui_call("ui.panes"), Duration::from_millis(20))
+                    .await,
+                None
+            );
+            assert!(lock(&e.ui_calls).is_empty());
         })
     }
 

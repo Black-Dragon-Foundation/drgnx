@@ -42,6 +42,7 @@ pub mod settings;
 pub mod surface;
 pub mod table;
 pub mod tracker;
+pub mod ui;
 
 pub use tracker::{ToolSets, tools_for};
 
@@ -146,6 +147,17 @@ pub trait Hub: Send + Sync {
         _names: Option<Vec<String>>,
         _root: Option<String>,
     ) -> BoxFuture<'_, Option<Vec<serde_json::Value>>> {
+        Box::pin(async { None })
+    }
+
+    /// The agent API of the UI: `ui-call` CALL to the editor that owns the panes, its `ui/answered` waited for at most
+    /// WAIT. `None`: no editor, or no answer in time; else the editor's result or its error text. The default (a hub
+    /// with no editor link): no editor.
+    fn ui_call(
+        &self,
+        _call: runstav::methods::ui::UiCall,
+        _wait: std::time::Duration,
+    ) -> BoxFuture<'_, Option<Result<serde_json::Value, String>>> {
         Box::pin(async { None })
     }
 
@@ -505,6 +517,7 @@ pub fn tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
     all.extend(graph::tools());
     all.extend(settings::tools());
     all.extend(code::tools());
+    all.extend(ui::tools());
     all
 }
 
