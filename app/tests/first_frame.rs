@@ -416,30 +416,23 @@ mod live_frame_path {
                 let (_, px) = live(b2, m, None);
                 let scene = scene_px(b2, m);
                 assert_eq!(px.len(), scene.len(), "s{m}: sizes differ");
-                // all but the status bar: its hub segment tells the live link's state (the editor dials a hub that is not
-                // there); the scene's editor has no link
+                // all but the status bar: its hub segment tells the link's state, with a retry time that differs by the
+                // moment of the frame. The scene's editor dials a hub that is not there, as the live one does, so the
+                // start page's hub line is the same text in both
                 let s = Scale {
                     output: m as f32,
                     ..Scale::default()
                 };
                 let status_h = kvardi::Lp(24.0).to_px(&s).0 as usize;
                 let above = px.len() - 1440 * m as usize * status_h;
-                // the start page's hub line says the same about the live link: its rows are the one band that may differ
-                let width = 1440 * m as usize;
-                let rows: Vec<usize> = px[..above]
+                let diff = px[..above]
                     .iter()
                     .zip(&scene[..above])
-                    .enumerate()
-                    .filter(|(_, (a, b))| a != b)
-                    .map(|(i, _)| i / width)
-                    .collect();
-                let band = match (rows.first(), rows.last()) {
-                    (Some(a), Some(z)) => z - a,
-                    _ => 0,
-                };
-                assert!(
-                    band <= 80 * m as usize,
-                    "s{m}: the live window differs from the scene over {band} rows, more than the start page's hub line"
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert_eq!(
+                    diff, 0,
+                    "s{m}: {diff} pixels of the live window differ from the scene"
                 );
             }
         })

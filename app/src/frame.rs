@@ -201,6 +201,31 @@ impl App {
         )
     }
 
+    /// [`App::new`] with a link to HUB, which POOL runs: the editor whose hub is not there, for a scene that must say the
+    /// same about the hub as the live window does.
+    pub fn with_hub(
+        b: &saman::Blocking,
+        hub: erindi::Hub,
+        pool: saman::Handle,
+    ) -> villa::Result<App> {
+        let notices = Arc::new(Notices::new());
+        let (inbox, post) = inbox::inbox()?;
+        let link = Link::new(hub, pool, post.clone());
+        App::with(
+            b,
+            Settings::in_memory(notices.clone())?,
+            notices,
+            (inbox, post),
+            Recent::none(),
+            Some(link),
+        )
+    }
+
+    /// The hub link's state now (none: the app has no link).
+    pub fn hub_state(&self) -> Option<erindi::State> {
+        self.link.as_ref().map(|l| l.hub().state())
+    }
+
     /// An app that reads its settings from FILES and talks to the hub through the link that POOL runs: HUB is opened by
     /// the caller (it does not wait for the hub), POST is the sending end of the inbox the app is given.
     pub fn open(

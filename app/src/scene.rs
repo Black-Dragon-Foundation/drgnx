@@ -125,8 +125,25 @@ pub fn render(
         ..Scale::default()
     };
     let size = (Lp(SIZE.0 as f32).to_px(&s).0, Lp(SIZE.1 as f32).to_px(&s).0);
-    // the live window's frame function and compose: the editor with no project, its shipped chrome and the shipped fonts
-    let mut app = App::new(b)?;
+    // the live window's frame function and compose: the editor with no project, its shipped chrome and the shipped fonts,
+    // and a hub that is not there (the live editor of the same look dials one that is not there), so that the start page's
+    // hub line and the status bar's hub segment say what the live window says
+    let rt = saman::Executor::new(1)
+        .map_err(|e| villa::Error::internal("The scene's pool did not start.").with_source(e))?;
+    let pool = rt.handle();
+    let hub = erindi::Hub::open_at(
+        PathBuf::from("/nonexistent-drgnx-scene/hub.sock"),
+        erindi::Opts::default(),
+        &pool,
+    );
+    let mut app = App::with_hub(b, hub, pool)?;
+    // the link's first failure comes at once: wait for it (5 s at most), so that the frame holds the hub's state
+    let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
+    while app.hub_state().is_some_and(|s| s.failure().is_none()) && stund::Instant::now() < deadline
+    {
+        app.poll_hub(b)?;
+        stund::sleep_blocking(std::time::Duration::from_millis(10));
+    }
     app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
     let commits = app.scene_frame(b, WINDOW, &theme)?;
     let layers: Vec<&Committed> = commits.iter().filter_map(|c| c.scene.as_deref()).collect();
