@@ -1299,6 +1299,20 @@ mod tests {
         .unwrap();
     }
 
+    // a panic in a scenario's hub names its site in the hub's log (the 2026-12-10 "no reactor" panic had no backtrace); a row's
+    // own value wins
+    #[test]
+    fn a_scenario_hub_backtraces_a_panic_unless_told_otherwise() {
+        saman::entry(|b| {
+            let root = Root::new(b).unwrap();
+            let env = root.base_env(b, vec![]);
+            assert_eq!(env.get("RUST_BACKTRACE").map(String::as_str), Some("1"));
+            let env = root.base_env(b, vec![("RUST_BACKTRACE".into(), "0".into())]);
+            assert_eq!(env.get("RUST_BACKTRACE").map(String::as_str), Some("0"));
+        })
+        .unwrap();
+    }
+
     #[test]
     fn a_scenario_hub_reads_a_quiet_machine_whatever_the_hosts_pressure() {
         saman::entry(|b| {

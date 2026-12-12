@@ -601,6 +601,12 @@ impl Inner {
             saman::lock(&self.nets).insert(id.to_string(), tx);
             Net { net, stop }
         });
+        // a test looks at the table of stop handles here, before the job store is asked for the launch: the handle is
+        // there, whatever the order of a stop and the launch afterwards
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(h) = &self.hooks.launched_hold {
+            h(id).await;
+        }
         if let Err(e) = self.queue.launched(id, proc.clone()).await {
             saman::lock(&self.nets).remove(id);
             let _group_ended =
@@ -609,10 +615,6 @@ impl Inner {
                 "the job's process is not kept: {}",
                 e.message()
             )));
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(h) = &self.hooks.launched_hold {
-            h(id).await;
         }
         meta.entity = self.record_start(&meta).await;
         if meta.entity.is_some() {
