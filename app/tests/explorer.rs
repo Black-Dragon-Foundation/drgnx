@@ -109,8 +109,15 @@ fn the_root_is_listed_with_a_watch_and_a_change_lists_it_again(b) {
     rt.block_on(told(b, &mut app, is_listed));
     assert_eq!(lines(&mut app), ["  a.rs"]);
     // the bus store `explorer` is followed
-    let sub = rt.block_on(until(&mut stub, "bus/subscribe"));
-    assert_eq!(sub["params"]["cursors"][0]["store"], "explorer");
+    rt.block_on(async {
+        loop {
+            let sub = until(&mut stub, "bus/subscribe").await;
+            let stores = sub["params"]["cursors"].as_array().cloned().unwrap_or_default();
+            if stores.iter().any(|c| c["store"] == "explorer") {
+                break;
+            }
+        }
+    });
     // the hub says the root changed: one listing again, and the rows are the new ones
     stub.answer("explorer/list", listing(&["a.rs", "b.rs"]));
     stub.push(&json!({"event": "bus/change", "data": {

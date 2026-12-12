@@ -100,9 +100,18 @@ async fn next_index(stub: &mut Stub) -> Value {
     }
 }
 
+/// A request that is not the index's: the Explorer's listing, or a subscription (the link sends every followed store's
+/// cursor again each time a store joins, so the store the index follows may be any of its cursors).
 fn is_explorer(r: &Value) -> bool {
-    r["method"] == "explorer/list"
-        || (r["method"] == "bus/subscribe" && r["params"]["cursors"][0]["store"] == "explorer")
+    r["method"] == "explorer/list" || r["method"] == "bus/subscribe"
+}
+
+/// Whether the request R subscribes to STORE (among its cursors).
+fn follows(r: &Value, store: &str) -> bool {
+    r["method"] == "bus/subscribe"
+        && r["params"]["cursors"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|c| c["store"] == store))
 }
 
 /// No more of the index's requests wait (the Explorer's are left out).
@@ -183,12 +192,12 @@ fn opened(
             until(stub, "search/status").await["params"]["root"],
             root.to_string_lossy().as_ref()
         );
-        // the index's store is the one named `hrafn-state/<id>`: the Explorer's subscribe may come first
-        let mut sub = until(stub, "bus/subscribe").await;
-        while is_explorer(&sub) {
-            sub = until(stub, "bus/subscribe").await;
+        // the subscription that names the index's store (`hrafn-state/<id>`), whatever other stores it names too
+        loop {
+            if follows(&until(stub, "bus/subscribe").await, STORE) {
+                break;
+            }
         }
-        assert_eq!(sub["params"]["cursors"][0]["store"], STORE);
     });
     (app, root)
 }
@@ -227,12 +236,8 @@ fn the_project_id_comes_from_the_hub(b) {
         loop {
             let r = stub.next().await;
             methods.push(r["method"].as_str().unwrap_or_default().to_owned());
-            // the settings follow subscribes first; the index's store is the one named `hrafn-state/<id>`
-            if r["method"] == "bus/subscribe"
-                && r["params"]["cursors"][0]["store"] != "settings"
-                && !is_explorer(&r)
-            {
-                assert_eq!(r["params"]["cursors"][0]["store"], "hrafn-state/main7");
+            // the subscription that names the index's store `hrafn-state/<id>`, of the hub's own id
+            if follows(&r, "hrafn-state/main7") {
                 break methods;
             }
         }
