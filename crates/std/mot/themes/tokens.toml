@@ -157,11 +157,6 @@ kind = "colour"
 doc = "accent chip background"
 
 [[token]]
-name = "ring-current"
-kind = "colour"
-doc = "the switch for an item's ring in its own text colour: clear draws none, opaque (high contrast, where the tints are clear) draws it"
-
-[[token]]
 name = "add-bg"
 kind = "colour"
 doc = "an added line's background"

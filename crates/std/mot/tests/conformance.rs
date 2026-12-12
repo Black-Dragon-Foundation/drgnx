@@ -24,6 +24,31 @@ fn every_token_has_a_value_in_every_theme() {
 }
 
 #[test]
+fn only_high_contrast_has_rings_in_the_items_own_colour() {
+    let themes = Theme::builtin();
+    let rings: Vec<(&str, bool)> = themes
+        .iter()
+        .map(|t| (t.name(), t.current_rings()))
+        .collect();
+    assert_eq!(
+        rings,
+        [("dark", false), ("light", false), ("high-contrast", true)]
+    );
+    // the fact is a fixed word: another value is an error, not a silent "off"
+    let theme = |rings: &str| {
+        let text = include_str!("../themes/dark.toml").replacen(
+            "name = \"dark\"",
+            &format!("name = \"dark\"\nrings = \"{rings}\""),
+            1,
+        );
+        Theme::parse(&text)
+    };
+    assert!(theme("current").expect("current").current_rings());
+    assert!(!theme("none").expect("none").current_rings());
+    assert!(theme("sometimes").is_err());
+}
+
+#[test]
 fn the_look_is_in_the_themes() {
     let dark = &Theme::builtin()[0];
     assert_eq!(dark.colour(Token::Gap), Rgba::new(0x0a, 0x0b, 0x0d, 255));

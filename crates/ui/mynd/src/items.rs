@@ -181,7 +181,7 @@ impl Emit<'_> {
             });
         }
         // the look's `currentColor` ring on a tinted item: the block's own colour, in a theme that has such rings
-        if n.mods.ring_current && own && t.colour(Token::RingCurrent).a > 0 {
+        if n.mods.ring_current && own && t.current_rings() {
             let (_, text) = text_style(n.mods.style, false);
             self.push(Prim::Ring {
                 id: name.item(6),

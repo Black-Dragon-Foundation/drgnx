@@ -131,7 +131,7 @@ impl BlockRef<'_> {
     pub fn ring(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.ring = Some(colour))
     }
-    /// A ring in the block's own colour, only where the theme has rings of that kind (`ring-current`).
+    /// A ring in the block's own colour, only where the theme has rings of that kind (`rings = "current"`).
     pub fn ring_current(&mut self) -> &mut Self {
         self.mods(|m| m.ring_current = true)
     }

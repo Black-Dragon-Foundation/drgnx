@@ -247,7 +247,7 @@ pub(crate) struct Mods {
     pub fill: Option<mot::Token>,
     pub ring: Option<mot::Token>,
     /// A hairline in the block's own colour (`colour`, else the text colour), drawn when the theme gives
-    /// `ring-current` is not clear (high contrast): the look's `currentColor` ring on a tinted item.
+    /// the theme has `rings = "current"` (high contrast): the look's `currentColor` ring on a tinted item.
     pub ring_current: bool,
     pub round: Option<mot::Token>,
     /// The colour of a text or an icon, instead of its style's.

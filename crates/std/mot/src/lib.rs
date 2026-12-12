@@ -75,6 +75,9 @@ pub struct Theme {
     name: String,
     colours: BTreeMap<Token, Rgba>,
     metrics: BTreeMap<Token, Lp>,
+    /// The theme's fact `rings = "current"`: a tinted item has a hairline in its own colour (high contrast, where the
+    /// tints are clear). Not a token: it is neither a colour nor a length.
+    current_rings: bool,
 }
 
 fn token_named(name: &str) -> Option<Token> {
@@ -90,6 +93,9 @@ const SCHEMA: u32 = 1;
 struct ThemeFile {
     schema: u32,
     name: String,
+    /// `"current"` or `"none"` (the default): [`Theme::current_rings`].
+    #[serde(default)]
+    rings: Option<String>,
     tokens: BTreeMap<String, ThemeValue>,
 }
 
@@ -154,6 +160,15 @@ impl Theme {
         if name.is_empty() {
             return Err(villa::Error::invalid("A theme needs a `name`."));
         }
+        let current_rings = match file.rings.as_deref() {
+            None | Some("none") => false,
+            Some("current") => true,
+            Some(other) => {
+                return Err(villa::Error::invalid(format!(
+                    "The theme `{name}` has `rings = \"{other}\"`: give \"current\" or \"none\"."
+                )));
+            }
+        };
         let mut colours = BTreeMap::new();
         let mut metrics = BTreeMap::new();
         for (tok, value) in &file.tokens {
@@ -196,11 +211,17 @@ impl Theme {
             name,
             colours,
             metrics,
+            current_rings,
         })
     }
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Whether a tinted item has a hairline in its own colour (the theme's `rings = "current"`; high contrast).
+    pub fn current_rings(&self) -> bool {
+        self.current_rings
     }
 
     /// Whether the theme gives TOKEN a value of its kind.

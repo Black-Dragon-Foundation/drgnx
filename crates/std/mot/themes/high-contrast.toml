@@ -1,5 +1,6 @@
 schema = 1
 name = "high-contrast"
+rings = "current"
 
 # a colour is #rrggbb or #rrggbbaa; a metric is a length in logical px (the approved look: docs/specs/drgnx/the-look)
 [tokens]
@@ -35,7 +36,6 @@ error-tint = "#00000000"
 info-tint = "#00000000"
 attention-tint = "#00000000"
 accent-tint = "#00000000"
-ring-current ="#ffffff"
 add-bg = "#0f2e1b"
 del-bg = "#3a1210"
 add-fg = "#b9f0b9"
