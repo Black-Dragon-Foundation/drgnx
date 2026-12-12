@@ -720,7 +720,7 @@ impl Project {
     pub async fn store_pressures(&self) -> Vec<runstav::methods::hub::StorePressure> {
         let stores = self.inner.stores().await;
         // one reading of the clock for every store's age
-        let now = stund::Instant::now();
+        let now = clock::now();
         stores
             .iter()
             .map(|(name, r, _)| store_pressure_wire(name, r, now))
@@ -2547,7 +2547,7 @@ impl Inner {
             let stores = self.stores().await;
             let readings: Vec<_> = stores.iter().map(|s| s.1).collect();
             // one reading of the clock for the whole decision: what holds, and for how long
-            let now = stund::Instant::now();
+            let now = clock::now();
             if let Some(why) = pressure::holds(&readings, overriding, now) {
                 self.publish(Tier2::Waiting(Wait::StoreSlow(why)));
                 let bound = pressure::recheck_in(&readings, overriding, now);

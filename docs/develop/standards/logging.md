@@ -31,6 +31,14 @@ warnings and errors that carries a journal priority (`<3>`, `<4>`) and counts th
 `daily::init(dir)` starts it and returns a guard that flushes both queues. The `mcp-bridge` prints warnings on stderr
 through `annall::init_cli_warnings()`. No other crate builds or installs a subscriber.
 
+**The last lines before the end.** The file is written by a thread of its own, which does not keep the process alive,
+and the appender's guard waits 100 ms for it at most. So every exit path of a process that logs through `daily` calls
+`annall::daily::flush(b)` before the process ends (the hub's normal end and its forced end do; the guard's drop cannot,
+it takes no token). `flush` waits for an event: the worker counts each line it writes and tells the waiter, and
+the wait ends when every line queued has been written (a line the lossy queue dropped is not waited for). Its bound
+(`daily::FLUSH_WITHIN`, 10 s) holds only a disk that does not answer; it returns false and says so on stderr. Never a
+sleep before `process::exit`.
+
 **For a test**, `annall::daily::capture()` (feature `test-support`) returns this thread's log lines, and
 `annall::daily::subscriber_to(make_writer, json)` a subscriber that writes every event to a writer of the test's, to set
 for the test's own scope (`tracing::subscriber::with_default`).

@@ -122,12 +122,9 @@ mod tests {
     /// A reading older than `STALE` holds nobody, and the wait on a fresh one ends when it would go stale.
     #[test]
     fn a_stale_reading_holds_nothing_and_the_wait_ends_with_it() {
-        let clock = stund::Manual::default();
-        let _on = clock.on_this_thread();
         let at = Instant::ORIGIN;
         let elevated = reading(slow(at), at);
-        clock.advance(Duration::from_secs(20));
-        let now = Instant::now();
+        let now = at + Duration::from_secs(20);
         assert!(holds(&[elevated], false, now).is_some());
         assert_eq!(
             recheck_in(&[elevated], false, now),
@@ -142,8 +139,7 @@ mod tests {
             None,
             "index now is held by no `elevated`"
         );
-        clock.advance(urdr::pressure::STALE);
-        let now = Instant::now();
+        let now = now + urdr::pressure::STALE;
         assert_eq!(
             holds(&[elevated], false, now),
             None,
@@ -157,19 +153,15 @@ mod tests {
     /// two reads of the clock gave `holds` and a recheck in zero together, and the wait spun once).
     #[test]
     fn at_the_edge_of_stale_holds_and_the_recheck_agree() {
-        let clock = stund::Manual::default();
-        let _on = clock.on_this_thread();
         let at = Instant::ORIGIN;
         let elevated = reading(slow(at), at);
-        clock.advance(urdr::pressure::STALE - Duration::from_millis(1));
-        let now = Instant::now();
+        let now = at + (urdr::pressure::STALE - Duration::from_millis(1));
         assert!(holds(&[elevated], false, now).is_some());
         assert_eq!(
             recheck_in(&[elevated], false, now),
             Some(Duration::from_millis(1))
         );
-        clock.advance(Duration::from_millis(1));
-        let now = Instant::now();
+        let now = now + Duration::from_millis(1);
         assert_eq!(holds(&[elevated], false, now), None);
         assert_eq!(recheck_in(&[elevated], false, now), None);
     }
@@ -177,19 +169,16 @@ mod tests {
     /// An answer says `store-busy` only when tier 1 is behind and the thread's fresh reading is `saturated`.
     #[test]
     fn store_busy_needs_a_fresh_saturated_reading_and_tier_1_behind() {
-        let clock = stund::Manual::default();
-        let _on = clock.on_this_thread();
         let at = Instant::ORIGIN;
         let saturated = reading(jammed(at), at);
         let elevated = reading(slow(at), at);
-        let now = Instant::now();
+        let now = at;
         assert!(store_busy(&saturated, true, now));
         assert!(!store_busy(&saturated, false, now), "tier 1 is not behind");
         assert!(!store_busy(&elevated, true, now), "elevated is no stall");
         assert!(!store_busy(&Reading::UNSEEN, true, now));
-        clock.advance(urdr::pressure::STALE);
         assert!(
-            !store_busy(&saturated, true, Instant::now()),
+            !store_busy(&saturated, true, at + urdr::pressure::STALE),
             "a stale reading is no evidence"
         );
     }
@@ -197,16 +186,14 @@ mod tests {
     /// The wire says the state, the words of the reason and how old the reading is.
     #[test]
     fn the_wire_entry_says_the_reason_and_the_age() {
-        let clock = stund::Manual::default();
-        let _on = clock.on_this_thread();
         let at = Instant::ORIGIN;
-        clock.advance(Duration::from_secs(40));
-        let w = wire("code/ab.db", &reading(slow(at), at), Instant::now());
+        let later = at + Duration::from_secs(40);
+        let w = wire("code/ab.db", &reading(slow(at), at), later);
         assert_eq!(w.store, "code/ab.db");
         assert_eq!(w.state, "elevated");
         assert_eq!(w.why.as_deref(), Some("commits take 400 ms"));
         assert_eq!(w.seen_ago_s, Some(40));
-        let n = wire("code/ab.db", &Reading::UNSEEN, Instant::now());
+        let n = wire("code/ab.db", &Reading::UNSEEN, later);
         assert_eq!(
             (n.state.as_str(), n.why, n.seen_ago_s),
             ("normal", None, None)

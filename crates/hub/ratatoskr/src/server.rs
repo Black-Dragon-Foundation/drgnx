@@ -1052,6 +1052,9 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     } else {
         drop(lock);
     }
+    // the log's last lines are in its file before the process can end: its worker thread does not keep the process
+    // alive, and the appender's own guard waits 100 ms at most (the wait here is for the worker's writes)
+    annall::done(crate::clock::blocking(annall::daily::flush).await, "server");
     exit
 }
 

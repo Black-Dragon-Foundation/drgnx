@@ -177,12 +177,20 @@ impl Published {
 pub struct Log {
     tx: SyncSender<(u8, String)>,
     dropped: Arc<AtomicU64>,
+    /// Lines the channel took, and lines the thread has passed to `tracing`: [`Log::drain`] waits until they are equal.
+    sent: Arc<AtomicU64>,
+    passed: Arc<AtomicU64>,
+    /// The thread tells each line it passed (a place of one: a full channel means a waiter is told already).
+    wake: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl Log {
     fn start() -> Log {
         let (tx, rx) = sync_channel::<(u8, String)>(256);
+        let (told, wake) = sync_channel::<()>(1);
         let dropped = Arc::new(AtomicU64::new(0));
+        let (sent, passed) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let thread_passed = passed.clone();
         let spawned = saman::spawn_thread("hub-control-log", move |b| {
             while let Ok((level, line)) = saman::recv(b, &rx) {
                 match level {
@@ -191,17 +199,44 @@ impl Log {
                     2 => tracing::warn!("control: {line}"),
                     _ => tracing::error!("control: {line}"),
                 }
+                thread_passed.fetch_add(1, Ordering::SeqCst);
+                match told.try_send(()) {
+                    Ok(()) | Err(_) => {}
+                }
             }
         });
         if let Err(e) = spawned {
             tracing::warn!("the control log thread did not start: {e}");
         }
-        Log { tx, dropped }
+        Log {
+            tx,
+            dropped,
+            sent,
+            passed,
+            wake: Arc::new(Mutex::new(wake)),
+        }
     }
 
     fn send(&self, level: u8, line: String) {
-        if self.tx.try_send((level, line)).is_err() {
+        if self.tx.try_send((level, line)).is_ok() {
+            self.sent.fetch_add(1, Ordering::SeqCst);
+        } else {
             self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Waits until the log thread has passed every line sent so far to `tracing` (the wait is for its tell of each line;
+    /// its bound only holds a thread that does not answer). The forced end calls this before the process ends.
+    pub fn drain(&self, b: &saman::Blocking) {
+        let end = crate::clock::real_now() + annall::daily::FLUSH_WITHIN;
+        while self.passed.load(Ordering::SeqCst) < self.sent.load(Ordering::SeqCst) {
+            let left = end.saturating_duration_since(crate::clock::real_now());
+            if left.is_zero() {
+                break;
+            }
+            match saman::recv_timeout(b, &saman::lock(&self.wake), left) {
+                Ok(()) | Err(_) => {}
+            }
         }
     }
 

@@ -8,12 +8,17 @@
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use tracing_appender::non_blocking::{ErrorCounter, NonBlocking};
 
 /// How many daily files are kept.
 pub const KEEP: usize = 7;
 
 /// Flushes the log when dropped (at the end of `serve`): the lines stderr dropped are told first, then both queues
-/// are written out.
+/// are written out (the appender's guard waits 100 ms for the file's worker at most: [`flush`] is the wait for its writes).
 pub struct Guard {
     stderr: ToStderr,
     _stderr_flush: Flush,
@@ -22,8 +27,151 @@ pub struct Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
+        // no wait here (a drop takes no token): a process that ends right after its last line calls [`flush`] first
         self.stderr.send(None, b"");
     }
+}
+
+/// How long [`flush`] waits for the file's worker at most. The wait ends when the worker has written everything queued to
+/// it; this only bounds a disk that does not answer.
+pub const FLUSH_WITHIN: Duration = Duration::from_secs(10);
+
+/// What the file log's producers queued and its worker wrote, in lines: [`flush`] waits until the two are equal (a line
+/// the full queue dropped is neither: the appender counts those). The worker tells that it wrote through a channel of one
+/// place (a full one means a waiter is already told), so a line written between the waiter's look and its wait wakes it,
+/// and no write waits for the waiter.
+struct Tally {
+    queued: AtomicUsize,
+    written: AtomicUsize,
+    /// The lines the appender's queue could not take (it is lossy: a full queue drops).
+    dropped: OnceLock<ErrorCounter>,
+    told: SyncSender<()>,
+    wake: Mutex<Receiver<()>>,
+}
+
+impl Tally {
+    fn new() -> Arc<Tally> {
+        let (told, wake) = sync_channel(1);
+        Arc::new(Tally {
+            queued: AtomicUsize::new(0),
+            written: AtomicUsize::new(0),
+            dropped: OnceLock::new(),
+            told,
+            wake: Mutex::new(wake),
+        })
+    }
+
+    /// A line was queued to the worker.
+    fn queue(&self) {
+        self.queued.fetch_add(1, SeqCst);
+    }
+
+    /// The worker wrote a line: the waiter is told.
+    fn wrote(&self) {
+        self.written.fetch_add(1, SeqCst);
+        // a full channel: a waiter has been told and has not looked yet
+        // no `done` here: it logs, and a log line from the worker would queue another
+        match self.told.try_send(()) {
+            Ok(()) | Err(_) => {}
+        }
+    }
+
+    /// How many lines the worker has not written yet.
+    fn pending_lines(&self) -> usize {
+        let dropped = self.dropped.get().map_or(0, |d| d.dropped_lines());
+        self.queued
+            .load(SeqCst)
+            .saturating_sub(dropped)
+            .saturating_sub(self.written.load(SeqCst))
+    }
+
+    /// Whether the worker has lines it has not written yet.
+    fn pending(&self) -> bool {
+        self.pending_lines() > 0
+    }
+
+    /// Waits until the worker has written everything queued, at most WITHIN: whether it has. A false answer is told on
+    /// stderr (the log itself is what does not move).
+    fn flush(&self, b: &saman::Blocking, within: Duration) -> bool {
+        let end = stund::real::instant() + within;
+        loop {
+            if !self.pending() {
+                return true;
+            }
+            let left = end.saturating_duration_since(stund::real::instant());
+            if left.is_zero() {
+                crate::err_line(&format!(
+                    "annall: the log's writer did not write {} lines within {} s",
+                    self.pending_lines(),
+                    within.as_secs()
+                ));
+                return false;
+            }
+            // a wake (a write), or the end of the bound: the loop looks again
+            // told or timed out: the loop looks at the counts again
+            match saman::recv_timeout(b, &saman::lock(&self.wake), left) {
+                Ok(()) | Err(_) => {}
+            }
+        }
+    }
+}
+
+/// The producer side of the file log: each line it takes is counted before the worker has it.
+#[derive(Clone)]
+struct Queue(NonBlocking, Arc<Tally>);
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Queue {
+    type Writer = Queue;
+
+    fn make_writer(&'a self) -> Queue {
+        self.clone()
+    }
+}
+
+impl Write for Queue {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.1.queue();
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// The worker side: each line written is counted, and the waiter told. The appender's worker gives a line to
+/// `write_all`, once.
+struct Counted<W>(W, Arc<Tally>);
+
+impl<W: Write> Write for Counted<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        let written = self.0.write_all(buf);
+        // a line that failed to write is over too: the waiter does not wait on a disk that refuses it
+        self.1.wrote();
+        written
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// The tally of the process's file log (the last one started).
+static CURRENT: Mutex<Option<Arc<Tally>>> = Mutex::new(None);
+
+fn current() -> Option<Arc<Tally>> {
+    saman::lock(&CURRENT).clone()
+}
+
+/// Waits until every line logged so far is in the log's file, at most [`FLUSH_WITHIN`]: whether it is. Every exit path
+/// of a process that logs through [`init`] or [`init_named`] calls this before the process ends (a normal end, a forced
+/// end): the worker thread that writes the file does not keep the process alive.
+pub fn flush(b: &saman::Blocking) -> bool {
+    current().is_none_or(|t| t.flush(b, FLUSH_WITHIN))
 }
 
 /// The file log's filter: LEVEL (`DRGNX_RATATOSKR_LOG`, a `Targets` string), or by default `info` with Loro at `warn`:
@@ -63,7 +211,12 @@ pub fn init_named(b: &saman::Blocking, dir: &Path, name: &str) -> io::Result<Gua
     use tracing_subscriber::Layer;
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
-    let (file, guard) = tracing_appender::non_blocking(Daily::open(b, dir, name)?);
+    let tally = Tally::new();
+    let (file, guard) =
+        tracing_appender::non_blocking(Counted(Daily::open(b, dir, name)?, tally.clone()));
+    drop(tally.dropped.set(file.error_counter()));
+    let file = Queue(file, tally.clone());
+    *saman::lock(&CURRENT) = Some(tally);
     let targets = targets(&std::env::var("DRGNX_RATATOSKR_LOG").unwrap_or_default())?;
     let journal = std::env::var_os("JOURNAL_STREAM").is_some();
     let (stderr, stderr_flush) = to_stderr(crate::raw_err(), journal, STDERR_LINES);
@@ -450,6 +603,79 @@ mod tests {
                 "{}: {text:?}",
                 file.display()
             );
+        })
+        .unwrap();
+    }
+
+    /// A file writer that writes a line only when the test lets it: a worker that is behind.
+    struct Gated {
+        sink: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        gate: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl Write for Gated {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            match saman::entry(|b| saman::recv(b, &self.gate)) {
+                Ok(_) | Err(_) => {}
+            }
+            saman::lock(&self.sink).extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The lines logged just before a process ends are in the file once `flush` returns: it waits for the worker's writes
+    /// (an event, the worker telling each), where the appender's own guard waits 100 ms at most and a process that ends
+    /// after it loses the line (the hub's last line, "stop: the tree ended"). While the worker is behind the tally says
+    /// lines are pending.
+    #[test]
+    fn flush_returns_when_the_worker_has_written_every_queued_line() {
+        saman::entry(|b| {
+            let tally = Tally::new();
+            let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (open, gate) = std::sync::mpsc::channel();
+            let (to, _worker) = tracing_appender::non_blocking(Counted(
+                Gated {
+                    sink: sink.clone(),
+                    gate,
+                },
+                tally.clone(),
+            ));
+            drop(tally.dropped.set(to.error_counter()));
+            let mut queue = Queue(to, tally.clone());
+            queue.write_all(b"one\n").unwrap();
+            queue.write_all(b"two\n").unwrap();
+            assert_eq!(tally.pending_lines(), 2, "the worker has written none");
+            assert!(tally.pending());
+            open.send(()).unwrap();
+            open.send(()).unwrap();
+            assert!(tally.flush(b, std::time::Duration::from_secs(30)));
+            assert!(!tally.pending());
+            assert_eq!(&*saman::lock(&sink), b"one\ntwo\n");
+        })
+        .unwrap();
+    }
+
+    /// The process's file log: a line logged and then `flush` is in the file with the guard still alive (the appender's
+    /// guard is what a process drops last).
+    #[test]
+    fn a_line_logged_before_flush_is_in_the_file() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let guard = init_named(b, dir.path(), "flushed").unwrap();
+            tracing::info!("the last line before the end");
+            assert!(flush(b));
+            let file = dir.path().join(format!("flushed-{}.jsonl", today()));
+            let text = eitri::fs::read_to_string(b, &file).unwrap_or_default();
+            assert!(
+                text.contains("the last line before the end"),
+                "{}: {text:?}",
+                file.display()
+            );
+            drop(guard);
         })
         .unwrap();
     }
