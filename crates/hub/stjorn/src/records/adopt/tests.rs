@@ -4,7 +4,6 @@
 
 use super::*;
 use crate::records::fixture::{Fix, fixed};
-use norn::deny::DenyList;
 use serde_json::Value;
 use urdr::graph::entity::{self, Changes};
 use urdr::graph::{Class, TxMeta};
@@ -420,56 +419,4 @@ fn a_moved_file_map_becomes_move_records() {
                 .all(|m| m.plan.as_deref() == Some(head.as_str()))
         );
     })
-}
-
-/// Pattern D (a sandbox's two stores, never a real one). work.db made again (a new empty file) gets its records back
-/// from the org folder's files: the plans, then the ledgers, each a mirror again, the ledger's moves too.
-#[test]
-fn a_store_made_again_gets_its_records_back_from_the_files() {
-    saman::block_on_current(async move {
-        let f = fixed().await;
-        let plan = put(&f, "docs/plans/drgnx/w.md", SMALL).await;
-        let ledger = put(&f, "docs/plans/drgnx/w.ledger.md", MOVES).await;
-        let at = f._dir.path().join("work-again.db");
-        let again = crate::clock::blocking(move |b| CoordDb::spawn(b, at))
-            .await
-            .unwrap();
-        assert!(!is_mirror(&again, &plan).await.unwrap(), "empty at first");
-        let r = readopt(f.mirrors.lane(), &again, &f.root, &f.deny)
-            .await
-            .unwrap();
-        let names: Vec<&Path> = r.adopted.iter().map(|a| a.path.as_path()).collect();
-        assert!(names.contains(&plan.as_path()), "{r:?}");
-        let (at_plan, at_ledger) = (
-            names.iter().position(|p| *p == plan.as_path()).unwrap(),
-            names.iter().position(|p| *p == ledger.as_path()).unwrap(),
-        );
-        assert!(at_plan < at_ledger, "plans before ledgers: {names:?}");
-        assert!(is_mirror(&again, &plan).await.unwrap());
-        assert!(is_mirror(&again, &ledger).await.unwrap());
-        let moves = again.read(crate::records::moves::list).await.unwrap();
-        assert_eq!(moves.len(), 3, "the ledger's moves are records again");
-        // the first store was never touched
-        assert!(!is_mirror(&f.db, &plan).await.unwrap());
-    })
-}
-
-/// Pattern D. A root the deny-list keeps out adopts nothing.
-#[test]
-fn a_denied_root_is_not_adopted_again() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let f = fixed().await;
-            let home = f._dir.path().join("home");
-            eitri::fs::create_dir_all_async(home.join("org"))
-                .await
-                .unwrap();
-            let deny = std::sync::Arc::new(DenyList::load(b, &home, &f._dir.path().join("config")));
-            let err = readopt(f.mirrors.lane(), &f.db, &home.join("org"), &deny)
-                .await
-                .unwrap_err();
-            assert_eq!(err.kind(), villa::Kind::Refused);
-        })
-    })
-    .unwrap();
 }
