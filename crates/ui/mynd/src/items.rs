@@ -44,6 +44,10 @@ pub(crate) struct Emit<'a> {
     pub drag: Option<crate::drag::ShapeDrag>,
     /// The blocks of the hover link (`Documents::link`): each is drawn with an accent ring.
     pub linked: &'a [BlockId],
+    /// The window's focus, and the selected row of each list (the row's block, and whether its list has the focus): the
+    /// focus ring and the selection surface are drawn from these, for every list and every block that takes the focus.
+    pub focus: Option<BlockId>,
+    pub selected: &'a std::collections::HashMap<BlockId, bool>,
 }
 
 /// A floating layer's block, its items and its origin in the window (device px).
@@ -189,6 +193,40 @@ impl Emit<'_> {
                 radius,
                 width: hairline(s),
                 argb: t.colour(n.mods.colour.unwrap_or(text)).to_argb(),
+            });
+        }
+        // the focus state, one for every list and every block that takes the focus: the selected row of a list has a surface
+        // (the quiet one; the selection's own while its list has the focus, with the focus ring), and a focused block that
+        // is no list or view (a row with a `press`, a button, a field) has the ring (and the selection's surface when it is
+        // a row that runs something)
+        let (surface, ring) = match self.selected.get(&b) {
+            Some(true) => (Some(Token::Sel), true),
+            Some(false) => (Some(Token::SelQuiet), false),
+            None if self.focus == Some(b)
+                && !matches!(
+                    n.kind,
+                    Kind::Each { .. } | Kind::View(_) | Kind::Input { .. }
+                ) =>
+            {
+                (n.mods.press.is_some().then_some(Token::Sel), true)
+            }
+            None => (None, false),
+        };
+        if let Some(fill) = surface {
+            self.push(Prim::Quad {
+                id: name.item(7),
+                rect: r,
+                radius: t.metric(Token::RBtn).to_px_f32(s),
+                fill: t.colour(fill).to_argb(),
+            });
+        }
+        if ring {
+            self.push(Prim::Ring {
+                id: name.item(8),
+                rect: r,
+                radius: t.metric(Token::RBtn).to_px_f32(s),
+                width: hairline(s),
+                argb: t.colour(Token::Focus).to_argb(),
             });
         }
         // the hover link's blocks lie under their content

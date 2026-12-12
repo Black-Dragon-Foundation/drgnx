@@ -46,6 +46,8 @@ pub use input::{Button, Handled, PointerEv, TextEv};
 pub use keys::context_terms;
 pub use layout::{Anchor, Heights, Hit, LpRect, Placed};
 pub use link::{LinkLine, Site};
+/// The keys the documents take (`Documents::key`) and the keymap they resolve through: the app gets them from here.
+pub use lykill::{KeyCode, KeyContext, KeyEvent, Keymap, Named, Profile, Resolution, format_chord};
 pub use markup::{Markup, Subject, override_file};
 pub use menu::Menu;
 pub use present::{Commands, Present};

@@ -131,6 +131,10 @@ impl BlockRef<'_> {
     pub fn ring(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.ring = Some(colour))
     }
+    /// The block takes the window's focus at the first frame where the window has none: the first action of a page.
+    pub fn autofocus(&mut self) -> &mut Self {
+        self.mods(|m| m.autofocus = true)
+    }
     /// A ring in the block's own colour, only where the theme has rings of that kind (`rings = "current"`).
     pub fn ring_current(&mut self) -> &mut Self {
         self.mods(|m| m.ring_current = true)

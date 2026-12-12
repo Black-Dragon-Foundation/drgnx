@@ -39,10 +39,25 @@ impl Documents {
             };
         }
         let focus = self.focused(window);
-        if let (Some(b), true, KeyCode::Named(k)) = (focus, plain, ev.key)
-            && (self.list_key(e, b, k) || self.field_key(b2, e, b, k))
-        {
-            return Handled::Yes;
+        if let (Some(b), true, KeyCode::Named(k)) = (focus, plain, ev.key) {
+            if self.list_key(e, b, k) || self.field_key(b2, e, b, k) {
+                return Handled::Yes;
+            }
+            // a field in the group of a list drives that list: the focus stays in the field (the palette's)
+            if let Some(list) = self.group_list(b) {
+                if matches!(k, Named::Up | Named::Down | Named::PageUp | Named::PageDown)
+                    && self.list_key(e, list, k)
+                {
+                    return Handled::Yes;
+                }
+                if k == Named::Enter && self.activate(e, list) {
+                    return Handled::Yes;
+                }
+            }
+            // Enter on a list runs the selected row's default command
+            if k == Named::Enter && self.activate(e, b) {
+                return Handled::Yes;
+            }
         }
         let cx = match focus {
             Some(b) => {
@@ -94,6 +109,47 @@ impl Documents {
             .and_then(|n| self.instance(n.key.instance))
             .map(|x| x.name.to_string())
             .unwrap_or_default()
+    }
+
+    /// The list in the group of block B (a field, say), in B's own document: the list that B's keys drive.
+    fn group_list(&self, b: BlockId) -> Option<BlockId> {
+        let n = self.tree.get(b)?;
+        let group = n.mods.group.as_ref()?;
+        let root = self.instance(n.key.instance)?.root;
+        self.tree.subtree(root).into_iter().find(|x| {
+            *x != b
+                && self.tree.get(*x).is_some_and(|m| {
+                    matches!(m.kind, Kind::Each { windowed: true, .. })
+                        && m.mods.group.as_ref() == Some(group)
+                })
+        })
+    }
+
+    /// Run the default command of list block L's selected row (the first row when none is selected) on the row's object;
+    /// whether there was a row and a command.
+    fn activate(&mut self, e: &mut Engine, l: BlockId) -> bool {
+        let Some(Kind::Each { list, items, .. }) = self.tree.get(l).map(|n| &n.kind) else {
+            return false;
+        };
+        let (list, items) = (*list, items.clone());
+        let Some(key) = self.selection(e, l).or_else(|| list.key_now(e, 0)) else {
+            return false;
+        };
+        let Some(obj) = items.iter().find(|(k, _)| *k == key).and_then(|(_, row)| {
+            match self.tree.get(*row).map(|n| &n.kind) {
+                Some(Kind::Item { obj, .. }) => Some(*obj),
+                _ => None,
+            }
+        }) else {
+            return false;
+        };
+        let Some(id) = self.default_of(obj) else {
+            return false;
+        };
+        if let Err(err) = self.run(e, &id, &[obj], Origin::User) {
+            tracing::warn!("the command `{id}` failed: {err}");
+        }
+        true
     }
 
     /// A list key on list block B: down, up, home, end, page down and page up move the selection now; a row out of
