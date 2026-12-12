@@ -16,7 +16,7 @@ kind = "command"
 toolchain = "gcc"
 inputs = ["src/**", "Makefile"]                           # the files the artifact's key covers
 steps = [["make", "-C", "{src}", "O={build}"]]
-keep = { from = "{build}", paths = ["test-runner"] }
+keep = { from = ".", paths = ["test-runner"] }          # `from`: a folder of {build} ("." is all of it); `paths`: globs of its files
 
 [[stage]]
 name = "unit"

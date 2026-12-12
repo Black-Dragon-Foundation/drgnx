@@ -88,7 +88,7 @@ uses = [
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
 steps = [["sh", "-c", 'sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml" && CARGO_HOME="$0" CARGO_NET_OFFLINE=true exec bash test/packs/hub-grammars.sh "$1" "$2"', "{art:deps-cargo}", "{build}", "{art:grammar-sources}"]]
-keep = { from = "{build}", paths = ["."] }
+keep = { from = ".", paths = ["**"] }
 class = "io-heavy"
 # the script builds the hub (`cargo run -p ratatoskr -- packs sync`): that is a compile of the whole hub, so it has the
 # stages' sccache, the tarballs the build script reads and their memory, not a cold build in 4 GiB
@@ -132,7 +132,7 @@ toolchain = "ci-rust"
 inputs = ["etc/agents/tools/fetch.sh"]
 uses = [{ artifact = "agents-dsh-src", use = "cow" }]
 steps = [["bash", "etc/agents/tools/fetch.sh", "dsh-build", "{art:agents-dsh-src}", "{build}"]]
-keep = { from = "{build}", paths = ["."] }
+keep = { from = ".", paths = ["**"] }
 class = "io-heavy"
 mem = [1024, 8192]
 
@@ -309,7 +309,7 @@ key-paths = { records = ["test/conformance/records"] }
 parser = "exit"
 needs = ["build"]
 run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --features ratatoskr/test-hooks -p ratatoskr -p domr -p gleipnir-escape && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --workspace --features ratatoskr/test-hooks && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
   "{art:hub-grammars}", "{art:test-models}", "{rows}",
 ]
 # the `{rows}` item is where a selection of units goes (`units` above); a whole run has none, which `select` says

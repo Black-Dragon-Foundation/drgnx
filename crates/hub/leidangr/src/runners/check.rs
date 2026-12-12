@@ -2469,6 +2469,17 @@ run = ["true"]
                             pl.stage
                         ));
                     }
+                    // the conformance rows start the binaries of the workspace beside the hub (`drgnx-term` for the `term/*`
+                    // rows): `drgnx-check.sh` builds all of it, and so must the stage
+                    if pl.stage == "conformance" {
+                        let script = pl.argv.join(" ");
+                        if !(script.contains("cargo build") && script.contains("--workspace")) {
+                            faults.push(format!(
+                                "stage conformance ({role:?}) builds a subset of the workspace: the rows start \
+                                 `drgnx-term` and the other binaries beside the hub, so it builds `--workspace`"
+                            ));
+                        }
+                    }
                     if d.report.is_some() && pl.job.kind != "test" {
                         faults.push(format!(
                             "stage {} ({role:?}) keeps the report {:?} but its parser is `exit` (kind {})",
@@ -2485,6 +2496,17 @@ run = ["true"]
                         let Some(build) = &spec.derived.build else {
                             continue;
                         };
+                        // (the proof run of 2026-12-12: `from = "{build}"` is a folder of that name, and `paths = ["."]`
+                        // matches no file: the artifact was empty, and no stage found its grammars)
+                        if let Some(k) = &build.keep
+                            && (k.from.contains('{') || k.paths.iter().any(|p| p == "."))
+                        {
+                            faults.push(format!(
+                                "artifact {} ({role:?}): its keep {k:?} keeps no file; `from` is a folder of the build \
+                                 (\".\" is all of it) and `paths` are globs of files (\"**\" is all of them)",
+                                u.name
+                            ));
+                        }
                         if build.kind == "image" || build.steps.is_empty() {
                             continue;
                         }
