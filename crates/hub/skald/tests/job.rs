@@ -286,13 +286,22 @@ fn checker(b: &saman::Blocking, root: &Path, body: &str) -> PathBuf {
     p
 }
 
+/// A crash by signal 11 fails the job at once. The checker first sets its core limit to 1: with a piped `core_pattern`
+/// (systemd-coredump, abrt) the kernel ignores a limit of 0 and keeps the dying child in `do_coredump` until the handler
+/// is done, seconds on a loaded host (`kernel/coredump.c`: for a pipe the limit is "irrelevant" except the value 1,
+/// which is the "do not run the handler" mark the kernel itself uses for its own helper). `ulimit -c 0` is the fallback
+/// where `prlimit` is missing. Without it the job waited its whole `check_timeout`.
 #[test]
 fn a_checker_that_crashes_fails_the_job_and_not_the_caller() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (repo, commit, tree) = fixture_repo(b, d.path());
         let mut o = opts(d.path(), 14);
-        o.checker = Some(checker(b, d.path(), "kill -SEGV $$"));
+        o.checker = Some(checker(
+            b,
+            d.path(),
+            "prlimit --core=1 --pid $$ 2>/dev/null || ulimit -c 0; kill -SEGV $$",
+        ));
         let e = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap_err();
         match e {
             JobError::Load(m) => assert!(m.contains("crashed") && m.contains("11"), "{m}"),
