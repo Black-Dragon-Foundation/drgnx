@@ -15,7 +15,7 @@
 //!   another type called `Change` is not a published change.
 //! - `one-writer`: SQL that writes a table, or a raw graph write of a lifecycle kind, only from the store's writer modules;
 //!   a table no store names is a finding; SQL built at run time lives only in a writer (`stores.rs`).
-//! - `one-door`: a store's database file is named only by its owner.
+//! - `one-door`: a store's database file (or, for a templated `db`, its folder) is named only by its owner.
 //! - `raw-graph-write`: `entity::create`, `link::add` and `EntityNew` only from the graph's writers.
 //!
 //! Test code (a `tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is not scanned: a test's scratch tables,
@@ -320,6 +320,44 @@ impl State<'_> {
                 "no-ttl",
                 "a cache-shaped field holds an `Instant`: an entry that expires by time can be stale; key the cache by the store's version (a request's give-up time is a `stund::Deadline`, a minimum gap between sends a `stund::Pace`: the only stored times allowed)".into(),
             );
+        }
+    }
+
+    /// `one-door`: `.join("DIR")` of a store's folder (`code`, `vectors`) outside the store's own modules. The folder is
+    /// templated (`code/<id>.db`), so the file's name never appears as a literal.
+    fn check_store_dir(&mut self, m: &syn::ExprMethodCall) {
+        if m.method != "join" || m.args.len() != 1 {
+            return;
+        }
+        let Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(dir),
+            ..
+        }) = &m.args[0]
+        else {
+            return;
+        };
+        let dir = dir.value();
+        let Some(id) = self.rule("one-door") else {
+            return;
+        };
+        let ctx = self.ctx;
+        let rel = ctx.rel;
+        let owners = |st: &&Store| st.dir.as_deref() == Some(dir.as_str());
+        if ctx
+            .stores
+            .iter()
+            .filter(owners)
+            .any(|st| st.writes_in(rel) || st.migrates_in(rel))
+        {
+            return;
+        }
+        if let Some(st) = ctx.stores.iter().find(owners) {
+            let message = format!(
+                "`.join(\"{dir}\")` is the folder of store `{}`: only its owner names it ({})",
+                st.name,
+                st.writers.join(", ")
+            );
+            self.hit(m.method.span(), &id, "one-door", message);
         }
     }
 
@@ -1007,6 +1045,7 @@ impl<'ast> Visit<'ast> for State<'_> {
             );
         }
         self.check_dynamic_sql(m);
+        self.check_store_dir(m);
         visit::visit_expr_method_call(self, m);
     }
 

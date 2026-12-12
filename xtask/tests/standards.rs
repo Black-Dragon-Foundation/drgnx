@@ -1283,6 +1283,21 @@ fn a_stores_database_is_named_only_by_its_owner() {
     .unwrap();
 }
 
+/// A store whose files sit in a folder of its own (`code/<id>.db`) names no file: the folder is the literal, in a `join`.
+#[test]
+fn a_stores_folder_is_named_only_by_its_owner() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        assert_eq!(state_lines(&out, "dir_bad.rs", "one-door"), ["2"], "{out}");
+        assert!(
+            state_lines(&out, "store.rs", "one-door").is_empty(),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
 /// Two stores share `runtime.db` (`jobs` and `notes`): the owner of either names the file; a file that is the writer
 /// of neither (other.rs) still fails.
 #[test]
