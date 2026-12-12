@@ -618,8 +618,12 @@ fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::R
             let Some(Value::String(doc)) = args.first() else {
                 return Err(err("`ui.embed` needs the name of a document"));
             };
-            ui.embed(&doc.to_str()?)
-                .map_err(|e| err(format!("`ui.embed`: {e}")))?;
+            // a view that is not there is shown in its place, with the reason: never a blank card
+            let name = doc.to_str()?.to_string();
+            if let Err(e) = ui.embed(&name) {
+                tracing::warn!("the view `{name}` is not shown: {e}");
+                ui.label(&format!("The view `{name}` is not shown: {e}"));
+            }
             none()
         }
         "list" | "each" => {

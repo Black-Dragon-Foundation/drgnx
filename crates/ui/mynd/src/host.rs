@@ -135,6 +135,11 @@ impl Documents {
         self.docs.insert(Arc::from(name), Rc::new(f));
     }
 
+    /// Document NAME is registered (a view that a host embeds is made).
+    pub fn has(&self, name: &str) -> bool {
+        self.docs.contains_key(name)
+    }
+
     /// T's presentation and menu, from its `Present` impl.
     pub fn present<T: Present>(&mut self) {
         let mut c = Commands::empty();

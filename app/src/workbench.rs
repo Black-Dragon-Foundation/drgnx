@@ -235,6 +235,10 @@ impl App {
         for (&os, &w) in &self.wins {
             if let Some(mut spec) = spec_of(&draft, w) {
                 spec.left_gen = self.views.left_gen();
+                // a view that is not made yet (no project, no Explorer) leaves the dock with its header only
+                if !self.docs.documents().has(&spec.left_view) {
+                    spec.left_view.clear();
+                }
                 self.views
                     .sync(&mut self.engine, &self.workbench, os, spec, objs);
             }

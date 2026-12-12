@@ -56,6 +56,37 @@ ui.doc("name", function(ui, f)
 end)
 "#;
 
+const HOST: &str = r#"
+local ui = require "drgnx.ui"
+ui.doc("host", function(ui)
+  ui.column(function(ui)
+    ui.label("head")
+    ui.embed("nobody")
+  end)
+end)
+"#;
+
+#[test]
+fn a_view_that_is_not_there_shows_why_in_its_place() {
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(b, &sb, "host.luau", HOST);
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let i = docs
+            .open(&mut e, "host", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        let t = text(&docs, &mut e, i);
+        assert!(t.starts_with("head "), "the host's own blocks stay: {t}");
+        assert!(
+            t.contains("The view `nobody` is not shown: There is no document `nobody` to embed."),
+            "no reason in the place of the view: {t}"
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_luau_formula_tracks_reads_through_proxies() {
     saman::entry(|b| {

@@ -41,10 +41,10 @@ local function dock(ui, header, width, focused, body)
     ui.show(header)
     if body then
       ui.switch(body, function(ui, key)
-        -- BODY's key is the view's name, a bar, and the count of times its objects were made again; a view not made
-        -- yet (no project is open) leaves the card with its header only
+        -- BODY's key is the view's name, a bar, and the count of times its objects were made again; no name (the view
+        -- is not made yet: no project is open) leaves the card with its header only. A view that fails shows why.
         local name = string.match(key, "^[^|]*")
-        if name ~= "" then pcall(ui.embed, name) end
+        if name ~= "" then ui.embed(name) end
       end)
     end
   end)
