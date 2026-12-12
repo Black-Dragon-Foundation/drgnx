@@ -66,8 +66,15 @@ const SIDECAR_PIDS: &str = "32";
 const SIDECAR_MEMORY: &str = "128m";
 /// The user the sidecar runs as (`nobody` in its image).
 const SIDECAR_USER: &str = "65534:65534";
-/// The process limit of a container job.
+/// The least process limit of a container job.
 pub const PIDS: u32 = 512;
+
+/// The process limit of a container job whose memory cap is MEM_CAP_MIB: one process per MiB of the cap, at least [`PIDS`].
+/// A fixed limit stopped a test run that started a hub in each of 16 threads; the memory cap already bounds what a bomb of
+/// processes can hold.
+pub fn pids_for(mem_cap_mib: u64) -> u32 {
+    u32::try_from(mem_cap_mib).unwrap_or(u32::MAX).max(PIDS)
+}
 /// The name prefix of the hub's own (local) containers.
 pub const LOCAL_PREFIX: &str = "drgnx-job-";
 /// A container's OOM score: first in line, before the job's own processes (900) and everything of the user's.

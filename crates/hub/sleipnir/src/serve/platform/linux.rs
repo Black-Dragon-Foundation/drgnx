@@ -1059,9 +1059,32 @@ pub(in crate::serve) fn job_caps(grant: &forseti::Grant, image: String, pins: Pi
         }],
         memory: format!("{}M", grant.mem_cap_mib.max(6)),
         cpus: grant.cores.max(1),
-        pids: podman::PIDS,
+        pids: podman::pids_for(grant.mem_cap_mib),
         proxy: None,
         net_hosts: vec![],
         pins,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [D] pure (the switch proof run of 2026-12-12: a nextest stage with 16 test threads, each starting a hub, ended with
+    // `OS can't spawn worker thread: Resource temporarily unavailable` under a fixed 512 processes, and two tests hung):
+    // the process limit of a job grows with its memory cap, which is its share of the machine; a small job keeps 512
+    #[test]
+    fn the_process_limit_of_a_job_follows_its_memory_cap() {
+        let caps = |mem_cap_mib| {
+            let grant = forseti::Grant {
+                cores: 4,
+                mem_cap_mib,
+                reserve_mib: mem_cap_mib / 2,
+            };
+            job_caps(&grant, "img".into(), vec![]).pids
+        };
+        assert_eq!(caps(256), podman::PIDS, "a small job keeps the floor");
+        assert!(caps(22_528) >= 16 * 1024, "{}", caps(22_528));
+        assert!(caps(22_528) > caps(8_192));
     }
 }
