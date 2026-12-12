@@ -929,6 +929,7 @@ impl api::ui::Api for Editor {
             crate::HostKind::Luau => self.patch_now(rep, &ops),
             // a component's patch waits for the next frame, so a guest never changes what a frame is drawing
             crate::HostKind::Wasm => {
+                self.patch_now(rep, &ops)?;
                 self.ui.queued.push((caller.extension.clone(), rep, ops));
                 Ok(())
             }
