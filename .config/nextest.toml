@@ -1,8 +1,13 @@
-# A test that hangs fails: nextest marks it slow each minute and ends it after 10 minutes, reported as a timeout. Without
-# this, a deadlocked test held a check run until the slot guard's 90-minute wall (its SLOW lines count as output). No
-# test may need this long; a test that waits must bound its own wait (docs/develop/testing.md).
+# A test that hangs fails: nextest marks it slow each minute and ends it after 5 minutes (SIGTERM, then SIGKILL after the
+# grace period), reported as a timeout. Without this, a deadlocked test held a check run until the slot guard's 90-minute
+# wall (its SLOW lines count as output); a gate saw one at 21 minutes and more. No test may need this long; a test that
+# waits must bound its own wait (docs/develop/testing.md). A binary that truly needs longer takes an override below,
+# with its name and why (one does now, below). The `ci` profile says it again, so no profile runs without an end.
 [profile.default]
-slow-timeout = { period = "60s", terminate-after = 10 }
+slow-timeout = { period = "60s", terminate-after = 5, grace-period = "10s" }
+
+[profile.ci]
+slow-timeout = { period = "60s", terminate-after = 5, grace-period = "10s" }
 
 # nextest's profiles. `ci` writes the JUnit report the runners read: the cargo preset's `results.report`,
 # `target/nextest/ci/junit.xml` under the stage's `target` output (`.drgnx/jobs.toml`, the `nextest` stage).
@@ -22,6 +27,12 @@ path = "junit.xml"
 lavapipe = { max-threads = 1 }
 hubs = { max-threads = 6 }
 windows = { max-threads = 2 }
+
+# The one test that needs longer than the end: it checks every order of a set of overlay edits against a blob diff, and
+# ran 307 s in a gate under load (the merge check `rel-m19`). Its own cost is the test's; the longer end is for it only.
+[[profile.default.overrides]]
+filter = "binary_id(hrafn::it) & test(overlay_matches_blob_diff_in_every_order)"
+slow-timeout = { period = "60s", terminate-after = 15, grace-period = "10s" }
 
 [[profile.default.overrides]]
 filter = "package(logi) & binary(gpu)"
