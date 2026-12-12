@@ -67,7 +67,9 @@ fn balanced_is_the_mockups_table() {
         (StreamAccept, [Ask, Never, Never]),
         (AcceptLevelChange, [Never, Never, Never]),
     ];
-    assert_eq!(p.cells.len(), 41 * 3);
+    // the table above is the 41 rows before the two UI rows, which have their own test
+    assert_eq!(p.cells.len(), Action::ALL.len() * 3);
+    assert_eq!(Action::ALL.len(), 41 + 2);
     for (a, vs) in rows {
         for (r, want) in [Role::Manager, Role::Worker, Role::Chat]
             .into_iter()
@@ -117,7 +119,7 @@ fn browser_rows_per_preset() {
             assert_eq!(decide(&eff(&[&m], &who(r)), a, None), want);
         }
     }
-    assert_eq!(Action::ALL.len(), 41);
+    assert_eq!(Action::ALL.len(), 43);
     let at = |a| Action::ALL.iter().position(|x| *x == a).unwrap();
     assert_eq!(
         (at(Browser), at(BrowserWeb), at(BrowserPrivate)),

@@ -103,23 +103,31 @@ async fn call_answered(
     answer: Value,
 ) -> (villa::Result<Value>, Option<Value>) {
     let who = worker();
-    let ask = route(
-        f,
-        sid,
-        &who,
-        ActionCtx::default(),
-        command.to_owned(),
-        json!({}),
-        Duration::from_secs(10),
-    );
+    let over = std::cell::Cell::new(false);
+    let ask = async {
+        let r = route(
+            f,
+            sid,
+            &who,
+            ActionCtx::default(),
+            command.to_owned(),
+            json!({}),
+            Duration::from_secs(10),
+        )
+        .await;
+        over.set(true);
+        r
+    };
+    // the gate reads the settings on other threads, so the call reaches the editor after some real time: poll until the
+    // call is there or the ask is over (a refused call never arrives)
     let editor = async {
-        for _ in 0..200 {
-            tokio::task::yield_now().await;
+        while !over.get() {
             if let Some(c) = calls(out).into_iter().next() {
                 f.editors
                     .ui_answered(conn, c["req"].as_u64().unwrap(), Ok(answer.clone()));
                 return Some(c);
             }
+            stund::sleep(Duration::from_millis(5)).await;
         }
         None
     };

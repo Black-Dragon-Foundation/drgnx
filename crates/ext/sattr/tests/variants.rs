@@ -123,12 +123,13 @@ fn mal_gen_binds_variants_and_resources() {
             r#"
             local b = var.v.board.new("x")
             local ok, e = b:put({ kind = "label", value = "bad" })
-            return tostring(ok) .. " " .. e.kind
+            return tostring(ok) .. " " .. tostring(e)
             "#,
         )
         .eval()
         .expect("the script runs");
-    assert!(failed.starts_with("nil "), "{failed}");
+    // the error type is an enum: its case is the second value
+    assert_eq!(failed, "nil bad");
     // a case the variant does not have, and a payload of the wrong kind, are raised and name the field
     for src in [
         r#"var.v.board.new("x"):put({ kind = "cube" })"#,
@@ -136,6 +137,10 @@ fn mal_gen_binds_variants_and_resources() {
         r#"var.v.board.new("x"):put({ value = 1.0 })"#,
     ] {
         let e = lua.load(src).exec().expect_err(src).to_string();
-        assert!(e.contains("kind") || e.contains("value"), "{src}: {e}");
+        // the message names the case or the field that was wrong
+        assert!(
+            e.contains("kind") || e.contains("value") || e.contains(".circle"),
+            "{src}: {e}"
+        );
     }
 }

@@ -68,6 +68,11 @@ fn generated_luau_binds_every_function() {
     let h = LuauHost::new(&api, "conf", common::LIMITS).expect("starts");
     for f in &wanted {
         let (iface, name) = f.split_once('.').expect("interface.function");
+        // a resource's methods are bound on its handles, not on a table: the generator's own test calls them
+        // (variants.rs), and the equality of BOUND above names them
+        if name.contains('.') && !name.ends_with(".new") {
+            continue;
+        }
         let name = name.replace('-', "_");
         // a function of the Luau API, under the package's versioned table and under the bare interface
         for path in [
