@@ -30,6 +30,8 @@ windows = { max-threads = 2 }
 
 # The one test that needs longer than the end: it checks every order of a set of overlay edits against a blob diff, and
 # ran 307 s in a gate under load (the merge check `rel-m19`). Its own cost is the test's; the longer end is for it only.
+# TEMPORARY: remove this override when the backend builder's GixDoor change lands (it removes about 30 git processes per
+# case, and the test then ends in seconds).
 [[profile.default.overrides]]
 filter = "binary_id(hrafn::it) & test(overlay_matches_blob_diff_in_every_order)"
 slow-timeout = { period = "60s", terminate-after = 15, grace-period = "10s" }

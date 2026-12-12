@@ -20,7 +20,8 @@ record for the whole workspace, and `drgnx-green.sh` needs it, so a tree that ca
 
 A test that hangs fails: `.config/nextest.toml` ends a test after 5 minutes (a period of 60 s, 5 periods; every
 profile says it) and reports it as a timeout. That is a guard, not a time budget. A binary that truly needs longer takes
-an override in that file with its name and the reason; only `hrafn::it`'s `overlay_matches_blob_diff_in_every_order` does now (15 minutes). A test that waits for an answer bounds its own wait (`raun`, `stund::Manual`), so a deadlock
+an override in that file with its name and the reason; only `hrafn::it`'s `overlay_matches_blob_diff_in_every_order` does now (15 minutes; temporary, until the git calls of its
+cases go through the in-process door). A test that waits for an answer bounds its own wait (`raun`, `stund::Manual`), so a deadlock
 fails in seconds with the step that did not come.
 
 A test waits on an event (a frame, an answered `hello`, a change of the hub's bus, a file the test is given), never on
