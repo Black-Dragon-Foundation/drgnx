@@ -176,7 +176,7 @@ fn setup_io(b: &saman::Blocking, root: &str) -> ExitCode {
 }
 
 #[cfg(not(all(feature = "runner", target_os = "linux")))]
-fn setup_io(_root: &str) -> ExitCode {
+fn setup_io(_b: &saman::Blocking, _root: &str) -> ExitCode {
     annall::eline!("sleipnir setup io: only on Linux");
     ExitCode::from(1)
 }

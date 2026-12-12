@@ -909,18 +909,7 @@ pub fn git_ro(
     })
 }
 
-/// Where a `git = "ro"` job sees the mirror's `objects` folder (read only): what its git dir's alternates name.
-pub const GIT_OBJECTS_INSIDE: &str = "/gitobjects";
-
-/// A `git = "ro"` job's git dir, made by [`git_ro`], with the mirror's objects folder it borrows: both are mounted read
-/// only into the job's container.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GitRo {
-    /// The read-only git dir, outside the slot.
-    pub dir: PathBuf,
-    /// The mirror's `objects` folder, which the dir's alternates reach at [`GIT_OBJECTS_INSIDE`].
-    pub objects: PathBuf,
-}
+pub use crate::gitro::{GIT_OBJECTS_INSIDE, GitRo};
 
 fn touch(b: &saman::Blocking, path: &Path) -> io::Result<()> {
     let f = eitri::open_lock(b, std::path::Path::new(&path), 0o666)?;

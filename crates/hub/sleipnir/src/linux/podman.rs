@@ -177,7 +177,7 @@ pub struct RunnerMounts {
     pub caches: Vec<CacheMount>,
     /// A `git = "ro"` job's read-only git dir, outside the slot: mounted `ro` at [`GIT_DIR_INSIDE`], with `GIT_DIR` and
     /// `GIT_WORK_TREE` naming it; the mirror's objects it borrows are mounted `ro` at `GIT_OBJECTS_INSIDE`.
-    pub git_ro: Option<crate::sync::slot::GitRo>,
+    pub git_ro: Option<crate::gitro::GitRo>,
     /// The machine's jobserver fifo, for a job that takes part: bind-mounted at [`JOBSERVER_INSIDE`], with `MAKEFLAGS`
     /// naming it.
     pub jobserver: Option<PathBuf>,
@@ -896,7 +896,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                     format!(
                         "{}:{}:ro,z",
                         mount_source(&g.objects)?,
-                        crate::sync::slot::GIT_OBJECTS_INSIDE
+                        crate::gitro::GIT_OBJECTS_INSIDE
                     )
                     .into(),
                 );
@@ -1811,8 +1811,8 @@ mod tests {
     }
 
     /// A `git = "ro"` job's git dir at DIR, with the mirror's objects at a path beside it.
-    fn git_ro_at(dir: &str) -> crate::sync::slot::GitRo {
-        crate::sync::slot::GitRo {
+    fn git_ro_at(dir: &str) -> crate::gitro::GitRo {
+        crate::gitro::GitRo {
             dir: dir.into(),
             objects: "/r/git/drgnx-4a7b59f6/objects".into(),
         }
@@ -1833,7 +1833,7 @@ mod tests {
         );
         let objects = format!(
             "/r/git/drgnx-4a7b59f6/objects:{}:ro,z",
-            crate::sync::slot::GIT_OBJECTS_INSIDE
+            crate::gitro::GIT_OBJECTS_INSIDE
         );
         assert!(a.windows(2).any(|w| w == ["-v", objects.as_str()]), "{a:?}");
         assert!(

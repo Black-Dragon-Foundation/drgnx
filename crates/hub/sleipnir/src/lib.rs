@@ -3,7 +3,8 @@
 //! Features (`docs/develop/sleipnir.md`):
 //! - `linux`: the machine probe, the reservation files and the executor (`linux`). Blocking, std, rustix and serde
 //!   only, never tokio. The pure parts (the podman argv, the shim, the parsers, `result.json`) build on every target;
-//!   the parts that talk to systemd and the cgroup files build on `target_os = "linux"` only.
+//!   the parts that talk to systemd and the cgroup files build on `target_os = "linux"` only. It needs `sync`: the disk
+//!   guard's stop floor (`linux::disk`) reads the runner's register, so `linux` alone must build with it.
 //! - `sync`: a job's inputs frozen at submit, the hardened git (the only way sleipnir runs git), and the checkout
 //!   slots, whose git dirs live outside anything a job can write; the runner's mirrors, the origin's credential,
 //!   resumable bundles and the blob store; caches by trust and the disk guard. Blocking, never tokio.
@@ -20,6 +21,8 @@ pub mod artifact;
 pub mod bench;
 #[cfg(feature = "linux")]
 pub mod darwin;
+#[cfg(any(feature = "linux", feature = "sync"))]
+pub mod gitro;
 #[cfg(any(feature = "linux", feature = "sync"))]
 #[cfg(all(feature = "linux", target_os = "linux"))]
 pub mod helper;
