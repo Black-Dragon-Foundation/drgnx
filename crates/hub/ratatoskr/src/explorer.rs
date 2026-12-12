@@ -1,16 +1,23 @@
-//! `explorer/list`: one folder's entries as plain values.
+//! `explorer/list` (docs/develop/hub.md, "The Explorer's listing"): one folder's entries as plain values, a window of
+//! them, with git marks when asked, and the folder watched for the asking connection. The editor owns the models and
+//! the order of what it shows; the hub reads the disk and git, and says when a watched folder changed.
 
 mod marks;
 mod names;
+mod watch;
 
 use crate::dispatch::Caller;
 use crate::front::Front;
+use marks::mark;
 use names::Exclude;
 use runstav::methods::explorer::{LIMIT_DEFAULT, ListAnswer, ListEntry, ListParams};
 use runstav::wire::{Error, ErrorCode};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+pub(crate) use watch::Dirs;
+
+/// What a watch tells: the folder that changed.
+pub(crate) type Tell = Arc<dyn Fn(&Path) + Send + Sync>;
 
 fn invalid(path: &str, message: &str) -> Error {
     Error {
@@ -20,54 +27,38 @@ fn invalid(path: &str, message: &str) -> Error {
     }
 }
 
+/// Why DIR could not be read, in words the view shows in place.
+fn read_error(e: &std::io::Error) -> Error {
+    let why = match e.kind() {
+        std::io::ErrorKind::NotFound => "no such folder".to_owned(),
+        std::io::ErrorKind::NotADirectory => "not a folder".to_owned(),
+        std::io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
+        _ => e.to_string(),
+    };
+    invalid("dir", &why)
+}
+
 /// The window of DIR's entries from OFFSET, at most LIMIT, and how many DIR has.
 fn read_window(
-    _b: &saman::Blocking,
-    _dir: &Path,
-    _exclude: &Exclude,
-    _offset: usize,
-    _limit: usize,
+    b: &saman::Blocking,
+    dir: &Path,
+    exclude: &Exclude,
+    offset: usize,
+    limit: usize,
 ) -> Result<ListAnswer, Error> {
-    Ok(ListAnswer {
-        entries: Vec::new(),
-        total: 1,
-    })
-}
-
-/// ENTRIES (the entries of DIR) with their marks from STATUS, the status of the repository REPO.
-fn mark(_entries: &mut [ListEntry], _dir: &Path, _repo: &Path, _status: &marks::Status) {}
-
-/// The folders each connection watches.
-#[derive(Default)]
-pub(crate) struct Dirs {
-    watched: HashSet<(u64, PathBuf)>,
-}
-
-/// What a watch tells: the folder that changed.
-pub(crate) type Tell = Arc<dyn Fn(&Path) + Send + Sync>;
-
-impl Dirs {
-    pub(crate) fn set(
-        &self,
-        _conn: u64,
-        _dir: PathBuf,
-        _on: bool,
-        _tell: &Tell,
-    ) -> Result<(), Error> {
-        Ok(())
-    }
-
-    pub(crate) fn gone(&self, _conn: u64) {}
-
-    #[cfg(test)]
-    fn watched(&self, _conn: u64) -> Vec<PathBuf> {
-        self.watched.iter().map(|(_, d)| d.clone()).collect()
-    }
-
-    #[cfg(test)]
-    fn conns(&self) -> usize {
-        1
-    }
+    let all = names::read_folder(b, dir, exclude).map_err(|e| read_error(&e))?;
+    let total = u32::try_from(all.len()).unwrap_or(u32::MAX);
+    let entries = all
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|(name, folder)| ListEntry {
+            name,
+            folder,
+            git: None,
+        })
+        .collect();
+    Ok(ListAnswer { entries, total })
 }
 
 /// `explorer/list`: DIR's window of entries, marked with git's status of `repo` when the call names one, and DIR watched
