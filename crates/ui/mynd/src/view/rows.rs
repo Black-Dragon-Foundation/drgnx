@@ -268,6 +268,7 @@ impl Emit<'_> {
                     continue;
                 }
                 let (x0, x1) = if bk.deco == Deco::CurrentLine
+                    || bk.deco == Deco::Link
                     || bk.deco == Deco::Added
                     || bk.deco == Deco::Removed
                 {
@@ -609,7 +610,7 @@ fn self_lp(r: Rect, eff: f32) -> LpRect {
 fn colour_of(d: Deco) -> Token {
     match d {
         Deco::Selection => Token::SelQuiet,
-        Deco::Match => Token::AccentTint,
+        Deco::Match | Deco::Link => Token::AccentTint,
         Deco::CurrentLine => Token::CurrentLine,
         Deco::Added => Token::AddBg,
         Deco::Removed => Token::DelBg,

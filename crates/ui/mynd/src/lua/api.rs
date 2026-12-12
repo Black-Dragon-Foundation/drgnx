@@ -850,6 +850,7 @@ fn decorations(ctx: &Ctx, v: &Value) -> mlua::Result<Vec<(AnyList, RangeFn, Deco
             Some("added") => Deco::Added,
             Some("removed") => Deco::Removed,
             Some("cursor") => Deco::Cursor,
+            Some("link") => Deco::Link,
             Some("presented") => Deco::Presented,
             k => return Err(err(format!("there is no decoration kind `{k:?}`"))),
         };

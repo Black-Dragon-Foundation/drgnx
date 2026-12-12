@@ -5,9 +5,12 @@
 use std::sync::Arc;
 
 use kvardi::Lp;
+use skra::DocId;
+use tafl::{Obj, Rd};
 
 use crate::block::BlockId;
 use crate::host::Documents;
+use crate::view::{Ranged, TextPos};
 
 /// A place in a Luau module: the module's name (its path) and a line (from 1).
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -16,7 +19,32 @@ pub struct Site {
     pub line: u32,
 }
 
+tafl::model! {
+    /// A line of a source text that the hover link names: the item of the set a markup pane decorates with
+    /// [`Deco::Link`](crate::view::Deco::Link).
+    pub struct LinkLine { pub from: TextPos, pub to: TextPos }
+}
+
+impl Ranged for LinkLine {
+    fn range(it: Obj<Self>, r: &Rd) -> (TextPos, TextPos) {
+        (it.from(r), it.to(r))
+    }
+}
+
 impl Documents {
+    /// The line of source DOC (the text of module MODULE) that built the block under AT in window WINDOW, as the
+    /// decoration the markup pane's view shows: the whole line, held by anchors. None over a block that MODULE did not
+    /// build.
+    pub fn hover_link(
+        &self,
+        _window: u64,
+        _at: (Lp, Lp),
+        _module: &str,
+        _doc: DocId,
+    ) -> Option<LinkLine> {
+        None
+    }
+
     /// The line of the Luau call that built block B; none for a block that Rust code built.
     pub fn site_of(&self, b: BlockId) -> Option<Site> {
         self.tree.get(b)?.site.clone()

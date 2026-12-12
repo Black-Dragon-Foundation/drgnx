@@ -45,7 +45,7 @@ pub use host::{Args, Documents, Placement};
 pub use input::{Button, Handled, PointerEv, TextEv};
 pub use keys::context_terms;
 pub use layout::{Anchor, Heights, Hit, LpRect, Placed};
-pub use link::Site;
+pub use link::{LinkLine, Site};
 pub use markup::{Markup, Subject, override_file};
 pub use menu::Menu;
 pub use present::{Commands, Present};

@@ -9,8 +9,9 @@ use common::{at, content_prims, engine, frame, win};
 use glitnir::prim::Prim;
 use kvardi::Lp;
 use mynd::lua::{Lua, Trust};
-use mynd::{Args, Documents, InstanceId, Site};
-use tafl::Engine;
+use mynd::view::Deco;
+use mynd::{Args, Documents, InstanceId, LinkLine, LpRect, Placement, Site};
+use tafl::{Engine, Origin, Splice};
 
 /// Lines 3, 4 and 5 build blocks.
 const SRC: &str = r#"local ui = require "drgnx.ui"
@@ -134,6 +135,84 @@ fn a_linked_block_is_drawn_with_a_ring() {
         assert_eq!(linked, plain + 1, "the linked block has one ring more");
         docs.link(Vec::new());
         assert!(docs.linked().is_empty());
+    })
+    .unwrap();
+}
+
+/// The markup pane: the module's text in a view beside the document, decorating LINKS as the hover link.
+fn pane(
+    b: &saman::Blocking,
+    e: &mut Engine,
+    docs: &mut Documents,
+    module: &str,
+    links: tafl::List<LinkLine>,
+) -> (InstanceId, skra::DocId) {
+    let text =
+        skjal::Document::open_file(b, std::path::Path::new(module), false).expect("the source");
+    let doc = docs.open_text(text);
+    let v = docs.open_view(e, doc).expect("the view");
+    docs.register("pane", move |ui, _| {
+        ui.view(v)
+            .width(Lp(400.0))
+            .height(Lp(400.0))
+            .decorate(links, Deco::Link);
+        Ok(())
+    });
+    let i = docs
+        .open(
+            e,
+            "pane",
+            Args::new(),
+            Placement {
+                window: 1,
+                rect: LpRect::new(Lp(500.0), Lp(0.0), Lp(400.0), Lp(400.0)),
+            },
+        )
+        .expect("open the pane");
+    (i, doc)
+}
+
+#[test]
+fn a_hover_on_a_linked_block_decorates_its_source_line() {
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let (mut docs, _l, module, lines_i) = open(b, &mut e, &sb);
+        let links = e.list::<LinkLine>();
+        let (pane_i, doc) = pane(b, &mut e, &mut docs, &module, links);
+        let mut w = win("dark");
+        let roots = [lines_i, pane_i];
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &roots);
+        // nothing is linked over a point with no block of the module
+        assert!(
+            docs.hover_link(1, (Lp(900.0), Lp(900.0)), &module, doc)
+                .is_none()
+        );
+        let line = docs
+            .hover_link(1, (Lp(2.0), Lp(2.0)), &module, doc)
+            .expect("the block at the top left was built by line 3 of the module");
+        e.write(Origin::Model, |wr| {
+            let item = wr.insert(line).model_ref();
+            links.splice(
+                wr,
+                Splice::Insert {
+                    after: None,
+                    items: vec![item],
+                },
+            );
+        });
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &roots);
+        let root = docs.root(pane_i).expect("the pane's root");
+        let view = docs.find(root, "view")[0];
+        let decos = docs.view_decorations(view);
+        assert_eq!(decos.len(), 1, "the line is not decorated: {decos:?}");
+        assert_eq!(decos[0].0, Deco::Link);
+        // line 3 of the module is the third row of the view
+        let lh = w
+            .fonts
+            .metrics(b, stafr::Role::Code, &common::scale(1.0))
+            .line_height
+            .0 as f32;
+        assert_eq!(decos[0].1.y.0, 2.0 * lh, "the decoration is not on line 3");
     })
     .unwrap();
 }
