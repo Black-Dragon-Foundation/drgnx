@@ -1157,8 +1157,8 @@ impl Queue {
         if let Some(rr) = st.runners.get(name) {
             // a requeue of a job whose suite selects rows runs only the rows without a result
             let mut spec = attempt_spec(&job.spec, q.place.suite.as_ref(), st.rows.get(&id));
-            // the progress guard's wall: the job's time box, at most three times its p95 there
-            spec.timeout_s = st.timeout_on(&job.spec, name);
+            // the progress guard's wall is the job's time box (the pack's); its CPU limit comes from its history there
+            spec.derived.cpu_s = st.cpu_limit_on(&job.spec, name);
             // and the attempt keeps that box: a time out ends the job naming it
             st.attempts.boxed(&r, spec.timeout_s);
             rr.session.send(Frame::Offer {

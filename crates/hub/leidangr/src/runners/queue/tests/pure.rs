@@ -395,56 +395,35 @@ fn an_offer_carries_the_jobs_history_on_that_runner() {
     .unwrap();
 }
 
-// [D] pure (design §5.7): the time box a runner is offered is the pack's, capped at three times the job's p95 wall
-// time there (else elsewhere's); a job with no runs keeps the pack's
+// [D] pure (proof run 9: an xtask job ended "it ran past its 255 s time box", three times a few quiet runs' wall, on a
+// loaded laptop): an offer carries a CPU limit from the job's cold passes on that runner, none before ten of them, and
+// slow wall times (a loaded machine) never lower it: the limit reads CPU seconds
 #[test]
-fn an_offer_caps_the_time_box_at_three_p95() {
-    saman::entry(|b| {
-        saman::entry(|_| {
-    let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(b, dir.path(), None, false);
-    let mut spec = blank_spec("x1");
-    spec.timeout_s = 3600;
-    let ran =
-        |wall: f64| json!({"verdict": "Pass", "wall_s": wall, "cpu_s": 1.0, "mem_peak_mib": 100});
-    q.hand(move |_, q, st| {
-        assert_eq!(st.timeout_on(&spec, "r1"), 3600);
-        q.record_run(st, &spec, "r1", &ran(300.0), 10);
-        q.record_run(st, &spec, "r1", &ran(400.0), 20);
-        assert_eq!(st.timeout_on(&spec, "r1"), 1200);
-        // a long job keeps the pack's maximum
-        q.record_run(st, &spec, "r1", &ran(3000.0), 30);
-        assert_eq!(st.timeout_on(&spec, "r1"), 3600);
-        // elsewhere's runs count on a runner with none
-        assert!(st.timeout_on(&spec, "r9") <= 3600);
-    });
-}).unwrap();
-    })
-    .unwrap();
-}
-
-// [D] pure (the switch proof run of 2026-12-12: a doctest stage that compiled was stopped at 57 s, three times its warm
-// runs' 19 s): an offer is never known warm, so the box reads the runs that began cold; warm runs alone leave the pack's
-#[test]
-fn a_cold_start_is_not_boxed_by_the_warm_runs() {
+fn an_offer_limits_cpu_time_from_ten_cold_passes_and_never_wall_time() {
     saman::entry(|b| {
         saman::entry(|_| {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, false);
             let mut spec = blank_spec("x1");
             spec.timeout_s = 3600;
-            let warm = |wall: f64| {
-                json!({"verdict": "Pass", "wall_s": wall, "cpu_s": 1.0, "mem_peak_mib": 100, "warm": true})
-            };
-            let cold = |wall: f64| {
-                json!({"verdict": "Pass", "wall_s": wall, "cpu_s": 1.0, "mem_peak_mib": 100, "warm": false})
+            let cold = |wall: f64, cpu: f64| {
+                json!({"verdict": "Pass", "wall_s": wall, "cpu_s": cpu, "mem_peak_mib": 100, "warm": false})
             };
             q.hand(move |_, q, st| {
-                q.record_run(st, &spec, "r1", &warm(19.0), 10);
-                q.record_run(st, &spec, "r1", &warm(19.0), 20);
-                assert_eq!(st.timeout_on(&spec, "r1"), 3600, "warm runs alone");
-                q.record_run(st, &spec, "r1", &cold(240.0), 30);
-                assert_eq!(st.timeout_on(&spec, "r1"), 720, "three times the cold run");
+                assert_eq!(st.cpu_limit_on(&spec, "r1"), None, "no runs");
+                for i in 0..9 {
+                    q.record_run(st, &spec, "r1", &cold(85.0, 100.0), 10 + i);
+                }
+                assert_eq!(st.cpu_limit_on(&spec, "r1"), None, "nine cold passes");
+                // a loaded machine: a long wall time with the same CPU time
+                q.record_run(st, &spec, "r1", &cold(900.0, 100.0), 30);
+                assert_eq!(
+                    st.cpu_limit_on(&spec, "r1"),
+                    Some(300),
+                    "three times the p95 of CPU time, whatever the wall time was"
+                );
+                // another runner has none of its own
+                assert_eq!(st.cpu_limit_on(&spec, "r9"), None);
             });
         })
         .unwrap();

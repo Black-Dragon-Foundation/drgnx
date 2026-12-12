@@ -199,6 +199,7 @@ mod tests {
             Frame::Named {
                 attempts: vec![r()],
             },
+            Frame::Logged { r: r(), upto: 8192 },
             Frame::HelloOk {
                 version: PROTO_VERSION,
                 bundle: "0.1.0".into(),

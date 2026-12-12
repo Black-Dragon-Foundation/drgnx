@@ -474,6 +474,7 @@ mod tests {
             timeout_s: 600,
             stall_s: None,
             silent_s: None,
+            cpu_s: None,
             unit_from_argv: None,
             helper: None,
             cache_stats: None,

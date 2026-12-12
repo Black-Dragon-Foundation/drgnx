@@ -318,6 +318,9 @@ struct Live {
     meta: Meta,
     /// The log offset sent up to; none until the hub attaches (a new attempt attaches at 0).
     pump: Option<u64>,
+    /// The log offset the hub's copy holds (its `logged` frame, or the offset it attached at): the log is sent only while
+    /// what was sent past it is under the credit window ([`outbox::room`]).
+    acked: u64,
     /// Keys the hub sent that the job's helper hasn't taken yet (it is still coming up); in memory only.
     keys: Vec<Key>,
     /// What the hub's `sync-have` said the attempt's inputs are; none: it syncs nothing (an empty source).
@@ -389,6 +392,7 @@ impl Live {
             dir,
             meta,
             pump: None,
+            acked: 0,
             keys: vec![],
             sync: None,
             bundle: None,
@@ -817,6 +821,14 @@ impl<W: Write + 'static> Serve<W> {
         match f {
             Frame::Hello { version, hub_id } => self.hello(b2, version, &hub_id),
             Frame::Named { attempts } => self.named(attempts),
+            Frame::Logged { r, upto } => {
+                if let Some(l) = self.live.get_mut(&(r.job.clone(), r.attempt))
+                    && l.meta.r == r
+                {
+                    l.acked = l.acked.max(upto);
+                }
+                Next::Go
+            }
             // the hub reads this runner's clock from the answer: NOW_MS as it is sent, and the oldest call in flight
             Frame::Ping { at, ms } => {
                 let slow = self.slow();
@@ -1667,7 +1679,11 @@ impl<W: Write + 'static> Serve<W> {
 
     fn attached(&mut self, r: &JobRef, offset: u64) -> Next {
         match self.live.get_mut(&(r.job.clone(), r.attempt)) {
-            Some(l) if l.meta.r == *r => l.pump = Some(offset),
+            Some(l) if l.meta.r == *r => {
+                // the hub's copy ends at OFFSET: what it holds, and where the credit window starts
+                l.pump = Some(offset);
+                l.acked = offset;
+            }
             _ => annall::eline!("sleipnir serve: attach with another nonce: {r:?}"),
         }
         Next::Go

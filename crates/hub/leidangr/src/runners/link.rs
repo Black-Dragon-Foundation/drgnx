@@ -225,7 +225,14 @@ impl Session {
         );
         let pump = crate::clock::spawn(
             "runners:link-pump",
-            pump_loop(runner.to_string(), route, pumped, events, stats),
+            pump_loop(
+                runner.to_string(),
+                route,
+                pumped,
+                events,
+                stats,
+                out.clone(),
+            ),
         );
         let mut tasks = vec![writer, reader, pump];
         // the runner's standard error is read for as long as the link lives: a pipe nobody reads is closed when it is
@@ -371,6 +378,7 @@ async fn pump_loop(
     mut queued: mpsc::UnboundedReceiver<(u64, Seq)>,
     events: mpsc::UnboundedSender<LinkEvent>,
     stats: Arc<LinkStats>,
+    out: mpsc::UnboundedSender<Frame>,
 ) {
     use std::sync::atomic::Ordering::Relaxed;
     while let Some((queued_at, s)) = queued.recv().await {
@@ -405,6 +413,8 @@ async fn pump_loop(
                         r.nonce
                     ),
                     Some(Ok(Appended { upto, .. })) => {
+                        // the ack of the log's flow control: the runner may send up to a window past it
+                        annall::done(out.send(Frame::Logged { r: r.clone(), upto }), "out send");
                         annall::done(
                             events.send(LinkEvent::Logged {
                                 runner: runner.clone(),

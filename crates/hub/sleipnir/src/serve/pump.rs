@@ -5,6 +5,7 @@
 
 use super::attempts::{CANCELLED, LOG, Meta};
 use super::calls::{self, AttemptKey};
+use super::outbox;
 use super::work::{self, Ctx, Returned};
 use super::{
     CHUNKS_PER_TICK, KEY_USE_SENT, Next, PoolLent, Serve, note, now_ms, platform, read_some,
@@ -25,6 +26,8 @@ struct PumpIn {
     meta: Meta,
     /// The log offset sent up to (none: the hub has not attached).
     offset: Option<u64>,
+    /// The offset the hub's copy holds: the credit window starts there ([`outbox::room`]).
+    acked: u64,
     tests: testfeed::Attempt,
 }
 
@@ -146,7 +149,13 @@ impl Ctx {
         if let Ok(mut f) = eitri::fs::open(b, dir.join(LOG)) {
             let len = f.metadata().map(|m| m.len()).unwrap_or(0);
             while sent < CHUNKS_PER_TICK {
-                let want = len.saturating_sub(offset).min(MAX_CHUNK as u64) as usize;
+                // the hub's copy is a window behind: the log waits for its `logged` frames, so what is in flight stays
+                // bounded (a flood of resent logs after a redial was the proof 9 link loss)
+                let room = outbox::room(outbox::CREDIT_WINDOW, offset, p.acked);
+                if room == 0 {
+                    break;
+                }
+                let want = len.saturating_sub(offset).min(MAX_CHUNK as u64).min(room) as usize;
                 if want == 0 {
                     at_end = true;
                     break;
@@ -302,6 +311,7 @@ impl<W: Write + 'static> Serve<W> {
                     dir: l.dir.clone(),
                     meta: l.meta.clone(),
                     offset: l.pump,
+                    acked: l.acked,
                     tests: std::mem::take(&mut l.tests),
                     key,
                 })

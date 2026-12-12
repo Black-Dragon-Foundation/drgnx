@@ -302,6 +302,10 @@ pub struct Derived {
     /// defaults, `sleipnir::linux::progress`).
     pub stall_s: Option<u64>,
     pub silent_s: Option<u64>,
+    /// The CPU time the job may use, in CPU seconds: the hub sets it at each offer from the job's history on that
+    /// runner ([`crate::history::cpu_limit_s`]); none: no limit but the pack's wall time box.
+    #[serde(default)]
+    pub cpu_s: Option<u64>,
     /// The job writes the disk hard (a build, a cold test build): only such jobs wait on IO pressure
     /// ([`crate::admit::admit`]'s IO gate). The pack declares it.
     #[serde(default)]

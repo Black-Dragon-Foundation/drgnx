@@ -615,14 +615,11 @@ impl Core {
         }
     }
 
-    /// The time box SPEC is offered with on MACHINE: its own, capped at three times its p95 wall time there (else
-    /// elsewhere's), design §5.7.
-    pub(super) fn timeout_on(&self, spec: &JobSpec, machine: &str) -> u64 {
-        let (here, other): (Vec<HistRow>, Vec<HistRow>) = self
-            .history_of(&forseti::history_key(spec))
-            .into_iter()
-            .partition(|r| r.machine == machine);
-        let p95 = forseti::history::wall_p95_s(&here, &other, 1.0);
-        sleipnir::linux::progress::wall_limit(spec.timeout_s, p95)
+    /// The CPU time SPEC may use on MACHINE, in CPU seconds, from its history there ([`forseti::history::cpu_limit_s`]):
+    /// none before ten cold passes. The wall time box stays the pack's: a loaded machine stretches a job's wall time, not
+    /// its CPU time (a wall limit of three times a few quiet runs ended `xtask` on a loaded laptop, proof run 9).
+    pub(super) fn cpu_limit_on(&self, spec: &JobSpec, machine: &str) -> Option<u64> {
+        let rows = self.history_of(&forseti::history_key(spec));
+        forseti::history::cpu_limit_s(&rows, &|r: &HistRow| r.machine == machine)
     }
 }
