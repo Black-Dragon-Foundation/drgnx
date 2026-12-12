@@ -1006,7 +1006,7 @@ impl Runner<'_> {
             "proc" => self.proc(b, step),
             "write_file" => self.write_file(b, step),
             "runner_listen" => self.runner_listen(b, step),
-            "runner_accept" => self.runner_accept(step),
+            "runner_accept" => self.runner_accept(b, step),
             "journal" => self.journal(b, step),
             "sqlite" => self.sqlite(b, step),
             "pid" => self.pid(b, step),
@@ -1719,10 +1719,10 @@ impl Runner<'_> {
             .conns
             .get_mut(&name)
             .ok_or_else(|| format!("no connection named {name:?}"))?;
-        let deadline = Instant::now() + within;
+        let mut deadline = hub::Deadline::new(within, None);
         loop {
             conn.send_bytes(line.as_bytes())?;
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = deadline.left(b);
             // the reply is taken off the connection whether it matches or not, so none piles up for later steps
             let reply = conn.expect(b, &json!({ "id": id }), left, &mut Captures::default())?;
             let mut trial = self.caps.clone();
@@ -1731,15 +1731,15 @@ impl Runner<'_> {
                     self.caps = trial;
                     return Ok(());
                 }
-                Err(e) if Instant::now() + every >= deadline => {
+                Err(e) if deadline.left(b) <= every => {
                     return Err(format!(
-                        "no reply matched {pattern} within {} ms ({e}); the last: {reply}",
-                        within.as_millis()
+                        "no reply matched {pattern} {} ({e}); the last: {reply}",
+                        deadline.ended(within)
                     ));
                 }
                 Err(_) => {
                     if let Some(ms) = step.obj.get("advance_ms").and_then(Value::as_u64) {
-                        conn.advance(b, ms, deadline.saturating_duration_since(Instant::now()))?;
+                        conn.advance(b, ms, deadline.left(b))?;
                     }
                     stund::sleep_blocking(every)
                 }
@@ -1995,12 +1995,11 @@ impl Runner<'_> {
     fn expect_exit(&mut self, b: &saman::Blocking, step: &Step) -> R {
         use std::os::unix::process::ExitStatusExt;
         let within = ms(&step.obj, "within_ms", 10000);
-        let deadline = Instant::now() + within;
         let status = if let Some(c) = str_of(&step.obj, "conn") {
             self.conns
                 .get_mut(c)
                 .ok_or_else(|| format!("no connection named {c:?}"))?
-                .wait_exit(within)?
+                .wait_exit(b, within)?
         } else if let Some(h) = str_of(&step.obj, "hub") {
             let i = self.hub_index(Some(h))?;
             // the time the hub is blocked on the disk is not charged ([`hub::Deadline`])
@@ -2027,14 +2026,15 @@ impl Runner<'_> {
                     "{name:?} is not a process this scenario spawned (only those can be waited for)"
                 )
             })?;
+            let mut deadline = hub::Deadline::new(within, None);
             loop {
                 if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
                     break s;
                 }
-                if Instant::now() > deadline {
+                if deadline.left(b).is_zero() {
                     return Err(format!(
-                        "{name} is still running after {} ms",
-                        within.as_millis()
+                        "{name} is still running {}",
+                        deadline.ended(within).replace("within", "after")
                     ));
                 }
                 stund::sleep_blocking(Duration::from_millis(20));
@@ -2069,14 +2069,14 @@ impl Runner<'_> {
             .unwrap_or(true);
         if want && step.obj.contains_key("contains") {
             let text = self.text(b, idx, step, "contains")?;
-            let deadline = Instant::now() + ms(&step.obj, "within_ms", 5000);
+            let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 5000), None);
             // "count" N: at least N times
             let need = step.obj.get("count").and_then(Value::as_u64).unwrap_or(1) as usize;
             // a log is written a moment later: wait for it
             while !eitri::fs::read_to_string(b, glob_file(b, &pattern))
                 .is_ok_and(|t| t.matches(text.as_str()).count() >= need)
             {
-                if Instant::now() > deadline {
+                if deadline.left(b).is_zero() {
                     return Err(format!("{pattern} does not contain {text:?}"));
                 }
                 stund::sleep_blocking(Duration::from_millis(50));
@@ -2231,7 +2231,7 @@ impl Runner<'_> {
 
     /// `runner_accept`: the hub's dial to runner `runner` becomes connection `conn` (default: the runner's name), within
     /// `within_ms`. Its lines are the hub's frames; what `send` writes on it is the runner's.
-    fn runner_accept(&mut self, step: &Step) -> R {
+    fn runner_accept(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let name = str_of(&step.obj, "runner")
             .ok_or("runner_accept needs \"runner\"")?
             .to_string();
@@ -2239,12 +2239,12 @@ impl Runner<'_> {
         let listener = self.runner_links.get(&name).ok_or_else(|| {
             format!("no runner {name:?} listens: a `runner_listen` step comes first")
         })?;
-        let deadline = Instant::now() + ms(&step.obj, "within_ms", 10_000);
+        let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 10_000), None);
         let stream = loop {
             match listener.accept() {
                 Ok((s, _)) => break s,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if Instant::now() > deadline {
+                    if deadline.left(b).is_zero() {
                         return Err(format!("the hub did not dial runner {name:?} in time"));
                     }
                     stund::sleep_blocking(Duration::from_millis(20));
@@ -2688,7 +2688,7 @@ impl Runner<'_> {
             step.obj.get("rows").ok_or("sql_expect needs \"rows\"")?,
             false,
         );
-        let deadline = Instant::now() + ms(&step.obj, "within_ms", 0);
+        let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 0), None);
         loop {
             let db = urdr::open_readonly(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let rows = query_rows(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
@@ -2699,7 +2699,7 @@ impl Runner<'_> {
                     self.caps = caps;
                     return Ok(());
                 }
-                Err(_) if Instant::now() < deadline => {
+                Err(_) if !deadline.left(b).is_zero() => {
                     stund::sleep_blocking(Duration::from_millis(50));
                 }
                 Err(e) => return Err(format!("{sql}: {e}")),
@@ -2785,7 +2785,7 @@ impl Runner<'_> {
             .ok_or("\"capture\" names the value")?
             .to_string();
         let jp = str_of(&step.obj, "json_path").unwrap_or("$");
-        let deadline = Instant::now() + ms(&step.obj, "within_ms", 5000);
+        let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 5000), None);
         loop {
             let got = eitri::fs::read_to_string(b, &path)
                 .map_err(|e| format!("{path}: {e}"))
@@ -2800,7 +2800,7 @@ impl Runner<'_> {
                     self.caps.0.insert(name.clone(), v);
                     return Ok(());
                 }
-                Err(e) if Instant::now() > deadline => return Err(e),
+                Err(e) if deadline.left(b).is_zero() => return Err(e),
                 Err(_) => stund::sleep_blocking(Duration::from_millis(50)),
             }
         }
@@ -2821,13 +2821,14 @@ impl Runner<'_> {
             .get("alive")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let deadline = Instant::now() + ms(&step.obj, "within_ms", 5000);
+        let within = ms(&step.obj, "within_ms", 5000);
+        let mut deadline = hub::Deadline::new(within, None);
         while self.process_alive(b, Some(&name), pid) != want {
-            if Instant::now() > deadline {
+            if deadline.left(b).is_zero() {
                 return Err(format!(
-                    "pid {pid} ({name}) is {} after {} ms",
+                    "pid {pid} ({name}) is {} {}",
                     if want { "not running" } else { "still running" },
-                    ms(&step.obj, "within_ms", 5000).as_millis()
+                    deadline.ended(within).replace("within", "after")
                 ));
             }
             stund::sleep_blocking(Duration::from_millis(20));
