@@ -263,6 +263,21 @@ pub struct HubStatus {
     /// works as it should. Read from each part's own state when asked, never kept here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub degraded: Vec<Degraded>,
+    /// The built-in embedder, for a client with no project open (the start page): the device its worker said first, and
+    /// why it runs on the CPU path after a lost GPU. The same facts as `search/status`'s `worker`, read from the worker
+    /// itself when asked. Absent while no worker has started (it starts at the first embedding).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedder: Option<EmbedderStatus>,
+}
+
+/// The built-in embedder's device with no project named.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmbedderStatus {
+    pub device: super::search::Device,
+    /// Set when a lost GPU sent the work to the CPU path: the reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
 }
 
 /// A part of the hub that is down or reduced and still answers: its state, never a silent fallback. A part with no row

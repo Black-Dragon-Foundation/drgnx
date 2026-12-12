@@ -4,7 +4,7 @@
 //! test-pattern: pure (D): the worker's lines are values; no process runs.
 
 use hrafn::NoticeKind;
-use ratatoskr::search::methods::cpu_fallback_notice;
+use ratatoskr::search::methods::{cpu_fallback_notice, embedder_of};
 use ratatoskr::search::worker::WorkerFacts;
 use serde_json::json;
 
@@ -32,6 +32,32 @@ fn a_cpu_fallback_is_a_notice_until_the_next_worker_is_ready() {
         None,
         "a new worker chose its device anew"
     );
+}
+
+/// `status.embedder` (the start page, no project open) is the worker's device from its `ready` line and its fallback
+/// reason: none until the worker is ready, no reason while it runs on its device, and the next worker clears it.
+#[test]
+fn the_hub_status_names_the_embedders_device_and_its_fallback() {
+    let mut f = WorkerFacts::default();
+    assert_eq!(embedder_of(&f), None, "no worker has said ready");
+    assert!(f.note(&json!({"ready": {"device": "gpu", "name": "cuda0", "why": "chosen"}})));
+    let e = embedder_of(&f).expect("the worker is ready");
+    assert_eq!(
+        (
+            e.device.kind.as_str(),
+            e.device.name.as_str(),
+            e.device.why.as_str()
+        ),
+        ("gpu", "cuda0", "chosen")
+    );
+    assert_eq!(e.fallback, None);
+    assert!(f.note(&json!({"fallback": {"from": "gpu", "reason": "device lost"}})));
+    assert_eq!(
+        embedder_of(&f).and_then(|e| e.fallback).as_deref(),
+        Some("device lost")
+    );
+    assert!(f.note(&json!({"ready": {"device": "cpu", "name": "cpu", "why": "no gpu"}})));
+    assert_eq!(embedder_of(&f).unwrap().fallback, None);
 }
 
 /// A line that is about no fact of the worker is not taken (the reply lines are the call's).

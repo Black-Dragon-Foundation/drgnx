@@ -1,0 +1,5 @@
+{"scenario": "basics/status-has-no-embedder-before-a-worker", "requires": ["v1"], "doc": "status.embedder is the built-in embedder's device with no project open (the start page). A hub that has started no worker names none: the key is absent, never a guess. The device and the CPU-path reason of a worker that said ready are the pure test ratatoskr/tests/search_states.rs (no GPU worker runs in a conformance hub)."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"pid": "$PID(h)", "embedder": "$absent"}}}

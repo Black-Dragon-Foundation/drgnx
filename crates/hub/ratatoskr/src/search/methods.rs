@@ -559,6 +559,11 @@ impl Hub {
             .collect()
     }
 
+    /// `status.embedder`: the built-in worker's device, from the worker's own facts (the facts `search/status` reads).
+    pub fn embedder(&self) -> Option<runstav::methods::hub::EmbedderStatus> {
+        embedder_of(&self.search.get()?.worker_facts()?)
+    }
+
     /// The built-in model's worker, once its install row says it is installed.
     pub async fn builtin(&self) -> Option<Arc<WorkerEmbedder>> {
         self.search.get()?.builtin().await
@@ -2625,19 +2630,38 @@ fn tier2_name(t: &Tier2) -> &'static str {
     }
 }
 
+fn text_of(v: &Value, k: &str) -> Option<String> {
+    v.get(k).and_then(Value::as_str).map(str::to_string)
+}
+
+/// The device the worker said it runs on (its `ready` line): the one reading of it, for `search/status` and `status`.
+fn device_of(f: &muninn::search::worker::WorkerFacts) -> Option<w::Device> {
+    f.ready.as_ref().map(|r| w::Device {
+        kind: text_of(r, "device").unwrap_or_default(),
+        name: text_of(r, "name").unwrap_or_default(),
+        why: text_of(r, "why").unwrap_or_default(),
+    })
+}
+
+/// `status.embedder`: the built-in worker's device and its CPU-path reason, from the worker's facts; none until the
+/// worker has said `ready`.
+pub fn embedder_of(
+    f: &muninn::search::worker::WorkerFacts,
+) -> Option<runstav::methods::hub::EmbedderStatus> {
+    Some(runstav::methods::hub::EmbedderStatus {
+        device: device_of(f)?,
+        fallback: f.fallback.as_ref().and_then(|v| text_of(v, "reason")),
+    })
+}
+
 fn worker_status(b: Option<&WorkerEmbedder>) -> w::WorkerStatus {
     let Some(b) = b else {
         return w::WorkerStatus::default();
     };
     let f = b.facts();
-    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     w::WorkerStatus {
-        device: f.ready.as_ref().map(|r| w::Device {
-            kind: text(r, "device").unwrap_or_default(),
-            name: text(r, "name").unwrap_or_default(),
-            why: text(r, "why").unwrap_or_default(),
-        }),
-        fallback: f.fallback.as_ref().and_then(|v| text(v, "reason")),
+        device: device_of(&f),
+        fallback: f.fallback.as_ref().and_then(|v| text_of(v, "reason")),
         spawns: f.spawns,
         crashes: f.crashes,
     }

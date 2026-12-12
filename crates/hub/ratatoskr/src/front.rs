@@ -532,6 +532,7 @@ impl Front {
             watch: Some(self.search.watch_status()),
             pressure: self.pressure_status(),
             degraded: self.degraded_status(),
+            embedder: self.search.embedder(),
         }
     }
 
