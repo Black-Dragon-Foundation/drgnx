@@ -185,6 +185,8 @@ impl Root {
         ] {
             vars.insert(k.into(), v);
         }
+        // a panic of the hub names its site in the hub's log; a row's own value wins
+        vars.insert("RUST_BACKTRACE".into(), "1".into());
         vars.extend(extra);
         vars
     }

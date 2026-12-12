@@ -5450,8 +5450,10 @@ reaches jobs already waiting. The method is the user's connection only, except r
 default on) keeps every job off this machine: `Queue::local_refusal` refuses it first with `WaitReason::JobsOff` and
 `Class::NeedsUser("ratatoskr runner switch --jobs on")`, no input is built or copied here (`cost_on`'s machines,
 `make_inputs`'s held jobs), and a job whose only other refusals are not transient waits with no deadline
-(`Why::awaits_switch`). Its one writer is `Queue::switches_in`, which keeps the word in the `local_switch` row of
-`jobs.db` (`Store::put_local_jobs`); `Queue::over` reads it back at the open, before the owner starts. The editor's own
+(`Why::awaits_switch`). Its one writer is `Queue::switches_in`, which keeps each of the four switches (`jobs`,
+`battery-ok`, `heavy-until`, `max-job-mib`) in its `local_switch` row of `jobs.db` (`Store::put_local_switch`; a switch at
+its default has no row), in the turn that sets it. The store is the truth: the local runner's atomics are what admission
+reads. `Queue::over` reads the rows back at the open (`Store::boot_switches`), before the owner starts. The editor's own
 servers (`Queue::serve_in`, never placed) are not jobs for this switch.
 
 **The graph** (`leidangr::runners::graph`, migration 19 `graph_event`). `graph::build(Facts)` is pure: `Queue::graph_facts`

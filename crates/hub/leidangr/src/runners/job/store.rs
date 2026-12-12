@@ -239,12 +239,12 @@ pub fn file_beside(exec_root: &Path) -> std::path::PathBuf {
 }
 
 /// What a start finds in the file and nothing else needs to read again: the allow-lists, the opt-in features, this
-/// machine's `jobs` switch and the attempts, as the file held them.
+/// machine's switches and the attempts, as the file held them.
 pub(super) struct Boot {
     pub allow: Vec<super::tables::AllowRow>,
     pub features: Vec<(String, Vec<String>)>,
-    /// This machine takes jobs (the switch `runner switch --jobs`; on unless the file says off).
-    pub jobs_on: bool,
+    /// This machine's switches (`runner switch`; each at its default unless the file has its row).
+    pub switches: super::tables::LocalSwitches,
     pub attempts: Vec<(String, u32, Attempt)>,
 }
 
@@ -253,7 +253,7 @@ impl Default for Boot {
         Boot {
             allow: vec![],
             features: vec![],
-            jobs_on: true,
+            switches: Default::default(),
             attempts: vec![],
         }
     }
@@ -798,9 +798,9 @@ impl Store {
         self.boot.features.clone()
     }
 
-    /// Whether this machine took jobs when the file was opened (the switch `runner switch --jobs`).
-    pub(in crate::runners) fn boot_jobs_on(&self) -> bool {
-        self.boot.jobs_on
+    /// This machine's switches when the file was opened (`runner switch`).
+    pub(in crate::runners) fn boot_switches(&self) -> super::tables::LocalSwitches {
+        self.boot.switches
     }
 
     /// Every attempt kept at the open, by job and number.
