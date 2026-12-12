@@ -280,6 +280,15 @@ document over models. A script's patch is applied at once; a component's waits f
 (`Editor::apply_queued_patches`). Types are the extension's own (`<extension>.<type>`). `sattr::editor::UiSurface` is
 what the editor's owner of the UI implements.
 
+## The window bench
+
+The bench driver `app/benches/ui/ui_scene.rs` runs the real editor against `ritari` (the test compositor) and a scene file
+from `app/benches/ui/scenes/`. A line of a scene is a `ritari` control command (an object with `cmd`, sent as it is) or one
+of four steps of the driver: `{"wait_frames": N}`, `{"repeat": N, "every_frames": 1, "do": [...]}`,
+`{"measure": "wakeups", "secs": S}` and `{"expect": {"measure": "wakeups", "at_most": N}}`. A line that starts with `#` is a
+note. `ui_idle` holds the editor's wakeups at 0 while it is focused, unfocused and hidden; `ui_scroll_120` scrolls the
+Explorer of a 100,000-file project for 600 frames. The driver counts frames from `ritari`'s commit log and never sleeps.
+
 ## The document host
 
 A dock or a pane shows a view with `ui.embed(name)` (Rust: `Ui::embed`). It builds the blocks of the document `name` at
