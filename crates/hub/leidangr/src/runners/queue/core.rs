@@ -623,8 +623,11 @@ impl Core {
         &self,
         spec: &JobSpec,
         machine: &str,
-        _os: forseti::Os,
+        os: forseti::Os,
     ) -> Option<u64> {
+        if os != forseti::Os::Linux {
+            return None;
+        }
         let rows = self.history_of(&forseti::history_key(spec));
         forseti::history::cpu_limit_s(&rows, &|r: &HistRow| r.machine == machine)
     }

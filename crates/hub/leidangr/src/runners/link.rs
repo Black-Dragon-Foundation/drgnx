@@ -98,9 +98,38 @@ pub fn lost_text(why: &str, seen: &LinkSeen) -> String {
 /// What the processes of a link's transport do: each process under PROC_ROOT (`/proc`) whose command line holds NEEDLE (the
 /// master's control socket, which every ssh process of the link names) as `pid N state S, wchan W`, joined by `; `. None
 /// when there is none, or where PROC_ROOT is not read (not Linux). Blocking: the loss reads it on a blocking class.
-/// Stub: reads nothing.
-pub fn transport_state(_b: &saman::Blocking, _proc_root: &Path, _needle: &str) -> Option<String> {
-    None
+pub fn transport_state(b: &saman::Blocking, proc_root: &Path, needle: &str) -> Option<String> {
+    let mut pids: Vec<u64> = eitri::fs::read_dir(b, proc_root)
+        .ok()?
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+        .collect();
+    pids.sort_unstable();
+    let lines: Vec<String> = pids
+        .into_iter()
+        .filter_map(|pid| {
+            let dir = proc_root.join(pid.to_string());
+            let argv = eitri::fs::read(b, dir.join("cmdline")).ok()?;
+            if !String::from_utf8_lossy(&argv)
+                .replace('\0', " ")
+                .contains(needle)
+            {
+                return None;
+            }
+            let status = eitri::fs::read_to_string(b, dir.join("status")).unwrap_or_default();
+            let state = status
+                .lines()
+                .find_map(|l| l.strip_prefix("State:"))
+                .map_or("unknown", str::trim);
+            let wchan = eitri::fs::read_to_string(b, dir.join("wchan")).unwrap_or_default();
+            let wchan = wchan.trim();
+            Some(if wchan.is_empty() || wchan == "0" {
+                format!("pid {pid} state {state}")
+            } else {
+                format!("pid {pid} state {state}, wchan {wchan}")
+            })
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("; "))
 }
 
 /// What the reader and the pump of one link measure for [`lost_text`]: written by them, read once, at the loss.

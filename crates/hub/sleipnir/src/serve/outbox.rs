@@ -41,13 +41,30 @@ pub struct Stamps {
 
 impl Stamps {
     /// The `at_ms` of the chunk of LEN bytes read at OFFSET at NOW: the time of the first read of the bytes at OFFSET,
-    /// else NOW (and then NOW is kept for the bytes from OFFSET on). Stub: always NOW.
-    pub fn at(&mut self, _offset: u64, _len: u64, now: u64) -> u64 {
-        now
+    /// else NOW (and NOW is kept for the bytes of the chunk that were not read before).
+    pub fn at(&mut self, offset: u64, len: u64, now: u64) -> u64 {
+        let end = offset.saturating_add(len);
+        let first = self
+            .parts
+            .iter()
+            .find(|p| p.0 <= offset && offset < p.1)
+            .map(|p| p.2);
+        // the chunk's bytes past the parts that are kept were never read: they are read now
+        let mut reach = offset;
+        while let Some(p) = self.parts.iter().find(|p| p.0 <= reach && reach < p.1) {
+            reach = p.1;
+        }
+        if reach < end {
+            self.parts.push((reach, end, now));
+            self.parts.sort_unstable();
+        }
+        first.unwrap_or(now)
     }
 
-    /// The hub holds the log up to UPTO: what lies before it is forgotten. Stub: forgets nothing.
-    pub fn acked(&mut self, _upto: u64) {}
+    /// The hub holds the log up to UPTO: what lies before it is forgotten.
+    pub fn acked(&mut self, upto: u64) {
+        self.parts.retain(|p| p.1 > upto);
+    }
 
     /// How many parts are kept.
     pub fn len(&self) -> usize {
