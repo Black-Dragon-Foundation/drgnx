@@ -7,10 +7,12 @@
 
 use crate::support;
 
+use erindi::{Hub as Link, Opts};
 use rmcp::model::{
     CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation, ProtocolVersion,
 };
 use rmcp::{ClientLifecycleMode, ClientServiceExt};
+use runstav::methods::search::StatusAnswer;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use support::{Client, FAILED_AFTER, Hub, Root};
@@ -91,6 +93,53 @@ fn ready(b: &saman::Blocking, root: &Root) -> (Hub, Client) {
 fn call(c: &mut Client, id: u64, method: &str, params: Value) -> Value {
     c.send(json!({"id": id, "method": method, "params": params}));
     c.answer(id).0
+}
+
+/// Until the base pass of the project at PROJ has landed in the index. The first answer after a hub starts waits for the
+/// pass at most the gate's wait (2 s) and then answers from the stored rows, naming `base-pass` as its lag: that is the
+/// design, and how long the pass takes is the machine's. The index publishes each snapshot it makes as a change of the
+/// bus store `hrafn/<id>`; this follows that store, and each change is one look at the gate's own word (`fresh.view.lags`).
+/// It returns at the first answer that names no `base-pass`; the test then asks once and asserts the whole answer.
+async fn base_pass_done(b: &saman::Blocking, root: &Root, proj: &Path) {
+    let link = Link::open_at(
+        root.socket(b),
+        Opts::default(),
+        &saman::Handle::current().unwrap(),
+    );
+    skuld::wait_until_async("the link is ready", FAILED_AFTER.as_secs(), || async {
+        link.state().is_ready().then_some(())
+    })
+    .await;
+    let call_in = std::time::Duration::from_secs(30);
+    // the first read opens the index and names it
+    let first: StatusAnswer = link
+        .call("search/status", &json!({ "root": proj }), call_in)
+        .await
+        .unwrap();
+    let store = format!("hrafn/{}", first.id);
+    let changes = std::cell::RefCell::new(link.follow(&[store.as_str()]));
+    loop {
+        let a: Value = link
+            .call(
+                "search/symbols",
+                &json!({"root": proj, "name": "make_widget"}),
+                call_in,
+            )
+            .await
+            .unwrap();
+        let lagging = a["fresh"]["view"]["lags"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|l| l["why"] == "base-pass"));
+        if !lagging {
+            return;
+        }
+        skuld::wait_until_async(
+            "the index's next change",
+            FAILED_AFTER.as_secs(),
+            || async { changes.borrow_mut().try_recv().ok() },
+        )
+        .await;
+    }
 }
 
 macro_rules! mcp_on {
@@ -257,6 +306,9 @@ fn symbols_and_outline_answer_from_the_index() {
         let root = Root::new(b);
         let (proj, _wt) = project(b, &root, "proj");
         let (hub, mut c) = ready(b, &root);
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(base_pass_done(b, &root, &proj));
         let a = call(
             &mut c,
             1,
@@ -644,6 +696,7 @@ fn symbols_takes_a_list_of_names() {
         settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
         let (proj, _wt) = project(b, &root, "proj");
         let (hub, mut c) = ready(b, &root);
+        base_pass_done(b, &root, &proj).await;
         let a = call(
             &mut c,
             1,
