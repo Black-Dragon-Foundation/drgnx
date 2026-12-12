@@ -130,6 +130,52 @@ fn the_root_is_listed_with_a_watch_and_a_change_lists_it_again(b) {
     (stub, app, rt)
 }
 
+fn the_head_says_when_the_hub_is_away_and_when_it_is_back(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    // no hub listens at the socket: the link fails to dial, and the head says why
+    let mut app = app_at(b, &rt, dir.path(), dir.path().join("none.sock"));
+    app.open_path(b, &root).unwrap();
+    rt.block_on(async {
+        stund::timeout(std::time::Duration::from_secs(10), async {
+            while app.explorer_head().away.is_empty() {
+                woken(&app).await;
+                app.poll_hub_told(b).unwrap();
+            }
+        })
+        .await
+        .expect("the head never said that the hub is away");
+    });
+    let head = app.explorer_head();
+    assert_eq!(head.away, "Hub not connected: no hub is running.");
+    assert_eq!(head.title, "proj");
+    (app, rt)
+}
+
+fn typing_filters_the_rows_the_hub_listed(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    stub.answer("explorer/list", listing(&["gateway.rs", "frame.rs"]));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    app.open_path(b, &root).unwrap();
+    rt.block_on(told(b, &mut app, is_listed));
+    assert_eq!(lines(&mut app), ["  gateway.rs", "  frame.rs"]);
+    assert_eq!(app.explorer_filter("gate"), Changed::Redraw);
+    assert_eq!(lines(&mut app), ["  gateway.rs"]);
+    let head = app.explorer_head();
+    assert_eq!((head.found, head.of, head.filter.as_str()), (1, 2, "gate"));
+    assert_eq!(app.explorer_filter(""), Changed::Redraw);
+    assert_eq!(lines(&mut app), ["  gateway.rs", "  frame.rs"]);
+    (stub, app, rt)
+}
+
 fn a_folder_the_hub_cannot_read_shows_why_in_the_rows(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

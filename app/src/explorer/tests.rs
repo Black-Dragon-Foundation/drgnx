@@ -89,7 +89,7 @@ fn the_root_is_asked_for_at_once() {
     x.sync(&mut e);
     assert_eq!(
         x.shown(&mut e).iter().map(File::line).collect::<Vec<_>>(),
-        ["  Loading"]
+        ["  Loading", "  Loading", "  Loading"]
     );
 }
 
@@ -201,8 +201,9 @@ fn an_empty_folder_says_so() {
     let mut g = Fix::new(&[]);
     assert_eq!(
         g.lines(),
-        ["  This folder is empty. New file, or open another folder."]
+        ["  This folder is empty. Make the first file here, or open another folder."]
     );
+    assert_eq!(g.x.shown(&mut g.e)[0].kind, "empty");
 }
 
 #[test]
@@ -250,7 +251,141 @@ fn a_listing_with_more_entries_than_it_holds_says_how_many_are_left() {
         Ok((vec![item("a", false), item("b", false)], 5)),
     );
     f.x.sync(&mut f.e);
-    assert_eq!(f.lines(), ["  a", "  b", "  3 more. Filter to find one."]);
+    assert_eq!(
+        f.lines(),
+        ["  a", "  b", "  3 more. Filter to find one or show all."]
+    );
+}
+
+#[test]
+fn typing_filters_the_rows_and_opens_the_folders_that_hold_a_match() {
+    let mut f = Fix::new(&[
+        ("src", true),
+        ("docs", true),
+        ("gate.md", false),
+        ("README.md", false),
+    ]);
+    for (dir, entries) in [
+        ("src", [("gateway.rs", false), ("frame.rs", false)]),
+        ("docs", [("gate-order.md", false), ("x.md", false)]),
+    ] {
+        let d = f.row(dir);
+        f.run("file.preview", &[d.erase()]);
+        f.give(&[dir], &entries);
+    }
+    // docs closes again: its listing is kept
+    let docs = f.row("docs");
+    f.run("file.preview", &[docs.erase()]);
+    assert_eq!(f.x.counts(), (6, 6));
+    f.x.set_filter("gate");
+    f.x.sync(&mut f.e);
+    // a folder that holds a match shows open, one that holds none leaves; a file that does not match leaves
+    assert_eq!(
+        f.lines(),
+        [
+            "v src",
+            "    gateway.rs",
+            "v docs",
+            "    gate-order.md",
+            "  gate.md"
+        ]
+    );
+    assert_eq!(f.x.counts(), (3, 6));
+    let head = f.x.head_now_value();
+    assert_eq!((head.found, head.of, head.filtering), (3, 6, true));
+    // Esc is the empty text: every row is back, and docs is closed again
+    f.x.set_filter("");
+    f.x.sync(&mut f.e);
+    assert_eq!(
+        f.lines(),
+        [
+            "v src",
+            "    gateway.rs",
+            "    frame.rs",
+            "> docs",
+            "  gate.md",
+            "  README.md"
+        ]
+    );
+    assert!(!f.x.head_now_value().filtering);
+}
+
+#[test]
+fn the_changed_chip_shows_only_changed_files_and_their_folders() {
+    let mut f = Fix::new(&[]);
+    let mut d = item("d", true);
+    d.git = "added".into();
+    let mut m = item("m.rs", false);
+    m.git = "modified".into();
+    let mut ign = item("target", true);
+    ign.git = "ignored".into();
+    let all = vec![d, item("e", true), ign, m, item("n.rs", false)];
+    f.x.listed(PathBuf::from(ROOT), Ok((all, 5)));
+    f.x.sync(&mut f.e);
+    assert_eq!(f.lines().len(), 5);
+    f.x.toggle_changed();
+    f.x.sync(&mut f.e);
+    assert_eq!(f.lines(), ["> d  A", "  m.rs  M"]);
+    assert!(f.x.head_now_value().changed_on);
+    f.x.toggle_changed();
+    f.x.sync(&mut f.e);
+    assert_eq!(f.lines().len(), 5);
+    assert!(!f.x.head_now_value().changed_on);
+}
+
+#[test]
+fn show_all_asks_for_the_whole_folder_and_the_note_goes() {
+    let mut f = Fix::new(&[]);
+    f.x.take_wants();
+    f.x.listed(
+        PathBuf::from(ROOT),
+        Ok((vec![item("a", false), item("b", false)], 4)),
+    );
+    f.x.sync(&mut f.e);
+    let note = f.x.shown(&mut f.e)[2].clone();
+    assert_eq!(note.kind, "more");
+    assert_eq!(note.line(), "  2 more. Filter to find one or show all.");
+    // the note's own command: the folder shows whole, and is asked for again
+    f.x.show_all(PathBuf::from(ROOT));
+    assert!(f.x.all().contains(Path::new(ROOT)));
+    assert_eq!(f.x.take_wants(), vec![Want::List(PathBuf::from(ROOT))]);
+    let whole = ["a", "b", "c", "d"].map(|n| item(n, false)).to_vec();
+    f.x.listed(PathBuf::from(ROOT), Ok((whole, 4)));
+    f.x.sync(&mut f.e);
+    assert_eq!(f.lines(), ["  a", "  b", "  c", "  d"]);
+}
+
+#[test]
+fn the_first_listing_is_skeleton_bars_and_the_head_says_so() {
+    let mut e = engine();
+    let x = Explorer::new(&mut e, PathBuf::from(ROOT));
+    x.sync(&mut e);
+    let rows = x.shown(&mut e);
+    let kinds: Vec<&str> = rows.iter().map(|r| r.kind.as_str()).collect();
+    assert_eq!(kinds, ["skeleton"; 3]);
+    assert_eq!(
+        rows.iter().map(|r| r.bar).collect::<Vec<_>>(),
+        [92, 120, 74]
+    );
+    assert!(x.head_now_value().listing);
+    let f = Fix::new(&[("a", false)]);
+    assert!(!f.x.head_now_value().listing);
+}
+
+#[test]
+fn the_head_follows_the_hub() {
+    let mut f = Fix::new(&[("a", false)]);
+    assert_eq!(f.x.head_now_value().away, "");
+    f.x.set_away("Hub not connected: no hub is running.");
+    assert!(f.x.sync(&mut f.e), "a new head is a change to draw");
+    assert_eq!(
+        f.e.pull(f.x.head_now).away,
+        "Hub not connected: no hub is running."
+    );
+    f.x.set_away("");
+    assert!(f.x.sync(&mut f.e));
+    assert_eq!(f.e.pull(f.x.head_now).away, "");
+    assert!(!f.x.sync(&mut f.e), "nothing changed, nothing to draw");
 }
 
 #[test]

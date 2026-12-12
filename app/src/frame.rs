@@ -551,6 +551,7 @@ impl App {
                     if let Some(l) = &self.link {
                         shown |= self.hub_state.set(&mut self.engine, l.hub().state());
                     }
+                    shown |= self.explorer_away();
                 }
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
                     shown |= self.explorer_told(m);

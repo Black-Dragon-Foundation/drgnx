@@ -22,6 +22,7 @@
 
 use crate::frame::{App, Changed};
 use crate::link::{Link, Msg};
+use crate::views::Head;
 use runstav::methods::explorer::{ListAnswer, Mark};
 use serde_json::json;
 use std::cell::RefCell;
@@ -67,6 +68,8 @@ tafl::model! {
         pub git_age: String,
         /// For a note: `info`, `warn` or `error`, which the row's icon and colour follow; empty for a file or folder.
         pub tone: String,
+        /// For a skeleton row: the width of its bar, logical px.
+        pub bar: u32,
     }
 }
 
@@ -87,6 +90,7 @@ impl File {
             errors: 0,
             git_age: String::new(),
             tone: String::new(),
+            bar: 0,
         }
     }
 
@@ -312,6 +316,10 @@ pub enum Intent {
         from: PathBuf,
         into: PathBuf,
     },
+    /// Make a new file in the folder DIR.
+    New(PathBuf),
+    /// Choose a folder to open as the project.
+    OpenFolder,
 }
 
 /// What a typed command wrote to the outbox: the objects it ran on.
@@ -339,6 +347,17 @@ pub struct Explorer {
     list: List<File>,
     shown: Formula<Shown>,
     slab: tafl::SlabId,
+    /// The head of the card: what the chips, the filter field and the hub-away note show.
+    head: Obj<Head>,
+    head_now: Formula<Head>,
+    /// The text typed to filter, whether the field shows, and the "Changed" chip.
+    filter: String,
+    filtering: bool,
+    changed_only: bool,
+    /// The folders the user asked to see whole, past the first window.
+    all: BTreeSet<PathBuf>,
+    /// Why the hub is away ([`crate::views::away_text`]); empty when it is not.
+    away: String,
 }
 
 impl Explorer {
@@ -356,7 +375,31 @@ impl Explorer {
                 .map(|o| (o, o.get(r)))
                 .collect::<Shown>()
         });
+        let title = root
+            .file_name()
+            .map_or_else(|| root.to_string_lossy(), |n| n.to_string_lossy())
+            .into_owned();
+        let head = e.write(Origin::Model, |w| {
+            w.insert(Head {
+                title,
+                listing: true,
+                away: String::new(),
+                changed_on: false,
+                filtering: false,
+                filter: String::new(),
+                found: 0,
+                of: 0,
+            })
+        });
+        let head_now = e.formula(slab, Stage::Formula, move |r| head.get(r));
         let mut me = Explorer {
+            head,
+            head_now,
+            filter: String::new(),
+            filtering: false,
+            changed_only: false,
+            all: BTreeSet::new(),
+            away: String::new(),
             root: root.clone(),
             open: BTreeSet::from([root.clone()]),
             kept: VecDeque::new(),
@@ -386,9 +429,50 @@ impl Explorer {
         self.list
     }
 
-    /// The arguments of the `explorer` document.
+    /// The arguments of the `explorer` document: the head, then the rows.
     pub fn args(&self) -> mynd::Args {
-        mynd::Args::new().with_list(self.list)
+        mynd::Args::new().with_obj(self.head).with_list(self.list)
+    }
+
+    /// The head object (what the card's title row and notes read).
+    pub fn head(&self) -> Obj<Head> {
+        self.head
+    }
+
+    /// The text of the filter field, and whether the field shows.
+    pub fn filter(&self) -> (&str, bool) {
+        (&self.filter, self.filtering)
+    }
+
+    /// The user types QUERY to filter (Esc is the empty text, which also ends the field). The field shows while it holds
+    /// text or was started ([`Explorer::start_filter`]).
+    pub fn set_filter(&mut self, _query: &str) {}
+
+    /// The filter field shows (the button, or typing in the tree).
+    pub fn start_filter(&mut self) {}
+
+    /// The "Changed" chip: only changed files and their folders, or all.
+    pub fn toggle_changed(&mut self) {}
+
+    /// The "Changed" chip is on.
+    pub fn changed_only(&self) -> bool {
+        self.changed_only
+    }
+
+    /// The folder DIR shows whole, not the first window of it: it is listed again with the whole listing asked for.
+    pub fn show_all(&mut self, _dir: PathBuf) {}
+
+    /// The folders that show whole.
+    pub fn all(&self) -> &BTreeSet<PathBuf> {
+        &self.all
+    }
+
+    /// Why the hub is away, as [`crate::views::away_text`] says it (empty: it is not).
+    pub fn set_away(&mut self, _text: &str) {}
+
+    /// The rows that match the filter and the rows there are: the file rows of the folders listed, no more.
+    pub fn counts(&self) -> (u32, u32) {
+        (0, 0)
     }
 
     /// The folder's state, for a test or a status line.
@@ -422,10 +506,14 @@ impl Explorer {
                 .push(Raised::Move(from.erase(), into.erase()));
             Ok(())
         });
+        docs.present::<Head>();
         docs.register("explorer", |ui, a| {
-            let rows = a.list::<File>(0)?;
-            ui.list(rows, |ui, f| {
-                ui.show(f);
+            let (head, rows) = (a.obj::<Head>(0)?, a.list::<File>(1)?);
+            ui.column(move |ui| {
+                ui.show(head);
+                ui.list(rows, |ui, f| {
+                    ui.show(f);
+                });
             });
             Ok(())
         });
@@ -658,10 +746,15 @@ impl Explorer {
 
     /// The one writer of the list: it holds [`Explorer::plan`] after this. True when it changed.
     pub fn sync(&self, e: &mut Engine) -> bool {
+        let head = self.head_now_value();
+        let head_changed = e.pull(self.head_now) != head;
+        if head_changed {
+            e.write(Origin::Model, |w| self.head.update(w, |m| *m = head));
+        }
         let want = self.plan();
         let have = e.pull(self.shown);
         if have.iter().map(|(_, f)| f).eq(want.iter()) {
-            return false;
+            return head_changed;
         }
         let held: Vec<(u64, Obj<File>)> = have.iter().map(|(o, f)| (f.id, *o)).collect();
         e.write(Origin::Model, |w| {
@@ -678,6 +771,25 @@ impl Explorer {
             crate::models::order(w, self.list, &held, &objs);
         });
         true
+    }
+
+    /// What the head holds now: the project's name, the chips, the filter and its count, the hub-away note.
+    fn head_now_value(&self) -> Head {
+        let (found, of) = self.counts();
+        Head {
+            title: self
+                .root
+                .file_name()
+                .map_or_else(|| self.root.to_string_lossy(), |n| n.to_string_lossy())
+                .into_owned(),
+            listing: matches!(self.listed.get(&self.root), None | Some(Listed::Loading)),
+            away: self.away.clone(),
+            changed_on: self.changed_only,
+            filtering: self.filtering || !self.filter.is_empty(),
+            filter: self.filter.clone(),
+            found,
+            of,
+        }
     }
 
     /// The rows of the list now (what a document reads), for a test.
@@ -863,6 +975,26 @@ impl App {
     /// The project's Explorer, to read.
     pub fn explorer(&self) -> Option<&Explorer> {
         self.explorer.as_ref()
+    }
+
+    /// The Explorer's head now: what the card's title row, chips, filter field and notes show.
+    pub fn explorer_head(&mut self) -> Head {
+        self.explorer
+            .as_ref()
+            .map(|x| self.engine.pull(x.head_now))
+            .unwrap_or_default()
+    }
+
+    /// The user types QUERY to filter the Explorer (Esc is the empty text). The key routing is the focus's; this is what it
+    /// calls.
+    pub fn explorer_filter(&mut self, _query: &str) -> Changed {
+        Changed::Nothing
+    }
+
+    /// The hub link's state is the Explorer's away note ([`crate::views::away_text`]), written through when the link says
+    /// its state changed. True when the head changed.
+    pub(crate) fn explorer_away(&mut self) -> bool {
+        false
     }
 
     /// What the file commands asked since the last call.

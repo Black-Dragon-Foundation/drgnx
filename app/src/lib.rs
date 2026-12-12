@@ -24,6 +24,7 @@ pub mod scene;
 pub mod self_check;
 pub mod settings;
 pub mod trace;
+pub mod views;
 pub mod workbench;
 pub mod zoom;
 
