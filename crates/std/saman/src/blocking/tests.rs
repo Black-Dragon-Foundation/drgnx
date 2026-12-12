@@ -35,6 +35,33 @@ fn hold(class: &'static Class) -> (mpsc::Sender<()>, crate::Task<villa::Result<(
     (release, task)
 }
 
+// a running call is listed with its class, its task and its thread, until it ends: the stacks dump names a thread in the
+// disk wait by it
+#[test]
+fn a_running_call_is_listed_with_its_class_and_task() {
+    static LISTED: Class = Class::new("test-listed", 1, 4);
+    crate::block_on_current(async move {
+        let (release, held) = hold(&LISTED);
+        assert!(
+            reached(|| LISTED.now().running == 1).await.is_ok(),
+            "the call holds its thread"
+        );
+        let mine: Vec<Call> = calls()
+            .into_iter()
+            .filter(|c| c.class == "test-listed")
+            .collect();
+        assert_eq!(mine.len(), 1, "{mine:?}");
+        assert_eq!(mine[0].task, "test-hold");
+        assert!(mine[0].tid > 0, "{mine:?}");
+        drop(release);
+        assert!(held.await.is_ok());
+        assert!(
+            calls().into_iter().all(|c| c.class != "test-listed"),
+            "an ended call is not listed"
+        );
+    });
+}
+
 // a class whose threads are all held does not slow another class: its call runs at once
 #[test]
 fn a_full_class_does_not_block_another_class() {

@@ -206,6 +206,16 @@ pub fn workers_lines(rows: &[(String, i64, String, u128)]) -> String {
         .join("\n")
 }
 
+/// The thread list's lines: for each thread (kernel id, name, kernel state), and under one in the disk wait (state `D`) the
+/// blocking call it runs, from [`saman::blocking::calls`] (stub: no call is named).
+pub fn threads_lines(rows: &[(i64, String, String)], _calls: &[saman::blocking::Call]) -> String {
+    let mut out = format!("{} threads\n", rows.len());
+    for (tid, name, kernel) in rows {
+        out.push_str(&format!("{tid} {name}: {kernel}\n"));
+    }
+    out
+}
+
 fn threads_text(b: &saman::Blocking) -> String {
     if !cfg!(target_os = "linux") {
         return "the thread list is read from /proc: Linux only".into();

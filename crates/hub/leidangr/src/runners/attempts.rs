@@ -66,6 +66,19 @@ impl AttemptState {
     }
 }
 
+/// Why the hub ended an attempt that no verdict came for: a typed reason, kept with the attempt (never free text).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EndWhy {
+    /// The runner's `hello-ok` does not name an attempt the hub holds open: "the runner does not know it".
+    RunnerDoesNotKnowIt,
+    /// No frame came past the attempt's wall maximum, and the runner did not answer the hub's one ask: "no word past its
+    /// wall maximum".
+    NoWordPastWallMax,
+}
+
+/// How long the runner has to answer the hub's one ask after an attempt's wall maximum, in seconds.
+pub const ASK_WAIT_S: u64 = 60;
+
 /// An attempt as a runner's `hello-ok` lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
@@ -140,6 +153,10 @@ pub enum Event {
     Preempting { runner: String },
     /// The hub started again with these attempts from its database: every open one is detached.
     HubRestarted,
+    /// The clock reached NOW: an open attempt with no frame past its wall maximum ([`Attempt::box_s`]) is asked once (an
+    /// `attach`, which its runner answers with its state), and ended with [`EndWhy::NoWordPastWallMax`] when
+    /// [`ASK_WAIT_S`] more pass with no frame.
+    Tick,
     /// The user stopped JOB.
     Cancel { job: String },
     /// JOB leaves its runner for REASON (the user restarted it on another machine, [`MOVED`]; or a whole-machine
@@ -194,6 +211,15 @@ pub struct Attempt {
     /// or a restarted hub learns it again from the runner's `hello-ok`.
     #[serde(skip)]
     pub held: bool,
+    /// Why the hub ended it without a verdict (none: it did not, or its runner said so).
+    #[serde(default)]
+    pub why: Option<EndWhy>,
+    /// When a frame about it last came, or the hub started again (seconds). Never kept.
+    #[serde(skip)]
+    pub heard: u64,
+    /// When the hub asked its runner past its wall maximum (once). Never kept.
+    #[serde(skip)]
+    pub asked: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -249,6 +275,9 @@ impl Core {
                         log_offset: 0,
                         box_s: 0,
                         held: false,
+                        why: None,
+                        heard: now,
+                        asked: None,
                     },
                 );
                 let cancelled = self.jobs.get(&job).is_some_and(|j| j.cancelled);
@@ -391,6 +420,8 @@ impl Core {
                     self.end(&key, PREEMPTED, &mut out);
                 }
             }
+            // stub: nothing is asked and nothing ends
+            Event::Tick => {}
             Event::Cancel { job } => {
                 let Some(row) = self.jobs.get_mut(&job) else {
                     return out;
@@ -916,6 +947,181 @@ mod tests {
         Effect::Requeue {
             job: "j1".into(),
             reason: RUNNER_LOST.into(),
+        }
+    }
+
+    // [D] pure: a hello that does not name an attempt the hub holds open ends it with the typed reason "the runner does
+    // not know it": requeued when its job restarts, lost when it does not
+    #[test]
+    fn a_hello_that_lacks_an_open_attempt_ends_it_with_a_typed_reason() {
+        for restartable in [true, false] {
+            let mut c = running(600, restartable);
+            hello(&mut c, vec![]);
+            let a = c.attempt("j1", 1).expect("attempt 1");
+            assert_eq!(
+                a.state,
+                if restartable {
+                    AttemptState::Requeued
+                } else {
+                    AttemptState::Lost
+                }
+            );
+            assert_eq!(a.why, Some(EndWhy::RunnerDoesNotKnowIt));
+        }
+        // an attempt it does name keeps no reason
+        let mut c = running(600, true);
+        hello(&mut c, listed(ListedState::Running));
+        assert_eq!(c.attempt("j1", 1).expect("attempt 1").why, None);
+    }
+
+    /// j1's attempt 1, running, offered with a wall maximum of 600 s; the last frame came at 100.
+    fn boxed_running(restartable: bool) -> Core {
+        let mut c = running(600, restartable);
+        c.boxed(&r1(), 600);
+        c
+    }
+
+    // [D] pure: past its wall maximum with no frame, the hub asks its runner once (an `attach`, which the runner answers
+    // with its state); a frame answers; with none, 60 s later the attempt ends "no word past its wall maximum"
+    #[test]
+    fn an_attempt_silent_past_its_wall_maximum_is_asked_once_and_then_ended() {
+        let mut c = boxed_running(true);
+        assert_eq!(c.step(700, Event::Tick), [], "not past the maximum yet");
+        let ask = Effect::ResumeLog {
+            job: "j1".into(),
+            attempt: 1,
+            offset: 7,
+        };
+        assert_eq!(c.step(701, Event::Tick), [ask.clone()], "asked");
+        assert_eq!(c.step(702, Event::Tick), [], "asked once");
+        assert_eq!(state(&c), AttemptState::Running);
+        // no word after the wait: ended, with its reason, back to the queue
+        assert_eq!(c.step(701 + ASK_WAIT_S - 1, Event::Tick), []);
+        let e = c.step(701 + ASK_WAIT_S, Event::Tick);
+        assert_eq!(e, [requeue_for(EndWhy::NoWordPastWallMax)]);
+        let a = c.attempt("j1", 1).expect("attempt 1");
+        assert_eq!(a.state, AttemptState::Requeued);
+        assert_eq!(a.why, Some(EndWhy::NoWordPastWallMax));
+        // a frame after the ask is the answer: it is asked again only past a new silence
+        let mut c = boxed_running(true);
+        assert_eq!(c.step(701, Event::Tick), [ask]);
+        c.step(
+            710,
+            Event::FrameFrom {
+                runner: A.into(),
+                r: r1(),
+            },
+        );
+        assert_eq!(c.step(701 + ASK_WAIT_S, Event::Tick), []);
+        assert_eq!(state(&c), AttemptState::Running);
+        // a job that does not restart is lost with the same reason
+        let mut c = boxed_running(false);
+        c.step(701, Event::Tick);
+        let e = c.step(701 + ASK_WAIT_S, Event::Tick);
+        assert_eq!(e, [Effect::Lost { job: "j1".into() }]);
+        assert_eq!(
+            c.attempt("j1", 1).expect("attempt 1").why,
+            Some(EndWhy::NoWordPastWallMax)
+        );
+    }
+
+    fn requeue_for(_why: EndWhy) -> Effect {
+        requeue()
+    }
+
+    /// One step of a random order: what the core hears next.
+    #[derive(Clone, Debug)]
+    enum Step {
+        Frame,
+        Finished,
+        HelloNamed,
+        HelloEmpty,
+        Cancel,
+        Tick(u64),
+    }
+
+    fn step_strategy() -> impl proptest::strategy::Strategy<Value = Step> {
+        use proptest::prelude::*;
+        prop_oneof![
+            Just(Step::Frame),
+            Just(Step::Finished),
+            Just(Step::HelloNamed),
+            Just(Step::HelloEmpty),
+            Just(Step::Cancel),
+            (1u64..2000).prop_map(Step::Tick),
+        ]
+    }
+
+    /// Runs STEPS from a running, boxed attempt (the clock only goes forward).
+    fn drive(restartable: bool, steps: &[Step]) -> (Core, u64) {
+        let mut c = boxed_running(restartable);
+        let mut now = 100u64;
+        for s in steps {
+            let ev = match s {
+                Step::Frame => Event::FrameFrom {
+                    runner: A.into(),
+                    r: r1(),
+                },
+                Step::Finished => Event::Finished {
+                    runner: A.into(),
+                    r: r1(),
+                    result: json!({"verdict": "Pass"}),
+                },
+                Step::HelloNamed => Event::Hello {
+                    runner: A.into(),
+                    listed: listed(ListedState::Running),
+                },
+                Step::HelloEmpty => Event::Hello {
+                    runner: A.into(),
+                    listed: vec![],
+                },
+                Step::Cancel => Event::Cancel { job: "j1".into() },
+                Step::Tick(d) => {
+                    now += d;
+                    Event::Tick
+                }
+            };
+            c.step(now, ev);
+        }
+        (c, now)
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig { cases: 128, ..Default::default() })]
+
+        // [D] property (the state rule, hub side): over random orders of frames, hellos, stops and clocks, an attempt that
+        // is open and heard from nothing more ends within its wall maximum plus the ask's wait, with a typed reason, and a
+        // hello that lacks it ends it at once; a stop (Cancel) never leaves it open once its runner is silent.
+        #[test]
+        fn an_open_attempt_reaches_an_end_with_a_reason_when_its_runner_goes_silent(
+            restartable in proptest::prelude::any::<bool>(),
+            steps in proptest::collection::vec(step_strategy(), 0..30),
+        ) {
+            let (mut c, now) = drive(restartable, &steps);
+            let open = |c: &Core| c.attempt("j1", 1).is_some_and(|a| a.state.open());
+            // the runner says nothing more: two ticks, a wall maximum and an ask's wait apart, end it
+            if open(&c) {
+                c.step(now + 601 + 1, Event::Tick);
+                c.step(now + 601 + 1 + ASK_WAIT_S, Event::Tick);
+                c.step(now + 2 * (601 + 1 + ASK_WAIT_S), Event::Tick);
+                proptest::prop_assert!(!open(&c), "still open: {:?}", c.attempt("j1", 1));
+                let why = c.attempt("j1", 1).and_then(|a| a.why);
+                proptest::prop_assert_eq!(why, Some(EndWhy::NoWordPastWallMax));
+            }
+            // a hello that does not name it ends an open attempt at once, with its reason
+            let (mut c, now) = drive(restartable, &steps);
+            if open(&c) {
+                c.step(now + 1, Event::Hello { runner: A.into(), listed: vec![] });
+                proptest::prop_assert!(!open(&c));
+                let why = c.attempt("j1", 1).and_then(|a| a.why);
+                proptest::prop_assert_eq!(why, Some(EndWhy::RunnerDoesNotKnowIt));
+            }
+            // a restart is idempotent: a second restart at the same clock changes nothing
+            let (mut c, now) = drive(restartable, &steps);
+            c.step(now, Event::HubRestarted);
+            let once = c.clone();
+            c.step(now, Event::HubRestarted);
+            proptest::prop_assert_eq!(c, once);
         }
     }
 

@@ -20,6 +20,7 @@
 
 mod admission;
 pub mod admit;
+pub mod attempt_phase;
 pub mod attempts;
 mod calls;
 pub mod cleanup;

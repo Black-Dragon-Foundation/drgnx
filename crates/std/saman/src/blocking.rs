@@ -129,6 +129,24 @@ impl Class {
     }
 }
 
+/// A blocking call that runs now, for the stacks dump: a thread in the disk wait is named by the call it is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Call {
+    /// The class that runs it.
+    pub class: &'static str,
+    /// The task name the caller gave it.
+    pub task: &'static str,
+    /// The thread it runs on (the kernel's id, as in `/proc/self/task`).
+    pub tid: i64,
+    /// How long it has run, in ms.
+    pub age_ms: u64,
+}
+
+/// The blocking calls that run now, the longest first (stub: none).
+pub fn calls() -> Vec<Call> {
+    Vec::new()
+}
+
 /// A count that goes down when this drops (the counts of [`Class::now`] never leak).
 struct Count(&'static AtomicUsize);
 

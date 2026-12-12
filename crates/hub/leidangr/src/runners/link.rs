@@ -52,6 +52,42 @@ pub struct Appended {
     pub upto: u64,
 }
 
+/// The reason an append is refused: the chunk starts past the copy's end. The hub answers with an attach at COPY_LEN
+/// (the length of its own copy), so the runner sends the log from there; a log that stops at a gap is never silent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogGap {
+    pub copy_len: u64,
+}
+
+impl std::fmt::Display for LogGap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a log chunk past the copy's end at {}", self.copy_len)
+    }
+}
+
+impl std::error::Error for LogGap {}
+
+/// What the hub saw of a link when it was lost: the depth of the reader's queue to the pump, how old its oldest frame was,
+/// which of the reader and the pump had been slow last, and what the link's transport process was doing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LinkSeen {
+    /// Frames the reader had queued for the pump.
+    pub depth: usize,
+    /// The age of the oldest of them, ms.
+    pub oldest_ms: u64,
+    /// The slowest read of a frame since the last line, ms.
+    pub read_ms: u64,
+    /// The slowest append of a log frame since the last line, ms.
+    pub append_ms: u64,
+    /// The transport process (the ssh client): its kernel state and wait channel, when it is read.
+    pub transport: Option<String>,
+}
+
+/// The line the hub logs for a lost link: WHY, then what it saw ([`LinkSeen`]), so the loss names its side (stub: WHY).
+pub fn lost_text(why: &str, _seen: &LinkSeen) -> String {
+    why.to_string()
+}
+
 /// What a session tells the hub.
 #[derive(Debug)]
 pub enum LinkEvent {
@@ -517,6 +553,59 @@ pub fn note_time(b: &saman::Blocking, path: &Path, to: u64, at_ms: u64) -> std::
 pub(super) mod tests {
     use super::super::transport::Channel;
     use super::*;
+
+    /// [D] pure (proof run 9: "the channel ended without bye" named no side): the line of a lost link carries the depth
+    /// and age of what the reader had queued, the slowest read and append, and the transport's state.
+    #[test]
+    fn a_lost_link_names_what_the_hub_saw() {
+        let seen = LinkSeen {
+            depth: 7,
+            oldest_ms: 1500,
+            read_ms: 12,
+            append_ms: 800,
+            transport: Some("S (sleeping), wchan poll_schedule_timeout".into()),
+        };
+        let text = lost_text("the channel ended without bye", &seen);
+        assert!(text.starts_with("the channel ended without bye"), "{text}");
+        for part in [
+            "7 frames queued",
+            "oldest 1500 ms",
+            "slowest read 12 ms",
+            "slowest append 800 ms",
+            "transport S (sleeping), wchan poll_schedule_timeout",
+        ] {
+            assert!(text.contains(part), "{part} not in {text}");
+        }
+        let none = lost_text("x", &LinkSeen::default());
+        assert!(none.contains("transport unknown"), "{none}");
+    }
+
+    /// [D] pure (real files in a temp folder): a chunk that starts past the copy's end is refused with the copy's length,
+    /// typed, so the hub can attach there; a resent chunk keeps its own time in `log.at`, and the bytes are never doubled.
+    #[test]
+    fn a_gap_is_refused_with_the_copys_length_and_a_resend_keeps_its_time() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("log");
+            append_timed(b, &path, 0, 100, b"0123456789").unwrap();
+            let e = append_timed(b, &path, 20, 200, b"x").unwrap_err();
+            let gap = e
+                .get_ref()
+                .and_then(|g| g.downcast_ref::<LogGap>())
+                .expect("the refusal is a LogGap");
+            assert_eq!(gap.copy_len, 10);
+            // a chunk that overlaps the copy and goes past it adds only the new bytes, with the time it was first read
+            let got = append_timed(b, &path, 5, 100, b"56789ABCDE").unwrap();
+            assert_eq!((got.from, got.to), (10, 15));
+            let text = eitri::fs::read_to_string(b, &path).unwrap();
+            assert_eq!(text, "0123456789ABCDE");
+            let times = eitri::fs::read(b, times_file(&path)).unwrap();
+            assert_eq!(times.len(), 32, "two records");
+            assert_eq!(&times[16..24], &15u64.to_le_bytes());
+            assert_eq!(&times[24..32], &100u64.to_le_bytes());
+        })
+        .unwrap();
+    }
 
     /// A reader that holds a place in a runner's session budget until it is dropped, as a transport's session holds
     /// its process and permit.
