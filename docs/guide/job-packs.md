@@ -83,8 +83,7 @@ Do not size a stage by hand: the runner sizes it from what the stage used before
 
 - `mem = [MIN, MAX]` are bounds, not a size. Leave `MIN` low (`2048`) and `MAX` at the most one run may ever take: the
   grant between them comes from the stage's cold runs (the biggest need they showed, times a margin). A stage or an
-  artifact build with no `mem` gets 4096 MiB at most (4 GiB): name `MAX` for any job that may need more, an image build
-  of a toolchain too (the repository's own image asks for up to 12 GiB). Do not set `MIN` near a cold build's peak to avoid an `oom`: that holds
+  artifact build with no `mem` gets 4096 MiB at most (4 GiB): name `MAX` for any job that may need more. Do not set `MIN` near a cold build's peak to avoid an `oom`: that holds
   room for every run, warm ones too.
 - `cores` is left out for a stage that compiles: the default is one core up to the cores the machine can give, learned down
   from what the stage's runs used. A pack that names a range keeps it.
