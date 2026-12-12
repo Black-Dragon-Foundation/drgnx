@@ -29,6 +29,37 @@ pub fn room(window: u64, sent: u64, acked: u64) -> u64 {
     window.saturating_sub(sent.saturating_sub(acked))
 }
 
+/// When each part of an attempt's log was first read, for the log frames' `at_ms`: a chunk sent again (the hub attached at
+/// a lower offset after a lost link) keeps the time its bytes were first read, so the hub measures the real age of a
+/// line and not the time of the resend. Only the parts the hub did not acknowledge are kept (at most the credit window),
+/// and nothing survives a restart of `serve`: after one, a chunk has the time it is read again.
+#[derive(Clone, Debug, Default)]
+pub struct Stamps {
+    /// `(from, to, at_ms)`: the log's bytes FROM to TO were first read at AT_MS.
+    parts: Vec<(u64, u64, u64)>,
+}
+
+impl Stamps {
+    /// The `at_ms` of the chunk of LEN bytes read at OFFSET at NOW: the time of the first read of the bytes at OFFSET,
+    /// else NOW (and then NOW is kept for the bytes from OFFSET on). Stub: always NOW.
+    pub fn at(&mut self, _offset: u64, _len: u64, now: u64) -> u64 {
+        now
+    }
+
+    /// The hub holds the log up to UPTO: what lies before it is forgotten. Stub: forgets nothing.
+    pub fn acked(&mut self, _upto: u64) {}
+
+    /// How many parts are kept.
+    pub fn len(&self) -> usize {
+        self.parts.len()
+    }
+
+    /// Whether none is kept.
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+}
+
 /// What the writer takes next from the [`Slots`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum Out {
@@ -258,6 +289,32 @@ mod tests {
         let mut w = FrameWriter::new(Vec::new());
         w.write(&Frame::Ping { at: 1, ms: 1000 }).unwrap();
         assert_eq!(kind_of(&w.into_inner()), Some("ping"));
+    }
+
+    /// [D] pure (the proof 9 link: a log sent again after a redial carried the time of its resend, so the hub could not see
+    /// how old a line was): a chunk read again keeps the time of its first read, whatever its size or start; what the hub
+    /// acknowledged is forgotten, and a part past the ack is kept.
+    #[test]
+    fn a_resent_chunk_keeps_its_first_read_time() {
+        let mut st = Stamps::default();
+        assert_eq!(st.at(0, 100, 1000), 1000, "a first read has its own time");
+        assert_eq!(st.at(100, 50, 1200), 1200);
+        assert_eq!(st.at(0, 100, 5000), 1000, "the same chunk, sent again");
+        assert_eq!(
+            st.at(40, 100, 5000),
+            1000,
+            "a chunk that starts inside a part that was read"
+        );
+        assert_eq!(
+            st.at(150, 10, 5100),
+            5100,
+            "bytes never read before are read now"
+        );
+        st.acked(100);
+        assert_eq!(st.len(), 2, "the part before the ack is gone");
+        assert_eq!(st.at(100, 50, 6000), 1200, "a part past the ack is kept");
+        st.acked(1000);
+        assert!(st.is_empty());
     }
 
     /// [D] pure: the credit left to a log is the window less the bytes sent past the hub's ack; the hub's attach (at its

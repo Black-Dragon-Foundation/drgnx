@@ -410,20 +410,27 @@ fn an_offer_limits_cpu_time_from_ten_cold_passes_and_never_wall_time() {
                 json!({"verdict": "Pass", "wall_s": wall, "cpu_s": cpu, "mem_peak_mib": 100, "warm": false})
             };
             q.hand(move |_, q, st| {
-                assert_eq!(st.cpu_limit_on(&spec, "r1"), None, "no runs");
+                let os = forseti::Os::Linux;
+                assert_eq!(st.cpu_limit_on(&spec, "r1", os), None, "no runs");
                 for i in 0..9 {
                     q.record_run(st, &spec, "r1", &cold(85.0, 100.0), 10 + i);
                 }
-                assert_eq!(st.cpu_limit_on(&spec, "r1"), None, "nine cold passes");
+                assert_eq!(st.cpu_limit_on(&spec, "r1", os), None, "nine cold passes");
                 // a loaded machine: a long wall time with the same CPU time
                 q.record_run(st, &spec, "r1", &cold(900.0, 100.0), 30);
                 assert_eq!(
-                    st.cpu_limit_on(&spec, "r1"),
+                    st.cpu_limit_on(&spec, "r1", os),
                     Some(300),
                     "three times the p95 of CPU time, whatever the wall time was"
                 );
                 // another runner has none of its own
-                assert_eq!(st.cpu_limit_on(&spec, "r9"), None);
+                assert_eq!(st.cpu_limit_on(&spec, "r9", os), None);
+                // a Mac's runner reads no CPU time of a job: the same ten passes give it no limit, only the wall maximum
+                assert_eq!(
+                    st.cpu_limit_on(&spec, "r1", forseti::Os::Macos),
+                    None,
+                    "a Mac keeps the wall maximum"
+                );
             });
         })
         .unwrap();

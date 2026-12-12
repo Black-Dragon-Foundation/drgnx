@@ -347,6 +347,7 @@ mod tests {
             log_len: 0,
             age_s,
             collected,
+            held_until: None,
         }
     }
 

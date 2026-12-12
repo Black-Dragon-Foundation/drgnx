@@ -321,6 +321,9 @@ struct Live {
     /// The log offset the hub's copy holds (its `logged` frame, or the offset it attached at): the log is sent only while
     /// what was sent past it is under the credit window ([`outbox::room`]).
     acked: u64,
+    /// When the unacknowledged parts of its log were first read: a log sent again keeps its first `at_ms`
+    /// ([`outbox::Stamps`]); taken out while a pump reads its log, in memory only.
+    stamps: outbox::Stamps,
     /// Keys the hub sent that the job's helper hasn't taken yet (it is still coming up); in memory only.
     keys: Vec<Key>,
     /// What the hub's `sync-have` said the attempt's inputs are; none: it syncs nothing (an empty source).
@@ -393,6 +396,7 @@ impl Live {
             meta,
             pump: None,
             acked: 0,
+            stamps: Default::default(),
             keys: vec![],
             sync: None,
             bundle: None,
@@ -740,6 +744,18 @@ impl<W: Write + 'static> Serve<W> {
             }
             if f.state == AttemptState::Running {
                 let key = (f.meta.r.job.clone(), f.meta.r.attempt);
+                // a hold the folder keeps stands across this restart, with its deadline ([`attempt_phase::restore`])
+                let disk = attempt_phase::Disk {
+                    result: false,
+                    unit_active: true,
+                    held_until: f.held_until,
+                    collected: false,
+                };
+                if let attempt_phase::Phase::Held { until, .. } = attempt_phase::restore(&disk) {
+                    self.held_until
+                        .entry(key.clone())
+                        .or_insert((f.meta.r.clone(), until));
+                }
                 self.live.entry(key).or_insert(Live::new(f.dir, f.meta));
             }
         }
@@ -1594,8 +1610,8 @@ impl<W: Write + 'static> Serve<W> {
 
     /// The hub's list of the attempts it holds here ([`Frame::Named`]): a running attempt of ours it does not name is held
     /// for its grace (its time box) and then ended, with its result kept meanwhile ([`attempt_phase`]); one it names is
-    /// taken back from a hold. The grace of an attempt already held does not grow at the next list. A restart of this
-    /// `serve` forgets the holds: the hub's next list holds them again, from its time.
+    /// taken back from a hold. The grace of an attempt already held does not grow at the next list. A hold is kept in the
+    /// attempt's folder (`held`, [`attempts::write_held`]), so a restart of this `serve` keeps it with its deadline.
     fn named(&mut self, named: Vec<JobRef>) -> Next {
         let now = now_s();
         let seen: Vec<attempt_phase::Seen> = self
@@ -1615,15 +1631,37 @@ impl<W: Write + 'static> Serve<W> {
         for (r, action) in plan {
             let key = (r.job.clone(), r.attempt);
             match action {
-                attempt_phase::Action::Hold { until } => {
-                    self.held_until.entry(key).or_insert((r, until));
-                }
-                attempt_phase::Action::Offer | attempt_phase::Action::Close => {
-                    self.held_until.remove(&key);
-                }
+                attempt_phase::Action::Hold { until } => self.hold(key, r, until),
+                attempt_phase::Action::Offer | attempt_phase::Action::Close => self.unhold(&key),
             }
         }
         Next::Go
+    }
+
+    /// Attempt KEY (R) is held until UNTIL: its deadline is set once and never grows, and the folder keeps it.
+    fn hold(&mut self, key: (String, u32), r: JobRef, until: u64) {
+        if self.held_until.contains_key(&key) {
+            return;
+        }
+        let dir = self.live.get(&key).map(|l| l.dir.clone());
+        self.held_until.insert(key, (r, until));
+        if let Some(dir) = dir {
+            self.control("held mark", move |b| {
+                note("held mark", attempts::write_held(b, &dir, until));
+            });
+        }
+    }
+
+    /// Attempt KEY is no longer held (the hub names it again, or it is closed): the folder forgets the hold too.
+    fn unhold(&mut self, key: &(String, u32)) {
+        if self.held_until.remove(key).is_none() {
+            return;
+        }
+        if let Some(dir) = self.live.get(key).map(|l| l.dir.clone()) {
+            self.control("held mark", move |b| {
+                note("held mark", attempts::clear_held(b, &dir));
+            });
+        }
     }
 
     /// The held attempts whose grace has ended: ended now (their unit killed, then marked collected), never named by the

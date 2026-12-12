@@ -20,6 +20,23 @@ pub const META: &str = "attempt.json";
 pub const LOG: &str = "log";
 pub const COLLECTED: &str = "collected";
 pub const CANCELLED: &str = "cancelled";
+/// The `held` file: the second (unix time) until which a running attempt that no hub names is kept ([`write_held`]).
+pub const HELD: &str = "held";
+
+/// Writes the hold of the attempt in DIR: it is kept until UNTIL (seconds). Stub: writes nothing.
+pub fn write_held(_b: &saman::Blocking, _dir: &Path, _until: u64) -> io::Result<()> {
+    Ok(())
+}
+
+/// Ends the hold of the attempt in DIR (the hub names it, or it is reaped). Stub: removes nothing.
+pub fn clear_held(_b: &saman::Blocking, _dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// The hold of the attempt in DIR: until when (seconds), none when it is not held. Stub: never held.
+pub fn read_held(_b: &saman::Blocking, _dir: &Path) -> Option<u64> {
+    None
+}
 
 /// What `serve` records about an attempt when it admits it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,6 +110,8 @@ pub struct Found {
     /// Seconds since its record was last written.
     pub age_s: u64,
     pub collected: bool,
+    /// The `held` file ([`HELD`]): until when (seconds) the attempt is kept though no hub names it.
+    pub held_until: Option<u64>,
 }
 
 impl Found {
@@ -162,6 +181,7 @@ pub fn scan_held(
                     .map(|m| m.len())
                     .unwrap_or(0),
                 collected: eitri::fs::present(b2, dir.join(COLLECTED)),
+                held_until: read_held(b2, &dir),
                 age_s,
                 dir,
                 meta,

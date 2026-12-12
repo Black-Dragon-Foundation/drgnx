@@ -618,7 +618,13 @@ impl Core {
     /// The CPU time SPEC may use on MACHINE, in CPU seconds, from its history there ([`forseti::history::cpu_limit_s`]):
     /// none before ten cold passes. The wall time box stays the pack's: a loaded machine stretches a job's wall time, not
     /// its CPU time (a wall limit of three times a few quiet runs ended `xtask` on a loaded laptop, proof run 9).
-    pub(super) fn cpu_limit_on(&self, spec: &JobSpec, machine: &str) -> Option<u64> {
+    /// None on a Mac (OS): its runner reads no CPU time of a job's processes, so its time box stays the wall maximum.
+    pub(super) fn cpu_limit_on(
+        &self,
+        spec: &JobSpec,
+        machine: &str,
+        _os: forseti::Os,
+    ) -> Option<u64> {
         let rows = self.history_of(&forseti::history_key(spec));
         forseti::history::cpu_limit_s(&rows, &|r: &HistRow| r.machine == machine)
     }

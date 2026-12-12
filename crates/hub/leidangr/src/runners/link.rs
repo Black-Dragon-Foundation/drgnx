@@ -95,9 +95,19 @@ pub fn lost_text(why: &str, seen: &LinkSeen) -> String {
     )
 }
 
+/// What the processes of a link's transport do: each process under PROC_ROOT (`/proc`) whose command line holds NEEDLE (the
+/// master's control socket, which every ssh process of the link names) as `pid N state S, wchan W`, joined by `; `. None
+/// when there is none, or where PROC_ROOT is not read (not Linux). Blocking: the loss reads it on a blocking class.
+/// Stub: reads nothing.
+pub fn transport_state(_b: &saman::Blocking, _proc_root: &Path, _needle: &str) -> Option<String> {
+    None
+}
+
 /// What the reader and the pump of one link measure for [`lost_text`]: written by them, read once, at the loss.
 #[derive(Default)]
 struct LinkStats {
+    /// The transport's control socket (the master's): what its processes name in their command lines.
+    transport: Option<PathBuf>,
     /// Frames queued for the pump and not taken yet.
     depth: std::sync::atomic::AtomicUsize,
     /// When (hub ms) the frame the pump works on was queued; 0 while the pump is idle.
@@ -210,6 +220,7 @@ impl Session {
         } = channels;
         let (out, queued) = mpsc::unbounded_channel();
         let id = NEXT_LINK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let transport = control.transport().map(Path::to_path_buf);
         let (tx, rx, err, hold) = control.split();
         // the control session's hold lives with the writer: dropping it would end the session under the link
         let writer = crate::clock::spawn(
@@ -218,7 +229,10 @@ impl Session {
         );
         // the reader never waits for a disk: what follows a frame is queued, in order, for the pump
         let (seq, pumped) = mpsc::unbounded_channel();
-        let stats = Arc::new(LinkStats::default());
+        let stats = Arc::new(LinkStats {
+            transport,
+            ..LinkStats::default()
+        });
         let reader = crate::clock::spawn(
             "runners:link-read",
             read_loop(runner.to_string(), id, rx, seq, out.clone(), stats.clone()),
@@ -525,7 +539,17 @@ async fn read_loop(
             .read_ms
             .fetch_max(wall_ms().saturating_sub(got_ms), Relaxed);
     };
-    let why = lost_text(&why, &stats.seen(wall_ms()));
+    // what the link's ssh processes do now, read on a blocking class (a process in the disk wait is told by its state)
+    let mut seen = stats.seen(wall_ms());
+    if let Some(socket) = stats.transport.clone() {
+        seen.transport = crate::clock::blocking(move |b| {
+            transport_state(b, Path::new("/proc"), &socket.to_string_lossy())
+        })
+        .await
+        .ok()
+        .flatten();
+    }
+    let why = lost_text(&why, &seen);
     tell(LinkEvent::Lost { runner, why });
 }
 
@@ -663,6 +687,41 @@ pub(super) mod tests {
         }
         let none = lost_text("x", &LinkSeen::default());
         assert!(none.contains("transport unknown"), "{none}");
+    }
+
+    /// [D] pure (a process table in a temp folder; proof run 9 named no state of the ssh side): the transport's state is
+    /// each process whose command line names the master's socket, with its kernel state and wait channel; another
+    /// process is not named, and a socket none names gives none.
+    #[test]
+    fn the_transport_is_read_from_the_process_table() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let put = |pid: &str, argv: &str, state: &str, wchan: &str| {
+                let dir = d.path().join(pid);
+                eitri::fs::create_dir_all(b, &dir).unwrap();
+                for (name, text) in [
+                    ("cmdline", argv.to_string()),
+                    ("status", format!("Name:\tx\nState:\t{state}\n")),
+                    ("wchan", wchan.to_string()),
+                ] {
+                    eitri::replace_file(b, Path::new(&dir.join(name)), text.as_bytes()).unwrap();
+                }
+            };
+            put(
+                "4242",
+                "ssh\0-S\0/run/drgnx/r1/master\0host\0",
+                "D (disk sleep)",
+                "folio_wait_bit",
+            );
+            put("7", "bash\0", "S (sleeping)", "do_wait");
+            let socket = "/run/drgnx/r1/master";
+            assert_eq!(
+                transport_state(b, d.path(), socket).as_deref(),
+                Some("pid 4242 state D (disk sleep), wchan folio_wait_bit")
+            );
+            assert_eq!(transport_state(b, d.path(), "/run/drgnx/r2/master"), None);
+        })
+        .unwrap();
     }
 
     /// [D] pure (real files in a temp folder): a chunk that starts past the copy's end is refused with the copy's length,

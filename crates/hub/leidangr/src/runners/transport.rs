@@ -223,6 +223,9 @@ pub struct Channel {
     pub err: Option<Reader>,
     /// What keeps the session open: its process on the master and its place in the runner's session budget.
     _hold: Option<Box<dyn std::any::Any + Send>>,
+    /// The master's control socket: the processes of the link name it in their command lines, so a lost link can say what
+    /// they did ([`super::link::transport_state`]). None for a channel that has no process.
+    transport: Option<std::path::PathBuf>,
 }
 
 /// What keeps a session open (its process on the master and its place in the runner's session budget): drop it and
@@ -243,7 +246,13 @@ impl Channel {
             rx,
             err: None,
             _hold: None,
+            transport: None,
         }
+    }
+
+    /// The master's control socket the channel's process runs on, when it has one.
+    pub fn transport(&self) -> Option<&std::path::Path> {
+        self.transport.as_deref()
     }
 }
 
@@ -668,6 +677,7 @@ mod openssh_impl {
             rx,
             err: Some(Box::new(err)),
             _hold: Some(Box::new((child, permit))),
+            transport: Some(handle.control_socket().to_path_buf()),
         })
     }
 
