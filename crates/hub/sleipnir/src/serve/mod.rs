@@ -508,6 +508,10 @@ pub struct Serve<W: Write + 'static> {
     /// each tick until one is answered ([`attempt_phase::owed_after`]). Never kept past this `serve`: the hub attaches
     /// again at its next hello.
     owed_attach: BTreeMap<(String, u32), (JobRef, u64)>,
+    /// The running attempts the hub's list does not name ([`Serve::named`]), with the second (the clock) their grace ends.
+    held_until: BTreeMap<(String, u32), (JobRef, u64)>,
+    /// Held attempts whose grace ended and whose kill is on its way: collected once no call holds them.
+    reaping: BTreeSet<(String, u32)>,
     hello: bool,
     last_start: forseti::LastStart,
     stop_admitting: bool,
@@ -643,6 +647,8 @@ impl<W: Write + 'static> Serve<W> {
             units_ask: BTreeMap::new(),
             parked: BTreeMap::new(),
             owed_attach: BTreeMap::new(),
+            held_until: BTreeMap::new(),
+            reaping: BTreeSet::new(),
             hello: false,
             last_start: forseti::LastStart::default(),
             stop_admitting: false,
@@ -810,6 +816,7 @@ impl<W: Write + 'static> Serve<W> {
     fn dispatch(&mut self, b2: &saman::Blocking, f: Frame) -> Next {
         match f {
             Frame::Hello { version, hub_id } => self.hello(b2, version, &hub_id),
+            Frame::Named { attempts } => self.named(attempts),
             // the hub reads this runner's clock from the answer: NOW_MS as it is sent, and the oldest call in flight
             Frame::Ping { at, ms } => {
                 let slow = self.slow();
@@ -1573,6 +1580,81 @@ impl<W: Write + 'static> Serve<W> {
         )
     }
 
+    /// The hub's list of the attempts it holds here ([`Frame::Named`]): a running attempt of ours it does not name is held
+    /// for its grace (its time box) and then ended, with its result kept meanwhile ([`attempt_phase`]); one it names is
+    /// taken back from a hold. The grace of an attempt already held does not grow at the next list. A restart of this
+    /// `serve` forgets the holds: the hub's next list holds them again, from its time.
+    fn named(&mut self, named: Vec<JobRef>) -> Next {
+        let now = now_s();
+        let seen: Vec<attempt_phase::Seen> = self
+            .live
+            .values()
+            .map(|l| attempt_phase::Seen {
+                r: l.meta.r.clone(),
+                state: AttemptState::Running,
+            })
+            .collect();
+        let grace = |r: &JobRef| {
+            self.live
+                .get(&(r.job.clone(), r.attempt))
+                .map_or(0, |l| l.meta.spec.timeout_s.max(60))
+        };
+        let plan = attempt_phase::plan(&seen, &named, now, &grace);
+        for (r, action) in plan {
+            let key = (r.job.clone(), r.attempt);
+            match action {
+                attempt_phase::Action::Hold { until } => {
+                    self.held_until.entry(key).or_insert((r, until));
+                }
+                attempt_phase::Action::Offer | attempt_phase::Action::Close => {
+                    self.held_until.remove(&key);
+                }
+            }
+        }
+        Next::Go
+    }
+
+    /// The held attempts whose grace has ended: ended now (their unit killed, then marked collected), never named by the
+    /// hub in time.
+    fn reap_held(&mut self) -> Next {
+        let now = now_s();
+        let due: Vec<_> = self
+            .held_until
+            .iter()
+            .filter(|(_, (_, until))| now >= *until)
+            .map(|(k, (r, _))| (k.clone(), r.clone()))
+            .collect();
+        for (key, r) in due {
+            if self.busy(&key) {
+                continue;
+            }
+            annall::eline!("sleipnir serve: {r:?} was named by no hub in its grace: ended");
+            self.held_until.remove(&key);
+            if self.cancel(&r) == Next::Stop {
+                return Next::Stop;
+            }
+            self.reaping.insert(key);
+        }
+        // a reaped attempt whose kill is done goes: marked collected, so the disk guard may take its folder
+        let ready: Vec<_> = self
+            .reaping
+            .iter()
+            .filter(|k| !self.busy(k))
+            .cloned()
+            .collect();
+        for key in ready {
+            self.reaping.remove(&key);
+            let Some(l) = self.live.get(&key) else {
+                continue;
+            };
+            let r = l.meta.r.clone();
+            if self.done(&r) == Next::Stop {
+                return Next::Stop;
+            }
+        }
+        Next::Go
+    }
+
     /// The attaches that got no answer, asked again now (one tick's try each; a refusal puts it back).
     fn retry_attaches(&mut self) -> Next {
         for (_, (r, offset)) in std::mem::take(&mut self.owed_attach) {
@@ -1894,7 +1976,7 @@ impl<W: Write + 'static> Serve<W> {
         }
         self.island_sync();
         self.telemetry_push();
-        if self.retry_attaches() == Next::Stop {
+        if self.retry_attaches() == Next::Stop || self.reap_held() == Next::Stop {
             return Next::Stop;
         }
         // an attempt whose units plan never came runs as it is

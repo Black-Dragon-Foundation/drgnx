@@ -321,6 +321,13 @@ pub enum Frame {
         #[serde(default)]
         missing: Vec<Missing>,
     },
+    /// hub → runner, after its `hello-ok`: the attempts the hub holds on this runner (whole references, the nonce
+    /// included). A running attempt this list does not name is held for its grace and then ended, never at once: the
+    /// hub may only have lost its record (a restart), and the runner decides nothing about a result it may still send.
+    Named {
+        #[serde(default)]
+        attempts: Vec<JobRef>,
+    },
     /// hub → runner: read the host again.
     Probe,
     /// runner → hub.

@@ -585,6 +585,12 @@ impl Queue {
                 }
                 // and hears what to keep on its disk
                 Self::send_pins(st, runner);
+                // and what the hub holds there: a running attempt it does not name is the runner's to hold and end, never
+                // the hub's to cancel (the hub may only have lost its record)
+                let held = st.attempts.named(runner);
+                if let Some(r) = st.runners.get(runner) {
+                    r.session.send(Frame::Named { attempts: held });
+                }
                 // this machine's own runner follows the user's live switches (battery, heavy hold, job ceiling)
                 if runner == LOCAL {
                     self.send_rules(st);

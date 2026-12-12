@@ -1021,6 +1021,7 @@ does not parse.
 | Frame | Direction | Fields |
 |---|---|---|
 | `hello` / `hello-ok` | hub → runner / back | the version, the hub id; the bundle version, the runner id, the boot id, linger, the attempts in the runner's folder (`{r, state, log_offset}`, state `running`, `finished` or `lost`), what the contract finds missing (re-probed at every hello) |
+| `named` | hub → runner | after each `hello-ok`: the attempts the hub holds on this runner, whole references (the nonce included). A running attempt of the runner that the list does not name is held for its grace (its time box, at least 60 s) and then ended (its unit killed, its folder marked collected); one the list names is taken back from a hold. The hub sends no `done` or `cancel` for an attempt it does not hold: it may only have lost its record. A restart of `serve` forgets its holds; the next `named` holds again from its own time |
 | `probe` / `probe-result` | hub → runner / back | the facts (`linux::probe::Facts`), what is missing, why container caps don't hold (`check_limits`), the features, the memory available now |
 | `ready` | runner → hub | free memory and CPU, PSI, running attempts, slots and images present, `on_battery`, the memory available it was counted from |
 | `offer` / `admit` / `refuse` | hub → runner / back | the job spec, its priority, the frozen input key, the grant hint and expected time; the grant; why not (text, and `forseti`'s `WaitReason`) |

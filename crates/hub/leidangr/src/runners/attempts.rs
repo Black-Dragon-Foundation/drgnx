@@ -600,27 +600,16 @@ impl Core {
     }
 
     /// RUNNER's `hello-ok`: each attempt it lists running or finished reattaches (its log resumes); each open one it
-    /// doesn't list, or lists lost, ends. A listed attempt the hub never gave it is ignored: one that runs is cancelled
-    /// (nobody waits for it, and it holds the machine: serve frame loop design, 7b), and once it no longer runs the
-    /// runner is told `done`, so its folder goes.
+    /// doesn't list, or lists lost, ends. A listed attempt the hub never gave it is ignored, and nothing is sent for it:
+    /// the hub's `named` frame ([`Core::named`]) does not list it, so its runner holds one that runs for its grace and
+    /// then ends it, and closes one that ended (the hub never floods a runner with `done` and `cancel` for what an old
+    /// hub left in its folders).
     fn hello(&mut self, now: u64, runner: &str, listed: &[Listed], out: &mut Vec<Effect>) {
         let mut alive = Vec::new();
         let mut running = Vec::new();
         for l in listed {
             if self.frame_ok(runner, &l.r).is_none() {
                 out.push(ignore(runner, &l.r, "a listed attempt"));
-                let tell = if l.state == ListedState::Running {
-                    Effect::SendCancel {
-                        runner: runner.into(),
-                        r: l.r.clone(),
-                    }
-                } else {
-                    Effect::SendDone {
-                        runner: runner.into(),
-                        r: l.r.clone(),
-                    }
-                };
-                out.push(tell);
                 continue;
             }
             if l.state != ListedState::Lost {
@@ -712,6 +701,22 @@ impl Core {
             .get(&r.job)
             .is_some_and(|j| j.current == r.attempt);
         Some(!current)
+    }
+
+    /// The attempts the hub holds on RUNNER (open, or a late one it keeps the log of), by whole reference: what the
+    /// hub's `named` frame tells the runner, so it ends nothing the hub may still want.
+    pub fn named(&self, runner: &str) -> Vec<JobRef> {
+        self.attempts
+            .iter()
+            .filter(|(_, a)| {
+                a.runner == runner && (a.state.open() || a.state == AttemptState::Requeued)
+            })
+            .map(|((job, attempt), a)| JobRef {
+                job: job.clone(),
+                attempt: *attempt,
+                nonce: a.nonce,
+            })
+            .collect()
     }
 
     /// The attempts RUNNER said it holds started and that run now: what a truthful `ready` of RUNNER lists.
@@ -1388,12 +1393,11 @@ mod tests {
         );
     }
 
-    // [D] pure (the stale attempts of 2026-12-08: a runner listed ten old canaries at every hello, for days): an ended
-    // attempt the hub never gave the runner is told `done` there, so its folder goes; one still running is not (it is
-    // cancelled first: `a_running_attempt_the_hub_never_gave_is_cancelled`), and one the hub knows is never told `done`
-    // by a hello
+    // [D] pure (the stale attempts of 2026-12-08, and proof run 9's flood of `done` frames): an attempt the hub never gave
+    // the runner is ignored by the hello, running or ended: no `done`, no `cancel`. The runner decides by the hub's `named`
+    // frame (it holds a running one for its grace and then ends it; it closes an ended one)
     #[test]
-    fn a_listed_attempt_the_hub_never_gave_is_told_done() {
+    fn a_listed_attempt_the_hub_never_gave_is_ignored_and_never_told_anything() {
         let stale = |n: u8, state| Listed {
             r: JobRef {
                 job: format!("old{n}"),
@@ -1409,42 +1413,22 @@ mod tests {
         list.push(stale(3, ListedState::Finished));
         list.push(stale(4, ListedState::Running));
         let e = hello(&mut c, list);
-        let done: Vec<String> = e
-            .iter()
-            .filter_map(|x| match x {
-                Effect::SendDone { runner, r } if runner == A => Some(r.job.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(done, ["old2", "old3"], "{e:?}");
-    }
-
-    // [D] pure (serve frame loop design, 7b: unknown attempts held the desktop's slices) a running attempt the hub never
-    // gave the runner is cancelled there; the hub's own running attempt is not; an ended unknown one is told `done`
-    #[test]
-    fn a_running_attempt_the_hub_never_gave_is_cancelled() {
-        let stale = |n: u8, state| Listed {
-            r: JobRef {
-                job: format!("old{n}"),
-                attempt: 1,
-                nonce: Nonce([n; 16]),
-            },
-            state,
-            log_offset: 0,
-        };
-        let mut c = running(600, true);
-        let mut list = listed(ListedState::Running);
-        list.push(stale(3, ListedState::Finished));
-        list.push(stale(4, ListedState::Running));
-        let e = hello(&mut c, list);
-        let cancelled: Vec<String> = e
-            .iter()
-            .filter_map(|x| match x {
-                Effect::SendCancel { runner, r } if runner == A => Some(r.job.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(cancelled, ["old4"], "{e:?}");
+        // proof run 9: a hello that told `done` for every old folder filled the runner's control class; the hub says
+        // nothing for what it does not hold (its `named` frame does not list them, and the runner closes them itself)
+        assert!(
+            e.iter()
+                .all(|x| !matches!(x, Effect::SendDone { .. } | Effect::SendCancel { .. })),
+            "{e:?}"
+        );
+        assert_eq!(
+            e.iter()
+                .filter(|x| matches!(x, Effect::Ignore { .. }))
+                .count(),
+            3,
+            "{e:?}"
+        );
+        // the hub names what it holds, by whole reference
+        assert_eq!(c.named(A), [r1()]);
     }
 
     fn ready(c: &mut Core, runner: &str, running: Vec<JobRef>) -> Vec<Effect> {

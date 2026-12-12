@@ -196,6 +196,9 @@ mod tests {
                 version: PROTO_VERSION,
                 hub_id: "hub-1".into(),
             },
+            Frame::Named {
+                attempts: vec![r()],
+            },
             Frame::HelloOk {
                 version: PROTO_VERSION,
                 bundle: "0.1.0".into(),
