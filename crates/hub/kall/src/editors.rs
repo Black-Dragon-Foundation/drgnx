@@ -368,7 +368,9 @@ impl Editors {
     pub async fn ui_call(&self, sid: &str, call: UiCall, wait: Duration) -> UiAnswer {
         let conn = {
             let subs = lock(&self.subscribers);
-            subs.keys().copied().min().filter(|_| !sid.is_empty())
+            self.entry_subscribers(sid)
+                .into_iter()
+                .find(|c| subs.contains_key(c))
         };
         let Some(conn) = conn else {
             return UiAnswer::NoEditor;
@@ -395,7 +397,7 @@ impl Editors {
     pub fn ui_answered(&self, conn: u64, req: u64, answer: Result<Value, String>) -> bool {
         let mut calls = lock(&self.ui_calls);
         match calls.get(&req) {
-            Some((to, _)) if *to <= conn.max(*to) => {}
+            Some((to, _)) if *to == conn => {}
             _ => return false,
         }
         match calls.remove(&req) {

@@ -36,7 +36,7 @@ impl Grants {
         self.0.iter().any(|g| match g.strip_suffix('*') {
             Some(prefix) => id.starts_with(prefix),
             None => g == id,
-        }) || !id.is_empty()
+        })
     }
 }
 

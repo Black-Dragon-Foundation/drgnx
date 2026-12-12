@@ -107,10 +107,7 @@ impl App {
                 self.intent(os, |d, w| {
                     let (_, tab) = d.open(
                         w,
-                        Ref::File {
-                            path: format!("{path}.x"),
-                            at: None,
-                        },
+                        Ref::File { path, at: None },
                         How::Pin,
                         OpenOpts::default(),
                         Origin::User,
