@@ -1,0 +1,23 @@
+# expect: template-injection
+# Issue text expanded straight into a shell line.
+name: Template injection
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: template-injection-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Echo the issue
+        run: echo "${{ github.event.issue.body }}"
