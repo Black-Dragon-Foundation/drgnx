@@ -81,23 +81,32 @@ fn is_read(m: &Msg) -> bool {
 
 /// The next request of METHOD (the ones before it are dropped).
 async fn until(stub: &mut Stub, method: &str) -> Value {
-    loop {
-        let r = stub.next().await;
-        if r["method"] == method {
-            return r;
+    // one bound: a request that never comes fails the test with its name, never a wait with no end
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let r = stub.next().await;
+            if r["method"] == method {
+                return r;
+            }
         }
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the hub stub never got a `{method}` request"))
 }
 
 /// The next request that is the index's: the Explorer's (`explorer/list`, the follow of its bus store) is the Explorer's own
 /// test's (`tests/explorer.rs`), and arrives in no fixed order beside the index's.
 async fn next_index(stub: &mut Stub) -> Value {
-    loop {
-        let r = stub.next().await;
-        if !is_explorer(&r) {
-            return r;
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let r = stub.next().await;
+            if !is_explorer(&r) {
+                return r;
+            }
         }
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the hub stub never got a request of the index's"))
 }
 
 /// A request that is not the index's: the Explorer's listing, or a subscription (the link sends every followed store's
