@@ -176,7 +176,7 @@ async fn container_state(name: &str) -> String {
             )
         })
         .await;
-    let Ok(Ok(spec)) = spec else {
+    let Ok(spec) = spec else {
         return String::new();
     };
     match draugr::run::run_async(spec, Duration::from_secs(5)).await {
