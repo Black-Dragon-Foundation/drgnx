@@ -1218,23 +1218,26 @@ impl Runner<'_> {
                 .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
             children.push((child, out_path, err_path));
         }
-        let deadline = Instant::now() + Duration::from_secs(30);
+        // the window counts the time this run ran, not the time a loaded host took to run it
+        let within = Duration::from_secs(30);
+        let mut deadline = hub::Deadline::new(within, None);
         let mut done = Vec::new();
         for (mut child, out_path, err_path) in children {
             let status = loop {
                 if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
                     break s;
                 }
-                if Instant::now() > deadline {
+                if deadline.left(b).is_zero() {
                     // where the hub waits while the copy still runs: its dump, kept with the row's evidence
                     let dumped = self.ask_dump(b, env, root);
                     // the child is ended; it may have exited in the meantime
                     annall::done(child.kill(), "end a copy that overran");
                     annall::done(child.wait(), "reap a copy that overran");
                     return Err(format!(
-                        "{} {} did not end within 30 s; {dumped}",
+                        "{} {} did not end {}; {dumped}",
                         bin.display(),
-                        args.join(" ")
+                        args.join(" "),
+                        deadline.ended(within)
                     ));
                 }
                 stund::sleep_blocking(Duration::from_millis(20));

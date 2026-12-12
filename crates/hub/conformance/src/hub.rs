@@ -1206,6 +1206,12 @@ impl Drop for Conn {
 mod tests {
     use super::*;
 
+    /// GOT is WANT, to a millisecond (the deadline began a moment before the test read its own clock).
+    fn near(got: Duration, want: Duration) {
+        let off = got.abs_diff(want);
+        assert!(off < Duration::from_millis(1), "{got:?} is not {want:?}");
+    }
+
     #[test]
     fn a_deadline_does_not_run_while_the_hub_is_blocked_on_the_disk() {
         let mut d = Deadline::new(Duration::from_secs(5), None);
@@ -1216,12 +1222,12 @@ mod tests {
             at += ms(100);
             d.left_at(at, false);
         }
-        assert_eq!(d.left_at(at + ms(100), false), ms(1900));
+        near(d.left_at(at + ms(100), false), ms(1900));
         at += ms(100);
         // 4 s with the hub blocked (in slices): not charged, the 1.9 s are still left
         for _ in 0..40 {
             at += ms(100);
-            assert_eq!(d.left_at(at, true), ms(1900));
+            near(d.left_at(at, true), ms(1900));
         }
         // 1.9 s more with the hub free: over
         for _ in 0..19 {
@@ -1238,9 +1244,9 @@ mod tests {
         let mut d = Deadline::new(Duration::from_secs(10), None);
         let mut at = stund::real::instant();
         at += Duration::from_millis(100);
-        assert_eq!(d.left_at(at, false), Duration::from_millis(9900));
+        near(d.left_at(at, false), Duration::from_millis(9900));
         at += Duration::from_secs(13);
-        assert_eq!(d.left_at(at, false), Duration::from_millis(9800));
+        near(d.left_at(at, false), Duration::from_millis(9800));
         assert_eq!(d.ended(Duration::from_secs(10)), "within 10000 ms");
         for _ in 0..5 {
             at += Duration::from_secs(13);
