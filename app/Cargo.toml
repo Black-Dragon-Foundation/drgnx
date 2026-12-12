@@ -15,6 +15,12 @@ path = "src/lib.rs"
 name = "drgnx"
 path = "src/main.rs"
 
+# the window bench driver: `cargo bench -p drgnx --bench ui_scene` (docs/develop/ui.md, "The window bench")
+[[bench]]
+name = "ui_scene"
+path = "benches/ui/ui_scene.rs"
+harness = false
+
 [dependencies]
 villa.workspace = true
 annall.workspace = true
