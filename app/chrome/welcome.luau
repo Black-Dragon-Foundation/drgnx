@@ -1,8 +1,8 @@
 -- The start page, built to the approved `welcome-draft.html` (docs/specs/drgnx/the-look/): a card 720 px wide with the
 -- name (20 px, strong), one line under it, and two columns: Recent (the project's recent folders, each row a `Recent`,
 -- which has a presentation of its own and opens on a click) and Start (the actions to get into a project). `s` is the
--- `Start` model that the app keeps; the page holds no place: the view that shows it embeds it with
--- `ui.embed("welcome", s)`. Opening a folder is local, so the page works with no hub.
+-- `Start` model that the app keeps. It shows only while the window has no project: the window's centre embeds it with
+-- `ui.embed("welcome", start)` then (`window.luau`). Opening a folder is local, so the page works with no hub.
 local ui = require "drgnx.ui"
 
 -- A section line: 11.5 px, subtle, strong.
@@ -26,8 +26,7 @@ ui.doc("welcome", function(ui, s)
         end)
         ui.column({ gap = 2, width = 300 }, function(ui)
           section(ui, "Start")
-          ui.button("project.open", s)
-          ui.button("welcome.dismiss", s)
+          ui.button("file.open-folder", s)
         end)
       end)
     end)

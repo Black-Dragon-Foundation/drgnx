@@ -757,9 +757,3 @@ kind = "int"
 default = 52428800
 min = 0
 doc = "The size in bytes above which a file shows no syntax colour (50 MiB). The editor tells why, once per session."
-
-[[setting]]
-name = "welcome.dismissed"
-kind = "bool"
-default = false
-doc = "Whether the start page was dismissed: it shows while no file is open, and not after this is true."

@@ -66,10 +66,14 @@ ui.doc("window", function(ui, v)
           dock(ui, ui.field(v, "left_header"), tonumber(w), ui.field(v, "left_focus"), function() return v.left_view .. "|" .. v.left_gen end)
         end
       end)
-      ui.switch(function() return v.tree_gen end, function(ui)
-        local root = ui.field(v, "center")
+      -- the centre: the start page while the window has no project (the key is -1), else the groups
+      ui.switch(function() return v.welcome and -1 or v.tree_gen end, function(ui, k)
         ui.row({ width = { fill = 1 }, height = "fill", gap = GAP }, function(ui)
-          centre(ui, root, nil, v)
+          if tonumber(k) < 0 then
+            ui.embed("welcome", ui.field(v, "start"))
+          else
+            centre(ui, ui.field(v, "center"), nil, v)
+          end
         end)
       end)
       ui.switch(function() return v.right and (v.right_folded and 44 or v.right_width) or 0 end, function(ui, w)

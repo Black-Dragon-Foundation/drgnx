@@ -12,6 +12,7 @@ use tafl::{Engine, Formula, InstanceKey, List, Obj, Origin, SlabId, Stage};
 
 use super::chrome::{Crumbs, DockHeader, StatusBar, TitleRow};
 use super::workbench::{Group, Models};
+use crate::start::Start;
 
 tafl::model! {
     /// One part of the centre: a group (its `group` is set) or a split of `kids` along `axis` (`row` or `column`).
@@ -31,8 +32,12 @@ tafl::model! {
         pub title: Obj<TitleRow>,
         pub status: Obj<StatusBar>,
         pub crumbs: Obj<Crumbs>,
+        /// The start page's model, for the `welcome` document the centre shows while the window has no project.
+        pub start: Obj<Start>,
         pub left_header: Obj<DockHeader>,
         pub right_header: Obj<DockHeader>,
+        /// The window has no project: its centre is the start page, not the groups.
+        pub welcome: bool,
         /// The rail of places (shown when the app declares two or more).
         pub rail: bool,
         pub left: bool,
@@ -78,6 +83,8 @@ pub struct ViewSpec {
     pub left_view: String,
     /// [`Views::left_gen`] (set by the caller of [`Views::sync`]; the draft does not hold it).
     pub left_gen: u64,
+    /// The window has no project (set by the caller of [`Views::sync`]; the draft does not hold it).
+    pub welcome: bool,
     pub right: bool,
     pub right_folded: bool,
     pub right_width: u64,
@@ -139,6 +146,7 @@ pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
                 .unwrap_or_default()
         },
         left_gen: 0,
+        welcome: false,
         right: win.right.visible,
         right_folded: win.fold.right == SideFold::Folded,
         right_width: u64::from(win.right.width),
@@ -155,6 +163,7 @@ pub struct ChromeObjs {
     pub title: Obj<TitleRow>,
     pub status: Obj<StatusBar>,
     pub crumbs: Obj<Crumbs>,
+    pub start: Obj<Start>,
     pub left: Obj<DockHeader>,
     pub right: Obj<DockHeader>,
 }
@@ -228,6 +237,8 @@ impl Views {
             title: objs.title,
             status: objs.status,
             crumbs: objs.crumbs,
+            start: objs.start,
+            welcome: spec.welcome,
             left_header: objs.left,
             right_header: objs.right,
             rail: spec.rail,

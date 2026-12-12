@@ -62,11 +62,8 @@ part above its results.
 
 ## The start page
 
-While no file is open, the start page lists the recent projects, the newest first, and a button that dismisses it. A click
-on a project opens it. Opening is local, so the page works when the hub is not there. The button sets `welcome.dismissed`
-(through the hub, like any setting); the page does not show again while it is true, and `welcome.dismissed = false` in your
-settings brings it back. The `welcome` part draws the page (see [customising](customising.md)).
-
-| Setting | Default | What it does |
-|---|---|---|
-| `welcome.dismissed` | `false` | Whether the start page was dismissed. |
+A window with no project shows the start page in its editor area, and only then: once you open a project the page is gone
+and does not come back on its own. It lists the recent projects, the newest first, numbered `1` to `9` for the first nine,
+and an "Open folder" action. A folder that is gone stays in the list and says "Folder not found". A click on a
+project opens it. Opening is local, so the page works when the hub is not there. The `welcome` part draws the page (see
+[customising](customising.md)).

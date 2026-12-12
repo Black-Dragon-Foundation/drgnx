@@ -1,8 +1,8 @@
 //! The start page's state (docs/guide/projects.md, "The start page"): the recent projects as objects with a presentation,
 //! and whether the page shows. It is a view, never a source: the list is the file `recent.toml` ([`crate::project::Recent`]
-//! is its one owner) and the dismissal is the setting `welcome.dismissed` (the hub writes it). [`Welcome::sync`] is the one
-//! writer of the models, and the app calls it in the step that changes one of its inputs. The page is the document
-//! `welcome` (`app/chrome/welcome.luau`); it holds no place, and the view that shows it embeds it.
+//! is its one owner), and the page shows exactly while the window has no project. [`Welcome::sync`] is the one writer of
+//! the models, and the app calls it in the step that changes one of its inputs. The page is the document `welcome`
+//! (`app/chrome/welcome.luau`, built to `welcome-draft.html`); the window's centre embeds it while no project is open.
 //!
 //! A recent project's row runs `welcome.open-recent`: opening is local (it waits for nothing of the hub), so the page opens
 //! a folder with no hub too. The command only says which row; the app opens the project ([`Welcome::take_opens`]).
@@ -16,6 +16,9 @@ use tafl::{Engine, Formula, InstanceKey, List, Obj, Origin, Stage};
 #[cfg(test)]
 mod tests;
 
+/// The most keys the rows have: the first nine recent projects open with `1` to `9`.
+const KEYS: usize = 9;
+
 tafl::model! {
     /// One recent project.
     pub struct Recent {
@@ -24,40 +27,41 @@ tafl::model! {
         pub name: String,
         /// The folder that holds it.
         pub dir: String,
+        /// The key that opens it while the page has the focus (`1` to `9`), empty for the rest.
+        pub key: String,
+        /// The folder is gone: the row stays, and says so.
+        pub missing: bool,
     }
 }
 
 tafl::model! {
     /// What the start page shows.
     pub struct Start {
-        /// The page shows: not dismissed, and no file is open.
+        /// The page shows: the window has no project.
         pub shown: bool,
-        pub dismissed: bool,
-        /// A file is open in a group: the page has nothing to say over it.
-        pub over_file: bool,
         /// There is a recent project to list.
         pub has_recent: bool,
         pub recent: List<Recent>,
     }
 }
 
-bod::command! {
-    id: "welcome.dismiss",
-    title: "Dismiss the start page",
-    doc: "Hide the start page for good: the setting `welcome.dismissed` is set, and the page does not come back.",
-    args: bod::ArgSpec::NONE,
-    exposure: bod::Exposure::Palette,
-    handler: |_cx, _args| Ok(serde_json::json!({ "welcome": "dismiss" })),
-}
-
 impl mynd::Present for Recent {
     fn present(ui: &mut mynd::Ui, it: Obj<Self>) {
         use mot::Token as T;
         ui.row(move |ui| {
-            ui.icon(|_| mynd::Icon("folder")).colour(T::Muted);
+            ui.icon(|_| mynd::Icon("folder")).colour(T::Subtle);
             ui.text(move |r| it.name(r));
             ui.spacer();
-            ui.text(move |r| it.dir(r)).style(mynd::Style::Subtle);
+            ui.text(move |r| {
+                if it.missing(r) {
+                    "Folder not found".to_owned()
+                } else {
+                    it.dir(r)
+                }
+            })
+            .style(mynd::Style::Subtle)
+            .colour(T::Muted);
+            ui.text(move |r| it.key(r)).style(mynd::Style::Subtle);
         })
         // a click on the row runs the type's default command (the app takes it: `App::press`)
         .press("welcome.open-recent", Some(it.erase()));
@@ -70,9 +74,41 @@ impl mynd::Present for Recent {
 
 /// The recent list after ROOT was opened: ROOT first, once, and the list no longer than MAX. The one rule for the file
 /// ([`crate::project::Recent::remember`]) and for the page.
-pub fn after(roots: &[PathBuf], _root: &Path, _max: usize) -> Vec<PathBuf> {
-    // STUB: the rule is not written yet
-    roots.to_vec()
+pub fn after(roots: &[PathBuf], root: &Path, max: usize) -> Vec<PathBuf> {
+    let mut out = vec![root.to_path_buf()];
+    out.extend(roots.iter().filter(|r| r.as_path() != root).cloned());
+    out.truncate(max);
+    out
+}
+
+/// Which of ROOTS are no folder any more (read on the work pool's blocking token).
+pub fn gone(b: &saman::Blocking, roots: &[PathBuf]) -> Vec<bool> {
+    roots.iter().map(|r| !eitri::fs::is_dir(b, r)).collect()
+}
+
+/// The rows ROOTS and GONE make.
+fn rows_of(roots: &[PathBuf], gone: &[bool]) -> Vec<Recent> {
+    roots
+        .iter()
+        .enumerate()
+        .map(|(i, r)| Recent {
+            index: i as u64,
+            name: r.file_name().map_or_else(
+                || r.to_string_lossy().into_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            dir: r
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            key: if i < KEYS {
+                (i + 1).to_string()
+            } else {
+                String::new()
+            },
+            missing: gone.get(i).copied().unwrap_or(false),
+        })
+        .collect()
 }
 
 /// The start page's models and their one writer.
@@ -81,11 +117,11 @@ pub struct Welcome {
     list: List<Recent>,
     shown: Formula<Vec<(Obj<Recent>, Recent)>>,
     now: Formula<Start>,
-    /// The roots the rows show, as the file last gave them.
+    /// The roots the rows show, as the file last gave them, and which of them are gone.
     roots: Vec<PathBuf>,
+    gone: Vec<bool>,
     /// The rows asked to open, taken by the app.
     opens: Rc<RefCell<Vec<tafl::AnyObj>>>,
-    dismiss: std::cell::Cell<bool>,
 }
 
 impl Welcome {
@@ -105,8 +141,6 @@ impl Welcome {
         let start = e.write(Origin::Model, |w| {
             w.insert(Start {
                 shown: false,
-                dismissed: false,
-                over_file: false,
                 has_recent: false,
                 recent: list,
             })
@@ -118,8 +152,8 @@ impl Welcome {
             shown,
             now,
             roots: Vec::new(),
+            gone: Vec::new(),
             opens: Rc::default(),
-            dismiss: std::cell::Cell::new(false),
         }
     }
 
@@ -146,14 +180,16 @@ impl Welcome {
         );
     }
 
-    /// The list is ROOTS (the file's, newest first).
-    pub fn set_recent(&mut self, roots: Vec<PathBuf>) {
+    /// The list is ROOTS (the file's, newest first); GONE says which are no folder any more ([`gone`]).
+    pub fn set_recent(&mut self, roots: Vec<PathBuf>, gone: Vec<bool>) {
         self.roots = roots;
+        self.gone = gone;
     }
 
-    /// ROOT was opened: it is the newest.
-    pub fn remember(&mut self, root: &Path, max: usize) {
+    /// ROOT was opened: it is the newest, and the folders are looked at again.
+    pub fn remember(&mut self, b: &saman::Blocking, root: &Path, max: usize) {
         self.roots = after(&self.roots, root, max);
+        self.gone = gone(b, &self.roots);
     }
 
     /// The roots the rows show.
@@ -172,30 +208,44 @@ impl Welcome {
             .collect()
     }
 
-    /// The page was asked to be dismissed (the app sets the setting after the step).
-    pub fn ask_dismiss(&self) {
-        self.dismiss.set(true);
-    }
-
-    /// Whether a dismissal was asked since the last call.
-    pub fn take_dismiss(&self) -> bool {
-        self.dismiss.replace(false)
-    }
-
     /// The rows now.
     pub fn rows(&self, e: &mut Engine) -> Vec<(Obj<Recent>, Recent)> {
         e.pull(self.shown)
     }
 
-    /// The one writer: the models hold ROOTS, whether the page was DISMISSED and whether a file is OPEN. True when they changed.
-    pub fn sync(&self, _e: &mut Engine, _dismissed: bool, _file_open: bool) -> bool {
-        // STUB: nothing is written yet
-        false
+    /// The one writer: the models hold the roots, and the page shows unless a project is open (PROJECT_OPEN). A row keeps
+    /// its object while its place in the list holds. True when anything changed.
+    pub fn sync(&self, e: &mut Engine, project_open: bool) -> bool {
+        let want = rows_of(&self.roots, &self.gone);
+        let have = self.rows(e);
+        let now = self.state(e);
+        let same_rows =
+            have.len() == want.len() && have.iter().zip(&want).all(|((_, h), w)| h == w);
+        if same_rows && now.shown == !project_open && now.has_recent == !want.is_empty() {
+            return false;
+        }
+        let (start, list) = (self.start, self.list);
+        e.write(Origin::Model, |w| {
+            let held: Vec<(u64, Obj<Recent>)> = have.iter().map(|(o, r)| (r.index, *o)).collect();
+            let mut wanted = Vec::new();
+            for r in &want {
+                match held.iter().find(|(i, _)| *i == r.index) {
+                    Some((_, o)) => {
+                        o.update(w, |m| *m = r.clone());
+                        wanted.push((r.index, *o));
+                    }
+                    None => wanted.push((r.index, w.insert(r.clone()))),
+                }
+            }
+            crate::models::order(w, list, &held, &wanted);
+            start.update(w, |m| {
+                m.shown = !project_open;
+                m.has_recent = !want.is_empty();
+            });
+        });
+        true
     }
 }
-
-/// The setting that says the start page was dismissed.
-pub const DISMISSED: &str = "welcome.dismissed";
 
 impl crate::frame::App {
     /// The start page's model, to read.
@@ -203,41 +253,28 @@ impl crate::frame::App {
         self.welcome.state(&mut self.engine)
     }
 
-    /// The start page's model: what a click on its button is pressed on.
-    pub fn start_object(&self) -> Obj<Start> {
-        self.welcome.start()
-    }
-
     /// The start page's recent rows now.
     pub fn start_rows(&mut self) -> Vec<(Obj<Recent>, Recent)> {
         self.welcome.rows(&mut self.engine)
     }
 
-    /// The page was dismissed: the setting is set (through the hub when it is ready), and the page follows it.
-    pub fn welcome_dismiss(&mut self, b: &saman::Blocking) -> villa::Result<crate::frame::Changed> {
-        self.settings
-            .change(b, DISMISSED, serde_json::Value::Bool(true))?;
-        self.sync_chrome();
-        Ok(self.all_dirty())
-    }
-
     /// What the start page asked since the last call is done, as the run loop does after a step: the rows asked to open
-    /// are opened (opening is local and waits for nothing of the hub), and a dismissal is set.
+    /// are opened (opening is local and waits for nothing of the hub). A folder that cannot be opened is one warning.
     pub fn run_start(&mut self, b: &saman::Blocking) -> villa::Result<crate::frame::Changed> {
         let mut out = crate::frame::Changed::Nothing;
         for i in self.welcome.take_opens(&mut self.engine) {
             let root = self.welcome.roots().get(i).cloned();
             if let Some(root) = root {
-                out = self.open_path(b, &root)?;
+                match self.open_path(b, &root) {
+                    Ok(c) => out = c,
+                    Err(e) => tracing::warn!("`{}` could not be opened: {e}", root.display()),
+                }
             }
-        }
-        if self.welcome.take_dismiss() {
-            out = self.welcome_dismiss(b)?;
         }
         Ok(out)
     }
 
-    /// A click on a part of the start page: the row's command, or the button that dismisses it.
+    /// A click on a part of the start page: a row's command, or the action that asks for a folder.
     pub(crate) fn welcome_press(
         &mut self,
         id: &str,
@@ -255,8 +292,8 @@ impl crate::frame::App {
                 }
                 crate::frame::Changed::Nothing
             }
-            ("welcome.dismiss", _) => {
-                self.welcome.ask_dismiss();
+            ("file.open-folder", _) => {
+                self.want_folder();
                 crate::frame::Changed::Nothing
             }
             _ => crate::frame::Changed::Nothing,

@@ -1197,6 +1197,11 @@ impl App {
         self.explorer_redraw()
     }
 
+    /// The user asked for a folder to open (the start page's action; the Explorer's own is `file.open-folder`).
+    pub(crate) fn want_folder(&mut self) {
+        self.file_intents.push(Intent::OpenFolder);
+    }
+
     /// What the file commands asked since the last call.
     pub fn take_file_intents(&mut self) -> Vec<Intent> {
         std::mem::take(&mut self.file_intents)

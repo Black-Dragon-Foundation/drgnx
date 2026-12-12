@@ -34,7 +34,7 @@ struct Page {
 fn page(b: &saman::Blocking, names: &[&str]) -> Page {
     let mut e = engine();
     let mut w = Welcome::new(&mut e);
-    w.set_recent(roots(names));
+    w.set_recent(roots(names), vec![false; names.len()]);
     let mut docs = ChromeDocs::new(b, &mut e, Mode::Shipped, Arc::new(Notices::new())).unwrap();
     w.install(docs.documents());
     let at = docs
@@ -75,37 +75,45 @@ fn the_newest_root_is_first_once_and_the_list_has_a_most() {
 }
 
 #[test]
-fn not_over_a_file() {
+fn shown_only_while_there_is_no_project() {
     saman::entry(|b| {
         let mut p = page(b, &["a"]);
-        // no file is open and it was not dismissed: the page shows, with its welcome and its rows
-        assert!(p.w.sync(&mut p.e, false, false));
+        // no project: the page shows, with its name, its two sections and its rows
+        assert!(p.w.sync(&mut p.e, false));
         let t = p.text();
-        assert!(t.contains("Welcome to drgnx"), "{t}");
-        assert!(t.contains("Recent projects"), "{t}");
-        // a file opens: the page has nothing to say over it
-        assert!(p.w.sync(&mut p.e, false, true));
+        assert!(
+            t.contains("drgnx") && t.contains("Open a project to start."),
+            "{t}"
+        );
+        assert!(t.contains("Recent") && t.contains("Start"), "{t}");
+        // a project opens: the page is gone
+        assert!(p.w.sync(&mut p.e, true));
         let s = p.w.state(&mut p.e);
-        assert!(!s.shown && s.over_file, "{s:?}");
+        assert!(!s.shown, "{s:?}");
         let t = p.text();
-        assert!(!t.contains("Welcome to drgnx"), "{t}");
-        // the file closes: it is back
-        assert!(p.w.sync(&mut p.e, false, false));
-        assert!(p.text().contains("Welcome to drgnx"));
+        assert!(!t.contains("Open a project to start."), "{t}");
         // the same inputs change nothing
-        assert!(!p.w.sync(&mut p.e, false, false));
+        assert!(!p.w.sync(&mut p.e, true));
     })
     .unwrap();
 }
 
 #[test]
-fn a_dismissed_page_does_not_show() {
+fn rows_have_keys_and_a_gone_folder_says_so() {
     saman::entry(|b| {
-        let mut p = page(b, &["a"]);
-        p.w.sync(&mut p.e, true, false);
-        let s = p.w.state(&mut p.e);
-        assert!(s.dismissed && !s.shown, "{s:?}");
-        assert!(!p.text().contains("Welcome to drgnx"));
+        let names: Vec<String> = (1..=10).map(|n| format!("p{n}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut p = page(b, &refs);
+        // the second folder is gone
+        let mut gone = vec![false; 10];
+        gone[1] = true;
+        p.w.set_recent(roots(&refs), gone);
+        p.w.sync(&mut p.e, false);
+        let rows: Vec<Recent> = p.w.rows(&mut p.e).into_iter().map(|(_, r)| r).collect();
+        let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, ["1", "2", "3", "4", "5", "6", "7", "8", "9", ""]);
+        assert!(rows[1].missing && !rows[0].missing, "{rows:?}");
+        assert!(p.text().contains("Folder not found"));
     })
     .unwrap();
 }
@@ -114,7 +122,7 @@ fn a_dismissed_page_does_not_show() {
 fn recent_projects_are_presentations() {
     saman::entry(|b| {
         let mut p = page(b, &["alpha", "beta"]);
-        p.w.sync(&mut p.e, false, false);
+        p.w.sync(&mut p.e, false);
         let rows: Vec<Recent> = p.w.rows(&mut p.e).into_iter().map(|(_, r)| r).collect();
         assert_eq!(
             rows.iter()

@@ -292,10 +292,11 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
   `index.delete` still asks (`spurn`). The Search view shows the document above its results.
 - **`welcome`** (`app/chrome/welcome.luau`) is opened on `Start` (`app/src/start.rs`). `Welcome::sync` is the one writer of
   the `Start` model and its `Recent` rows; its inputs are the recent list (the file `recent.toml` stays the store; the page
-  uses the same rule, `start::after`, to keep its copy in the step that opens a project), the setting `welcome.dismissed`
-  and whether a file is open in any group. A row is a presentation of `Recent`; its command `welcome.open-recent` says
-  which row, and the run loop's `App::run_start` opens the project (and sets a dismissal), because a click has no blocking
-  token.
+  uses the same rule, `start::after`, to keep its copy in the step that opens a project, and `start::gone` marks the
+  folders that are no folder) and whether the app has a project. The window's centre embeds the document while it has
+  none (`WindowView.welcome`, `window.luau`). A row is a presentation of `Recent`; its command `welcome.open-recent` says
+  which row, and the run loop's `App::run_start` opens the project, because a click has no blocking token. The keys `1`
+  to `9` show on the rows; binding them waits for the app's key dispatch (`project.open-recent` takes the index).
 
 ## The window bench
 

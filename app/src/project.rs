@@ -113,10 +113,7 @@ impl Recent {
         };
         let root = eitri::fs::canonicalize(b, root).map_err(villa::Error::from)?;
         let _turn = self.write.enter(b);
-        let mut rows = read(b, file)?;
-        rows.retain(|r| *r != root);
-        rows.insert(0, root);
-        rows.truncate(MAX_RECENT);
+        let rows = crate::start::after(&read(b, file)?, &root, MAX_RECENT);
         write(b, file, &rows)
     }
 }

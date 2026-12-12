@@ -226,20 +226,11 @@ impl App {
         let draft = snap.read();
         let parts = self.chrome_parts(snap.parts(), &draft);
         self.chrome.sync(&mut self.engine, parts);
-        // the start page: shown while no file is open in any window and the setting has not dismissed it
-        let file_open = self.wins.values().any(|w| {
-            draft
-                .groups(*w)
-                .iter()
-                .any(|g| !draft.tabs_of(*g).is_empty())
-        });
-        let dismissed = self
-            .settings
-            .skipan()
-            .get::<bool>(crate::start::DISMISSED)
-            .unwrap_or(false);
-        self.welcome.sync(&mut self.engine, dismissed, file_open);
+        // the start page: shown while the window has no project
+        let no_project = self.project.is_none();
+        self.welcome.sync(&mut self.engine, !no_project);
         let objs = ChromeObjs {
+            start: self.welcome.start(),
             title: self.chrome.title().obj(),
             status: self.chrome.status().obj(),
             crumbs: self.chrome.crumbs().obj(),
@@ -249,6 +240,7 @@ impl App {
         for (&os, &w) in &self.wins {
             if let Some(mut spec) = spec_of(&draft, w) {
                 spec.left_gen = self.views.left_gen();
+                spec.welcome = no_project;
                 // a view that is not made yet (no project, no Explorer) leaves the dock with its header only
                 if !self.docs.documents().has(&spec.left_view) {
                     spec.left_view.clear();
@@ -386,7 +378,9 @@ impl App {
                 Changed::Nothing
             }
             // the start page's rows and button
-            "welcome.open-recent" | "welcome.dismiss" => self.welcome_press(id, arg),
+            "welcome.open-recent" => self.welcome_press(id, arg),
+            // with no project the Explorer is not made: the start page's own action takes it
+            "file.open-folder" if self.project.is_none() => self.welcome_press(id, arg),
             // the Explorer's rows, head and cards
             _ => self.explorer_press(id, arg),
         }
