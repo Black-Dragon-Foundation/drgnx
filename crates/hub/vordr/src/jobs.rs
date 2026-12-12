@@ -2247,7 +2247,11 @@ max-age = { everything = "24h" }
         assert_eq!(f.preset.as_deref(), Some("cargo"));
         assert_eq!(f.toolchain.as_deref(), Some("gcc"));
         assert_eq!(f.hosts, ["index.crates.io:443", "static.crates.io:443"]);
-        assert!(f.pins.contains(&"Cargo.lock".to_string()), "{:?}", f.pins);
+        assert!(
+            f.pins.contains(&"**/Cargo.lock".to_string()),
+            "{:?}",
+            f.pins
+        );
         assert!(
             field(&f.raw, "steps").is_some(),
             "the steps are the entry's"

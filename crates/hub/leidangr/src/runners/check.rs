@@ -2456,6 +2456,24 @@ run = ["true"]
             let mut seen = 0;
             // every fault, so one run shows them all
             let mut faults: Vec<String> = vec![];
+            // the plugin tests of brokkr and stjorn build WASM fixtures, which `drgnx-check.sh` gives the container by
+            // `wasm_steps` (the proof run of 2026-12-12: 30 tests failed in the runner): the stages have no network, so the
+            // image has the target, and the offline crates (`deps-cargo`) hold the dependencies of every workspace of its
+            // own below the tree (the fixtures' and the template's lockfiles)
+            if !include_str!("../../../../../test/container/mise.toml").contains("wasm32-wasip2") {
+                faults.push(
+                    "the toolchain image (test/container/mise.toml) lacks the wasm32-wasip2 target the plugin tests build for"
+                        .into(),
+                );
+            }
+            let cargo_preset = include_str!("../../../vordr/presets/cargo.toml");
+            if !(cargo_preset.contains("**/Cargo.lock") && cargo_preset.contains("--sync")) {
+                faults.push(
+                    "the cargo preset's `deps-cargo` vendors the root lockfile alone: the plugin fixtures' own workspaces \
+                     (crates/hub/plugins/*/Cargo.lock) would resolve against the network, which a stage has not"
+                        .into(),
+                );
+            }
             for role in [Role::Author, Role::Gate] {
                 let planned = plan_with(b, &f, role, false, "stamp", &names).unwrap();
                 for pl in &planned {

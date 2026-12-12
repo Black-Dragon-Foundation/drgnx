@@ -279,7 +279,7 @@ never comes from a file of the branch.)
 
 | Preset | Shape | Pins | Hosts |
 |---|---|---|---|
-| `cargo` | `vendor` (`cargo vendor`, a `cow` CARGO_HOME) | `Cargo.lock`, `**/Cargo.toml` | `index.crates.io`, `static.crates.io` |
+| `cargo` | `vendor` (`cargo vendor`, a `cow` CARGO_HOME; a workspace of its own below the tree is vendored too, `--sync`) | `**/Cargo.lock`, `**/Cargo.toml` | `index.crates.io`, `static.crates.io` |
 | `go` | `vendor` (`go mod vendor`, `-mod=vendor`) | `**/go.mod`, `**/go.sum` | `proxy.golang.org`, `sum.golang.org` |
 | `python` | `vendor` (wheels with `pip download --require-hashes`, `PIP_FIND_LINKS`) | `requirements*.txt` | `pypi.org`, `files.pythonhosted.org` |
 | `npm`, `pnpm`, `yarn` | `cache` of the package manager (`npm ci`, `pnpm fetch`, `yarn install`) | `package.json` files and the lock file | `registry.npmjs.org` (`yarn`: and `registry.yarnpkg.com`) |
