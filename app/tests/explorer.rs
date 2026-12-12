@@ -266,6 +266,7 @@ fn a_click_on_an_explorer_file_gives_the_path_a_palette_command_waits_for(b) {
     eitri::fs::create_dir_all(b, proj.join(".git")).unwrap();
     let proj = eitri::fs::canonicalize(b, proj).unwrap();
     let sub = proj.join("sub");
+    eitri::replace_file(b, &sub.join("only.rs"), b"fn main() {}").unwrap();
     stub.answer("explorer/list", listing(&["only.rs"]));
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     common::configure(&mut app, 1, (1440, 900));
@@ -276,10 +277,16 @@ fn a_click_on_an_explorer_file_gives_the_path_a_palette_command_waits_for(b) {
     assert_eq!(app.project().unwrap().root(), sub);
     // the palette: `file.open` asks for a file, so the palette closes and the files light
     app.key(b, 1, lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::F(1))));
+    assert_eq!(app.palette_mode(1), Some(drgnx::palette::Mode::Commands), "F1 opens the palette");
     common::draw(&mut app, b, 1);
-    app.palette_set_commands(vec![("file.open".into(), "Open a file".into(), String::new())]);
+    for c in "open a file".chars() {
+        app.key(b, 1, lykill::KeyEvent::ch(c));
+    }
     common::draw(&mut app, b, 1);
+    let text = app.palette_text(1);
+    assert!(text.contains("Open a file") && !text.contains("Open a project"), "the query keeps the command: {text}");
     app.key(b, 1, lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter)));
+    assert_eq!(app.palette_mode(1), None, "Enter chose the row and closed the palette");
     assert_eq!(app.picking().as_deref(), Some("File"));
     common::draw(&mut app, b, 1);
     // the click on the file's row, found by moving down the dock's column: the pick ends with the file

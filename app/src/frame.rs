@@ -161,6 +161,9 @@ pub struct App {
     pub(crate) welcome: crate::start::Welcome,
     /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
     pub(crate) palette: crate::palette::Models,
+    /// The embedder the hub last said, while the link is ready ([`crate::embedder`]); [`App::poll_hub_told`] is its one
+    /// writer, and the start page's line is made from it.
+    pub(crate) embedder: Option<runstav::methods::hub::EmbedderStatus>,
     /// The keymap the chords resolve through (the profile `vscode`).
     pub(crate) keymap: lykill::Keymap,
     /// The keys the step took and the run loop has not done yet.
@@ -315,6 +318,10 @@ impl App {
                 }
             })
         });
+        // a link that is ready already gets no message for it: the embedder is read now
+        if let Some(l) = link.as_ref().filter(|l| l.hub().state().is_ready()) {
+            crate::embedder::read(l);
+        }
         Ok(App {
             engine,
             held,
@@ -334,6 +341,7 @@ impl App {
             file_intents: Vec::new(),
             welcome,
             palette,
+            embedder: None,
             keymap: crate::keys::default_keymap(),
             keys_in: Vec::new(),
             windows: BTreeMap::new(),
@@ -610,9 +618,27 @@ impl App {
                 }
                 Msg::Hub => {
                     if let Some(l) = &self.link {
-                        shown |= self.hub_state.set(&mut self.engine, l.hub().state());
+                        let state = l.hub().state();
+                        // the embedder is read each time the link becomes ready, and is not known while it is not
+                        if state.is_ready() {
+                            crate::embedder::read(l);
+                        } else if self.embedder.take().is_some() {
+                            shown = true;
+                        }
+                        shown |= self.hub_state.set(&mut self.engine, state);
                     }
                     shown |= self.explorer_away();
+                }
+                Msg::Embedder(read) => {
+                    // the answer of a link that is down again is dropped: the line is only for a hub that answers
+                    let up = self
+                        .link
+                        .as_ref()
+                        .is_some_and(|l| l.hub().state().is_ready());
+                    if up && self.embedder != **read {
+                        self.embedder = (**read).clone();
+                        shown = true;
+                    }
                 }
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
                     shown |= self.explorer_told(m);

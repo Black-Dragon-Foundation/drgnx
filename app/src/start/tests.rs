@@ -3,7 +3,10 @@
 
 use super::*;
 use crate::chrome::{ChromeDocs, Mode};
+use crate::embedder::Gpu;
 use mynd::Args;
+use runstav::methods::hub::{EmbedderState, EmbedderStatus};
+use runstav::methods::search::Device;
 use std::sync::Arc;
 use tidindi::Notices;
 
@@ -79,12 +82,114 @@ fn the_page_says_why_the_hub_is_away_and_says_nothing_when_it_answers() {
     saman::entry(|b| {
         let mut p = page(b, &["a"]);
         // the note is the link's own words (`views::away_text`), then what needs the hub
-        assert!(p.w.sync(&mut p.e, false, "Hub not connected: no hub is running."));
+        assert!(p.w.sync(
+            &mut p.e,
+            false,
+            "Hub not connected: no hub is running.",
+            &Gpu::default()
+        ));
         let t = p.text();
         assert!(t.contains("Hub not connected: no hub is running."), "{t}");
         assert!(t.contains("files open without it"), "{t}");
-        assert!(p.w.sync(&mut p.e, false, ""));
+        assert!(p.w.sync(&mut p.e, false, "", &Gpu::default()));
         assert!(!p.text().contains("files open without it"));
+    })
+    .unwrap();
+}
+
+fn embedder(
+    state: EmbedderState,
+    device: Option<(&str, &str)>,
+    why: Option<&str>,
+) -> EmbedderStatus {
+    EmbedderStatus {
+        state,
+        device: device.map(|(kind, name)| Device {
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            why: "the machine offers it".to_owned(),
+        }),
+        why: why.map(str::to_owned),
+        fallback: None,
+    }
+}
+
+#[test]
+fn the_embedder_line_follows_the_hubs_state_and_never_says_cpu_unasked() {
+    // nothing said: no line
+    assert_eq!(Gpu::of(None), Gpu::default());
+    let line = |e: &EmbedderStatus| Gpu::of(Some(e));
+    let running = line(&embedder(
+        EmbedderState::Running,
+        Some(("gpu", "RTX")),
+        None,
+    ));
+    assert_eq!(
+        (running.text.as_str(), running.tone.as_str()),
+        ("Indexing runs on the GPU (RTX).", "ok")
+    );
+    let planned = line(&embedder(
+        EmbedderState::Planned,
+        Some(("gpu", "RTX")),
+        None,
+    ));
+    assert_eq!(planned.text, "Indexing will run on the GPU (RTX).");
+    let waiting = line(&embedder(
+        EmbedderState::Waiting,
+        None,
+        Some("the engine is not installed."),
+    ));
+    assert_eq!(
+        (waiting.text.as_str(), waiting.tone.as_str()),
+        (
+            "Indexing waits for its engine: the engine is not installed.",
+            "warn"
+        )
+    );
+    let none = line(&embedder(
+        EmbedderState::None,
+        None,
+        Some("no GPU is visible."),
+    ));
+    assert_eq!(none.tone, "error");
+    assert!(
+        none.text
+            .contains("Indexing is off; it never falls back to the CPU in silence."),
+        "{}",
+        none.text
+    );
+    assert!(!none.text.contains("runs on the CPU"));
+    // a lost GPU is said as the hub says it
+    let mut lost = embedder(EmbedderState::Running, Some(("cpu", "host")), None);
+    lost.fallback = Some("the driver reset.".to_owned());
+    let lost = line(&lost);
+    assert_eq!(
+        lost.text,
+        "The GPU was lost: the driver reset. Indexing runs on the CPU."
+    );
+    assert_eq!(lost.tone, "warn");
+}
+
+#[test]
+fn the_page_shows_the_embedder_line_when_there_is_one() {
+    saman::entry(|b| {
+        let mut p = page(b, &["a"]);
+        p.w.sync(&mut p.e, false, "", &Gpu::default());
+        assert!(!p.text().contains("Indexing"));
+        let gpu = Gpu::of(Some(&embedder(
+            EmbedderState::Running,
+            Some(("gpu", "RTX")),
+            None,
+        )));
+        assert!(p.w.sync(&mut p.e, false, "", &gpu));
+        assert!(
+            p.text().contains("Indexing runs on the GPU (RTX)."),
+            "{}",
+            p.text()
+        );
+        // the hub is gone: the line goes with it
+        assert!(p.w.sync(&mut p.e, false, "", &Gpu::default()));
+        assert!(!p.text().contains("Indexing"));
     })
     .unwrap();
 }
@@ -94,7 +199,7 @@ fn shown_only_while_there_is_no_project() {
     saman::entry(|b| {
         let mut p = page(b, &["a"]);
         // no project: the page shows, with its name, its two sections and its rows
-        assert!(p.w.sync(&mut p.e, false, ""));
+        assert!(p.w.sync(&mut p.e, false, "", &Gpu::default()));
         let t = p.text();
         assert!(
             t.contains("drgnx") && t.contains("Open a project to start."),
@@ -102,13 +207,13 @@ fn shown_only_while_there_is_no_project() {
         );
         assert!(t.contains("Recent") && t.contains("Start"), "{t}");
         // a project opens: the page is gone
-        assert!(p.w.sync(&mut p.e, true, ""));
+        assert!(p.w.sync(&mut p.e, true, "", &Gpu::default()));
         let s = p.w.state(&mut p.e);
         assert!(!s.shown, "the page shows over a project");
         let t = p.text();
         assert!(!t.contains("Open a project to start."), "{t}");
         // the same inputs change nothing
-        assert!(!p.w.sync(&mut p.e, true, ""));
+        assert!(!p.w.sync(&mut p.e, true, "", &Gpu::default()));
     })
     .unwrap();
 }
@@ -123,7 +228,7 @@ fn rows_have_keys_and_a_gone_folder_says_so() {
         let mut gone = vec![false; 10];
         gone[1] = true;
         p.w.set_recent(roots(&refs), gone);
-        p.w.sync(&mut p.e, false, "");
+        p.w.sync(&mut p.e, false, "", &Gpu::default());
         let rows: Vec<Recent> = p.w.rows(&mut p.e).into_iter().map(|(_, r)| r).collect();
         let keys: Vec<&str> = rows.iter().map(|r| r.chord.as_str()).collect();
         assert_eq!(keys, ["1", "2", "3", "4", "5", "6", "7", "8", "9", ""]);
@@ -140,7 +245,7 @@ fn rows_have_keys_and_a_gone_folder_says_so() {
 fn recent_projects_are_presentations() {
     saman::entry(|b| {
         let mut p = page(b, &["alpha", "beta"]);
-        p.w.sync(&mut p.e, false, "");
+        p.w.sync(&mut p.e, false, "", &Gpu::default());
         let rows: Vec<Recent> = p.w.rows(&mut p.e).into_iter().map(|(_, r)| r).collect();
         assert_eq!(
             rows.iter()

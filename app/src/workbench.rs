@@ -240,7 +240,9 @@ impl App {
             .as_ref()
             .map(|l| crate::views::away_text(&l.hub().state()))
             .unwrap_or_default();
-        self.welcome.sync(&mut self.engine, !no_project, &away);
+        let gpu = crate::embedder::Gpu::of(self.embedder.as_ref());
+        self.welcome
+            .sync(&mut self.engine, !no_project, &away, &gpu);
         let objs = ChromeObjs {
             start: self.welcome.start(),
             title: self.chrome.title().obj(),

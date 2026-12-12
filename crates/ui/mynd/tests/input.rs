@@ -632,6 +632,57 @@ fn an_input_in_a_group_drives_the_groups_list_and_enter_runs_the_selected_rows_d
 }
 
 #[test]
+fn a_list_that_has_the_focus_with_no_selection_shows_its_first_row_selected_and_a_focused_field_has_the_ring()
+ {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _objs) = files(&mut e, 10);
+        let (mut docs, _calls) = docs_with_spies(false);
+        let blocks = Rc::new(Cell::new(None::<BlockId>));
+        let out = blocks.clone();
+        docs.register("palette", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.column(|ui| {
+                let q = ui.state("q", String::new());
+                out.set(Some(ui.input(q).group("pal").id()));
+                ui.list(l, |ui, f| {
+                    ui.show(f);
+                })
+                .group("pal")
+                .max_rows(10);
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(
+                &mut e,
+                "palette",
+                Args::new().with_list(l),
+                at(400.0, 400.0),
+            )
+            .expect("open");
+        let sel = w.theme.colour(mot::Token::Sel).to_argb();
+        let focus = w.theme.colour(mot::Token::Focus).to_argb();
+        // no focus: no selected row and no ring
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, sel, focus);
+        assert!(
+            q.is_empty() && r.is_empty(),
+            "marks without the focus: {q:?} {r:?}"
+        );
+        // the field has the focus, and nothing is selected: the first row is, as Enter would run it, and the field has its ring
+        assert!(docs.set_focus(1, blocks.get().expect("the field")));
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, sel, focus);
+        assert_eq!(q.len(), 1, "the first row has no selection surface: {q:?}");
+        assert_eq!(r.len(), 2, "the row's ring and the field's ring: {r:?}");
+        assert!(r.contains(&q[0]), "the ring is not on the first row");
+    })
+    .unwrap();
+}
+
+#[test]
 fn an_autofocus_block_takes_the_focus_of_a_window_that_has_none_and_never_takes_it_back() {
     saman::entry(|b2| {
         let (_sb, mut e) = engine();

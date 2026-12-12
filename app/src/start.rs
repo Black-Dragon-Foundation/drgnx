@@ -43,6 +43,10 @@ tafl::model! {
         pub has_recent: bool,
         /// Why the hub is away (the link's typed state in words), empty when it answers: the page's one status line.
         pub away: String,
+        /// What indexing runs on, in words ([`crate::embedder::Gpu`]), empty when the hub has not said; with its tone
+        /// (`ok`, `warn` or `error`).
+        pub gpu: String,
+        pub gpu_tone: String,
         pub recent: List<Recent>,
     }
 }
@@ -156,6 +160,8 @@ impl Welcome {
                 shown: false,
                 has_recent: false,
                 away: String::new(),
+                gpu: String::new(),
+                gpu_tone: String::new(),
                 recent: list,
             })
         });
@@ -257,7 +263,13 @@ impl Welcome {
 
     /// The one writer: the models hold the roots, and the page shows unless a project is open (PROJECT_OPEN). A row keeps
     /// its object while its place in the list holds. True when anything changed.
-    pub fn sync(&self, e: &mut Engine, project_open: bool, away: &str) -> bool {
+    pub fn sync(
+        &self,
+        e: &mut Engine,
+        project_open: bool,
+        away: &str,
+        gpu: &crate::embedder::Gpu,
+    ) -> bool {
         let want = rows_of(&self.roots, &self.gone);
         let have = self.rows(e);
         let now = self.state(e);
@@ -267,6 +279,8 @@ impl Welcome {
             && now.shown == !project_open
             && now.has_recent == !want.is_empty()
             && now.away == away
+            && now.gpu == gpu.text
+            && now.gpu_tone == gpu.tone
         {
             return false;
         }
@@ -288,6 +302,8 @@ impl Welcome {
                 m.shown = !project_open;
                 m.has_recent = !want.is_empty();
                 m.away = away.to_owned();
+                m.gpu = gpu.text.clone();
+                m.gpu_tone = gpu.tone.clone();
             });
         });
         true

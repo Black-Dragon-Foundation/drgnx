@@ -26,6 +26,8 @@ pub enum Msg {
     Folders(Vec<String>),
     /// The bus store `explorer` could not say what changed: every listed folder is listed again.
     FoldersResync,
+    /// The hub's status was read once the link was ready (`app::embedder`): the embedder it names, none when it names none.
+    Embedder(Box<Option<runstav::methods::hub::EmbedderStatus>>),
 }
 
 /// The hub, the pool and the way to the UI thread. Cheap to clone.
