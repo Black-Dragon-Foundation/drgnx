@@ -7,6 +7,8 @@
 //!   `req` and a `seq` of at least `since`; the reply is `{"ok":true,"entry":{…}}`.
 //! `{"cmd":"wait","for":"selection","kind":"clipboard","after":N}`: a client has set more than N selections of that
 //!   kind (N from `selections`, taken before the row sets one); the reply is `{"ok":true,"count":C}`.
+//! `{"cmd":"wait","for":"commits","n":N}`: at least N toplevel commits that attached a buffer are in the log; the reply
+//!   is `{"ok":true,"count":C}`. The first frame of a client that starts as a process, without a poll of the log.
 //! `timeout_ms` defaults to 10000.  A wait is checked after every dispatch of the event loop and on each frame tick.
 use crate::control::{err, write_reply};
 use crate::state::State;
@@ -28,11 +30,16 @@ pub enum Cond {
         kind: String,
         after: u64,
     },
+    /// At least N toplevel commits with a buffer.
+    Commits {
+        n: u64,
+    },
 }
 
 impl Cond {
     fn describe(&self) -> String {
         match self {
+            Cond::Commits { n } => format!("fewer than {n} toplevel commits with a buffer"),
             Cond::Popup { before } => format!("no popup other than {before:?}"),
             Cond::Input { req, since } => format!("no {req:?} in the input log from seq {since}"),
             Cond::Selection { kind, after, .. } => {
@@ -88,9 +95,12 @@ pub fn wait(state: &mut State, req: &Value, stream: &UnixStream) -> Option<Value
                 after: req.get("after").and_then(Value::as_u64).unwrap_or(0),
             }
         }
+        Some("commits") => Cond::Commits {
+            n: req.get("n").and_then(Value::as_u64).unwrap_or(1),
+        },
         other => {
             return Some(err(format!(
-                "wait: unknown \"for\" {other:?} (popup, input or selection)"
+                "wait: unknown \"for\" {other:?} (popup, input, selection or commits)"
             )))
         }
     };
@@ -114,6 +124,14 @@ pub fn wait(state: &mut State, req: &Value, stream: &UnixStream) -> Option<Value
 /// The reply for COND when it holds now.
 fn met(state: &mut State, cond: &Cond) -> Option<Value> {
     match cond {
+        Cond::Commits { n } => {
+            let count = state
+                .log
+                .since(0)
+                .filter(|c| c.role == "toplevel" && c.buffer.is_some())
+                .count() as u64;
+            (count >= *n).then(|| json!({"ok": true, "count": count}))
+        }
         Cond::Popup { before } => {
             let tree = crate::shell::tree(state);
             tree["surfaces"].as_array()?.iter().find_map(|n| {
