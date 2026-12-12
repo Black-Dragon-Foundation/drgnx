@@ -162,6 +162,7 @@ fn an_unknown_quota_takes_nothing_and_free_space_still_acts() {
     let items = [
         e("c1", ItemKind::Cache, 4000, OLD, 1.0),
         e("c2", ItemKind::Cache, 4000, OLD, 2.0),
+        e("c3", ItemKind::Cache, 4000, OLD, 3.0),
     ];
     // plenty free: nothing goes
     assert!(run(&pass(90, false), &items, &pins(&[], &[], &[]), &p).is_empty());
