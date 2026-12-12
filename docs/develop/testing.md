@@ -22,6 +22,12 @@ A test that hangs fails: `.config/nextest.toml` ends a test after 10 minutes and
 guard, not a time budget. A test that waits for an answer bounds its own wait (`raun`, `stund::Manual`), so a deadlock
 fails in seconds with the step that did not come.
 
+A test waits on an event (a frame, an answered `hello`, a change of the hub's bus, a file the test is given), never on
+the speed of the machine, and a wait that only ends a hung run is one named constant of the test file (`HANG`). Where the
+event is not there to wait on, the test fixes the order (a parameter, a held turn) and not a time. The tests that each start a hub (`ratatoskr::it`) or a
+window (`drgnx::frame`) run in nextest test groups (`hubs`, `windows` in `.config/nextest.toml`), a few at a time, so
+that a full run does not put dozens of hubs on the machine's cores and disk at once.
+
 ## The stall checks
 
 A test fails when a task held a thread of a hub's runtime for too long, and the failure names the task. Every harness
