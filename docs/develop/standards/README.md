@@ -39,6 +39,10 @@ crate's own dev-dependencies (a test back-edge); the dev-dependencies of its dep
   fixtures and template, hrista) is scanned and marked in `[crates]`. A member must have `[lints] workspace = true`,
   and a separate workspace its own `[lints]` that deny the table's lints (the root's do not reach it).
   `tooling/drgnx-check.sh`'s `workspaces` stage runs clippy on each separate workspace.
+- A separate workspace's `Cargo.lock` agrees with its manifests (`[standards/nested-lock]`): for its package and each path
+  package it reaches, the lock lists the package's version and the dependency names its `Cargo.toml` names. The runner's
+  `deps-cargo` fetch vendors from these locks with `--locked`, so a stale one fails a job; the rule reads the files as
+  text (no cargo, no network), and cargo makes the lock current.
 - A code file has at most 3,000 lines (`[standards/file-size]`, enforced like the other rules in a clean crate): split
   it along its state types.
 - `--changed FILE…` (the pre-commit hook) checks the table and those files. `--commit-msg MSG FILE…` (the commit-msg

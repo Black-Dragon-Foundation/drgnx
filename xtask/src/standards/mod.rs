@@ -12,6 +12,7 @@
 
 mod allows;
 mod deps;
+mod locks;
 mod scan;
 mod schema;
 mod state;
@@ -143,6 +144,7 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         }
     }
     findings.extend(deps::check(b, &a.root, &table, &members));
+    findings.extend(locks::check(b, &a.root, &separate));
     let files = rust_files(b, &scanned);
     let helpers = guard_helpers(b, &files);
     for (file, krate) in files {

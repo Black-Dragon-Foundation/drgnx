@@ -130,7 +130,75 @@ async fn take_down(
             Err(e) => annall::eline!("sleipnir job-helper: removing the job's container: {e}"),
         }
     }
-    sidecar.stop(Path::new("podman"), name, &[]).await
+    sidecar
+        .stop(Path::new("podman"), name, &sidecar_env().await)
+        .await
+}
+
+/// The environment of every podman the helper starts: the runner's PATH, home, runtime folder and session bus
+/// (`crate::tool::tool_env`), as for `rm` and `ps`. Reads the disk (the user's session folders).
+fn podman_env(b: &saman::Blocking) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    crate::tool::tool_env(b, &[])
+}
+
+/// [`podman_env`] from async code: on the `FS` class.
+async fn sidecar_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    saman::blocking::FS
+        .run("job-helper-podman-env", podman_env)
+        .await
+        .unwrap_or_default()
+}
+
+/// The text of a relay that gave no good `READY`: WAITED is how long it was waited for, WHY what came, STDERR podman's and
+/// the sidecar's, STATE what podman says of the container (`container_state`).
+fn not_ready_text(
+    waited: std::time::Duration,
+    why: &ferja::owner::End,
+    stderr: &str,
+    state: &str,
+) -> String {
+    let stderr = match stderr.trim() {
+        "" => "stderr empty".to_string(),
+        s => format!("stderr: {s}"),
+    };
+    let state = match state.trim() {
+        "" => "unknown",
+        s => s,
+    };
+    format!(
+        "The job's proxy did not start within 10 s: {why:?} after {:.1} s; {stderr}; its container: {state}",
+        waited.as_secs_f64()
+    )
+}
+
+/// What `podman ps -a` says of the container NAME: its status line, or why that is not known (empty).
+async fn container_state(name: &str) -> String {
+    let name = name.to_string();
+    let spec = saman::blocking::FS
+        .run("job-helper-ps-spec", move |b| {
+            let filter = format!("name=^{name}$");
+            crate::linux::run::spec(
+                b,
+                Path::new("podman"),
+                &[
+                    "ps",
+                    "-a",
+                    "--filter",
+                    filter.as_str(),
+                    "--format",
+                    "{{.Status}}",
+                ],
+                &[],
+            )
+        })
+        .await;
+    let Ok(spec) = spec else {
+        return String::new();
+    };
+    match draugr::run::run_async(spec, Duration::from_secs(5)).await {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        Err(_) => String::new(),
+    }
 }
 
 impl Relay {
@@ -154,18 +222,27 @@ impl Relay {
         let (job_ended, ended) = tokio::sync::oneshot::channel::<()>();
         let watch = runtime.block_on(async move {
             let argv = sidecar_argv.iter().map(std::ffi::OsString::from).collect();
-            let mut sidecar = owner::Sidecar::start(Path::new("podman"), argv, &[]).await?;
+            let env = sidecar_env().await;
+            let mut sidecar = owner::Sidecar::start(Path::new("podman"), argv, &env).await?;
             let Some((inp, mut out)) = sidecar.take_io() else {
                 unreachable!("a sidecar just started has its stdio")
             };
+            let started = stund::Instant::now();
             if let Err(e) = owner::wait_ready(&mut out, LISTEN, owner::READY_LIMIT).await {
                 let stderr = sidecar.stderr();
-                sidecar.stop(Path::new("podman"), &name, &[]).await;
-                return Err(villa::Error::timeout(format!(
-                    "The job's proxy did not start within 10 s: {e:?}: {}",
-                    stderr.trim()
+                let state = container_state(&name).await;
+                sidecar.stop(Path::new("podman"), &name, &env).await;
+                return Err(villa::Error::timeout(not_ready_text(
+                    started.elapsed(),
+                    &e,
+                    &stderr,
+                    &state,
                 )));
             }
+            annall::eline!(
+                "sleipnir job-helper: the job's proxy was ready after {} ms",
+                started.elapsed().as_millis()
+            );
             let (streams_tx, streams_rx) = tokio::sync::mpsc::channel(owner::STREAMS_ROOM);
             let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(16);
             let proxy = start_proxy(
@@ -279,6 +356,43 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = io::Result<Vec<SocketAddr>>> + Send>> {
             Box::pin(async move { Ok(vec![SocketAddr::from(([169, 254, 10, 1], port))]) })
         }
+    }
+
+    /// The sidecar's podman gets the environment every other podman of the helper gets (`crate::tool::spec`): PATH, the
+    /// home, the runtime folder and the session bus, where the runner has them. An empty one made podman guess them.
+    #[test]
+    fn the_sidecars_podman_has_the_environment_of_the_helpers_other_podman_calls() {
+        saman::entry(|b| {
+            let env = podman_env(b);
+            let other = crate::tool::spec(b, Path::new("podman"), &["ps"], &[]).env;
+            assert!(!other.is_empty());
+            assert_eq!(env, other);
+            assert!(env.iter().any(|(k, _)| k == "PATH"), "no PATH in {env:?}");
+        })
+        .unwrap();
+    }
+
+    /// A relay that gave no READY says how long it was waited for, what stderr held (or that it held nothing), and the
+    /// state podman gives the container: an empty stderr and a slow podman are then told apart in the helper's log.
+    #[test]
+    fn a_relay_without_ready_says_how_long_it_waited_and_what_its_container_was() {
+        let why = ferja::owner::End::Ready("no READY within 10s".into());
+        let text = not_ready_text(
+            std::time::Duration::from_millis(10_042),
+            &why,
+            "\n",
+            "Created",
+        );
+        assert!(
+            text.starts_with("The job's proxy did not start within 10 s"),
+            "{text}"
+        );
+        assert!(text.contains("after 10.0 s"), "{text}");
+        assert!(text.contains("stderr empty"), "{text}");
+        assert!(text.contains("its container: Created"), "{text}");
+        let text = not_ready_text(std::time::Duration::from_secs(10), &why, "boom\n", "");
+        assert!(text.contains("stderr: boom"), "{text}");
+        assert!(text.contains("its container: unknown"), "{text}");
     }
 
     /// [D] The metadata names and addresses and every link-local entry are refused in the allow-list; a listed name
