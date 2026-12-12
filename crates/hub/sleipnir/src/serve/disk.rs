@@ -577,7 +577,7 @@ impl Ctx {
 
     /// What the `disk` report reads now; none, said on stderr, when the register can't be read: a torn register is
     /// never reported as empty.
-    fn disk_read(&self, b: &saman::Blocking, _probe_image_store: bool) -> Option<DiskRead> {
+    fn disk_read(&self, b: &saman::Blocking, probe_image_store: bool) -> Option<DiskRead> {
         let root = &self.cfg.root;
         let mut reg = match Register::open(b, root) {
             Ok(r) => r,
@@ -600,9 +600,10 @@ impl Ctx {
         // what other programs hold is read within a time budget and never planned
         let start = stund::now();
         let out_of_time = || stund::now().saturating_sub(start) >= FOREIGN_BUDGET;
-        let mut foreign = self
-            .platform
-            .podman_df(b)
+        // a pass that removes items adds no disk load of its own: podman's figures wait for the next report
+        let mut foreign = probe_image_store
+            .then(|| self.platform.podman_df(b))
+            .flatten()
             .map(|json| podman_foreign(&json))
             .unwrap_or_default();
         let paths: Vec<std::path::PathBuf> = policy.report_paths.iter().map(Into::into).collect();

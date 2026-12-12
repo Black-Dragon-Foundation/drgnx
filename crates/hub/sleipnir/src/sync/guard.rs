@@ -158,7 +158,7 @@ pub fn carry_out(
                 Some("an unknown folder: kept".to_string()),
             ),
             Some((item, _)) => {
-                if (4..=6).contains(&e.step) {
+                if (2..=6).contains(&e.step) {
                     pace(m.io_full10, policy);
                 }
                 let refused = if live(&e.id) {
