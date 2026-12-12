@@ -137,8 +137,8 @@ async fn take_down(
 
 /// The environment of every podman the helper starts: the runner's PATH, home, runtime folder and session bus
 /// (`crate::tool::tool_env`), as for `rm` and `ps`. Reads the disk (the user's session folders).
-fn podman_env(_b: &saman::Blocking) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    Vec::new()
+fn podman_env(b: &saman::Blocking) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    crate::tool::tool_env(b, &[])
 }
 
 /// [`podman_env`] from async code: on the `FS` class.
