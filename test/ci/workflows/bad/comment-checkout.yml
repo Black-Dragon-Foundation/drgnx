@@ -1,0 +1,27 @@
+# expect: privileged-trigger
+# issue_comment (it runs on the default branch with the repository's token) that checks out a pull request's code.
+name: Comment checkout
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: comment-checkout-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.issue.number }}/head
+          persist-credentials: false
+      - name: Say hello
+        run: echo hello

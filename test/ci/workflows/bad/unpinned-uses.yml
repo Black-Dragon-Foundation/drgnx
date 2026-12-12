@@ -1,0 +1,26 @@
+# expect: unpinned-uses
+# An action by a tag, not by a full commit hash.
+name: Unpinned uses
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unpinned-uses-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Say hello
+        run: echo hello

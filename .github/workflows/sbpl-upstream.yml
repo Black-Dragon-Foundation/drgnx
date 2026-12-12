@@ -11,12 +11,18 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: sbpl-upstream
+  cancel-in-progress: false
+
 jobs:
   diff:
     name: Diff base.sbpl against Codex
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Fetch Codex's file and compare
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/upstream.sbpl" \
@@ -30,7 +36,7 @@ jobs:
     if: ${{ always() && github.event_name == 'schedule' && needs.diff.result != 'success' && needs.diff.result != 'skipped' }}
     runs-on: ubuntu-24.04
     permissions:
-      issues: write
+      issues: write  # opens or comments on the one issue
     steps:
       - name: Open or update the issue
         env:

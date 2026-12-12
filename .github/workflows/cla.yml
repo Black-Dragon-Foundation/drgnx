@@ -11,16 +11,23 @@ on:
     types: [opened, closed, synchronize]
 
 permissions:
-  actions: write
-  contents: write        # the signatures file on the cla-signatures branch
-  pull-requests: write
-  statuses: write
+  contents: read
+
+# one run at a time per pull request, in order: a signature comment must not cancel the run it answers
+concurrency:
+  group: cla-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
 
 jobs:
   cla:
     name: CLA signed
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: write        # the action re-runs the CLA check after a signature
+      contents: write       # the signatures file on the cla-signatures branch
+      pull-requests: write  # its comment on the pull request
+      statuses: write       # the "CLA signed" status
     if: >-
       github.event_name == 'pull_request_target' ||
       (github.event.issue.pull_request &&
