@@ -164,6 +164,31 @@ fn session(c: &mut Client, id: u64, cwd: &Path) -> (String, PathBuf) {
     (a["result"]["sid"].as_str().unwrap().to_string(), sock)
 }
 
+/// Waits until the hub's index of the project at PROJ has its first pass (the base answers and nothing lags): a tool asked
+/// before that says "no results" and "the base's pass has not ended", which is the index's state, not the tool's answer.
+fn base_built(c: &mut Client, proj: &Path, text: &str) {
+    let mut id = 500;
+    skuld::wait_until(
+        "the project's base is built",
+        FAILED_AFTER.as_secs(),
+        || {
+            id += 1;
+            let a = call(
+                c,
+                id,
+                "search/query",
+                json!({"root": proj, "text": text, "scope": "all"}),
+            );
+            let view = &a["result"]["view"];
+            (view["lags"].is_null()
+                && a["result"]["hits"]
+                    .as_array()
+                    .is_some_and(|h| !h.is_empty()))
+            .then_some(())
+        },
+    );
+}
+
 /// An MCP client on the socket SOCKET.
 macro_rules! mcp {
     ($socket:expr) => {{
@@ -221,6 +246,7 @@ fn mcp_search_answers_with_lag_line() {
             let proj = project(b, &root, "proj");
             let (hub, mut c) = ready(b, &root, 1);
             let (_sid, sock) = session(&mut c, 1, &proj);
+            base_built(&mut c, &proj, "drgnx-hub-call");
             let search_sock = sock.with_file_name("search.sock");
             assert!(
                 eitri::fs::present_async(&search_sock).await,
@@ -292,6 +318,7 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
     );
     let (hub, mut c) = ready(b, &root, 1);
     let (_sid, sock) = session(&mut c, 1, &mine);
+    base_built(&mut c, &mine, "drgnx-timer-fire");
     let client = mcp!(&sock.with_file_name("search.sock"));
     let tools = client.list_all_tools().await.unwrap();
     let search = tools.iter().find(|t| t.name == "search").unwrap();
@@ -1129,12 +1156,15 @@ fn usages_page_by_an_epoch_cursor() {
             }
             call(c, id, "search/usages", p)
         };
-        let one = page(&mut c, 1, None);
-        let cur = one["result"]["next"]
-            .as_str()
-            .unwrap_or_else(|| panic!("a next page: {one}"))
-            .to_string();
-        let two = page(&mut c, 2, Some(&cur));
+        // the first pass of the base ends before there are rows to page over (a hub on a loaded disk takes seconds)
+        let mut first = 0;
+        let one = skuld::wait_until("the base has its usages", FAILED_AFTER.as_secs(), || {
+            first += 1;
+            let a = page(&mut c, first, None);
+            a["result"]["next"].is_string().then_some(a)
+        });
+        let cur = one["result"]["next"].as_str().unwrap().to_string();
+        let two = page(&mut c, 100, Some(&cur));
         let (p1, p2) = (
             &one["result"]["usages"][0]["path"],
             &two["result"]["usages"][0]["path"],
@@ -1145,7 +1175,7 @@ fn usages_page_by_an_epoch_cursor() {
         git(b, &dir, &["add", "-A"]);
         git(b, &dir, &["commit", "-q", "-m", "two"]);
         // the watch refreshes the base: the new file is in a later snapshot
-        let mut id = 2;
+        let mut id = 100;
         skuld::wait_until("the commit is indexed", FAILED_AFTER.as_secs(), || {
             id += 1;
             let a = call(
