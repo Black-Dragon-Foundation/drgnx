@@ -1,7 +1,8 @@
 // Adapted-from: https://lucide.dev lucide-static@1.69.0 icons
 //! Lucide's icons (lucide-static 1.69.0, ISC; see the third-party register) as shapes in the 24-unit box:
 //! each SVG element of an icon, as the files have it.  Generated from the look's icon set; drawn by
-//! [`super::mask`] with stroke 1.6, round caps and joins.
+//! [`super::mask`] with stroke 1.6, round caps and joins.  `file-plus`, `filter` and `list` are the approved look's
+//! drawings of the same Lucide icons (ISC), added by hand in the same shapes; the others are as the files have them.
 
 use super::Shape as S;
 
@@ -225,6 +226,15 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
         ],
     ),
     (
+        "file-plus",
+        &[
+            S::Path("M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"),
+            S::Path("M14 2v4a2 2 0 0 0 2 2h4"),
+            S::Path("M12 12v6"),
+            S::Path("M9 15h6"),
+        ],
+    ),
+    (
         "file-text",
         &[
             S::Path(
@@ -236,6 +246,7 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
             S::Path("M16 17H8"),
         ],
     ),
+    ("filter", &[S::Path("M22 3H2l8 9.46V19l4 2v-8.54L22 3z")]),
     (
         "flag",
         &[S::Path(
@@ -397,6 +408,17 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
             ),
             S::Path("M9 18h6"),
             S::Path("M10 22h4"),
+        ],
+    ),
+    (
+        "list",
+        &[
+            S::Path("M3 12h.01"),
+            S::Path("M3 18h.01"),
+            S::Path("M3 6h.01"),
+            S::Path("M8 12h13"),
+            S::Path("M8 18h13"),
+            S::Path("M8 6h13"),
         ],
     ),
     (

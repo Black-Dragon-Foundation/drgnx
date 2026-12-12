@@ -98,9 +98,9 @@ impl mynd::Present for Head {
                         ui.label("Listing\u{2026}").style(mynd::Style::Subtle);
                     },
                 );
-                ui.icon_button(mynd::Icon("plus"), "New file", "file.new");
-                ui.icon_button(mynd::Icon("search"), "Filter", "explorer.filter");
-                ui.icon_button(mynd::Icon("minus"), "Collapse all", "explorer.collapse-all");
+                ui.icon_button(mynd::Icon("file-plus"), "New file", "file.new");
+                ui.icon_button(mynd::Icon("filter"), "Filter", "explorer.filter");
+                ui.icon_button(mynd::Icon("list"), "Collapse all", "explorer.collapse-all");
                 ui.icon_button(
                     mynd::Icon("ellipsis"),
                     "Changed files only",
@@ -111,7 +111,7 @@ impl mynd::Present for Head {
                 move |r| h.get(r).filtering,
                 move |ui| {
                     ui.row(move |ui| {
-                        ui.icon(|_| mynd::Icon("search")).colour(T::Subtle);
+                        ui.icon(|_| mynd::Icon("filter")).colour(T::Subtle);
                         ui.text(move |r| h.get(r).filter);
                         ui.spacer();
                         ui.text(move |r| {
@@ -140,7 +140,7 @@ impl mynd::Present for Head {
 }
 
 /// The icons the head draws (Lucide, the look's set): `tests::the_icons_of_the_head_are_in_the_look_set` holds each to it.
-pub const ICONS: [&str; 5] = ["plus", "search", "minus", "ellipsis", "unplug"];
+pub const ICONS: [&str; 5] = ["file-plus", "filter", "list", "ellipsis", "unplug"];
 
 #[cfg(test)]
 mod tests;
