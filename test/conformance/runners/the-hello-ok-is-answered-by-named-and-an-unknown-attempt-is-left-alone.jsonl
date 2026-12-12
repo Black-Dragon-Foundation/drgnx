@@ -1,10 +1,8 @@
-{"scenario": "runners/the-hello-ok-is-answered-by-named-and-an-unknown-attempt-is-left-alone", "requires": ["v1", "test-hooks"], "doc": "[B] The hub answers a runner's `hello-ok` with a `named` frame: the attempts it holds on that runner, whole references. A runner that lists a running attempt the hub never gave it gets `named` with none, and then neither a `cancel` nor a `done` for it: the runner's own grace ends what the hub does not name, never the hub's word."}
+{"scenario": "runners/the-hello-ok-is-answered-by-named-and-an-unknown-attempt-is-left-alone", "requires": ["v1", "test-hooks"], "doc": "[B] The hub answers a runner's `hello-ok` with a `named` frame: the attempts it holds on that runner, whole references. A runner that lists a running attempt the hub never gave it gets `named` with none (the hub's log says it ignored the attempt). That the hub sends no `cancel` or `done` for it is the queue's unit test `a_hello_names_what_the_hub_holds_and_tells_nothing_of_the_rest`: the hub sends pings and a health offer on the link too, so a row cannot wait for quiet."}
 {"do": "root"}
 {"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "profile": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
 {"do": "runner_accept", "runner": "r1", "within_ms": 15000}
 {"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
 {"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 5, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [{"r": {"job": "x-never-given", "attempt": 1, "nonce": "00000000000000000000000000000001"}, "state": "running", "log_offset": 0}], "missing": []}}
-{"do": "expect", "conn": "r1", "json": {"t": "named", "attempts": []}, "within_ms": 10000, "label": "named"}
-{"do": "expect_next", "conn": "r1", "json": {"t": "probe"}, "within_ms": 10000}
-{"do": "expect_next", "conn": "r1", "json": {"t": "offer"}, "within_ms": 10000}
+{"do": "expect", "conn": "r1", "json": {"t": "named", "attempts": []}, "within_ms": 10000}
