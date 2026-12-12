@@ -51,6 +51,7 @@ spurn = { path = "../crates/std/spurn", version = "0.1.0" }  # `index.delete` as
 tidindi = { path = "../crates/std/tidindi", version = "0.1.0" }  # the notice that a setting is not saved
 smidja = { path = "../crates/ui/smidja", version = "0.1.0" }  # the workbench's data and its intents
 mynd = { path = "../crates/ui/mynd", version = "0.1.0" }  # the documents: the window, its chrome and the notices
+lykill = { path = "../crates/std/lykill", version = "0.1.0" }  # the keys: events, keymap and profiles
 logi = { path = "../crates/ui/logi", version = "0.1.0" }  # the raster's `Unit::Gpu` arm
 
 [dev-dependencies]

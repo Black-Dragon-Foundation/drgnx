@@ -71,6 +71,24 @@ fn is_listed(m: &Msg) -> bool {
     matches!(m, Msg::Listed(_))
 }
 
+/// Waits (one bound) until the hub link has listed the root, drawing after each change as the run loop does.
+async fn told_listed(b: &saman::Blocking, app: &mut App) {
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            woken(app).await;
+            let (changed, msgs) = app.poll_hub_told(b).unwrap();
+            if changed != Changed::Nothing {
+                common::draw(app, b, 1);
+            }
+            if msgs.iter().any(is_listed) {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the hub link never listed the root");
+}
+
 /// The hub stub with the requests it got that no wait has taken yet: the link sends from several tasks, so the order of
 /// its requests is not fixed, and a wait for one request must never throw another away.
 struct Wire {
@@ -235,6 +253,44 @@ fn the_left_dock_shows_the_explorer_of_the_open_project(b) {
     let (after, rows) = (app.cards(1).len(), lines(&mut app));
     assert!(text.contains("only-in-the-dock.rs"), "the dock shows: {text} (cards {after}; rows {rows:?})");
     assert!(text.contains("proj"), "the dock's head shows the project: {text}");
+    (stub, app, rt)
+}
+
+fn a_click_on_an_explorer_file_gives_the_path_a_palette_command_waits_for(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = Wire::start(&rt);
+    // the folder `sub` is the project; its file's project is `proj`, the folder above with a `.git`
+    let proj = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, proj.join("sub")).unwrap();
+    eitri::fs::create_dir_all(b, proj.join(".git")).unwrap();
+    let proj = eitri::fs::canonicalize(b, proj).unwrap();
+    let sub = proj.join("sub");
+    stub.answer("explorer/list", listing(&["only.rs"]));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(common::draw(&mut app, b, 1), "the first frame");
+    assert_eq!(app.open_path(b, &sub).unwrap(), Changed::Redraw);
+    common::draw(&mut app, b, 1);
+    rt.block_on(told_listed(b, &mut app));
+    assert_eq!(app.project().unwrap().root(), sub);
+    // the palette: `file.open` asks for a file, so the palette closes and the files light
+    app.key(b, 1, lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::F(1))));
+    common::draw(&mut app, b, 1);
+    app.palette_set_commands(vec![("file.open".into(), "Open a file".into(), String::new())]);
+    common::draw(&mut app, b, 1);
+    app.key(b, 1, lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter)));
+    assert_eq!(app.picking().as_deref(), Some("File"));
+    common::draw(&mut app, b, 1);
+    // the click on the file's row, found by moving down the dock's column: the pick ends with the file
+    let mut y = 40.0;
+    while app.picking().is_some() && y < 800.0 {
+        app.click(1, (120.0, y));
+        y += 6.0;
+    }
+    assert_eq!(app.picking(), None, "a click on the Explorer's file row gave it");
+    app.run_palette(b).unwrap();
+    assert_eq!(app.project().unwrap().root(), proj, "`file.open` ran with the file clicked");
     (stub, app, rt)
 }
 

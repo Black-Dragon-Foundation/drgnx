@@ -7,10 +7,9 @@ local ui = require "drgnx.ui"
 
 ui.doc("palette", function(ui, p)
   local q = ui.state({ query = "" })
-  ui.card({ level = "overlay", width = "fill", height = "fill", label = "Palette" }, function(ui)
+  ui.card({ level = "overlay", width = "fill", height = "fit", label = "Palette" }, function(ui)
     ui.column({ width = "fill", gap = 4, pad = 8 }, function(ui)
-      ui.row({ width = "fill", center = true, gap = 8, pad = { x = 10, y = 6 }, fill = "panel", ring = "border",
-               round = "r-btn" }, function(ui)
+      ui.row({ width = "fill", center = true, gap = 8, pad = { x = 6, y = 4 } }, function(ui)
         ui.icon("search", { colour = "subtle" })
         ui.input(q, "query", { width = "fill", group = "palette", autofocus = true, label = "Type to filter",
                                hint = "Type a command, or part of a file's name" })

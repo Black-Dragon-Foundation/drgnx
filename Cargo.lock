@@ -1615,6 +1615,7 @@ dependencies = [
  "hlidskjalf",
  "kvardi",
  "logi",
+ "lykill",
  "mot",
  "mynd",
  "png 0.18.1",

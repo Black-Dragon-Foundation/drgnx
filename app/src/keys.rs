@@ -4,7 +4,7 @@
 //! 1. Esc closes the palette when it is open.
 //! 2. The documents take it ([`mynd::Documents::key`]): Tab walks the focus, a list's keys move its selection, a field's
 //!    Backspace and Up and Down of a field in a group of a list, Enter on a field in such a group.
-//! 3. The keymap ([`mynd::Keymap`], the profile `vscode`) says a command: it runs ([`App::run_id`]).
+//! 3. The keymap ([`lykill::Keymap`], the profile `vscode`) says a command: it runs ([`App::run_id`]).
 //! 4. Enter runs what has the focus (a row with a `press`, a button).
 //! 5. `1` to `9` open the start page's recent projects while the page shows and no field has the focus.
 //! 6. A character with no control key is text for the field that has the focus.
@@ -12,7 +12,8 @@
 //! The step only queues a key ([`App::queue_key`]), as it does no I/O; the run loop does the work ([`App::run_keys`]) with the
 //! blocking token, as it does the start page's opens.
 
-use mynd::{Handled, KeyCode, KeyContext, KeyEvent, Keymap, Named, Profile, Resolution, TextEv};
+use lykill::{KeyCode, KeyContext, KeyEvent, Keymap, Named, Profile, Resolution};
+use mynd::{Handled, TextEv};
 use serde_json::Value;
 
 use crate::frame::{App, Changed};
@@ -29,7 +30,7 @@ impl App {
         self.keymap
             .bindings_of(id)
             .first()
-            .map(|b| mynd::format_chord(&b.chord))
+            .map(|b| lykill::format_chord(&b.chord))
             .unwrap_or_default()
     }
 

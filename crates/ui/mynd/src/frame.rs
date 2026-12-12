@@ -118,17 +118,23 @@ impl Documents {
                 let Some(Kind::Each {
                     windowed: true,
                     items,
+                    list,
                     ..
                 }) = self.tree.get(b).map(|n| &n.kind)
                 else {
                     continue;
                 };
-                let Some(k) = self.selection(e, b) else {
+                let group = self.tree.get(b).and_then(|n| n.mods.group.clone());
+                let has = focus == Some(b) || (group.is_some() && group == focus_group);
+                // a list that has the focus and no selection shows its first row as the selected one: Enter runs that row
+                // ([`Documents::activate`])
+                let Some(k) = self
+                    .selection(e, b)
+                    .or_else(|| if has { list.key_now(e, 0) } else { None })
+                else {
                     continue;
                 };
                 if let Some((_, row)) = items.iter().find(|(key, _)| *key == k) {
-                    let group = self.tree.get(b).and_then(|n| n.mods.group.clone());
-                    let has = focus == Some(b) || (group.is_some() && group == focus_group);
                     selected.insert(*row, has);
                 }
             }

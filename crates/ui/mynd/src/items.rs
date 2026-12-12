@@ -337,7 +337,14 @@ impl Emit<'_> {
                     rect: r,
                     radius: t.metric(Token::RBtn).to_px_f32(s),
                     width: hairline(s),
-                    argb: t.colour(Token::Border).to_argb(),
+                    // the field that has the focus has the focus ring
+                    argb: t
+                        .colour(if self.focus == Some(b) {
+                            Token::Focus
+                        } else {
+                            Token::Border
+                        })
+                        .to_argb(),
                 });
                 let pad = Lp(PAD / 2.0).to_px(s).0;
                 match n.mods.hint.as_deref() {

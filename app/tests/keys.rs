@@ -8,7 +8,7 @@ use drgnx::explorer::Intent;
 use drgnx::frame::{App, Changed};
 use drgnx::project::Recent;
 use drgnx::settings::Files;
-use mynd::{KeyCode, KeyEvent, Named};
+use lykill::{KeyCode, KeyEvent, Named};
 use std::path::{Path, PathBuf};
 
 const W: u64 = 1;

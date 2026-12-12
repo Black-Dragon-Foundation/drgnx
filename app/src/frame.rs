@@ -162,9 +162,9 @@ pub struct App {
     /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
     pub(crate) palette: crate::palette::Models,
     /// The keymap the chords resolve through (the profile `vscode`).
-    pub(crate) keymap: mynd::Keymap,
+    pub(crate) keymap: lykill::Keymap,
     /// The keys the step took and the run loop has not done yet.
-    pub(crate) keys_in: Vec<(u64, mynd::KeyEvent)>,
+    pub(crate) keys_in: Vec<(u64, lykill::KeyEvent)>,
     /// The theme of the `ui.theme` setting: `poll_settings` applies a change.
     pub(crate) theme: ThemeSwitch,
     /// The shaped lines of the windows' text.
@@ -815,7 +815,7 @@ impl App {
             }
             // a key waits for the run loop's turn (no I/O here): [`App::run_keys`]
             ShellEvent::Key(k) => {
-                if let Some(key) = mynd::KeyEvent::from_skel(&k) {
+                if let Some(key) = lykill::KeyEvent::from_skel(&k) {
                     self.queue_key(ev.window, key);
                 }
                 return Ok(scaled);

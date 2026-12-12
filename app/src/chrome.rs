@@ -689,9 +689,9 @@ fn whole(size: (f32, f32)) -> LpRect {
     LpRect::new(Lp(0.0), Lp(0.0), Lp(size.0), Lp(size.1))
 }
 
-/// The palette's area: 560 px wide, centred, under the title row, as tall as its field and nine rows.
+/// The palette's area: 640 px wide (the look's palette), centred, under the title row, as tall as its field and nine rows.
 fn palette_rect(size: (f32, f32)) -> LpRect {
-    let w = 560.0_f32.min(size.0);
+    let w = 640.0_f32.min(size.0);
     LpRect::new(
         Lp(((size.0 - w) / 2.0).max(0.0)),
         Lp(64.0),

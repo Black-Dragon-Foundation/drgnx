@@ -10,7 +10,7 @@ use drgnx::frame::{App, Changed};
 use drgnx::palette::Mode;
 use drgnx::project::Recent;
 use drgnx::settings::Files;
-use mynd::{KeyCode, KeyEvent, Named};
+use lykill::{KeyCode, KeyEvent, Named};
 use std::path::Path;
 
 const W: u64 = 1;

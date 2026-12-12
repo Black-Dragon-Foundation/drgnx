@@ -269,8 +269,13 @@ impl<'a> Ui<'a> {
     /// it, the chip radius, 5 and 2 logical px of room).
     pub fn keycap(&mut self, key: &str) -> BlockRef<'_> {
         let key = key.to_string();
+        self.keycap_of(move |_| key.clone())
+    }
+
+    /// A key as its cap, with the key's name that F computes (a row's chord, which a rebind changes).
+    pub fn keycap_of(&mut self, f: impl Fn(&Rd) -> String + 'static) -> BlockRef<'_> {
         let mut b = self.row(move |ui| {
-            ui.label(&key).style(Style::Subtle);
+            ui.text(f).style(Style::Subtle);
         });
         b.pad(crate::block::Pad {
             left: 5.0,

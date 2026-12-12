@@ -118,12 +118,20 @@ impl mynd::Present for Command {
     fn present(ui: &mut mynd::Ui, it: Obj<Self>) {
         use mot::Token as T;
         ui.row(move |ui| {
+            ui.icon(|_| mynd::Icon("terminal")).colour(T::Subtle);
             ui.text(move |r| it.title(r));
             ui.spacer();
-            ui.text(move |r| it.chord(r))
-                .style(mynd::Style::Subtle)
-                .colour(T::Subtle);
+            // the chord as its cap, for a command that has one
+            ui.when(
+                move |r| !it.chord(r).is_empty(),
+                move |ui| {
+                    ui.keycap_of(move |r| it.chord(r));
+                },
+            );
         })
+        .gap(kvardi::Lp(8.0))
+        .centre()
+        .pad(mynd::Pad::xy(10.0, 6.0))
         .press("palette.run", Some(it.erase()));
     }
 
@@ -143,6 +151,9 @@ impl mynd::Present for Entry {
                 .style(mynd::Style::Subtle)
                 .colour(T::Subtle);
         })
+        .gap(kvardi::Lp(8.0))
+        .centre()
+        .pad(mynd::Pad::xy(10.0, 6.0))
         .press("palette.open-file", Some(it.erase()));
     }
 
