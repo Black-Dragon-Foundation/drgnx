@@ -14,7 +14,7 @@ use runstav::methods::explorer::{LIMIT_DEFAULT, ListAnswer, ListEntry, ListParam
 use runstav::wire::{Error, ErrorCode};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-pub(crate) use watch::Dirs;
+pub use watch::Dirs;
 
 /// What a watch tells: the folder that changed.
 pub(crate) type Tell = Arc<dyn Fn(&Path) + Send + Sync>;
@@ -71,34 +71,25 @@ pub(crate) async fn list(f: &Front, c: &Caller, p: ListParams) -> Result<ListAns
     let limit = p.limit.unwrap_or(LIMIT_DEFAULT) as usize;
     let repo = p.repo.map(|r| PathBuf::from(r.as_str()));
     let (conn, on) = (c.conn_id, p.watch == Some(true));
-    let editors = f.editors.clone();
-    let tell: Tell = Arc::new(move |d: &Path| {
-        editors.send_to(
-            conn,
-            "explorer-changed",
-            serde_json::json!({"dir": d.to_string_lossy()}),
-        );
-    });
-    f.explorer.set(conn, dir.clone(), on, &tell)?;
-    let read = {
-        let dir = dir.clone();
-        crate::clock::blocking(move |b| {
-            let mut answer = read_window(b, &dir, &exclude, offset, limit)?;
+    let dirs = f.explorer.clone();
+    crate::clock::blocking(move |b| {
+        dirs.set(b, conn, dir.clone(), on)?;
+        let read = read_window(b, &dir, &exclude, offset, limit).map(|mut answer| {
             if let Some(repo) = repo {
                 // the marks decorate the answer; git's complaint is not this listing's to tell
                 if let Ok(status) = marks::read(b, &repo) {
-                    mark(&mut answer.entries, &dir, &repo, &status);
+                    mark(b, &mut answer.entries, &dir, &repo, &status);
                 }
             }
-            Ok(answer)
-        })
-        .await
-        .map_err(|e| invalid("dir", &e.to_string()))?
-    };
-    if read.is_err() && on {
-        f.explorer.set(conn, dir, false, &tell)?;
-    }
-    read
+            answer
+        });
+        if read.is_err() && on {
+            dirs.set(b, conn, dir, false)?;
+        }
+        read
+    })
+    .await
+    .map_err(|e| invalid("dir", &e.to_string()))?
 }
 
 #[cfg(test)]

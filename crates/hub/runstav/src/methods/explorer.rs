@@ -1,6 +1,6 @@
 //! The Explorer's listing over the wire (`explorer/list`; docs/develop/hub.md, "The Explorer's listing"): one folder's
 //! entries as plain values, a window of them, with git marks when asked. The editor keeps the models; the hub keeps
-//! only the folders it watches for a connection, and says when one changed.
+//! only the folders it watches for a connection, and says on the change bus (the store `explorer`) when one changed.
 
 use super::{Method, invalid, method};
 use crate::types::AbsPath;
@@ -18,9 +18,10 @@ pub const LIMIT_DEFAULT: u32 = 5_000;
 /// case-insensitive order (`file2` before `file10`); the names EXCLUDE says are left out (default: the version-control
 /// folders, `.DS_Store`, `__pycache__` and `.#…` locks; exact names or globs with `*` and `?`). TOTAL is how many
 /// entries the folder has, so a window knows what is past it. With REPO, an entry carries the git mark of its path in
-/// that repository (a folder: the strongest mark of what is inside it). With WATCH true the hub also tells this
-/// connection, with the event `explorer-changed`, each time DIR changes (a name made, removed or renamed in it); with
-/// WATCH false or left out, an earlier watch of DIR by this connection ends. The watches of a connection end with it.
+/// that repository (a folder: the strongest mark of what is inside it). With WATCH true the hub also publishes one
+/// change of the bus store `explorer` (`Delta::Folders`, which names DIR) each time DIR changes (a name made, removed
+/// or renamed in it); with WATCH false or left out, an earlier watch of DIR by this connection ends. The watches of a
+/// connection end with it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListParams {
@@ -74,14 +75,6 @@ pub struct ListAnswer {
     pub total: u32,
 }
 
-/// The event `explorer-changed`: folder DIR, which this connection watches (`explorer/list` with `watch`), changed.
-/// One event for a burst of changes; list the folder again to see what it holds now.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Changed {
-    pub dir: String,
-}
-
 fn check_list(p: &ListParams) -> Result<(), Error> {
     if p.limit.is_some_and(|n| !(1..=LIMIT_MAX).contains(&n)) {
         return Err(invalid("limit", "1 to 20000"));
@@ -97,7 +90,7 @@ pub(crate) fn methods() -> Vec<Method> {
         "explorer/list", ExplorerList(ListParams) -> ListAnswer,
         size: Small,
         classes: [User], writes: false,
-        doc: "list a folder for the Explorer: a window of its entries (folders first, natural order, the excluded names left out) with the total and, with a repository, each entry's git mark; with watch the hub sends explorer-changed when the folder changes",
+        doc: "list a folder for the Explorer: a window of its entries (folders first, natural order, the excluded names left out) with the total and, with a repository, each entry's git mark; with watch the hub publishes a change of the bus store explorer when the folder changes",
         check: check_list,
     )]
 }

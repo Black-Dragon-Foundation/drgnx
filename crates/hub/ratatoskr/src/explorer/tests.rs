@@ -2,7 +2,7 @@
 
 use super::*;
 use runstav::methods::explorer::Mark;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
@@ -203,10 +203,22 @@ fn told() -> (Tell, Receiver<PathBuf>) {
 
 /// The next folder a watch told; the test fails when none comes in SECS (which only bounds a failure).
 fn next(rx: &Receiver<PathBuf>, secs: u64) -> PathBuf {
-    match rx.recv_timeout(Duration::from_secs(secs)) {
+    match saman::entry(|b| saman::recv_timeout(b, rx, Duration::from_secs(secs))).unwrap() {
         Ok(d) => d,
         Err(e) => panic!("no folder was told in {secs} s: {e}"),
     }
+}
+
+/// CONN watches DIR (ON) or no longer does, on a token of the test's own.
+fn watch(dirs: &Dirs, conn: u64, dir: &Path, on: bool) {
+    saman::entry(|b| dirs.set(b, conn, dir.to_path_buf(), on))
+        .unwrap()
+        .unwrap();
+}
+
+/// [`marks::mark`] on a token of the test's own.
+fn mark(entries: &mut [ListEntry], dir: &Path, repo: &Path, st: &marks::Status) {
+    saman::entry(|b| marks::mark(b, entries, dir, repo, st)).unwrap();
 }
 
 fn put(path: &Path) {
@@ -228,9 +240,9 @@ fn remove(path: &Path) {
 fn a_watch_tells_the_folders_it_watches_and_no_other() {
     let dir = made(&[], &["open", "shut"]);
     let (open, shut) = (dir.path().join("open"), dir.path().join("shut"));
-    let dirs = Dirs::default();
     let (tell, got) = told();
-    dirs.set(1, open.clone(), true, &tell).unwrap();
+    let dirs = Dirs::telling(tell);
+    watch(&dirs, 1, &open, true);
     put(&shut.join("hidden"));
     put(&open.join("new"));
     assert_eq!(next(&got, 10), open);
@@ -244,11 +256,11 @@ fn a_watch_tells_the_folders_it_watches_and_no_other() {
 fn a_folder_taken_off_the_watch_is_not_told() {
     let dir = made(&[], &["a", "b"]);
     let (a, b) = (dir.path().join("a"), dir.path().join("b"));
-    let dirs = Dirs::default();
     let (tell, got) = told();
-    dirs.set(1, a.clone(), true, &tell).unwrap();
-    dirs.set(1, b.clone(), true, &tell).unwrap();
-    dirs.set(1, a.clone(), false, &tell).unwrap();
+    let dirs = Dirs::telling(tell);
+    watch(&dirs, 1, &a, true);
+    watch(&dirs, 1, &b, true);
+    watch(&dirs, 1, &a, false);
     put(&a.join("x"));
     put(&b.join("y"));
     assert_eq!(next(&got, 10), b);
@@ -277,8 +289,9 @@ fn the_watch_of_a_connection_follows_its_steps_and_ends_with_them() {
     ];
     let (tell, _got) = told();
     let mut sequences: Vec<Vec<Step>> = vec![vec![]];
+    let mut level: Vec<Vec<Step>> = vec![vec![]];
     for _ in 0..3 {
-        let longer: Vec<Vec<Step>> = sequences
+        level = level
             .iter()
             .flat_map(|s| {
                 steps.iter().map(move |x| {
@@ -288,21 +301,19 @@ fn the_watch_of_a_connection_follows_its_steps_and_ends_with_them() {
                 })
             })
             .collect();
-        sequences.extend(longer);
+        sequences.extend(level.clone());
     }
-    sequences.sort_by_key(Vec::len);
-    sequences.dedup_by_key(|s| format!("{s:?}"));
     for seq in sequences {
-        let dirs = Dirs::default();
+        let dirs = Dirs::telling(tell.clone());
         let mut model: HashSet<PathBuf> = HashSet::new();
         for step in &seq {
             match *step {
                 Step::On(i) => {
-                    dirs.set(7, folders[i].clone(), true, &tell).unwrap();
+                    watch(&dirs, 7, &folders[i], true);
                     model.insert(folders[i].clone());
                 }
                 Step::Off(i) => {
-                    dirs.set(7, folders[i].clone(), false, &tell).unwrap();
+                    watch(&dirs, 7, &folders[i], false);
                     model.remove(&folders[i]);
                 }
                 Step::Gone => {

@@ -128,7 +128,13 @@ fn rollup(status: &Status, shown: &BTreeSet<String>) -> BTreeMap<String, Mark> {
 /// its own mark; a folder its own when it is ignored or untracked, else the strongest mark inside it; what an ignored or
 /// untracked folder above holds takes that folder's mark. A folder that is a repository of its own (it holds a `.git`)
 /// is that repository's to mark, and a folder outside REPO has none.
-pub(crate) fn mark(entries: &mut [ListEntry], dir: &Path, repo: &Path, status: &Status) {
+pub(crate) fn mark(
+    b: &saman::Blocking,
+    entries: &mut [ListEntry],
+    dir: &Path,
+    repo: &Path,
+    status: &Status,
+) {
     let Ok(rel) = dir.strip_prefix(repo) else {
         return;
     };
@@ -157,7 +163,7 @@ pub(crate) fn mark(entries: &mut [ListEntry], dir: &Path, repo: &Path, status: &
         });
     for e in entries.iter_mut() {
         let path = at(&e.name);
-        if e.folder && dir.join(&e.name).join(".git").exists() {
+        if e.folder && eitri::fs::present(b, dir.join(&e.name).join(".git")) {
             continue;
         }
         let own = if e.folder {

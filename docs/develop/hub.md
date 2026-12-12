@@ -1840,7 +1840,6 @@ result is (`event(NAME).check`):
 | `settings/proposed` | the front (`work op=setting_change`) | `{tx, scope, name, value, root?, agent, reason}`: the editor checks it, writes the file, answers `settings/confirm` ([Agents change settings](#agents-change-settings)) |
 | `settings/explain` | the front (`work op=setting`) | `{req, scope, names?, root?}`: the editor answers `settings/explained` with the same `req` |
 | `ui-call` | the front (`work op=ui_call`) | `{req, agent, grants, command, args}`: an agent's call of the UI's agent API (`ui.panes`, `ui.read`, `ui.commands`, `ui.run`, `ui.subscribe`, `ui.poll`, `ui.unsubscribe`; [the agent API](ui.md)); after the matrix's `ui.read` or `ui.run` row allowed it, it goes to the editor connection that shows the session's entries (none: the tool says no editor is attached), which answers `ui/answered` with the same `req`; only that connection's answer counts |
-| `explorer-changed` | `explorer/list` (`crates/hub/ratatoskr/src/explorer.rs`) | `{dir}`: a folder this connection watches (`explorer/list` with `watch`) changed; once per burst, to that connection only; list the folder again ([The Explorer's listing](#the-explorers-listing-explorerlist)) |
 | `agent-step` | sessions (the front) | `{session, step: Step}`: a step opened or closed, with its class, the hub's stamps and its anchors; a tool step names its tool call (`call`, the transcript tool entry's `id`), which the editor files the step's hook rows under |
 | `exec-done` | jobs (the front) | `{id, session?, status, exit?, summary: {exit?, failing, lines, log}}` |
 | `exec-progress` | jobs (the front) | `{id, file, plan}` or `{id, file, step}`: a `--progress` job's plan or step file changed ([Jobs](#jobs-exec), "Progress") |
@@ -3328,14 +3327,15 @@ row: the editor owns the open folders, the order it shows and its compact folder
   holds takes the folder's mark; a folder that is a repository of its own is that repository's to mark. The status is
   read now with the trusted, read-only git on a thread of the pool; when git cannot answer, the entries have no mark (the
   listing is still the answer).
-- **Watching.** With `watch: true` the hub watches `dir` for this connection (`notify`, not recursive, so a closed
-  folder's changes send nothing) before it reads the folder, so a change made once the answer is read is never missed.
-  After a burst of changes (a name made, removed or renamed; a file's data does not count) is quiet for 30 ms, or 100 ms
-  after its first change, the connection hears the event `explorer-changed {dir}` once for the folder, with the name the
-  call gave; the editor lists it again. Listing the folder again with `watch` false or left out ends its watch. A
-  connection has one watcher and one thread exactly while it watches a folder: the last one taken off, or the
-  connection's end, ends them. A watch that lost events tells every watched folder. The hub keeps nothing across its
-  restart; the editor lists its open folders again when it connects.
+- **Watching.** With `watch: true` the hub watches `dir` for this connection (`eitri::watch`, not recursive, so a
+  closed folder's changes send nothing) before it reads the folder, so a change made once the answer is read is never
+  missed. After a burst of changes (a name made, removed or renamed; a file's data does not count) is quiet for 30 ms,
+  or 100 ms after its first change, the hub publishes one change of the bus store `explorer`
+  (`{kind: "folders", dirs: [dir]}`, with the name the call gave; [the bus](bus.md)); an editor that follows the store
+  lists the folder again. Listing the folder again with `watch` false or left out ends its watch. A connection has one
+  thread and one watch per folder exactly while it watches a folder: the last one taken off, or the connection's end,
+  ends them. A watch that lost events tells every watched folder. The hub keeps nothing across its restart; the editor
+  lists its open folders again when it connects.
 
 ### The Explorer's listing as a tree (`explorer/subscribe`)
 

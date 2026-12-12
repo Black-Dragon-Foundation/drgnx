@@ -260,7 +260,7 @@ impl Front {
             groups: crate::orch::groups::Listed::default(),
             debug: crate::debug::wire::Hub::default(),
             notebooks: crate::notebook::rpc::Hub::default(),
-            explorer: crate::explorer::Dirs::default(),
+            explorer: crate::explorer::Dirs::publishing(bus.bus(), urdr::new_instance()),
             ignore_shutdown: AtomicBool::new(false),
             dirs: OnceLock::new(),
             shell_env: crate::shell_env::ShellEnv::default(),
