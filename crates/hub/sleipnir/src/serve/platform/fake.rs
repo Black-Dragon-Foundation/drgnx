@@ -56,6 +56,8 @@ pub struct Calls {
     pub listed: Vec<Vec<String>>,
     /// The command each launched attempt ran with, in order.
     pub commands: Vec<Vec<String>>,
+    /// How many times the image store's `df` was asked for.
+    pub podman_dfs: usize,
 }
 
 /// The units the fake says are up, shared with the test.
@@ -388,6 +390,7 @@ impl Platform for Fake {
         saman::lock(&self.calls).fs.clone()
     }
     fn podman_df(&self, _b: &saman::Blocking) -> Option<String> {
+        saman::lock(&self.calls).podman_dfs += 1;
         None
     }
 

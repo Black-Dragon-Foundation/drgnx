@@ -158,7 +158,7 @@ pub fn carry_out(
                 Some("an unknown folder: kept".to_string()),
             ),
             Some((item, _)) => {
-                if (4..=6).contains(&e.step) {
+                if (2..=6).contains(&e.step) {
                     pace(m.io_full10, policy);
                 }
                 let refused = if live(&e.id) {
@@ -1731,6 +1731,41 @@ mod tests {
         fn now(&self) -> Duration {
             Duration::from_millis(self.0.load(Ordering::SeqCst))
         }
+    }
+
+    // [D] tmpfs root, a fixture PSI, a test clock: a removal over the quota (step 2) waits on IO pressure as the
+    // ones of steps 4 to 6 do; one for the stop floor (step 1) does not
+    #[test]
+    fn a_removal_over_the_quota_waits_on_io_pressure() {
+        saman::entry(|b| {
+            let clock = Arc::new(Fast(AtomicU64::new(0)));
+            let _c = stund::on_this_thread(clock.clone());
+            let items = [
+                item("jobs/a.1", ItemKind::JobFolder, 9 * DAY),
+                item("jobs/b.1", ItemKind::JobFolder, 9 * DAY),
+            ];
+            let (_t, mut reg) = folder(b, &items);
+            let mut run = |id: &str, step: u8| {
+                carry_out(
+                    b,
+                    &mut reg,
+                    &[evict(id, step)],
+                    &|_| false,
+                    &mut Means {
+                        b,
+                        df: &mut || Ok(low()),
+                        io_full10: &mut || 90.0,
+                        policy: &pol(),
+                        log: &mut |_| {},
+                    },
+                )
+            };
+            run("jobs/b.1", 1);
+            assert_eq!(stund::now(), Duration::ZERO);
+            run("jobs/a.1", 2);
+            assert_eq!(stund::now(), Duration::from_secs(60));
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root, a fixture PSI, a test clock

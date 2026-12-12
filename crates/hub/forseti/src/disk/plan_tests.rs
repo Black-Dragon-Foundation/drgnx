@@ -132,6 +132,46 @@ fn over_the_quota_user_and_queued_pins_stay() {
     }
 }
 
+/// [D] pure (runner disk guard): over the quota the items go by what they cost to make again, the cheapest first: idle
+/// outputs before an image artifact, an image artifact before the image-build cache, whatever their value
+/// says (a build cache that was cheap in seconds but is slow to fill again must not go before 1 GB of idle outputs).
+#[test]
+fn over_the_quota_what_is_cheap_to_make_again_goes_first() {
+    let mut p = pol();
+    p.quota = Some(GB);
+    let items = [
+        named(
+            e("cache:image-build", ItemKind::Cache, 1000, OLD, 0.1),
+            "image-build",
+        ),
+        e("artifact:gate:p:k", ItemKind::Artifact, 1000, OLD, 0.2),
+        e("out1", ItemKind::Output, 1000, OLD, 50.0),
+        e("out2", ItemKind::Output, 1000, OLD, 60.0),
+    ];
+    let got = run(&pass(90, true), &items, &pins(&[], &[], &[]), &p);
+    assert_eq!(ids(&got), ["out1", "out2", "artifact:gate:p:k"]);
+    assert!(got.iter().all(|x| x.why == Why::Quota), "{got:?}");
+}
+
+/// [D] pure (runner disk guard): a quota that could not be read is none, not zero: step 2 does not run, and the steps
+/// for free space still do.
+#[test]
+fn an_unknown_quota_takes_nothing_and_free_space_still_acts() {
+    let p = pol();
+    assert_eq!(p.quota, None);
+    let items = [
+        e("c1", ItemKind::Cache, 4000, OLD, 1.0),
+        e("c2", ItemKind::Cache, 4000, OLD, 2.0),
+        e("c3", ItemKind::Cache, 4000, OLD, 3.0),
+    ];
+    // plenty free: nothing goes
+    assert!(run(&pass(90, false), &items, &pins(&[], &[], &[]), &p).is_empty());
+    // below F_low: step 3 acts, no step 2 among them
+    let got = run(&pass(5, false), &items, &pins(&[], &[], &[]), &p);
+    assert!(!got.is_empty());
+    assert!(got.iter().all(|x| x.step == 3), "{got:?}");
+}
+
 /// [D] pure (placement spec §7.2, switch-rel10): what drgnx keeps is twice the quota, and one queued job's artifact,
 /// the item of the lowest value, is pinned among caches: the quota names only caches, never the queued pin; with no
 /// cache beside it, the quota names nothing.

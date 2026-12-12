@@ -271,6 +271,22 @@ impl<'a> Cand<'a> {
     }
 }
 
+/// The name of the cache that costs the most to fill again of those drgnx makes itself: the image build's package cache.
+const IMAGE_BUILD_CACHE: &str = "image-build";
+
+/// What an item costs to make again, the cheapest class first: 0 outputs, job folders, build dirs and slots (a job
+/// makes them again), 1 any other kind, 2 caches, 3 images and artifacts (a pinned or queued job names them), 4 the
+/// image-build cache.
+fn rebuild_class(c: &Cand) -> u8 {
+    match c.kind() {
+        ItemKind::Output | ItemKind::JobFolder | ItemKind::BuildDir | ItemKind::Slot => 0,
+        ItemKind::Cache if c.e.item.name.as_deref() == Some(IMAGE_BUILD_CACHE) => 4,
+        ItemKind::Cache => 2,
+        ItemKind::Image | ItemKind::Artifact => 3,
+        _ => 1,
+    }
+}
+
 /// The order of lists of candidates: by value (lowest first), `never` items last, then by id.
 fn by_value(a: &Cand, b: &Cand) -> Ordering {
     a.never()
@@ -480,7 +496,13 @@ impl<'p> Run<'p> {
             .iter()
             .filter(|c| !c.young && !c.user && !c.queued && self.open(c))
             .collect();
-        list.sort_by(|a, b| by_value(a, b));
+        // what is cheap to make again goes first: an image artifact and the build caches only when nothing cheaper is left
+        list.sort_by(|a, b| {
+            a.never()
+                .cmp(&b.never())
+                .then_with(|| rebuild_class(a).cmp(&rebuild_class(b)))
+                .then_with(|| by_value(a, b))
+        });
         for c in list {
             if self.ours <= quota || self.full() {
                 return;
