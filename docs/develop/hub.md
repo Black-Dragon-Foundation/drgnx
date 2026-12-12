@@ -135,8 +135,8 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
   `__test_barrier` ([Test hooks](#test-hooks)), `--test-hold-store` (at the hub's end runtime.db's thread is held by a
   job until the hub gets SIGUSR1, with one write queued behind it, so a test sees the end close its connections first
   and then write that queue, or a second SIGTERM abandon it; only SIGUSR1 releases the job, never the runtime's end),
-  `--test-slow-stop-ms N` (the hub's end waits N ms on its clock before it marks its lock stopping: a stop as slow as a
-  loaded machine can make it, so a row that waits for the mark is shown not to lean on `stop`'s budget),
+  `--test-hold-stop` (the hub's end waits for SIGUSR2 before it marks its lock stopping, and logs `stopping: held before
+  the mark` once it waits: a stop that does not end, by an event and never by a wall delay),
   and `--agent-socket SID[:JOB]`, which is refused without `--foreground`. `DRGNX_HUB_PARENT_PID` does what `--parent-pid` does when the flag is absent, so a hub a test starts through `ensure` ends with the test.
 - **The gateway** (`ratatoskr/src/gateway.rs`, forwarding by `bifrost`) runs inside the hub: never in the
   editing Emacs, so streaming cannot touch the keystroke budget. Besides the 127.0.0.1 port it listens on **per-session
@@ -152,7 +152,10 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
 for `ping`. A hub that has stopped serving but still writes its store (its lock marked `stopping`, below) is waited for
 first, within the same timeout: no second hub opens that store until the first has ended, and one that was killed
 meanwhile released its lock with its death, so the start goes on at once. Ended means its process is gone, not only its
-lock: a hub lets go of the lock before its process exits, and a start in between met its systemd unit still there. It prints the socket path and exits **0**;
+lock: a hub lets go of the lock before its process exits, and a start in between met its systemd unit still there. Only a
+lock that nobody holds lets `ensure` start a hub: a hub that holds it and answers is the one it uses, and one that holds
+it without an answer, or a lock that cannot be read, is waited out within the timeout and then named (exit 1), never a
+reason for a second start. The lock itself is the guard: a hub that cannot take it exits 3. It prints the socket path and exits **0**;
 **1** when it could not start one (the reason, from the hub's log when the wait timed out, and the log's directory; `a
 hub is ending here (pid N)` when the stopping hub was still writing at the timeout); **3** when a Lisp hub from before Ratatoskr holds the lock
 (checked first, before the ping: such a hub answers one, and `ensure` still says it as `serve` does). How the hub is started:

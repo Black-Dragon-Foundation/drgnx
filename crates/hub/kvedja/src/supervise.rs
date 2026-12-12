@@ -609,12 +609,47 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     let deadline = clock::real_now() + timeout;
     // a hub that has stopped serving still writes its store's queue under the lock: no second hub starts on that store
     // until it has ended (a killed one releases the lock at once)
-    if let Err(StillEnding(pid)) = ending(b, &lock_path, deadline) {
-        annall::err_line(&format!(
-            "ratatoskr ensure: a hub is ending here (pid {}): it still writes its store; try again once it has ended",
-            pid.map_or_else(|| "unknown".to_string(), |p| p.to_string())
-        ));
-        return 1;
+    let pid_text = |pid: Option<u32>| pid.map_or_else(|| "unknown".to_string(), |p| p.to_string());
+    let clear = ending(
+        &mut || lock::holder(b, &lock_path, &lock::System),
+        &mut || {
+            client::ping(b, &socket, Duration::from_secs(1))
+                .pid()
+                .is_some()
+        },
+        &lock::System,
+        deadline,
+        || stund::real::sleep_blocking(Duration::from_millis(50)),
+    );
+    tracing::info!("ensure: the lock check ended with {clear:?}");
+    match clear {
+        Ok(Clear::Free) => {}
+        Ok(Clear::Serving) => {
+            if say {
+                annall::out_line(&(socket.display()).to_string());
+            }
+            return 0;
+        }
+        Err(Held::Ending(pid)) => {
+            annall::err_line(&format!(
+                "ratatoskr ensure: a hub is ending here (pid {}): it still writes its store; try again once it has ended",
+                pid_text(pid)
+            ));
+            return 1;
+        }
+        Err(Held::NotServing(pid)) => {
+            annall::err_line(&format!(
+                "ratatoskr ensure: a hub holds the lock here (pid {}) and does not answer on its socket: no second hub starts",
+                pid_text(pid)
+            ));
+            return 1;
+        }
+        Err(Held::Unreadable(kind)) => {
+            annall::err_line(&format!(
+                "ratatoskr ensure: the hub's lock cannot be read ({kind}): no second hub starts"
+            ));
+            return 1;
+        }
     }
     let exe = match crate::idle::resolve_exe(b) {
         Ok(e) => e,
@@ -692,38 +727,77 @@ fn wait_stopped(b: &saman::Blocking, path: &Path, within: Duration) -> Result<()
     }
 }
 
-/// A hub that marked its lock stopping was still ending (its pid, when the file names one) when the wait for it ran out:
-/// what was seen at the last look, not a word on what the hub does now.
+/// Why `ensure` starts no hub: the lock is held (or cannot be read) when the wait for it ran out.  What was seen at the
+/// last look, not a word on what the hub does now.
 #[derive(Debug, PartialEq, Eq)]
-struct StillEnding(Option<u32>);
+enum Held {
+    /// A hub marked its lock stopping and was still ending (its pid, when the file names one).
+    Ending(Option<u32>),
+    /// A hub holds the lock and does not answer on its socket (starting, or stuck).
+    NotServing(Option<u32>),
+    /// The lock could not be read: whether a hub holds it is not known, so none is started.
+    Unreadable(io::ErrorKind),
+}
 
-/// Wait until DEADLINE for a hub that marked the lock at PATH stopping to end.  `Ok` when no hub is ending, or it ended;
-/// [`StillEnding`] when it was still there at the deadline.  It has ended when its process is gone, not when it let go
-/// of the lock: the lock goes first ([`lock::Lock`]'s drop), and a start in between met its unit still there.
+/// What a clear wait found.
+#[derive(Debug, PartialEq, Eq)]
+enum Clear {
+    /// No hub holds the lock, and none that did is still there: a hub may start.
+    Free,
+    /// A hub holds the lock and answers on its socket: `ensure` uses it.
+    Serving,
+}
+
+/// Wait until DEADLINE for the lock to be free, looking with LOOK (the lock's holder) and ANSWERS (does a hub answer on
+/// the socket), calling PAUSE between looks.  Only a lock nobody holds is free (and a hub that ended on it: it has
+/// ended when its process is gone, not when it let go of the lock; the lock goes first ([`lock::Lock`]'s drop), and a
+/// start in between met its unit still there).  A hub that holds it and answers is [`Clear::Serving`].  Anything else
+/// (a hub ending, one that does not answer, a lock that does not read) is waited out and then named in [`Held`]: never a
+/// reason to start a second hub.
 fn ending(
-    b: &saman::Blocking,
-    path: &Path,
+    look: &mut dyn FnMut() -> io::Result<Holder>,
+    answers: &mut dyn FnMut() -> bool,
+    procs: &impl Procs,
     deadline: stund::real::Instant,
-) -> Result<(), StillEnding> {
-    let pause = || stund::real::sleep_blocking(Duration::from_millis(50));
+    mut pause: impl FnMut(),
+) -> Result<Clear, Held> {
     let mut seen = None;
     loop {
-        match lock::holder(b, path, &lock::System) {
+        let late = clock::real_now() >= deadline;
+        match look() {
             Ok(Holder::Ratatoskr {
                 pid,
                 stopping: true,
                 ..
-            }) if clock::real_now() >= deadline => return Err(StillEnding(pid)),
+            }) => {
+                if late {
+                    return Err(Held::Ending(pid));
+                }
+                seen = pid.or(seen);
+            }
             Ok(Holder::Ratatoskr {
                 pid,
-                stopping: true,
+                stopping: false,
                 ..
-            }) => seen = pid.or(seen),
-            _ => {
+            }) => {
+                if answers() {
+                    return Ok(Clear::Serving);
+                }
+                if late {
+                    return Err(Held::NotServing(pid));
+                }
+            }
+            Err(e) => {
+                if late {
+                    return Err(Held::Unreadable(e.kind()));
+                }
+            }
+            Ok(Holder::Nobody | Holder::Lisp { .. }) => {
                 return match seen {
-                    Some(pid) => wait_exit(&lock::System, pid, deadline, pause)
-                        .map_err(|_| StillEnding(Some(pid))),
-                    None => Ok(()),
+                    Some(pid) => wait_exit(procs, pid, deadline, pause)
+                        .map(|()| Clear::Free)
+                        .map_err(|_| Held::Ending(Some(pid))),
+                    None => Ok(Clear::Free),
                 };
             }
         }
@@ -1396,6 +1470,90 @@ mod tests {
                 || {}
             )
             .is_err()
+        );
+    }
+
+    /// The lock's looks, in turn (the last one repeats): what `ending` is given in place of the real lock.
+    fn looks(seq: Vec<io::Result<Holder>>) -> impl FnMut() -> io::Result<Holder> {
+        let mut seq = seq.into_iter().collect::<std::collections::VecDeque<_>>();
+        move || match seq.len() {
+            1 => match &seq[0] {
+                Ok(h) => Ok(h.clone()),
+                Err(e) => Err(io::Error::from(e.kind())),
+            },
+            _ => seq.pop_front().expect("a look"),
+        }
+    }
+
+    fn hub(stopping: bool) -> io::Result<Holder> {
+        Ok(Holder::Ratatoskr {
+            pid: Some(7),
+            start: Some(1),
+            stopping,
+        })
+    }
+
+    /// A lock that does not read, or one a hub holds without answering, is no reason to start a second hub: `ending`
+    /// waits through it for the lock to be free, and says what held it when the deadline came first.
+    #[test]
+    fn only_a_free_lock_lets_a_hub_start() {
+        let gone = Dies(RefCell::new(1));
+        let mut pauses = 0;
+        // a look that fails, a hub that ends, then nobody: free, after three looks
+        let cleared = ending(
+            &mut looks(vec![
+                Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+                hub(true),
+                Ok(Holder::Nobody),
+            ]),
+            &mut || false,
+            &gone,
+            later(),
+            || pauses += 1,
+        );
+        assert_eq!(cleared, Ok(Clear::Free));
+        assert_eq!(pauses, 2, "it looked again after the failed look");
+        let now = stund::real::instant();
+        assert_eq!(
+            ending(
+                &mut looks(vec![Err(io::Error::from(io::ErrorKind::PermissionDenied))]),
+                &mut || false,
+                &gone,
+                now,
+                || {}
+            ),
+            Err(Held::Unreadable(io::ErrorKind::PermissionDenied))
+        );
+        // a hub that holds the lock and does not answer is not free; one that answers is the hub to use
+        assert_eq!(
+            ending(
+                &mut looks(vec![hub(false)]),
+                &mut || false,
+                &gone,
+                now,
+                || {}
+            ),
+            Err(Held::NotServing(Some(7)))
+        );
+        assert_eq!(
+            ending(
+                &mut looks(vec![hub(false)]),
+                &mut || true,
+                &gone,
+                later(),
+                || {}
+            ),
+            Ok(Clear::Serving)
+        );
+        assert_eq!(
+            ending(
+                &mut looks(vec![hub(true)]),
+                &mut || false,
+                &gone,
+                now,
+                || {}
+            ),
+            Err(Held::Ending(Some(7)))
         );
     }
 

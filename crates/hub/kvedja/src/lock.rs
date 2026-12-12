@@ -252,7 +252,7 @@ pub fn acquire(b: &saman::Blocking, path: &Path, procs: &impl Procs) -> Result<L
 }
 
 /// What holds the lock at a path, seen from another process (`ensure`, `stop`).
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Holder {
     /// Nothing: no file, a file nobody holds, or a stale Lisp lock directory.
     Nobody,

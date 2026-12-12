@@ -99,8 +99,8 @@ fn forced_restart_drains_stores_and_reaps_groups() {
     saman::entry(|b| {
         let root = Root::new(b);
         let socket = root.socket(b);
-        // the orderly stop takes a minute (`--test-slow-stop-ms`): it cannot end in the 10 s a stop gets
-        let mut hub = Hub::start_with(b, &root, 1, &["--test-slow-stop-ms", "60000"]);
+        // the orderly stop never ends (`--test-hold-stop`, no SIGUSR2 comes): it cannot end in the 10 s a stop gets
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-hold-stop"]);
         hub.wait_ready(b, &socket);
         let ctl = ctl_of(&socket);
         let mut c = Client::open(b, &socket);
