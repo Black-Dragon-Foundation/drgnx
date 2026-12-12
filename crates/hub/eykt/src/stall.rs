@@ -37,7 +37,8 @@ use std::time::Duration;
 mod frames;
 
 // The task names live with the concurrency standard (`saman::stall`); the watchdog and the hub's spawn read them here.
-use saman::stall::holders;
+use saman::stall::judge::{Episode, Event};
+use saman::stall::{Evidence, HeldPoll, Look, Verdict, holders, judge};
 pub use saman::stall::{Named, enable, on, polling};
 
 /// How often the checking thread looks.
@@ -237,20 +238,34 @@ fn start_to(
             }
         }));
     }
+    // the probe through the blocking pool: a job it submitted that no pool thread has started is waiting for one, so a
+    // blocking job holds every thread of the pool. The job clears the stamp when it starts; a runtime that is blocked
+    // submits nothing, so its lateness is never read as the pool's.
+    let waiting_since: Arc<Mutex<Option<stund::real::Instant>>> = Arc::default();
+    {
+        let stamp = waiting_since.clone();
+        canaries.push(crate::clock::spawn_untracked(module_path!(), async move {
+            let mut tick = crate::clock::real_interval(CANARY);
+            loop {
+                tick.tick().await;
+                *lock(&stamp) = Some(stund::real::instant());
+                let started = stamp.clone();
+                annall::done(
+                    crate::clock::blocking(move |_| *lock(&started) = None).await,
+                    "stall canary",
+                );
+            }
+        }));
+    }
     let watched = beats.clone();
     let spawned = ThreadEnd::start(
         "ratatoskr-stall",
         move || stopped.store(true, Ordering::Relaxed),
         move |b| {
-            // since when the stall being reported began, and how many looks in a row found a canary late
+            // since when the stall being reported began
             let mut stalled: Option<stund::real::Instant> = None;
-            let mut late_looks = 0u32;
-            // whether the hub's own work has been named for the lateness now being seen
-            let mut excused = false;
-            // whether the disk's hold has been named for the wait now being seen
-            let mut disk_named = false;
-            // whether the machine's hold has been named for the lateness now being seen
-            let mut machine_named = false;
+            // the episode of late: the one place that counts looks and tells each cause once
+            let mut episode = Episode::default();
             loop {
                 stund::real::sleep_blocking(TICK);
                 if stop.load(Ordering::Relaxed) {
@@ -258,6 +273,7 @@ fn start_to(
                 }
                 // the threads' waits to run at this look: what a later lateness is measured from
                 saman::stall::note_run_waits(&saman::stall::threads_now());
+                saman::stall::evidence::note();
                 // a canary that has not ticked since the hub's own work ended is still late from that work: its
                 // lateness is not judged until its next tick (a live hold is judged below, as before)
                 let late = watched
@@ -267,87 +283,98 @@ fn start_to(
                     .max()
                     .unwrap_or(Duration::ZERO);
                 // a poll held past the threshold is a held worker even while the other one keeps its canary ticking
-                let held = holders(threshold);
-                let mut verdict = report(b, late, threshold, &held);
+                let mut held = holders(threshold);
+                // a blocking job that holds the blocking pool: the canary that goes through it is late
+                let pool_wait = (*lock(&waiting_since))
+                    .map(|at| at.elapsed())
+                    .filter(|age| *age > threshold);
+                if let Some(age) = pool_wait {
+                    held.push((
+                        "blocking pool".into(),
+                        0,
+                        "spawn_blocking probe".into(),
+                        age.as_millis(),
+                    ));
+                }
+                let mut evidence = None;
+                let detail = report(b, late, threshold, &held);
+                let mut judged = match &detail {
+                    None => Verdict::Quiet,
+                    Some(_) => {
+                        let polls: Vec<HeldPoll> = held
+                            .iter()
+                            .map(|(thread, tid, task, ms)| HeldPoll {
+                                thread: thread.clone(),
+                                task: task.clone(),
+                                ms: *ms,
+                                wait: saman::stall::kernel_wait(*tid),
+                            })
+                            .collect();
+                        let ev = saman::stall::evidence::read(late);
+                        let v = judge(&Look {
+                            late,
+                            threshold,
+                            held: &polls,
+                            evidence: ev.clone(),
+                        });
+                        evidence = Some(ev);
+                        v
+                    }
+                };
                 // the hub's own work on the runtime (a task dump) holds the workers for a bounded time: a late canary is then
                 // that work, named once, and no stall; past its bound the hold reads nothing and the stall is judged again
                 if let (Some(line), Some(own)) =
-                    (&verdict, saman::stall::own_now(stund::real::instant()))
+                    (&detail, saman::stall::own_now(stund::real::instant()))
                 {
-                    if !excused {
-                        excused = true;
-                        tell(
-                            b,
-                            format!(
-                                "own work: {} for {} ms; {line}",
-                                own.cause,
-                                own.age.as_millis()
-                            ),
-                        );
-                    }
-                    verdict = None;
-                } else if let (Some(line), Some(waits)) =
-                    (&verdict, saman::stall::disk_held(threshold))
-                {
-                    // every worker held past the threshold waits for the disk (a load of it, not the hub's code): the disk is
-                    // named once, counted, and no stall, for as long as no wait has lasted `DISK_BOUND`; past it the stall is
-                    // judged again. The control plane reads the same fact in the canaries' beats (`Slow`).
-                    if !disk_named {
-                        disk_named = true;
-                        saman::stall::note_disk_episode();
-                        let line = format!("held by the disk: {line}");
-                        tracing::warn!(
-                            waits = waits.len() as u64,
-                            held = line,
-                            "workers wait for the disk"
-                        );
-                        tell(b, line);
-                    }
-                    verdict = None;
-                } else if let (Some(line), Some(waits)) =
-                    (&verdict, saman::stall::machine_held(threshold, late))
-                {
-                    // no worker held by a poll, and a thread waited to run for most of the lateness: the machine did
-                    // not run the hub's threads (its load, not the hub's code). Named once, counted, and no stall under
-                    // `MACHINE_BOUND`; the canaries' beats read `Slow` for the same fact.
-                    if !machine_named {
-                        machine_named = true;
-                        saman::stall::note_machine_episode();
-                        let waited = waits
-                            .iter()
-                            .map(|w| {
-                                format!(
-                                    "{} waited {} ms to run ({})",
-                                    w.thread, w.waited_ms, w.state
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join("; ");
-                        let line = format!(
-                            "held by the machine: late {} ms; {waited}; {line}",
-                            late.as_millis()
-                        );
+                    judged = Verdict::Late(format!(
+                        "own work: {} for {} ms; {line}",
+                        own.cause,
+                        own.age.as_millis()
+                    ));
+                }
+                match episode.step(&judged) {
+                    Event::Late(line) => {
+                        let mut line = line;
+                        // a worker that ran on the CPU through the lateness: where it is, once for the episode
+                        if let (true, Some(Evidence::Read { workers, .. })) = (frames, &evidence)
+                            && let Some(w) = workers
+                                .iter()
+                                .filter(|w| w.on_cpu >= CANARY)
+                                .max_by_key(|w| w.on_cpu)
+                        {
+                            line.push_str(&format!(
+                                "; frames of {}: {}",
+                                w.thread,
+                                self::frames::top(b, w.tid)
+                            ));
+                        }
                         tracing::warn!(
                             late_ms = late.as_millis() as u64,
                             held = line,
-                            "the machine did not run the hub's threads"
+                            "late, held by the machine"
                         );
                         tell(b, line);
                     }
-                    verdict = None;
-                } else if verdict.is_none() {
-                    excused = false;
-                    disk_named = false;
-                    machine_named = false;
-                }
-                late_looks = if verdict.is_some() { late_looks + 1 } else { 0 };
-                match (stalled, verdict) {
-                    // one late look is a thread that was not scheduled: a stall is two in a row
-                    (None, Some(_)) if late_looks >= 2 => {
+                    Event::Stall { unexplained, line } => {
                         // every poll in progress, however short: a task waiting on a lock names the one holding it
-                        let mut line =
+                        let mut line = if unexplained || held.is_empty() {
+                            format!(
+                                "{}; {line}",
+                                report(b, Duration::MAX, threshold, &holders(Duration::ZERO))
+                                    .unwrap_or_default()
+                            )
+                        } else {
                             report(b, Duration::MAX, threshold, &holders(Duration::ZERO))
-                                .unwrap_or_default();
+                                .unwrap_or_default()
+                        };
+                        // the time each worker ran and waited to run, the throttle and the pressure: what tells a hold of the
+                        // hub's code from a machine that did not run it
+                        if let Some(ev) = &evidence {
+                            line.push_str(&format!(
+                                "; evidence: {}",
+                                saman::stall::judge::evidence_line(ev)
+                            ));
+                        }
                         if frames {
                             // where each long-held thread is now: the code that holds it, not only its kernel wait
                             for (thread, tid, _, _) in holders(threshold) {
@@ -366,13 +393,14 @@ fn start_to(
                         );
                         tell(b, format!("stalled: late {late_ms} ms; {line}"));
                     }
-                    (Some(since), None) => {
-                        let lasted = since.elapsed().as_millis();
-                        tracing::warn!(lasted_ms = lasted as u64, "the runtime stall ended");
-                        tell(b, format!("ended after {lasted} ms"));
-                        stalled = None;
+                    Event::Ended => {
+                        if let Some(since) = stalled.take() {
+                            let lasted = since.elapsed().as_millis();
+                            tracing::warn!(lasted_ms = lasted as u64, "the runtime stall ended");
+                            tell(b, format!("ended after {lasted} ms"));
+                        }
                     }
-                    _ => {}
+                    Event::Nothing => {}
                 }
             }
         },

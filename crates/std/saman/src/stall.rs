@@ -265,21 +265,11 @@ pub fn holders(held: Duration) -> Vec<(String, i64, String, u128)> {
         .collect()
 }
 
-// ---- the disk's holds ----
+// ---- the evidence of a late runtime: what the kernel says (the judge is `judge`) ----
 
-/// How long a worker's wait for the disk reads as the disk's. A worker held longer is a stall as before: a disk that
-/// takes this long is a fault the hub must say, not a load it waits out.
-pub const DISK_BOUND: Duration = Duration::from_secs(5);
-
-/// One worker held in a wait for the disk: the thread, the task it polls, the kernel's wait channel and how long the
-/// poll has lasted.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DiskWait {
-    pub thread: String,
-    pub task: String,
-    pub wait: String,
-    pub ms: u128,
-}
+pub mod evidence;
+pub mod judge;
+pub use judge::{Evidence, HeldPoll, Look, Pressure, Verdict, Worker, judge};
 
 /// Whether a thread in kernel state STATE (the value of `State:` in `/proc/<pid>/task/<tid>/status`, `D (disk sleep)`)
 /// that waits in WCHAN waits for the disk: uninterruptible sleep in the filesystem's own waits (a read of metadata, the
@@ -309,6 +299,20 @@ pub fn is_disk_wait(state: &str, wchan: &str) -> bool {
         && (NAMES.contains(&wchan) || FAMILIES.iter().any(|f| wchan.starts_with(f)))
 }
 
+/// How long a worker's wait for the disk reads as the disk's. A worker held longer is a stall as before: a disk that
+/// takes this long is a fault the hub must say, not a load it waits out.
+pub const DISK_BOUND: Duration = Duration::from_secs(5);
+
+/// One worker held in a wait for the disk: the thread, the task it polls, the kernel's wait channel and how long the
+/// poll has lasted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskWait {
+    pub thread: String,
+    pub task: String,
+    pub wait: String,
+    pub ms: u128,
+}
+
 /// HELD (thread, tid, task, ms in the poll) as the disk's hold, when there is one: at least one worker is held, every one
 /// is in a wait for the disk by KERNEL (its state and wait channel by tid), and none has waited [`DISK_BOUND`]. One worker
 /// held by anything else leaves the stall a stall.
@@ -335,7 +339,7 @@ pub fn disk_held_with(
 
 /// The kernel's view of thread TID: its `State:` value and wait channel (`/proc/self/task/TID`); none off Linux or when
 /// the thread has ended.
-fn kernel_wait(tid: i64) -> Option<(String, String)> {
+pub fn kernel_wait(tid: i64) -> Option<(String, String)> {
     let state = proc_read(tid, "status")?
         .lines()
         .find_map(|l| l.strip_prefix("State:").map(|s| s.trim().to_owned()))?;
