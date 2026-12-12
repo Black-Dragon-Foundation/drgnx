@@ -271,24 +271,16 @@ impl<'a> Cand<'a> {
     }
 }
 
-/// The names of the caches that cost the most to fill again: the image build's package cache and the compiler cache.
-const COSTLY_CACHES: [&str; 2] = ["image-build", "sccache"];
+/// The name of the cache that costs the most to fill again of those drgnx makes itself: the image build's package cache.
+const IMAGE_BUILD_CACHE: &str = "image-build";
 
 /// What an item costs to make again, the cheapest class first: 0 outputs, job folders, build dirs and slots (a job
 /// makes them again), 1 any other kind, 2 caches, 3 images and artifacts (a pinned or queued job names them), 4 the
-/// image-build cache and sccache.
+/// image-build cache.
 fn rebuild_class(c: &Cand) -> u8 {
     match c.kind() {
         ItemKind::Output | ItemKind::JobFolder | ItemKind::BuildDir | ItemKind::Slot => 0,
-        ItemKind::Cache
-            if c.e
-                .item
-                .name
-                .as_deref()
-                .is_some_and(|n| COSTLY_CACHES.contains(&n)) =>
-        {
-            4
-        }
+        ItemKind::Cache if c.e.item.name.as_deref() == Some(IMAGE_BUILD_CACHE) => 4,
         ItemKind::Cache => 2,
         ItemKind::Image | ItemKind::Artifact => 3,
         _ => 1,

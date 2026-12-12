@@ -133,7 +133,7 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
   after every unpinned item, `never` items last of all), 2 over the quota (everything not active or pinned: a queued
   job's pin goes only at step 1, a user's pin never; artifact placement spec §7.2; by what an item costs to make again,
   cheapest first: outputs, job folders, build dirs and slots; other kinds; caches; images and artifacts; the image-build
-  cache and sccache last; by value inside a class; a quota that could not be read is none, so step 2 does not run on it
+  cache last; by value inside a class; a quota that could not be read is none, so step 2 does not run on it
   and the free-space steps still do), 3 below `F_low` up to `F_high` (classes over their share first, never under the reserve),
   4 a kind over its `max`, 5 `total` over (classes over their share first, never under the reserve), 6 what is due by
   `max-age` or `keep`. Steps 4 to 6 wait for an idle machine. Steps 2 to 6 skip an item used within its `min-age`.
