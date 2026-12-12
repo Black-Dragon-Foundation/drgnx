@@ -89,6 +89,32 @@ async fn until(stub: &mut Stub, method: &str) -> Value {
     }
 }
 
+/// The next request that is the index's: the Explorer's (`explorer/list`, the follow of its bus store) is the Explorer's own
+/// test's (`tests/explorer.rs`), and arrives in no fixed order beside the index's.
+async fn next_index(stub: &mut Stub) -> Value {
+    loop {
+        let r = stub.next().await;
+        if !is_explorer(&r) {
+            return r;
+        }
+    }
+}
+
+fn is_explorer(r: &Value) -> bool {
+    r["method"] == "explorer/list"
+        || (r["method"] == "bus/subscribe" && r["params"]["cursors"][0]["store"] == "explorer")
+}
+
+/// No more of the index's requests wait (the Explorer's are left out).
+fn no_more_index(stub: &mut Stub) -> bool {
+    while let Some(r) = stub.try_next() {
+        if !is_explorer(&r) {
+            return false;
+        }
+    }
+    true
+}
+
 /// `search/status`'s answer with STATE.
 fn status(state: Value, files: u64) -> Value {
     json!({
@@ -157,10 +183,12 @@ fn opened(
             until(stub, "search/status").await["params"]["root"],
             root.to_string_lossy().as_ref()
         );
-        assert_eq!(
-            until(stub, "bus/subscribe").await["params"]["cursors"][0]["store"],
-            STORE
-        );
+        // the index's store is the one named `hrafn-state/<id>`: the Explorer's subscribe may come first
+        let mut sub = until(stub, "bus/subscribe").await;
+        while is_explorer(&sub) {
+            sub = until(stub, "bus/subscribe").await;
+        }
+        assert_eq!(sub["params"]["cursors"][0]["store"], STORE);
     });
     (app, root)
 }
@@ -202,6 +230,7 @@ fn the_project_id_comes_from_the_hub(b) {
             // the settings follow subscribes first; the index's store is the one named `hrafn-state/<id>`
             if r["method"] == "bus/subscribe"
                 && r["params"]["cursors"][0]["store"] != "settings"
+                && !is_explorer(&r)
             {
                 assert_eq!(r["params"]["cursors"][0]["store"], "hrafn-state/main7");
                 break methods;
@@ -238,8 +267,8 @@ fn a_bus_change_of_the_root_rereads_the_status_once(b) {
     stub.answer("search/status", status(json!({"kind": "running"}), 4));
     stub.push(&change(1));
     rt.block_on(told(b, &mut app, is_read));
-    assert_eq!(rt.block_on(stub.next())["method"], "search/status");
-    assert!(stub.try_next().is_none(), "one change is one read");
+    assert_eq!(rt.block_on(next_index(&mut stub))["method"], "search/status");
+    assert!(no_more_index(&mut stub), "one change is one read");
     let v = app.index_state().unwrap();
     assert_eq!(v.state, IndexState::Running);
     assert_eq!(v.files, 4);
@@ -271,8 +300,8 @@ fn a_resync_rereads_the_status_and_an_older_answer_is_dropped(b) {
     stub.answer("search/status", status(json!({"kind": "stopped"}), 7));
     stub.push(&resync(9));
     rt.block_on(told(b, &mut app, is_read));
-    assert_eq!(rt.block_on(stub.next())["method"], "search/status");
-    assert!(stub.try_next().is_none());
+    assert_eq!(rt.block_on(next_index(&mut stub))["method"], "search/status");
+    assert!(no_more_index(&mut stub));
     let v = app.index_state().unwrap();
     assert_eq!(v.state, IndexState::Stopped);
     assert_eq!(v.version, Some(at("i1", 9)));
@@ -350,7 +379,9 @@ fn delete_with(b: &saman::Blocking, answer: &'static str) -> (Vec<Value>, Vec<St
                 if r["method"] == "search/pause" {
                     break;
                 }
-                seen.push(r);
+                if !is_explorer(&r) {
+                    seen.push(r);
+                }
             }
         });
     }
