@@ -1,6 +1,6 @@
-# A live session on a macOS runner, for fixing macOS failures test by test (there is no Mac to try them on): a push to
-# scratch/mac-live whose head commit's message ends with `[drgnx-live]` builds the workspace's tests as the
-# `tests (macOS 27)` job does (runtime.yml: the same setup, caches read), packs the grammars, then opens an upterm SSH
+# A live session on a macOS runner, for fixing macOS failures test by test (there is no Mac to try them on): the user
+# dispatches it by hand (`gh workflow run macos-live.yml --ref scratch/mac-live`); it builds the workspace's tests as the
+# macOS tests job does (the same setup, caches read), packs the grammars, then opens an upterm SSH
 # session that only the pushing user's public SSH keys (their GitHub profile's) can enter. A failed build still opens
 # the session: the failures are what it is for. In the session: run a test binary from target/debug/deps, or
 # `git fetch origin <branch> && git checkout FETCH_HEAD && cargo test ...` for a newer commit (the repository is
@@ -14,9 +14,7 @@
 name: macOS live session
 
 on:
-  push:
-    branches: ["scratch/mac-live"]
-  # `gh workflow run macos-live.yml --ref scratch/mac-live` names the run's id at once (needs the file on the default branch)
+  # by hand only: the run's id is named at once (needs the file on the default branch); no push starts a session
   workflow_dispatch:
 
 permissions:
@@ -25,8 +23,6 @@ permissions:
 jobs:
   live:
     name: macOS live session
-    # a push without the marker takes no runner
-    if: ${{ github.event_name == 'workflow_dispatch' || endsWith(github.event.head_commit.message, '[drgnx-live]') }}
     runs-on: xcode-27
     # the job's group: a newer [drgnx-live] push replaces the older session
     concurrency:
@@ -35,7 +31,7 @@ jobs:
     # under GitHub's 6 hours for a job
     timeout-minutes: 330
     permissions:
-      contents: read
+      contents: read  # the checkout
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,8 +64,10 @@ jobs:
           echo "DRGNX_PACK_LOCK=$DRGNX_PACK_LOCK" >> "$GITHUB_ENV"
           echo "DRGNX_PACK_GRAMMARS=$DRGNX_PACK_GRAMMARS" >> "$GITHUB_ENV"
       - name: How to run a test
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
         run: |
-          echo "build outcome: ${{ steps.build.outcome }}"
+          echo "build outcome: $BUILD_OUTCOME"
           echo "test binaries (name, kind, path): $RUNNER_TEMP/test-bins.tsv"
           echo "e.g.: cd crates/hub/glugg && \$(awk -F'\t' '\$1==\"logging\"{print \$3}' $RUNNER_TEMP/test-bins.tsv) --exact logging::pty_bytes_never_logged --nocapture"
       - name: No credentials before the session
@@ -99,9 +97,12 @@ jobs:
       # again when the client leaves; the session ends with `touch /tmp/live-end` and then `exit`, when no one joined
       # for 30 minutes, or at the job's timeout.
       - name: A session shell that survives a client that leaves
+        env:
+          TEST_MODELS: ${{ steps.setup.outputs.test-models }}
         run: |
           rm -f /tmp/live-end
           printf '%s\n' '#!/bin/bash' \
+            "export DRGNX_TEST_MODELS='$TEST_MODELS'" \
             'while [ ! -e /tmp/live-end ]; do /usr/bin/screen -xRR live /bin/bash -l; done' > "$RUNNER_TEMP/live-shell.sh"
           chmod +x "$RUNNER_TEMP/live-shell.sh"
       # pinned by commit (action v2.7.0) and upterm itself by version; the actor's public keys only

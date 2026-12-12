@@ -14,20 +14,26 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: codeql-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-24.04
     permissions:
-      security-events: write
-      contents: read
-      actions: read
+      security-events: write  # uploads the results to code scanning
+      contents: read          # the checkout
+      actions: read           # the analysis reads this run's workflow data
     strategy:
       fail-fast: false
       matrix:
         language: [actions, rust]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: github/codeql-action/init@1fc58d04a4d4374f921bdac573c3811c240f9c26 # v4.39.2
         with:
           languages: ${{ matrix.language }}

@@ -1,0 +1,13 @@
+# The audit config of `zizmor` (.github/ci/workflows-check.sh runs it with `--persona auditor`: every audit on, none
+# skipped but the one named below). There is no ignore entry. The one workflow with privileged triggers, cla.yml, is held by the check's own
+# rule, not by an exemption here (docs/develop/ci.md, "The workflows check").
+rules:
+  # zizmor asks for `$/path`; the pinned actionlint rejects that form ("ref is missing"), so the two tools disagree.
+  # Switch it back on when a bump of actionlint reads `$/`.
+  self-repository:
+    disable: true
+  unpinned-uses:
+    config:
+      policies:
+        # every action by a full commit hash, GitHub's own included (the default lets `actions/*` use a tag)
+        "*": hash-pin
