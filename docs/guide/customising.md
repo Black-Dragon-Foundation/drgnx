@@ -11,6 +11,8 @@ The window's chrome is made of parts. Each part is a small Luau file that drgnx 
 | `status_bar` | the segments at the bottom |
 | `dock_header` | the header of the left and right docks |
 | `notices` | the toasts at the top right |
+| `index` | the open project's index: its state, why it waits, and the pause, resume, stop and delete buttons |
+| `welcome` | the start page: the recent projects and the button that dismisses it |
 
 ## Override a part
 

@@ -54,3 +54,19 @@ waits for one while none does.
 The four are in the palette. An agent cannot run them. `index.delete` asks you first and sends the delete only when you
 say yes. Until the editor has a window for questions, it answers every question with its default, so `index.delete` keeps
 the index.
+
+The `index` part of the window draws the state, the reason when the index waits (also when a store's disk is slow), and the
+buttons that fit: pause while it is idle or running, resume while it is paused or stopped, stop while it is not stopped,
+and delete always. A button runs the same command as the palette, so the delete still asks. The Search view shows this
+part above its results.
+
+## The start page
+
+While no file is open, the start page lists the recent projects, the newest first, and a button that dismisses it. A click
+on a project opens it. Opening is local, so the page works when the hub is not there. The button sets `welcome.dismissed`
+(through the hub, like any setting); the page does not show again while it is true, and `welcome.dismissed = false` in your
+settings brings it back. The `welcome` part draws the page (see [customising](customising.md)).
+
+| Setting | Default | What it does |
+|---|---|---|
+| `welcome.dismissed` | `false` | Whether the start page was dismissed. |

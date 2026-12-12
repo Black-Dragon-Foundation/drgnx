@@ -340,6 +340,12 @@ impl<'a> Ui<'a> {
     /// Its cells and named states are this document's, at this place in its tree. A name no document has, or documents
     /// that embed one another more than eight deep, is an error.
     pub fn embed(&mut self, name: &str) -> villa::Result<()> {
+        self.embed_with(name, &crate::host::Args::new())
+    }
+
+    /// [`Ui::embed`] with ARGS: the embedded document's arguments, as `Documents::open` gives them (a view over a model
+    /// that its host holds). An argument of the wrong type is the embedded document's own error.
+    pub fn embed_with(&mut self, name: &str, args: &crate::host::Args) -> villa::Result<()> {
         let f = self.docs.get(name).cloned().ok_or_else(|| {
             villa::Error::not_found(format!("There is no document `{name}` to embed."))
         })?;
@@ -349,7 +355,7 @@ impl<'a> Ui<'a> {
             )));
         }
         self.depth += 1;
-        let built = f(self, &crate::host::Args::new());
+        let built = f(self, args);
         self.depth -= 1;
         built
     }

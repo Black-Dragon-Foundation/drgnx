@@ -30,7 +30,7 @@ use crate::models::view::{Slot, WindowView};
 use crate::models::workbench::{Group, Tab};
 
 /// The parts the app ships, by name: each is a file of `app/chrome/` and the name of an override's file.
-pub const PARTS: [(&str, &str); 7] = [
+pub const PARTS: [(&str, &str); 9] = [
     ("window", include_str!("../chrome/window.luau")),
     ("title_row", include_str!("../chrome/title_row.luau")),
     ("tabs", include_str!("../chrome/tabs.luau")),
@@ -38,6 +38,8 @@ pub const PARTS: [(&str, &str); 7] = [
     ("status_bar", include_str!("../chrome/status_bar.luau")),
     ("dock_header", include_str!("../chrome/dock_header.luau")),
     ("notices", include_str!("../chrome/notices.luau")),
+    ("index", include_str!("../chrome/index.luau")),
+    ("welcome", include_str!("../chrome/welcome.luau")),
 ];
 
 /// The width of the notices' stack (logical px) and the room each toast takes.
@@ -119,6 +121,9 @@ fn expose_all(docs: &mut Documents) {
     docs.expose::<Slot>();
     docs.expose::<WindowView>();
     docs.expose::<NoticeRow>();
+    docs.expose::<crate::index::Controls>();
+    docs.expose::<crate::start::Start>();
+    docs.expose::<crate::start::Recent>();
 }
 
 /// The first presentation of a T with no data, in a document of its own in DOCS: what it has no name for. A problem the
@@ -206,6 +211,22 @@ impl ChromeDocs {
     /// The documents, read only.
     pub fn docs(&self) -> &Documents {
         &self.docs
+    }
+
+    /// The part NAME on ARGS on its own, in a pane of SIZE (logical px) that no window shows: a view that no host embeds
+    /// yet, and what a test reads the text of.
+    pub fn open_part(
+        &mut self,
+        e: &mut Engine,
+        name: &str,
+        args: Args,
+        size: (f32, f32),
+    ) -> villa::Result<InstanceId> {
+        let at = Placement {
+            window: 0,
+            rect: whole(size),
+        };
+        self.docs.open(e, name, args, at)
     }
 
     /// The override of PART's file, when the mode has a folder.

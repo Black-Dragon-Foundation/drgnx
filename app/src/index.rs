@@ -10,16 +10,60 @@
 //! waits for nothing: the call is queued on the hub link and a task of the pool ends it.
 
 use crate::link::{Link, Msg};
-use runstav::methods::search::{IndexState, StatusAnswer};
+use runstav::methods::search::{IndexState, PauseWhy, StatusAnswer};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use straumr::{Cursor, Delivery};
-use tafl::{Engine, InstanceKey, Origin, State};
+use tafl::{Engine, Formula, InstanceKey, Obj, Origin, Stage, State};
+
+#[cfg(test)]
+mod tests;
 use tidindi::{DedupTag, Life, Notice, Notices};
 
 /// How long the hub has to answer a read or a control.
 const DEADLINE: Duration = Duration::from_secs(30);
+
+tafl::model! {
+    /// What the `index` document shows of the root's index: a view of [`Held`]'s read (its one writer is [`Held`]), never a
+    /// source. `state` is the state's name (`none` before a read); `reason` says why it waits, from the typed
+    /// [`PauseWhy`] ([`why_words`]), and `detail` is the hub's own words for it.
+    pub struct Controls {
+        pub state: String,
+        pub reason: String,
+        pub detail: String,
+        pub files: u64,
+        pub chunks: u64,
+        pub can_pause: bool,
+        pub can_resume: bool,
+        pub can_stop: bool,
+        pub can_delete: bool,
+    }
+}
+
+/// The words for why an index waits: one for each [`PauseWhy`], so a new reason cannot go unsaid.
+pub fn why_words(_why: PauseWhy) -> &'static str {
+    // STUB: the words are not written yet
+    ""
+}
+
+impl Controls {
+    /// What the document shows for READ (none: no state has been read).
+    pub fn of(_read: Option<&View>) -> Controls {
+        // STUB: nothing is shown yet
+        Controls {
+            state: String::new(),
+            reason: String::new(),
+            detail: String::new(),
+            files: 0,
+            chunks: 0,
+            can_pause: false,
+            can_resume: false,
+            can_stop: false,
+            can_delete: false,
+        }
+    }
+}
 
 /// The root's index as the editor last read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +84,9 @@ pub struct View {
 #[derive(Clone, Copy)]
 pub struct Held {
     cell: State<Option<View>>,
+    /// What the `index` document shows: written with the cell, in the same step ([`Held::accept`], [`Held::clear`]).
+    controls: Obj<Controls>,
+    now: Formula<Controls>,
 }
 
 impl Held {
@@ -49,9 +96,29 @@ impl Held {
             doc: "index".into(),
             path: Arc::from(&[][..]),
         });
+        let controls = e.write(Origin::Model, |w| w.insert(Controls::of(None)));
+        let now = e.formula(slab, Stage::Formula, move |r| controls.get(r));
         Held {
             cell: e.durable(slab, None),
+            controls,
+            now,
         }
+    }
+
+    /// What the controls hold now.
+    pub fn shown(&self, e: &mut Engine) -> Controls {
+        e.pull(self.now)
+    }
+
+    /// What the `index` document shows (an argument of that document).
+    pub fn controls(&self) -> Obj<Controls> {
+        self.controls
+    }
+
+    /// The controls hold what the cell holds.
+    fn show(&self, e: &mut Engine, read: Option<&View>) {
+        let now = Controls::of(read);
+        e.write(Origin::Model, |w| self.controls.update(w, |m| *m = now));
     }
 
     /// The cell, to read inside a formula.
@@ -68,6 +135,7 @@ impl Held {
     pub fn clear(&self, e: &mut Engine) {
         if e.peek(self.cell).is_some() {
             e.write(Origin::Model, |w| self.cell.set(w, None));
+            self.show(e, None);
         }
     }
 
@@ -85,6 +153,7 @@ impl Held {
             },
         };
         if newer {
+            self.show(e, Some(&read));
             e.write(Origin::Model, |w| self.cell.set(w, Some(read)));
         }
         newer

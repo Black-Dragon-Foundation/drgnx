@@ -280,6 +280,23 @@ document over models. A script's patch is applied at once; a component's waits f
 (`Editor::apply_queued_patches`). Types are the extension's own (`<extension>.<type>`). `sattr::editor::UiSurface` is
 what the editor's owner of the UI implements.
 
+## The index controls and the start page
+
+Two documents hold no place of their own; the view that shows them embeds them with `ui.embed(name, object...)`, which
+passes the objects as the embedded document's arguments (a wrong type shows its error in the view's place).
+
+- **`index`** (`app/chrome/index.luau`) is opened on `Controls` (`app/src/index.rs`). `Held` is the one store of the index's
+  typed state, and `Held::accept` and `Held::clear` write `Controls` in the same step (a write-through view, never a
+  source). The reason is `why_words(PauseWhy)`: an exhaustive match, so a new reason cannot go unsaid; the hub's own text
+  is shown beside it as a detail. The buttons are the commands of the palette (`index.*`); `App::press` runs them, and
+  `index.delete` still asks (`spurn`). The Search view shows the document above its results.
+- **`welcome`** (`app/chrome/welcome.luau`) is opened on `Start` (`app/src/start.rs`). `Welcome::sync` is the one writer of
+  the `Start` model and its `Recent` rows; its inputs are the recent list (the file `recent.toml` stays the store; the page
+  uses the same rule, `start::after`, to keep its copy in the step that opens a project), the setting `welcome.dismissed`
+  and whether a file is open in any group. A row is a presentation of `Recent`; its command `welcome.open-recent` says
+  which row, and the run loop's `App::run_start` opens the project (and sets a dismissal), because a click has no blocking
+  token.
+
 ## The window bench
 
 The bench driver `app/benches/ui/ui_scene.rs` runs the real editor against `ritari` (the test compositor) and a scene file

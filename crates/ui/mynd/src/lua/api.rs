@@ -620,7 +620,25 @@ fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::R
             };
             // a view that is not there is shown in its place, with the reason: never a blank card
             let name = doc.to_str()?.to_string();
-            if let Err(e) = ui.embed(&name) {
+            // the objects and collections after the name are the view's arguments, in order
+            let mut given = crate::host::Args::new();
+            for a in args.iter().skip(1) {
+                let Value::Table(t) = a else {
+                    return Err(err(
+                        "`ui.embed` takes objects and collections after the name",
+                    ));
+                };
+                given = match ctx.handle(t, None) {
+                    Some(Handle::Obj(o)) => given.with_any_obj(o),
+                    Some(Handle::List(l)) => given.with_any_list(l),
+                    _ => {
+                        return Err(err(
+                            "`ui.embed`'s argument is not an object or a collection",
+                        ));
+                    }
+                };
+            }
+            if let Err(e) = ui.embed_with(&name, &given) {
                 tracing::warn!("the view `{name}` is not shown: {e}");
                 ui.label(&format!("The view `{name}` is not shown: {e}"));
             }

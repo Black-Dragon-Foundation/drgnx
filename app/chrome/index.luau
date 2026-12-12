@@ -1,0 +1,37 @@
+-- The index's state and its controls: what the open project's index is doing, why it waits when it does, and the buttons
+-- that fit its state (pause, resume, stop, delete). `c` is the `Controls` model that the app keeps from the hub's typed
+-- state; a button runs its command, and `index.delete` still asks before it deletes anything.
+-- It is a document of its own and holds no place: the view that shows it embeds it with `ui.embed("index", controls)`.
+local ui = require "drgnx.ui"
+
+ui.doc("index", function(ui, c)
+  ui.column({ gap = 6, pad = { x = 12, y = 8 }, label = "Index" }, function(ui)
+    ui.when(function() return c.state == "none" end, function(ui)
+      ui.row({ center = true, gap = 8 }, function(ui)
+        ui.icon("info", { colour = "subtle" })
+        ui.text("The index has not been read yet.", { colour = "muted" })
+      end)
+    end)
+    ui.when(function() return c.state ~= "none" end, function(ui)
+      ui.row({ center = true, gap = 8, role = "status" }, function(ui)
+        ui.text(function() return "Index " .. c.state end, { style = "strong" })
+        ui.text(function() return c.files .. " files, " .. c.chunks .. " chunks" end, { colour = "muted" })
+      end)
+      ui.when(function() return c.reason ~= "" end, function(ui)
+        ui.row({ center = true, gap = 8 }, function(ui)
+          ui.icon("clock", { colour = "subtle" })
+          ui.text(function() return c.reason end, { colour = "muted" })
+        end)
+      end)
+      ui.when(function() return c.detail ~= "" end, function(ui)
+        ui.text(function() return c.detail end, { style = "subtle", colour = "subtle" })
+      end)
+      ui.row({ gap = 6 }, function(ui)
+        ui.when(function() return c.can_pause end, function(ui) ui.button("index.pause", c) end)
+        ui.when(function() return c.can_resume end, function(ui) ui.button("index.resume", c) end)
+        ui.when(function() return c.can_stop end, function(ui) ui.button("index.stop", c) end)
+        ui.when(function() return c.can_delete end, function(ui) ui.button("index.delete", c) end)
+      end)
+    end)
+  end)
+end)

@@ -118,6 +118,7 @@ impl App {
         self.docs =
             crate::chrome::ChromeDocs::new(b, &mut self.engine, mode, self.notices.clone())?;
         self.install_explorer();
+        self.welcome.install(self.docs.documents());
         for id in ids {
             let size = self.windows.get(&id).map_or((1, 1), |w| w.size);
             self.open_docs(id, size)?;
@@ -225,6 +226,19 @@ impl App {
         let draft = snap.read();
         let parts = self.chrome_parts(snap.parts(), &draft);
         self.chrome.sync(&mut self.engine, parts);
+        // the start page: shown while no file is open in any window and the setting has not dismissed it
+        let file_open = self.wins.values().any(|w| {
+            draft
+                .groups(*w)
+                .iter()
+                .any(|g| !draft.tabs_of(*g).is_empty())
+        });
+        let dismissed = self
+            .settings
+            .skipan()
+            .get::<bool>(crate::start::DISMISSED)
+            .unwrap_or(false);
+        self.welcome.sync(&mut self.engine, dismissed, file_open);
         let objs = ChromeObjs {
             title: self.chrome.title().obj(),
             status: self.chrome.status().obj(),
@@ -364,6 +378,15 @@ impl App {
                 let on = !self.windows.get(&os).is_some_and(|w| w.maximised);
                 self.shell_act(os, WindowAct::Maximise(on))
             }
+            // the index's buttons: the same commands as the palette's
+            "index.pause" | "index.resume" | "index.stop" | "index.delete" => {
+                if let Err(e) = self.index_command(id) {
+                    tracing::warn!("`{id}` was refused: {e}");
+                }
+                Changed::Nothing
+            }
+            // the start page's rows and button
+            "welcome.open-recent" | "welcome.dismiss" => self.welcome_press(id, arg),
             // the Explorer's rows, head and cards
             _ => self.explorer_press(id, arg),
         }

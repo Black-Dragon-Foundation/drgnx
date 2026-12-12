@@ -41,6 +41,18 @@ impl Args {
         self
     }
 
+    /// An object whose type is known by name only (Luau's) as the next argument.
+    pub(crate) fn with_any_obj(mut self, o: AnyObj) -> Args {
+        self.0.push(Arg::Obj(o));
+        self
+    }
+
+    /// A collection whose type is known by name only (Luau's) as the next argument.
+    pub(crate) fn with_any_list(mut self, l: AnyList) -> Args {
+        self.0.push(Arg::List(l));
+        self
+    }
+
     /// Argument I as an object of type T.
     pub fn obj<T: Model>(&self, i: usize) -> villa::Result<Obj<T>> {
         match self.0.get(i) {

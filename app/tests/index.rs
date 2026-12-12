@@ -263,6 +263,30 @@ fn pause_calls_search_pause_for_the_project_root(b) {
     (stub, app, rt)
 }
 
+fn pause_resume_stop_delete_run_their_commands(b) {
+    // the document's buttons press the commands of the palette, with the controls as their object
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let (mut app, root) = opened(b, &rt, &mut stub, dir.path(), json!({"kind": "idle"}));
+    let controls = app.models().index.controls().erase();
+    for (id, method) in [
+        ("index.pause", "search/pause"),
+        ("index.resume", "search/resume"),
+        ("index.stop", "search/stop"),
+    ] {
+        assert_eq!(app.press(W, id, Some(controls)), Changed::Nothing);
+        let sent = rt.block_on(until(&mut stub, method));
+        assert_eq!(sent["params"]["root"], root.to_string_lossy().as_ref(), "{id}");
+    }
+    // the delete asks first: with the headless answer it keeps the index, so it sends nothing (`delete_still_asks`)
+    assert_eq!(app.press(W, "index.delete", Some(controls)), Changed::Nothing);
+    // the controls show the state the hub read: the read at open said idle
+    let m = app.models();
+    assert_eq!(m.index.shown(m.engine).state, "idle");
+    (stub, app, rt)
+}
+
 fn a_bus_change_of_the_root_rereads_the_status_once(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
@@ -349,7 +373,12 @@ impl spurn::Presenter for Answers {
 }
 
 /// The index commands with a user who answers ANSWER to the question; what the stub saw of `search/delete`.
-fn delete_with(b: &saman::Blocking, answer: &'static str) -> (Vec<Value>, Vec<String>) {
+/// BUTTON: the delete is the document's button (a press with the controls as its object), not the command.
+fn delete_with(
+    b: &saman::Blocking,
+    answer: &'static str,
+    button: bool,
+) -> (Vec<Value>, Vec<String>) {
     // the question's pool is not the app's
     let ask_pool = Arc::new(saman::Executor::new(1).unwrap());
     let (asked_tx, mut asked) = tokio::sync::mpsc::unbounded_channel();
@@ -365,7 +394,15 @@ fn delete_with(b: &saman::Blocking, answer: &'static str) -> (Vec<Value>, Vec<St
     let mut stub = rt.drive(Stub::start(false));
     let (mut app, root) = opened(b, &rt, &mut stub, dir.path(), json!({"kind": "idle"}));
     app.set_ask(ask);
-    assert_eq!(app.index_command("index.delete").unwrap(), Changed::Nothing);
+    if button {
+        let controls = app.models().index.controls().erase();
+        assert_eq!(
+            app.press(W, "index.delete", Some(controls)),
+            Changed::Nothing
+        );
+    } else {
+        assert_eq!(app.index_command("index.delete").unwrap(), Changed::Nothing);
+    }
     // a later call is the barrier: what the stub saw before it is all that the delete sent
     let mut seen = Vec::new();
     let mut questions = Vec::new();
@@ -412,7 +449,7 @@ fn delete_asks_and_is_never_agent_exposed() {
         assert_eq!(e.kind(), villa::Kind::Refused, "{id}");
     }
     // the user says yes: the question was asked, and the delete carries `confirm: true`
-    let (seen, asked) = saman::entry(|b| delete_with(b, "delete")).unwrap();
+    let (seen, asked) = saman::entry(|b| delete_with(b, "delete", false)).unwrap();
     assert_eq!(
         asked,
         ["Delete the index?"],
@@ -421,7 +458,24 @@ fn delete_asks_and_is_never_agent_exposed() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0]["params"]["confirm"], true);
     // the user says no: nothing is sent
-    let (seen, asked) = saman::entry(|b| delete_with(b, "keep")).unwrap();
+    let (seen, asked) = saman::entry(|b| delete_with(b, "keep", false)).unwrap();
+    assert_eq!(asked, ["Delete the index?"]);
+    assert!(seen.is_empty(), "{seen:?}");
+}
+
+#[test]
+fn delete_still_asks() {
+    // the index document's button asks as the command does: the question first, then `confirm: true` on a yes, nothing
+    // on a no
+    let (seen, asked) = saman::entry(|b| delete_with(b, "delete", true)).unwrap();
+    assert_eq!(
+        asked,
+        ["Delete the index?"],
+        "asked before anything was sent"
+    );
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["params"]["confirm"], true);
+    let (seen, asked) = saman::entry(|b| delete_with(b, "keep", true)).unwrap();
     assert_eq!(asked, ["Delete the index?"]);
     assert!(seen.is_empty(), "{seen:?}");
 }

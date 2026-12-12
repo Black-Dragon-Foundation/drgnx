@@ -95,7 +95,7 @@ pub struct App {
     /// The displays and each window's scale: the one writer of the windows' scale cells.
     pub(crate) displays: Displays,
     /// The settings the app reads: `ui.zoom` is the app's zoom. Read only: a change goes to the hub.
-    settings: Settings,
+    pub(crate) settings: Settings,
     /// What changed in the settings since the last [`App::poll_settings`].
     changes: Receiver<skipan::Changed>,
     /// The commands the app runs for a key or the palette.
@@ -157,6 +157,8 @@ pub struct App {
     pub(crate) _explorer_watch: Option<saman::Task<()>>,
     /// What the file commands asked of the app (preview, open, reveal, rename, copy, move), until the app takes them.
     pub(crate) file_intents: Vec<crate::explorer::Intent>,
+    /// The start page's models: [`crate::start::Welcome::sync`] writes them.
+    pub(crate) welcome: crate::start::Welcome,
     /// The theme of the `ui.theme` setting: `poll_settings` applies a change.
     pub(crate) theme: ThemeSwitch,
     /// The shaped lines of the windows' text.
@@ -244,6 +246,12 @@ impl App {
         let io = Background::new(pool.clone(), notices.clone());
         let mut engine = Engine::new(pool, Arc::new(crate::displays::Clock));
         let held = index::Held::new(&mut engine);
+        let mut welcome = crate::start::Welcome::new(&mut engine);
+        // the start page lists the recent projects the file holds now; a list that cannot be read is an empty page
+        welcome.set_recent(recent.list(b).unwrap_or_else(|e| {
+            tracing::warn!("the recent projects were not read: {e}");
+            Vec::new()
+        }));
         let hub_state = models::hub::Link::new(
             &mut engine,
             // an app with no link has no hub to wait for: its link is closed
@@ -263,6 +271,7 @@ impl App {
         let saved = post.clone();
         docs.documents()
             .on_save_done(move || saved.send(Msg::Saved));
+        welcome.install(docs.documents());
         let _hub_watch = link.as_ref().map(|l| {
             let (link, mut rx) = (l.clone(), l.hub().watch_state());
             l.pool().spawn("app:hub-state-watch", async move {
@@ -288,6 +297,7 @@ impl App {
             explorer: None,
             _explorer_watch: None,
             file_intents: Vec::new(),
+            welcome,
             windows: BTreeMap::new(),
             commits: 0,
             presented: false,
@@ -387,6 +397,9 @@ impl App {
             Some(link) => Index::open(link, project.root().to_string_lossy().into_owned()),
             None => Index::none(),
         };
+        // the start page lists the root first (the file's own rule, [`crate::start::after`])
+        self.welcome
+            .remember(project.root(), crate::project::MAX_RECENT);
         self.project = Some(project);
         self.open_explorer();
         self.sync_chrome();
@@ -627,13 +640,19 @@ impl App {
 
     /// Take the settings' changes: a new `ui.zoom` is every window's new app zoom, with one layout.
     pub fn poll_settings(&mut self) -> villa::Result<Changed> {
-        let (mut zoomed, mut font_changed) = (false, false);
+        let (mut zoomed, mut font_changed, mut welcome) = (false, false, false);
         for c in self.changes.try_iter() {
             zoomed |= c.key == SETTING;
+            welcome |= c.key == crate::start::DISMISSED;
             font_changed |=
                 c.key.starts_with(fonts::PREFIX) || c.key.starts_with(fonts::TEXT_PREFIX);
         }
         let mut out = Changed::Nothing;
+        if welcome {
+            // the start page was dismissed (or brought back): its model follows the setting
+            self.sync_chrome();
+            out = self.all_dirty();
+        }
         if zoomed {
             let z: f64 = self.settings.skipan().get(SETTING)?;
             let changes = self.displays.set_app_zoom(z as f32);

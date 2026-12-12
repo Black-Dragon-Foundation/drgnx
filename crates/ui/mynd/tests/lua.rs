@@ -87,6 +87,60 @@ fn a_view_that_is_not_there_shows_why_in_its_place() {
     .unwrap();
 }
 
+const HOST_WITH: &str = r#"
+local ui = require "drgnx.ui"
+ui.doc("host-with", function(ui, thing)
+  ui.column(function(ui)
+    ui.label("head")
+    ui.embed("wants-a-file", thing)
+  end)
+end)
+"#;
+
+#[test]
+fn a_view_gets_the_objects_its_host_gives_and_a_wrong_type_shows_its_error_in_place() {
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        docs.register("wants-a-file", |ui, a| {
+            let f = a.obj::<File>(0)?;
+            ui.text(move |r| format!("file {}", f.name(r)));
+            Ok(())
+        });
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(b, &sb, "host-with.luau", HOST_WITH);
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        // a file: the view shows it
+        let f = file(&mut e, "main.rs");
+        let i = docs
+            .open(
+                &mut e,
+                "host-with",
+                Args::new().with_obj(f),
+                at(400.0, 100.0),
+            )
+            .expect("open");
+        assert_eq!(text(&docs, &mut e, i), "head file main.rs");
+        // a folder: the view's own error is shown in its place, and the host's blocks stay
+        let d = common::folder(&mut e, "src");
+        let j = docs
+            .open(
+                &mut e,
+                "host-with",
+                Args::new().with_obj(d),
+                at(400.0, 100.0),
+            )
+            .expect("open");
+        let t = text(&docs, &mut e, j);
+        assert!(t.starts_with("head "), "the host's own blocks stay: {t}");
+        assert!(
+            t.contains("The view `wants-a-file` is not shown: Argument 0 is not a"),
+            "no reason in the place of the view: {t}"
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_luau_formula_tracks_reads_through_proxies() {
     saman::entry(|b| {
