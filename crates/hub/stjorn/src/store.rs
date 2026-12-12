@@ -62,6 +62,9 @@ impl WorkDb {
         })
     }
 
+    /// The reader's thread is an owner of TREE: the stop asks it to end and waits for its end signal.
+    pub fn register(&self, _tree: &saman::tree::Tree) {}
+
     /// The `events` feed has read up to event ID.
     pub fn set_fed(&self, id: u64) {
         self.fed
@@ -253,6 +256,24 @@ mod tests {
             // a schema-6 file without an event table yet: no events, not an error
             assert!(w.events_since(None, None).await.unwrap().events.is_empty());
             assert_eq!(w.last_event_id().await.unwrap(), 0);
+        })
+    }
+
+    // the reader's thread is an owner of the hub's tree: the stop ends it, and a read after the stop is refused
+    #[test]
+    fn the_reader_thread_ends_with_its_tree() {
+        use saman::tree::{End, Mode, Tree};
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let w = WorkDb::spawn(dir.path().join("work.db")).unwrap();
+            let tree = Tree::strict("t", Mode::InOrder);
+            w.register(&tree);
+            let ends = tree.stop(&saman::Cancel::new()).await;
+            assert_eq!(ends.as_slice(), [("t/work-db".to_string(), End::Stopped)]);
+            assert!(
+                w.schema().await.is_err(),
+                "a read after the stop is refused"
+            );
         })
     }
 

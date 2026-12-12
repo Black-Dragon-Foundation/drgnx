@@ -43,6 +43,8 @@ pub mod warm;
 pub mod why;
 
 #[cfg(test)]
+mod grant_tests;
+#[cfg(test)]
 mod testkit;
 
 pub use admit::{Budget, admit, admit_with_need, budget, head_protection};
