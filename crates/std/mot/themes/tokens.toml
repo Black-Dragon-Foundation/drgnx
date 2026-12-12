@@ -157,6 +157,11 @@ kind = "colour"
 doc = "accent chip background"
 
 [[token]]
+name = "tint-ring"
+kind = "colour"
+doc = "the ring of a tinted line (clear, except in high contrast, where the tints are clear and the line has a hairline)"
+
+[[token]]
 name = "add-bg"
 kind = "colour"
 doc = "an added line's background"

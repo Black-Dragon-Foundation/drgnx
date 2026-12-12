@@ -132,6 +132,7 @@ impl mynd::Present for Head {
                         ui.text(move |r| h.get(r).away);
                     })
                     .fill(T::WarnTint)
+                    .ring(T::TintRing)
                     .round(T::RBtn);
                 },
             );

@@ -9,7 +9,7 @@ local ui = require "drgnx.ui"
 
 -- One in-place line: the tint and the icon's colour name the level.
 local function inplace(ui, tone, icon, text)
-  ui.row({ center = true, gap = 8, pad = { x = 9, y = 7 }, fill = tone .. "-tint", round = "r-btn" }, function(ui)
+  ui.row({ center = true, gap = 8, pad = { x = 9, y = 7 }, fill = tone .. "-tint", ring = "tint-ring", round = "r-btn" }, function(ui)
     ui.icon(icon, { colour = tone })
     ui.text(text, { style = "subtle", colour = "fg" })
   end)

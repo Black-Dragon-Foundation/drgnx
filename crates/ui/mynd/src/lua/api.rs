@@ -320,6 +320,7 @@ fn token(v: &Value) -> mlua::Result<mot::Token> {
         "info-tint" => T::InfoTint,
         "attention-tint" => T::AttentionTint,
         "accent-tint" => T::AccentTint,
+        "tint-ring" => T::TintRing,
         "a1" => T::A1,
         "a2" => T::A2,
         "a3" => T::A3,
