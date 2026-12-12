@@ -36,6 +36,19 @@ Put a file with the part's name in the `chrome` folder of your config folder (se
 `chrome.reset PART` (the palette has it) renames your file to `PART.luau.bak-<time>` in the same folder and runs the
 shipped part. drgnx never deletes your file.
 
+## See how a part is made
+
+- `ui.show-markup DOCUMENT` (the palette has it) opens the Luau source of a document in a tab beside the focused group.
+  `DOCUMENT` is a document's name, such as `title_row`, `status_bar` or `notices`. If you have an override, the tab
+  shows your file. If not, it shows a copy of the part drgnx ships, in `chrome/shipped/PART.luau`. drgnx writes this
+  copy again each time, and never loads it: to change a part, copy it to `chrome/PART.luau`. Edits you make to a file
+  from another editor apply at once, as for any override.
+- A document that is written in Rust has no Luau source. One notice says that its look changes with a rebuild, and
+  that a Luau override of its type changes it at once.
+- `ui.why X Y` says why the window draws what it draws at the point X, Y (logical pixels): the chain of cells from that
+  block back to the state and the model fields it read, for example `TitleRow.project`. The chain is the graph that
+  drew the block, so it is never out of date.
+
 ## Start with no overrides
 
 `drgnx --default-chrome` runs only the shipped parts. It does not read the `chrome` folder.

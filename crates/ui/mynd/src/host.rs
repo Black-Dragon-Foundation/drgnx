@@ -473,7 +473,7 @@ impl Documents {
     }
 
     /// The document name of B's instance.
-    fn doc_of(&self, b: BlockId) -> Arc<str> {
+    pub(crate) fn doc_of(&self, b: BlockId) -> Arc<str> {
         self.tree
             .get(b)
             .and_then(|n| self.instance(n.key.instance))

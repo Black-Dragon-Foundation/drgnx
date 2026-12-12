@@ -194,6 +194,15 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   (`Documents::rebuild_all`) with its named states. A load error keeps the old definitions and is kept beside its path
   (`errors()`). A Luau presentation overrides the type's Rust one while its module is loaded; `unload` restores it.
   `watch()` gives a descriptor that turns readable when a loaded module's file changes (`eitri::watch`).
+- **Show markup.** `Documents::markup_of(block, &[user_lua, builtin_lua])` says where a block's source is: the Luau
+  module that defines its document, or, inside a `show`, the module that presents the shown type (`Markup::Luau`);
+  Rust code has none (`Markup::Rust`). `Documents::override_stub(type)` writes a Luau module that overrides a type's
+  look: it keeps the type's default command and menu and shows its text fields in a column. Loaded, a Luau
+  `ui.present` wins over the Rust presentation, so the stub is a real start for an edit. The app opens the source as a
+  tab (`ui.show-markup`, `app/src/markup.rs`).
+- **Why.** `Documents::why(e, block)` and `why_at(e, window, point)` answer with the chain of cells that drew a block: its
+  own cell (`text`, `icon`, `rows`, …), then each cell that one read, down to model fields such as `File.name`. It
+  reads `Engine::sources`, so it is the graph that drew the block, never a second record.
 
 ## Input, focus and the meaning
 

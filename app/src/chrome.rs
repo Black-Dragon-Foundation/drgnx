@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use kvardi::Lp;
 use mynd::lua::{Lua, Trust, Watch};
-use mynd::{Args, Documents, InstanceId, List, LpRect, Obj, Placement};
+use mynd::{Args, Documents, InstanceId, List, LpRect, Markup, Obj, Placement, Subject};
 use tafl::{Engine, Model, Origin};
 use tidindi::{DedupTag, Level, Notice, Notices};
 
@@ -54,6 +54,15 @@ pub enum Mode {
     Shipped,
     /// The shipped parts and the overrides in this folder.
     Overrides(PathBuf),
+}
+
+/// What "show markup" opens.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum MarkupSource {
+    /// A Luau file.
+    File(PathBuf),
+    /// Rust code: nothing to open.
+    Rust(Subject),
 }
 
 /// What one OS window has open.
@@ -432,6 +441,36 @@ impl ChromeDocs {
         eitri::rename_file(b, &path, &aside)?;
         self.drop_override(e, part, &path);
         Ok(aside)
+    }
+
+    /// Where "show markup" of document NAME opens: the Luau file that defines it (the override when there is one), or
+    /// Rust code. A part the app ships has a reference copy in `<chrome folder>/shipped/<part>.luau`, written afresh by
+    /// each call, so it is never an old one; the copy is no override (the folder's loader reads only the folder itself).
+    pub fn markup_source(&self, b: &saman::Blocking, name: &str) -> villa::Result<MarkupSource> {
+        let mut luas: Vec<&Lua> = self.user.iter().collect();
+        luas.push(&self.builtin);
+        match self.docs.markup_of_document(name, &luas) {
+            Markup::Rust { subject } => Ok(MarkupSource::Rust(subject)),
+            Markup::Luau { module, .. } => {
+                let Some((part, src)) = PARTS.iter().find(|(p, _)| source_name(p) == module) else {
+                    return Ok(MarkupSource::File(module));
+                };
+                let dir = self.dir.as_ref().ok_or_else(|| {
+                    villa::Error::unavailable(
+                        "The editor runs with its default chrome: there is no folder for the source it ships.",
+                    )
+                })?;
+                let copy = dir.join("shipped").join(format!("{part}.luau"));
+                if let Some(parent) = copy.parent() {
+                    eitri::fs::create_dir_all(b, parent).map_err(|e| {
+                        villa::Error::io("The shipped source's folder could not be made.")
+                            .with_source(e)
+                    })?;
+                }
+                eitri::replace_file(b, &copy, src.as_bytes())?;
+                Ok(MarkupSource::File(copy))
+            }
+        }
     }
 
     /// What the builds since the last call could not raise (a control that came out with no name, a presentation that

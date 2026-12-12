@@ -12,6 +12,7 @@ pub mod inbox;
 pub mod index;
 pub mod install;
 pub mod link;
+pub mod markup;
 pub mod models;
 pub mod project;
 pub mod raster;

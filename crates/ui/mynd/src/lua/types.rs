@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tafl::{AnyList, AnyObj, Dyn, Engine, Model, ModelRef, Monotone, Rd};
+use tafl::{AnyList, AnyObj, Dyn, Engine, Model, ModelRef, Monotone, Rd, Schema};
 
 use super::fuzzy;
 use crate::spatial::Pair;
@@ -33,6 +33,8 @@ pub(crate) struct Ty {
     pub filter: FilterFn,
     /// Field NAME's index in the type's schema.
     pub field: fn(&str) -> Option<u32>,
+    /// The type's schema (the override stub names its fields).
+    pub schema: fn() -> &'static Schema,
 }
 
 /// What reads an alignment item's pair (`Pair`) when its type is known by name.
@@ -59,6 +61,7 @@ impl Types {
                     let i = T::schema().fields.iter().position(|f| f.name == name)?;
                     u32::try_from(i).ok()
                 },
+                schema: T::schema,
             },
         );
     }
