@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/assets/banner.gif" width="100%" alt="The drgnx dragon lands, then breathes red fire and blue lightning"></p>
+<p align="center"><img src="docs/assets/banner.jpg" width="100%" alt="The drgnx dragon, wings spread"></p>
 
 # drgnx
 
