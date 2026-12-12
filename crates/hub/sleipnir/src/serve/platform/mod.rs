@@ -216,8 +216,10 @@ pub trait Platform: Send + Sync {
     ) -> villa::Result<String>;
     /// Whether the attempt running under UNIT is still up.
     fn active(&self, b: &saman::Blocking, unit: &str) -> bool;
-    /// Kills job ID's command; job-exec sees it end and writes the verdict the reason written before names.
-    fn kill(&self, b: &saman::Blocking, id: &str) -> villa::Result<()>;
+    /// Kills job ID's command (its attempt's folder is DIR); job-exec sees it end and writes the verdict the reason
+    /// written before names. A job with no container of its own (a host job: an image build) is stopped by job-exec, which
+    /// sees the reason at once and stops the job's slice: nothing here.
+    fn kill(&self, b: &saman::Blocking, dir: &Path, id: &str) -> villa::Result<()>;
     /// Pauses job ID (the ladder's long builds).
     fn pause(&self, b: &saman::Blocking, id: &str) -> villa::Result<()>;
     /// Lets a paused job ID go on.
