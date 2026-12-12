@@ -42,7 +42,7 @@ let mut guard = saman::lock(&state);     // also after a holder panicked
 through a `Class`, never on a runtime worker: `saman::blocking::GIT.run("task-name", move || …).await`.
 
 - A class has its own threads (permits) and a bound on the callers that wait for one. The statics are `GIT` (4 threads,
-  256 may wait), `FS` (8, 1024), `SQLITE` (4, 256) and `CPU` (the cores less one, at least one; 256). These are start
+  256 may wait), `FS` (8, 1024), `PROC` (8, 1024), `SQLITE` (4, 256) and `CPU` (the cores less one, at least one; 256). These are start
   values: change them from measured numbers (`status` and the stacks dump show each class's `running`, `waiting` and
   `refused`).
 - A full class does not take the threads of another: a flood of git calls leaves the file class free.
@@ -51,7 +51,10 @@ through a `Class`, never on a runtime worker: `saman::blocking::GIT.run("task-na
 - The call runs F through `saman::spawn_blocking`, so the test clock's wait hook holds as for any blocking thread. F must
   be `Send + 'static`: give it owned copies of what it reads (a loader that holds `Arc`s, not a `&self`).
 - Pick the class by what F waits for: git runs and repository reads, `GIT`; walks, reads and appends, `FS`; opening a
-  store and reads that are not a store thread's, `SQLITE`; a computation, `CPU`. A store thread of `urdr` is its own
+  store and reads that are not a store thread's, `SQLITE`; the start of a child (fork and exec: the caller waits until the
+  child reaches `exec`, which a loaded machine delays by seconds), `PROC`, which `draugr::spawn` and `spawn_with` use,
+  so no async worker waits for a child; 8 threads because each wait is short, and the 1024 queue holds a burst of
+  starts; a computation, `CPU`. A store thread of `urdr` is its own
   thread and needs no class.
 
 **The `&Blocking` token** (`saman::Blocking`). A call that blocks its thread on a disk or a child process takes a

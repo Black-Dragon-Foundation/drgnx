@@ -147,6 +147,10 @@ pub static FS: Class = Class::new("fs", 8, 1024);
 /// SQLite: opening a store and the reads and writes that are not a store thread's. 4 threads, 256 callers wait.
 pub static SQLITE: Class = Class::new("sqlite", 4, 256);
 
+/// Processes: the start of a child (`fork` and `exec`: the caller waits until the child reaches `exec`, which a loaded
+/// machine delays by seconds). 8 threads, 1024 callers wait: each wait is short, and the queue holds a burst of starts.
+pub static PROC: Class = Class::new("proc", 8, 1024);
+
 /// CPU: work that computes (a simulation, a compile, a hash of many files). The cores less one, 256 callers wait.
 pub static CPU: Class = Class::new("cpu", 0, 256);
 
