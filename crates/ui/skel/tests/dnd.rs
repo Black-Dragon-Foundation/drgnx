@@ -13,6 +13,11 @@ use stund::Instant;
 
 const TEXT: &str = "text/plain;charset=utf-8";
 
+/// The wait that only ends a hung run: the loops below wait for an event on the shell's wake fd (a record, the end of
+/// the connection), and what they wait for is the compositor's, so how long it takes is the machine's. A passing run
+/// never reaches it.
+const HANG: Duration = Duration::from_secs(30);
+
 /// A recorder, a shell, and a mapped 200x150 window with keyboard focus and the pointer over it.
 fn setup(b: &saman::Blocking) -> (Recorder, WaylandShell, u64) {
     let rec = Recorder::start(b, "mutter");
@@ -120,10 +125,10 @@ fn start_drag(
     wait_reply(b, rec, r#"{"cmd":"drag_log"}"#, &["\"result\":\"started\""]);
 }
 
-/// The records up to and including the first `DRAG_DONE`, within 5 s.
+/// The records up to and including the first `DRAG_DONE`.
 fn until_done(shell: &mut WaylandShell) -> Vec<Record> {
     let mut out = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     loop {
         while let Some(ev) = shell.next_event().unwrap() {
             out.push(ev);
@@ -541,7 +546,8 @@ mod dnd {
             assert!(rec.control(b, r#"{"cmd":"quit"}"#).contains("\"ok\":true"));
             let mut kinds = Vec::new();
             let mut done = None;
-            let deadline = Instant::now() + Duration::from_secs(3);
+            // the events up to the end of the connection: the loop waits on the wake fd, `HANG` only ends a hung run
+            let deadline = Instant::now() + HANG;
             loop {
                 match shell.next_event() {
                     Ok(Some(ev)) => {
