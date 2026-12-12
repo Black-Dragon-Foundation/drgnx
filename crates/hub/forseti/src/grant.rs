@@ -26,7 +26,7 @@ pub struct Basis {
     pub has_jobs: bool,
     /// After an `oom` at this `{jobs}` with no pass since.
     pub oom_jobs: Option<u32>,
-    /// The evictions of this job so far.
+    /// The evictions of this job so far (`jobs why` shows them; the hub ends the job at `evict-max`).
     pub evictions: u32,
     /// The machine's settings, as the hub resolved them.
     pub settings: SizingSettings,
@@ -58,8 +58,6 @@ pub struct SizeCtx {
     pub mode: WarmMode,
     /// After an `oom` at this `{jobs}` with no pass since: `n` goes below it.
     pub oom_jobs: Option<u32>,
-    /// The evictions of this job so far: past `evict-max` it runs as a probe.
-    pub evictions: u32,
     /// The probes running on the machine now.
     pub probes_running: u32,
 }
@@ -67,7 +65,7 @@ pub struct SizeCtx {
 /// Why the grant is what it is, for `jobs why`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SizeWhy {
-    /// A probe: no cold row (or too many evictions), so the job reserves its whole cap and runs with at most
+    /// A probe: a heavy job with no cold row, so the job reserves its whole cap and runs with at most
     /// `probes` others like it.
     Probe,
     /// A light job with no cold row: it reserves its maximum.
@@ -175,7 +173,6 @@ pub fn size_for(
         predicted: basis.map_or(Predicted::Cold, |b| b.predicted),
         mode: basis.map_or(WarmMode::Warm, |b| b.mode),
         oom_jobs: basis.and_then(|b| b.oom_jobs),
-        evictions: basis.map_or(0, |b| b.evictions),
         probes_running,
     };
     size(&estimate, &ctx, &settings)
@@ -198,7 +195,6 @@ pub fn size(est: &Estimate, ctx: &SizeCtx, s: &SizingSettings) -> Result<Sized, 
     let heavy = ctx.heavy
         || mem.max.saturating_mul(100) >= ctx.usable_mem_mib.saturating_mul(s.heavy_share_pct);
     let known = matches!(est, Estimate::Known { .. });
-    let evicted_out = ctx.evictions >= s.evict_max;
     let free = ctx.budget_mem_mib;
     let no_room = |need_mib: u64| WaitReason::NoRoom {
         need_mib,
@@ -206,8 +202,8 @@ pub fn size(est: &Estimate, ctx: &SizeCtx, s: &SizingSettings) -> Result<Sized, 
     };
     let largest = |fits: &dyn Fn(u32) -> bool| (1..=n_max).rev().find(|n| fits(*n)).unwrap_or(1);
 
-    // a heavy job with no cold row, or one evicted too often, is a probe: its whole cap, one at a time
-    if (!known && heavy) || evicted_out {
+    // a heavy job with no cold row is a probe: its whole cap, one at a time
+    if !known && heavy {
         if ctx.probes_running >= s.probes {
             return Err(WaitReason::Probe {
                 key: ctx.key.clone(),

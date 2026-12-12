@@ -111,7 +111,6 @@ fn ctx() -> SizeCtx {
         predicted: Predicted::Cold,
         mode: WarmMode::Cold { hits: 0, needed: 5 },
         oom_jobs: None,
-        evictions: 0,
         probes_running: 0,
     }
 }
@@ -614,19 +613,6 @@ fn after_an_oom_at_n_jobs_the_next_grant_has_fewer() {
         1,
         "after an oom at 1 it stays 1"
     );
-}
-
-#[test]
-fn a_probe_runs_after_evict_max_evictions() {
-    let s = SizingSettings::default();
-    let rows = vec![cold(10, 6000, 0, &[])];
-    let e = est(&rows, &s);
-    let c = SizeCtx {
-        evictions: s.evict_max,
-        probes_running: 1,
-        ..ctx()
-    };
-    assert!(matches!(size(&e, &c, &s), Err(WaitReason::Probe { .. })));
 }
 
 proptest! {
