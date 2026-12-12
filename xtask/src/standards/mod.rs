@@ -4,7 +4,12 @@
 //! - `standards [--root DIR]`: every check; one line per finding. It exits 1 when a finding is enforced: one in the
 //!   table, or in a crate marked clean. Findings in crates not yet clean are listed, with a count per crate.
 //! - `standards --write`: writes the generated clippy.toml files, then checks.
-//! - `standards --changed FILE…` (the pre-commit hook): the table's checks, and the files' findings only.
+//! - `standards --changed FILE…` (the pre-commit hook): the files' findings only, and costing what the change costs:
+//!   the table's checks run only when a changed file feeds them (`standards.toml`, a `Cargo.toml`, a `clippy.toml`, a
+//!   `REPLACED.md`, `store-map.md`), and the scan reads only the crates that hold a changed `.rs` file. A change of any
+//!   other file does no work. The rules that need the whole tree (a new `use` of a crate the layers refuse, a file of
+//!   another crate that a change makes wrong) are the gate's: `cargo xtask standards` without `--changed` runs every
+//!   check on every file.
 //! - Every member and every separate workspace (the root's `exclude`) is scanned. A file has at most `MAX_LINES`
 //!   lines (`file-size`); like the other rules it is enforced in a crate marked clean.
 //! - `standards --commit-msg MSGFILE FILE…` (the commit-msg hook): a commit touching a crate not yet clean must be a
@@ -18,6 +23,8 @@ mod schema;
 mod state;
 mod stores;
 mod table;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -107,6 +114,11 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
 pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     let a = parse(args).map_err(villa::Error::invalid)?;
     let table = Table::load(b, &a.root)?;
+    // `--changed` costs what the change costs: a change of no .rs file and no table input does no scan at all
+    let scope = Scope::of(a.changed.as_deref(), a.commit_msg.is_some());
+    if !scope.tables && !scope.rust {
+        return Ok(report(&table, Vec::new()));
+    }
     let members = table::members(b, &a.root)?;
     let separate = table::separate(b, &a.root);
     let scanned: Vec<Member> = members.iter().chain(&separate).cloned().collect();
@@ -126,27 +138,36 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
                 .map_err(|e| villa::Error::from(e).with_detail(path.display().to_string()))?;
         }
     }
-    let mut findings = table::check(b, &a.root, &table, &members, &separate);
-    findings.extend(table::check_separate(b, &a.root, &table, &separate));
-    for (path, text) in table::clippy_files(b, &a.root, &table, &scanned) {
-        let on_disk = eitri::fs::read_to_string(b, &path).unwrap_or_default();
-        if on_disk != text {
-            findings.push(Finding {
-                file: table::rel(&a.root, &path).into(),
-                line: 1,
-                id: "standards".into(),
-                rule: "clippy-config".into(),
-                message:
-                    "missing or not what standards.toml gives: run `cargo xtask standards --write`"
-                        .into(),
-                krate: None,
-            });
+    let mut findings = Vec::new();
+    if scope.tables {
+        findings = table::check(b, &a.root, &table, &members, &separate);
+        findings.extend(table::check_separate(b, &a.root, &table, &separate));
+        for (path, text) in table::clippy_files(b, &a.root, &table, &scanned) {
+            let on_disk = eitri::fs::read_to_string(b, &path).unwrap_or_default();
+            if on_disk != text {
+                findings.push(Finding {
+                    file: table::rel(&a.root, &path).into(),
+                    line: 1,
+                    id: "standards".into(),
+                    rule: "clippy-config".into(),
+                    message:
+                        "missing or not what standards.toml gives: run `cargo xtask standards --write`"
+                            .into(),
+                    krate: None,
+                });
+            }
         }
+        findings.extend(deps::check(b, &a.root, &table, &members));
+        findings.extend(locks::check(b, &a.root, &separate));
     }
-    findings.extend(deps::check(b, &a.root, &table, &members));
-    findings.extend(locks::check(b, &a.root, &separate));
-    let files = rust_files(b, &scanned);
-    let helpers = guard_helpers(b, &files);
+    // the crates whose files are read: all of them, or those that hold a changed .rs file (the helper pre-pass needs
+    // the whole crate, the scan only the changed files)
+    let only = a
+        .changed
+        .as_deref()
+        .map(|c| crates_of(&a.root, &scanned, c));
+    let files = rust_files(b, &scanned, only.as_ref());
+    let helpers = guard_helpers(&mut |f| eitri::fs::read_to_string(b, f).ok(), &files);
     let logging = log_crates(b, &a.root, &files);
     for (file, krate) in files {
         let rel = table::rel(&a.root, &file);
@@ -226,18 +247,84 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
 
 /// Every .rs file of the members, with its crate: a file belongs to the deepest member directory holding it, and a
 /// directory with its own Cargo.toml that is not a member (a fixture, a separate workspace) is not walked.
-fn rust_files(b: &saman::Blocking, members: &[Member]) -> Vec<(PathBuf, String)> {
+/// ONLY names the crates to walk (none: all of them).
+fn rust_files(
+    b: &saman::Blocking,
+    members: &[Member],
+    only: Option<&BTreeSet<String>>,
+) -> Vec<(PathBuf, String)> {
     let dirs: BTreeMap<PathBuf, String> = members
         .iter()
         .map(|m| (m.dir.clone(), m.name.clone()))
         .collect();
     let mut out = Vec::new();
     let mut skip = Vec::new();
-    for m in members {
+    for m in members
+        .iter()
+        .filter(|m| only.is_none_or(|o| o.contains(&m.name)))
+    {
         walk(b, &m.dir, &m.name, &dirs, &mut skip, &mut out);
     }
     out.sort();
     out
+}
+
+/// What a run has to look at. `--changed` costs what the change costs (the user, 2026-12-12: a hook ran 100 s for one
+/// changed data file): the table's checks (the table, the generated configs, the layers) read only the files that
+/// feed them, and the scanner only the crates that hold a changed .rs file. The gate's `cargo xtask standards`, without
+/// `--changed`, runs every check on every file, so a rule that needs the whole tree (a `use` of a crate the layers
+/// refuse, a new file's crate) is caught there if the hook did not see it.
+#[derive(Debug, PartialEq, Eq)]
+struct Scope {
+    /// The table-level checks run.
+    tables: bool,
+    /// Some changed file is Rust code: its crate is scanned.
+    rust: bool,
+}
+
+impl Scope {
+    /// CHANGED: the files of `--changed` (none: a full run); COMMIT_MSG: the commit-msg hook's run, which needs the members.
+    fn of(changed: Option<&[PathBuf]>, commit_msg: bool) -> Scope {
+        let Some(changed) = changed else {
+            return Scope {
+                tables: true,
+                rust: true,
+            };
+        };
+        let table_input = |p: &PathBuf| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            matches!(
+                name,
+                "standards.toml"
+                    | "Cargo.toml"
+                    | "Cargo.lock"
+                    | "clippy.toml"
+                    | "REPLACED.md"
+                    | "store-map.md"
+            )
+        };
+        Scope {
+            tables: commit_msg || changed.iter().any(table_input),
+            rust: changed
+                .iter()
+                .any(|p| p.extension().is_some_and(|e| e == "rs")),
+        }
+    }
+}
+
+/// The crates that hold a changed file: the deepest member directory above it.
+fn crates_of(root: &Path, members: &[Member], changed: &[PathBuf]) -> BTreeSet<String> {
+    changed
+        .iter()
+        .filter_map(|c| {
+            let abs = root.join(c);
+            members
+                .iter()
+                .filter(|m| abs.starts_with(&m.dir))
+                .max_by_key(|m| m.dir.components().count())
+                .map(|m| m.name.clone())
+        })
+        .collect()
 }
 
 /// What a `REPLACED.md` in a folder switches off (code kept as reference, not compiled): the whole folder, or the
@@ -309,13 +396,14 @@ fn walk(
 
 /// The names of the helpers that give back a `MutexGuard`, by crate (`no-guard-across-token` sees a guard through them,
 /// whichever file of the crate declares them). A file without the word `MutexGuard` has none.
+/// READ gives a file's text (a test counts its calls).
 fn guard_helpers(
-    b: &saman::Blocking,
+    read: &mut dyn FnMut(&Path) -> Option<String>,
     files: &[(PathBuf, String)],
 ) -> BTreeMap<String, BTreeSet<String>> {
     let mut by_crate: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (file, krate) in files {
-        let Ok(text) = eitri::fs::read_to_string(b, file) else {
+        let Some(text) = read(file) else {
             continue;
         };
         if !text.contains("MutexGuard") {
