@@ -928,6 +928,13 @@ mod linux {
                 return EXIT_SETUP;
             }
         }
+        // No core file of what runs here: a crash of an untrusted program (a grammar that faults, a library that
+        // aborts) must not make the host write its memory out, which where `core_pattern` is a pipe takes seconds and
+        // fills the disk's queue. One byte, not 0 (a pipe ignores 0); soft and hard alike, so it cannot be raised.
+        if let Err(e) = limit_core() {
+            annall::err_line(&format!("ratatoskr sandbox-inner: {e}"));
+            return EXIT_SETUP;
+        }
         // The caps last: the relay and the browser host started under the helper's own limits, and the program is the
         // helper from here on, so what it execs inherits these (soft and hard alike: it cannot raise them).
         if let Some(r) = &ready.rlimits
@@ -963,23 +970,34 @@ mod linux {
         }
     }
 
-    /// `RLIMIT_CORE` 0 and each cap the spec names, soft and hard the same.
-    fn apply_rlimits(r: &crate::Rlimits) -> Result<(), String> {
-        let set = |name: &str, resource: i64, v: u64| {
-            let lim = libc::rlimit {
-                rlim_cur: v as libc::rlim_t,
-                rlim_max: v as libc::rlim_t,
-            };
-            // SAFETY: a plain syscall on a struct that lives through the call.
-            if unsafe { libc::setrlimit(resource as _, &lim) } != 0 {
-                return Err(format!(
-                    "cannot set {name} to {v}: {}",
-                    io::Error::last_os_error()
-                ));
-            }
-            Ok(())
+    /// One `rlimit`, soft and hard the same.
+    fn set_limit(name: &str, resource: i64, v: u64) -> Result<(), String> {
+        let lim = libc::rlimit {
+            rlim_cur: v as libc::rlim_t,
+            rlim_max: v as libc::rlim_t,
         };
-        set("RLIMIT_CORE", libc::RLIMIT_CORE as i64, 0)?;
+        // SAFETY: a plain syscall on a struct that lives through the call.
+        if unsafe { libc::setrlimit(resource as _, &lim) } != 0 {
+            return Err(format!(
+                "cannot set {name} to {v}: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
+    /// `RLIMIT_CORE` at [`draugr::cores::CORE_LIMIT`] (the one owner of the value: 1, not 0).
+    fn limit_core() -> Result<(), String> {
+        set_limit(
+            "RLIMIT_CORE",
+            libc::RLIMIT_CORE as i64,
+            draugr::cores::CORE_LIMIT,
+        )
+    }
+
+    /// Each cap the spec names, soft and hard the same.
+    fn apply_rlimits(r: &crate::Rlimits) -> Result<(), String> {
+        let set = set_limit;
         for (name, resource, v) in [
             ("RLIMIT_AS", libc::RLIMIT_AS as i64, r.address_space),
             ("RLIMIT_DATA", libc::RLIMIT_DATA as i64, r.data),

@@ -1021,7 +1021,7 @@ fn a_browser_child_is_layered_before_it_runs() {
 }).unwrap();
 }
 
-/// What the helper puts on its program: `RLIMIT_CORE` 0 and each cap named, soft and hard alike.
+/// What the helper puts on its program: `RLIMIT_CORE` one byte (always) and each cap named, soft and hard alike.
 fn caps(dir: &Path, r: gleipnir::Rlimits) -> InnerSpec {
     let mut s = spec(dir);
     s.rlimits = Some(r);
@@ -1050,14 +1050,16 @@ fn rlimits_are_set_before_the_exec_soft_and_hard() {
             &[
                 "/bin/sh",
                 "-c",
-                "for o in c v d t n; do echo $o $(ulimit -S$o) $(ulimit -H$o); done",
+                "for o in v d t n; do echo $o $(ulimit -S$o) $(ulimit -H$o); done; grep 'Max core file size' /proc/self/limits | tr -s ' ' | cut -d' ' -f1-7",
             ],
             Opts::default(),
         );
         assert_eq!(o.code, Some(0), "{}", o.stderr);
-        // ulimit -v and -d are in KiB
+        // ulimit -v and -d are in KiB; the core limit is one byte (not 0: a piped `core_pattern` ignores 0), which
+        // `ulimit -c` would round down to 0 blocks, so the kernel's own table says it
         assert_eq!(
-            o.stdout, "c 0 0\nv 262144 262144\nd 131072 131072\nt 30 30\nn 64 64\n",
+            o.stdout,
+            "v 262144 262144\nd 131072 131072\nt 30 30\nn 64 64\nMax core file size 1 1 bytes\n",
             "{}",
             o.stderr
         );
@@ -1075,14 +1077,29 @@ fn rlimits_are_set_before_the_exec_soft_and_hard() {
             &[
                 "/bin/sh",
                 "-c",
-                "echo $(ulimit -Sc) $(ulimit -St) $(ulimit -Sv)",
+                "echo $(ulimit -St) $(ulimit -Sv); grep 'Max core file size' /proc/self/limits | tr -s ' ' | cut -d' ' -f1-7",
             ],
             Opts::default(),
         );
         assert_eq!(o.code, Some(0), "{}", o.stderr);
-        let words: Vec<&str> = o.stdout.split_whitespace().collect();
-        assert_eq!(&words[..2], ["0", "30"], "{}", o.stdout);
-        assert_ne!(words[2], "128", "no address-space cap was named");
+        let lines: Vec<&str> = o.stdout.lines().collect();
+        let words: Vec<&str> = lines[0].split_whitespace().collect();
+        assert_eq!(words[0], "30", "{}", o.stdout);
+        assert_ne!(words[1], "128", "no address-space cap was named");
+        assert_eq!(lines[1], "Max core file size 1 1 bytes", "{}", o.stdout);
+        // and with no caps named at all: the core limit is the helper's own, always
+        let o = run(
+            b,
+            &spec(dir.path()),
+            &[
+                "/bin/sh",
+                "-c",
+                "grep 'Max core file size' /proc/self/limits | tr -s ' ' | cut -d' ' -f1-7",
+            ],
+            Opts::default(),
+        );
+        assert_eq!(o.code, Some(0), "{}", o.stderr);
+        assert_eq!(o.stdout, "Max core file size 1 1 bytes\n", "{}", o.stderr);
     })
     .unwrap();
 }
