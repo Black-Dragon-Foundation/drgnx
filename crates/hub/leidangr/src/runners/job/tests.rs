@@ -703,6 +703,61 @@ fn an_oom_that_cannot_grow_ends_with_its_reason() {
     .unwrap();
 }
 
+// [D] pure (a file; the switch proof of 2026-12-12: the runner's ladder evicted the toolchain image's build, and every job
+// that needed the image ended "needed job failed"): an attempt its runner's ladder evicted is the machine's, not the
+// job's. A job that may run again goes back to the queue with its reason and no end, so the jobs that need it keep
+// waiting; one that may not run again ends `evicted`.
+#[test]
+fn an_attempt_the_ladder_evicted_goes_back_to_the_queue_and_holds_no_end() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xa", &[]), &ctx(100)).unwrap();
+        s.submit(job("xb", &["xa"]), &ctx(100)).unwrap();
+        running_on(&mut s, "xa", "r1", 101);
+        let fx = s
+            .apply("xa", Event::verdict(Verdict::Evicted), &ctx(110))
+            .unwrap();
+        assert!(
+            matches!(
+                phase(&s, "xa"),
+                Phase::Ready {
+                    why: Why::New(Some(super::phase::Requeue::Ladder)),
+                    ..
+                }
+            ),
+            "{:?}",
+            phase(&s, "xa")
+        );
+        assert!(
+            fx.iter().all(|(_, e)| !matches!(e, Effect::Ended(_))),
+            "an eviction is no end, so no job that needs it is told one: {fx:?}"
+        );
+        assert!(
+            render::phase(&phase(&s, "xa")).contains("memory ladder"),
+            "`jobs why` names the cause"
+        );
+        // a job that may not run again ends: nothing puts it back
+        s.submit(job("xc", &[]), &ctx(100)).unwrap();
+        s.edit("xc", |j| j.spec.restartable = false).unwrap();
+        running_on(&mut s, "xc", "r1", 111);
+        s.apply("xc", Event::verdict(Verdict::Evicted), &ctx(120))
+            .unwrap();
+        assert!(
+            matches!(
+                phase(&s, "xc"),
+                Phase::Ended(End {
+                    verdict: Verdict::Evicted,
+                    ..
+                })
+            ),
+            "{:?}",
+            phase(&s, "xc")
+        );
+    })
+    .unwrap();
+}
+
 // [D] pure (a file; D1): the typed failure of a fetch job is kept in its end and read back after a restart
 #[test]
 fn a_failed_fetch_job_keeps_its_typed_reason() {

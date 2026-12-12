@@ -507,6 +507,25 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 },
             )
         }
+        // an attempt its runner's memory ladder evicted: the machine was short of memory, which says nothing of the job. It
+        // goes back to the queue with its reason and no end, so the jobs that need it keep waiting for it; one that may not
+        // run again (or is never queued) ends `evicted`
+        (
+            Phase::Running {
+                site: Site::Runner(_),
+                ..
+            }
+            | Phase::Starting {
+                site: Site::Runner(_),
+                ..
+            },
+            Event::Verdict {
+                verdict: Verdict::Evicted,
+                ..
+            },
+        ) if job.spec.restartable && !matches!(job.kind, Kind::Server | Kind::Canary) => {
+            Ok(requeue(Requeue::Ladder))
+        }
         (
             Phase::Running { site, .. } | Phase::Starting { site, .. },
             Event::Verdict {
