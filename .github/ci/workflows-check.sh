@@ -63,7 +63,7 @@ fi
 if [ "$lockcheck" = 1 ]; then
   # does mise.lock hold what `mise lock` writes for mise.toml? (the lock is made here, on the desktop, never by hand)
   mkdir -p "$work/lock" && cp "$here/mise.toml" "$work/lock/mise.toml" || exit 2
-  ( cd "$work/lock" && MISE_TRUSTED_CONFIG_PATHS="$work/lock" MISE_CEILING_PATHS="$work/lock" \
+  ( cd "$work/lock" && MISE_TRUSTED_CONFIG_PATHS="$work/lock" MISE_CEILING_PATHS="$work" \
       mise lock --platform linux-x64,linux-arm64 >&2 ) || { echo "workflows-check: mise lock failed" >&2; exit 2; }
   [ -f "$work/lock/mise.lock" ] || { echo "workflows-check: mise lock wrote no mise.lock" >&2; exit 2; }
   if diff -u "$here/mise.lock" "$work/lock/mise.lock"; then echo "workflows-check: mise.lock is what mise lock writes"; exit 0; fi
