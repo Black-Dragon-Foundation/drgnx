@@ -1,0 +1,6 @@
+{"scenario": "basics/status-embedder-is-none-without-a-gpu", "requires": ["v1", "test-hooks"], "doc": "status.embedder is the embedder with no project open (the start page), whatever the machine is: a hub whose machine has no GPU (DRGNX_TEST_SYS names an empty class/drm; the hub reads nothing of the build host) says `none` with the reason, never a guess and never the CPU unasked (search.no-gpu is not chosen). It is absent only before the hub has read its machine, so the row polls. The planned and running shapes are pure tests (ratatoskr/tests/search_states.rs)."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/sys/class/drm"], "expect_code": 0}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_SYS": "$ROOT/sys"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "status"}, "expect": {"id": 1, "result": {"pid": "$PID(h)", "embedder": {"state": "none", "why": "$string"}}}, "within_ms": 30000, "every_ms": 200}

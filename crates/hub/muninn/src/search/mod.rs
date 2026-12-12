@@ -281,7 +281,7 @@ impl Search {
     pub async fn machine(&self) -> engine_pick::Machine {
         match self
             .machine
-            .get_or_try_init(|| crate::clock::blocking(engine_pick::Machine::read))
+            .get_or_try_init(|| crate::clock::blocking(engine_pick::Machine::read_here))
             .await
         {
             Ok(m) => m.clone(),
@@ -518,6 +518,25 @@ impl Search {
     /// it chose (or is not started). Read from the worker's own facts when asked.
     pub fn cpu_fallback(&self) -> Option<String> {
         self.worker_facts()?.fallback_reason()
+    }
+
+    /// The GPU the engine is planned on, from the machine read at the hub's start (none until that read is in, or when
+    /// no GPU is visible): the reading `doctor`'s `vendors` come from, cheap enough for every `status`.
+    pub fn planned_gpu(&self) -> Option<engine_pick::PlannedGpu> {
+        engine_pick::planned_gpu(self.machine.get()?, &engine_pick::Visible::from_env())
+    }
+
+    /// The machine's GPUs have been read (the hub's start does it): before that `status.embedder` says nothing.
+    pub fn machine_read(&self) -> bool {
+        self.machine.get().is_some()
+    }
+
+    /// The engine's pool is up: a resolve made it, and it has not ended.
+    pub fn engine_up(&self) -> bool {
+        matches!(
+            saman::lock(&self.engine).as_ref(),
+            Some(HeldEngine { got: Ok(_), .. })
+        )
     }
 
     /// What the built-in worker last said of itself (its device, its fallback), read from the worker when asked; none

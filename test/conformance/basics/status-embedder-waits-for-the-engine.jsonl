@@ -1,0 +1,6 @@
+{"scenario": "basics/status-embedder-waits-for-the-engine", "requires": ["v1", "test-hooks"], "doc": "status.embedder says `waiting` with the reason when the machine has a GPU and the engine is not installed (a hub of an empty home has no consent and no install row): DRGNX_TEST_SYS names a tree with one Intel card, so the plan does not depend on the build host. The state has no device. It is absent only before the hub has read its machine, so the row polls."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/sys/class/drm/card0/device && printf '0x8086\\n' > $ROOT/sys/class/drm/card0/device/vendor"], "expect_code": 0}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_SYS": "$ROOT/sys"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "status"}, "expect": {"id": 1, "result": {"pid": "$PID(h)", "embedder": {"state": "waiting", "why": "$string", "device": "$absent"}}}, "within_ms": 30000, "every_ms": 200}

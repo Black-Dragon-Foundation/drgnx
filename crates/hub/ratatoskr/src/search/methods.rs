@@ -17,6 +17,7 @@
 //!   with its `Start` and end with `Done` or `Fail`; a second one while one runs joins it (`started: false`) or, for an
 //!   import, is refused.
 
+mod embedder;
 mod models;
 mod serve;
 mod slots;
@@ -33,6 +34,8 @@ use crate::clock;
 use crate::dispatch::Caller;
 use crate::embed::ProviderEmbedder;
 use crate::front::Front;
+use embedder::{device_of, text_of};
+pub use embedder::{embedder_of, embedder_of_plan};
 use hrafn::{Config, Lag, Query, Scope, VectorCache};
 use hrafn_embed::default_model;
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
@@ -525,6 +528,11 @@ impl Hub {
                     .at_start(&[default_model().id, hrafn_embed::default_gguf().id])
                     .await;
             });
+            // the machine's GPUs read once, at the hub's start: `status.embedder` plans from them
+            let machine = search.clone();
+            self.shots.spawn("search:machine", async move {
+                machine.machine().await;
+            });
         }
         annall::done(
             self.saved.set(Arc::new(Saved::new(
@@ -557,11 +565,6 @@ impl Hub {
             })
             .into_iter()
             .collect()
-    }
-
-    /// `status.embedder`: the built-in worker's device, from the worker's own facts (the facts `search/status` reads).
-    pub fn embedder(&self) -> Option<runstav::methods::hub::EmbedderStatus> {
-        embedder_of(&self.search.get()?.worker_facts()?)
     }
 
     /// The built-in model's worker, once its install row says it is installed.
@@ -2628,30 +2631,6 @@ fn tier2_name(t: &Tier2) -> &'static str {
         Tier2::Waiting(Wait::NoSource(_)) => "no-source",
         Tier2::Failed { .. } => "failed",
     }
-}
-
-fn text_of(v: &Value, k: &str) -> Option<String> {
-    v.get(k).and_then(Value::as_str).map(str::to_string)
-}
-
-/// The device the worker said it runs on (its `ready` line): the one reading of it, for `search/status` and `status`.
-fn device_of(f: &muninn::search::worker::WorkerFacts) -> Option<w::Device> {
-    f.ready.as_ref().map(|r| w::Device {
-        kind: text_of(r, "device").unwrap_or_default(),
-        name: text_of(r, "name").unwrap_or_default(),
-        why: text_of(r, "why").unwrap_or_default(),
-    })
-}
-
-/// `status.embedder`: the built-in worker's device and its CPU-path reason, from the worker's facts; none until the
-/// worker has said `ready`.
-pub fn embedder_of(
-    f: &muninn::search::worker::WorkerFacts,
-) -> Option<runstav::methods::hub::EmbedderStatus> {
-    Some(runstav::methods::hub::EmbedderStatus {
-        device: device_of(f)?,
-        fallback: f.fallback.as_ref().and_then(|v| text_of(v, "reason")),
-    })
 }
 
 fn worker_status(b: Option<&WorkerEmbedder>) -> w::WorkerStatus {

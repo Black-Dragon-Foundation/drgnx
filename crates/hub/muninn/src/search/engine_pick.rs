@@ -161,6 +161,97 @@ pub fn gfx_name(version: u64) -> String {
     )
 }
 
+/// The GPU the engine is planned on from what the machine offers alone (no process asked): the best visible GPU of the
+/// best vendor, with the build it runs on. This is the reading `doctor`'s `vendors` rows come from ([`vendor_picks`]); the
+/// engine's own `--list-devices` answer, which `doctor`'s `plan` has, can differ (a driver that does not answer).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedGpu {
+    pub name: String,
+    /// The engine build's id (`EngineAsset::id`).
+    pub asset: String,
+    /// Why it is the portable build and not the vendor's own ([`VendorPick::fallback`]).
+    pub fallback: Option<String>,
+    /// Why the vendor's build cannot run now ([`VendorPick::wait`]).
+    pub wait: Option<String>,
+}
+
+/// The planned GPU of MACHINE: none when no GPU is visible (the engine then runs on the CPU only by the user's choice,
+/// which this reading does not look at).
+pub fn planned_gpu(m: &Machine, vis: &Visible) -> Option<PlannedGpu> {
+    let pick = vendor_picks(m, vis).into_iter().next()?;
+    let gpu = m
+        .gpus
+        .iter()
+        .filter(|g| g.vendor == pick.vendor)
+        .max_by_key(|g| speed_rank(g))?;
+    Some(PlannedGpu {
+        name: gpu.name.clone(),
+        asset: pick.asset.id(),
+        fallback: pick.fallback,
+        wait: pick.wait,
+    })
+}
+
+/// What `status.embedder` says before any worker is up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EmbedderPlan {
+    /// No engine runs here, and why (no GPU, and the CPU is not chosen).
+    None { why: String },
+    /// The engine would run and cannot yet, and why (not installed, a driver that does not answer).
+    Waiting { why: String },
+    /// The engine runs on this device, a GPU of the machine or (by the user's choice) the CPU.
+    Planned {
+        kind: &'static str,
+        name: String,
+        why: String,
+    },
+}
+
+/// The plan of the embedder from what decides it: PLANNED the GPU the machine offers ([`planned_gpu`]), NO_GPU the user's
+/// choice for a machine without one, INSTALLED the engine's install row (it exists after the consent and the download).
+/// The parts of `doctor`'s resolve that decide a wait, without its `--list-devices` processes.
+pub fn embedder_plan(planned: Option<&PlannedGpu>, no_gpu: NoGpu, installed: bool) -> EmbedderPlan {
+    let Some(p) = planned else {
+        return match no_gpu {
+            NoGpu::Ask => EmbedderPlan::None {
+                why: "no GPU is visible: the indexer waits until you choose what to do (search.no-gpu; `ratatoskr doctor` lists the options)".into(),
+            },
+            NoGpu::Pack => EmbedderPlan::None {
+                why: "no local engine by your choice (search.no-gpu is pack): a pack or a remote GPU supplies the vectors".into(),
+            },
+            NoGpu::Cpu | NoGpu::CpuIdle if !installed => EmbedderPlan::Waiting {
+                why: "the CPU engine is not installed".into(),
+            },
+            NoGpu::Cpu | NoGpu::CpuIdle => EmbedderPlan::Planned {
+                kind: "cpu",
+                name: "CPU".into(),
+                why: "no GPU is visible: the CPU engine by your choice (search.no-gpu)".into(),
+            },
+        };
+    };
+    if let Some(why) = &p.wait {
+        return EmbedderPlan::Waiting { why: why.clone() };
+    }
+    if !installed {
+        return EmbedderPlan::Waiting {
+            why: format!(
+                "the engine ({}) is not installed: the download needs your consent",
+                p.asset
+            ),
+        };
+    }
+    let mut why = format!("the engine's build {}", p.asset);
+    if let Some(f) = &p.fallback {
+        why.push_str("; ");
+        why.push_str(f);
+    }
+    EmbedderPlan::Planned {
+        kind: "gpu",
+        name: p.name.clone(),
+        why,
+    }
+}
+
 /// The vendors of MACHINE's visible GPUs with their assets, the best vendor first.
 pub fn vendor_picks(m: &Machine, vis: &Visible) -> Vec<VendorPick> {
     let mut picks = Vec::new();
@@ -283,15 +374,35 @@ impl Machine {
         Machine::read_from(b, Path::new("/sys"))
     }
 
+    /// This machine for the hub: [`Machine::read`], and with `test-hooks` the machine the tree `DRGNX_TEST_SYS` names
+    /// describes ([`Machine::read_in`]), so a test hub never depends on the build machine's GPUs.
+    pub fn read_here(b: &saman::Blocking) -> Machine {
+        #[cfg(feature = "test-hooks")]
+        if let Some(r) = std::env::var_os("DRGNX_TEST_SYS") {
+            return Machine::read_in(b, Path::new(&r));
+        }
+        Machine::read(b)
+    }
+
     /// [`Machine::read`] with SYS as the sysfs root (a test's stand-in tree).
     pub fn read_from(b2: &saman::Blocking, sys: &Path) -> Machine {
+        Machine::read_with(b2, sys, true)
+    }
+
+    /// The machine SYS describes alone: `nvidia-smi` is not run and `/dev/kfd` is not looked at, so the answer is the
+    /// tree's whatever the host has (a conformance hub's fixture machine, `DRGNX_TEST_SYS`).
+    pub fn read_in(b2: &saman::Blocking, sys: &Path) -> Machine {
+        Machine::read_with(b2, sys, false)
+    }
+
+    fn read_with(b2: &saman::Blocking, sys: &Path, host: bool) -> Machine {
         let mut m = Machine {
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
-            kfd: eitri::fs::present(b2, Path::new("/dev/kfd")),
+            kfd: host && eitri::fs::present(b2, Path::new("/dev/kfd")),
             ..Machine::default()
         };
-        if m.os == "macos" {
+        if host && m.os == "macos" {
             m.gpus.push(HostGpu {
                 vendor: Vendor::Apple,
                 name: "Apple GPU".into(),
@@ -319,7 +430,11 @@ impl Machine {
                 .ok()
                 .map(|s| s.trim().to_owned())
         };
-        let (smi, smi_error) = nvidia_smi(b2);
+        let (smi, smi_error) = if host {
+            nvidia_smi(b2)
+        } else {
+            (Vec::new(), None)
+        };
         m.nvidia_driver = smi.first().and_then(|r| r.driver);
         m.nvidia_error = smi_error;
         let (mut nv, mut amd) = (0, 0);

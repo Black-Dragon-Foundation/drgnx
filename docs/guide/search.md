@@ -259,9 +259,17 @@ failed, and the fused order stands) and `cpu-fallback` (the built-in model lost 
 rows are in `ratatoskr doctor --json` as `degraded`, with the machine's job admission (`probe-down`, `probe-missing`:
 jobs are admitted by count) and in `jobs --once` under the machine.
 
-With no project open, the hub's `status` names the built-in model's device as `embedder` (`device {kind, name, why}`
-and, after a lost GPU, `fallback`): the same facts as `worker` in `search status`. It is absent until the model's worker
-has started, which is at the first embedding.
+With no project open, the hub's `status` names the embedder as `embedder` from the hub's start. `state` is one of:
+- `planned`: `device` is the GPU the engine is planned on (what the machine offers; the same reading as the `vendors`
+  rows of `ratatoskr doctor`), or the CPU when you chose it with `search.no-gpu`.
+- `running`: `device` is what a built-in worker said it runs on (and, after a lost GPU, `fallback`: the same facts as
+  `worker` in `search status`), or the planned device once the engine is up.
+- `waiting`: the engine would run and cannot yet; `why` says it (not installed or not consented, a build that cannot
+  run now).
+- `none`: no engine runs here; `why` says it (no GPU is visible and `search.no-gpu` is not a CPU choice). The indexer
+  never falls back to the CPU on its own.
+
+`embedder` is absent only in the first moments of the hub, before the machine's GPUs are read.
 
 The engine stays up between requests (`search.engine.keep-warm`, `"always"` by default), so a question costs
 milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s on an RTX 2060. With the default model
