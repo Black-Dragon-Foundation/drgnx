@@ -1052,6 +1052,9 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../ratatoskr/tests/data/fake-chromium.sh")
     }
 
+    /// The wait that only ends a hung run: a test waits for a frame (an event), and a passing run never reaches this.
+    const HANG: Duration = Duration::from_secs(60);
+
     /// A host on a thread, with the test as its hub.
     struct Fx {
         dir: tempfile::TempDir,
@@ -1147,17 +1150,26 @@ mod tests {
             control_ev(&f).unwrap()
         }
 
+        /// The browser's reply to the message ID. A script's start and its first read take as long as the machine takes,
+        /// so the wait is the frame itself (`HANG` only ends a run that never gets one); a browser that ends first is
+        /// told by its `exited` frame, which fails the wait at once.
         fn reply(&mut self, id: u64) -> Value {
-            let f = self.wait(&format!("the reply {id}"), Duration::from_secs(5), |f| {
-                f.kind == KIND_CDP
-                    && serde_json::from_slice::<Value>(&f.payload).is_ok_and(|v| v["id"] == id)
+            let f = self.wait(&format!("the reply {id}"), HANG, |f| {
+                control_ev(f).is_some_and(|v| v["ev"] == "exited")
+                    || (f.kind == KIND_CDP
+                        && serde_json::from_slice::<Value>(&f.payload).is_ok_and(|v| v["id"] == id))
             });
+            assert!(
+                f.kind == KIND_CDP,
+                "the browser exited before the reply {id}: {:?}",
+                control_ev(&f)
+            );
             serde_json::from_slice(&f.payload).unwrap()
         }
 
         fn start(&mut self) -> libc::pid_t {
             self.control(json!({"op": "start"}));
-            let v = self.event("started", Duration::from_secs(5));
+            let v = self.event("started", HANG);
             v["pid"].as_i64().unwrap() as libc::pid_t
         }
 
@@ -1361,16 +1373,17 @@ mod tests {
     /// unread in the hub's send queue) long before the grace is over; then they are acted on in order.
     #[test]
     fn the_hubs_frames_are_read_while_a_stop_waits_out_its_grace() {
-        let mut fx = Fx::with_grace(Duration::from_secs(20));
+        let mut fx = Fx::with_grace(HANG * 2);
         let pid = fx.start();
         fx.cdp(r#"{"id":1,"method":"Fake.stubborn"}"#);
         fx.reply(1);
         use std::os::fd::AsRawFd;
         let fd = fx.hub.as_raw_fd();
         // the hub's send queue empties: the host read what was sent (TIOCOUTQ: bytes sent and not yet read by the
-        // peer), within 10 s of a grace of 20 s
+        // peer): the grace is twice `HANG`, so a host that reads only when the grace is over fails this wait, however
+        // fast or slow the machine is
         let host_read = |what: &str| {
-            skuld::wait_until(what, 10, || {
+            skuld::wait_until(what, HANG.as_secs(), || {
                 let mut n: libc::c_int = -1;
                 // SAFETY: TIOCOUTQ writes one c_int to the pointer, which lives across the call
                 let r = unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &mut n) };
@@ -1386,9 +1399,9 @@ mod tests {
         // end the stop's grace here (the browser is killed from outside), then the order: exited, the new browser, its reply
         // SAFETY: SIGKILL to the browser this test started, its group
         unsafe { libc::kill(-pid, libc::SIGKILL) };
-        let e = fx.event("exited", Duration::from_secs(20));
+        let e = fx.event("exited", HANG);
         assert_eq!(e["signal"], libc::SIGKILL, "{e}");
-        let again = fx.event("started", Duration::from_secs(20));
+        let again = fx.event("started", HANG);
         assert_ne!(again["pid"].as_i64().unwrap() as libc::pid_t, pid);
         fx.reply(2);
     }
