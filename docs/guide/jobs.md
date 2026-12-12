@@ -145,7 +145,7 @@ send mode `none` still keeps every job here, so a job of such a project waits fo
 this machine (`jobs run --machine local`, a pack pinned here) waits and never starts: `jobs why J` says `local: this
 machine's jobs are switched off (`ratatoskr runner switch --jobs on`)`, and the job starts at the next try after you
 switch jobs on. `ratatoskr jobs` shows the machine as `jobs off`, and `status` and `doctor` list a `jobs-off` part.
-The switch is kept across a hub restart. Your own servers (the editor's language servers) are not jobs for it.
+All the switches are kept across a hub restart (a laptop-only mode that has run out by then is over). Your own servers (the editor's language servers) are not jobs for it.
 
 ## How a job is sized
 

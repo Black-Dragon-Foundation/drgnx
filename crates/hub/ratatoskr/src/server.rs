@@ -394,6 +394,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             return Exit::CannotStart;
         }
     };
+    // the reader's thread is an owner of the hub's tree: the stop ends it, after every task that reads through it
+    work_db.register(&tree);
     // what a crashed run left, or an older hub's Lisp backend: killed before anything is served
     if let Err(e) = crate::proc_record::reap_recorded(&runtime).await {
         tracing::warn!("{e}");

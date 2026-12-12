@@ -176,6 +176,66 @@ fn the_switch_survives_a_hub_restart() {
     .unwrap();
 }
 
+// [D] pure: the laptop's three switches are kept in the job store as `jobs` is: a queue opened again over the same file has
+// them as set (a laptop-only mode that has run out is not on), and switches put back to their defaults leave nothing to
+// restore
+#[test]
+fn the_laptop_switches_survive_a_hub_restart() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            {
+                let (q, _rx) = test_queue(b, dir.path(), None, false);
+                assert_eq!(q.local.switches(), (false, None, None), "defaults");
+                let s = q.switches_on_owner(
+                    SwitchParams {
+                        battery_ok: Some(true),
+                        heavy_for_min: Some(90),
+                        max_job_mib: Some(4096),
+                        ..SwitchParams::default()
+                    },
+                    1000,
+                );
+                assert_eq!(s.heavy_until, Some(1000 + 90 * 60));
+                q.flush().await;
+                assert!(q.end(b).is_some(), "the old queue ended");
+            }
+            let (again, _rx) = test_queue(b, dir.path(), None, false);
+            assert_eq!(
+                again.local.switches(),
+                (true, Some(1000 + 90 * 60), Some(4096)),
+                "as set, after the restart"
+            );
+            assert!(
+                again.local.heavy_mode_at(2000),
+                "the mode is on in its time"
+            );
+            assert!(
+                !again.local.heavy_mode_at(1000 + 90 * 60 + 1),
+                "and over after it"
+            );
+            again.switches_on_owner(
+                SwitchParams {
+                    battery_ok: Some(false),
+                    heavy_for_min: Some(0),
+                    max_job_mib: Some(0),
+                    ..SwitchParams::default()
+                },
+                3000,
+            );
+            again.flush().await;
+            assert!(again.end(b).is_some(), "the second queue ended");
+            let (third, _rx) = test_queue(b, dir.path(), None, false);
+            assert_eq!(
+                third.local.switches(),
+                (false, None, None),
+                "defaults again after the second restart"
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: status and the machine line say the switch, typed: a `jobs-off` part of `status.degraded` and the machine
 // line's `jobs_off`
 #[test]

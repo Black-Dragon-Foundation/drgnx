@@ -376,8 +376,8 @@ pub struct Hooks {
     /// Unit tests: what freezes a tree for a job (in place of `sync::freeze`), so a test holds the freeze where it likes.
     #[cfg(any(test, feature = "test-support"))]
     pub freezer: Option<Freezer>,
-    /// Unit tests: awaited with job ID once the job store has the job's launch (its meta names its sidecar), before the
-    /// launch goes on, so a test looks at the runner while the launch is visible and not yet done.
+    /// Unit tests: awaited with job ID after a networked job's stop handle is registered and before the job store is
+    /// asked for the launch (its meta names the sidecar), so a test looks at the runner while the launch is not yet asked.
     #[cfg(any(test, feature = "test-support"))]
     pub launched_hold: Option<GuardRead>,
 }

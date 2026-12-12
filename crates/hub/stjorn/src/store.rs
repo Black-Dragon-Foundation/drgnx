@@ -4,11 +4,13 @@
 //! (a fresh install): it is opened the first time it is there, and until then every read says so.
 
 use runstav::methods::hub::{EventRow, EventsPage};
+use saman::owner::ThreadEnd;
+use saman::tree::{Kind, Spec};
 use serde_json::Value;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
 
 /// `events/since` without a `limit`.
@@ -21,45 +23,75 @@ type Job = Box<dyn FnOnce(Option<&urdr::Connection>) + Send>;
 /// The read-only `work.db`; cheap to clone.
 #[derive(Clone)]
 pub struct WorkDb {
-    tx: mpsc::Sender<Job>,
+    /// The one sender of the thread's mailbox, shared by every clone: the thread's ask takes it, and the thread ends when the
+    /// jobs already sent are done.
+    tx: Arc<Mutex<Option<mpsc::Sender<Job>>>>,
     /// The id the `events` feed has read up to (`-1`: it has not started): the retention keeps every event after it.
     fed: Arc<AtomicI64>,
+    /// The thread's end, until [`WorkDb::register`] gives it to a tree.
+    thread: Arc<Held>,
+}
+
+/// The thread's end, held until a tree takes it; a drop with no tree lets the thread go (it ends with its mailbox).
+struct Held(Mutex<Option<ThreadEnd>>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(t) = saman::lock(&self.0).take() {
+            t.detach();
+        }
+    }
 }
 
 impl WorkDb {
-    /// The thread for the `work.db` at PATH (which need not exist).  It ends when the last `WorkDb` is dropped.
+    /// The thread for the `work.db` at PATH (which need not exist).  It ends at its tree's stop ([`WorkDb::register`]), or
+    /// when the last `WorkDb` is dropped.
     pub fn spawn(path: PathBuf) -> villa::Result<WorkDb> {
         let (tx, mut rx) = mpsc::channel::<Job>(64);
-        saman::spawn_thread("work-db", move |b| {
-            let mut conn: Option<urdr::Connection> = None;
-            // `(dev, inode)` of the file the connection holds: a file put in its place (a restore while the hub runs,
-            // as the writer's own tick sees it) is opened again, not read through the unlinked old one
-            let mut held: Option<(u64, u64)> = None;
-            while let Some(job) = rx.blocking_recv() {
-                let now = eitri::fs::metadata(b, &path)
-                    .ok()
-                    .map(|m| (m.dev(), m.ino()));
-                if conn.is_some() && now != held {
-                    conn = None;
-                }
-                if conn.is_none() && now.is_some() {
-                    match urdr::open_readonly(&path) {
-                        Ok(c) => {
-                            conn = Some(c);
-                            held = now;
-                        }
-                        Err(e) => {
-                            tracing::warn!("cannot open {} read-only: {e}", path.display())
+        let tx = Arc::new(Mutex::new(Some(tx)));
+        let asked = Arc::clone(&tx);
+        let thread = ThreadEnd::start(
+            "work-db",
+            move || drop(saman::lock(&asked).take()),
+            move |b| {
+                let mut conn: Option<urdr::Connection> = None;
+                // `(dev, inode)` of the file the connection holds: a file put in its place (a restore while the hub runs,
+                // as the writer's own tick sees it) is opened again, not read through the unlinked old one
+                let mut held: Option<(u64, u64)> = None;
+                while let Some(job) = rx.blocking_recv() {
+                    let now = eitri::fs::metadata(b, &path)
+                        .ok()
+                        .map(|m| (m.dev(), m.ino()));
+                    if conn.is_some() && now != held {
+                        conn = None;
+                    }
+                    if conn.is_none() && now.is_some() {
+                        match urdr::open_readonly(&path) {
+                            Ok(c) => {
+                                conn = Some(c);
+                                held = now;
+                            }
+                            Err(e) => {
+                                tracing::warn!("cannot open {} read-only: {e}", path.display())
+                            }
                         }
                     }
+                    job(conn.as_ref());
                 }
-                job(conn.as_ref());
-            }
-        })?;
+            },
+        )?;
         Ok(WorkDb {
             tx,
             fed: Arc::new(AtomicI64::new(-1)),
+            thread: Arc::new(Held(Mutex::new(Some(thread)))),
         })
+    }
+
+    /// The reader's thread is an owner of TREE: the stop asks it to end and waits for its end signal.
+    pub fn register(&self, tree: &saman::tree::Tree) {
+        if let Some(t) = saman::lock(&self.thread.0).take() {
+            tree.thread(Spec::new("work-db", Kind::Thread), t);
+        }
     }
 
     /// The `events` feed has read up to event ID.
@@ -82,8 +114,10 @@ impl WorkDb {
         let job: Job = Box::new(move |c| {
             annall::done(reply.send(f(c)), "reply send");
         });
-        self.tx
-            .send(job)
+        let tx = saman::lock(&self.tx)
+            .clone()
+            .ok_or_else(|| villa::Error::invalid("the work.db thread is gone"))?;
+        tx.send(job)
             .await
             .map_err(|_| villa::Error::invalid("the work.db thread is gone"))?;
         answer
@@ -253,6 +287,24 @@ mod tests {
             // a schema-6 file without an event table yet: no events, not an error
             assert!(w.events_since(None, None).await.unwrap().events.is_empty());
             assert_eq!(w.last_event_id().await.unwrap(), 0);
+        })
+    }
+
+    // the reader's thread is an owner of the hub's tree: the stop ends it, and a read after the stop is refused
+    #[test]
+    fn the_reader_thread_ends_with_its_tree() {
+        use saman::tree::{End, Mode, Tree};
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let w = WorkDb::spawn(dir.path().join("work.db")).unwrap();
+            let tree = Tree::strict("t", Mode::InOrder);
+            w.register(&tree);
+            let ends = tree.stop(&saman::Cancel::new()).await;
+            assert_eq!(ends.as_slice(), [("t/work-db".to_string(), End::Stopped)]);
+            assert!(
+                w.schema().await.is_err(),
+                "a read after the stop is refused"
+            );
         })
     }
 

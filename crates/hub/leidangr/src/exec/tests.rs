@@ -1800,9 +1800,9 @@ fn ran(b2: &saman::Blocking, d: &Path) -> Vec<String> {
 }
 
 /// S9: a graceful stop ends the networked job `infra: proxy` ("the hub stopped"), its container removed before its
-/// sidecar; the plain job runs on. Each launch is held once the job store has it (`launched_hold`): a stop that finds the
-/// networked job's sidecar named there must find its stop handle too, so the handle is registered before the launch is
-/// visible, whatever the order of the two tasks.
+/// sidecar; the plain job runs on. Each launch is held before the job store is asked for it (`launched_hold`): a stop that
+/// finds the networked job's sidecar named in the store must find its stop handle too, so the handle is registered before
+/// the launch is asked, whatever the order of the two tasks. The hold fixes that order: no race is waited on.
 #[test]
 fn a_graceful_stop_ends_networked_jobs() {
     saman::entry(|b| {
@@ -1837,10 +1837,9 @@ fn a_graceful_stop_ends_networked_jobs() {
                 ..net_hooks(b, d.path(), &info_net("5.4.2", true))
             };
             let r = open_with(b, d.path(), hooks);
-            // the networked launch is held once the job store has answered its launch (the meta names the sidecar): its
-            // stop handle is there already. The start's answer may come after the launch (the machine's probe was in before
-            // the start), so the hold is awaited with the start, never after it; only the runner's own table is read while
-            // the launch is held.
+            // the networked launch is held before the job store is asked for it: its stop handle is there already. The
+            // start's answer may come after the launch (the machine's probe was in before the start), so the hold is awaited
+            // with the start, never after it; only the runner's own table is read while the launch is held.
             let start = r.start(net_spec(d.path()));
             tokio::pin!(start);
             let mut answered = None;
@@ -1870,7 +1869,7 @@ fn a_graceful_stop_ends_networked_jobs() {
             );
             assert!(
                 handle,
-                "the sidecar is named in the job store before its stop handle is registered"
+                "the stop handle is not registered before the launch is asked of the job store"
             );
             let plain = within(
                 "the plain job's start answer",

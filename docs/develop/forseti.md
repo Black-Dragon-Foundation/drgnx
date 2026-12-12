@@ -135,7 +135,8 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
   4 a kind over its `max`, 5 `total` over (classes over their share first, never under the reserve), 6 what is due by
   `max-age` or `keep`. Steps 4 to 6 wait for an idle machine. Steps 2 to 6 skip an item used within its `min-age`.
   Items of the kind `unknown` and active items are never named. The newest `keep-newest` items per name go last in step
-  3 and never in steps 4 to 6. Each `Evict` names its step, its reason (`Why`), its value and the setting behind the
+  3 and never in steps 4 to 6. A project that sets its own `keep-newest` for a kind holds the newest of its own items of
+  a name by its number, in place of the kind's. Each `Evict` names its step, its reason (`Why`), its value and the setting behind the
   rule. Bytes in trash count as free (`Pass::trash_pending`). `versions_to_drop` is the rule for bundle and install
   versions: the running one, every newer one and every held one stay, and of the older ones the newest `keep_newest`.
 - **State** (`state`). One `ItemState` per item: `Making`, `Held`, `Kept` (with its `KeptWhy`), `Doomed`, `Trashed`,

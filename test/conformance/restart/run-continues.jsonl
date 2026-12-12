@@ -10,8 +10,7 @@
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "job/propose", "params": {"plan": "$ROOT/plan.md", "auto": true}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:job", "status": "running"}}, "within_ms": 10000}
 {"do": "poll", "conn": "c", "json": {"id": 20, "method": "agents/list"}, "expect": {"id": 20, "result": {"sessions": {"$contains": [{"id": "$string", "role": "worker", "job": "$job"}]}}}, "within_ms": 60000, "every_ms": 200}
-{"do": "send", "conn": "c", "json": {"id": 2, "method": "job/status", "params": {"id": "$job"}}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"tasks": [{"n": 1, "status": "claimed", "agent": "$capture:sid"}]}}, "within_ms": 60000}
+{"do": "poll", "conn": "c", "json": {"id": 2, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 2, "result": {"tasks": [{"n": 1, "status": "claimed", "agent": "$capture:sid"}]}}, "within_ms": 60000, "every_ms": 100}
 {"do": "kill", "hub": "h", "signal": "TERM"}
 {"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
 {"do": "start", "hub": "h2", "same_root_as": "h", "args": ["--test-clock"]}
@@ -23,6 +22,5 @@
 {"do": "expect", "conn": "c2", "json": {"id": 42, "result": {"now_ms": "$number", "busy": []}}, "within_ms": 30000}
 {"do": "send", "conn": "c2", "json": {"id": 43, "method": "__test_advance", "params": {"ms": 2000}}}
 {"do": "expect", "conn": "c2", "json": {"id": 43, "result": {"now_ms": "$number", "busy": []}}, "within_ms": 30000}
-{"do": "send", "conn": "c2", "json": {"id": 1, "method": "job/status", "params": {"id": "$job"}}}
-{"do": "expect", "conn": "c2", "json": {"id": 1, "result": {"status": "running", "tasks": [{"n": 1, "status": "claimed", "agent": "$sid"}], "agents": [{"id": "$sid"}]}}, "within_ms": 10000}
+{"do": "poll", "conn": "c2", "json": {"id": 1, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 1, "result": {"status": "running", "tasks": [{"n": 1, "status": "claimed", "agent": "$sid"}], "agents": [{"id": "$sid"}]}}, "within_ms": 10000, "every_ms": 100}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "\"session/new\"", "count": 1, "at_most": 1}

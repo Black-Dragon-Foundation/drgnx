@@ -502,6 +502,46 @@ fn a_projects_max_binds_always() {
     assert!(got[0].rule.contains("max"), "{}", got[0].rule);
 }
 
+/// [D] pure (spec §5.4.1): a project's own `keep-newest` for a kind holds the newest N of its items of a name, in place
+/// of the kind's. Total is over (60 GB of 50). The kind's rule holds the newest two images of a name (each project's own
+/// name here); project `alpha` holds one, so its older image goes at step 5 and project `beta`'s two stay.
+#[test]
+fn a_projects_keep_newest_holds_its_own_items() {
+    use super::policy::ChildPolicy;
+    let img = |id: &str, age_d: u64, owner: &str| {
+        owned(
+            named(
+                e(id, ItemKind::Image, 15_000, NOW - age_d * DAY_S, 100.0),
+                &format!("px-{owner}"),
+            ),
+            owner,
+        )
+    };
+    let items = [
+        img("a2", 2, "alpha"),
+        img("a3", 1, "alpha"),
+        img("b2", 4, "beta"),
+        img("b3", 3, "beta"),
+    ];
+    let got = run(&pass(90, true), &items, &PlanPins::default(), &pol());
+    assert!(
+        got.is_empty(),
+        "the kind's rule holds the newest two: {got:?}"
+    );
+    let mut p = pol();
+    let mut own = defaults_kind(ItemKind::Image);
+    own.keep_newest = Some(1);
+    p.projects.insert(
+        "alpha".into(),
+        ChildPolicy {
+            share: Default::default(),
+            kinds: [(ItemKind::Image, own)].into(),
+        },
+    );
+    let got = run(&pass(90, true), &items, &PlanPins::default(), &p);
+    assert_eq!(ids(&got), ["a2"], "{got:?}");
+}
+
 fn v(name: &str, mtime: u64, held: bool) -> Version {
     Version {
         name: name.into(),
