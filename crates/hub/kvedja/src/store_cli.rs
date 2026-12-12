@@ -263,7 +263,8 @@ mod tests {
                 ("DRGNX_CONFIG_DIR", &path(&dir.join("config"))),
                 (stig::Xdg::Runtime.var(), &path(&dir.join("run"))),
             ],
-            1000,
+            // the uid the test runs as: a job runs as its own user, and the store checks the file's owner
+            Env::process().uid,
         )
     }
 

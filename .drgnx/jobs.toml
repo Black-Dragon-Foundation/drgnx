@@ -216,6 +216,9 @@ select = "args:--filterset=binary_id(={class}) & test(={test})"
 class = "io-heavy"
 caches = ["sccache"]
 mem = [2048, 22528]
+# the tests are 16 threads wide and llvmpipe draws on the CPU: a job placed on one or two cores starves the frame tests
+# (the proof run of 2026-12-12: `first_frame` took 14 s), so the stage asks for cores, as conformance does
+cores = [8, 16]
 expect = { min-ran = 1 }
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -309,7 +312,7 @@ key-paths = { records = ["test/conformance/records"] }
 parser = "exit"
 needs = ["build"]
 run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --workspace --features ratatoskr/test-hooks && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --workspace --features ratatoskr/test-hooks && cargo nextest run --locked --no-fail-fast -p brokkr && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
   "{art:hub-grammars}", "{art:test-models}", "{rows}",
 ]
 # the `{rows}` item is where a selection of units goes (`units` above); a whole run has none, which `select` says

@@ -2497,6 +2497,14 @@ run = ["true"]
                                  `drgnx-term` and the other binaries beside the hub, so it builds `--workspace`"
                             ));
                         }
+                        // the `hooks/*` rows install the plugin fixtures that brokkr's tests build (target/plugin-fixtures):
+                        // `drgnx-check.sh` runs those tests before the rows (the proof run of 2026-12-12: 3 rows failed)
+                        if !(script.contains("nextest run") && script.contains("-p brokkr")) {
+                            faults.push(format!(
+                                "stage conformance ({role:?}) does not build the plugin fixtures: the `hooks/*` rows \
+                                 read target/plugin-fixtures, which brokkr's tests make, so it runs them first"
+                            ));
+                        }
                     }
                     if d.report.is_some() && pl.job.kind != "test" {
                         faults.push(format!(
