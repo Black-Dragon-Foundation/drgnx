@@ -78,7 +78,7 @@ pub struct Placement {
     pub rect: LpRect,
 }
 
-type DocFn = Rc<dyn Fn(&mut Ui, &Args) -> villa::Result<()>>;
+pub(crate) type DocFn = Rc<dyn Fn(&mut Ui, &Args) -> villa::Result<()>>;
 
 /// A live instance: its document's name, its slab, its root block, where it is, its key path (the named states'
 /// path) and its arguments (a rebuild runs the document on them again).
@@ -215,6 +215,8 @@ impl Documents {
                 path,
                 parent: root,
                 shared: &mut self.shared,
+                docs: &self.docs,
+                depth: 0,
             };
             if let Err(err) = f(&mut ui, &args) {
                 tracing::warn!("the document `{name}` failed to build again: {err}");
@@ -290,6 +292,8 @@ impl Documents {
                 path: path.clone(),
                 parent: root,
                 shared: &mut self.shared,
+                docs: &self.docs,
+                depth: 0,
             };
             f(&mut ui, &args)
         };
@@ -470,6 +474,8 @@ impl Documents {
             path,
             parent: b,
             shared: &mut self.shared,
+            docs: &self.docs,
+            depth: 0,
         };
         f(&mut ui);
     }

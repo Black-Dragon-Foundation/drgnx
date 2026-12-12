@@ -280,6 +280,18 @@ document over models. A script's patch is applied at once; a component's waits f
 (`Editor::apply_queued_patches`). Types are the extension's own (`<extension>.<type>`). `sattr::editor::UiSurface` is
 what the editor's owner of the UI implements.
 
+## The document host
+
+A dock or a pane shows a view with `ui.embed(name)` (Rust: `Ui::embed`). It builds the blocks of the document `name` at
+that place in the host's tree, so the view's cells and named states belong to the host. A name that no document has, or
+documents that embed one another more than eight deep, is an error. A view's document holds its own objects: the
+`explorer` document is made again with each Explorer and takes no arguments.
+
+The left dock shows the view that its active place declares (`Decl::Place.view`; the `files` place declares `explorer`).
+`WindowView.left_view` is that name, and `left_gen` counts the times the view's objects were made again. The `window`
+document keys the dock's body on both, so a new Explorer builds the dock body again and nothing else. A view whose
+document is not made yet (no project is open) leaves the card with its header only.
+
 ## The Explorer
 
 The Explorer shows the open project's folders as one windowed list of `File` rows (`app/src/explorer.rs`). The

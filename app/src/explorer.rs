@@ -575,8 +575,10 @@ impl Explorer {
             Ok(())
         });
         docs.present::<Head>();
-        docs.register("explorer", |ui, a| {
-            let (head, rows) = (a.obj::<Head>(0)?, a.list::<File>(1)?);
+        // the document holds this Explorer's objects, so a dock or a pane shows it with `ui.embed("explorer")` and no
+        // arguments (a later Explorer installs again, and `Documents::rebuild` builds the hosts again)
+        let (head, rows) = (self.head, self.list);
+        docs.register("explorer", move |ui, _| {
             ui.column(move |ui| {
                 ui.show(head);
                 ui.list(rows, |ui, f| {
@@ -1021,6 +1023,10 @@ impl App {
         };
         self.explorer = Some(Explorer::new(&mut self.engine, root));
         self.install_explorer();
+        // the left dock embeds the `explorer` document: it builds it again over the new objects
+        self.views.bump_left();
+        self.sync_chrome();
+        self.all_dirty();
         if let Some(link) = self.link.clone() {
             self._explorer_watch = Some(follow(&link));
         }

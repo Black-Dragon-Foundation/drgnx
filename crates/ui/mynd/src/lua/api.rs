@@ -29,7 +29,7 @@ local d = ...
 local t = {}
 for _, n in ipairs({ "text", "label", "heading", "input", "row", "column", "card", "spacer", "list", "each",
     "show", "state", "shared", "match", "filter", "canvas", "when", "button", "icon_button", "stack", "split", "view",
-    "excerpts", "minimap", "icon", "switch", "field", "items" }) do
+    "excerpts", "minimap", "icon", "switch", "field", "items", "embed" }) do
   t[n] = function(...) return d(n, ...) end
 end
 return t
@@ -612,6 +612,14 @@ fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::R
         }
         "spacer" => {
             ui.spacer();
+            none()
+        }
+        "embed" => {
+            let Some(Value::String(doc)) = args.first() else {
+                return Err(err("`ui.embed` needs the name of a document"));
+            };
+            ui.embed(&doc.to_str()?)
+                .map_err(|e| err(format!("`ui.embed`: {e}")))?;
             none()
         }
         "list" | "each" => {

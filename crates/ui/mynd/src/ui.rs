@@ -37,7 +37,14 @@ pub struct Ui<'a> {
     pub(crate) path: Arc<[u32]>,
     pub(crate) parent: BlockId,
     pub(crate) shared: &'a mut Shared,
+    /// The documents by name, for [`Ui::embed`].
+    pub(crate) docs: &'a std::collections::HashMap<Arc<str>, crate::host::DocFn>,
+    /// How many documents embed this one (a document that embeds itself fails at [`MAX_EMBED`]).
+    pub(crate) depth: u8,
 }
+
+/// How deep documents embed one another.
+const MAX_EMBED: u8 = 8;
 
 /// A block just built: its modifiers are set through this.
 pub struct BlockRef<'b> {
@@ -327,6 +334,24 @@ impl<'a> Ui<'a> {
 
     pub fn card(&mut self, level: Level, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         self.track(Kind::Card(level), f)
+    }
+
+    /// The blocks of the document NAME, built here: it is the host of another document (a dock or a pane shows a view).
+    /// Its cells and named states are this document's, at this place in its tree. A name no document has, or documents
+    /// that embed one another more than eight deep, is an error.
+    pub fn embed(&mut self, name: &str) -> villa::Result<()> {
+        let f = self.docs.get(name).cloned().ok_or_else(|| {
+            villa::Error::not_found(format!("There is no document `{name}` to embed."))
+        })?;
+        if self.depth >= MAX_EMBED {
+            return Err(villa::Error::invalid(format!(
+                "The document `{name}` is embedded more than {MAX_EMBED} deep: a document embeds itself."
+            )));
+        }
+        self.depth += 1;
+        let built = f(self, &crate::host::Args::new());
+        self.depth -= 1;
+        built
     }
 
     /// Room that takes what its track has left.

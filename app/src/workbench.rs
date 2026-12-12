@@ -33,7 +33,8 @@ pub fn declarations() -> Vec<Decl> {
         Decl::Place {
             place: "files".into(),
             icon: "files".into(),
-            view: None,
+            // the Explorer: the document of that name is what the left dock shows (`ui.embed`)
+            view: Some("explorer".into()),
             sections: Vec::new(),
             home: None,
             foot: false,
@@ -232,7 +233,8 @@ impl App {
             right: self.chrome.right().obj(),
         };
         for (&os, &w) in &self.wins {
-            if let Some(spec) = spec_of(&draft, w) {
+            if let Some(mut spec) = spec_of(&draft, w) {
+                spec.left_gen = self.views.left_gen();
                 self.views
                     .sync(&mut self.engine, &self.workbench, os, spec, objs);
             }

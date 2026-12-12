@@ -38,6 +38,10 @@ tafl::model! {
         pub left: bool,
         pub left_width: u64,
         pub left_focus: bool,
+        /// The document the left dock shows: the view of the active left place (its declared `view`), or empty for none.
+        pub left_view: String,
+        /// Counts the times the left view's objects were made again: the dock builds its view again when it moves.
+        pub left_gen: u64,
         pub right: bool,
         /// The right region is folded to a strip.
         pub right_folded: bool,
@@ -71,6 +75,9 @@ pub struct ViewSpec {
     pub left: bool,
     pub left_width: u64,
     pub left_focus: bool,
+    pub left_view: String,
+    /// [`Views::left_gen`] (set by the caller of [`Views::sync`]; the draft does not hold it).
+    pub left_gen: u64,
     pub right: bool,
     pub right_folded: bool,
     pub right_width: u64,
@@ -120,6 +127,18 @@ pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
         left: win.left.visible && win.fold.left == SideFold::Open,
         left_width: u64::from(win.left.width),
         left_focus: win.focus_visible && focus == Focus::Left,
+        // the active left place's view; a window with no place chosen shows the first declared place's
+        left_view: {
+            let kinds = draft.kinds();
+            win.left
+                .place
+                .as_deref()
+                .and_then(|p| kinds.place(p))
+                .or_else(|| kinds.places.first())
+                .and_then(|p| p.view.clone())
+                .unwrap_or_default()
+        },
+        left_gen: 0,
         right: win.right.visible,
         right_folded: win.fold.right == SideFold::Folded,
         right_width: u64::from(win.right.width),
@@ -154,9 +173,21 @@ struct View {
 #[derive(Default)]
 pub struct Views {
     by_window: BTreeMap<u64, View>,
+    /// How many times the view of the left dock was made again (a new Explorer is a new document body).
+    left_gen: u64,
 }
 
 impl Views {
+    /// The view of the left dock is made again at the next [`Views::sync`] (its document's objects are new).
+    pub fn bump_left(&mut self) {
+        self.left_gen += 1;
+    }
+
+    /// The count of [`Views::bump_left`]s, for the specs [`Views::sync`] is given.
+    pub fn left_gen(&self) -> u64 {
+        self.left_gen
+    }
+
     /// The view object of window W, for the `window` document's argument.
     pub fn obj(&self, w: u64) -> Option<Obj<WindowView>> {
         self.by_window.get(&w).map(|v| v.obj)
@@ -203,6 +234,8 @@ impl Views {
             left: spec.left,
             left_width: spec.left_width,
             left_focus: spec.left_focus,
+            left_view: spec.left_view.clone(),
+            left_gen: spec.left_gen,
             right: spec.right,
             right_folded: spec.right_folded,
             right_width: spec.right_width,

@@ -7,6 +7,7 @@ use drgnx::link::Msg;
 use drgnx::settings::Files;
 use erindi::stub::Stub;
 use serde_json::{Value, json};
+use skel::event::{ConfigureEv, Record, ShellEvent};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
@@ -91,6 +92,74 @@ fn lines(app: &mut App) -> Vec<String> {
 }
 
 tests! {
+fn a_dock_with_no_view_shows_its_header_only(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = rt.block_on(Stub::start(false));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    let configure = Record::new(
+        ShellEvent::Configure(ConfigureEv { w: 1440, h: 900, states: 0, serial: 1 }),
+        1,
+        0,
+    );
+    app.step(configure).unwrap();
+    assert!(app.commit(b).is_some(), "the first frame");
+    // no project is open, so the `explorer` document is not made: the left card has its header and nothing else
+    let text = app.window_text(1);
+    assert!(text.contains("Explorer"), "the left header: {text}");
+    assert!(!text.contains("Search files, commands, symbols Ctrl P Minimise Maximise Close Explorer proj"), "{text}");
+    assert_eq!(app.cards(1).len(), 3, "the left dock, the editor and the right dock: {text}");
+    (stub, app, rt)
+}
+
+fn the_left_dock_shows_the_explorer_of_the_open_project(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = rt.block_on(Stub::start(false));
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    stub.answer("explorer/list", listing(&["only-in-the-dock.rs"]));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    // the window has its first frame, as the live one has
+    // wide enough that the left dock is not folded (the fold table)
+    let size = (1440, 900);
+    let configure = Record::new(
+        ShellEvent::Configure(ConfigureEv { w: size.0, h: size.1, states: 0, serial: 1 }),
+        1,
+        0,
+    );
+    app.step(configure).unwrap();
+    assert!(app.commit(b).is_some(), "the first frame");
+    // no project: the dock holds its header only, and there are the left dock, the editor and the right dock
+    assert!(!app.window_text(1).contains("only-in-the-dock.rs"));
+    let before = app.cards(1).len();
+    let text_before = app.window_text(1);
+    assert_eq!(before, 3, "the cards before the project opens; the text: {text_before}");
+    // the run loop draws after a step that changed something
+    assert_eq!(app.open_path(b, &root).unwrap(), Changed::Redraw);
+    app.commit(b);
+    rt.block_on(stund::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            woken(&app).await;
+            let (changed, msgs) = app.poll_hub_told(b).unwrap();
+            if changed != Changed::Nothing {
+                app.commit(b);
+            }
+            if msgs.iter().any(is_listed) {
+                return;
+            }
+        }
+    }))
+    .expect("the hub link never listed the root");
+    // the window's own text holds the Explorer's rows, and its head
+    let text = app.window_text(1);
+    let (after, rows) = (app.cards(1).len(), lines(&mut app));
+    assert!(text.contains("only-in-the-dock.rs"), "the dock shows: {text} (cards {after}; rows {rows:?})");
+    assert!(text.contains("proj"), "the dock's head shows the project: {text}");
+    (stub, app, rt)
+}
+
 fn the_root_is_listed_with_a_watch_and_a_change_lists_it_again(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
