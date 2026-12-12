@@ -148,6 +148,7 @@ hosts = ["huggingface.co:443", "*.huggingface.co:443", "*.hf.co:443"]
 [[stage]]
 name = "fmt"
 toolchain = "ci-rust"
+git = "ro"
 run = ["cargo", "fmt", "--check"]
 class = "light"
 mem = [256, 1024]
@@ -157,6 +158,7 @@ env = { CARGO_TERM_COLOR = "never" }
 [[stage]]
 name = "clippy"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
@@ -173,6 +175,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "build"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
@@ -192,6 +195,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "nextest"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines", dialect = "args:--filterset=package(={name})", name = "the suite name before ::" }
@@ -225,6 +229,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "doctest"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 needs = ["build"]
@@ -244,6 +249,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "deny"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 uses = [{ artifact = "deny-data", use = "ro" }]
@@ -255,6 +261,7 @@ mem = [256, 1024]
 [[stage]]
 name = "xtask"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 run = ["cargo", "xtask", "standards"]
@@ -271,6 +278,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS
 [[stage]]
 name = "bundle"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 run = ["bash", "xtask/runner-bundle.sh", "--arch", "x86_64"]
@@ -286,6 +294,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS
 [[stage]]
 name = "measure"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 lane = "timing"
@@ -303,6 +312,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
 [[stage]]
 name = "conformance"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] || echo "$g test/conformance/$g"; done'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }

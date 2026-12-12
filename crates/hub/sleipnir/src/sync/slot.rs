@@ -842,13 +842,16 @@ pub fn register(
 /// and no file writable (its folders stay removable, so the attempt's cleanup needs no chmod). The job gets it as `GIT_DIR` (with `GIT_WORK_TREE` the slot), mounted
 /// read-only, so `git describe` and `git status` work and nothing a job does can change history. Through the alternates
 /// it can read every object of its project's mirror at its trust.
+///
+/// The alternates name [`GIT_OBJECTS_INSIDE`], where the container sees the mirror's `objects` folder (a bind mount, read
+/// only: the host path is not in the container). The returned [`GitRo`] carries both host paths for that mount.
 pub fn git_ro(
     b2: &saman::Blocking,
     dest: &Path,
     p: &SlotPaths,
     mirror_git: &Path,
     commit: &str,
-) -> Result<()> {
+) -> Result<GitRo> {
     use std::os::unix::fs::PermissionsExt;
     let oid_ok = matches!(commit.len(), 40 | 64)
         && commit
@@ -874,7 +877,7 @@ pub fn git_ro(
         ),
         (dest.join("info/attributes"), ATTRIBUTES.as_bytes().to_vec()),
     ];
-    let mut alternates = mirror_git.join("objects").into_os_string().into_vec();
+    let mut alternates = GIT_OBJECTS_INSIDE.as_bytes().to_vec();
     alternates.push(b'\n');
     files.push((dest.join("objects/info/alternates"), alternates));
     if let Ok(packed) = eitri::fs::read(b2, mirror_git.join("packed-refs")) {
@@ -900,7 +903,23 @@ pub fn git_ro(
         )?;
         eitri::fs::set_permissions(b2, &path, fs::Permissions::from_mode(0o444))?;
     }
-    Ok(())
+    Ok(GitRo {
+        dir: dest.to_path_buf(),
+        objects: mirror_git.join("objects"),
+    })
+}
+
+/// Where a `git = "ro"` job sees the mirror's `objects` folder (read only): what its git dir's alternates name.
+pub const GIT_OBJECTS_INSIDE: &str = "/gitobjects";
+
+/// A `git = "ro"` job's git dir, made by [`git_ro`], with the mirror's objects folder it borrows: both are mounted read
+/// only into the job's container.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitRo {
+    /// The read-only git dir, outside the slot.
+    pub dir: PathBuf,
+    /// The mirror's `objects` folder, which the dir's alternates reach at [`GIT_OBJECTS_INSIDE`].
+    pub objects: PathBuf,
 }
 
 fn touch(b: &saman::Blocking, path: &Path) -> io::Result<()> {
@@ -1715,7 +1734,17 @@ mod tests {
             let (mirror, p, tip) = mirror_and_slot(b, t.path());
             let dest = t.path().join("job/git");
             eitri::fs::create_dir_all(b, dest.parent().unwrap()).unwrap();
-            git_ro(b, &dest, &p, &mirror, &tip).unwrap();
+            let made = git_ro(b, &dest, &p, &mirror, &tip).unwrap();
+            assert_eq!(made.dir, dest);
+            assert_eq!(made.objects, mirror.join("objects"));
+            // the container sees the objects at GIT_OBJECTS_INSIDE (a read-only bind mount of `made.objects`): on the host
+            // the alternates name that folder itself, which is what the mount makes of the inside path
+            eitri::replace_file(
+                b,
+                &dest.join("objects/info/alternates"),
+                format!("{}\n", made.objects.display()).as_bytes(),
+            )
+            .unwrap();
             let ro = super::super::git::Git {
                 git_dir: dest.clone(),
                 work_tree: Some(p.slot.clone()),
@@ -1786,7 +1815,8 @@ mod tests {
                 eitri::SMALL_FILE,
             )
             .unwrap();
-            assert_eq!(alt.trim(), mirror.join("objects").display().to_string());
+            // the container has no host path: the alternates name where the job's container mounts the mirror's objects
+            assert_eq!(alt.trim(), GIT_OBJECTS_INSIDE);
         })
         .unwrap();
     }

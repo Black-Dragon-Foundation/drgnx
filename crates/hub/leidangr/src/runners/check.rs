@@ -2487,6 +2487,16 @@ run = ["true"]
                             pl.stage
                         ));
                     }
+                    // the runner's check equals `drgnx-check.sh`, whose tree has its git history in every stage (`hrafn`'s
+                    // `usage_golden` and `history_set` read it; xtask standards and the workflow check read git): a stage
+                    // with no `git = "ro"` has no repository (the proof run of 2026-12-12: 3 tests failed)
+                    if !d.git_ro {
+                        faults.push(format!(
+                            "stage {} ({role:?}) has no `git = \"ro\"`: its job has no git history, which \
+                             `drgnx-check.sh`'s tree has",
+                            pl.stage
+                        ));
+                    }
                     // the conformance rows start the binaries of the workspace beside the hub (`drgnx-term` for the `term/*`
                     // rows): `drgnx-check.sh` builds all of it, and so must the stage
                     if pl.stage == "conformance" {

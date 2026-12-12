@@ -102,6 +102,14 @@ Do not size a stage by hand: the runner sizes it from what the stage used before
 A job's `/tmp` is a memory-backed folder by default, which counts against its memory cap. A stage that writes a lot
 there sets `tmp = "disk"`: `/tmp` is then a folder of the job's own on the runner's disk, removed with the job.
 
+## Git history in a stage
+
+A job's source is the commit's files with no `.git`. A stage whose tools read the history (`git log`, `git describe`,
+a test that reads a pin's history) sets `git = "ro"`. The job then gets a read-only git dir: `HEAD` at the commit, the
+commit's index, its tags, and the runner's mirror of the repository for the objects. The job cannot change history.
+Cost: a few small files for each job; no objects are copied. drgnx's own pack sets it on every stage, as its
+`drgnx-check.sh` tree has the history.
+
 ## Where a stage runs
 
 A stage goes to any machine its project's send mode allows. `machine = "NAME"` pins it to the runner NAME (`machine =
