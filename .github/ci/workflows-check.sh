@@ -3,7 +3,8 @@
 #
 # Usage: workflows-check.sh [--lock-check] [PATH...]
 #   PATH          a workflow or action file, or a folder of them; default: .github/workflows and .github/actions
-#   --lock-check  instead of the check: does mise.lock equal what `mise lock` writes for mise.toml? (exit 0, or 1 with a diff)
+#   --lock-check  instead of the check: does each mise.lock (this folder's, and the toolchain image's in test/container)
+#                 equal what `mise lock` writes for its mise.toml? (exit 0, or 1 with a diff)
 # Runs on the desktop only (tooling/drgnx-check.sh, stage `workflows`).
 # Exit 0: no finding. Exit 1: a finding (each is one line, `rule: file:line: why`). Exit 2: a tool error (no result).
 #
@@ -61,13 +62,24 @@ if ! command -v mise >/dev/null; then
   bash "$root/test/container/mise.sh" >&2 || { echo "workflows-check: mise is not installed and mise.sh could not install it" >&2; exit 2; }
 fi
 if [ "$lockcheck" = 1 ]; then
-  # does mise.lock hold what `mise lock` writes for mise.toml? (the lock is made here, on the desktop, never by hand)
-  mkdir -p "$work/lock" && cp "$here/mise.toml" "$work/lock/mise.toml" || exit 2
-  ( cd "$work/lock" && MISE_TRUSTED_CONFIG_PATHS="$work/lock" MISE_CEILING_PATHS="$work" \
-      mise lock --platform linux-x64,linux-arm64 >&2 ) || { echo "workflows-check: mise lock failed" >&2; exit 2; }
-  [ -f "$work/lock/mise.lock" ] || { echo "workflows-check: mise lock wrote no mise.lock" >&2; exit 2; }
-  if diff -u "$here/mise.lock" "$work/lock/mise.lock"; then echo "workflows-check: mise.lock is what mise lock writes"; exit 0; fi
-  echo "workflows-check: mise.lock differs from mise lock's output (above)" >&2; exit 1
+  # does each mise.lock hold what `mise lock` writes for its mise.toml? (the lock is made here, on the desktop, never by
+  # hand.) Two pairs: this check's tools (.github/ci) and the toolchain image's (test/container: `mise install --locked`
+  # in its build refuses a lock that does not match, as the switch proof of 2026-12-12 found: a target added to
+  # mise.toml, no new lock, no image)
+  bad=0 n=0
+  for dir in "$here" "$root/test/container"; do
+    n=$((n + 1))
+    mkdir -p "$work/lock$n" && cp "$dir/mise.toml" "$work/lock$n/mise.toml" || exit 2
+    ( cd "$work/lock$n" && MISE_TRUSTED_CONFIG_PATHS="$work/lock$n" MISE_CEILING_PATHS="$work" \
+        mise lock --platform linux-x64,linux-arm64 >&2 ) || { echo "workflows-check: mise lock failed for ${dir#"$root"/}" >&2; exit 2; }
+    [ -f "$work/lock$n/mise.lock" ] || { echo "workflows-check: mise lock wrote no mise.lock for ${dir#"$root"/}" >&2; exit 2; }
+    if diff -u "$dir/mise.lock" "$work/lock$n/mise.lock"; then
+      echo "workflows-check: ${dir#"$root"/}/mise.lock is what mise lock writes"
+    else
+      echo "workflows-check: ${dir#"$root"/}/mise.lock differs from mise lock's output (above)" >&2; bad=1
+    fi
+  done
+  exit $bad
 fi
 # mise finds its config from the folder it runs in: here, next to mise.toml and mise.lock (the ceiling stops it above the repository)
 ( cd "$here" && mise install --locked >&2 ) || { echo "workflows-check: mise could not install the pinned tools" >&2; exit 2; }
