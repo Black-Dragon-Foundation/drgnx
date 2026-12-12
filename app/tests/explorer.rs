@@ -126,7 +126,7 @@ fn the_root_is_listed_with_a_watch_and_a_change_lists_it_again(b) {
 fn a_folder_the_hub_cannot_read_shows_why_in_the_rows(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let mut stub = rt.block_on(Stub::start(false));
+    let stub = rt.block_on(Stub::start(false));
     let root = dir.path().join("proj");
     eitri::fs::create_dir_all(b, &root).unwrap();
     let root = eitri::fs::canonicalize(b, root).unwrap();

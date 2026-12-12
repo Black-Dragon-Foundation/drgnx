@@ -700,7 +700,7 @@ impl App {
         };
         let wants = x.take_wants();
         if !wants.is_empty() {
-            fetch(link, &x.root().to_path_buf(), wants);
+            fetch(link, x.root(), wants);
         }
         x.sync(&mut self.engine)
     }
