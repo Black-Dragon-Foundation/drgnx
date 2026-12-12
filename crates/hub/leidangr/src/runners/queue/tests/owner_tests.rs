@@ -93,17 +93,15 @@ fn wall() -> u64 {
     crate::clock::wall_secs() as u64
 }
 
-/// F looked at every 10 ms, for about three seconds: whether it held. A failure is bounded and is the caller's assertion.
+/// The wait that only ends a hung test, in seconds: what the tests wait for (a tick, a frame in the mailbox, a job's end)
+/// takes as long as the machine takes, so it has no time of its own. A passing test never reaches it.
+const HANG: u64 = 60;
+
+/// Until F holds: the state of the owner thread has no event to wait on, so it is looked at (`skuld::wait_until`, which
+/// looks at once and then at short steps) and the only bound is the hang guard, which fails the test with WHAT. Always
+/// true when it returns; the caller's assertion keeps its message.
 pub(super) fn reached(what: &str, mut f: impl FnMut() -> bool) -> bool {
-    let mut looks = 0;
-    skuld::wait_until(what, 30, || {
-        looks += 1;
-        match f() {
-            true => Some(true),
-            false if looks > 300 => Some(false),
-            false => None,
-        }
-    })
+    skuld::wait_until(what, HANG, || f().then_some(true))
 }
 
 /// What the owner thread gave the job layer so far, added to ALL.
