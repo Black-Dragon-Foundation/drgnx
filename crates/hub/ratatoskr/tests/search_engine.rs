@@ -1122,10 +1122,35 @@ fn the_engine_is_pinned_to_its_device_with_no_split() {
                 Some("999"),
                 "every layer on the GPU"
             );
+            // all layers on the GPU: the CPU only launches kernels, so two threads and no spin-wait (an idle
+            // engine used 24 to 28 % of a core with llama.cpp's pool of one thread per core)
+            assert_eq!(flag_after(args, "-t").as_deref(), Some("2"));
+            assert_eq!(flag_after(args, "--poll").as_deref(), Some("0"));
             e.close().await;
         })
     })
     .unwrap();
+}
+
+/// The engine's CPU pool follows where its layers are: all on the GPU, two threads and no spin; some or none there, the
+/// pool llama.cpp sizes (the layers computed on the CPU need it); the user's own thread limit always holds.
+#[test]
+fn the_cpu_pool_shrinks_only_when_every_layer_is_on_the_gpu() {
+    use ratatoskr::search::engine::{ALL_LAYERS, pool_args};
+    let args = |ngl, t| -> Vec<String> {
+        pool_args(ngl, t)
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    };
+    assert_eq!(args(ALL_LAYERS, None), ["-t", "2", "--poll", "0"]);
+    assert_eq!(args(ALL_LAYERS, Some("6")), ["-t", "6", "--poll", "0"]);
+    assert!(
+        args(20, None).is_empty(),
+        "a partial offload keeps the CPU pool"
+    );
+    assert_eq!(args(20, Some("6")), ["-t", "6"]);
+    assert!(args(0, None).is_empty(), "no layer on the GPU");
 }
 
 #[test]
@@ -1140,6 +1165,11 @@ fn a_cpu_engine_says_so_in_its_args() {
             let args = &r.starts(b)[0];
             assert_eq!(flag_after(args, "--device").as_deref(), Some("none"));
             assert_eq!(flag_after(args, "-ngl").as_deref(), Some("0"));
+            assert_eq!(
+                flag_after(args, "--poll"),
+                None,
+                "a CPU engine keeps llama.cpp's pool"
+            );
             e.close().await;
         })
     })
