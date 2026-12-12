@@ -1,0 +1,273 @@
+//! test-pattern: a folder made in a temporary place, listed, marked and watched; each wait has a bound of seconds.
+
+use super::*;
+use runstav::methods::explorer::Mark;
+use std::collections::BTreeMap;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
+
+fn made(files: &[&str], folders: &[&str]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for f in folders {
+        std::fs::create_dir_all(dir.path().join(f)).unwrap();
+    }
+    for f in files {
+        eitri::fs::write(dir.path().join(f), "x").unwrap();
+    }
+    dir
+}
+
+fn names(a: &ListAnswer) -> Vec<String> {
+    a.entries
+        .iter()
+        .map(|e| format!("{}{}", e.name, if e.folder { "/" } else { "" }))
+        .collect()
+}
+
+fn all(dir: &Path) -> ListAnswer {
+    read_window(dir, &Exclude::default(), 0, 1000).unwrap()
+}
+
+/// Classic `natural_sort_folders_first`: folders come first, then names in natural, case-insensitive order.
+#[test]
+fn natural_sort_folders_first() {
+    let dir = made(
+        &["file10", "file2", "Beta.txt", "alpha.txt"],
+        &["zeta", "Alpha"],
+    );
+    assert_eq!(
+        names(&all(dir.path())),
+        [
+            "Alpha/",
+            "zeta/",
+            "alpha.txt",
+            "Beta.txt",
+            "file2",
+            "file10"
+        ]
+    );
+}
+
+/// The design note's state "an empty folder says so": no entries and a total of none, not an error.
+#[test]
+fn an_empty_folder_says_so() {
+    let dir = made(&[], &[]);
+    let a = all(dir.path());
+    assert!(a.entries.is_empty());
+    assert_eq!(a.total, 0);
+}
+
+/// The state "a folder that cannot be read shows why in place": the error names the folder and the reason.
+#[test]
+fn a_folder_that_cannot_be_read_shows_why_in_place() {
+    let dir = made(&["f"], &[]);
+    let missing = read_window(&dir.path().join("none"), &Exclude::default(), 0, 10).unwrap_err();
+    assert_eq!(missing.path.as_deref(), Some("dir"));
+    assert!(missing.message.contains("no such folder"), "{missing:?}");
+    let file = read_window(&dir.path().join("f"), &Exclude::default(), 0, 10).unwrap_err();
+    assert!(file.message.contains("not a folder"), "{file:?}");
+}
+
+/// A window is a slice of the sorted list, and the total says what is past it.
+#[test]
+fn a_window_holds_a_slice_and_the_total() {
+    let files: Vec<String> = (0..10).map(|i| format!("f{i:02}")).collect();
+    let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+    let dir = made(&refs, &[]);
+    let a = read_window(dir.path(), &Exclude::default(), 3, 4).unwrap();
+    assert_eq!(names(&a), ["f03", "f04", "f05", "f06"]);
+    assert_eq!(a.total, 10);
+    let past = read_window(dir.path(), &Exclude::default(), 8, 100).unwrap();
+    assert_eq!(names(&past), ["f08", "f09"]);
+    let beyond = read_window(dir.path(), &Exclude::default(), 50, 100).unwrap();
+    assert!(beyond.entries.is_empty());
+    assert_eq!(beyond.total, 10);
+}
+
+/// The names left out do not count in the total; the default set and a set of the caller's (names and globs).
+#[test]
+fn excluded_names_are_left_out_and_not_counted() {
+    let dir = made(&["a", "keep.rs", "x.tmp", ".DS_Store"], &[".git", "build"]);
+    let by_default = all(dir.path());
+    assert_eq!(names(&by_default), ["build/", "a", "keep.rs", "x.tmp"]);
+    assert_eq!(by_default.total, 4);
+    let own = Exclude::new(vec!["build".into(), "*.tmp".into(), "?".into()]);
+    let a = read_window(dir.path(), &own, 0, 100).unwrap();
+    assert_eq!(names(&a), [".git/", ".DS_Store", "keep.rs"]);
+    assert_eq!(a.total, 3);
+}
+
+fn status(files: &[(&str, git::Kind)]) -> git::Status {
+    git::Status {
+        files: files
+            .iter()
+            .map(|(p, k)| ((*p).to_owned(), *k))
+            .collect::<BTreeMap<_, _>>(),
+        branch: None,
+    }
+}
+
+fn marks(a: &ListAnswer) -> Vec<(String, Option<Mark>)> {
+    a.entries
+        .iter()
+        .map(|e| (e.name.clone(), e.git))
+        .collect()
+}
+
+/// A file takes its own mark, a folder the strongest of what is in it, and what an ignored or untracked folder holds
+/// takes the folder's mark; a path of no mark has none. The folder is read inside a repository's subfolder.
+#[test]
+fn git_marks_follow_the_repository_status() {
+    let repo = made(
+        &["src/a.rs", "src/b.rs", "src/deep/c.rs", "top.rs", "log.txt"],
+        &["src/deep", "target", "new"],
+    );
+    let st = status(&[
+        ("src/a.rs", git::Kind::Modified),
+        ("src/deep/c.rs", git::Kind::Deleted),
+        ("target", git::Kind::Ignored),
+        ("new", git::Kind::Untracked),
+        ("log.txt", git::Kind::Ignored),
+    ]);
+    let mut at_src = all(&repo.path().join("src"));
+    mark(&mut at_src.entries, &repo.path().join("src"), repo.path(), &st);
+    assert_eq!(
+        marks(&at_src),
+        [
+            ("deep".to_owned(), Some(Mark::Deleted)),
+            ("a.rs".to_owned(), Some(Mark::Modified)),
+            ("b.rs".to_owned(), None),
+        ]
+    );
+    let mut at_top = all(repo.path());
+    mark(&mut at_top.entries, repo.path(), repo.path(), &st);
+    assert_eq!(
+        marks(&at_top),
+        [
+            ("new".to_owned(), Some(Mark::Untracked)),
+            ("src".to_owned(), Some(Mark::Deleted)),
+            ("target".to_owned(), Some(Mark::Ignored)),
+            ("log.txt".to_owned(), Some(Mark::Ignored)),
+            ("top.rs".to_owned(), None),
+        ]
+    );
+    // a folder outside the repository gets no mark
+    let other = made(&["x"], &[]);
+    let mut out = all(other.path());
+    mark(&mut out.entries, other.path(), repo.path(), &st);
+    assert!(out.entries.iter().all(|e| e.git.is_none()));
+}
+
+fn told() -> (Tell, Receiver<PathBuf>) {
+    let (tx, rx) = channel();
+    let tx = std::sync::Mutex::new(tx);
+    let tell: Tell = Arc::new(move |d: &Path| {
+        annall::done(saman::lock(&tx).send(d.to_path_buf()), "tx send");
+    });
+    (tell, rx)
+}
+
+fn next(rx: &Receiver<PathBuf>, secs: u64) -> Option<PathBuf> {
+    rx.recv_timeout(Duration::from_secs(secs)).ok()
+}
+
+/// Classic `a_watch_relists_open_folders_only`: a name made in a watched folder is told once the burst settles; a
+/// change in a folder nobody watches is told never. The change in the shut folder comes first, so were it told, it would
+/// be the first thing heard.
+#[test]
+fn a_watch_tells_the_folders_it_watches_and_no_other() {
+    let dir = made(&[], &["open", "shut"]);
+    let (open, shut) = (dir.path().join("open"), dir.path().join("shut"));
+    let dirs = Dirs::default();
+    let (tell, got) = told();
+    dirs.set(1, open.clone(), true, &tell).unwrap();
+    eitri::fs::write(shut.join("hidden"), "x").unwrap();
+    eitri::fs::write(open.join("new"), "x").unwrap();
+    assert_eq!(next(&got, 10), Some(open.clone()));
+    std::fs::remove_file(open.join("new")).unwrap();
+    assert_eq!(next(&got, 5), Some(open), "a removal is told too");
+    dirs.gone(1);
+}
+
+/// A watch that is turned off tells no more; the other folder of the connection still does.
+#[test]
+fn a_folder_taken_off_the_watch_is_not_told() {
+    let dir = made(&[], &["a", "b"]);
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    let dirs = Dirs::default();
+    let (tell, got) = told();
+    dirs.set(1, a.clone(), true, &tell).unwrap();
+    dirs.set(1, b.clone(), true, &tell).unwrap();
+    dirs.set(1, a.clone(), false, &tell).unwrap();
+    eitri::fs::write(a.join("x"), "x").unwrap();
+    eitri::fs::write(b.join("y"), "y").unwrap();
+    assert_eq!(next(&got, 10), Some(b));
+    dirs.gone(1);
+}
+
+/// The lifecycle of a connection's watch, over every sequence of up to three steps (a folder watched or taken off, the
+/// connection gone): what is watched is what the steps say, the connection has a watch exactly while it watches a
+/// folder, and after `gone` it has none.
+#[test]
+fn the_watch_of_a_connection_follows_its_steps_and_ends_with_them() {
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        On(usize),
+        Off(usize),
+        Gone,
+    }
+    let dir = made(&[], &["a", "b"]);
+    let folders = [dir.path().join("a"), dir.path().join("b")];
+    let steps = [
+        Step::On(0),
+        Step::On(1),
+        Step::Off(0),
+        Step::Off(1),
+        Step::Gone,
+    ];
+    let (tell, _got) = told();
+    let mut sequences: Vec<Vec<Step>> = vec![vec![]];
+    for _ in 0..3 {
+        let longer: Vec<Vec<Step>> = sequences
+            .iter()
+            .flat_map(|s| {
+                steps.iter().map(move |x| {
+                    let mut n = s.clone();
+                    n.push(*x);
+                    n
+                })
+            })
+            .collect();
+        sequences.extend(longer);
+    }
+    sequences.sort_by_key(Vec::len);
+    sequences.dedup_by_key(|s| format!("{s:?}"));
+    for seq in sequences {
+        let dirs = Dirs::default();
+        let mut model: HashSet<PathBuf> = HashSet::new();
+        for step in &seq {
+            match *step {
+                Step::On(i) => {
+                    dirs.set(7, folders[i].clone(), true, &tell).unwrap();
+                    model.insert(folders[i].clone());
+                }
+                Step::Off(i) => {
+                    dirs.set(7, folders[i].clone(), false, &tell).unwrap();
+                    model.remove(&folders[i]);
+                }
+                Step::Gone => {
+                    dirs.gone(7);
+                    model.clear();
+                }
+            }
+            let mut have = dirs.watched(7);
+            have.sort();
+            let mut want: Vec<PathBuf> = model.iter().cloned().collect();
+            want.sort();
+            assert_eq!(have, want, "after {step:?} in {seq:?}");
+            assert_eq!(dirs.conns(), usize::from(!model.is_empty()), "{seq:?}");
+        }
+        dirs.gone(7);
+        assert_eq!(dirs.conns(), 0, "{seq:?}");
+    }
+}

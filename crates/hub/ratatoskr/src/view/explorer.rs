@@ -166,9 +166,15 @@ pub fn natural(a: &str, b: &str) -> Cmp {
 /// DIR's entries as (NAME, FOLDER), folders first, then in natural order; EXCLUDE's names left out. A link to a
 /// folder is a folder. A folder that cannot be read has none.
 pub fn read_folder(dir: &Path, exclude: &Exclude) -> Vec<(String, bool)> {
-    let mut out: Vec<(String, bool)> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
+    try_read_folder(dir, exclude).unwrap_or_default()
+}
+
+/// [`read_folder`], with the reason when DIR cannot be read (`explorer/list` tells it in place).
+pub(crate) fn try_read_folder(
+    dir: &Path,
+    exclude: &Exclude,
+) -> std::io::Result<Vec<(String, bool)>> {
+    let mut out: Vec<(String, bool)> = std::fs::read_dir(dir)?
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -184,7 +190,7 @@ pub fn read_folder(dir: &Path, exclude: &Exclude) -> Vec<(String, bool)> {
         })
         .collect();
     sort_folder(&mut out);
-    out
+    Ok(out)
 }
 
 /// Folders first, then natural order.
@@ -1317,6 +1323,8 @@ pub fn subscribe(f: &Front, c: &Caller, p: ExplorerParams) -> Result<ExplorerSta
     .map_err(|e| invalid("view", e.message()))?;
     Ok(ExplorerStarted { listing: id })
 }
+
+pub(crate) mod list;
 
 #[cfg(test)]
 mod tests;

@@ -1095,6 +1095,12 @@ impl Front {
                 };
                 Ok(json!(self.editors.ui_answered(s.conn, p.req, answer)))
             }
+            // the Explorer's listing of one folder, with its watch (crate::view::explorer::list)
+            Params::ExplorerList(p) => arm!(
+                crate::view::explorer::list::list(self, &caller, p)
+                    .await
+                    .map(|r| json!(r))
+            ),
             // the pair door: the editor's answers to pair-apply, pair-reconcile and pair-read (crate::pair::door)
             Params::PairAnswer(p) => Ok(json!(self.pair.answer(s.conn, p))),
             Params::PairReadAnswer(p) => Ok(json!(self.pair.read_answer(s.conn, p))),

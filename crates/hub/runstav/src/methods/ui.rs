@@ -1,6 +1,7 @@
 //! The agent API of the UI over the wire (docs/develop/ui.md, "The agent API"): an agent's `ui_call` tool reaches the
-//! editor that owns the panes. The hub sends the `ui-call` event to the oldest editor connection and waits for its
-//! `ui/answered`, as it does for `wheel-save`; with no editor, or no answer in time, the tool says so.
+//! editor that owns the panes. The hub sends the `ui-call` event to the editor that shows the agent's session (the
+//! connection that asked for its entries) and waits for that editor's `ui/answered`, as it does for `wheel-save`; with
+//! no such editor, or no answer in time, the tool says so.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
