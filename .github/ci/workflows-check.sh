@@ -76,10 +76,18 @@ actionlint=$(cd "$here" && mise which actionlint) && zizmor=$(cd "$here" && mise
 found=0
 finding() { echo "$1"; found=1; }
 
-# 1. actionlint (rc 1 is a finding, other nonzero is a tool error)
-"$actionlint" -config-file "$root/.github/actionlint.yaml" -format '{{range $e := .}}actionlint: {{$e.Filepath}}:{{$e.Line}}: {{$e.Message}}
-{{end}}' "${files[@]}" > "$work/actionlint.out" 2> "$work/actionlint.err"
-rc=$?
+# 1. actionlint reads workflows only, not action.yml files (zizmor reads both) (rc 1 is a finding, other nonzero is a tool error)
+wfs=()
+for f in "${files[@]}"; do
+  case "$(basename "$f")" in action.yml|action.yaml) ;; *) wfs+=("$f") ;; esac
+done
+rc=0
+if [ ${#wfs[@]} -gt 0 ]; then
+  "$actionlint" -config-file "$root/.github/actionlint.yaml" -format '{{range $e := .}}actionlint: {{$e.Filepath}}:{{$e.Line}}: {{$e.Message}}
+{{end}}' "${wfs[@]}" > "$work/actionlint.out" 2> "$work/actionlint.err"
+  rc=$?
+else : > "$work/actionlint.out"; : > "$work/actionlint.err"
+fi
 if [ $rc -gt 1 ]; then cat "$work/actionlint.err" >&2; echo "workflows-check: actionlint failed (rc $rc)" >&2; exit 2; fi
 if [ -s "$work/actionlint.out" ]; then cat "$work/actionlint.out"; found=1; fi
 
