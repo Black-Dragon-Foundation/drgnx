@@ -103,7 +103,7 @@ fn shown_only_while_there_is_no_project() {
         // a project opens: the page is gone
         assert!(p.w.sync(&mut p.e, true, ""));
         let s = p.w.state(&mut p.e);
-        assert!(!s.shown, "{s:?}");
+        assert!(!s.shown, "the page shows over a project");
         let t = p.text();
         assert!(!t.contains("Open a project to start."), "{t}");
         // the same inputs change nothing
@@ -124,9 +124,12 @@ fn rows_have_keys_and_a_gone_folder_says_so() {
         p.w.set_recent(roots(&refs), gone);
         p.w.sync(&mut p.e, false, "");
         let rows: Vec<Recent> = p.w.rows(&mut p.e).into_iter().map(|(_, r)| r).collect();
-        let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
+        let keys: Vec<&str> = rows.iter().map(|r| r.chord.as_str()).collect();
         assert_eq!(keys, ["1", "2", "3", "4", "5", "6", "7", "8", "9", ""]);
-        assert!(rows[1].missing && !rows[0].missing, "{rows:?}");
+        assert!(
+            rows[1].missing && !rows[0].missing,
+            "only the second is gone"
+        );
         assert!(p.text().contains("Folder not found"));
     })
     .unwrap();

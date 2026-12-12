@@ -18,7 +18,7 @@ use straumr::{Cursor, Delivery};
 use tafl::{Engine, Formula, InstanceKey, Obj, Origin, Stage, State};
 
 #[cfg(test)]
-mod tests;
+mod controls_tests;
 use tidindi::{DedupTag, Life, Notice, Notices};
 
 /// How long the hub has to answer a read or a control.
@@ -42,25 +42,49 @@ tafl::model! {
 }
 
 /// The words for why an index waits: one for each [`PauseWhy`], so a new reason cannot go unsaid.
-pub fn why_words(_why: PauseWhy) -> &'static str {
-    // STUB: the words are not written yet
-    ""
+pub fn why_words(why: PauseWhy) -> &'static str {
+    match why {
+        PauseWhy::User => "You paused the index.",
+        PauseWhy::Battery => "The index waits while the machine is on battery.",
+        PauseWhy::Load => "The index waits while the machine is busy.",
+        PauseWhy::DiskFloor => "The index waits because the disk is almost full.",
+        PauseWhy::NoEmbedder => "The index waits because no embedder answers.",
+        PauseWhy::Engine => "The index waits for the local engine.",
+        PauseWhy::Failed => "The last pass failed; the index tries again when due.",
+        PauseWhy::StoreSlow => "The index waits because a store's disk is slow.",
+    }
 }
 
 impl Controls {
     /// What the document shows for READ (none: no state has been read).
-    pub fn of(_read: Option<&View>) -> Controls {
-        // STUB: nothing is shown yet
+    pub fn of(read: Option<&View>) -> Controls {
+        let Some(v) = read else {
+            return Controls {
+                state: "none".into(),
+                reason: String::new(),
+                detail: String::new(),
+                files: 0,
+                chunks: 0,
+                can_pause: false,
+                can_resume: false,
+                can_stop: false,
+                can_delete: false,
+            };
+        };
+        let (reason, detail) = match &v.state {
+            IndexState::Paused { why, text } => (why_words(*why).to_owned(), text.clone()),
+            _ => (String::new(), String::new()),
+        };
         Controls {
-            state: String::new(),
-            reason: String::new(),
-            detail: String::new(),
-            files: 0,
-            chunks: 0,
-            can_pause: false,
-            can_resume: false,
-            can_stop: false,
-            can_delete: false,
+            state: v.state.name().into(),
+            reason,
+            detail,
+            files: v.files,
+            chunks: v.chunks,
+            can_pause: matches!(v.state, IndexState::Idle | IndexState::Running),
+            can_resume: matches!(v.state, IndexState::Paused { .. } | IndexState::Stopped),
+            can_stop: !matches!(v.state, IndexState::Stopped),
+            can_delete: true,
         }
     }
 }

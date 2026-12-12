@@ -28,7 +28,7 @@ tafl::model! {
         /// The folder that holds it.
         pub dir: String,
         /// The key that opens it while the page has the focus (`1` to `9`), empty for the rest.
-        pub key: String,
+        pub chord: String,
         /// The folder is gone: the row stays, and says so.
         pub missing: bool,
     }
@@ -63,7 +63,7 @@ impl mynd::Present for Recent {
             })
             .style(mynd::Style::Subtle)
             .colour(T::Muted);
-            ui.text(move |r| it.key(r)).style(mynd::Style::Subtle);
+            ui.text(move |r| it.chord(r)).style(mynd::Style::Subtle);
             // a folder that is gone can be taken out of the list: the X
             ui.when(
                 move |r| it.missing(r),
@@ -112,7 +112,7 @@ fn rows_of(roots: &[PathBuf], gone: &[bool]) -> Vec<Recent> {
                 .parent()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            key: if i < KEYS {
+            chord: if i < KEYS {
                 (i + 1).to_string()
             } else {
                 String::new()

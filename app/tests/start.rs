@@ -34,11 +34,21 @@ fn folder(b: &saman::Blocking, dir: &Path, name: &str) -> PathBuf {
 }
 
 /// An app whose hub is not there, with the recent projects ROOTS (the newest last given: each is remembered in turn).
-fn app_with(b: &saman::Blocking, rt: &saman::Executor, dir: &Path, roots: &[&PathBuf]) -> App {
+fn app_with(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    dir: &Path,
+    roots: &[&PathBuf],
+    removed: &[&PathBuf],
+) -> App {
     let files = Files::in_dir(dir);
     let list = Recent::at(files.recent.clone());
     for r in roots {
         list.remember(b, r).unwrap();
+    }
+    // folders that are gone before the editor starts
+    for r in removed {
+        eitri::fs::remove_dir_all(b, r).unwrap();
     }
     let pool = rt.handle();
     let hub = erindi::Hub::open_at(dir.join("none.sock"), erindi::Opts::default(), &pool);
@@ -52,7 +62,7 @@ fn with_no_hub_the_start_page_still_opens_a_folder(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
-    let mut app = app_with(b, &rt, dir.path(), &[&one, &two]);
+    let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[]);
     // the page shows the recent projects the file holds, the newest first, and no project is open
     assert!(app.project().is_none());
     assert!(app.start_state().shown);
@@ -76,8 +86,7 @@ fn a_gone_folder_stays_listed_and_opening_the_start_action_asks_for_a_folder(b) 
     let dir = tempfile::tempdir().unwrap();
     let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
     // `two` is the newest; its folder is removed before the editor starts
-    eitri::fs::remove_dir_all(b, &two).unwrap();
-    let mut app = app_with(b, &rt, dir.path(), &[&one, &two]);
+    let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[&two]);
     let rows: Vec<(String, bool)> = app
         .start_rows()
         .into_iter()
@@ -95,7 +104,7 @@ fn a_gone_folder_stays_listed_and_opening_the_start_action_asks_for_a_folder(b) 
     let rows: Vec<String> = app.start_rows().into_iter().map(|(_, r)| r.name).collect();
     assert_eq!(rows, ["one"]);
     let kept = Recent::at(Files::in_dir(dir.path()).recent.clone()).list(b).unwrap();
-    assert_eq!(kept, [one.clone()]);
+    assert_eq!(kept, vec![one.clone()]);
     // the Start column's action asks for a folder, though no Explorer is made yet
     app.press(W, "file.open-folder", None);
     assert_eq!(app.take_file_intents(), vec![drgnx::explorer::Intent::OpenFolder]);
