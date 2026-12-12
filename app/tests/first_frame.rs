@@ -125,7 +125,8 @@ fn an_unchanged_window_commits_no_frame() {
         let mut app = shown(b, (1440, 900));
         assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
         assert!(app.commit(b).is_none());
-        // the next real change (the title: a project opens) damages its own bounds, not the whole window
+        // the next real change (a project opens) damages its own bounds, not the whole window: the title, and the left
+        // dock, which shows the project's Explorer
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
@@ -137,10 +138,15 @@ fn an_unchanged_window_commits_no_frame() {
             .metric(Token::TitleH)
             .to_px(&Scale::default())
             .0;
+        let dock = app.cards(W)[0];
+        let (dock_x, dock_w) = (dock.x.0 as i32, dock.w.0 as i32);
         for r in damage {
+            let in_title = r.y >= 0 && r.y + r.h <= title_h && r.area() < 1440 * title_h as u64;
+            let in_dock =
+                r.x >= dock_x && r.x + r.w <= dock_x + dock_w && r.area() < (dock_w as u64) * 900;
             assert!(
-                r.y >= 0 && r.y + r.h <= title_h && r.area() < 1440 * title_h as u64,
-                "damage {r:?} is outside the title row"
+                in_title || in_dock,
+                "damage {r:?} is outside the title row and the left dock {dock:?}"
             );
         }
     })
