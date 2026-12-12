@@ -60,6 +60,11 @@ tafl::model! {
         pub open: bool,
         /// The git mark's name (`modified`, …), or none.
         pub git: String,
+        /// The row's end slots, drawn empty until their source exists (each has an owner in the plan's Task 19 owed rows):
+        /// the agents in the folder (`C R +4`), the error count, and the age of the git letter.
+        pub agents: String,
+        pub errors: u32,
+        pub git_age: String,
     }
 }
 
@@ -76,10 +81,30 @@ impl File {
             kind: kind.to_owned(),
             open: false,
             git: String::new(),
+            agents: String::new(),
+            errors: 0,
+            git_age: String::new(),
         }
     }
 
-    /// The row's text: indent, chevron, name, git letter.
+    /// The row's end column: the agents, the error count, the git letter and its age, each after the name in this order.
+    /// An empty slot adds nothing, so a row without a source's data is the row it was.
+    fn end(&self) -> String {
+        let mut end = String::new();
+        if !self.agents.is_empty() {
+            end.push_str(&format!("  {}", self.agents));
+        }
+        if self.errors > 0 {
+            end.push_str(&format!("  !{}", self.errors));
+        }
+        end.push_str(mark_letter(&self.git));
+        if !self.git_age.is_empty() && !self.git.is_empty() {
+            end.push_str(&format!(" {}", self.git_age));
+        }
+        end
+    }
+
+    /// The row's text: indent, chevron, name, end column.
     pub fn line(&self) -> String {
         let indent = "  ".repeat(self.depth as usize);
         match self.kind.as_str() {
@@ -87,10 +112,10 @@ impl File {
                 "{indent}{} {}{}",
                 if self.open { "v" } else { ">" },
                 self.name,
-                mark_letter(&self.git)
+                self.end()
             ),
             "note" => format!("{indent}  {}", self.name),
-            _ => format!("{indent}  {}{}", self.name, mark_letter(&self.git)),
+            _ => format!("{indent}  {}{}", self.name, self.end()),
         }
     }
 }

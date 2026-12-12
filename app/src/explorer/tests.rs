@@ -264,6 +264,26 @@ fn git_marks_show_on_rows_and_a_folder_takes_its_own() {
     assert_eq!(f.lines(), ["> d  A", "  m.rs  M"]);
 }
 
+#[test]
+fn an_empty_end_slot_does_not_shift_the_row() {
+    let mut f = Fix::new(&[("a.rs", false)]);
+    let mut row = f.x.shown(&mut f.e)[0].clone();
+    row.git = "modified".into();
+    let bare = row.line();
+    assert_eq!(bare, "  a.rs  M");
+    // the slots are empty: the row is the row it was; a filled slot only adds after the name
+    assert_eq!(
+        (row.agents.as_str(), row.errors, row.git_age.as_str()),
+        ("", 0, "")
+    );
+    row.agents = "C R".into();
+    row.errors = 2;
+    row.git_age = "2m".into();
+    let full = row.line();
+    assert!(full.starts_with("  a.rs"), "{full}");
+    assert_eq!(full, "  a.rs  C R  !2  M 2m");
+}
+
 /// Every sequence of up to three steps leaves the Explorer in a state that holds its rules: each open or kept folder has
 /// a state (and nothing else has one), no folder is open and kept at once, and no more than [`KEPT`] are kept.
 #[test]
