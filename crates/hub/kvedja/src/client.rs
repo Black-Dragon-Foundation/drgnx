@@ -32,6 +32,18 @@ const GAVE_UP: &str = "Gave up waiting for the hub's answer.";
 /// hub may be busy, and is not judged by that), [`villa::Kind::Unavailable`] when the hub closed the connection (the
 /// kernel's word that it is gone), [`villa::Kind::Io`] for a failed read.
 pub(crate) fn read_line(r: &mut BufReader<UnixStream>, deadline: Instant) -> villa::Result<String> {
+    let mut line = String::new();
+    read_more(r, deadline, &mut line)?;
+    Ok(line)
+}
+
+/// [`read_line`] into LINE: what a wait that ran out had read so far stays in LINE, so the next wait goes on from there
+/// (a line that arrives in pieces is never cut by a slice of the wait).
+fn read_more(
+    r: &mut BufReader<UnixStream>,
+    deadline: Instant,
+    line: &mut String,
+) -> villa::Result<()> {
     use std::io::Read;
     let left = deadline.saturating_duration_since(eykt::clock::real_now());
     if left.is_zero() {
@@ -40,10 +52,9 @@ pub(crate) fn read_line(r: &mut BufReader<UnixStream>, deadline: Instant) -> vil
     r.get_ref()
         .set_read_timeout(Some(left))
         .map_err(|e| villa::Error::io(e.to_string()))?;
-    let mut line = String::new();
-    match r.by_ref().take(MAX_LINE).read_line(&mut line) {
+    match r.by_ref().take(MAX_LINE).read_line(line) {
         Ok(0) => Err(villa::Error::unavailable("the hub closed the connection")),
-        Ok(_) => Ok(line),
+        Ok(_) => Ok(()),
         Err(e)
             if matches!(
                 e.kind(),
@@ -66,15 +77,17 @@ pub(crate) fn read_line_within(
 ) -> villa::Result<String> {
     let step = (within / 20).clamp(Duration::from_millis(5), Duration::from_millis(250));
     let mut budget = stund::Budget::new(within, step);
+    let mut line = String::new();
     loop {
-        match read_line(r, eykt::clock::real_now() + step) {
+        match read_more(r, eykt::clock::real_now() + step, &mut line) {
+            Ok(()) => return Ok(line),
             Err(e) if e.kind() == villa::Kind::Timeout => {
                 if budget.look(stund::real::instant(), true).is_zero() {
                     let why = budget.over().map(|o| o.to_string()).unwrap_or_default();
                     return Err(villa::Error::timeout(GAVE_UP).with_detail(why));
                 }
             }
-            other => return other,
+            Err(e) => return Err(e),
         }
     }
 }
@@ -97,18 +110,22 @@ impl Wait<'_> {
     fn line(&mut self, r: &mut BufReader<UnixStream>) -> villa::Result<String> {
         match self {
             Wait::Until(deadline) => read_line(r, *deadline),
-            Wait::While { slice, alive } => loop {
-                match read_line(r, eykt::clock::real_now() + *slice) {
-                    Err(e) if e.kind() == villa::Kind::Timeout => {
-                        if !alive() {
-                            return Err(villa::Error::unavailable(
-                                "the hub does not answer and nothing listens on its control socket",
-                            ));
+            Wait::While { slice, alive } => {
+                let mut line = String::new();
+                loop {
+                    match read_more(r, eykt::clock::real_now() + *slice, &mut line) {
+                        Ok(()) => return Ok(line),
+                        Err(e) if e.kind() == villa::Kind::Timeout => {
+                            if !alive() {
+                                return Err(villa::Error::unavailable(
+                                    "the hub does not answer and nothing listens on its control socket",
+                                ));
+                            }
                         }
+                        Err(e) => return Err(e),
                     }
-                    other => return other,
                 }
-            },
+            }
         }
     }
 }
