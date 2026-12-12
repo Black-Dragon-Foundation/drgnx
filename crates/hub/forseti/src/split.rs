@@ -220,9 +220,19 @@ pub fn after_isolate(v: &Verdict) -> Isolated {
 /// The rows of LISTED that have no result in DONE, in listing order: what a lost attempt's requeue runs, so rows
 /// already done are never run again and none is dropped.
 pub fn remaining_rows(listed: &[String], done: &[RowResult]) -> Vec<String> {
+    remaining_by(listed, done.iter().map(|d| &d.row))
+}
+
+/// The members of LISTED that DONE does not name, in listing order. DONE is hashed once, so the work is linear in both
+/// lists: a suite of 10,000 rows with 10,000 results is 20,000 steps, never `listed × done`.
+fn remaining_by<'a, K: std::hash::Hash + Eq + Clone + 'a>(
+    listed: &[K],
+    done: impl Iterator<Item = &'a K>,
+) -> Vec<K> {
+    let done: std::collections::HashSet<&K> = done.collect();
     listed
         .iter()
-        .filter(|r| !done.iter().any(|d| &d.row == *r))
+        .filter(|r| !done.contains(r))
         .cloned()
         .collect()
 }
@@ -403,6 +413,51 @@ mod tests {
             },
         ];
         assert_eq!(remaining_rows(&listed, &done), s(&["t0", "t2", "t4"]));
+    }
+
+    /// A row name that counts how often it is hashed and compared.
+    #[derive(Clone, Debug)]
+    struct Counted(usize);
+
+    thread_local! {
+        static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            STEPS.with(|s| s.set(s.get() + 1));
+            self.0 == other.0
+        }
+    }
+
+    impl Eq for Counted {}
+
+    impl std::hash::Hash for Counted {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            STEPS.with(|s| s.set(s.get() + 1));
+            self.0.hash(state);
+        }
+    }
+
+    // [D] pure (the switch proof run of 2026-12-12: a suite of 9,455 rows took seconds on the queue's owner thread to find
+    // the rows with no result): the work of the requeue plan counts steps, never a clock, and is linear in the rows
+    #[test]
+    fn a_requeue_plan_does_work_linear_in_the_rows() {
+        let steps_for = |n: usize| {
+            let listed: Vec<Counted> = (0..n).map(Counted).collect();
+            // every second row has a result
+            let done: Vec<Counted> = (0..n).filter(|i| i % 2 == 0).map(Counted).collect();
+            STEPS.with(|s| s.set(0));
+            let rest = remaining_by(&listed, done.iter());
+            assert_eq!(rest.len(), n / 2);
+            STEPS.with(std::cell::Cell::get)
+        };
+        let (small, big) = (steps_for(500), steps_for(2000));
+        assert!(
+            big <= small * 5,
+            "four times the rows took {big} steps against {small}: not linear"
+        );
+        assert!(big <= 4 * 2000 + 100, "{big} steps for 2000 rows");
     }
 
     proptest! {

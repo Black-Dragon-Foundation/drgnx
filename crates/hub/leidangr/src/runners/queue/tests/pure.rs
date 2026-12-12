@@ -423,6 +423,74 @@ fn an_offer_caps_the_time_box_at_three_p95() {
     .unwrap();
 }
 
+// [D] pure (the switch proof run of 2026-12-12: a doctest stage that compiled was stopped at 57 s, three times its warm
+// runs' 19 s): an offer is never known warm, so the box reads the runs that began cold; warm runs alone leave the pack's
+#[test]
+fn a_cold_start_is_not_boxed_by_the_warm_runs() {
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            let mut spec = blank_spec("x1");
+            spec.timeout_s = 3600;
+            let warm = |wall: f64| {
+                json!({"verdict": "Pass", "wall_s": wall, "cpu_s": 1.0, "mem_peak_mib": 100, "warm": true})
+            };
+            let cold = |wall: f64| {
+                json!({"verdict": "Pass", "wall_s": wall, "cpu_s": 1.0, "mem_peak_mib": 100, "warm": false})
+            };
+            q.hand(move |_, q, st| {
+                q.record_run(st, &spec, "r1", &warm(19.0), 10);
+                q.record_run(st, &spec, "r1", &warm(19.0), 20);
+                assert_eq!(st.timeout_on(&spec, "r1"), 3600, "warm runs alone");
+                q.record_run(st, &spec, "r1", &cold(240.0), 30);
+                assert_eq!(st.timeout_on(&spec, "r1"), 720, "three times the cold run");
+            });
+        })
+        .unwrap();
+    })
+    .unwrap();
+}
+
+// [D] pure (the owner's diagnostics, a proof run of 2026-12-12 stalled it and nothing named the message): what the owner
+// spent on each kind of message is in the stall dump's lines: a runner's frame under its `t` word, an ask as `ask`
+#[test]
+fn the_owner_says_what_it_spent_on_each_kind_of_message() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            let r = JobRef {
+                job: "x1".into(),
+                attempt: 1,
+                nonce: Nonce([1; 16]),
+            };
+            let link = link_of(&q, "r1");
+            for i in 0..3 {
+                q.send_link(LinkEvent::Frame {
+                    runner: "r1".into(),
+                    link,
+                    frame: Frame::Row {
+                        r: r.clone(),
+                        name: format!("t{i}"),
+                        verdict: "pass".into(),
+                    },
+                })
+                .await;
+            }
+            // a setup after them: the owner has handled the three frames
+            q.core(|_| ());
+            let text = q.owner_kinds();
+            assert!(text.starts_with("in hand: "), "{text}");
+            assert!(text.contains("\nrow: 3 messages, "), "{text}");
+            assert!(text.contains("\nsetup: "), "{text}");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (a cgroup tree in a folder, as `slices.rs`'s rows): a job here counts what its slice uses (design §0.3
 // R2, C1): `memory.current` 3 GiB less 0.5 GiB of page cache is 2,560 MiB, read at each tick
 #[cfg(target_os = "linux")]

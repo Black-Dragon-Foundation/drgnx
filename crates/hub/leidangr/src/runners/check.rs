@@ -2456,6 +2456,24 @@ run = ["true"]
             let mut seen = 0;
             // every fault, so one run shows them all
             let mut faults: Vec<String> = vec![];
+            // the plugin tests of brokkr and stjorn build WASM fixtures, which `drgnx-check.sh` gives the container by
+            // `wasm_steps` (the proof run of 2026-12-12: 30 tests failed in the runner): the stages have no network, so the
+            // image has the target, and the offline crates (`deps-cargo`) hold the dependencies of every workspace of its
+            // own below the tree (the fixtures' and the template's lockfiles)
+            if !include_str!("../../../../../test/container/mise.toml").contains("wasm32-wasip2") {
+                faults.push(
+                    "the toolchain image (test/container/mise.toml) lacks the wasm32-wasip2 target the plugin tests build for"
+                        .into(),
+                );
+            }
+            let cargo_preset = include_str!("../../../vordr/presets/cargo.toml");
+            if !(cargo_preset.contains("**/Cargo.lock") && cargo_preset.contains("--sync")) {
+                faults.push(
+                    "the cargo preset's `deps-cargo` vendors the root lockfile alone: the plugin fixtures' own workspaces \
+                     (crates/hub/plugins/*/Cargo.lock) would resolve against the network, which a stage has not"
+                        .into(),
+                );
+            }
             for role in [Role::Author, Role::Gate] {
                 let planned = plan_with(b, &f, role, false, "stamp", &names).unwrap();
                 for pl in &planned {
@@ -2468,6 +2486,17 @@ run = ["true"]
                             "stage {} ({role:?}): the runner refuses it: {why}",
                             pl.stage
                         ));
+                    }
+                    // the conformance rows start the binaries of the workspace beside the hub (`drgnx-term` for the `term/*`
+                    // rows): `drgnx-check.sh` builds all of it, and so must the stage
+                    if pl.stage == "conformance" {
+                        let script = pl.argv.join(" ");
+                        if !(script.contains("cargo build") && script.contains("--workspace")) {
+                            faults.push(format!(
+                                "stage conformance ({role:?}) builds a subset of the workspace: the rows start \
+                                 `drgnx-term` and the other binaries beside the hub, so it builds `--workspace`"
+                            ));
+                        }
                     }
                     if d.report.is_some() && pl.job.kind != "test" {
                         faults.push(format!(
@@ -2485,6 +2514,17 @@ run = ["true"]
                         let Some(build) = &spec.derived.build else {
                             continue;
                         };
+                        // (the proof run of 2026-12-12: `from = "{build}"` is a folder of that name, and `paths = ["."]`
+                        // matches no file: the artifact was empty, and no stage found its grammars)
+                        if let Some(k) = &build.keep
+                            && (k.from.contains('{') || k.paths.iter().any(|p| p == "."))
+                        {
+                            faults.push(format!(
+                                "artifact {} ({role:?}): its keep {k:?} keeps no file; `from` is a folder of the build \
+                                 (\".\" is all of it) and `paths` are globs of files (\"**\" is all of them)",
+                                u.name
+                            ));
+                        }
                         if build.kind == "image" || build.steps.is_empty() {
                             continue;
                         }

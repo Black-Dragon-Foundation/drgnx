@@ -153,7 +153,7 @@ pub fn parts() -> Vec<Part> {
         Part::flagged("runners queue: owner thread", &BUSY[2], |_b| {
             match queue() {
                 None => "no runners queue yet".to_string(),
-                Some(q) => owner_text(&q.owner_report()),
+                Some(q) => format!("{}\n{}", owner_text(&q.owner_report()), q.owner_kinds()),
             }
         }),
         Part::flagged("runners queue: last frames", &BUSY[3], |_b| match queue() {

@@ -101,6 +101,12 @@ pub fn keep(b: &saman::Blocking, build: &Path, k: &Keep, out: &Path) -> villa::R
             }
         }
     }
+    if n == 0 {
+        return Err(villa::Error::invalid(format!(
+            "`keep` copied no file: `from` ({:?}) is a folder of the build (\".\" is all of it) and `paths` ({:?}) are globs of its files (\"**\" is all of them)",
+            k.from, k.paths
+        )));
+    }
     Ok(n)
 }
 
@@ -235,6 +241,41 @@ mod tests {
         assert!(container_argv(&[step(&["make", "{nope}"])], &ctx()).is_err());
         assert!(container_argv(&[], &ctx()).is_err());
         assert!(container_argv(&[vec![]], &ctx()).is_err());
+    }
+
+    // [D] tmpfs root (the switch proof run of 2026-12-12: the `hub-grammars` artifact kept `paths = ["."]` of a folder named
+    // `{build}`, no file matched, and the build passed with an empty artifact that every later stage then read as "no
+    // grammar"): a `keep` that copies no file is a fault of the entry, not an empty artifact
+    #[test]
+    fn a_keep_that_copies_nothing_fails_the_build() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let build = t.path().join("build");
+            let p = build.join("key/drgnx.lock.eld");
+            eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+            eitri::replace_file(b, std::path::Path::new(&p), b"lock").unwrap();
+            let out = t.path().join("out");
+            eitri::fs::create_dir(b, &out).unwrap();
+            for (from, paths) in [
+                (".", ["."]),
+                ("{build}", ["**"]),
+                ("missing", ["**"]),
+                (".", ["*.txt"]),
+            ] {
+                let k = Keep {
+                    from: from.into(),
+                    paths: paths.iter().map(|p| p.to_string()).collect(),
+                };
+                let got = keep(b, &build, &k, &out);
+                assert!(got.is_err(), "{k:?} copied {got:?}");
+            }
+            let all = Keep {
+                from: ".".into(),
+                paths: vec!["**".into()],
+            };
+            assert_eq!(keep(b, &build, &all, &out).unwrap(), 1);
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root

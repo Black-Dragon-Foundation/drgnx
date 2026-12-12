@@ -47,12 +47,12 @@ unit = "suite"
 # path where the stage sees the folder) replaces the crates.io source with the vendored one.
 [fetch]
 shape = "vendor"
-pins = ["Cargo.lock", "**/Cargo.toml"]
+pins = ["**/Cargo.lock", "**/Cargo.toml"]
 config = [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]
 # cargo reads which targets a package has from its files: they must exist, and need no content
 tree = ["**/src/lib.rs", "**/src/main.rs", "**/build.rs", "**/src/bin/*.rs"]
 hosts = ["index.crates.io:443", "static.crates.io:443"]
-steps = [["sh", "-c", 'CARGO_HOME="$0/.home" cargo vendor --locked --versioned-dirs "$0/vendor" > "$0/vendor-config.toml" && rm -r "$0/.home"', "{out}"]]
+steps = [["sh", "-c", 'syncs=""; for l in $(find . -mindepth 2 -name Cargo.lock -not -path "./target/*"); do syncs="$syncs --sync $(dirname "$l")/Cargo.toml"; done; CARGO_HOME="$0/.home" cargo vendor --locked --versioned-dirs $syncs "$0/vendor" > "$0/vendor-config.toml" && rm -r "$0/.home"', "{out}"]]
 use = { mode = "cow" }
 use-env = { CARGO_HOME = "{art}", CARGO_NET_OFFLINE = "true" }
 prepare = [["sh", "-c", 'sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml"', "{art}"]]

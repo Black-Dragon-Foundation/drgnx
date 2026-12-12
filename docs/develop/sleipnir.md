@@ -199,7 +199,8 @@ own load). Linux's platform answers none and keeps PSI (`the_platforms_pressure_
 `linux::podman::argv(req, caps, runner_args)` is the one builder of a `podman run` line, used by the hub's own container
 jobs (`exec/container.rs` calls it with `RunnerArgs::local(owner_tag)`) and by the runners. It is pure and builds on every
 target, so a hub on macOS uses it too. Fixed for every job: `--rm`, `--pull=never`, `--userns=keep-id`,
-`--cap-drop=all`, `--security-opt=no-new-privileges`, `--read-only`, `--tmpfs /tmp`, the pids, memory and CPU limits,
+`--cap-drop=all`, `--security-opt=no-new-privileges`, `--read-only`, `--tmpfs /tmp`, the pids, memory and CPU limits
+(the pids limit is one per MiB of the memory cap, at least 512: `podman::pids_for`),
 `--memory-swap` equal to `--memory`, `--oom-score-adj=1000`, `--cgroup-conf=memory.oom.group=1`, `--network=none`, a
 digest-pinned image from the allow-list, and the command after the image, where podman reads no options. Every job container
 carries its owner's labels (`drgnx.owner=<tag>` on a hub, `drgnx.runner=<hub id>` on a runner, and `drgnx.job=<id>`), so
@@ -829,7 +830,8 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   side; the target answers it with `imported` and an error ("cancelled"), which is what ends a stopped copy at the hub.
 - **`command`** (`artifact::command`): the steps run in order in one container job whose `{out}` is the part folder; a
   non-zero step stops the rest and nothing is committed. `keep = { from, paths }` copies only matching regular files
-  (no `..`, no absolute path). The job's verdict decides: `Platform::artifact_done` commits on a pass and drops the
+  (no `..`, no absolute path); `from` is a folder of the build (`"."` is all of it) and `paths` are globs of its files
+  (`"**"` is all of them). A `keep` that copies no file fails the build: an empty artifact is a fault of the entry. The job's verdict decides: `Platform::artifact_done` commits on a pass and drops the
   part otherwise (a commit that fails turns a pass into `infra: artifact`).
 - **`image`** (`artifact::image`): the key is `image_key` over CI's tag rule (`image_tag`, a port of
   `test/container/image-tag.sh`, proven equal by a test that runs the script) and the entry's `tag-inputs` files. The hub
