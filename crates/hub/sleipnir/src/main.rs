@@ -193,10 +193,9 @@ fn serve(b: &saman::Blocking, args: &[&str]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            ExitCode::from(
-                sleipnir::serve::run(b, cfg, std::io::stdin(), annall::raw_out()).clamp(0, 255)
-                    as u8,
-            )
+            let code = sleipnir::serve::run(b, cfg, std::io::stdin(), annall::raw_out());
+            // the log's worker writes what is queued before the process ends
+            annall::ended(b, code.clamp(0, 255) as u8)
         }
         Err(e) => {
             annall::eline!("sleipnir serve: {e}\n{USAGE}");

@@ -27,7 +27,7 @@ conformance = "crates/owner/tests/conformance.rs"
 id = "logging"
 owner = "owner"
 lints = ["print_stdout"]
-scan = ["no-print", "no-subscriber-init"]
+scan = ["no-print", "no-subscriber-init", "no-bare-exit"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]

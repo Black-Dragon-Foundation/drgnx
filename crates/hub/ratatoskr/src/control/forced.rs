@@ -84,6 +84,5 @@ pub fn end(b: &saman::Blocking, drains: &[Drain], restart: bool, log: &super::Lo
     // what was said is written before the process ends: the control log thread has passed every line on, and the file's
     // worker has written them (both waits are for their events; their bound only holds a disk that does not answer)
     log.drain(b);
-    annall::daily::flush(b);
-    std::process::exit(if restart { 75 } else { 0 });
+    annall::end(b, if restart { 75 } else { 0 });
 }

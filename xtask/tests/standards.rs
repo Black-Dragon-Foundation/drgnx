@@ -1462,6 +1462,25 @@ fn a_subscriber_is_set_up_only_by_annall() {
     .unwrap();
 }
 
+/// A binary that starts the log ends its process through `annall::end`, which writes the queued lines first: a bare
+/// `std::process::exit` (also through a `use` name) in a crate that starts the log is refused, and in a crate that
+/// does not, it is not.
+#[test]
+fn a_crate_that_starts_the_log_ends_only_through_annall() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let found = lines(&out, "crates/bad/src/exit.rs", "[logging/no-bare-exit]");
+        let at: Vec<&str> = found.iter().filter_map(|l| l.split(':').nth(1)).collect();
+        assert_eq!(at, ["6", "11"], "{out}");
+        assert!(
+            lines(&out, "crates/app/src/exit.rs", "no-bare-exit").is_empty(),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn calendar_arithmetic_is_stunds() {
     saman::entry(|b| {

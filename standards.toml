@@ -127,7 +127,7 @@ id = "logging"
 owner = "annall"
 clippy = ["std::io::stdout", "std::io::stderr"]
 lints = ["print_stdout", "print_stderr", "dbg_macro"]
-scan = ["no-print", "no-subscriber-init"]
+scan = ["no-print", "no-subscriber-init", "no-bare-exit"]
 conformance = "crates/std/annall/tests/conformance.rs"
 
 [[standard]]

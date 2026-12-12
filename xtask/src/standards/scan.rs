@@ -31,6 +31,8 @@ pub struct Rules {
     /// The names of the crate's helpers that give back a `MutexGuard` (`no-guard-across-token`): a guard made by one of
     /// them is held as a guard of `saman::lock` is.
     pub guard_helpers: std::collections::BTreeSet<String>,
+    /// Whether the crate starts the process's log (`no-bare-exit`).
+    pub starts_log: bool,
     pub ui: bool,
     pub reactive: bool,
 }
@@ -894,6 +896,35 @@ pub fn guard_helpers(file: &syn::File) -> Vec<String> {
     found.0
 }
 
+/// annall's functions that start the process's log.
+const LOG_STARTS: &[&str] = &[
+    "annall::init",
+    "annall::daily::init",
+    "annall::daily::init_named",
+];
+
+/// Whether FILE calls one of annall's functions that start the process's log (`no-bare-exit`), by any name a `use`
+/// gives it.
+pub fn starts_log(file: &syn::File) -> bool {
+    struct Starts<'a>(&'a Aliases, bool);
+    impl<'ast> Visit<'ast> for Starts<'_> {
+        fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+            if let Expr::Path(p) = &*c.func {
+                let named = self.0.resolve(&segments(&p.path));
+                self.1 |= named
+                    .iter()
+                    .any(|full| LOG_STARTS.contains(&full.join("::").as_str()));
+            }
+            visit::visit_expr_call(self, c);
+        }
+    }
+    let mut aliases = Aliases::default();
+    aliases.collect(file);
+    let mut v = Starts(&aliases, false);
+    v.visit_file(file);
+    v.1
+}
+
 /// Whether E is one of TOKENS (the token's names in scope), as it is passed: `b`, `&b`, `&*b`.
 fn passes_token(e: &Expr, tokens: &[String]) -> bool {
     match e {
@@ -1302,6 +1333,21 @@ impl Scanner<'_> {
                     &id,
                     "no-subscriber-init",
                     format!("`{joined}` sets up logging: the one subscriber is annall's"),
+                );
+                return;
+            }
+            // `no-bare-exit`: a process that started the log ends through `annall::end`, which writes the queued
+            // lines first
+            if self.rules.starts_log
+                && joined == "std::process::exit"
+                && let Some(id) = self.rule("no-bare-exit")
+            {
+                self.hit(
+                    path.span(),
+                    &id,
+                    "no-bare-exit",
+                    "`std::process::exit` in a crate that starts the log loses the queued lines: end through `annall::end`"
+                        .into(),
                 );
                 return;
             }

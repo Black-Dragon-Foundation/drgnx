@@ -5,19 +5,19 @@
 //! `DRGNX_TERM_LOG` (error, warn, info, debug or trace; default info) and never carry the program's bytes.
 
 #[cfg(not(feature = "ghostty"))]
-fn main() {
+fn main() -> std::process::ExitCode {
     if let Err(e) =
         annall::cli_err("drgnx-term: built without the terminal engine (feature `ghostty`)")
     {
         tracing::debug!(error = %e, "stderr is gone");
     }
-    std::process::exit(78);
+    std::process::ExitCode::from(78)
 }
 
 #[cfg(feature = "ghostty")]
 fn main() {
     saman::entry(|b| match serve(b) {
-        Ok((code, signal)) => std::process::exit(code.unwrap_or(128 + signal.unwrap_or(0))),
+        Ok((code, signal)) => annall::end(b, code.unwrap_or(128 + signal.unwrap_or(0))),
         Err(e) => {
             let said = match e.detail() {
                 Some(d) => format!("drgnx-term: {e} ({d})"),
@@ -26,7 +26,7 @@ fn main() {
             if let Err(e) = annall::cli_err(&said) {
                 tracing::debug!(error = %e, "stderr is gone");
             }
-            std::process::exit(1);
+            annall::end(b, 1);
         }
     })
     .unwrap_or_else(|e| panic!("{e}"));
