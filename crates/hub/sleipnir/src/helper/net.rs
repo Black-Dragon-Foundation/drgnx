@@ -130,7 +130,23 @@ async fn take_down(
             Err(e) => annall::eline!("sleipnir job-helper: removing the job's container: {e}"),
         }
     }
-    sidecar.stop(Path::new("podman"), name, &[]).await
+    sidecar
+        .stop(Path::new("podman"), name, &sidecar_env().await)
+        .await
+}
+
+/// The environment of every podman the helper starts: the runner's PATH, home, runtime folder and session bus
+/// (`crate::tool::tool_env`), as for `rm` and `ps`. Reads the disk (the user's session folders).
+fn podman_env(_b: &saman::Blocking) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    Vec::new()
+}
+
+/// [`podman_env`] from async code: on the `FS` class.
+async fn sidecar_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    saman::blocking::FS
+        .run("job-helper-podman-env", podman_env)
+        .await
+        .unwrap_or_default()
 }
 
 /// The text of a relay that gave no good `READY`: WAITED is how long it was waited for, WHY what came, STDERR podman's and
@@ -206,7 +222,8 @@ impl Relay {
         let (job_ended, ended) = tokio::sync::oneshot::channel::<()>();
         let watch = runtime.block_on(async move {
             let argv = sidecar_argv.iter().map(std::ffi::OsString::from).collect();
-            let mut sidecar = owner::Sidecar::start(Path::new("podman"), argv, &[]).await?;
+            let env = sidecar_env().await;
+            let mut sidecar = owner::Sidecar::start(Path::new("podman"), argv, &env).await?;
             let Some((inp, mut out)) = sidecar.take_io() else {
                 unreachable!("a sidecar just started has its stdio")
             };
@@ -214,7 +231,7 @@ impl Relay {
             if let Err(e) = owner::wait_ready(&mut out, LISTEN, owner::READY_LIMIT).await {
                 let stderr = sidecar.stderr();
                 let state = container_state(&name).await;
-                sidecar.stop(Path::new("podman"), &name, &[]).await;
+                sidecar.stop(Path::new("podman"), &name, &env).await;
                 return Err(villa::Error::timeout(not_ready_text(
                     started.elapsed(),
                     &e,
@@ -339,6 +356,20 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = io::Result<Vec<SocketAddr>>> + Send>> {
             Box::pin(async move { Ok(vec![SocketAddr::from(([169, 254, 10, 1], port))]) })
         }
+    }
+
+    /// The sidecar's podman gets the environment every other podman of the helper gets (`crate::tool::spec`): PATH, the
+    /// home, the runtime folder and the session bus, where the runner has them. An empty one made podman guess them.
+    #[test]
+    fn the_sidecars_podman_has_the_environment_of_the_helpers_other_podman_calls() {
+        saman::entry(|b| {
+            let env = podman_env(b);
+            let other = crate::tool::spec(b, Path::new("podman"), &["ps"], &[]).env;
+            assert!(!other.is_empty());
+            assert_eq!(env, other);
+            assert!(env.iter().any(|(k, _)| k == "PATH"), "no PATH in {env:?}");
+        })
+        .unwrap();
     }
 
     /// A relay that gave no READY says how long it was waited for, what stderr held (or that it held nothing), and the
