@@ -100,6 +100,9 @@ fn call(c: &mut Client, id: u64, method: &str, params: Value) -> Value {
 /// design, and how long the pass takes is the machine's. The index publishes each snapshot it makes as a change of the
 /// bus store `hrafn/<id>`; this follows that store, and each change is one look at the gate's own word (`fresh.view.lags`).
 /// It returns at the first answer that names no `base-pass`; the test then asks once and asserts the whole answer.
+/// There is no single "the base pass is done" event: the pass writes its rows in batches and the index publishes one
+/// snapshot for each, so the last batch is not known from outside. The gate's own word in the answer is what says the
+/// pass has ended, and a change of the store is what says it is worth asking again.
 async fn base_pass_done(b: &saman::Blocking, root: &Root, proj: &Path) {
     let link = Link::open_at(
         root.socket(b),
