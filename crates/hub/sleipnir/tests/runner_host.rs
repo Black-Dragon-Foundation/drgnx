@@ -1887,3 +1887,104 @@ fn sandbox_unmasks_proc_under_the_runners_argv() {
     })
     .unwrap();
 }
+
+/// A `git = "ro"` job's container finds the pinned commit's object where its git dir's alternates name it: the mirror's
+/// objects folder is mounted read-only there, since the mirror's host path is not in the container (the proof run of
+/// 2026-12-12: `git log` said "unable to normalize alternate object path"). The base image has no git, so the row looks
+/// for the loose object file itself.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_git_ro_job_finds_the_pin_through_the_mounted_objects() {
+    saman::entry(|b| {
+        use sleipnir::gitro::{GIT_OBJECTS_INSIDE, GitRo};
+        let j = job_dir(b);
+        slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
+        // a repository with one commit, whose objects folder stands for the mirror's
+        let repo = j.dir.join("mirror");
+        eitri::fs::create_dir_all(b, &repo).unwrap();
+        let at = repo.to_str().unwrap();
+        run(b, "git", &["-C", at, "init", "-q"]);
+        run(
+            b,
+            "git",
+            &[
+                "-C",
+                at,
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "pin",
+            ],
+        );
+        let pin = run(b, "git", &["-C", at, "rev-parse", "HEAD"]);
+        // a job (ID) whose git dir is as `slot::git_ro` makes it, HEAD at the pin and the alternates saying ALT: the
+        // answer of its container, which looks for the pin's object file where the alternates say
+        let look = |id: &str, alt: &str| -> String {
+            let dir = j.dir.join(format!("git-{id}"));
+            eitri::fs::create_dir_all(b, &dir.join("objects/info")).unwrap();
+            let head = format!("{pin}\n");
+            let alt = format!("{alt}\n");
+            eitri::fs::write(b, dir.join("HEAD"), head.as_bytes()).unwrap();
+            eitri::fs::write(b, dir.join("objects/info/alternates"), alt.as_bytes()).unwrap();
+            let script = "a=$(cat /gitdir/objects/info/alternates); h=$(cat /gitdir/HEAD); \
+                          f=\"$a/${h%${h#??}}/${h#??}\"; \
+                          if test -f \"$f\"; then echo \"found $f\"; else echo \"absent $f\"; fi";
+            let req = ContainerReq {
+                features: vec![],
+                image: "base".into(),
+                argv: ["sh", "-c", script].iter().map(|s| s.to_string()).collect(),
+                worktree: j.source.clone(),
+                subdir: PathBuf::new(),
+                job: id.into(),
+                net: false,
+                keys: None,
+                runner: Some(RunnerMounts {
+                    writes_tree: false,
+                    overlay: None,
+                    outputs: vec![OutputMount {
+                        host: j.target.clone(),
+                        inside: "/outputs/scratch".into(),
+                    }],
+                    caches: vec![],
+                    git_ro: Some(GitRo {
+                        dir,
+                        objects: repo.join(".git/objects"),
+                    }),
+                    jobserver: None,
+                    uses: vec![],
+                    out: None,
+                    env: vec![],
+                }),
+            };
+            let ra = RunnerArgs::runner(PREFIX, "hubtest", &slices::job_slice(ROOT, id).unwrap());
+            let a: Vec<String> = podman::argv(&req, &caps(b, "256M"), &ra)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.into_string().unwrap())
+                .collect();
+            run(
+                b,
+                "podman",
+                &a.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+        };
+        let found = look("g1", GIT_OBJECTS_INSIDE);
+        assert!(
+            found.starts_with(&format!("found {GIT_OBJECTS_INSIDE}/")),
+            "the pin's object is not at the alternates' path: {found}"
+        );
+        // the old shape: the alternates name the mirror's host path, which the container does not have
+        let host = repo.join(".git/objects");
+        let old = look("g2", host.to_str().unwrap());
+        assert!(
+            old.starts_with("absent "),
+            "the host path is in the container, so the row proves nothing: {old}"
+        );
+    })
+    .unwrap();
+}

@@ -206,8 +206,8 @@ impl Ctx {
         };
         let git_ro = if meta.spec.derived.git_ro {
             let git = dir.join("git");
-            slot::git_ro(b, &git, &p, &m.git_dir, &s.commit).map_err(sync_err)?;
-            Some(git)
+            let made = slot::git_ro(b, &git, &p, &m.git_dir, &s.commit).map_err(sync_err)?;
+            Some(made)
         } else {
             None
         };

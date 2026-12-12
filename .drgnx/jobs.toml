@@ -148,6 +148,7 @@ hosts = ["huggingface.co:443", "*.huggingface.co:443", "*.hf.co:443"]
 [[stage]]
 name = "fmt"
 toolchain = "ci-rust"
+git = "ro"
 run = ["cargo", "fmt", "--check"]
 class = "light"
 mem = [256, 1024]
@@ -157,6 +158,7 @@ env = { CARGO_TERM_COLOR = "never" }
 [[stage]]
 name = "clippy"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
@@ -173,6 +175,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "build"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
@@ -192,6 +195,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "nextest"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines", dialect = "args:--filterset=package(={name})", name = "the suite name before ::" }
@@ -216,12 +220,16 @@ select = "args:--filterset=binary_id(={class}) & test(={test})"
 class = "io-heavy"
 caches = ["sccache"]
 mem = [2048, 22528]
+# the tests are 16 threads wide and llvmpipe draws on the CPU: a job placed on one or two cores starves the frame tests
+# (the proof run of 2026-12-12: `first_frame` took 14 s), so the stage asks for cores, as conformance does
+cores = [8, 16]
 expect = { min-ran = 1 }
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [[stage]]
 name = "doctest"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 needs = ["build"]
@@ -241,6 +249,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "deny"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 uses = [{ artifact = "deny-data", use = "ro" }]
@@ -252,6 +261,7 @@ mem = [256, 1024]
 [[stage]]
 name = "xtask"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 run = ["cargo", "xtask", "standards"]
@@ -268,6 +278,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS
 [[stage]]
 name = "bundle"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 run = ["bash", "xtask/runner-bundle.sh", "--arch", "x86_64"]
@@ -283,6 +294,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS
 [[stage]]
 name = "measure"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 lane = "timing"
@@ -300,6 +312,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
 [[stage]]
 name = "conformance"
 toolchain = "ci-rust"
+git = "ro"
 preset = "cargo"
 deps = true
 units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] || echo "$g test/conformance/$g"; done'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
@@ -309,7 +322,7 @@ key-paths = { records = ["test/conformance/records"] }
 parser = "exit"
 needs = ["build"]
 run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --workspace --features ratatoskr/test-hooks && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --workspace --features ratatoskr/test-hooks && cargo nextest run --locked --no-fail-fast -p brokkr && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
   "{art:hub-grammars}", "{art:test-models}", "{rows}",
 ]
 # the `{rows}` item is where a selection of units goes (`units` above); a whole run has none, which `select` says

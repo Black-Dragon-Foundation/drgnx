@@ -699,7 +699,12 @@ A job whose pack says `git = "ro"` (`Derived::git_ro`) gets a git dir outside th
 folder): `HEAD` at the commit, a copy of the slot's index, the mirror's objects by `objects/info/alternates` and its
 packed refs and tags, every file mode 0444 (folders stay removable). It is mounted read-only at `/gitdir` with
 `GIT_DIR=/gitdir` and `GIT_WORK_TREE=/work`, so `git describe` and `git status` work and no job can change history.
-Every job gets `GIT_NO_LAZY_FETCH=1`.
+The alternates name `/gitobjects` (`slot::GIT_OBJECTS_INSIDE`), where the container mounts the mirror's `objects`
+folder read-only: a host path is not in the container (`slot::GitRo` carries both paths to the mount). What keeps those
+objects valid while a job reads them: the runner never prunes or repacks a mirror, only fetches and receives into it
+(git's own gc keeps every object a ref reaches, and a reader re-reads the pack list); the disk guard may remove a mirror
+only after 3 days unused (`DiskRules::other_idle_s`), and a checkout stamps its use (`mirror::used`) when it makes the
+dir. Every job gets `GIT_NO_LAZY_FETCH=1`.
 
 ### The jobserver and IO as budgets (`linux::jobserver`, `linux::io`)
 

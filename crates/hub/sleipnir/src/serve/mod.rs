@@ -364,7 +364,7 @@ struct Prepared {
     net: Vec<String>,
     pins: Pins,
     parser: String,
-    git_ro: Option<PathBuf>,
+    git_ro: Option<slot::GitRo>,
     jobserver: Option<PathBuf>,
     pooled: Vec<(String, PathBuf)>,
     lent: Option<PoolLent>,
@@ -378,7 +378,7 @@ struct CheckedOut {
     src: PathBuf,
     slot: String,
     held: Option<slot::Held>,
-    git_ro: Option<PathBuf>,
+    git_ro: Option<slot::GitRo>,
     tree: Vec<(String, String)>,
 }
 

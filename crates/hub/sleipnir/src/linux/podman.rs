@@ -176,8 +176,8 @@ pub struct RunnerMounts {
     pub outputs: Vec<OutputMount>,
     pub caches: Vec<CacheMount>,
     /// A `git = "ro"` job's read-only git dir, outside the slot: mounted `ro` at [`GIT_DIR_INSIDE`], with `GIT_DIR` and
-    /// `GIT_WORK_TREE` naming it.
-    pub git_ro: Option<PathBuf>,
+    /// `GIT_WORK_TREE` naming it; the mirror's objects it borrows are mounted `ro` at `GIT_OBJECTS_INSIDE`.
+    pub git_ro: Option<crate::gitro::GitRo>,
     /// The machine's jobserver fifo, for a job that takes part: bind-mounted at [`JOBSERVER_INSIDE`], with `MAKEFLAGS`
     /// naming it.
     pub jobserver: Option<PathBuf>,
@@ -889,7 +889,17 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
             }
             if let Some(g) = &m.git_ro {
                 a.push("-v".into());
-                a.push(format!("{}:{GIT_DIR_INSIDE}:ro,z", mount_source(g)?).into());
+                a.push(format!("{}:{GIT_DIR_INSIDE}:ro,z", mount_source(&g.dir)?).into());
+                // the objects its alternates name: the host path of the mirror is not in the container
+                a.push("-v".into());
+                a.push(
+                    format!(
+                        "{}:{}:ro,z",
+                        mount_source(&g.objects)?,
+                        crate::gitro::GIT_OBJECTS_INSIDE
+                    )
+                    .into(),
+                );
                 a.push("-e".into());
                 a.push(format!("GIT_DIR={GIT_DIR_INSIDE}").into());
                 a.push("-e".into());
@@ -1771,7 +1781,7 @@ mod tests {
     fn no_cargo_env_in_any_argv() {
         let mut served = runner_req(&["make"]);
         let m = served.runner.as_mut().unwrap();
-        m.git_ro = Some("/r/jobs/x1a.1/git".into());
+        m.git_ro = Some(git_ro_at("/r/jobs/x1a.1/git"));
         m.jobserver = Some("/r/jobserver/pool".into());
         for a in [
             on_runner(&served, &rcaps()).unwrap(),
@@ -1800,18 +1810,32 @@ mod tests {
         );
     }
 
+    /// A `git = "ro"` job's git dir at DIR, with the mirror's objects at a path beside it.
+    fn git_ro_at(dir: &str) -> crate::gitro::GitRo {
+        crate::gitro::GitRo {
+            dir: dir.into(),
+            objects: "/r/git/drgnx-4a7b59f6/objects".into(),
+        }
+    }
+
     /// [D] (Task 9) A `git = "ro"` job gets its git dir read-only and `GIT_DIR`, `GIT_WORK_TREE` naming it and the
-    /// source; no other mount changes.
+    /// source, and the mirror's objects its alternates name, read-only at the inside path (a host path is not in the
+    /// container: `git log` failed with "unable to normalize alternate object path"); no other mount changes.
     #[test]
     fn a_git_ro_dir_is_mounted_read_only() {
         let mut r = runner_req(&["git", "describe"]);
-        r.runner.as_mut().unwrap().git_ro = Some("/r/jobs/x1a.1/git".into());
+        r.runner.as_mut().unwrap().git_ro = Some(git_ro_at("/r/jobs/x1a.1/git"));
         let a = on_runner(&r, &rcaps()).unwrap();
         assert!(
             a.windows(2)
                 .any(|w| w == ["-v", "/r/jobs/x1a.1/git:/gitdir:ro,z"]),
             "{a:?}"
         );
+        let objects = format!(
+            "/r/git/drgnx-4a7b59f6/objects:{}:ro,z",
+            crate::gitro::GIT_OBJECTS_INSIDE
+        );
+        assert!(a.windows(2).any(|w| w == ["-v", objects.as_str()]), "{a:?}");
         assert!(
             a.windows(2).any(|w| w == ["-e", "GIT_DIR=/gitdir"]),
             "{a:?}"
@@ -1821,7 +1845,7 @@ mod tests {
             "{a:?}"
         );
         // a path podman would read as more than one value is refused
-        r.runner.as_mut().unwrap().git_ro = Some("/r/jobs/x1a.1/git:rw".into());
+        r.runner.as_mut().unwrap().git_ro = Some(git_ro_at("/r/jobs/x1a.1/git:rw"));
         assert!(on_runner(&r, &rcaps()).is_err());
     }
 

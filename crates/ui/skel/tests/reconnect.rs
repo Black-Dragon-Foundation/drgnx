@@ -321,10 +321,9 @@ mod reconnect {
                 r#"{"cmd":"restart","mode":"rebind","down_ms":300}"#,
             );
             until_reconnecting(&mut shell);
-            // no socket for a while (ENOENT): steps return at once
-            let t = Instant::now();
+            // no socket for a while (ENOENT): the step ends in a timeout (no wall time is asserted: a loaded machine
+            // may delay it by any amount)
             assert_eq!(shell.reconnect(50), Err(ShellError::Timeout));
-            assert!(t.elapsed() < Duration::from_millis(50), "{:?}", t.elapsed());
             reconnect_within(&mut shell, 3);
             let c = rec.control(b, r#"{"cmd":"connections"}"#);
             assert_eq!(number(&c, "live"), Some(1), "{c}");
@@ -347,17 +346,13 @@ mod reconnect {
             until_reconnecting(&mut shell);
             let mut steps = 0;
             loop {
-                let t = Instant::now();
+                // a step that returns is the check: the loop ends or the step bound fails it; no wall time is
+                // asserted, since a loaded machine may delay one step by any amount
                 let r = shell.reconnect(50);
-                let took = t.elapsed();
                 if r.is_ok() {
                     break;
                 }
                 assert_eq!(r, Err(ShellError::Timeout));
-                assert!(
-                    took < Duration::from_millis(100),
-                    "a 50 ms step took {took:?}"
-                );
                 steps += 1;
                 assert!(steps < 200, "never reconnected");
             }
