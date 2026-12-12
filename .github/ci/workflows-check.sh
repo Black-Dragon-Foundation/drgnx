@@ -68,7 +68,7 @@ if [ "$lockcheck" = 1 ]; then
   if diff -u "$here/mise.lock" "$work/lock/mise.lock"; then echo "workflows-check: mise.lock is what mise lock writes"; exit 0; fi
   echo "workflows-check: mise.lock differs from mise lock's output (above)" >&2; exit 1
 fi
-mise install --locked aqua:rhysd/actionlint aqua:zizmorcore/zizmor >&2 || { echo "workflows-check: mise could not install the pinned tools" >&2; exit 2; }
+mise install --locked >&2 || { echo "workflows-check: mise could not install the pinned tools" >&2; exit 2; }
 actionlint=$(mise which actionlint) && zizmor=$(mise which zizmor) || { echo "workflows-check: the pinned tools are not found" >&2; exit 2; }
 
 found=0
