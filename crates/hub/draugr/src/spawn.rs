@@ -1156,11 +1156,16 @@ mod tests {
     fn an_async_spawn_leaves_the_runtime_free_while_the_child_starts() {
         saman::block_on_current(async {
             let (tick_tx, tick) = std::sync::mpsc::channel::<()>();
-            let (seen_tx, seen) = std::sync::mpsc::channel();
+            let (seen_tx, seen) = oneshot::channel::<bool>();
+            // the slow start: it looks for the other task's tick, for 2 s at most (the bound of a failure)
             let hook = move |_: &mut Moved| {
-                seen_tx
-                    .send(tick.recv_timeout(Duration::from_secs(2)))
-                    .unwrap();
+                let began = stund::real::instant();
+                let mut ran = false;
+                while !ran && began.elapsed() < Duration::from_secs(2) {
+                    ran = tick.try_recv().is_ok();
+                    std::thread::yield_now();
+                }
+                seen_tx.send(ran).unwrap();
             };
             saman::spawn("test-tick", async move {
                 tick_tx.send(()).unwrap();
@@ -1169,9 +1174,13 @@ mod tests {
             let mut child = spawn_launch(sh("exit 0", true), &Opts::default(), hook)
                 .await
                 .unwrap();
-            seen.recv()
-                .unwrap()
-                .expect("the runtime's other task did not run while the child started");
+            assert!(
+                stund::real::timeout(Duration::from_secs(10), seen)
+                    .await
+                    .expect("the hook answered within 10 s")
+                    .unwrap(),
+                "the runtime's other task did not run while the child started"
+            );
             assert!(child.wait().await.unwrap().unwrap().success());
         })
     }
