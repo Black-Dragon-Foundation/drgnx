@@ -262,6 +262,76 @@ fn the_macos_readings_parse_by_value() {
     assert!(matches!(judged(5100, &[], quiet), Verdict::Unexplained(_)));
 }
 
+/// Test (g): over any sequence of looks, the episode tells each stall once and its end once, and each machine cause once
+/// between two quiet looks. A stall is a maximal run of two or more failing looks (`Held`, `Unexplained`); a look that is
+/// not failing ends it.
+#[test]
+fn over_any_order_of_looks_the_episode_tells_one_line_for_each_stall() {
+    let kinds = |n: u64| match n % 4 {
+        0 => Verdict::Quiet,
+        1 => Verdict::Late("machine".into()),
+        2 => Verdict::Held(vec!["w in t".into()]),
+        _ => Verdict::Unexplained("nothing".into()),
+    };
+    let failing = |v: &Verdict| matches!(v, Verdict::Held(_) | Verdict::Unexplained(_));
+    for seed in 1..=300u64 {
+        let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let looks: Vec<Verdict> = (0..60).map(|_| kinds(next())).collect();
+        let mut e = Episode::default();
+        let (mut stalls, mut ends, mut runs) = (0u32, 0u32, 0u32);
+        let (mut lates, mut open) = (0u32, false);
+        let mut run = 0u32;
+        for (i, v) in looks.iter().enumerate() {
+            // the model of a stall: a run of failing looks reaching two
+            run = if failing(v) { run + 1 } else { 0 };
+            if run == 2 {
+                runs += 1;
+            }
+            match e.step(v) {
+                Event::Stall { .. } => {
+                    assert!(
+                        run >= 2,
+                        "seed {seed} look {i}: a stall before two failing looks"
+                    );
+                    assert!(!open, "seed {seed} look {i}: a second stall in one episode");
+                    open = true;
+                    stalls += 1;
+                }
+                Event::Ended => {
+                    assert!(open, "seed {seed} look {i}: an end with no stall");
+                    assert!(!failing(v), "seed {seed} look {i}: ended by a failing look");
+                    open = false;
+                    ends += 1;
+                }
+                Event::Late(_) => {
+                    lates += 1;
+                    assert!(lates <= 1, "seed {seed} look {i}: a cause told twice");
+                    assert!(matches!(v, Verdict::Late(_)));
+                }
+                Event::Nothing => {}
+            }
+            if matches!(v, Verdict::Quiet) {
+                lates = 0;
+            }
+        }
+        assert_eq!(
+            stalls, runs,
+            "seed {seed}: one line for each run of failing looks"
+        );
+        assert_eq!(
+            stalls - ends,
+            u32::from(open),
+            "seed {seed}: every stall but the open one has its end"
+        );
+    }
+}
+
 // ---- the readers' fixtures ----
 
 #[test]

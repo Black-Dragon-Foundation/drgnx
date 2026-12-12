@@ -6,15 +6,16 @@
 
 use runstav::methods::hub::StorePressure;
 use std::time::Duration;
+use stund::Instant;
 use urdr::pressure::{Pressure, PressureWhy, Reading};
 
 /// What holds tier 2 now, given the readings of the stores it writes to: a fresh `Saturated` reading holds it always
 /// (`index now` too: the disk cannot take more), a fresh `Elevated` one unless the user asked for `index now`. A stale
 /// reading holds nothing ([`Reading::effective`]). The reason is the worst reading's.
-pub(super) fn holds(readings: &[Reading], overriding: bool) -> Option<PressureWhy> {
+pub(super) fn holds(readings: &[Reading], overriding: bool, now: Instant) -> Option<PressureWhy> {
     let mut elevated = None;
     for r in readings {
-        match r.effective() {
+        match r.effective(now) {
             Pressure::Saturated { why, .. } => return Some(why),
             Pressure::Elevated { why, .. } if !overriding => {
                 elevated.get_or_insert(why);
@@ -27,31 +28,31 @@ pub(super) fn holds(readings: &[Reading], overriding: bool) -> Option<PressureWh
 
 /// How long until the readings that hold tier 2 go stale (the wait's own bound: a store that is idle changes nothing, so
 /// the hold ends when its reading is no evidence any more). None: no reading holds.
-pub(super) fn recheck_in(readings: &[Reading], overriding: bool) -> Option<Duration> {
+pub(super) fn recheck_in(readings: &[Reading], overriding: bool, now: Instant) -> Option<Duration> {
     readings
         .iter()
-        .filter(|r| match r.effective() {
+        .filter(|r| match r.effective(now) {
             Pressure::Saturated { .. } => true,
             Pressure::Elevated { .. } => !overriding,
             Pressure::Normal => false,
         })
-        .filter_map(Reading::fresh_for)
+        .filter_map(|r| r.fresh_for(now))
         .min()
 }
 
 /// Whether an answer says `store-busy`: tier 1 is BEHIND and the code store's thread says its disk is saturated (a fresh
 /// reading: a stale one is no evidence of the disk now).
-pub(super) fn store_busy(reading: &Reading, behind: bool) -> bool {
-    behind && matches!(reading.effective(), Pressure::Saturated { .. })
+pub(super) fn store_busy(reading: &Reading, behind: bool, now: Instant) -> bool {
+    behind && matches!(reading.effective(now), Pressure::Saturated { .. })
 }
 
-/// The wire's entry for STORE's reading: the state, the reason in words, and the seconds since the thread measured.
-pub fn wire(store: &str, reading: &Reading) -> StorePressure {
+/// The wire's entry for STORE's reading at NOW: the state, the reason in words, and the seconds since the thread measured.
+pub fn wire(store: &str, reading: &Reading, now: Instant) -> StorePressure {
     StorePressure {
         store: store.to_owned(),
         state: reading.pressure.name().to_owned(),
         why: reading.pressure.why().map(|w| w.text()),
-        seen_ago_s: reading.age().map(|a| a.as_secs()),
+        seen_ago_s: reading.age(now).map(|a| a.as_secs()),
         since_s: None,
     }
 }
@@ -60,7 +61,6 @@ pub fn wire(store: &str, reading: &Reading) -> StorePressure {
 mod tests {
     //! test-pattern: pure (no store, no process): readings at instants on a clock the test moves.
     use super::*;
-    use stund::Instant;
 
     fn reading(p: Pressure, at: Instant) -> Reading {
         Reading {
@@ -94,27 +94,27 @@ mod tests {
         let normal = reading(Pressure::Normal, now);
         let elevated = reading(slow(now), now);
         let saturated = reading(jammed(now), now);
-        assert_eq!(holds(&[normal], false), None);
+        assert_eq!(holds(&[normal], false, now), None);
         assert_eq!(
-            holds(&[Reading::UNSEEN], false),
+            holds(&[Reading::UNSEEN], false, now),
             None,
             "never measured: no evidence"
         );
         assert!(matches!(
-            holds(&[normal, elevated], false),
+            holds(&[normal, elevated], false, now),
             Some(PressureWhy::CommitSlow { .. })
         ));
         assert_eq!(
-            holds(&[normal, elevated], true),
+            holds(&[normal, elevated], true, now),
             None,
             "index now goes through `elevated`"
         );
         assert!(matches!(
-            holds(&[elevated, saturated], true),
+            holds(&[elevated, saturated], true, now),
             Some(PressureWhy::CheckpointBehind { .. })
         ));
         assert!(matches!(
-            holds(&[elevated, saturated], false),
+            holds(&[elevated, saturated], false, now),
             Some(PressureWhy::CheckpointBehind { .. })
         ));
     }
@@ -127,24 +127,51 @@ mod tests {
         let at = Instant::ORIGIN;
         let elevated = reading(slow(at), at);
         clock.advance(Duration::from_secs(20));
-        assert!(holds(&[elevated], false).is_some());
+        let now = Instant::now();
+        assert!(holds(&[elevated], false, now).is_some());
         assert_eq!(
-            recheck_in(&[elevated], false),
+            recheck_in(&[elevated], false, now),
             Some(urdr::pressure::STALE - Duration::from_secs(20))
         );
-        assert_eq!(recheck_in(&[reading(Pressure::Normal, at)], false), None);
         assert_eq!(
-            recheck_in(&[elevated], true),
+            recheck_in(&[reading(Pressure::Normal, at)], false, now),
+            None
+        );
+        assert_eq!(
+            recheck_in(&[elevated], true, now),
             None,
             "index now is held by no `elevated`"
         );
         clock.advance(urdr::pressure::STALE);
+        let now = Instant::now();
         assert_eq!(
-            holds(&[elevated], false),
+            holds(&[elevated], false, now),
             None,
             "a stale reading is no evidence"
         );
-        assert_eq!(recheck_in(&[elevated], false), None);
+        assert_eq!(recheck_in(&[elevated], false, now), None);
+    }
+
+    /// At the edge of `STALE` the two questions the wait asks, what holds and how long until it stops, agree at one
+    /// instant: a reading that holds has time left, and one with none left holds nothing (one instant for each decision;
+    /// two reads of the clock gave `holds` and a recheck in zero together, and the wait spun once).
+    #[test]
+    fn at_the_edge_of_stale_holds_and_the_recheck_agree() {
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let at = Instant::ORIGIN;
+        let elevated = reading(slow(at), at);
+        clock.advance(urdr::pressure::STALE - Duration::from_millis(1));
+        let now = Instant::now();
+        assert!(holds(&[elevated], false, now).is_some());
+        assert_eq!(
+            recheck_in(&[elevated], false, now),
+            Some(Duration::from_millis(1))
+        );
+        clock.advance(Duration::from_millis(1));
+        let now = Instant::now();
+        assert_eq!(holds(&[elevated], false, now), None);
+        assert_eq!(recheck_in(&[elevated], false, now), None);
     }
 
     /// An answer says `store-busy` only when tier 1 is behind and the thread's fresh reading is `saturated`.
@@ -155,13 +182,14 @@ mod tests {
         let at = Instant::ORIGIN;
         let saturated = reading(jammed(at), at);
         let elevated = reading(slow(at), at);
-        assert!(store_busy(&saturated, true));
-        assert!(!store_busy(&saturated, false), "tier 1 is not behind");
-        assert!(!store_busy(&elevated, true), "elevated is no stall");
-        assert!(!store_busy(&Reading::UNSEEN, true));
+        let now = Instant::now();
+        assert!(store_busy(&saturated, true, now));
+        assert!(!store_busy(&saturated, false, now), "tier 1 is not behind");
+        assert!(!store_busy(&elevated, true, now), "elevated is no stall");
+        assert!(!store_busy(&Reading::UNSEEN, true, now));
         clock.advance(urdr::pressure::STALE);
         assert!(
-            !store_busy(&saturated, true),
+            !store_busy(&saturated, true, Instant::now()),
             "a stale reading is no evidence"
         );
     }
@@ -173,12 +201,12 @@ mod tests {
         let _on = clock.on_this_thread();
         let at = Instant::ORIGIN;
         clock.advance(Duration::from_secs(40));
-        let w = wire("code/ab.db", &reading(slow(at), at));
+        let w = wire("code/ab.db", &reading(slow(at), at), Instant::now());
         assert_eq!(w.store, "code/ab.db");
         assert_eq!(w.state, "elevated");
         assert_eq!(w.why.as_deref(), Some("commits take 400 ms"));
         assert_eq!(w.seen_ago_s, Some(40));
-        let n = wire("code/ab.db", &Reading::UNSEEN);
+        let n = wire("code/ab.db", &Reading::UNSEEN, Instant::now());
         assert_eq!(
             (n.state.as_str(), n.why, n.seen_ago_s),
             ("normal", None, None)

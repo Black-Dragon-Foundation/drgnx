@@ -111,33 +111,34 @@ impl Reading {
         seen_at: None,
     };
 
-    /// How long ago the thread measured (none: never).
-    pub fn age(&self) -> Option<Duration> {
-        self.seen_at.map(|t| t.elapsed())
+    /// How long before NOW the thread measured (none: never). NOW is the caller's one reading of the clock for the whole
+    /// decision: a reading judged stale by one call and fresh by the next, from two reads of the clock, was a fault.
+    pub fn age(&self, now: Instant) -> Option<Duration> {
+        self.seen_at.map(|t| now.saturating_duration_since(t))
     }
 
-    /// Whether the reading is older than [`STALE`]: a producer does not wait on it.
-    pub fn stale(&self) -> bool {
-        self.age().is_some_and(|a| a >= STALE)
+    /// Whether the reading is, at NOW, older than [`STALE`]: a producer does not wait on it.
+    pub fn stale(&self, now: Instant) -> bool {
+        self.age(now).is_some_and(|a| a >= STALE)
     }
 
-    /// How long the reading stays evidence (zero: it is stale now; none: it was never taken).
-    pub fn fresh_for(&self) -> Option<Duration> {
-        self.age().map(|a| STALE.saturating_sub(a))
+    /// How long from NOW the reading stays evidence (zero: it is stale at NOW; none: it was never taken).
+    pub fn fresh_for(&self, now: Instant) -> Option<Duration> {
+        self.age(now).map(|a| STALE.saturating_sub(a))
     }
 
-    /// The pressure producers act on: the pressure while the reading is fresh, `Normal` once it is stale.
-    pub fn effective(&self) -> Pressure {
-        if self.stale() {
+    /// The pressure producers act on at NOW: the pressure while the reading is fresh, `Normal` once it is stale.
+    pub fn effective(&self, now: Instant) -> Pressure {
+        if self.stale(now) {
             Pressure::Normal
         } else {
             self.pressure
         }
     }
 
-    /// The state in words for the status: `elevated (commits take 340 ms), last seen 40 s ago`.
-    pub fn text(&self) -> String {
-        let seen = match self.age() {
+    /// The state in words for the status at NOW: `elevated (commits take 340 ms), last seen 40 s ago`.
+    pub fn text(&self, now: Instant) -> String {
+        let seen = match self.age(now) {
             Some(a) => format!(", last seen {} s ago", a.as_secs()),
             None => ", not measured yet".to_owned(),
         };
@@ -578,20 +579,45 @@ mod tests {
         assert!(matches!(before.pressure, Pressure::Elevated { .. }));
         clock.advance(STALE - Duration::from_secs(1));
         assert_eq!(g.reading(), before, "no clock writes the state");
-        assert!(!g.reading().stale());
-        assert!(g.reading().effective() != Pressure::Normal);
+        assert!(!g.reading().stale(Instant::now()));
+        assert!(g.reading().effective(Instant::now()) != Pressure::Normal);
         clock.advance(Duration::from_secs(2));
         assert_eq!(g.reading(), before, "the state is still the last one");
-        assert!(g.reading().stale());
+        assert!(g.reading().stale(Instant::now()));
         assert_eq!(
-            g.reading().effective(),
+            g.reading().effective(Instant::now()),
             Pressure::Normal,
             "a stale reading holds no producer"
         );
-        assert!(
-            g.reading().text().contains("last seen 61 s ago"),
-            "{}",
-            g.reading().text()
-        );
+        let text = g.reading().text(Instant::now());
+        assert!(text.contains("last seen 61 s ago"), "{text}");
+    }
+
+    /// One instant is one decision: at the edge of [`STALE`] the reading is stale and has no time left, at the same NOW,
+    /// whichever method asks (before, `stale` and `fresh_for` each read the clock, and one could say fresh while the
+    /// other said zero left).
+    #[test]
+    fn at_the_edge_of_stale_every_question_gives_one_answer() {
+        let at = Instant::ORIGIN;
+        let r = Reading {
+            pressure: Pressure::Elevated {
+                since: at,
+                why: PressureWhy::CommitSlow { ms: 400 },
+            },
+            seen_at: Some(at),
+        };
+        let just_under = at + STALE - Duration::from_millis(1);
+        assert!(!r.stale(just_under));
+        assert_eq!(r.fresh_for(just_under), Some(Duration::from_millis(1)));
+        assert!(r.effective(just_under) != Pressure::Normal);
+        // at the edge: stale, nothing left, and no pressure: all at once
+        let edge = at + STALE;
+        assert!(r.stale(edge));
+        assert_eq!(r.fresh_for(edge), Some(Duration::ZERO));
+        assert_eq!(r.effective(edge), Pressure::Normal);
+        // never measured: no age, no time left, not stale
+        assert_eq!(Reading::UNSEEN.age(edge), None);
+        assert_eq!(Reading::UNSEEN.fresh_for(edge), None);
+        assert!(!Reading::UNSEEN.stale(edge));
     }
 }

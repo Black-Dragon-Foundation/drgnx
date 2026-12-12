@@ -98,7 +98,7 @@ impl Project {
             || lags
                 .iter()
                 .any(|l| matches!(l.why, LagWhy::GitLocked | LagWhy::BasePass));
-        if super::pressure::store_busy(&inner.store.pressure(), behind) {
+        if super::pressure::store_busy(&inner.store.pressure(), behind, stund::Instant::now()) {
             lags.push(Lagging::with_files(LagWhy::StoreBusy, owed.clone()));
         }
         if !owed.is_empty() {
