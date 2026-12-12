@@ -70,7 +70,7 @@ impl Caches {
     pub fn new(state: &Path) -> Arc<Caches> {
         Arc::new(Caches {
             state: state.to_path_buf(),
-            dir: state.join("vectors"),
+            dir: VectorCache::dir_of(state),
             open: Default::default(),
             opening: Default::default(),
             registered: Default::default(),

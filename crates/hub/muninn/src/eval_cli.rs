@@ -834,7 +834,7 @@ fn dump_chunks(
     let store = CodeStore::open_scratch(b, &state_dir, eval_parsers(b))
         .map_err(|e| villa::Error::io(e.to_string()))?;
     let (fp, record) = eval_fingerprint("dump-chunks", 0);
-    let cache = VectorCache::open_writer(b, &state_dir.join("vectors"), &fp, &record)
+    let cache = VectorCache::open_writer(b, &VectorCache::dir_of(&state_dir), &fp, &record)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     rt.drive(index(&store, root, &[&cache]))?;
     let texts: Vec<String> = rt
@@ -943,7 +943,7 @@ fn run_set(
         .map_err(|e| villa::Error::io(e.to_string()))?;
     // the vectors in STATE's cache, the source's own (a second writer, a hub on the same state, is refused)
     let (fp, record) = eval_fingerprint(&model_id, dims);
-    let cache = VectorCache::open_writer(b, &state_dir.join("vectors"), &fp, &record)
+    let cache = VectorCache::open_writer(b, &VectorCache::dir_of(&state_dir), &fp, &record)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     rt.drive(cache.set_centring(policy.centre))
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
