@@ -12,7 +12,9 @@ use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fchmod, open, openat, statat, unlinkat};
+use rustix::fs::{
+    AtFlags, Dir, FileType, Mode, OFlags, chmodat, fchmod, open, openat, statat, unlinkat,
+};
 
 /// The size of a tree, bytes, and whether the walk saw all of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -123,7 +125,22 @@ fn entries(dir: &OwnedFd) -> io::Result<Vec<std::ffi::OsString>> {
 fn remove_at(dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
     let st = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
     if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory {
-        let sub = openat(dir, name, DIR_NOFOLLOW, Mode::empty())?;
+        // a folder without the owner's read bit (mode 000) cannot be opened by its owner (only root can): it is made
+        // writable first, by name and never through a link, then opened (the proof run of 2026-12-12: the runner's job user
+        // is no root, and `a_read_only_tree_is_removed` failed there)
+        let sub = match openat(dir, name, DIR_NOFOLLOW, Mode::empty()) {
+            Ok(sub) => sub,
+            Err(rustix::io::Errno::ACCESS) => {
+                chmodat(
+                    dir,
+                    name,
+                    Mode::from_raw_mode((st.st_mode & 0o7777) | 0o700),
+                    AtFlags::SYMLINK_NOFOLLOW,
+                )?;
+                openat(dir, name, DIR_NOFOLLOW, Mode::empty())?
+            }
+            Err(e) => return Err(e.into()),
+        };
         // a read-only tree (Go's module cache, a read-only checkout) is made writable by its owner to be emptied
         if st.st_mode & 0o700 != 0o700 {
             fchmod(&sub, Mode::from_raw_mode((st.st_mode & 0o7777) | 0o700))?;
