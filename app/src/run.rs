@@ -94,7 +94,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     plan.set_mode(mode);
     let gpu = logi::Gpu::new(pool.clone(), clock, app.notices().clone());
     let raster = Raster::start(Scenes::with_units(
-        premultiplied(fill),
+        fill.to_argb(),
         crate::raster::Units::new(plan, gpu),
     ))?;
     // the loop's every way out (the last window closing, an error) ends the raster thread where the loop was
@@ -216,13 +216,6 @@ fn present(shell: &mut Native, app: &mut App, pic: &Composed) -> villa::Result<(
     copy(&buf, pic, fill);
     win.set_buffer(ROOT, b, &pic.damage)?;
     win.commit()
-}
-
-/// COLOUR as premultiplied ARGB, as the buffers hold it.
-fn premultiplied(colour: mot::Rgba) -> u32 {
-    let a = u32::from(colour.a);
-    let pre = |c: u8| (u32::from(c) * a + 127) / 255;
-    (a << 24) | (pre(colour.r) << 16) | (pre(colour.g) << 8) | pre(colour.b)
 }
 
 /// Copy PIC's pixels in RECTS (clipped to the buffer and the picture) into BUF.

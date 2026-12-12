@@ -41,9 +41,15 @@ impl Rgba {
         Rgba { r, g, b, a }
     }
 
-    /// `0xAARRGGBB`, not premultiplied: the number Glitnir's `argb` fields hold.
+    /// `0xAARRGGBB` premultiplied (each colour channel scaled by the alpha, rounded): the number Glitnir's `argb` fields
+    /// hold. Glitnir composes premultiplied colours (`glitnir::prim`), so a translucent token drawn from a straight number
+    /// would add its full colour and come out opaque; an opaque colour is the same either way.
     pub const fn to_argb(self) -> u32 {
-        (self.a as u32) << 24 | (self.r as u32) << 16 | (self.g as u32) << 8 | self.b as u32
+        const fn scaled(c: u8, a: u32) -> u32 {
+            (c as u32 * a + 127) / 255
+        }
+        let a = self.a as u32;
+        a << 24 | scaled(self.r, a) << 16 | scaled(self.g, a) << 8 | scaled(self.b, a)
     }
 
     /// `#rrggbb` or `#rrggbbaa`.

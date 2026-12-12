@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 
 use glitnir::decor::{self, Label};
-use glitnir::frames::premultiplied;
 use glitnir::geom::Rect;
 use glitnir::prim::Prim;
 use kvardi::{Lp, Px};
@@ -135,7 +134,7 @@ impl Emit<'_> {
         let mut run = (*run).clone();
         run.x = row_r.x;
         run.baseline = row_r.y + (row_r.h + m.ascent.0 - m.descent.0) / 2;
-        run.color = premultiplied(self.theme.colour(Token::Fg));
+        run.color = self.theme.colour(Token::Fg).to_argb();
         run.clip = row_r.intersect(&clip);
         self.push_content(Prim::Text { id, run });
         Ok(())
@@ -430,7 +429,7 @@ impl Emit<'_> {
             let mut run = (*run).clone();
             run.x = l.rect.x + pad;
             run.baseline = l.rect.y + (l.rect.h + m.ascent.0 - m.descent.0) / 2;
-            run.color = premultiplied(self.theme.colour(Token::OnAccent));
+            run.color = self.theme.colour(Token::OnAccent).to_argb();
             run.clip = l.visible();
             self.push_float(
                 float,

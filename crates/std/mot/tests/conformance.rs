@@ -173,13 +173,17 @@ fn a_theme_file_loads_from_disk() {
 
 #[test]
 fn a_colour_as_the_argb_number_glitnir_takes() {
+    // Glitnir's colours are premultiplied (its `Prim` doc): each channel is scaled by the alpha, rounded
     assert_eq!(
         mot::Rgba::new(0x12, 0x34, 0x56, 0x78).to_argb(),
-        0x7812_3456
+        0x7808_1828
     );
+    // an opaque colour is as it is, a clear one is nothing
+    assert_eq!(mot::Rgba::new(0x12, 0x34, 0x56, 255).to_argb(), 0xff12_3456);
     assert_eq!(mot::Rgba::new(0, 0, 0, 255).to_argb(), 0xff00_0000);
+    assert_eq!(mot::Rgba::new(0xff, 0xff, 0xff, 0).to_argb(), 0);
     assert_eq!(
         mot::Rgba::parse("#80ff0010").unwrap().to_argb(),
-        0x1080_ff00
+        0x1008_1000
     );
 }

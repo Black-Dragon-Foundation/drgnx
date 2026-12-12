@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use glitnir::atlas::Atlases;
-use glitnir::frames::{HAIRLINE, premultiplied};
+use glitnir::frames::HAIRLINE;
 use glitnir::geom::Rect;
 use glitnir::path::Path;
 use glitnir::prim::Prim;
@@ -218,7 +218,7 @@ impl Emit<'_> {
                         blur: t.metric(blur).to_px_f32(s),
                         offset: (0.0, t.metric(fall).to_px_f32(s)),
                         spread: 0.0,
-                        argb: premultiplied(t.colour(shadow)),
+                        argb: t.colour(shadow).to_argb(),
                     });
                 }
                 self.push(Prim::Quad {
@@ -233,7 +233,7 @@ impl Emit<'_> {
                         rect: r,
                         radius,
                         width: hairline(s),
-                        argb: premultiplied(t.colour(ring)),
+                        argb: t.colour(ring).to_argb(),
                     });
                 }
                 // a card's own `ring` (a focus ring) lies over its surface
@@ -465,7 +465,7 @@ impl Emit<'_> {
         let mut run = (*run).clone();
         run.x = r.x + inset;
         run.baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
-        run.color = premultiplied(self.theme.colour(colour));
+        run.color = self.theme.colour(colour).to_argb();
         run.clip = r.intersect(&clip);
         Ok(Some(Prim::Text { id, run }))
     }
@@ -485,7 +485,7 @@ impl Emit<'_> {
             id,
             at: (r.x + (r.w - size) / 2, r.y + (r.h - size) / 2),
             key,
-            tint: premultiplied(self.theme.colour(colour)),
+            tint: self.theme.colour(colour).to_argb(),
         });
     }
 }
