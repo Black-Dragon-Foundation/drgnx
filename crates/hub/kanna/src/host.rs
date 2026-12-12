@@ -1150,11 +1150,11 @@ mod tests {
             control_ev(&f).unwrap()
         }
 
-        /// The browser's reply to the message ID. A script's start and its first read take as long as the machine takes,
-        /// so the wait is the frame itself (`HANG` only ends a run that never gets one); a browser that ends first is
-        /// told by its `exited` frame, which fails the wait at once.
+        /// The browser's reply to the message ID, within 5 s: the script is running already (a test that sees how long it
+        /// takes to start waits for [`Self::up`] first). A browser that ends first is told by its `exited` frame, which
+        /// fails the wait at once.
         fn reply(&mut self, id: u64) -> Value {
-            let f = self.wait(&format!("the reply {id}"), HANG, |f| {
+            let f = self.wait(&format!("the reply {id}"), Duration::from_secs(5), |f| {
                 control_ev(f).is_some_and(|v| v["ev"] == "exited")
                     || (f.kind == KIND_CDP
                         && serde_json::from_slice::<Value>(&f.payload).is_ok_and(|v| v["id"] == id))
@@ -1169,8 +1169,23 @@ mod tests {
 
         fn start(&mut self) -> libc::pid_t {
             self.control(json!({"op": "start"}));
-            let v = self.event("started", HANG);
+            let v = self.event("started", Duration::from_secs(5));
             v["pid"].as_i64().unwrap() as libc::pid_t
+        }
+
+        /// Marks the fake browser to say when it runs (the file the script looks for, in the browser's folder, which the
+        /// host made before it said `ready`): [`Self::up`] then waits for it.
+        fn announce(&self, b: &saman::Blocking) {
+            eitri::fs::write(b, self.bdir().join("announce"), "").unwrap();
+        }
+
+        /// The event "the script of the fake browser runs and listens": it sends `Fake.up` (marked by [`Self::announce`]).
+        /// How long a process takes to start is the machine's, so this wait is the event with `HANG` only past it; what
+        /// comes after it (a reply) is the short bound.
+        fn up(&mut self) {
+            self.wait("the fake browser is up", HANG, |f| {
+                f.kind == KIND_CDP && f.payload.starts_with(br#"{"method":"Fake.up"#)
+            });
         }
 
         /// The host's exit code, within `within`.
@@ -1296,7 +1311,9 @@ mod tests {
             fx.ready.read_to_string(&mut line).unwrap();
             let hold = fx.bdir().join("exited-hold");
             eitri::fs::write(b, &hold, "").unwrap();
+            fx.announce(b);
             let pid = fx.start();
+            fx.up();
             fx.cdp(r#"{"id":1,"method":"Fake.crash"}"#);
             fx.event("exited", Duration::from_secs(5));
             // the hub read `exited` and starts again while the waiter has not got on yet
@@ -1309,6 +1326,7 @@ mod tests {
                 Some(i64::from(pid)),
                 "a fresh browser, not the one that exited: {again}"
             );
+            fx.up();
             fx.cdp(r#"{"id":2,"method":"Page.enable"}"#);
             fx.reply(2);
         })
@@ -1373,8 +1391,17 @@ mod tests {
     /// unread in the hub's send queue) long before the grace is over; then they are acted on in order.
     #[test]
     fn the_hubs_frames_are_read_while_a_stop_waits_out_its_grace() {
+        saman::entry(frames_are_read_in_the_grace).unwrap();
+    }
+
+    fn frames_are_read_in_the_grace(b: &saman::Blocking) {
         let mut fx = Fx::with_grace(HANG * 2);
+        // the browser's folder is made once the host is ready; the fake says when its script runs
+        let mut line = String::new();
+        fx.ready.read_to_string(&mut line).unwrap();
+        fx.announce(b);
         let pid = fx.start();
+        fx.up();
         fx.cdp(r#"{"id":1,"method":"Fake.stubborn"}"#);
         fx.reply(1);
         use std::os::fd::AsRawFd;
@@ -1399,10 +1426,12 @@ mod tests {
         // end the stop's grace here (the browser is killed from outside), then the order: exited, the new browser, its reply
         // SAFETY: SIGKILL to the browser this test started, its group
         unsafe { libc::kill(-pid, libc::SIGKILL) };
-        let e = fx.event("exited", HANG);
+        let e = fx.event("exited", Duration::from_secs(20));
         assert_eq!(e["signal"], libc::SIGKILL, "{e}");
-        let again = fx.event("started", HANG);
+        let again = fx.event("started", Duration::from_secs(20));
         assert_ne!(again["pid"].as_i64().unwrap() as libc::pid_t, pid);
+        // the new browser's script runs (an event), and then it answers the message that waited for it
+        fx.up();
         fx.reply(2);
     }
 
