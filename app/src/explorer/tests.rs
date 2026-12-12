@@ -1,0 +1,335 @@
+//! The Explorer's state and commands (docs/develop/ui.md, "The Explorer"). test-pattern: the real `Explorer` on a real
+//! engine, its commands run through `mynd::Documents` as a click or a drop runs them; the hub's answers are fed in as the
+//! link would post them (the real socket is `tests/explorer.rs`). Paths are names only: nothing here reads a disk.
+
+use super::*;
+use std::sync::OnceLock;
+use tafl::Engine;
+
+const ROOT: &str = "/p";
+
+/// The one work pool of the tests' engines.
+fn pool() -> Arc<saman::Executor> {
+    static POOL: OnceLock<Arc<saman::Executor>> = OnceLock::new();
+    POOL.get_or_init(|| Arc::new(saman::Executor::new(1).unwrap()))
+        .clone()
+}
+
+fn engine() -> Engine {
+    Engine::new(pool(), Arc::new(crate::displays::Clock))
+}
+
+fn at(parts: &[&str]) -> PathBuf {
+    parts.iter().fold(PathBuf::from(ROOT), |p, n| p.join(n))
+}
+
+fn item(name: &str, folder: bool) -> Item {
+    Item {
+        name: name.into(),
+        folder,
+        git: String::new(),
+    }
+}
+
+/// The Explorer of ROOT with its commands in a document set, and the root's listing in.
+struct Fix {
+    e: Engine,
+    x: Explorer,
+    docs: mynd::Documents,
+}
+
+impl Fix {
+    fn new(root: &[(&str, bool)]) -> Fix {
+        let mut e = engine();
+        let x = Explorer::new(&mut e, PathBuf::from(ROOT));
+        let mut docs = mynd::Documents::new();
+        x.install(&mut docs);
+        let mut f = Fix { e, x, docs };
+        f.give(&[], root);
+        f
+    }
+
+    /// The hub listed the folder at PARTS (under the root) with ENTRIES.
+    fn give(&mut self, parts: &[&str], entries: &[(&str, bool)]) {
+        let list = entries.iter().map(|(n, f)| item(n, *f)).collect::<Vec<_>>();
+        let total = list.len() as u32;
+        self.x.listed(at(parts), Ok((list, total)));
+        self.x.sync(&mut self.e);
+    }
+
+    fn lines(&mut self) -> Vec<String> {
+        self.x.shown(&mut self.e).iter().map(File::line).collect()
+    }
+
+    fn row(&mut self, name: &str) -> Obj<File> {
+        let rows = self.x.objects(&mut self.e);
+        rows.into_iter()
+            .find(|(_, f)| f.name == name)
+            .unwrap_or_else(|| panic!("no row {name}"))
+            .0
+    }
+
+    /// Run the command ID on ARGS as a click or a drop does, and take what it asked of the app.
+    fn run(&mut self, id: &str, args: &[AnyObj]) -> Vec<Intent> {
+        self.docs
+            .run(&mut self.e, &bod::CommandId::from(id), args, Origin::User)
+            .unwrap();
+        let got = self.x.pump(&mut self.e);
+        self.x.sync(&mut self.e);
+        got
+    }
+}
+
+#[test]
+fn the_root_is_asked_for_at_once() {
+    let mut e = engine();
+    let mut x = Explorer::new(&mut e, PathBuf::from(ROOT));
+    assert_eq!(x.take_wants(), vec![Want::List(PathBuf::from(ROOT))]);
+    assert_eq!(x.state(Path::new(ROOT)), Some(&Listed::Loading));
+    x.sync(&mut e);
+    assert_eq!(
+        x.shown(&mut e).iter().map(File::line).collect::<Vec<_>>(),
+        ["  Loading"]
+    );
+}
+
+#[test]
+fn compact_folders_join_single_children() {
+    let mut f = Fix::new(&[("src", true), ("README.md", false)]);
+    assert_eq!(f.lines(), ["> src", "  README.md"]);
+    // a click opens the folder; its only entry is a folder, so the two share one row
+    let src = f.row("src");
+    assert_eq!(f.run("file.preview", &[src.erase()]), vec![]);
+    assert_eq!(f.x.take_wants(), vec![Want::List(at(&["src"]))]);
+    f.give(&["src"], &[("app", true)]);
+    assert_eq!(f.lines(), ["> src/app", "  README.md"]);
+    let row = f.x.shown(&mut f.e)[0].clone();
+    assert_eq!(row.path, at(&["src", "app"]).to_string_lossy());
+    // the joined row opens as one folder, and shows what is in the last one
+    let joined = f.row("src/app");
+    f.run("file.preview", &[joined.erase()]);
+    f.give(&["src", "app"], &[("ui", true), ("lib.rs", false)]);
+    assert_eq!(
+        f.lines(),
+        ["v src/app", "  > ui", "    lib.rs", "  README.md"]
+    );
+}
+
+#[test]
+fn click_previews_double_click_focuses() {
+    let mut f = Fix::new(&[("a.rs", false), ("d", true)]);
+    let file = f.row("a.rs");
+    // the default command of a click: the file in the preview tab
+    assert_eq!(
+        f.run("file.preview", &[file.erase()]),
+        vec![Intent::Preview(at(&["a.rs"]))]
+    );
+    // the command of a double click: a tab of its own, focused
+    assert_eq!(
+        f.run("file.open", &[file.erase()]),
+        vec![Intent::Open(at(&["a.rs"]))]
+    );
+    // a click on a folder opens it and asks the app for nothing
+    let d = f.row("d");
+    assert_eq!(f.run("file.preview", &[d.erase()]), vec![]);
+    assert!(f.x.shown(&mut f.e).iter().any(|r| r.name == "d" && r.open));
+}
+
+#[test]
+fn dragging_a_file_onto_a_folder_runs_move() {
+    let mut f = Fix::new(&[("a.rs", false), ("d", true), ("b.rs", false)]);
+    let (a, d, b) = (f.row("a.rs"), f.row("d"), f.row("b.rs"));
+    assert_eq!(
+        f.run("file.move", &[a.erase(), d.erase()]),
+        vec![Intent::Move {
+            from: at(&["a.rs"]),
+            into: at(&["d"])
+        }]
+    );
+    // a file holds no file: the drop on a file asks for nothing
+    assert_eq!(f.run("file.move", &[a.erase(), b.erase()]), vec![]);
+}
+
+#[test]
+fn the_64_listing_lru_drops_the_oldest() {
+    let names: Vec<String> = (0..70).map(|i| format!("d{i:02}")).collect();
+    let root: Vec<(&str, bool)> = names.iter().map(|n| (n.as_str(), true)).collect();
+    let mut f = Fix::new(&root);
+    for n in &names {
+        let d = f.row(n);
+        f.run("file.preview", &[d.erase()]);
+        f.give(&[n], &[]);
+    }
+    assert_eq!(f.x.kept(), 0);
+    f.x.take_wants();
+    // close them in the order they were opened
+    for n in &names {
+        let d = f.row(n);
+        f.run("file.preview", &[d.erase()]);
+    }
+    assert_eq!(f.x.kept(), KEPT);
+    // the six oldest are dropped, and each one's watch ends
+    let ends: Vec<PathBuf> =
+        f.x.take_wants()
+            .into_iter()
+            .filter_map(|w| match w {
+                Want::Unwatch(d) => Some(d),
+                Want::List(_) => None,
+            })
+            .collect();
+    assert_eq!(ends, (0..6).map(|i| at(&[&names[i]])).collect::<Vec<_>>());
+    assert_eq!(f.x.state(&at(&[&names[0]])), None);
+    assert!(f.x.state(&at(&[&names[6]])).is_some());
+    // a kept folder opens at once: nothing is asked
+    let d = f.row(&names[69]);
+    f.run("file.preview", &[d.erase()]);
+    assert_eq!(f.x.take_wants(), vec![]);
+    assert_eq!(f.x.kept(), KEPT - 1);
+}
+
+#[test]
+fn an_empty_folder_says_so() {
+    let mut f = Fix::new(&[("d", true)]);
+    let d = f.row("d");
+    f.run("file.preview", &[d.erase()]);
+    // while the hub has not answered, the folder says it loads
+    assert_eq!(f.lines(), ["v d", "    Loading"]);
+    f.give(&["d"], &[]);
+    assert_eq!(f.lines(), ["v d", "    This folder is empty."]);
+    // the project's own folder adds what to do
+    let mut g = Fix::new(&[]);
+    assert_eq!(
+        g.lines(),
+        ["  This folder is empty. New file, or open another folder."]
+    );
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_shows_why_in_place() {
+    let mut f = Fix::new(&[("d", true), ("a.rs", false)]);
+    let d = f.row("d");
+    f.run("file.preview", &[d.erase()]);
+    f.x.listed(at(&["d"]), Err("permission denied".into()));
+    f.x.sync(&mut f.e);
+    assert_eq!(
+        f.lines(),
+        [
+            "v d".to_owned(),
+            format!("    Permission denied: {}", at(&["d"]).display()),
+            "  a.rs".to_owned()
+        ]
+    );
+    // the other rows stay, and a new listing (the folder changed) takes the note away
+    f.x.changed(&[at(&["d"]).to_string_lossy().into_owned()]);
+    f.give(&["d"], &[("x", false)]);
+    assert_eq!(f.lines(), ["v d", "    x", "  a.rs"]);
+}
+
+#[test]
+fn a_change_lists_the_folder_again_and_the_old_rows_stay_until_it_comes() {
+    let mut f = Fix::new(&[("a.rs", false)]);
+    f.x.take_wants();
+    // a change of a listed folder asks for it again; of an unknown one, for nothing
+    f.x.changed(&[ROOT.to_owned(), "/elsewhere".to_owned()]);
+    assert_eq!(f.x.take_wants(), vec![Want::List(PathBuf::from(ROOT))]);
+    f.x.sync(&mut f.e);
+    assert_eq!(f.lines(), ["  a.rs"]);
+    f.give(&[], &[("a.rs", false), ("b.rs", false)]);
+    assert_eq!(f.lines(), ["  a.rs", "  b.rs"]);
+    // a resync lists every folder again
+    f.x.resync();
+    assert_eq!(f.x.take_wants(), vec![Want::List(PathBuf::from(ROOT))]);
+}
+
+#[test]
+fn a_listing_with_more_entries_than_it_holds_says_how_many_are_left() {
+    let mut f = Fix::new(&[]);
+    f.x.listed(
+        PathBuf::from(ROOT),
+        Ok((vec![item("a", false), item("b", false)], 5)),
+    );
+    f.x.sync(&mut f.e);
+    assert_eq!(f.lines(), ["  a", "  b", "  3 more. Filter to find one."]);
+}
+
+#[test]
+fn git_marks_show_on_rows_and_a_folder_takes_its_own() {
+    let mut f = Fix::new(&[]);
+    let mut m = item("m.rs", false);
+    m.git = "modified".into();
+    let mut d = item("d", true);
+    d.git = "added".into();
+    f.x.listed(PathBuf::from(ROOT), Ok((vec![d, m], 2)));
+    f.x.sync(&mut f.e);
+    assert_eq!(f.lines(), ["> d  A", "  m.rs  M"]);
+}
+
+/// Every sequence of up to three steps leaves the Explorer in a state that holds its rules: each open or kept folder has
+/// a state (and nothing else has one), no folder is open and kept at once, and no more than [`KEPT`] are kept.
+#[test]
+fn the_state_of_the_folders_follows_every_sequence_of_steps() {
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Open(usize),
+        Close(usize),
+        Answer(usize),
+        Fail(usize),
+        Change,
+        Resync,
+        Collapse,
+    }
+    let dirs = ["a", "b"];
+    let mut steps = vec![Step::Change, Step::Resync, Step::Collapse];
+    for i in 0..dirs.len() {
+        steps.extend([
+            Step::Open(i),
+            Step::Close(i),
+            Step::Answer(i),
+            Step::Fail(i),
+        ]);
+    }
+    let mut seqs: Vec<Vec<Step>> = vec![vec![]];
+    let mut last = seqs.clone();
+    for _ in 0..3 {
+        last = last
+            .iter()
+            .flat_map(|s| {
+                steps.iter().map(move |st| {
+                    let mut n = s.clone();
+                    n.push(*st);
+                    n
+                })
+            })
+            .collect();
+        seqs.extend(last.iter().cloned());
+    }
+    assert!(seqs.len() > 1_000);
+    for seq in seqs {
+        let mut f = Fix::new(&[("a", true), ("b", true)]);
+        for st in &seq {
+            match *st {
+                Step::Open(i) => f.x.open_folder(at(&[dirs[i]])),
+                Step::Close(i) => f.x.close_folder(&at(&[dirs[i]])),
+                Step::Answer(i) => f.x.listed(at(&[dirs[i]]), Ok((vec![], 0))),
+                Step::Fail(i) => f.x.listed(at(&[dirs[i]]), Err("gone".into())),
+                Step::Change => f.x.changed(&[at(&["a"]).to_string_lossy().into_owned()]),
+                Step::Resync => f.x.resync(),
+                Step::Collapse => f.x.collapse_all(),
+            }
+            f.x.sync(&mut f.e);
+            let x = &f.x;
+            assert!(x.open.contains(&PathBuf::from(ROOT)), "{seq:?}");
+            assert!(x.kept.len() <= KEPT, "{seq:?}");
+            assert!(x.kept.iter().all(|k| !x.open.contains(k)), "{seq:?}");
+            for d in x.open.iter().chain(x.kept.iter()) {
+                assert!(x.listed.contains_key(d), "{d:?} has no state: {seq:?}");
+            }
+            for d in x.listed.keys() {
+                assert!(
+                    x.open.contains(d) || x.kept.contains(d),
+                    "{d:?} is listed but neither open nor kept: {seq:?}"
+                );
+            }
+        }
+    }
+}

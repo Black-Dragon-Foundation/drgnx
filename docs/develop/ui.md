@@ -279,3 +279,25 @@ per `patch` call, show a document (`show`) and read a pane (`read`). There is no
 document over models. A script's patch is applied at once; a component's waits for the next frame
 (`Editor::apply_queued_patches`). Types are the extension's own (`<extension>.<type>`). `sattr::editor::UiSurface` is
 what the editor's owner of the UI implements.
+
+## The Explorer
+
+The Explorer shows the open project's folders as one windowed list of `File` rows (`app/src/explorer.rs`). The
+listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds only what it shows.
+
+- **One owner.** `Explorer` keeps, for each open or kept folder, one `Listed` state: `Loading`, `Ready` (the entries and
+  how many the folder holds) or `Failed` (the hub's reason). `Explorer::sync` is the only writer of the `List<File>` that
+  the `explorer` document reads. One `File` model is used for files, folders and the notes that say a state.
+- **Fresh.** A folder is listed with `watch`. The hub tells every change of a watched folder on the bus store
+  `explorer` (delta kind `folders`), and the editor lists that folder again; the old rows stay until the new listing
+  comes. A resync of the store lists every folder again, which also puts the watches back after a redial. A closed folder
+  stays listed and watched, up to 64 of them (`KEPT`); the oldest past that is dropped and its watch ends.
+- **States in place.** A loading folder shows `Loading`, an empty one `This folder is empty.`, and one the hub could
+  not read shows the reason, each as a row under the folder. A folder with more entries than one window shows how many
+  are left.
+- **Compact folders.** An open folder whose only entry is a folder shares its row (`src/app`).
+- **Commands.** A click runs `file.preview`: a file goes to the preview tab, a folder opens or closes. `file.open` is the
+  command of a double click (a tab of its own, focused); `mynd` has no double click, so the viewer pane that owns the
+  gesture runs it. `file.reveal`, `file.rename`, `file.copy-path` and `file.move` (a row dropped on a folder) ask the
+  app: the typed commands only write to an outbox, because a change of the disk is not a model's transaction. The app
+  takes them with `App::take_file_intents`. `explorer.collapse-all` and `explorer.focus` are palette commands.

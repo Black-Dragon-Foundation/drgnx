@@ -152,6 +152,11 @@ pub struct App {
     pub(crate) shell_acts: Vec<(u64, WindowAct)>,
     /// What tells the UI thread that the hub link's state changed.
     _hub_watch: Option<saman::Task<()>>,
+    /// The open project's Explorer, and the task that follows the bus store `explorer` for it.
+    pub(crate) explorer: Option<crate::explorer::Explorer>,
+    pub(crate) _explorer_watch: Option<saman::Task<()>>,
+    /// What the file commands asked of the app (preview, open, reveal, rename, copy, move), until the app takes them.
+    pub(crate) file_intents: Vec<crate::explorer::Intent>,
     /// The theme of the `ui.theme` setting: `poll_settings` applies a change.
     pub(crate) theme: ThemeSwitch,
     /// The shaped lines of the windows' text.
@@ -280,6 +285,9 @@ impl App {
             hover: None,
             shell_acts: Vec::new(),
             _hub_watch,
+            explorer: None,
+            _explorer_watch: None,
+            file_intents: Vec::new(),
             windows: BTreeMap::new(),
             commits: 0,
             presented: false,
@@ -380,6 +388,7 @@ impl App {
             None => Index::none(),
         };
         self.project = Some(project);
+        self.open_explorer();
         self.sync_chrome();
         Ok(self.all_dirty())
     }
@@ -542,6 +551,9 @@ impl App {
                     if let Some(l) = &self.link {
                         shown |= self.hub_state.set(&mut self.engine, l.hub().state());
                     }
+                }
+                Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
+                    shown |= self.explorer_told(m);
                 }
             }
         }

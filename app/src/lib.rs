@@ -6,6 +6,7 @@ pub mod background;
 pub mod chrome;
 pub mod displays;
 pub mod drag;
+pub mod explorer;
 pub mod folds;
 pub mod fonts;
 pub mod frame;

@@ -1,0 +1,142 @@
+//! The Explorer on the real hub link (`drgnx::explorer`): the project's root listed with a watch, and a change of the bus
+//! store `explorer` listing the folder again. test-pattern: real socket (the stub hub of `erindi::stub`); the hub's
+//! answers are fixed by the test and its bus changes pushed as the hub would.
+
+use drgnx::frame::{App, Changed};
+use drgnx::link::Msg;
+use drgnx::settings::Files;
+use erindi::stub::Stub;
+use serde_json::{Value, json};
+use std::os::fd::AsFd;
+use std::path::{Path, PathBuf};
+
+/// Each test is a sync body on the test's own thread, which holds the blocking token B (`saman::entry`), as the editor's
+/// UI thread does. The body ends with what it made, the apps before their pool, dropped in that order.
+macro_rules! tests {
+    ($(fn $name:ident($b:ident) $body:block)*) => {
+        $(
+            #[test]
+            fn $name() {
+                saman::entry(|$b: &saman::Blocking| {
+                    let made = $body;
+                    drop(made);
+                })
+                .unwrap();
+            }
+        )*
+    };
+}
+
+fn pool() -> saman::Executor {
+    saman::Executor::new(1).unwrap()
+}
+
+fn app_at(b: &saman::Blocking, rt: &saman::Executor, dir: &Path, socket: PathBuf) -> App {
+    let pool = rt.handle();
+    let hub = erindi::Hub::open_at(socket, erindi::Opts::default(), &pool);
+    let mut app = App::open(b, &Files::in_dir(dir), hub, pool).unwrap();
+    app.add_window(1, (1024, 768), 120);
+    app
+}
+
+async fn woken(app: &App) {
+    let fd = app.inbox_fd().as_fd().try_clone_to_owned().unwrap();
+    tokio::net::UnixStream::from_std(std::os::unix::net::UnixStream::from(fd))
+        .unwrap()
+        .readable()
+        .await
+        .unwrap();
+}
+
+/// Waits for the hub link to tell the UI thread the message WANT accepts, each message on the way handled as the run
+/// loop handles it. One bound for the whole wait.
+async fn told(b: &saman::Blocking, app: &mut App, want: impl Fn(&Msg) -> bool) {
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            woken(app).await;
+            let (_, msgs) = app.poll_hub_told(b).unwrap();
+            if msgs.iter().any(&want) {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the hub link never told the UI thread the message the test waits for");
+}
+
+fn is_listed(m: &Msg) -> bool {
+    matches!(m, Msg::Listed(_))
+}
+
+/// The next request of METHOD (the ones before it are dropped).
+async fn until(stub: &mut Stub, method: &str) -> Value {
+    loop {
+        let r = stub.next().await;
+        if r["method"] == method {
+            return r;
+        }
+    }
+}
+
+fn listing(names: &[&str]) -> Value {
+    let entries: Vec<Value> = names
+        .iter()
+        .map(|n| json!({"name": n, "folder": false}))
+        .collect();
+    json!({"entries": entries, "total": names.len()})
+}
+
+fn lines(app: &mut App) -> Vec<String> {
+    app.explorer_rows().iter().map(|f| f.line()).collect()
+}
+
+tests! {
+fn the_root_is_listed_with_a_watch_and_a_change_lists_it_again(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    stub.answer("explorer/list", listing(&["a.rs"]));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    assert_eq!(app.open_path(b, &root).unwrap(), Changed::Redraw);
+    // the root's listing is asked for with a watch, and the repository the marks are read in
+    let asked = rt.block_on(until(&mut stub, "explorer/list"));
+    assert_eq!(asked["params"]["dir"], root.to_string_lossy().as_ref());
+    assert_eq!(asked["params"]["repo"], root.to_string_lossy().as_ref());
+    assert_eq!(asked["params"]["watch"], true);
+    rt.block_on(told(b, &mut app, is_listed));
+    assert_eq!(lines(&mut app), ["  a.rs"]);
+    // the bus store `explorer` is followed
+    let sub = rt.block_on(until(&mut stub, "bus/subscribe"));
+    assert_eq!(sub["params"]["cursors"][0]["store"], "explorer");
+    // the hub says the root changed: one listing again, and the rows are the new ones
+    stub.answer("explorer/list", listing(&["a.rs", "b.rs"]));
+    stub.push(&json!({"event": "bus/change", "data": {
+        "store": "explorer", "instance_id": "i1", "version": 1,
+        "delta": {"kind": "folders", "dirs": [root.to_string_lossy()]}}}));
+    rt.block_on(told(b, &mut app, is_listed));
+    let again = rt.block_on(until(&mut stub, "explorer/list"));
+    assert_eq!(again["params"]["dir"], root.to_string_lossy().as_ref());
+    assert_eq!(lines(&mut app), ["  a.rs", "  b.rs"]);
+    (stub, app, rt)
+}
+
+fn a_folder_the_hub_cannot_read_shows_why_in_the_rows(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    // the stub answers a method it has no answer for with a body that is no listing: the call fails, and the rows say so
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    app.open_path(b, &root).unwrap();
+    rt.block_on(told(b, &mut app, is_listed));
+    let rows = lines(&mut app);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains(&*root.to_string_lossy()), "{rows:?}");
+    (stub, app, rt)
+}
+}

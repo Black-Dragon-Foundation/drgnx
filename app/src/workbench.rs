@@ -116,6 +116,7 @@ impl App {
         }
         self.docs =
             crate::chrome::ChromeDocs::new(b, &mut self.engine, mode, self.notices.clone())?;
+        self.install_explorer();
         for id in ids {
             let size = self.windows.get(&id).map_or((1, 1), |w| w.size);
             self.open_docs(id, size)?;
