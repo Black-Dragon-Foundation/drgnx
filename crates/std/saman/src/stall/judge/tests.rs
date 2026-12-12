@@ -225,6 +225,43 @@ fn a_stall_is_two_failing_looks_after_a_late_one_in_one_episode() {
     ));
 }
 
+/// The control plane's reading: a lateness that is the machine's or unexplained reads slow, for under the unit's own
+/// watchdog; a hold of the hub's code and a lateness past the watchdog never do.
+#[test]
+fn a_lateness_that_is_not_the_hubs_reads_slow_until_the_unit_watchdog() {
+    let late = Verdict::Late("the machine".into());
+    let un = Verdict::Unexplained("nothing".into());
+    let held = Verdict::Held(vec!["w in t".into()]);
+    assert!(reads_slow(&late, MS(30_000)));
+    assert!(reads_slow(&un, MS(30_000)));
+    assert!(!reads_slow(&held, MS(300)));
+    assert!(!reads_slow(&Verdict::Quiet, MS(300)));
+    // at the unit's watchdog the beat reads as it stands: the ping stops
+    assert!(!reads_slow(&late, WATCHDOG_SEC));
+    assert!(!reads_slow(&un, WATCHDOG_SEC + MS(1)));
+    assert!(reads_slow(&un, WATCHDOG_SEC - MS(1)));
+}
+
+/// macOS (test j): the host's busy share from two reads of its tick counters, and the process evidence by value.
+#[test]
+fn the_macos_readings_parse_by_value() {
+    assert_eq!(busy_percent([10, 10, 80, 0], [20, 20, 160, 0]), Some(20.0));
+    assert_eq!(busy_percent([1, 1, 1, 1], [1, 1, 1, 1]), None);
+    // an idle host: no pressure; a busy one over the CPU bound reads the machine's
+    let ev = process_evidence(MS(100), busy_percent([0, 0, 0, 0], [50, 30, 20, 0]));
+    assert!(matches!(
+        &ev,
+        Evidence::Read { pressure: Some(p), .. } if p.cpu == 80.0 && p.from == PressureFrom::Host
+    ));
+    assert!(matches!(judged(5100, &[], ev), Verdict::Late(_)));
+    // the process ran through the lateness on a quiet host: the hub's own
+    let ran = process_evidence(MS(4000), busy_percent([0, 0, 0, 0], [1, 1, 98, 0]));
+    assert!(matches!(judged(5100, &[], ran), Verdict::Held(_)));
+    // a quiet host and a quiet process: nothing explains it
+    let quiet = process_evidence(MS(10), Some(1.0));
+    assert!(matches!(judged(5100, &[], quiet), Verdict::Unexplained(_)));
+}
+
 // ---- the readers' fixtures ----
 
 #[test]

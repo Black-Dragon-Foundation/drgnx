@@ -340,32 +340,30 @@ re-polls every task, so it makes the canaries late. Three rules keep the diagnos
 - After the hold ends, a canary that has not ticked since is still late from it: the excuse lasts until each canary's
   next tick (`Beat::in_own_work_tail`, from `saman::stall::own_ends`), and never past the hold's bound from its start.
 
-**A worker held by the disk is the disk's load, and it is never silent.** On a loaded disk a worker can sit in one syscall
-(an `unlink`, a page fault of the hub's own pages) for a few hundred ms. When every worker held past the threshold is in
-uninterruptible sleep (`D`) in a filesystem, page or block wait channel (`saman::stall::is_disk_wait`: btrfs's
-`wait_current_trans`, `handle_reserve_ticket`, `read_extent_buffer_pages`, `folio_wait_*`, `io_schedule`, the `btrfs_`,
-`ext4_`, `xfs_`, `jbd2_` and `blk_` families) and none has waited `saman::stall::DISK_BOUND` (5 s):
-- the stall thread writes `held by the disk: ...` (the worker, the task, the wait channel, the time) once per wait, counts
-  it (`saman::stall::disk_episodes`) and writes no `stalled:` line;
-- the canaries' beats read `slow` (`Beat::now`, from the kernel at read time), so the control watch makes no dump, no held
-  ping and no hang count.
-A wait past the bound, or one worker held by anything else (a lock, a computation, an unknown wait), is a stall as before.
-The sync call that waits is still a defect of its owner: the line names the task. A worker in a lock's `futex` wait is a
-stall too, also when the lock's holder waits on the disk: the rule reads the held worker, never the holder. So a lock that
-workers read is never held across a file operation, on any thread (the session table: `Sessions::unbind_all`, run by the
-stop on the main thread, which the watchdog does not see, removes its sockets after the table's look).
-
-**A runtime the machine did not run is the machine's load, and it is never silent.** On a loaded machine the hub's threads
-can wait to run for a few hundred ms, and every canary is late with no worker in a poll. At each look the stall thread
-notes each worker's wait to run (`/proc/self/task/TID/schedstat`, the second field). When no worker is held by a poll past
-the threshold, a worker waited to run for half the lateness or more since it began, and the lateness is under
-`saman::stall::MACHINE_BOUND` (5 s):
-- the stall thread writes `held by the machine: late N ms; ...` (each worker, its wait to run, its state) once per
-  lateness, counts it (`saman::stall::machine_episodes`) and writes no `stalled:` line;
-- the canaries' beats read `slow`, so the control watch makes no dump, no held ping and no hang count.
-A lateness past the bound, or with a worker held by a poll, is a stall as before. A stall with no named task names each
-worker's kernel state, wait channel and wait to run, so a thread held by an unnamed task (running, or in a syscall) reads
-apart from one the machine did not run.
+**A late runtime is judged from evidence, and it is never silent.** On a loaded machine or disk the hub's threads can
+wait for a few hundred ms (or, in a stalled host, 30 s) with nothing wrong in the hub's code. `saman::stall::judge` reads
+the polls held past the threshold and the evidence of the late time, and says one of four things:
+- `Held`: the hub's code held a worker (a named poll past the threshold, a blocking job that holds the pool, or a worker
+  that ran on the CPU for half the lateness with no load on the machine). A lock wait whose owner is not known is a hold
+  too. A test fails on it.
+- `Late`: the machine's. A worker waited on a run queue for half the lateness (`schedstat`), or the container was
+  throttled (`cpu.stat`), or the CPU pressure is 20 or more or the disk pressure 10 or more (`some avg10`, from the hub's
+  own cgroup first and `/proc/pressure` only when its file is missing: in a container the host's file is the host's), or
+  every held worker sleeps in the kernel (`D`) while the disk pressure is over its bound. The evidence is on the stall
+  line; there is no `stalled:` line.
+- `Unexplained`: late with no held poll, no machine cause and no worker on the CPU. A test fails on it; the hub warns and
+  logs the evidence.
+- `Quiet`.
+Evidence that cannot be read (an OS with no source) reads `Late` as not proven: a warning, never a fail. Linux reads the
+kernel's files; macOS reads `getrusage` and `host_statistics` through `eykt::stall::macos` (no wait to run, no throttle,
+no disk pressure there). `saman::stall::judge::Episode` counts the looks: a stall is two failing looks in a row. The
+canaries' beats read `slow` for what is not `Held` (`judge::reads_slow`) until the lateness has lasted the unit's
+`WatchdogSec` (60 s): then the beat reads as it stands, and the ping stops. So a load of the machine holds no ping, and a
+runtime dead for a minute for no reason the evidence shows is restarted. The sync call that waits is still a defect of its
+owner: the line names the task. A worker in a lock's `futex` wait is a stall too, also when the lock's holder waits on the
+disk: the rule reads the held worker, never the holder. So a lock that workers read is never held across a file
+operation, on any thread (the session table: `Sessions::unbind_all`, run by the stop on the main thread, which the
+watchdog does not see, removes its sockets after the table's look).
 
 No secret is in the dump: frames are named by their `loggable` form, `Key` frames are "key (not shown)" and the hub's
 keys never reach a part (tested: `ratatoskr::stacks::tests::the_dump_is_one_file_with_every_part_and_no_secret`).

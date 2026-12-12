@@ -179,8 +179,8 @@ const RAW_SPAWNS: &[(&str, usize, &str)] = &[
     ),
     (
         "eykt/stall.rs",
-        4,
-        "the watchdog's heartbeat and its blocking-pool probe, and stall::spawn: the connections and a session's run and turns, named for it",
+        3,
+        "the watchdog's heartbeat, and stall::spawn: the connections and a session's run and turns, named for it",
     ),
     ("einherjar/lib.rs", 1, "the hub's shutdown"),
     (

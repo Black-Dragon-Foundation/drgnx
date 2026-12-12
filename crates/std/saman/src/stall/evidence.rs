@@ -1,12 +1,46 @@
 //! The readers of the judge's evidence ([`super::judge::Evidence`]): the kernel's files, read at each look of the stall
-//! check and at the verdict. Linux reads `schedstat` of each worker, the hub's cgroup (`cpu.stat`, `cpu.pressure`,
-//! `io.pressure`) with `/proc/pressure` as the fallback; any other OS gives [`Evidence::Unavailable`] (macOS has the same
-//! facts in `thread_info`, `proc_pid_rusage` and `host_statistics64`, with no throttle; its reader is not written yet, and
-//! the judge reads `Unavailable` as not proven: a warning, never a fail).
+//! check and at the verdict.
+//!
+//! Linux reads `schedstat` of each worker, the hub's cgroup (`cpu.stat`, `cpu.pressure`, `io.pressure`) with
+//! `/proc/pressure` as the fallback. Another OS installs its own [`Source`] ([`install`]; macOS: `eykt`, which has the
+//! system calls); with none, the evidence is [`Evidence::Unavailable`], and the judge reads that as not proven: a warning,
+//! never a fail.
 
 use super::judge::{self, Evidence, Worker};
 use super::{Duration, Instant, Mutex, OnceLock, ThreadNow};
 use std::collections::VecDeque;
+
+/// Where the evidence comes from on this OS.
+pub trait Source: Send + Sync {
+    /// The check's look (its one writer, at each tick): kept for [`Source::read`].
+    fn note(&self);
+    /// The evidence for a lateness LATE ending now.
+    fn read(&self, late: Duration) -> Evidence;
+}
+
+static SOURCE: OnceLock<Box<dyn Source>> = OnceLock::new();
+
+/// This OS's source, once, before the first look; a second call is ignored.
+pub fn install(source: Box<dyn Source>) {
+    // a second install is the same OS's: nothing to say
+    SOURCE.get_or_init(|| source);
+}
+
+/// The check's look: see [`Source::note`].
+pub fn note() {
+    match SOURCE.get() {
+        Some(s) => s.note(),
+        None => Linux.note(),
+    }
+}
+
+/// The evidence for a lateness LATE ending now: see [`Source::read`].
+pub fn read(late: Duration) -> Evidence {
+    match SOURCE.get() {
+        Some(s) => s.read(late),
+        None => Linux.read(late),
+    }
+}
 
 /// How far back the looks reach: a lateness is measured from the look at its start.
 const KEEP: Duration = Duration::from_secs(60);
@@ -66,76 +100,80 @@ fn workers_now() -> Vec<(i64, Duration, Duration)> {
         .collect()
 }
 
-/// The stall check's look (its one writer, at each tick): kept for [`read`].
-pub fn note() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
-    let now = stund::real::instant();
-    let seen = Seen {
-        at: now,
-        workers: workers_now(),
-        throttled: throttled_now(),
-    };
-    let mut looks = crate::lock(looks());
-    looks.push_back(seen);
-    while looks
-        .front()
-        .is_some_and(|l| now.saturating_duration_since(l.at) > KEEP)
-    {
-        looks.pop_front();
-    }
-}
+/// The Linux source.
+struct Linux;
 
-/// The evidence for a lateness LATE ending now: each worker's time on the CPU and wait to run, and the throttle, since the
-/// look at or before the lateness began (the oldest look when none is that old), and the pressure now.
-pub fn read(late: Duration) -> Evidence {
-    if !cfg!(target_os = "linux") {
-        return Evidence::Unavailable;
-    }
-    let now = stund::real::instant();
-    let threads: Vec<ThreadNow> = super::threads_now();
-    let (base_workers, base_throttle) = {
-        let looks = crate::lock(looks());
-        let Some(base) = looks
-            .iter()
-            .rev()
-            .find(|l| now.saturating_duration_since(l.at) >= late)
-            .or_else(|| looks.front())
-        else {
-            return Evidence::Unavailable;
+impl Source for Linux {
+    fn note(&self) {
+        if !cfg!(target_os = "linux") {
+            return;
+        }
+        let now = stund::real::instant();
+        let seen = Seen {
+            at: now,
+            workers: workers_now(),
+            throttled: throttled_now(),
         };
-        (base.workers.clone(), base.throttled)
-    };
-    let current = workers_now();
-    if current.is_empty() {
-        return Evidence::Unavailable;
+        let mut looks = crate::lock(looks());
+        looks.push_back(seen);
+        while looks
+            .front()
+            .is_some_and(|l| now.saturating_duration_since(l.at) > KEEP)
+        {
+            looks.pop_front();
+        }
     }
-    let workers = threads
-        .iter()
-        .filter_map(|t| {
-            let (_, cpu, wait) = *current.iter().find(|(tid, _, _)| *tid == t.tid)?;
-            let (bcpu, bwait) = base_workers
+
+    /// Each worker's time on the CPU and wait to run, and the throttle, since the look at or before the lateness began
+    /// (the oldest look when none is that old), and the pressure now.
+    fn read(&self, late: Duration) -> Evidence {
+        if !cfg!(target_os = "linux") {
+            return Evidence::Unavailable;
+        }
+        let now = stund::real::instant();
+        let threads: Vec<ThreadNow> = super::threads_now();
+        let (base_workers, base_throttle) = {
+            let looks = crate::lock(looks());
+            let Some(base) = looks
                 .iter()
-                .find(|(tid, _, _)| *tid == t.tid)
-                .map_or((Duration::ZERO, Duration::ZERO), |(_, c, w)| (*c, *w));
-            Some(Worker {
-                thread: t.thread.clone(),
-                tid: t.tid,
-                state: t.state.clone(),
-                wchan: t.wchan.clone(),
-                on_cpu: cpu.saturating_sub(bcpu),
-                run_wait: wait.saturating_sub(bwait),
+                .rev()
+                .find(|l| now.saturating_duration_since(l.at) >= late)
+                .or_else(|| looks.front())
+            else {
+                return Evidence::Unavailable;
+            };
+            (base.workers.clone(), base.throttled)
+        };
+        let current = workers_now();
+        if current.is_empty() {
+            return Evidence::Unavailable;
+        }
+        let workers = threads
+            .iter()
+            .filter_map(|t| {
+                let (_, cpu, wait) = *current.iter().find(|(tid, _, _)| *tid == t.tid)?;
+                let (bcpu, bwait) = base_workers
+                    .iter()
+                    .find(|(tid, _, _)| *tid == t.tid)
+                    .map_or((Duration::ZERO, Duration::ZERO), |(_, c, w)| (*c, *w));
+                Some(Worker {
+                    thread: t.thread.clone(),
+                    tid: t.tid,
+                    state: t.state.clone(),
+                    wchan: t.wchan.clone(),
+                    on_cpu: cpu.saturating_sub(bcpu),
+                    run_wait: wait.saturating_sub(bwait),
+                })
             })
-        })
-        .collect();
-    let throttled = match (throttled_now(), base_throttle) {
-        (Some(n), Some(b)) => Some(n.saturating_sub(b)),
-        _ => None,
-    };
-    Evidence::Read {
-        workers,
-        throttled,
-        pressure: pressure_now(),
+            .collect();
+        let throttled = match (throttled_now(), base_throttle) {
+            (Some(n), Some(b)) => Some(n.saturating_sub(b)),
+            _ => None,
+        };
+        Evidence::Read {
+            workers,
+            throttled,
+            pressure: pressure_now(),
+        }
     }
 }

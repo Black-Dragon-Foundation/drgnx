@@ -9,19 +9,17 @@
 //! long that task has been in its poll, and the thread's kernel state (`/proc/self/task/TID`: state, wait channel,
 //! syscall), so a stall is named by the code that held the worker.
 //!
-//! A worker held in a wait for the disk is the disk's load, not a defect of the code that polls: when every worker held
-//! past the threshold is in uninterruptible sleep in a filesystem, page or block wait (`saman::stall::is_disk_wait`:
-//! `D` and a known wait channel) and none has waited [`saman::stall::DISK_BOUND`] (5 s), the line says `held by the disk`,
-//! the hold is counted (`saman::stall::disk_episodes`), and the canaries' beats read `Slow`, so the control plane holds no
-//! ping and the stall file has no `stalled:` line. Past the bound, or with one worker held by anything else, it is a stall
-//! as before. The sync call that waits is still the owner's to fix (the line names its task).
-//!
-//! A runtime that is late with no worker held by a poll is the machine's when it did not run the hub's threads: at each
-//! look the check notes every worker's wait to run (`/proc/self/task/TID/schedstat`), and when a worker waited for half
-//! the lateness or more since it began, and the lateness is under `saman::stall::MACHINE_BOUND` (5 s), the line says
-//! `held by the machine`, the hold is counted (`saman::stall::machine_episodes`), and the canaries' beats read `Slow`. A
-//! late runtime that is neither names each worker's kernel state and wait to run, so an unnamed task's hold reads apart.
-//! A canary that has not ticked since the hub's own work ended is still late from that work until its next tick.
+//! What a late runtime is, is the judge's word (`saman::stall::judge`): from the polls held past the threshold and the
+//! evidence of the late time (each worker's time on the CPU and wait to run, the container's throttle, the CPU and disk
+//! pressure of the hub's own cgroup, else the host's) it says one of `Quiet`, `Held` (the hub's code held a worker: a
+//! named poll, a blocking job holding the pool, or a worker that ran on the CPU with no load on the machine), `Late` (the
+//! machine did not run the hub's threads, or the disk is loaded and every held worker sleeps in the kernel) and
+//! `Unexplained` (nothing shows a cause). [`saman::stall::judge::Episode`] counts the looks: a stall is two failing looks
+//! in a row, and each machine cause is told once. A test fails on `Held` and on `Unexplained`; the hub warns, and the
+//! beats read `Slow` for what is not `Held` until the lateness has lasted the unit's `WatchdogSec`
+//! (`saman::stall::judge::reads_slow`), so no ping is held for a load of the machine. The sync call that waits is still
+//! the owner's to fix (the line names its task). A canary that has not ticked since the hub's own work ended is still
+//! late from that work until its next tick.
 //!
 //! On by default at [`DEFAULT_MS`]; `DRGNX_RATATOSKR_STALL_MS` sets the threshold in ms (at least two canary periods),
 //! which is each canary's budget too.  Off on the virtual clock, whose advances judge waits themselves (tests of it use
@@ -35,6 +33,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 mod frames;
+#[cfg(target_os = "macos")]
+mod macos;
 
 // The task names live with the concurrency standard (`saman::stall`); the watchdog and the hub's spawn read them here.
 use saman::stall::judge::{Episode, Event};
@@ -202,6 +202,9 @@ fn start_to(
     seen: Option<Arc<Mutex<Vec<String>>>>,
     frames: bool,
 ) -> Watchdog {
+    // where this OS's evidence comes from (Linux reads the kernel's files itself)
+    #[cfg(target_os = "macos")]
+    saman::stall::evidence::install(Box::new(macos::Mac::new()));
     // the ask sets it; the checking thread reads it every TICK
     let stopped = Arc::new(AtomicBool::new(false));
     let stop = stopped.clone();
@@ -223,8 +226,14 @@ fn start_to(
         })
         .collect();
     let mut canaries = Vec::new();
-    for beat in &beats {
+    // the probe through the blocking pool, made by the first canary: a job it submitted that no pool thread has started is
+    // waiting for one, so a blocking job holds every thread of the pool. The job clears the stamp when it starts; a
+    // runtime that is blocked submits nothing, so its lateness is never read as the pool's. The canary polls the job once
+    // a tick and never waits for it: its beat is the runtime's, not the pool's.
+    let waiting_since: Arc<Mutex<Option<stund::real::Instant>>> = Arc::default();
+    for (i, beat) in beats.iter().enumerate() {
         let beat = beat.clone();
+        let stamp = (i == 0).then(|| waiting_since.clone());
         // a canary is always at work: a beat that stands still is a stall, never an owner waiting for a message
         beat.busy(0);
         // a plain tokio task (not named, not on the virtual clock): its lateness is the stall; the watchdog ends it
@@ -232,28 +241,25 @@ fn start_to(
         canaries.push(crate::clock::spawn_untracked(module_path!(), async move {
             // real time (the watchdog never runs on the virtual clock); a late tick is followed by one a period after it
             let mut tick = crate::clock::real_interval(CANARY);
+            let mut probe = None;
             loop {
                 tick.tick().await;
                 beat.tick();
-            }
-        }));
-    }
-    // the probe through the blocking pool: a job it submitted that no pool thread has started is waiting for one, so a
-    // blocking job holds every thread of the pool. The job clears the stamp when it starts; a runtime that is blocked
-    // submits nothing, so its lateness is never read as the pool's.
-    let waiting_since: Arc<Mutex<Option<stund::real::Instant>>> = Arc::default();
-    {
-        let stamp = waiting_since.clone();
-        canaries.push(crate::clock::spawn_untracked(module_path!(), async move {
-            let mut tick = crate::clock::real_interval(CANARY);
-            loop {
-                tick.tick().await;
-                *lock(&stamp) = Some(stund::real::instant());
-                let started = stamp.clone();
-                annall::done(
-                    crate::clock::blocking(move |_| *lock(&started) = None).await,
-                    "stall canary",
-                );
+                let Some(stamp) = &stamp else { continue };
+                if probe.is_none() {
+                    *lock(stamp) = Some(stund::real::instant());
+                    let started = stamp.clone();
+                    probe = Some(crate::clock::blocking(move |_| *lock(&started) = None));
+                }
+                if let Some(job) = probe.as_mut() {
+                    let done = std::future::poll_fn(|cx| {
+                        std::task::Poll::Ready(std::pin::Pin::new(&mut *job).poll(cx).is_ready())
+                    })
+                    .await;
+                    if done {
+                        probe = None;
+                    }
+                }
             }
         }));
     }
@@ -271,8 +277,8 @@ fn start_to(
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
-                // the threads' waits to run at this look: what a later lateness is measured from
-                saman::stall::note_run_waits(&saman::stall::threads_now());
+                // the evidence at this look (the threads' time on the CPU and wait to run, the throttle): what a later
+                // lateness is measured from
                 saman::stall::evidence::note();
                 // a canary that has not ticked since the hub's own work ended is still late from that work: its
                 // lateness is not judged until its next tick (a live hold is judged below, as before)
@@ -339,7 +345,7 @@ fn start_to(
                         if let (true, Some(Evidence::Read { workers, .. })) = (frames, &evidence)
                             && let Some(w) = workers
                                 .iter()
-                                .filter(|w| w.on_cpu >= CANARY)
+                                .filter(|w| w.on_cpu >= CANARY && w.tid > 0)
                                 .max_by_key(|w| w.on_cpu)
                         {
                             line.push_str(&format!(

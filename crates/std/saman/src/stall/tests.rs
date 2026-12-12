@@ -125,64 +125,6 @@ fn thread(tid: i64, run_wait_ms: u64) -> ThreadNow {
     }
 }
 
-fn look(at: Instant, waits: &[(i64, u64)]) -> RunWaits {
-    RunWaits {
-        at,
-        waits: waits
-            .iter()
-            .map(|(t, ms)| (*t, Duration::from_millis(*ms)))
-            .collect(),
-    }
-}
-
-/// A lateness in which a thread of the runtime waited on a run queue for half of it or more is the machine's: the
-/// waits are read from the look at or before the lateness began.
-#[test]
-fn a_thread_that_waited_to_run_for_the_lateness_is_the_machines_hold() {
-    let t0 = stund::real::instant();
-    let ms = Duration::from_millis;
-    let looks = [
-        look(t0, &[(7, 1000), (8, 50)]),
-        look(t0 + ms(200), &[(7, 1100), (8, 60)]),
-    ];
-    let now = t0 + ms(400);
-    // worker 7 waited 300 ms of the 400 to run: the machine's
-    let got = machine_held_with(ms(400), now, &looks, &[thread(7, 1300), thread(8, 70)])
-        .expect("the machine's hold");
-    assert_eq!(
-        got,
-        vec![
-            MachineWait {
-                thread: "saman-worker-7".into(),
-                waited_ms: 300,
-                state: "S (sleeping)".into()
-            },
-            MachineWait {
-                thread: "saman-worker-8".into(),
-                waited_ms: 20,
-                state: "S (sleeping)".into()
-            }
-        ]
-    );
-    // the threads ran when they were due: the lateness is no one's but the hub's
-    assert_eq!(
-        machine_held_with(ms(400), now, &looks, &[thread(7, 1020), thread(8, 70)]),
-        None
-    );
-    // the bound: a lateness that long is a stall, whatever the run queue says
-    let late = MACHINE_BOUND;
-    assert_eq!(
-        machine_held_with(late, t0 + late, &looks, &[thread(7, 99_000)]),
-        None
-    );
-    // no look to compare with, or no thread: no hold
-    assert_eq!(
-        machine_held_with(ms(400), now, &[], &[thread(7, 1300)]),
-        None
-    );
-    assert_eq!(machine_held_with(ms(400), now, &looks, &[]), None);
-}
-
 /// The stall line names every thread with its kernel state and its wait to run.
 #[test]
 fn the_threads_line_names_each_threads_state_and_wait_to_run() {
@@ -217,58 +159,6 @@ fn a_thread_in_uninterruptible_sleep_in_a_disk_wait_waits_for_the_disk() {
     assert!(!is_disk_wait(D, "futex_wait_queue"));
     assert!(!is_disk_wait(D, "0"));
     assert!(!is_disk_wait(D, ""));
-}
-
-fn held(ms: u128) -> (String, i64, String, u128) {
-    ("saman-worker".into(), 7, "conn".into(), ms)
-}
-
-fn kernel(state: &'static str, wchan: &'static str) -> impl Fn(i64) -> Option<(String, String)> {
-    move |_| Some((state.to_owned(), wchan.to_owned()))
-}
-
-#[test]
-fn held_workers_that_all_wait_for_the_disk_read_as_the_disks_hold() {
-    let got = disk_held_with(&[held(338)], kernel(D, "folio_wait_bit_common")).expect("the disk's");
-    assert_eq!(
-        got,
-        vec![DiskWait {
-            thread: "saman-worker".into(),
-            task: "conn".into(),
-            wait: "folio_wait_bit_common".into(),
-            ms: 338
-        }]
-    );
-}
-
-#[test]
-fn one_worker_held_by_anything_else_leaves_the_stall_a_stall() {
-    let by_tid = |tid: i64| {
-        Some(if tid == 7 {
-            (D.to_owned(), "wait_current_trans".to_owned())
-        } else {
-            ("S (sleeping)".to_owned(), "futex_wait_queue".to_owned())
-        })
-    };
-    let mut other = held(400);
-    other.1 = 8;
-    assert_eq!(disk_held_with(&[held(338), other], by_tid), None);
-}
-
-#[test]
-fn a_wait_of_the_bound_is_a_stall_and_none_held_is_no_hold() {
-    let bound = DISK_BOUND.as_millis();
-    assert!(disk_held_with(&[held(bound - 1)], kernel(D, "io_schedule")).is_some());
-    assert_eq!(
-        disk_held_with(&[held(bound)], kernel(D, "io_schedule")),
-        None
-    );
-    assert_eq!(disk_held_with(&[], kernel(D, "io_schedule")), None);
-}
-
-#[test]
-fn a_kernel_that_cannot_be_read_excuses_nothing() {
-    assert_eq!(disk_held_with(&[held(338)], |_| None), None);
 }
 
 /// The state rule's property: over any sequence of enters, leaves and time steps, the book reads a hold exactly when one

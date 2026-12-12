@@ -382,7 +382,49 @@ pub fn judge(look: &Look<'_>) -> Verdict {
     }
 }
 
+/// The unit's own `WatchdogSec` (the systemd unit of the hub; the control plane's `HANG_LIMIT` is the same 60 s): the
+/// service manager restarts a hub whose pings stop for this long. A lateness the judge does not call a hold of the hub's
+/// code reads as slow, so no ping is held for it, until it has lasted this long: then the beat reads as it stands and the
+/// ping stops, because a runtime that is late for a minute for no reason the evidence shows is dead.
+pub const WATCHDOG_SEC: Duration = Duration::from_secs(60);
+
+/// Whether a canary late by LATE reads `Slow` for the control plane (`saman::beat`): the verdict V is the machine's or
+/// unexplained, and the lateness is under [`WATCHDOG_SEC`]. A hold of the hub's code ([`Verdict::Held`]) never reads slow.
+pub fn reads_slow(v: &Verdict, late: Duration) -> bool {
+    matches!(v, Verdict::Late(_) | Verdict::Unexplained(_)) && late < WATCHDOG_SEC
+}
+
 // ---- the readers' parsing: pure, with a fixture each ----
+
+/// The share of the host's CPU ticks that were not idle between two reads of `host_cpu_load_info`: [user, system, idle,
+/// nice] (macOS, `host_statistics64`), in percent; none when no tick passed.
+pub fn busy_percent(prev: [u64; 4], now: [u64; 4]) -> Option<f64> {
+    let d = |i: usize| now[i].saturating_sub(prev[i]);
+    let total = d(0) + d(1) + d(2) + d(3);
+    (total > 0).then(|| (total - d(2)) as f64 * 100.0 / total as f64)
+}
+
+/// The evidence of a process-wide reader (macOS: `getrusage` and `host_statistics64`, which give no thread's wait to
+/// run, no throttle and no disk pressure): the CPU time the process used over the lateness as one worker, and the host's
+/// busy share as the CPU pressure.
+pub fn process_evidence(cpu_used: Duration, host_busy: Option<f64>) -> Evidence {
+    Evidence::Read {
+        workers: vec![Worker {
+            thread: "process".to_owned(),
+            tid: -1,
+            state: String::new(),
+            wchan: String::new(),
+            on_cpu: cpu_used,
+            run_wait: Duration::ZERO,
+        }],
+        throttled: None,
+        pressure: host_busy.map(|cpu| Pressure {
+            cpu,
+            io: 0.0,
+            from: PressureFrom::Host,
+        }),
+    }
+}
 
 /// The two totals of `/proc/self/task/TID/schedstat`: the time on the CPU and the wait on a run queue (ns).
 pub fn parse_schedstat(text: &str) -> Option<(Duration, Duration)> {

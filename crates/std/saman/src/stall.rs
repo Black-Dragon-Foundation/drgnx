@@ -299,44 +299,6 @@ pub fn is_disk_wait(state: &str, wchan: &str) -> bool {
         && (NAMES.contains(&wchan) || FAMILIES.iter().any(|f| wchan.starts_with(f)))
 }
 
-/// How long a worker's wait for the disk reads as the disk's. A worker held longer is a stall as before: a disk that
-/// takes this long is a fault the hub must say, not a load it waits out.
-pub const DISK_BOUND: Duration = Duration::from_secs(5);
-
-/// One worker held in a wait for the disk: the thread, the task it polls, the kernel's wait channel and how long the
-/// poll has lasted.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DiskWait {
-    pub thread: String,
-    pub task: String,
-    pub wait: String,
-    pub ms: u128,
-}
-
-/// HELD (thread, tid, task, ms in the poll) as the disk's hold, when there is one: at least one worker is held, every one
-/// is in a wait for the disk by KERNEL (its state and wait channel by tid), and none has waited [`DISK_BOUND`]. One worker
-/// held by anything else leaves the stall a stall.
-pub fn disk_held_with(
-    held: &[(String, i64, String, u128)],
-    kernel: impl Fn(i64) -> Option<(String, String)>,
-) -> Option<Vec<DiskWait>> {
-    if held.is_empty() {
-        return None;
-    }
-    let bound = DISK_BOUND.as_millis();
-    held.iter()
-        .map(|(thread, tid, task, ms)| {
-            let (state, wchan) = kernel(*tid)?;
-            (*ms < bound && is_disk_wait(&state, &wchan)).then(|| DiskWait {
-                thread: thread.clone(),
-                task: task.clone(),
-                wait: wchan,
-                ms: *ms,
-            })
-        })
-        .collect()
-}
-
 /// The kernel's view of thread TID: its `State:` value and wait channel (`/proc/self/task/TID`); none off Linux or when
 /// the thread has ended.
 pub fn kernel_wait(tid: i64) -> Option<(String, String)> {
@@ -361,29 +323,26 @@ fn proc_read(tid: i64, f: &str) -> Option<String> {
     Some(text)
 }
 
-/// The workers held longer than HELD by a poll, as the disk's hold when every one of them waits for the disk (see
-/// [`disk_held_with`]), read at once from the kernel: the stall check and the runtime-bound beats ask it, so a load
-/// of the disk is no stall of the hub's code and the control plane judges it as the same fact.
-pub fn disk_held(held: Duration) -> Option<Vec<DiskWait>> {
-    disk_held_with(&holders(held), kernel_wait)
+/// The verdict of the judge for a canary late by LATE with budget THRESHOLD, from what the kernel says now: the polls held
+/// past THRESHOLD, and the evidence of the late time. The runtime-bound beats ask it ([`judge::reads_slow`]); the stall
+/// check asks the same judge with the polls it saw.
+pub fn late_verdict(threshold: Duration, late: Duration) -> Verdict {
+    let held: Vec<HeldPoll> = holders(threshold)
+        .into_iter()
+        .map(|(thread, tid, task, ms)| HeldPoll {
+            thread,
+            task,
+            ms,
+            wait: kernel_wait(tid),
+        })
+        .collect();
+    judge(&Look {
+        late,
+        threshold,
+        held: &held,
+        evidence: evidence::read(late),
+    })
 }
-
-/// How many times a hold of the disk was named since the process started (`hub_status`, `debug stacks`).
-pub fn disk_episodes() -> u64 {
-    DISK_EPISODES.load(Ordering::Relaxed)
-}
-
-/// The watchdog names one hold of the disk: counted once per hold.
-pub fn note_disk_episode() {
-    DISK_EPISODES.fetch_add(1, Ordering::Relaxed);
-}
-
-static DISK_EPISODES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-// ---- the machine's holds ----
-
-/// How long a lateness reads as the machine's (its threads not run). Longer is a stall as before.
-pub const MACHINE_BOUND: Duration = Duration::from_secs(5);
 
 /// One thread of the runtime as the kernel shows it now: its state, its wait channel, and how long it has waited on a
 /// run queue in all (`/proc/self/task/TID/schedstat`, the second field).
@@ -394,58 +353,6 @@ pub struct ThreadNow {
     pub state: String,
     pub wchan: String,
     pub run_wait: Duration,
-}
-
-/// The run-queue waits of the runtime's threads at one look: (tid, wait so far).
-#[derive(Clone, Debug)]
-pub struct RunWaits {
-    pub at: Instant,
-    pub waits: Vec<(i64, Duration)>,
-}
-
-/// One thread the machine did not run: how long it waited on a run queue in the late time, and its state now.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MachineWait {
-    pub thread: String,
-    pub waited_ms: u128,
-    pub state: String,
-}
-
-/// The lateness LATE at NOW as the machine's hold, when it is one: LATE is under [`MACHINE_BOUND`], and a thread of
-/// THREADS waited on a run queue for at least half of LATE since the look of LOOKS taken at or before NOW - LATE (the
-/// oldest look when none is that old). The machine's waits, longest first.
-pub fn machine_held_with(
-    late: Duration,
-    now: Instant,
-    looks: &[RunWaits],
-    threads: &[ThreadNow],
-) -> Option<Vec<MachineWait>> {
-    if late >= MACHINE_BOUND || threads.is_empty() {
-        return None;
-    }
-    // the look at or before the lateness began
-    let base = looks
-        .iter()
-        .rev()
-        .find(|l| now.saturating_duration_since(l.at) >= late)
-        .or_else(|| looks.first())?;
-    let mut waits: Vec<MachineWait> = threads
-        .iter()
-        .map(|t| {
-            let before = base
-                .waits
-                .iter()
-                .find(|(tid, _)| *tid == t.tid)
-                .map_or(Duration::ZERO, |(_, w)| *w);
-            MachineWait {
-                thread: t.thread.clone(),
-                waited_ms: t.run_wait.saturating_sub(before).as_millis(),
-                state: t.state.clone(),
-            }
-        })
-        .collect();
-    waits.sort_by_key(|w| std::cmp::Reverse(w.waited_ms));
-    (waits[0].waited_ms * 2 >= late.as_millis()).then_some(waits)
 }
 
 /// The kernel's run-queue wait of thread TID so far (`schedstat`'s second field, in ns); none off Linux or when the
@@ -493,51 +400,6 @@ pub fn threads_line(threads: &[ThreadNow]) -> String {
         .collect::<Vec<_>>()
         .join("; ")
 }
-
-/// The looks of the stall check: the threads' run-queue waits, oldest first, as long back as [`MACHINE_BOUND`].
-fn looks() -> &'static Mutex<std::collections::VecDeque<RunWaits>> {
-    static LOOKS: OnceLock<Mutex<std::collections::VecDeque<RunWaits>>> = OnceLock::new();
-    LOOKS.get_or_init(Mutex::default)
-}
-
-/// The stall check's look at THREADS (its one writer, at each look): kept for [`machine_held`].
-pub fn note_run_waits(threads: &[ThreadNow]) {
-    let now = stund::real::instant();
-    let mut looks = crate::lock(looks());
-    looks.push_back(RunWaits {
-        at: now,
-        waits: threads.iter().map(|t| (t.tid, t.run_wait)).collect(),
-    });
-    while looks.front().is_some_and(|l| {
-        now.saturating_duration_since(l.at) > MACHINE_BOUND + Duration::from_secs(1)
-    }) {
-        looks.pop_front();
-    }
-}
-
-/// A lateness LATE of the runtime as the machine's hold, read now: no worker is held by a poll past HELD (a held poll is
-/// the hub's own work, judged as before), and a thread waited to run for half of LATE or more ([`machine_held_with`]).
-/// The stall check and the runtime-bound beats ask it, as they ask [`disk_held`].
-pub fn machine_held(held: Duration, late: Duration) -> Option<Vec<MachineWait>> {
-    if !holders(held).is_empty() {
-        return None;
-    }
-    let threads = threads_now();
-    let looks: Vec<RunWaits> = crate::lock(looks()).iter().cloned().collect();
-    machine_held_with(late, stund::real::instant(), &looks, &threads)
-}
-
-/// How many times a hold of the machine was named since the process started.
-pub fn machine_episodes() -> u64 {
-    MACHINE_EPISODES.load(Ordering::Relaxed)
-}
-
-/// The watchdog names one hold of the machine: counted once per hold.
-pub fn note_machine_episode() {
-    MACHINE_EPISODES.fetch_add(1, Ordering::Relaxed);
-}
-
-static MACHINE_EPISODES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(test)]
 mod tests;

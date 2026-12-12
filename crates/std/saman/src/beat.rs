@@ -179,9 +179,10 @@ impl Beat {
         let age =
             Duration::from_millis(now_ms().saturating_sub(self.since_ms.load(Ordering::Relaxed)));
         // a canary of the runtime that is late while the hub's own work holds the runtime, or that has not written since
-        // that work ended, is slow, not stalled; so is one that is late while every worker held past the budget waits for
-        // the disk, or while the machine did not run the runtime's threads (both read now from the kernel: only a late
-        // canary asks, and no thread reads a disk for it)
+        // that work ended, is slow, not stalled; so is one that is late for a reason that is not a hold of the hub's code
+        // (the machine's, or none the evidence shows: `stall::judge::reads_slow`), until the lateness has lasted the
+        // unit's own `WatchdogSec`. The judge reads the kernel now: only a late canary asks, and no thread reads a disk
+        // for it.
         if state == State::Busy
             && self.runtime_bound.load(Ordering::Relaxed)
             && (crate::stall::own_for(
@@ -190,8 +191,10 @@ impl Beat {
             )
             .is_some()
                 || (age > self.budget
-                    && (crate::stall::disk_held(self.budget).is_some()
-                        || crate::stall::machine_held(self.budget, age).is_some())))
+                    && crate::stall::judge::reads_slow(
+                        &crate::stall::late_verdict(self.budget, age),
+                        age,
+                    )))
         {
             state = State::Slow;
         }
