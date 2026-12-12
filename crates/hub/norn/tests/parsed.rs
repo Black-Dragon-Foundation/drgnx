@@ -814,7 +814,7 @@ fn orphan_commits_and_unnamed_specs_are_retired() {
              "links": [{"src": "commit:aaaa1111", "kind": "implements", "dst": task, "origin": "inferred"}]}
         ]}),
     );
-    assert_eq!((a.changed, a.refused.len()), (5, 0), "{a:?}");
+    assert_eq!((a.changed, a.refused.len()), (6, 0), "{a:?}");
     assert_eq!(
         count(
             &c,
