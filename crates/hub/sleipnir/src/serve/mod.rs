@@ -1096,7 +1096,7 @@ impl<W: Write + 'static> Serve<W> {
             .filter(|l| l.meta.started.is_some())
             .map(|l| l.meta.r.clone())
             .collect();
-        self.ladder(&m, s.pressure);
+        self.ladder(b2, &m, s.pressure);
         self.grow(s.candidates, &m.running);
         self.jobserver_tick(&m, &b);
         self.weigh(&m.running, &s.units);
