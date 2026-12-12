@@ -68,6 +68,8 @@ pub struct ListEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListAnswer {
+    /// At most [`LIMIT_MAX`], the largest window a call may ask for.
+    #[schemars(length(max = 20_000))]
     pub entries: Vec<ListEntry>,
     pub total: u32,
 }
@@ -93,6 +95,7 @@ fn check_list(p: &ListParams) -> Result<(), Error> {
 pub(crate) fn methods() -> Vec<Method> {
     vec![method!(
         "explorer/list", ExplorerList(ListParams) -> ListAnswer,
+        size: Small,
         classes: [User], writes: false,
         doc: "list a folder for the Explorer: a window of its entries (folders first, natural order, the excluded names left out) with the total and, with a repository, each entry's git mark; with watch the hub sends explorer-changed when the folder changes",
         check: check_list,
