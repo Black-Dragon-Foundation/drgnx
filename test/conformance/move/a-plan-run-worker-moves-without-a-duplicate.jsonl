@@ -12,8 +12,7 @@
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/move", "params": {"id": "$old", "profile": "mock-gemini"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$capture:new", "name": "$string"}}, "within_ms": 60000}
 {"do": "file", "path": "$ROOT/gem.log", "contains": "Handoff", "within_ms": 30000}
-{"do": "send", "conn": "c", "json": {"id": 4, "method": "job/status", "params": {"id": "$job"}}}
-{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"tasks": [{"n": 1, "agent": "$new"}], "agents": [{"id": "$new"}]}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 4, "result": {"tasks": [{"n": 1, "agent": "$new"}], "agents": [{"id": "$new"}]}}, "within_ms": 10000, "every_ms": 200}
 {"do": "send", "conn": "c", "json": {"id": 41, "method": "__test_advance", "params": {"ms": 2000}}}
 {"do": "expect", "conn": "c", "json": {"id": 41, "result": {"now_ms": "$number", "busy": []}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 42, "method": "__test_advance", "params": {"ms": 2000}}}

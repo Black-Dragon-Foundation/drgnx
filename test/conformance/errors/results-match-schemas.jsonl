@@ -24,8 +24,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 7, "result": {"sessions": [{"id": "$sid", "profile": "mock-claude"}]}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/get", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "result": {"session": {"id": "$sid"}, "entries": {"$contains": [{"type": "user"}, {"type": "agent"}]}, "seq": "$number"}}, "within_ms": 30000}
-{"do": "send", "conn": "c", "json": {"id": 9, "method": "job/status"}}
-{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"jobs": [{"id": "$job", "cards": {"$contains": [{"kind": "review", "data": {"review": true}}]}}]}}, "within_ms": 30000}
+{"do": "poll", "conn": "c", "json": {"id": 9, "method": "job/status"}, "expect": {"id": 9, "result": {"jobs": [{"id": "$job", "cards": {"$contains": [{"kind": "review", "data": {"review": true}}]}}]}}, "within_ms": 30000, "every_ms": 200}
 {"do": "send", "conn": "c", "json": {"id": 10, "method": "job/status", "params": {"id": "$job", "decisions": true}}}
 {"do": "expect", "conn": "c", "json": {"id": 10, "result": {"id": "$job"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 11, "method": "spend", "params": {"job": "$job"}}}
