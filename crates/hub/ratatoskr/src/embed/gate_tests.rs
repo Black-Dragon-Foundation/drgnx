@@ -178,11 +178,9 @@ async fn allow_all(dir: &Path) -> Arc<DenyList> {
 fn never_starts_the_provider() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        // a port nobody listens on: the provider is down
-        let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
+        // a port that is down, held for the whole row: no other test's socket can be given it
+        let down = eitri::socket::refused_port().unwrap();
+        let port = down.port();
         let (gate, e, tree) = tei(dir.path(), port).await;
         let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
         put(&db, "task:a", None, "alpha", json!({})).await;
@@ -200,6 +198,7 @@ fn never_starts_the_provider() {
         );
         tree.stop(&saman::Cancel::new()).await;
         drop(gate);
+        drop(down);
     })
 }
 

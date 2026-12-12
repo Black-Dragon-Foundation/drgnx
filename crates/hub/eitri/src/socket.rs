@@ -5,7 +5,8 @@
 //! session socket (a stale one removed, mode 0600) is `stofn::socket::bind_socket`, built on these.
 
 use std::io;
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, ToSocketAddrs};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::Duration;
@@ -44,6 +45,38 @@ pub fn connect_tcp(_b: &Blocking, addr: impl ToSocketAddrs) -> io::Result<TcpStr
 /// [`connect_tcp`] for an async caller.
 pub async fn connect_tcp_async(addr: impl ToSocketAddrs + Send + 'static) -> io::Result<TcpStream> {
     on_fs("eitri-connect-tcp", move |b| connect_tcp(b, addr)).await
+}
+
+/// A loopback TCP port that is down for as long as this value lives: bound and never listening, so a connect to it is
+/// refused and no other socket of the machine can take the port. A port made by binding a listener and dropping it is
+/// not down: another test's socket can be given it before the connect.
+pub struct RefusedPort {
+    _held: OwnedFd,
+    port: u16,
+}
+
+impl RefusedPort {
+    /// The port number.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+}
+
+/// A [`RefusedPort`]: a free loopback port, held.
+pub fn refused_port() -> io::Result<RefusedPort> {
+    use rustix::net::{AddressFamily, SocketFlags, SocketType};
+    let held = rustix::net::socket_with(
+        AddressFamily::INET,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC,
+        None,
+    )?;
+    rustix::net::bind(&held, &SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
+    let at = SocketAddrV4::try_from(rustix::net::getsockname(&held)?)?;
+    Ok(RefusedPort {
+        _held: held,
+        port: at.port(),
+    })
 }
 
 /// A stream to ADDR over TCP, given up after WITHIN.
