@@ -8,7 +8,18 @@ license.workspace = true
 publish = false
 autotests = false  # tests/main.rs is the one binary of the files that need no process of their own; the rest are [[test]]s below
 
+[features]
+# The load check's stand-ins for the tests of this crate and of its callers: a launcher that runs a program with no
+# sandbox (`job::plain_launch_for_tests`) and the program, `skald-load-check`, that does what `packs load-check` does.
+test-support = ["dep:annall"]
+
+[[bin]]
+name = "skald-load-check"
+path = "src/bin/skald-load-check.rs"
+required-features = ["test-support"]
+
 [dependencies]
+annall = { workspace = true, optional = true }
 draugr.workspace = true
 eitri.workspace = true
 saman.workspace = true
@@ -32,6 +43,7 @@ villa.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+skald = { path = ".", features = ["test-support"] }  # the tests' launcher and checker program
 
 
 # every tests/*.rs not named below, as modules of one binary: `cargo test -p skald --test it <file>::`

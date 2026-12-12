@@ -84,6 +84,31 @@ const START_POLL: Duration = Duration::from_millis(20);
 /// How long a question's caller waits, on the hub's clock, before the question is answered with an error (the
 /// module's doc, "Questions first").
 pub const QUESTION_WAIT: Duration = Duration::from_secs(1);
+/// `-ngl` of an engine that holds the whole model on a GPU (more than any model's layers).
+pub const ALL_LAYERS: u32 = 999;
+/// The CPU threads a fully offloaded engine gets (`pool_args`).
+const OFFLOAD_THREADS: &str = "2";
+
+/// The arguments for the engine's CPU thread pool, NGL layers on the GPU, THREADS the user's limit (`search.cpu-limit`).
+/// llama.cpp starts one thread per core and each spin-waits between graph runs (`--poll`, 50 by default), so a server
+/// that holds all its layers on the GPU kept a core hot for its main thread's launches and the others' spin: 24 to 28 % of
+/// one CPU while the engine stood by (the user, 2026-12-12). With every layer on the GPU the CPU only launches kernels:
+/// two threads feed it, and `--poll 0` makes a waiting thread sleep. A partial offload (or none) computes layers on the
+/// CPU, so its pool stays as llama.cpp sizes it; the user's own thread limit always holds.
+pub fn pool_args(ngl: u32, threads: Option<&str>) -> Vec<OsString> {
+    let all_on_gpu = ngl >= ALL_LAYERS;
+    let mut out = Vec::new();
+    match threads {
+        Some(t) => out.extend(["-t", t]),
+        None if all_on_gpu => out.extend(["-t", OFFLOAD_THREADS]),
+        None => {}
+    }
+    if all_on_gpu {
+        out.extend(["--poll", "0"]);
+    }
+    out.into_iter().map(OsString::from).collect()
+}
+
 /// How long one request may take.
 const REQUEST_WAIT: Duration = Duration::from_secs(600);
 /// After a request broke off, how long the process has to be seen gone before the break counts as the engine's answer.
@@ -687,16 +712,21 @@ async fn start(
     .iter()
     .map(|a| a.to_os_string())
     .collect();
-    match s.device.as_deref() {
-        Some("none") => args.extend(["--device", "none", "-ngl", "0"].map(OsString::from)),
-        Some(d) => {
-            args.extend(["--device", d, "--split-mode", "none", "-ngl", "999"].map(OsString::from))
+    let ngl = match s.device.as_deref() {
+        Some("none") => {
+            args.extend(["--device", "none", "-ngl", "0"].map(OsString::from));
+            0
         }
-        None => args.extend(["-ngl", "999"].map(OsString::from)),
-    }
-    if let Some(t) = &threads {
-        args.extend(["-t", t.as_str()].map(OsString::from));
-    }
+        Some(d) => {
+            args.extend(["--device", d, "--split-mode", "none", "-ngl", "999"].map(OsString::from));
+            ALL_LAYERS
+        }
+        None => {
+            args.extend(["-ngl", "999"].map(OsString::from));
+            ALL_LAYERS
+        }
+    };
+    args.extend(pool_args(ngl, threads.as_deref()));
     let (program, args, enforced) =
         engine_limits::wrap(&s.limits, ncpu, s.systemd.clone(), s.exe.clone(), args);
     for n in &enforced.notes {
@@ -1361,8 +1391,8 @@ impl Owner {
         if job.at >= order.len() {
             return Next::Done(Ok(()));
         }
-        // a document request looks at the device before each batch; a question never does (a look on NVIDIA is
-        // `nvidia-smi pmon`, a second's sample)
+        // a document request looks at the device before each batch; a question never does (a look on NVIDIA reads
+        // NVML in this process: no program is run)
         if !job.question
             && let Some(device) = s.device.clone().filter(|d| d != "none")
         {

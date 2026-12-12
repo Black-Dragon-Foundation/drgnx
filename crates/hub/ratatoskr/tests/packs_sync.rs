@@ -102,7 +102,33 @@ fn tree(b: &saman::Blocking, repo: &Path) -> String {
     skald::job::tree_hash(b, repo).unwrap()
 }
 
+// The load check of a sync runs in the Gleipnir sandbox and nowhere else (`muninn::parse_worker::check_launch`), so the
+// tests that load a library through `sync` are of the sandbox lane (a container with a working bwrap); the others stage
+// with the plain launcher of skald's tests, which runs this binary's `packs load-check` as it is.
+
+/// The library of the fixture grammar, staged in-process: the load check runs this binary's `packs load-check`, with no
+/// sandbox (the test's own grammar, which it built itself).
+fn staged_lib(b: &saman::Blocking, root: &Path, repo: &Path, commit: &str) -> PathBuf {
+    let unit = skald::job::Unit {
+        name: "json".into(),
+        repo: repo.display().to_string(),
+        commit: commit.into(),
+        tree_sha256: tree(b, repo),
+        src: "src".into(),
+    };
+    let opts = skald::job::Options::new(
+        root.join("staging"),
+        14,
+        skald::job::plain_launch_for_tests(PathBuf::from(bin())),
+    );
+    skald::job::run(b, &[unit], &[], &opts)
+        .unwrap()
+        .remove(0)
+        .lib
+}
+
 #[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
 fn a_plan_stages_the_grammar_and_answers_in_eld() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
@@ -140,7 +166,7 @@ fn a_plan_stages_the_grammar_and_answers_in_eld() {
 }
 
 #[test]
-fn a_wrong_hash_or_query_answers_not_ok_and_stages_nothing() {
+fn a_wrong_hash_answers_not_ok_and_stages_nothing() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (repo, commit) = repo(b, d.path());
@@ -151,6 +177,16 @@ fn a_wrong_hash_or_query_answers_not_ok_and_stages_nothing() {
             "{answer}"
         );
         assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
+    })
+    .unwrap();
+}
+
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_wrong_query_answers_not_ok_and_stages_nothing() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit) = repo(b, d.path());
         let (code, answer) = sync(
             b,
             &plan(
@@ -190,12 +226,7 @@ fn load_check_answers_one_line_and_a_crash_is_the_childs() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (repo, commit) = repo(b, d.path());
-        let (code, _) = sync(b, &plan(b, d.path(), &repo, &commit, &tree(b, &repo), ""));
-        assert_eq!(code, 0);
-        let lib = d.path().join(format!(
-            "staging/grammars/json/{commit}/libtree-sitter-json.{}",
-            skald::job::LIB_EXT
-        ));
+        let lib = staged_lib(b, d.path(), &repo, &commit);
         let out = ratatoskr::proc::Command::new(bin())
             .args(["packs", "load-check"])
             .arg(&lib)

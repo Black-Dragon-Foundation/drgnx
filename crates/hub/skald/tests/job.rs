@@ -4,7 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use skald::job::{JobError, Options, Query, Unit, load, run, tree_hash, verify_lib};
+use skald::job::{
+    JobError, Options, Query, Unit, load, plain_launch_for_tests, run, tree_hash, verify_lib,
+};
 
 fn copy_dir(b: &saman::Blocking, from: &Path, to: &Path) {
     eitri::fs::create_dir_all(b, to).unwrap();
@@ -86,8 +88,14 @@ fn unit(repo: &Path, commit: &str, tree: &str) -> Unit {
     }
 }
 
+/// The options of a job whose check runs the real check in a child that is not sandboxed (the test binary's program,
+/// `skald-load-check`: what `packs load-check` does).
 fn opts(root: &Path, min_abi: u32) -> Options {
-    Options::new(root.join("staging"), min_abi)
+    Options::new(
+        root.join("staging"),
+        min_abi,
+        plain_launch_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
+    )
 }
 
 fn tags(text: &str) -> Vec<Query> {
@@ -297,7 +305,7 @@ fn a_checker_that_crashes_fails_the_job_and_not_the_caller() {
         let d = tempfile::tempdir().unwrap();
         let (repo, commit, tree) = fixture_repo(b, d.path());
         let mut o = opts(d.path(), 14);
-        o.checker = Some(checker(
+        o.check_launch = plain_launch_for_tests(checker(
             b,
             d.path(),
             "prlimit --core=1 --pid $$ 2>/dev/null || ulimit -c 0; kill -SEGV $$",
@@ -312,13 +320,33 @@ fn a_checker_that_crashes_fails_the_job_and_not_the_caller() {
     .unwrap();
 }
 
+/// A launcher that refuses (no sandbox here) fails the job with its reason: the library is not loaded in the caller's
+/// own process as a fallback, and nothing is staged.
+#[test]
+fn a_launcher_that_refuses_fails_the_job_and_loads_nothing() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, tree) = fixture_repo(b, d.path());
+        let mut o = opts(d.path(), 14);
+        o.check_launch =
+            std::sync::Arc::new(|_, _| Err("the sandbox is on its reduced tier".to_owned()));
+        let e = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap_err();
+        match e {
+            JobError::Load(m) => assert!(m.contains("the sandbox is on its reduced tier"), "{m}"),
+            other => panic!("{other}"),
+        }
+        assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_checker_that_never_returns_is_killed_at_the_deadline() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (repo, commit, tree) = fixture_repo(b, d.path());
         let mut o = opts(d.path(), 14);
-        o.checker = Some(checker(b, d.path(), "sleep 60"));
+        o.check_launch = plain_launch_for_tests(checker(b, d.path(), "sleep 60"));
         o.check_timeout = std::time::Duration::from_millis(300);
         let e = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap_err();
         // the deadline says only that we stopped waiting: the library is neither loaded nor refused as unloadable
@@ -337,13 +365,13 @@ fn a_checker_that_reports_an_abi_is_believed_only_in_its_protocol() {
     let d = tempfile::tempdir().unwrap();
     let (repo, commit, tree) = fixture_repo(b, d.path());
     let mut o = opts(d.path(), 14);
-    o.checker = Some(checker(b, d.path(), "echo ok 14"));
+    o.check_launch = plain_launch_for_tests(checker(b, d.path(), "echo ok 14"));
     let staged = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap();
     assert_eq!(staged[0].abi, 14);
     let d = tempfile::tempdir().unwrap();
     let (repo, commit, tree) = fixture_repo(b, d.path());
     let mut o = opts(d.path(), 15);
-    o.checker = Some(checker(b, d.path(), "echo ok 14"));
+    o.check_launch = plain_launch_for_tests(checker(b, d.path(), "echo ok 14"));
     assert!(matches!(
         run(b, &[unit(&repo, &commit, &tree)], &[], &o),
         Err(JobError::Abi { .. })
@@ -351,7 +379,7 @@ fn a_checker_that_reports_an_abi_is_believed_only_in_its_protocol() {
     let d = tempfile::tempdir().unwrap();
     let (repo, commit, tree) = fixture_repo(b, d.path());
     let mut o = opts(d.path(), 14);
-    o.checker = Some(checker(b,
+    o.check_launch = plain_launch_for_tests(checker(b,
         d.path(),
         "echo query queries/tags.scm Invalid node type x; exit 3",
     ));

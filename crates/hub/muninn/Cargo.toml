@@ -30,6 +30,7 @@ bifrost = { path = "../bifrost", version = "0.1.0" }
 draugr = { path = "../draugr", version = "0.1.0" }
 eitri = { path = "../eitri", version = "0.1.0" }
 skald = { path = "../skald", version = "0.1.0" }  # the language packs the parse worker loads
+skynja = { path = "../skynja", version = "0.1.0" }  # the engine's look at the GPU, read in this process (no `nvidia-smi`)
 huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }
 annall.workspace = true
 saman.workspace = true

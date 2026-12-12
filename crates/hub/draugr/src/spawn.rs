@@ -410,6 +410,15 @@ fn start_with(spec: Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> i
     })
 }
 
+/// The spawns this process has tried since it began.
+static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many processes this process has tried to start (every way in goes through one function). A test that says a
+/// path "runs no process" reads it before and after; a look at a device, a timer's work, an idle minute.
+pub fn started() -> u64 {
+    STARTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The spawn both [`spawn_with`] and [`spawn_std`] make: the checks, the descriptors held, the command built, GO run on it.
 fn launch<C>(
     spec: &Spec,
@@ -417,6 +426,7 @@ fn launch<C>(
     after_move: impl FnOnce(&mut Moved),
     go: impl Fn(std::process::Command) -> io::Result<C>,
 ) -> io::Result<C> {
+    STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if opts.controlling_tty.is_some() && !spec.new_session {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

@@ -284,24 +284,9 @@ fn load_check(
     min_abi: u32,
     queries: &[(String, PathBuf)],
 ) -> i32 {
-    let mut texts = Vec::new();
-    for (file, path) in queries {
-        match eitri::fs::read_to_string(b, path) {
-            Ok(t) => texts.push((file.clone(), t)),
-            Err(e) => {
-                annall::out_line(&format!("load {file}: {e}"));
-                return 4;
-            }
-        }
-    }
-    let r = skald::job::check_library(lib, name, min_abi, &texts);
-    annall::out_line(&(skald::job::check_answer(&r)).to_string());
-    match r {
-        Ok(_) => 0,
-        Err(skald::job::JobError::Abi { .. }) => 2,
-        Err(skald::job::JobError::Query { .. }) => 3,
-        Err(_) => 4,
-    }
+    let (line, code) = skald::job::load_check_main(b, lib, name, min_abi, queries);
+    annall::out_line(&line);
+    code
 }
 
 #[derive(Deserialize)]
@@ -394,8 +379,8 @@ fn sync(b: &saman::Blocking, plan_path: &Path, out: Option<&Path>) -> i32 {
                 text,
             });
         }
-        let mut opts = skald::job::Options::new(plan.staging, plan.min_abi);
-        opts.checker = Some(std::env::current_exe().map_err(|e| villa::Error::io(e.to_string()))?);
+        let launch = muninn::parse_worker::check_launch(b, &runstav::paths::Env::process());
+        let opts = skald::job::Options::new(plan.staging, plan.min_abi, launch);
         let staged = skald::job::run(b, &units, &queries, &opts)
             .map_err(|e| villa::Error::internal(e.to_string()))?;
         let rows: Vec<String> = staged
@@ -518,8 +503,8 @@ fn build_builtin(
             });
         }
     }
-    let mut opts = skald::job::Options::new(staging.to_path_buf(), 14);
-    opts.checker = Some(std::env::current_exe().map_err(|e| villa::Error::io(e.to_string()))?);
+    let launch = muninn::parse_worker::check_launch(b, &runstav::paths::Env::process());
+    let mut opts = skald::job::Options::new(staging.to_path_buf(), 14, launch);
     opts.sources = sources.map(Path::to_path_buf);
     let staged = skald::job::run(b, &units, &[], &opts)
         .map_err(|e| villa::Error::internal(e.to_string()))?;

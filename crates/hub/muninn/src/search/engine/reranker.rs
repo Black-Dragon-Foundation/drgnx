@@ -186,9 +186,8 @@ async fn start(s: &RerankSpec) -> Result<Running, String> {
     .iter()
     .map(OsString::from)
     .collect();
-    if let Some(t) = &threads {
-        args.extend(["-t", t.as_str()].map(OsString::from));
-    }
+    // every layer is on the GPU: the engine's CPU pool rule (`engine::pool_args`)
+    args.extend(super::pool_args(super::ALL_LAYERS, threads.as_deref()));
     let (program, args, enforced) =
         engine_limits::wrap(&s.limits, ncpu, s.systemd.clone(), s.exe.clone(), args);
     for n in &enforced.notes {
