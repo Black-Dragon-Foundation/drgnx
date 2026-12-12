@@ -99,6 +99,7 @@ fn compact_folders_join_single_children() {
     assert_eq!(f.lines(), ["> src", "  README.md"]);
     // a click opens the folder; its only entry is a folder, so the two share one row
     let src = f.row("src");
+    f.x.take_wants();
     assert_eq!(f.run("file.preview", &[src.erase()]), vec![]);
     assert_eq!(f.x.take_wants(), vec![Want::List(at(&["src"]))]);
     f.give(&["src"], &[("app", true)]);
