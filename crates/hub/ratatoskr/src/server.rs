@@ -1007,8 +1007,17 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     front.end_connections().await;
     stage("the connections closed");
     #[cfg(feature = "test-hooks")]
-    if let Some(ms) = args.test_slow_stop_ms {
-        crate::clock::sleep(Duration::from_millis(ms)).await;
+    if args.test_hold_stop {
+        // the end waits here until SIGUSR2: an event the test sends once it has seen the hub wait, never a delay
+        match signal(SignalKind::user_defined2()) {
+            Ok(mut usr2) => {
+                tracing::info!("stopping: held before the mark");
+                usr2.recv().await;
+            }
+            Err(e) => {
+                tracing::error!("--test-hold-stop: no SIGUSR2 handler, so nothing is held: {e}")
+            }
+        }
     }
     // the hub has stopped: `stop` is answered by this mark, while the lock stays held until the store's queue is
     // written (`ensure` waits for its release, so no second hub opens the store meanwhile)

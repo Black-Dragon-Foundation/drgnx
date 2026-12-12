@@ -86,6 +86,42 @@ fn two_hubs_one_lock_second_exits_3() {
     .unwrap();
 }
 
+/// The guard is the hub's own start, whatever `ensure` decided: two hubs started at once on one socket, exactly one
+/// serves and the other ends 3, saying another hub serves.
+#[test]
+fn two_hubs_started_together_serve_exactly_one() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut first = Hub::start(b, &root, 1);
+        let mut second = Hub::start(b, &root, 2);
+        let lost = skuld::wait_until("one of the two hubs ends", FAILED_AFTER.as_secs(), || {
+            if first.exited().is_some() {
+                Some(0)
+            } else {
+                second.exited().map(|_| 1)
+            }
+        });
+        let (mut loser, mut winner) = if lost == 0 {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let status = loser.wait_exit(b);
+        assert_eq!(status.code(), Some(3), "{}", loser.stderr_text(b));
+        assert!(
+            loser.stderr_text(b).contains("another hub serves here"),
+            "{}",
+            loser.stderr_text(b)
+        );
+        winner.wait_ready(b, &socket);
+        assert!(winner.exited().is_none(), "{}", winner.stderr_text(b));
+        winner.end(b);
+        loser.end(b);
+    })
+    .unwrap();
+}
+
 #[test]
 fn the_path_is_statted_not_proc_self_exe() {
     saman::entry(|b| {
@@ -819,17 +855,11 @@ fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lo
         // once the hub serves no more and has marked its lock stopping, though the hub still holds the lock; the hub still
         // writes, under the lock, and `ensure` meanwhile starts no second hub on its store; released, the queued write is
         // written and the hub ends 0, nothing abandoned.  The store is held until SIGUSR1, so a `stop` that waited for the
-        // lock's release would never answer: its budget is `FAILED_AFTER`, which only bounds that failure, and the hub's
-        // end is slowed past the old 2 s (`--test-slow-stop-ms`), which a loaded machine once took.
+        // lock's release would never answer: its budget is `FAILED_AFTER`, which only bounds that failure.
         let root = Root::new(b);
         let socket = root.socket(b);
         let lock = paths::lock_path(&socket);
-        let mut hub = Hub::start_with(
-            b,
-            &root,
-            1,
-            &["--test-hold-store", "--test-slow-stop-ms", "2500"],
-        );
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-hold-store"]);
         hub.wait_ready(b, &socket);
         let budget = FAILED_AFTER.as_secs().to_string();
         let out = cli(b, &root, &["stop", "--timeout", &budget]);
@@ -912,16 +942,11 @@ fn stop_signals_a_hub_that_ignores_shutdown() {
         // `shutdown` is answered and ignored (`--test-ignore-shutdown`): `stop` waits its budget for the mark, then sends
         // SIGTERM to the process listening on the socket and answers once that hub marked its lock stopping.  Each wait has
         // its own deadline of the same `--timeout`, so the first always elapses: `FAILED_AFTER` is what reaching the signal
-        // costs, and it is also the second wait's budget (the hub's end slowed past the old 2 s, as a loaded machine once
-        // made it).
+        // costs, and it is also the second wait's budget (no wall delay is put in the hub's end: how long it takes does not
+        // matter to the row).
         let root = Root::new(b);
         let socket = root.socket(b);
-        let mut hub = Hub::start_with(
-            b,
-            &root,
-            1,
-            &["--test-ignore-shutdown", "--test-slow-stop-ms", "2500"],
-        );
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-ignore-shutdown"]);
         hub.wait_ready(b, &socket);
         let budget = FAILED_AFTER.as_secs().to_string();
         let out = cli(b, &root, &["stop", "--timeout", &budget]);
@@ -947,17 +972,11 @@ fn a_stopping_hub_that_is_killed_leaves_ensure_nothing_to_wait_for() {
         // the stopping hub of the row above dies (SIGKILL) while its store is held: its lock went with it, so `ensure`
         // starts a hub within its usual budget instead of waiting for a mark nobody holds.  The hub is stopped by its
         // SIGTERM and the row waits for the stopping mark itself (`FAILED_AFTER` only bounds a failure), not for `stop`'s
-        // 2 s: how soon a hub stops is the row above's claim, and a loaded machine once took this row past it.  Its stop
-        // is slowed past those 2 s (`--test-slow-stop-ms`), so the row holds however long the stop takes.
+        // 2 s: how soon a hub stops is the row above's claim, and the row holds however long the stop takes.
         let root = Root::new(b);
         let socket = root.socket(b);
         let lock = paths::lock_path(&socket);
-        let mut hub = Hub::start_with(
-            b,
-            &root,
-            1,
-            &["--test-hold-store", "--test-slow-stop-ms", "2500"],
-        );
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-hold-store"]);
         hub.wait_ready(b, &socket);
         unsafe { libc::kill(hub.pid() as i32, libc::SIGTERM) };
         skuld::wait_until(

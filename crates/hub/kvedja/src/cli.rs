@@ -274,9 +274,10 @@ pub struct ServeArgs {
     /// `--test-hold-store` (test-hooks only): at the hub's end, runtime.db's thread is held by a job until SIGUSR1, with
     /// a write queued behind it, so the end can be seen to close the connections first and then write that queue.
     pub test_hold_store: bool,
-    /// `--test-slow-stop-ms N` (test-hooks only): the hub's end waits N ms (its clock) before it marks its lock stopping,
-    /// a stop slowed as a loaded machine can slow it.
-    pub test_slow_stop_ms: Option<u64>,
+    /// `--test-hold-stop` (test-hooks only): the hub's end waits for SIGUSR2 before it marks its lock stopping, a stop
+    /// slowed as a loaded machine can slow it. It logs `stopping: held before the mark` once it waits (the handler is
+    /// in place then), and nothing else ends the wait: no wall delay.
+    pub test_hold_stop: bool,
     /// `--test-control-panic` (test-hooks only): the control thread's loop panics, so the process ends with 70.
     pub test_control_panic: bool,
     /// `--test-owned-child` (test-hooks only): the hub spawns one long-lived child of its own at its start and ends it
@@ -377,9 +378,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
                     #[cfg(feature = "test-hooks")]
                     Long("test-owned-child") => a.test_owned_child = true,
                     #[cfg(feature = "test-hooks")]
-                    Long("test-slow-stop-ms") => {
-                        a.test_slow_stop_ms = Some(p.value().map_err(e)?.parse().map_err(e)?);
-                    }
+                    Long("test-hold-stop") => a.test_hold_stop = true,
                     other => return Err(villa::Error::invalid(other.unexpected().to_string())),
                 }
             }
@@ -1342,7 +1341,7 @@ mod tests {
         assert!(p(&["serve", "--test-clock"]).is_err());
         assert!(p(&["serve", "--test-sequencer"]).is_err());
         assert!(p(&["serve", "--test-hold-store"]).is_err());
-        assert!(p(&["serve", "--test-slow-stop-ms", "1"]).is_err());
+        assert!(p(&["serve", "--test-hold-stop"]).is_err());
         assert!(p(&["serve", "--test-control-panic"]).is_err());
     }
 
@@ -1422,9 +1421,9 @@ mod tests {
             }))
         );
         assert_eq!(
-            p(&["serve", "--test-slow-stop-ms", "2500"]),
+            p(&["serve", "--test-hold-stop"]),
             Ok(Command::Serve(ServeArgs {
-                test_slow_stop_ms: Some(2500),
+                test_hold_stop: true,
                 ..ServeArgs::default()
             }))
         );
