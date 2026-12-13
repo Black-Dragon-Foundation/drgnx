@@ -387,10 +387,12 @@ The moves on a running job that never throttle it (the job scheduler's "grow and
   the machine where the backfill head has its reserved start, what the head still needs then (`Head::of` takes the
   reservation and `forseti::budget_at` at its start; the grow is taken from that budget). `grow(job, budget, head)`
   decides; `apply` carries it out.
-- **Through the unit, never behind systemd.** `apply` sets the container's systemd scope (`set-property --runtime …
-  MemoryMax=`) and the container (`podman update --memory M --memory-swap M`, so still no swap), in the order that
-  keeps the scope at or above its container: scope first for a grow, container first for a shrink. No cgroup file is
-  written by sleipnir.
+- **Through the unit, never behind systemd.** `apply` sets the job's slice and the container's systemd scope
+  (`set-property --runtime … MemoryMax=`) and the container (`podman update --memory M --memory-swap M`, so still no
+  swap), in the order that keeps each at or above the one inside it (`resize::caps`): slice, scope, container for a
+  grow; container, scope, slice for a shrink. The slice has `MemoryMax` at the grant's cap from the launch
+  (`slices::job_props`), so a grow that left it would hold the grown job at its old cap. No cgroup file is written by
+  sleipnir.
 - **A shrink below use is refused.** `shrink(job, to)` refuses a cap under the container's use, and `apply` reads the
   use again just before a shrink and refuses it then too, never forcing the kernel to reclaim or kill.
 - **CPU weight.** `weights(running, waiting_p12)`: while P1–P2 jobs wait for CPU, the running P4–P5 job slices get

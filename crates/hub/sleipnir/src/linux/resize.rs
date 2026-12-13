@@ -212,13 +212,52 @@ pub fn current_mib(b2: &saman::Blocking, cg: &Path) -> villa::Result<u64> {
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", f.display())))
 }
 
-/// Carries R out on its container: a grow raises the scope first, then the container; a shrink lowers the container
-/// first, and only while it uses no more than the new cap.
+/// The job's slice above the cgroup CG: its nearest ancestor named `*.slice` (the slice `job_props` caps at the grant's cap).
+pub fn slice_of(cg: &Path) -> Option<String> {
+    cg.ancestors()
+        .filter_map(|p| p.file_name()?.to_str())
+        .find(|n| n.ends_with(".slice"))
+        .map(str::to_string)
+}
+
+/// One memory cap a resize sets: the job's slice, the container's scope or the container.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cap {
+    Slice(String),
+    Scope(String),
+    Container(String),
+}
+
+/// The caps R sets, in order: a grow raises from the outside in (the slice, the scope, the container), so no limit
+/// above one that is raised still holds it at the old cap (a grown job stayed at its slice's old cap, whatever its
+/// container allowed); a shrink lowers from the inside out.
+pub fn caps(r: &Resize, slice: &str, scope: &str) -> Vec<Cap> {
+    let (sl, sc, c) = (
+        Cap::Slice(slice.to_string()),
+        Cap::Scope(scope.to_string()),
+        Cap::Container(r.container.clone()),
+    );
+    if r.grows() {
+        vec![sl, sc, c]
+    } else {
+        vec![c, sc, sl]
+    }
+}
+
+/// Carries R out on its container: a grow raises the slice, the scope and then the container; a shrink lowers the
+/// container first, and only while it uses no more than the new cap.
 pub fn apply(b: &saman::Blocking, r: &Resize) -> villa::Result<()> {
     let cg = container_cgroup(b, &r.container)?;
     let scope = scope_of(&cg).ok_or_else(|| {
         villa::Error::unavailable(format!(
             "{}'s cgroup has no systemd scope: {}",
+            r.container,
+            cg.display()
+        ))
+    })?;
+    let slice = slice_of(&cg).ok_or_else(|| {
+        villa::Error::unavailable(format!(
+            "{}'s cgroup has no job slice: {}",
             r.container,
             cg.display()
         ))
@@ -234,21 +273,17 @@ pub fn apply(b: &saman::Blocking, r: &Resize) -> villa::Result<()> {
         }
     }
     let m = format!("{}M", r.to_mib);
-    let scope_cap = || slices::set(b, &scope, &[("MemoryMax", m.clone())]);
-    let container_cap = || {
-        podman(
-            b,
-            &["update", "--memory", &m, "--memory-swap", &m, &r.container],
-        )
-        .map(|_| ())
-    };
-    if r.grows() {
-        scope_cap()?;
-        container_cap()
-    } else {
-        container_cap()?;
-        scope_cap()
+    for cap in caps(r, &slice, &scope) {
+        match cap {
+            Cap::Slice(unit) | Cap::Scope(unit) => {
+                slices::set(b, &unit, &[("MemoryMax", m.clone())])?
+            }
+            Cap::Container(name) => {
+                podman(b, &["update", "--memory", &m, "--memory-swap", &m, &name])?;
+            }
+        }
     }
+    Ok(())
 }
 
 /// Pauses container NAME (`podman pause`: the cgroup freezer).
@@ -433,5 +468,32 @@ mod tests {
             Some("libpod-abc.scope")
         );
         assert_eq!(scope_of(base), None);
+    }
+
+    /// [D] (item 26) The job's slice is found above the container's scope, and a grow raises it with the scope and the
+    /// container, outside in; a shrink lowers inside out. A grown job otherwise stayed held at its slice's old cap.
+    #[test]
+    fn a_grow_raises_the_job_slice_too_and_a_shrink_lowers_it_last() {
+        let cg = Path::new(
+            "/sys/fs/cgroup/user.slice/t.slice/t-work.slice/t-work-a3f.slice/libpod-abc.scope/container",
+        );
+        assert_eq!(slice_of(cg).as_deref(), Some("t-work-a3f.slice"));
+        assert_eq!(slice_of(Path::new("/sys/fs/cgroup")), None);
+        let job = sized(1000, 900, 4000);
+        let up = grow(&job, &room(10_000), None).expect("a grow");
+        let (sl, sc, c) = (
+            Cap::Slice("t-work-a3f.slice".into()),
+            Cap::Scope("libpod-abc.scope".into()),
+            Cap::Container("drgnx-run-a3f".into()),
+        );
+        assert_eq!(
+            caps(&up, "t-work-a3f.slice", "libpod-abc.scope"),
+            [sl.clone(), sc.clone(), c.clone()]
+        );
+        let down = shrink(&job, 950).expect("a shrink");
+        assert_eq!(
+            caps(&down, "t-work-a3f.slice", "libpod-abc.scope"),
+            [c, sc, sl]
+        );
     }
 }
