@@ -226,6 +226,7 @@ async fn start(s: &RerankSpec) -> Result<Running, String> {
         reaped,
         baseline: None,
         _ours: None,
+        stderr: tail.clone(),
         armed: true,
     };
     let waited = crate::clock::real(async {

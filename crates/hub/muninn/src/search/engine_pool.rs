@@ -253,13 +253,18 @@ impl EnginePool {
                 at += n;
                 let batch: Vec<String> = ids.iter().map(|&i| texts[i].clone()).collect();
                 let m = m.clone();
+                // the member's task is the caller's: its engine counts the request under the caller's name
+                let caller = super::engine::caller_now();
                 jobs.push((
                     ids,
-                    crate::clock::spawn("search:engine-pool", async move {
-                        let begun = crate::clock::real_now();
-                        let got = m.lane.embed(&batch).await;
-                        (m, batch.len(), begun.elapsed(), got)
-                    }),
+                    crate::clock::spawn(
+                        "search:engine-pool",
+                        super::engine::as_caller(caller, async move {
+                            let begun = crate::clock::real_now();
+                            let got = m.lane.embed(&batch).await;
+                            (m, batch.len(), begun.elapsed(), got)
+                        }),
+                    ),
                 ));
             }
             let mut retry = Vec::new();

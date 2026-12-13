@@ -207,7 +207,11 @@ impl Project {
             progress.clone(),
             done,
         );
-        self.own_task(clock::spawn("search:fresh", task));
+        let caller = format!("overlay {}", self.inner.id);
+        self.own_task(clock::spawn(
+            "search:fresh",
+            super::super::engine::as_caller(caller, task),
+        ));
         Ok(Ok((ends, Some(progress))))
     }
 }

@@ -1588,9 +1588,12 @@ fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
         let each: Vec<&dyn urdr::graph::search::Embedder> =
             entries.iter().map(|(_, e)| e.as_ref()).collect();
         let labels: Vec<crate::embed::Label> = entries.iter().map(|(l, _)| l.clone()).collect();
-        let step = driver
-            .step(&front.writer.db, &each, &deny, st.texts, now)
-            .await;
+        // the engine counts what this round asks under the entities' name
+        let step = crate::search::engine::as_caller(
+            "entities",
+            driver.step(&front.writer.db, &each, &deny, st.texts, now),
+        )
+        .await;
         for c in &step.changes {
             match c {
                 crate::embed::Change::Down { model, why } => {

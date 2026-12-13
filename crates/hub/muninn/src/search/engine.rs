@@ -50,7 +50,7 @@ use super::sources::SourceKind;
 use hrafn_embed::fingerprint::{FingerprintRecord, Identity};
 use hrafn_embed::pace::{Pacer, by_length};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::future::Future;
 use std::path::PathBuf;
@@ -124,6 +124,56 @@ const ENV: &[&str] = &[
 const ENV_PREFIXES: &[&str] = &[
     "VK_", "MESA_", "GGML_", "RADV_", "__NV_", "__GLX_", "CUDA_", "HIP_", "HSA_", "ROCR_", "ROCM_",
 ];
+
+/// How long the owner counts the requests of each caller before it says them in one line.
+pub const REPORT_EVERY: Duration = Duration::from_secs(60);
+/// The caller of a request whose task named none ([`as_caller`]).
+pub const UNKNOWN_CALLER: &str = "unknown";
+
+tokio::task_local! {
+    /// Who asks: the name the engine counts each request under ([`as_caller`]).
+    static CALLER: String;
+}
+
+/// Runs F as CALLER: each engine request F makes (an embed, a count) is counted under that name in the engine's
+/// minute line ([`LocalEngine::callers_line`]). A task F starts has no caller of its own: it runs F's inner future under
+/// [`as_caller`] again with [`caller_now`].
+pub async fn as_caller<F: Future>(caller: impl Into<String>, f: F) -> F::Output {
+    CALLER.scope(caller.into(), f).await
+}
+
+/// The caller of the task that asks now ([`UNKNOWN_CALLER`] when none was named).
+pub fn caller_now() -> String {
+    CALLER
+        .try_with(String::clone)
+        .unwrap_or_else(|_| UNKNOWN_CALLER.to_owned())
+}
+
+/// What each caller asked in a minute, as the line the engine logs: `CALLER requests R texts T`, the callers with the most
+/// texts first. None when nobody asked.
+pub fn callers_text(usage: &BTreeMap<String, (u64, u64)>) -> Option<String> {
+    let mut rows: Vec<(&String, &(u64, u64))> = usage.iter().collect();
+    rows.sort_by(|a, b| b.1.1.cmp(&a.1.1).then(a.0.cmp(b.0)));
+    (!rows.is_empty()).then(|| {
+        rows.iter()
+            .map(|(who, (requests, texts))| format!("{who} requests {requests} texts {texts}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
+}
+
+/// The lines of llama-server's stderr that say a warning or an error.
+pub fn warning_lines(stderr: &str) -> Vec<String> {
+    const WORDS: [&str; 6] = ["warn", "error", "fail", "fatal", "abort", "out of memory"];
+    stderr
+        .lines()
+        .filter(|l| {
+            let l = l.to_lowercase();
+            WORDS.iter().any(|w| l.contains(w))
+        })
+        .map(str::to_owned)
+        .collect()
+}
 
 /// How long a refused engine waits before it is started again (its settings changing makes a new engine at once).
 pub const REFUSED_RETRY: Duration = Duration::from_secs(600);
@@ -265,6 +315,8 @@ struct Running {
     baseline: Option<u64>,
     /// Its video memory counted as the hub's own while it lives.
     _ours: Option<engine_hold::Ours>,
+    /// What it wrote to stderr (a tail): its warnings and errors go to the hub's log ([`Owner::report`]).
+    stderr: draugr::StderrTail,
     armed: bool,
 }
 
@@ -311,6 +363,8 @@ struct Shared {
     seen: watch::Sender<Seen>,
     /// The document requests waiting for their turn (the owner's queue, read by [`LocalEngine::docs_waiting`]).
     docs: Mutex<VecDeque<Job>>,
+    /// The last minute's line of requests by caller, as the owner said it ([`LocalEngine::callers_line`]).
+    callers: Mutex<Option<String>>,
 }
 
 /// A request to the owner.
@@ -318,6 +372,8 @@ enum Cmd {
     Embed {
         texts: Vec<String>,
         question: bool,
+        /// Who asked ([`as_caller`]).
+        caller: String,
         reply: oneshot::Sender<Result<Vec<Vec<f32>>, EmbedError>>,
     },
     /// The self-check's cosine, the engine started for it.
@@ -327,6 +383,7 @@ enum Cmd {
     /// TEXT's tokens as the engine's tokenizer counts them, the engine started for it.
     Count {
         text: String,
+        caller: String,
         reply: oneshot::Sender<Result<usize, EmbedError>>,
     },
     Close {
@@ -377,6 +434,8 @@ impl Answer {
 struct Job {
     texts: Vec<String>,
     question: bool,
+    /// Who asked ([`as_caller`]): the name its requests are counted under.
+    caller: String,
     answer: Answer,
     /// Each text's tokens: a bound from its bytes until the engine counted it.
     tokens: Vec<usize>,
@@ -396,7 +455,7 @@ struct Job {
 }
 
 impl Job {
-    fn new(texts: Vec<String>, question: bool, answer: Answer, ubatch: u32) -> Job {
+    fn new(texts: Vec<String>, question: bool, caller: String, answer: Answer, ubatch: u32) -> Job {
         let n = texts.len();
         Job {
             tokens: texts.iter().map(|t| t.len() + SPECIAL_TOKENS).collect(),
@@ -404,6 +463,7 @@ impl Job {
             out: vec![Vec::new(); n],
             texts,
             question,
+            caller,
             answer,
             order: None,
             pacer: Pacer::fixed(ubatch as usize),
@@ -749,6 +809,7 @@ async fn start(
         .map_err(|e| fail(format!("the engine did not start: {e}")))?;
     let pid = child.id();
     let tail = child.stderr();
+    let exit_tail = tail.clone();
     let dead = Arc::new(AtomicBool::new(false));
     let (reaped_tx, reaped) = watch::channel(false);
     let gone = dead.clone();
@@ -757,6 +818,10 @@ async fn start(
         let status = child.wait().await;
         gone.store(true, Ordering::SeqCst);
         tracing::debug!("search: the engine (pid {pid}) exited: {status:?}");
+        // what it said of itself before it went
+        for line in warning_lines(&exit_tail.get()) {
+            tracing::warn!("search: llama-server (pid {pid}): {line}");
+        }
         annall::done(reaped_tx.send(true), "reaped_tx send");
     });
     // from here the process is this value's: a start dropped midway kills it
@@ -768,6 +833,7 @@ async fn start(
         reaped: reaped.clone(),
         baseline: None,
         _ours: None,
+        stderr: tail.clone(),
         armed: true,
     };
     annall::done(
@@ -901,6 +967,8 @@ enum Woke {
     AskGone,
     Progress(Progress),
     Idle,
+    /// The minute of counting ended.
+    Report,
 }
 
 /// The work in flight: at most one start, one document job (and its step) and one question (and its step).
@@ -952,9 +1020,43 @@ struct Owner {
     /// The process under the supervisor (transient: an idle stop is no crash). It counts the crashes; the engine's own
     /// retries (a request sent again once, a refusal's wait) stay as they are, each restart counting once.
     sup: saman::supervise::Supervised,
+    /// What each caller sent since the minute began: its requests and its texts ([`Owner::note`]).
+    usage: BTreeMap<String, (u64, u64)>,
+    /// When the minute ends and its line is said (the hub's clock); none while nothing is counted.
+    report_at: Option<stund::Instant>,
+    /// The lines of llama-server's stderr that were said already.
+    said: HashSet<String>,
 }
 
 impl Owner {
+    /// A request of CALLER with TEXTS texts goes to the engine now: counted for the minute's line.
+    fn note(&mut self, caller: &str, texts: usize) {
+        let row = self.usage.entry(caller.to_owned()).or_default();
+        row.0 += 1;
+        row.1 += texts as u64;
+        if self.report_at.is_none() {
+            self.report_at = Some(crate::clock::now() + REPORT_EVERY);
+        }
+    }
+
+    /// The minute's end: what each caller sent in one line, and the new warnings and errors of llama-server's stderr.
+    /// Nothing counted since: nothing said and no further wake until a request comes.
+    fn report(&mut self) {
+        self.report_at = None;
+        let line = callers_text(&std::mem::take(&mut self.usage));
+        if let Some(text) = &line {
+            tracing::info!("search: engine requests in the last minute: {text}");
+        }
+        *saman::lock(&self.shared.callers) = line;
+        if let Some(r) = &self.running {
+            for l in warning_lines(&r.stderr.get()) {
+                if self.said.len() < 512 && self.said.insert(l.clone()) {
+                    tracing::warn!("search: llama-server (pid {}): {l}", r.pid);
+                }
+            }
+        }
+    }
+
     /// A start was begun: the process is the supervised child's now.
     fn child_started(&mut self) {
         self.sup.started();
@@ -1011,6 +1113,9 @@ impl Owner {
         loop {
             self.schedule(&mut w, &ptx);
             let idle = self.idle_wait(&w);
+            let report = self
+                .report_at
+                .map(|t| t.saturating_duration_since(crate::clock::now()));
             let woke = tokio::select! {
                 c = cmds.recv() => Woke::Cmd(c),
                 s = run_of(&mut w.start) => Woke::Started(s),
@@ -1020,6 +1125,7 @@ impl Owner {
                 () = gone(&mut w.ask) => Woke::AskGone,
                 Some(p) = prx.recv() => Woke::Progress(p),
                 () = idle_for(idle) => Woke::Idle,
+                () = idle_for(report) => Woke::Report,
             };
             match woke {
                 // the handle was dropped: what the owner holds goes with it (a process is killed as it drops)
@@ -1027,9 +1133,16 @@ impl Owner {
                 Woke::Cmd(Some(Cmd::Embed {
                     texts,
                     question,
+                    caller,
                     reply,
                 })) => {
-                    let job = Job::new(texts, question, Answer::Vectors(reply), self.spec.ubatch);
+                    let job = Job::new(
+                        texts,
+                        question,
+                        caller,
+                        Answer::Vectors(reply),
+                        self.spec.ubatch,
+                    );
                     if question {
                         self.questions.push_back(job);
                     } else {
@@ -1037,12 +1150,28 @@ impl Owner {
                     }
                 }
                 Woke::Cmd(Some(Cmd::Check { reply })) => {
-                    let job = Job::new(Vec::new(), true, Answer::Cosine(reply), self.spec.ubatch);
+                    let job = Job::new(
+                        Vec::new(),
+                        true,
+                        "self-check".to_owned(),
+                        Answer::Cosine(reply),
+                        self.spec.ubatch,
+                    );
                     self.questions.push_back(job);
                 }
-                Woke::Cmd(Some(Cmd::Count { text, reply })) => {
+                Woke::Cmd(Some(Cmd::Count {
+                    text,
+                    caller,
+                    reply,
+                })) => {
                     // a document request's turn: a question is never made to wait for a count
-                    let job = Job::new(vec![text], false, Answer::Count(reply), self.spec.ubatch);
+                    let job = Job::new(
+                        vec![text],
+                        false,
+                        caller,
+                        Answer::Count(reply),
+                        self.spec.ubatch,
+                    );
                     saman::lock(&self.shared.docs).push_back(job);
                 }
                 Woke::Cmd(Some(Cmd::Close { reply })) => {
@@ -1085,6 +1214,7 @@ impl Owner {
                     w.ask_step = None;
                 }
                 Woke::Progress(p) => self.progressed(p, &w),
+                Woke::Report => self.report(),
                 Woke::Idle => {
                     if let Some(r) = self.running.take() {
                         tracing::info!(
@@ -1112,6 +1242,7 @@ impl Owner {
                 self.transition(EngineState::Starting { pid: Some(pid) });
             }
             Progress::Checking(n, pid) if current(n) => {
+                self.note("self-check", 1);
                 self.transition(EngineState::SelfChecking { pid });
             }
             _ => {}
@@ -1342,7 +1473,9 @@ impl Owner {
         if let Some(why) = self.sup.refusal() {
             return Next::Done(Err(EmbedError(why)));
         }
-        let s = &self.spec;
+        // a copy of the handle: the counting below needs `self` for itself
+        let spec = self.spec.clone();
+        let s = &spec;
         let max = s.record.max_tokens as usize;
         let fits = |n: usize| round_ctx(n, s.ctx);
         if matches!(job.answer, Answer::Cosine(_)) {
@@ -1363,6 +1496,7 @@ impl Owner {
             return match self.port_for(ctx) {
                 Some(port) => {
                     let text = job.texts[0].clone();
+                    self.note(&job.caller, 1);
                     Next::Step(Box::pin(async move {
                         Step::Counted(0, count(port, text).await)
                     }))
@@ -1376,6 +1510,7 @@ impl Owner {
             return match self.port_for(ctx) {
                 Some(port) => {
                     let text = job.texts[i].clone();
+                    self.note(&job.caller, 1);
                     Next::Step(Box::pin(async move {
                         Step::Counted(i, count(port, text).await)
                     }))
@@ -1409,6 +1544,8 @@ impl Owner {
                     .filter(|r| !r.dead.load(Ordering::SeqCst))
                     .map(|r| (r.pid, r.baseline));
                 let s = s.clone();
+                // a look is no request to the engine, but it is work the hub does for a caller: counted, with no text
+                self.note("hold-look", 0);
                 return Next::Step(Box::pin(async move {
                     Step::Looked(look(s, device, running, ctx).await)
                 }));
@@ -1422,6 +1559,7 @@ impl Owner {
         let batch: Vec<String> = ids.iter().map(|&i| job.texts[i].clone()).collect();
         let reaped = self.running.as_ref().map(|r| r.reaped.clone());
         let cap = s.limits.gpu_busy;
+        self.note(&job.caller, batch.len());
         Next::Step(Box::pin(async move {
             let begun = crate::clock::real_now();
             let got = post_embeddings(port, &batch).await;
@@ -1562,6 +1700,7 @@ impl LocalEngine {
                     child: saman::supervise::ChildState::Starting,
                 }),
                 docs: Mutex::new(VecDeque::new()),
+                callers: Mutex::new(None),
             }),
             identity,
             cmds: OnceLock::new(),
@@ -1587,6 +1726,9 @@ impl LocalEngine {
                     "search-engine",
                     saman::supervise::Policy::Transient,
                 ),
+                usage: BTreeMap::new(),
+                report_at: None,
+                said: HashSet::new(),
             };
             // untracked: its start waits on the process in real time, and an advance of the hub's clock must not wait
             // for it (each caller waits on its own answer)
@@ -1598,6 +1740,12 @@ impl LocalEngine {
         });
         // the owner ends only when this handle drops
         annall::done(tx.send(cmd).map_err(|_| "the owner ended"), "engine send");
+    }
+
+    /// The last minute's requests by caller, as the owner said them in the log (`CALLER requests R texts T, …`); none
+    /// until a minute with a request ended ([`REPORT_EVERY`]).
+    pub fn callers_line(&self) -> Option<String> {
+        saman::lock(&self.shared.callers).clone()
     }
 
     /// Why the engine waits now: another program uses the GPU, or the video memory is short. None while it works.
@@ -1665,6 +1813,7 @@ impl LocalEngine {
         self.send(Cmd::Embed {
             texts: texts.to_vec(),
             question: false,
+            caller: caller_now(),
             reply,
         });
         self.answer(rx).await
@@ -1685,6 +1834,7 @@ impl LocalEngine {
         self.send(Cmd::Embed {
             texts: vec![text],
             question: true,
+            caller: "question".to_owned(),
             reply,
         });
         let mut v = crate::clock::timeout(QUESTION_WAIT, self.answer(rx))
@@ -1708,6 +1858,7 @@ impl LocalEngine {
         let (reply, rx) = oneshot::channel();
         self.send(Cmd::Count {
             text: text.to_owned(),
+            caller: caller_now(),
             reply,
         });
         self.answer(rx).await
@@ -1864,6 +2015,37 @@ mod tests {
             Some(40001)
         );
         assert_eq!(port_in("srv  load_model: loading model\n"), None);
+    }
+
+    #[test]
+    fn the_minute_line_names_each_caller_with_its_counts_most_texts_first() {
+        let mut usage = BTreeMap::new();
+        assert_eq!(callers_text(&usage), None);
+        usage.insert("history p1".to_owned(), (3, 12));
+        usage.insert("tier2 p1".to_owned(), (40, 160));
+        usage.insert("question".to_owned(), (2, 2));
+        assert_eq!(
+            callers_text(&usage).as_deref(),
+            Some(
+                "tier2 p1 requests 40 texts 160, history p1 requests 3 texts 12, question requests 2 texts 2"
+            )
+        );
+    }
+
+    #[test]
+    fn only_the_warnings_and_errors_of_llama_servers_stderr_reach_the_log() {
+        let text = "srv  load_model: loading model\n\
+                    common_init_from_params: warning: no pooling set\n\
+                    request: POST /v1/embeddings 127.0.0.1 200\n\
+                    ggml_cuda_init: failed to initialize CUDA: no device\n";
+        assert_eq!(
+            warning_lines(text),
+            [
+                "common_init_from_params: warning: no pooling set",
+                "ggml_cuda_init: failed to initialize CUDA: no device"
+            ]
+        );
+        assert!(warning_lines("").is_empty());
     }
 
     #[test]

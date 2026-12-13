@@ -1198,9 +1198,10 @@ impl Project {
             return;
         }
         let inner = self.inner.clone();
+        let caller = format!("tier2 {}", inner.id);
         *t = Some(clock::spawn(
             "search:tier2",
-            async move { inner.tier2().await },
+            super::engine::as_caller(caller, async move { inner.tier2().await }),
         ));
     }
 
@@ -2707,7 +2708,11 @@ impl Inner {
                 // nothing (no source took the keys) goes on to the backlog's path, which waits for the sources, and
                 // the edits stay fresh
                 if self.has_fresh().await {
-                    match self.fresh_pass(&mut slots).await {
+                    let fresh = super::engine::as_caller(
+                        format!("fresh {}", self.id),
+                        self.fresh_pass(&mut slots),
+                    );
+                    match fresh.await {
                         Ok(n) if n > 0 => {
                             self.publish(Tier2::Running);
                             self.status.send_modify(|s| s.embedded += n as u64);
@@ -2756,7 +2761,11 @@ impl Inner {
                     Ok(out) => {
                         // the files have nothing left this pass: the history's commits, through the same chains and
                         // gates (§11B)
-                        match self.history_pass(&mut slots).await {
+                        let history = super::engine::as_caller(
+                            format!("history {}", self.id),
+                            self.history_pass(&mut slots),
+                        );
+                        match history.await {
                             Ok(b) if b.embedded > 0 => {
                                 self.publish(Tier2::Running);
                                 // the commits' vectors are vectors written too

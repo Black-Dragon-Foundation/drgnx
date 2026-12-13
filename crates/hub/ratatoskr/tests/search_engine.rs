@@ -11,7 +11,8 @@
 use hrafn_embed::fingerprint::{FingerprintRecord, Pooling};
 use ratatoskr::clock;
 use ratatoskr::search::engine::{
-    EngineSpec, EngineState, KeepWarm, LocalEngine, REFUSED_RETRY, Refusal, SelfCheck,
+    EngineSpec, EngineState, KeepWarm, LocalEngine, REFUSED_RETRY, REPORT_EVERY, Refusal,
+    SelfCheck, as_caller,
 };
 use ratatoskr::search::engine_pool::{DOWN_FOR, MemberState};
 use serde_json::Value;
@@ -214,6 +215,39 @@ fn engine_starts_on_demand_and_exits_idle() {
 
             e.embed_docs(&texts(&["again"])).await.unwrap();
             assert_eq!(r.starts(b).len(), 2, "started again on demand");
+            e.close().await;
+        })
+    })
+    .unwrap();
+}
+
+/// (the embed loop of 2026-12-13: 90 requests a second went to llama-server and the hub could not say who sent them) the
+/// engine counts each request under the name of the task that asked, and says the minute's counts in one line: the
+/// callers with the most texts first, nothing before the minute ends, and a request of a task that named none under
+/// `unknown`.
+#[test]
+fn two_callers_requests_show_in_one_minute_line_with_their_counts() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let r = Rig::new(b, &[]);
+            let e = r.engine();
+            as_caller("tier2 p1", e.embed_docs(&texts(&["a", "b", "c"])))
+                .await
+                .unwrap();
+            as_caller("history p1", e.embed_docs(&texts(&["d"])))
+                .await
+                .unwrap();
+            as_caller("tier2 p1", e.embed_docs(&texts(&["e"])))
+                .await
+                .unwrap();
+            e.embed_docs(&texts(&["f"])).await.unwrap();
+            assert_eq!(e.callers_line(), None, "nothing is said before the minute ends");
+            clock::advance(REPORT_EVERY).await;
+            let line = skuld::wait_until("the minute's line", 30, || e.callers_line());
+            assert_eq!(
+                line,
+                "tier2 p1 requests 2 texts 4, history p1 requests 1 texts 1, unknown requests 1 texts 1"
+            );
             e.close().await;
         })
     })
