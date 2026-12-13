@@ -5,6 +5,7 @@
 use fontconfig_sys as fc;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int};
+use std::path::Path;
 use std::rc::Rc;
 
 /// One font of a fallback list: its file and face index, and its coverage (fontconfig's charset, so the face opens only
@@ -70,8 +71,83 @@ fn fc_lang(tag: &str) -> String {
     }
 }
 
+unsafe extern "C" {
+    /// fontconfig's loader of a configuration from text, which `fontconfig_sys` does not bind; the library is the one it
+    /// links.
+    fn FcConfigParseAndLoadFromMemory(
+        config: *mut fc::FcConfig,
+        s: *const u8,
+        complain: fc::FcBool,
+    ) -> fc::FcBool;
+}
+
+/// The text of fontconfig's own configuration for the cache folder CACHE: its `<cachedir>` first, so the first folder
+/// fontconfig can write is drgnx's own, then the system's configuration (SYSTEM: its file, when fontconfig names one),
+/// whose fonts and rules are loaded as ever. Without this a font folder whose system cache looks stale (a job's copy of
+/// the image) makes fontconfig write a cache under `$XDG_CACHE_HOME/fontconfig`, outside the editor's folders.
+fn config_xml(cache: &Path, system: Option<&str>) -> String {
+    fn esc(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+    let include = system
+        .map(|s| format!("<include ignore_missing=\"yes\">{}</include>\n", esc(s)))
+        .unwrap_or_default();
+    format!(
+        "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n<fontconfig>\n<cachedir>{}</cachedir>\n{include}</fontconfig>\n",
+        esc(&cache.to_string_lossy())
+    )
+}
+
+/// A fontconfig configuration made from [`config_xml`] for CACHE (the caller owns the one reference it gives).
+fn own_config(cache: &Path) -> villa::Result<*mut fc::FcConfig> {
+    // SAFETY: FcConfigFilename(NULL) names the default configuration file in a string the caller frees; it is read, copied
+    // and freed here.
+    let system = unsafe {
+        let p = fc::FcConfigFilename(std::ptr::null());
+        if p.is_null() {
+            None
+        } else {
+            let s = CStr::from_ptr(p.cast::<c_char>())
+                .to_string_lossy()
+                .into_owned();
+            fc::FcStrFree(p);
+            Some(s)
+        }
+    };
+    let xml = cstr(&config_xml(cache, system.as_deref()));
+    // SAFETY: a new configuration, loaded from a NUL-ended text that outlives the call; destroyed here when it fails.
+    unsafe {
+        let cfg = fc::FcConfigCreate();
+        if cfg.is_null() {
+            return Err(villa::Error::io("fontconfig made no configuration"));
+        }
+        if FcConfigParseAndLoadFromMemory(cfg, xml.as_ptr().cast(), 1) == 0 {
+            fc::FcConfigDestroy(cfg);
+            return Err(villa::Error::io(
+                "fontconfig did not read its configuration",
+            ));
+        }
+        Ok(cfg)
+    }
+}
+
 impl Discovery {
     pub fn new() -> villa::Result<Discovery> {
+        // fontconfig's own configuration, made current before any font call: its cache folder is drgnx's own
+        let cfg = own_config(&stig::cache().join("fontconfig"))?;
+        // SAFETY: SetCurrent builds the fonts of the configuration and takes its own reference; ours is dropped after.
+        let set = unsafe {
+            let set = fc::FcConfigSetCurrent(cfg);
+            fc::FcConfigDestroy(cfg);
+            set
+        };
+        if set == 0 {
+            return Err(villa::Error::io(
+                "fontconfig did not take its configuration",
+            ));
+        }
         // SAFETY: FcInit loads the configuration and the font caches; it is safe to call more than once.
         if unsafe { fc::FcInit() } == 0 {
             return Err(villa::Error::io("fontconfig did not start"));
@@ -200,4 +276,60 @@ fn sort(key: &ChainKey) -> Vec<Cand> {
         fc::FcPatternDestroy(pat);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [D] (proof runs 10e and 10i: `window::a_gpu_run_writes_nothing_outside_its_own_cache` found fontconfig's user cache
+    /// under `$XDG_CACHE_HOME/fontconfig`) The text of the configuration names drgnx's cache folder before it includes the
+    /// system's: the first `<cachedir>` is ours, and the system file comes after it.
+    #[test]
+    fn the_configuration_names_the_editors_cache_folder_before_the_systems() {
+        let xml = config_xml(
+            Path::new("/c/drgnx/fontconfig"),
+            Some("/etc/fonts/fonts.conf"),
+        );
+        let ours = xml
+            .find("<cachedir>/c/drgnx/fontconfig</cachedir>")
+            .unwrap();
+        let system = xml
+            .find("<include ignore_missing=\"yes\">/etc/fonts/fonts.conf")
+            .unwrap();
+        assert!(ours < system, "{xml}");
+        assert_eq!(xml.matches("<cachedir>").count(), 1, "{xml}");
+        // a path with markup in it stays text
+        let odd = config_xml(Path::new("/c/a&b<c>"), None);
+        assert!(
+            odd.contains("<cachedir>/c/a&amp;b&lt;c&gt;</cachedir>"),
+            "{odd}"
+        );
+    }
+
+    /// [D] The configuration fontconfig reads from it lists drgnx's cache folder first, whatever the system's file says:
+    /// the first folder fontconfig can write a cache in is under stig's cache folder.
+    #[test]
+    fn fontconfigs_first_cache_folder_is_under_the_editors_cache_folder() {
+        let t = tempfile::tempdir().unwrap();
+        stig::init_for_test(t.path());
+        let ours = stig::cache().join("fontconfig");
+        let cfg = own_config(&ours).unwrap();
+        // SAFETY: the list belongs to CFG, which lives until the end of this block; its strings are read, not kept.
+        let first = unsafe {
+            let list = fc::FcConfigGetCacheDirs(cfg);
+            let first = fc::FcStrListNext(list);
+            let first = (!first.is_null()).then(|| {
+                CStr::from_ptr(first.cast::<c_char>())
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            fc::FcStrListDone(list);
+            fc::FcConfigDestroy(cfg);
+            first
+        };
+        stig::reset_for_test();
+        assert_eq!(first.as_deref(), ours.to_str(), "its first cache folder");
+        assert!(ours.starts_with(t.path()));
+    }
 }
