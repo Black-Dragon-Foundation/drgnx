@@ -84,10 +84,13 @@ impl Stop {
     /// Whether the stop's clock may force the end (always, outside a test that holds the end on purpose).
     pub fn clock_forces(&self) -> bool {
         #[cfg(feature = "test-hooks")]
-        if self.clock_held.load(Ordering::Relaxed) {
-            return false;
+        {
+            !self.clock_held.load(Ordering::Relaxed)
         }
-        true
+        #[cfg(not(feature = "test-hooks"))]
+        {
+            true
+        }
     }
 
     /// Ask the hub to end: with exit 75 when RESTART, else 0. A restart asked once stays a restart.
