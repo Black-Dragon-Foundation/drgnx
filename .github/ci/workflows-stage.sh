@@ -10,7 +10,10 @@ set -u
 [ $# -eq 1 ] || { echo "usage: workflows-stage.sh ARTIFACT" >&2; exit 2; }
 work=$(mktemp -d) || exit 2
 rc=0
-cp -R --no-preserve=mode "$1/data" "$work/mise-data" || rc=$?
+# The copy keeps each file's mode: mise finds a tool's executable only if its file is one (`--no-preserve=mode` made every
+# file plain and the check ended "No executable found for configured tool: actionlint", the proof run of 2026-12-13). The
+# artifact's files are read-only, so the copy is made writable after.
+cp -R "$1/data" "$work/mise-data" && chmod -R u+w "$work/mise-data" || rc=$?
 if [ $rc -eq 0 ]; then
   export MISE_DATA_DIR="$work/mise-data"
   bash test/ci/workflows/run.sh && bash .github/ci/workflows-check.sh || rc=$?

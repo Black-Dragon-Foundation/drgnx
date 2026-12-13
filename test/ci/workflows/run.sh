@@ -78,9 +78,13 @@ if [ -f "$stage" ]; then
   mkdir -p "$tree/fake/.github/ci" "$tree/fake/test/ci/workflows" "$tree/art/data" || exit 2
   cp "$stage" "$tree/fake/.github/ci/workflows-stage.sh"
   echo hello > "$tree/art/data/marker"
+  # a tool an install holds: mise finds an executable only if its file is one (the proof run of 2026-12-13: "No executable
+  # found for configured tool: actionlint", the copy having dropped every mode), so the copy keeps the mode and is writable
+  printf '#!/bin/sh\nexit 0\n' > "$tree/art/data/tool"
+  chmod 555 "$tree/art/data/tool"
   chmod -R a-w "$tree/art"
   for s in test/ci/workflows/run.sh .github/ci/workflows-check.sh; do
-    printf '#!/bin/sh\necho "$MISE_DATA_DIR" >> "%s/where"\n[ -f "$MISE_DATA_DIR/marker" ] || exit 7\n' "$tree" > "$tree/fake/$s"
+    printf '#!/bin/sh\necho "$MISE_DATA_DIR" >> "%s/where"\n[ -f "$MISE_DATA_DIR/marker" ] || exit 7\n[ -x "$MISE_DATA_DIR/tool" ] || exit 8\n[ -w "$MISE_DATA_DIR/marker" ] || exit 9\n' "$tree" > "$tree/fake/$s"
   done
   : > "$tree/where"
   out=$(cd "$tree/fake" && env -u TMPDIR bash .github/ci/workflows-stage.sh "$tree/art" 2>&1); rc=$?
