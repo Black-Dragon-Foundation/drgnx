@@ -117,7 +117,9 @@ the 65th connection waits in the backlog until a stream closes. A connection fro
 closed, and each such address is reported once as an `EVENT` (256 at most). The report is diagnostic: the connection
 is closed whether or not it goes out, so an `EVENT` past the 256 addresses or past the 16 that may wait for the writer
 is dropped, not counted. Accepted sockets get 64 KiB `SO_RCVBUF`
-and `SO_SNDBUF` (the kernel doubles them, and autotuning is off). An `RST` either way, or any end of the channel,
+and `SO_SNDBUF` (the kernel doubles them, and autotuning is off), and `TCP_NODELAY`: the channel's frames are the
+batching, and a small write that waits for the job's delayed ACK holds a multiplexed download to one step in 40 ms
+(the proxy's upstream sockets have it too). An `RST` either way, or any end of the channel,
 closes the stream's job socket with `SO_LINGER {on, 0}`, so the job sees `ECONNRESET`, never a clean end. It runs
 on tokio's current-thread runtime; fds 0, 1 and 2 are set non-blocking and driven through `AsyncFd` (never tokio's
 blocking stdin); stdout carries frames only, and logs and panics go to stderr. A panic exits 101 at once.
