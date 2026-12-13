@@ -179,6 +179,17 @@ pub(crate) fn fold_live(
     (rx, refold)
 }
 
+/// The [`Shape`] of a session's coordination socket: its list folded ([`fold_live`]).
+fn fold_shape(
+    raw: tokio::sync::watch::Receiver<ToolList>,
+) -> (
+    tokio::sync::watch::Receiver<ToolList>,
+    std::pin::Pin<Box<dyn std::future::Future<Output = std::convert::Infallible> + Send>>,
+) {
+    let (rx, keeper) = fold_live(raw, ToolTier::Full);
+    (rx, Box::pin(keeper))
+}
+
 /// LIST, each tool behind [`AfterTool`].
 fn after_each(list: Vec<Box<dyn Tool<Ctx>>>) -> ToolList {
     list.into_iter()
@@ -694,6 +705,18 @@ fn debug_wanted_at(b: &saman::Blocking, front: Option<&crate::front::Front>, cwd
 /// The tools a connection of a socket is served.
 type Tools<C> = Arc<[Box<dyn Tool<C>>]>;
 
+/// How a live socket shapes its list for one connection: the list as the hub changes it in, and out the list the
+/// connection is served and the future that keeps it current (see [`fold_live`]).
+type Shape<C> = Arc<
+    dyn Fn(
+            tokio::sync::watch::Receiver<Tools<C>>,
+        ) -> (
+            tokio::sync::watch::Receiver<Tools<C>>,
+            std::pin::Pin<Box<dyn std::future::Future<Output = std::convert::Infallible> + Send>>,
+        ) + Send
+        + Sync,
+>;
+
 /// LIST as the tools of every connection of a socket (for [`accept`]).
 fn fixed<C: 'static>(
     list: Tools<C>,
@@ -710,7 +733,7 @@ async fn accept<C, F, Fut>(
     cancel: CancellationToken,
     uid: u32,
     list: F,
-    live: Option<tokio::sync::watch::Receiver<Tools<C>>>,
+    live: Option<(tokio::sync::watch::Receiver<Tools<C>>, Shape<C>)>,
 ) where
     C: Send + Sync + 'static,
     F: Fn() -> Fut + Send + Sync + 'static,
@@ -771,9 +794,9 @@ async fn accept<C, F, Fut>(
             let served = async {
                 match live {
                     // the session's list as it is now, and each change after it, told to the agent
-                    Some(rx) => {
+                    Some((rx, shape)) => {
                         // folded into the few `{op, args}` tools, the rare ones listed after `tools op=load`
-                        let (rx, refold) = fold_live(rx, ToolTier::Full);
+                        let (rx, refold) = shape(rx);
                         let serve = mimir::serve_live(
                             ctx,
                             rx,
@@ -1307,7 +1330,7 @@ impl Sessions {
                 cancel.clone(),
                 self.uid,
                 fixed(list),
-                Some(tools_rx),
+                Some((tools_rx, Arc::new(fold_shape))),
             ),
         );
         let search = self.listen_search(&row, &dir, &cancel).await;
