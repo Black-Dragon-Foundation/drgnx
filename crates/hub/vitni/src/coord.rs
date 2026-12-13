@@ -162,6 +162,21 @@ impl Writer {
     }
 }
 
+impl Writer {
+    /// F queued in the graph writer's bounded queue, for a record nobody waits for (an event of the hub's own): it
+    /// returns at once, so the caller's own budget never pays for a commit. A full queue refuses the post (`Busy`; it is
+    /// counted, [`CoordDb::dropped_posts`]), a store that is not open refuses it (`NotReady`): never a wait. The front's
+    /// signal is not raised: nothing says yet that the row is written.
+    pub fn post(
+        &self,
+        caller: &Caller,
+        method: &'static str,
+        f: impl FnOnce(&mut WTx<'_>) -> Result<(), CoordError> + Send + 'static,
+    ) -> Result<(), CoordError> {
+        self.db.post(tx_meta(caller, method), f)
+    }
+}
+
 /// The method name of the hub's hook records (`hook_points`): not a wire method.
 pub const HOOKS_METHOD: &str = "hub/hooks";
 /// The `tx` actor of those records, and only of those.
