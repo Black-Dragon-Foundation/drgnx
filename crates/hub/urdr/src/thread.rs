@@ -149,9 +149,9 @@ impl Readers {
         let rx = Arc::new(Mutex::new(rx));
         let mut threads = Vec::new();
         for _ in 0..READERS {
-            // not `mode=ro`: a caller of `read` that writes (none is known) still works, as it did on the owner connection;
-            // [`Handle::submit_read`] logs it
-            let conn = crate::open::open_maintenance(path)?;
+            // `mode=ro`: the owner thread is the store's one writer, and a `read` that writes fails with the error that
+            // names it (it belongs on `write`, or on `on_owner` when it needs the owner connection)
+            let conn = crate::open::open_readonly(path)?;
             let rx = rx.clone();
             let thread = saman::spawn_thread("urdr-read", move |b| {
                 loop {
@@ -597,7 +597,7 @@ impl Handle {
         let at = std::panic::Location::caller();
         async move {
             match (&self.reads, self.pooled) {
-                (Some(reads), true) => self.submit_read(at, reads, f).await,
+                (Some(reads), true) => self.submit_read(reads, f).await,
                 _ => self.submit(at, f, false, None, None).await,
             }
         }
@@ -606,7 +606,6 @@ impl Handle {
     /// [`read`](Self::read) on the read lane READS.
     async fn submit_read<R: Send + 'static>(
         &self,
-        at: &'static std::panic::Location<'static>,
         reads: &std::sync::mpsc::Sender<ReadMsg>,
         f: impl FnOnce(&Connection) -> Result<R> + Send + 'static,
     ) -> Result<R> {
@@ -625,15 +624,7 @@ impl Handle {
         let (reply, answer) = oneshot::channel();
         let run = Box::new(move |conn: &Connection| {
             let _room = room;
-            let changes = conn.total_changes();
             let out = catch_unwind(AssertUnwindSafe(|| f(conn)));
-            if conn.total_changes() != changes {
-                // such a request is a write: it takes the write lock beside the owner thread's, unordered with its writes
-                tracing::warn!(
-                    at = %format!("{}:{}", at.file(), at.line()),
-                    "a read wrote: it belongs on `write`"
-                );
-            }
             saman::delivered(
                 reply.send(out.unwrap_or(Err(Error::Panicked))),
                 "urdr read reply",
