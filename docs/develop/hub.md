@@ -1839,7 +1839,6 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `matrix/check` | user | `{action: "agents.start" \| "agents.model" \| "agents.control" \| "graph.change" \| "task.done" \| "spend" \| "spend.over" \| "code.read" \| "code.edit" \| "commit" \| "merge.integration" \| "push.ci" \| "push.main" \| "code.ci-config" \| "machines" \| "job.container" \| "job.keys" \| "network" \| "browser" \| "browser.web" \| "browser.private" \| "unsandboxed" \| "settings.change" \| "user.private" \| "chat.project-read" \| "plugin.abilities" \| "chat.project-edit" \| "huddles" \| "debug.read" \| "debug.probe" \| "debug.fork" \| "debug.live-eval" \| "debug.drive" \| "stream.accept" \| "accept-level.change", amount?: number, plan?: string, project?: string, who: {agent?: string, provider?: string, role?: "manager" \| "worker" \| "chat"}}` | `{verdict: "allow" \| "ask" \| "never", why?: string}` | no |
 | `matrix/get` | user | `{plan?: string, project?: string, who?: {agent?: string, provider?: string, role?: "manager" \| "worker" \| "chat"}}` | `MatrixView` | no |
 | `mcp/attach` | service | `{kind: AgentKind, tier?: "core" \| "process" \| "full"}` | `{identity: string}` | no |
-| `mcp/search-attach` | user | `{root: AbsPath}` | `{root: string}` | no |
 | `mcp/session` | user | `{agent: AgentName, cwd?: AbsPath, job?: Id, owner: natnum, profile?: Id, sid?: SessionId, task?: TaskRef, tools?: {tracker: boolean}}` | `{sid: string, socket: string}` | no |
 | `mcp/session-close` | user | `{sid: SessionId}` | `boolean` | no |
 | `memory/read` | user | `{candidates?: boolean, op: "list"} \| {id: string, op: "show"} \| {op: "check", recall?: string} \| {first_message?: string, home: string, op: "brief", task?: string} \| {home: string, k?: natnum, op: "recall", query: string, task?: string, tier?: string} \| {grade?: string, home: string, k?: natnum, op: "research-recall", query: string, since?: number} \| {id: string, op: "why"}` | `{recall_at_5?: number, rows?: [any], text?: string}` | no |
@@ -4262,13 +4261,12 @@ stdio server that died (anthropics/claude-code#82746), so the bridge outlives th
   only when the bridge process works in that folder (`outside::folder_check`), so a `--cwd` other than the bridge's
   own folder gets no rights.
   A refused `hello` or `mcp/attach` ends the bridge with exit 1; a hub that is not there yet is dialled again.
-- **Search: `ratatoskr search mcp [ROOT]`.** The same relay (`kvedja::bridge::Search`) with a *user* connection: it reads
-  the cap, says `hello` with the client proof, checks the hub's proof back (a hub that fails it is sent nothing: exit
-  1) and sends `mcp/search-attach {root}`; the next byte is MCP, served by `Sessions::serve_search` with the search
-  tools pinned to ROOT (`HubBackend`, the same tools as a session's `search.sock`). The process decodes no answer of
-  the hub's, so a bridge started by an older build keeps working after `ratatoskr update` (an agent CLI starts its MCP
-  servers once). Test: `search/mcp-bridge-worktree-view`, `search/mcp-bridge-other-root`,
-  `bridge/search-survives-a-hub-restart`.
+- **Code: the `code` tool.** There is no second server for the code index: `ratatoskr search mcp` and
+  `mcp/search-attach` are gone. The outside bridge's tool `code` takes `{op, args}` (`op`: `search`, `files`, `symbols`,
+  `outline`, `map`, `usages`, `commits`, `commit`, `index`, `status`, `why`, `at`, `bases`, `searches`) and asks the hub
+  (`Hub::code`, `ToolHub::code`), which runs the search tool of the op (`kvedja::mcp::code_op`, `CODE_OPS`) for the
+  folder the caller works in: a linked worktree asks its project's root with itself as the `worktree` (`code_root`).
+  Test: `mcp/one-server-code-ops`.
 - **When the hub goes away.** The bridge dials again after 0.1 s, doubling to 5 s between dials, and gives up after
   10 min without a connection (exit 1, "giving up" on stderr). On each reconnect it replays the agent's cached
   `initialize` under an id of its own (the answer is dropped: the agent has one) and `notifications/initialized`,
@@ -5985,11 +5983,11 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   timer), reads each document's journal from the position in the store (`journal_pos`), groups the events by task, takes each
   group into its stream, and records the new position in the same commit as the events. A hub that ended between two groups
   reads the earlier group again, and the store drops what it has. The hub never writes a journal.
-- **Edit tools.** `stream_read`, `stream_edit` and `stream_write` (outside agents' tools, and the sessions') call
-  `streams/text` and `streams/edit` as the agent: the events are the events of the agent's own writer (kind `outside` for an
-  `ext:` session, `agent` otherwise, machine `hub`) with the task of the stream, taken as `TakeFrom::Tool`. A path that the
-  task's `files` do not name is refused (`not-allowed`) and writes no event. `OUTSIDE_STREAM_TOOLS` and
-  `OUTSIDE_STREAM_METHODS` are the streams' slices of the outside lists.
+- **Edit methods.** `streams/text` and `streams/edit` called as the agent (the MCP server no longer serves
+  `stream_read`, `stream_edit` and `stream_write`): the events are the events of the agent's own writer (kind `outside` for
+  an `ext:` session, `agent` otherwise, machine `hub`) with the task of the stream, taken as `TakeFrom::Tool`. A path that
+  the task's `files` do not name is refused (`not-allowed`) and writes no event. `OUTSIDE_STREAM_METHODS` is the streams'
+  slice of the outside methods.
 - **Worktrees and the disk.** See [Streams](streams.md#worktrees-and-the-disk).
 
 ## Extensions

@@ -15,7 +15,9 @@
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
-{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "lane_write", "arguments": {"plan": "$plan", "name": "A", "branch": "task/a", "worktree": "$ROOT/work", "base": "rel/0.1.0", "next_step": "write the red"}}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 901, "method": "tools/call", "params": {"name": "tools", "arguments": {"op": "load", "args": {"tool": "lane"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 901, "result": {"content": [{"type": "text", "text": {"$text": ["listed"]}}], "isError": "$absent"}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "lane", "arguments": {"op": "write", "args": {"plan": "$plan", "name": "A", "branch": "task/a", "worktree": "$ROOT/work", "base": "rel/0.1.0", "next_step": "write the red"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "$string"}], "isError": "$absent"}}}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "lanes/list", "params": {"plan": "$plan"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"lanes": [{"id": "$capture:lane", "name": "A", "branch": "task/a", "worktree": "$ROOT/work", "base": "rel/0.1.0", "state": "working", "next_step": "write the red", "agent": "$string"}]}}}

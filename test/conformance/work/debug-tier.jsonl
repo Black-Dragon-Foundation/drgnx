@@ -10,11 +10,13 @@
 {"do": "send", "conn": "full", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "full", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "full", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
-{"do": "send", "conn": "full", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "debug_read", "arguments": {"what": "sessions"}}}}
+{"do": "send", "conn": "full", "json": {"jsonrpc": "2.0", "id": 901, "method": "tools/call", "params": {"name": "tools", "arguments": {"op": "load", "args": {"tool": "debug"}}}}}
+{"do": "expect", "conn": "full", "json": {"jsonrpc": "2.0", "id": 901, "result": {"content": [{"type": "text", "text": {"$text": ["listed"]}}], "isError": "$absent"}}}
+{"do": "send", "conn": "full", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "debug", "arguments": {"op": "read", "args": {"what": "sessions"}}}}}
 {"do": "expect", "conn": "full", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["sessions"]}}]}}}
 {"do": "spawn_conn", "conn": "proc", "argv": ["$ROOT/bin/ratatoskr", "mcp-bridge", "--outside", "--kind", "claude", "--cwd", "$ROOT/work"], "cwd": "$ROOT/work", "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}}
 {"do": "send", "conn": "proc", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "proc", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "proc", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
-{"do": "send", "conn": "proc", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "debug_read", "arguments": {"what": "sessions"}}}}
+{"do": "send", "conn": "proc", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "debug", "arguments": {"op": "read", "args": {"what": "sessions"}}}}}
 {"do": "expect", "conn": "proc", "json": {"jsonrpc": "2.0", "id": 2, "error": "$any"}}

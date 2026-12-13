@@ -70,7 +70,7 @@ pub fn run_client(
         Command::Runner(r) => code(runner_cli::run(b2, &env(), r)),
         Command::Packs(p) => code(packs_cli::run(b2, p)),
         Command::Plugins(p) => code(plugins_cli::run(b2, &env(), p)),
-        // Hrafn from a terminal (and `search mcp`, which builds a runtime of its own).
+        // Hrafn from a terminal.
         Command::Search(s) => code(search_cli::run(b2, &env(), s)),
         // The vector server lives in the hub: one call to it.
         Command::Embed(c) => code(embed_serve::run(b2, &env(), c)),

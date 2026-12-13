@@ -91,6 +91,11 @@ const fn hub(name: &'static str, writes: Writes, why: &'static str) -> ToolRow {
     op(name, name, "", HUB, writes, why)
 }
 
+/// A row of the op OP of `code`: a read of the project's index, in every tier. The body is the tool `code` itself.
+const fn code_op(op_name: &'static str, why: &'static str) -> ToolRow {
+    op("code", "code", op_name, CORE, Writes::None, why)
+}
+
 const CORE: Option<ToolTier> = Some(ToolTier::Core);
 const PROCESS: Option<ToolTier> = Some(ToolTier::Process);
 const FULL: Option<ToolTier> = Some(ToolTier::Full);
@@ -102,6 +107,21 @@ pub const LOOP_RECORDS: [&str; 2] = ["dispatch", "ruling_add"];
 
 /// Every op the hub serves, one row each, and every hub-only tool.
 pub const TOOL_TABLE: &[ToolRow] = &[
+    // code: the questions about the project's code (one tool, `code`, is the body of every op)
+    code_op("search", "ranked answers from the index"),
+    code_op("files", "file names ranked for words"),
+    code_op("symbols", "where a name is defined"),
+    code_op("outline", "a file's definitions"),
+    code_op("map", "the project's map"),
+    code_op("usages", "where a name is used"),
+    code_op("commits", "the project's history"),
+    code_op("commit", "one commit"),
+    code_op("index", "the indexes and their state"),
+    code_op("status", "one index's state and what lags"),
+    code_op("why", "why a file is or is not indexed"),
+    code_op("at", "the definition around a line"),
+    code_op("bases", "the bases of the branch scope"),
+    code_op("searches", "the recent and saved searches"),
     // core: reads, reports, asks, messages, the task tools and the memory reads
     op(
         "hello",
@@ -512,30 +532,6 @@ pub const TOOL_TABLE: &[ToolRow] = &[
         Writes::BoundNotChat,
         "the loop as records",
     ),
-    op(
-        "stream_read",
-        "stream",
-        "read",
-        PROCESS,
-        Writes::None,
-        "a file of the caller's stream",
-    ),
-    op(
-        "stream_edit",
-        "stream",
-        "edit",
-        PROCESS,
-        Writes::BoundNotChat,
-        "the caller's own writer on its task's paths",
-    ),
-    op(
-        "stream_write",
-        "stream",
-        "write",
-        PROCESS,
-        Writes::BoundNotChat,
-        "the caller's own writer on its task's paths",
-    ),
     // full: the debugger and the record conflicts (large schemas). A debugger call changes no record of the project:
     // the matrix's `debug.*` cells decide for every role, a chat too (the partner agent of the user's own debug
     // session, graphical debugging spec D4)
@@ -755,7 +751,7 @@ pub fn names_at(tier: ToolTier) -> Vec<&'static str> {
         .iter()
         .filter(|r| r.tier.is_some_and(|t| at_most(t, tier)))
         .map(|r| r.name)
-        .collect()
+        .fold(Vec::new(), once)
 }
 
 /// The bodies of the rows of exactly TIER, in table order.
@@ -764,7 +760,15 @@ pub fn names_of(tier: ToolTier) -> Vec<&'static str> {
         .iter()
         .filter(|r| r.tier == Some(tier))
         .map(|r| r.name)
-        .collect()
+        .fold(Vec::new(), once)
+}
+
+/// NAME added to NAMES unless it is there (a body that serves many ops has many rows).
+fn once(mut names: Vec<&'static str>, name: &'static str) -> Vec<&'static str> {
+    if !names.contains(&name) {
+        names.push(name);
+    }
+    names
 }
 
 /// The rows without a tier: the tools of hub sessions only (the role's own among them).

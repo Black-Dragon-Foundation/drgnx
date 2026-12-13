@@ -10,9 +10,9 @@
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
-{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "memory_write", "arguments": {"name": "slot-queue", "description": "what the slot queue holds", "body": "The slot queue holds every build run of the desktop.", "type": "project"}}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "memory", "arguments": {"op": "write", "args": {"name": "slot-queue", "description": "what the slot queue holds", "body": "The slot queue holds every build run of the desktop.", "type": "project"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "$string"}], "isError": "$absent"}}}
-{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "memory_write", "arguments": {"name": "lean", "description": "leans on context", "body": "as noted above, it works", "type": "project"}}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "memory", "arguments": {"op": "write", "args": {"name": "lean", "description": "leans on context", "body": "as noted above, it works", "type": "project"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["as noted above"]}}], "isError": true}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "memory/read", "params": {"op": "list"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"rows": [{"id": "$capture:m", "name": "slot-queue", "authority": "fact", "state": "active"}]}}}

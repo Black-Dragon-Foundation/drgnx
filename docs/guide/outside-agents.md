@@ -123,6 +123,13 @@ only drgnx's own sessions get) and who may call it for an effect. The role is re
 tool runs, and the permissions matrix still decides after that: a role never lets through what the matrix refuses.
 The role changes what a call may do, never which tools the agent sees.
 
+The agent does not see one tool per row. The bridge lists a few tools that take `{op, args}`: `code`, `work`, `memory`
+and `tools` (and the bridge's own `hub_status` and `hub_stacks`). `work op=plan_write` runs the row `plan_write`; an op of
+a higher tier than the bridge's is refused with its tier. The rare tools (`queue`, `lane`, `debug` and `conflict`) are
+not listed at first: `tools op=load args={tool: "queue"}` lists one, and the server tells the client that the tool list
+changed. `tools op=help args={tool, op}` shows the arguments of an op. The first column below is the body's name; the
+agent names the row as `tool op=OP`.
+
 - `-`: it only reads; every caller that has the tool may call it.
 - `any`: every caller, an unbound one too (a report, a question, a message).
 - `bound`: an agent you bound, in any role.
@@ -137,6 +144,20 @@ gets an error that names the op and its tier.
 <!-- tool table -->
 | Tool | Tier | Writes | Why |
 |---|---|---|---|
+| `code` | core | - | op `search`: ranked answers from the index |
+| `code` | core | - | op `files`: file names ranked for words |
+| `code` | core | - | op `symbols`: where a name is defined |
+| `code` | core | - | op `outline`: a file's definitions |
+| `code` | core | - | op `map`: the project's map |
+| `code` | core | - | op `usages`: where a name is used |
+| `code` | core | - | op `commits`: the project's history |
+| `code` | core | - | op `commit`: one commit |
+| `code` | core | - | op `index`: the indexes and their state |
+| `code` | core | - | op `status`: one index's state and what lags |
+| `code` | core | - | op `why`: why a file is or is not indexed |
+| `code` | core | - | op `at`: the definition around a line |
+| `code` | core | - | op `bases`: the bases of the branch scope |
+| `code` | core | - | op `searches`: the recent and saved searches |
 | `hello` | core | - | registers the caller and reads its brief |
 | `list_agents` | core | - | every agent sees who works |
 | `read_inbox` | core | - | the caller's own messages |
@@ -188,9 +209,6 @@ gets an error that names the op and its tier.
 | `review_finding_add` | process | bound, not chat | the loop as records |
 | `review_done` | process | bound, not chat | the loop as records |
 | `ruling_add` | process | bound, not chat | the loop as records |
-| `stream_read` | process | - | a file of the caller's stream |
-| `stream_edit` | process | bound, not chat | the caller's own writer on its task's paths |
-| `stream_write` | process | bound, not chat | the caller's own writer on its task's paths |
 | `debug_read` | full | - | listed only where there is something to debug |
 | `debug_probe` | full | bound | an ask at most: a card |
 | `debug_fork` | full | bound | an ask at most: a card |

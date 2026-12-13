@@ -2251,10 +2251,11 @@ fn a_bound_outside_agent_reaches_the_debugger_and_an_unattached_id_does_not() {
     .unwrap();
 }
 
-/// A bound outside agent lists the three stream tools and reaches the stream methods through the hub as its `ext:` id: it
-/// reads a file of a stream, and its edit is refused for a path no plan names (the hub's streams, here with no task).
+/// A bound outside agent lists no stream tool (the edit tools are the editor's, not the MCP server's), and it still
+/// reaches the stream methods through the hub as its `ext:` id: it reads a file of a stream, and its edit is refused for
+/// a path no plan names (the hub's streams, here with no task).
 #[test]
-fn a_bound_outside_agent_lists_and_reaches_the_stream_tools() {
+fn a_bound_outside_agent_lists_no_stream_tool_and_reaches_the_stream_methods() {
     saman::entry(|b2| {
         saman::Executor::new(2).unwrap().block_on(async move {
             use norn::tools::ToolTier;
@@ -2262,8 +2263,7 @@ fn a_bound_outside_agent_lists_and_reaches_the_stream_tools() {
             w.bind("claude", &w.root, "worker").await;
             let a = w.attach(b2, &w.root).await;
             let names = tool_names(&w.list_at(&a.who, ToolTier::Process).await);
-            let streams: Vec<&String> = names.iter().filter(|n| n.starts_with("stream_")).collect();
-            assert_eq!(streams, ["stream_read", "stream_edit", "stream_write"]);
+            assert!(!names.iter().any(|n| n.starts_with("stream_")), "{names:?}");
             let (f, at) = (w.f.clone(), w.dir.path().join("streams"));
             let svc = crate::clock::blocking(move |b| {
                 f.streams.start(b, &at, f.bus.bus().clone(), &f.tree)

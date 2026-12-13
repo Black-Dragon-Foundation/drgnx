@@ -33,7 +33,12 @@ fn every_served_tool_has_one_row() {
     let served = served();
     for n in &served {
         let rows = TOOL_TABLE.iter().filter(|r| r.name == n).count();
-        assert_eq!(rows, 1, "{n} has {rows} rows");
+        // a body that serves many ops (`code`) has one row for each of its ops, and no other body does
+        if n == "code" {
+            assert_eq!(rows, crate::tools::code::OPS.len(), "{n} has {rows} rows");
+        } else {
+            assert_eq!(rows, 1, "{n} has {rows} rows");
+        }
         assert!(!BRIDGE_TOOLS.contains(&n.as_str()), "{n} is the bridge's");
     }
     for r in TOOL_TABLE {
@@ -44,7 +49,8 @@ fn every_served_tool_has_one_row() {
         );
         assert!(!r.why.is_empty(), "{} says no why", r.name);
     }
-    assert_eq!(TOOL_TABLE.len(), served.len());
+    let bodies: BTreeSet<&str> = TOOL_TABLE.iter().map(|r| r.name).collect();
+    assert_eq!(bodies.len(), served.len());
 }
 
 #[test]
@@ -60,7 +66,12 @@ fn the_tiers_are_the_tables_rows() {
                 })
             })
             .map(|r| r.name.to_owned())
-            .collect();
+            .fold(Vec::new(), |mut v: Vec<String>, n| {
+                if !v.contains(&n) {
+                    v.push(n);
+                }
+                v
+            });
         assert!(!want.is_empty(), "{tier:?} has no row");
         assert_eq!(tools_for_tier(tier), want, "{tier:?}");
     }
@@ -121,10 +132,10 @@ fn each_op_has_one_row_and_a_core_caller_has_the_core_ops_only() {
     assert!(ops_at(ToolTier::Process, "memory").contains(&"recall"));
     assert!(ops_at(ToolTier::Core, "memory").is_empty());
     assert!(ops_at(ToolTier::Core, "debug").is_empty());
-    assert_eq!(tools_at(ToolTier::Core), ["work"]);
+    assert_eq!(tools_at(ToolTier::Core), ["code", "work"]);
     assert_eq!(
         tools_at(ToolTier::Process),
-        ["work", "memory", "queue", "lane", "stream"]
+        ["code", "work", "memory", "queue", "lane"]
     );
 }
 

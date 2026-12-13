@@ -422,9 +422,8 @@ reports what it does with four more tools. Their events feed the Work space:
 | `report_test {command, passed?, failed?, summary?}` | a `test` event, data `{command, passed?, failed?}`. The counts must be whole numbers, 0 or more. With no summary, the summary is `N passed, M failed: COMMAND` |
 | `ask_user {question, options?, task?}` | a message to `user` starting `[escalation]`, sent as a question, so its event is a `question` and it is open until answered. Options are an array of strings (best; `items` declared) or one per line, at most 20; an option holding a `\|` (the separator drgnx writes them with) is refused. Any line of the question starting `Options:` is dropped: that line is drgnx's to write. For one of drgnx's agents, a task it holds (`task`, else its session's) goes to `needs-input`. The answer comes back as a message (`read_inbox`) |
 
-**Edit tools.** An agent outside drgnx edits text through its stream, not the disk, with three tools
-(`OUTSIDE_STREAM_TOOLS` in `norn`): `stream_read` (`streams/text`), `stream_edit` and `stream_write` (`streams/edit`).
-The writer is the agent's session id (kind `outside` for an `ext:` id, else `agent`; machine `hub`) and the events carry
+**Edit tools.** The MCP server serves no edit tool (`stream_read`, `stream_edit` and `stream_write` are gone): an agent's
+edit goes through its own editor tools or the stream methods (`streams/text`, `streams/edit`). The writer is the agent's session id (kind `outside` for an `ext:` id, else `agent`; machine `hub`) and the events carry
 the stream's task. A path must be one the task declared (exact name, `*` inside one name, or a trailing `/` for a
 folder); an absolute name or one with `..` names nothing. A refusal is a `refused` error saying what is declared. A write
 made on the disk outside these tools is restored, with a notice and a hook note ([streams.md](streams.md), "Worktrees

@@ -1820,7 +1820,8 @@ mod tools {
         // the 23, the four job tools (Task 15), `report_submit` and the two plan tools (Task 21), `extensions_suggest`,
         // `huddle_reply`, `comment_reply`, `procedure_get`, `records_read`, `records_write` and `my_grants`
         assert_eq!(tools_for(ToolSets::default()).len(), 37);
-        assert_eq!(tools().len(), 24);
+        // and the `code` tool (the questions about the project's code)
+        assert_eq!(tools().len(), 25);
     }
 
     /// The six debugger tools come only with the debug set (a session whose project debugs).

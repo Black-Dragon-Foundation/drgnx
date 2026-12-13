@@ -1,5 +1,5 @@
 //! The structural tools through the real hub: `search/symbols` and `search/outline`, the MCP `symbols` and `outline`
-//! tools on a session's `search.sock`, and the same tools from `ratatoskr search mcp` on stdio.
+//! tools on a session's `search.sock`.
 //!
 //! test-pattern: pure (D) for the registry; handshake (C) for the rest: the hub answers a ping when it is ready, a
 //! session's socket is there when `mcp/session` has answered, and a worktree's view is read until it is seeded
@@ -1184,56 +1184,4 @@ fn a_git_scope_narrows_a_worktree_query() {
     assert_eq!(stray["error"]["path"], "git_base", "{stray}");
     hub.end(b);
 }).unwrap();
-}
-
-/// Pattern C. `ratatoskr search mcp ROOT` on stdio serves the same tools and answers as the socket does.
-#[test]
-fn stdio_serves_the_same_tools() {
-    saman::entry(|b| {
-        saman::Executor::new(2).unwrap().drive(async move {
-            let root = Root::new(b);
-            let (proj, _wt) = project(b, &root, "proj");
-            let (hub, _c) = ready(b, &root);
-            // the first answer of a hub that has just started can be from the rows of an earlier pass: wait for the pass
-            base_pass_done(b, &root, &proj).await;
-            let mut child = ratatoskr::proc::Command::new(env!("CARGO_BIN_EXE_ratatoskr"))
-                .args(["search", "mcp"])
-                .arg(&proj)
-                .envs(root.vars())
-                .spawn(
-                    b,
-                    ratatoskr::proc::Io::Pipe,
-                    ratatoskr::proc::Io::Pipe,
-                    ratatoskr::proc::Io::Inherit,
-                )
-                .unwrap();
-            let (out, inp) = (
-                tokio::process::ChildStdout::from_std(child.stdout.take().unwrap()).unwrap(),
-                tokio::process::ChildStdin::from_std(child.stdin.take().unwrap()).unwrap(),
-            );
-            let client = mcp_on!(out, inp);
-            let tools = client.list_all_tools().await.unwrap();
-            assert_eq!(
-                tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
-                TOOLS
-            );
-            let r = client
-                .call_tool(
-                    CallToolRequestParams::new("symbols")
-                        .with_arguments(args(json!({"name": "drgnx-hub", "match": "prefix"}))),
-                )
-                .await
-                .unwrap();
-            let text = text_of(&r);
-            assert!(
-                text.starts_with("matched: prefix\ncore/hub.el:3-5  function  drgnx-hub-call"),
-                "{text}"
-            );
-            client.cancel().await.unwrap();
-            annall::done(child.kill(), "search_tools");
-            annall::done(child.wait(), "search_tools");
-            hub.end(b);
-        })
-    })
-    .unwrap()
 }

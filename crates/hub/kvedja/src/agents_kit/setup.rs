@@ -118,6 +118,15 @@ const CLAUDE_HOOKS: &[(&str, Option<&str>, &str)] = &[
 /// The hook events opencode's plugin answers: the ones its tool hooks reach (a shell command and a file edit).
 const OPENCODE_HOOKS: &[&str] = &["pre-bash", "post-bash", "pre-edit", "post-edit"];
 
+/// The name of the one MCP server setup writes.
+pub const SERVER: &str = "drgnx";
+
+/// Whether KEY names a server of an older setup (`drgnx-search`, `drgnx-work`, `drgnx-code…`): the setup takes it out, as
+/// `--remove` does, so no agent starts a server that no longer exists.
+fn older_server(key: &str) -> bool {
+    key == "drgnx-search" || key == "drgnx-work" || key.starts_with("drgnx-code")
+}
+
 /// A word for a shell command: as it is when it is plain, else in single quotes.
 fn sh(word: &str) -> String {
     let plain = !word.is_empty()
@@ -157,15 +166,6 @@ impl Setup {
         }
     }
 
-    /// `search mcp [P]`'s arguments.
-    fn search_args(&self, root: Option<&Path>) -> Vec<String> {
-        let mut a = vec!["search".to_owned(), "mcp".to_owned()];
-        if let Some(r) = root {
-            a.push(r.display().to_string());
-        }
-        a
-    }
-
     /// The command of the hook that answers EVENT.
     fn hook_command(&self, event: &str) -> String {
         let mut c = format!(
@@ -179,22 +179,16 @@ impl Setup {
         c
     }
 
-    /// The servers: name, then its arguments to the binary.
+    /// The servers: name, then its arguments to the binary. One server, `drgnx`: the outside bridge, whose `code`,
+    /// `work`, `memory` and the other tools answer for the folder the agent works in.
     fn server_list(&self) -> Vec<(String, Vec<String>)> {
-        let mut out = vec![("drgnx-search".to_owned(), self.search_args(self.project()))];
-        if self.project().is_some() {
-            for c in &self.code {
-                out.push((c.server.clone(), self.search_args(Some(&c.root))));
-            }
-        }
-        out.push((
-            "drgnx-work".to_owned(),
+        vec![(
+            SERVER.to_owned(),
             ["mcp-bridge", "--outside", "--kind", self.kind.name()]
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
-        ));
-        out
+        )]
     }
 
     fn wanted(&self) -> Wanted {
@@ -376,13 +370,11 @@ pub fn kinds_set_up(
     Ok(out)
 }
 
-/// Whether S's kind is set up in its scope: drgnx's search server is in the kind's servers file.
+/// Whether S's kind is set up in its scope: drgnx's server is in the kind's servers file.
 fn serves(b: &saman::Blocking, s: &Setup) -> villa::Result<bool> {
     let w = s.wanted();
     let (_, m) = read_json(b, &w.servers_file)?;
-    Ok(m.get(w.servers_key)
-        .and_then(|v| v.get("drgnx-search"))
-        .is_some())
+    Ok(m.get(w.servers_key).and_then(|v| v.get(SERVER)).is_some())
 }
 
 /// The block Claude Code reads (`CLAUDE.md`).
@@ -398,8 +390,8 @@ fn block(name: &str, text: &str) -> String {
     )
 }
 
-const SERVED: &str = "## drgnx\n\nThis project's code and docs are served by drgnx's search (the MCP servers `drgnx-search` \
-and `drgnx-code`) and its work tools (`drgnx-work`).";
+const SERVED: &str = "## drgnx\n\nThis project's code and docs, and its work, are served by drgnx's one MCP server `drgnx`: \
+the tool `code` answers about the code, and `work`, `memory` and `hub` are the rest (each takes `op` and `args`).";
 
 fn skills_block() -> String {
     let mut s = format!(
@@ -627,6 +619,16 @@ pub fn plan(b2: &saman::Blocking, s: &Setup) -> villa::Result<Vec<Change>> {
             }
             servers.insert(name.clone(), entry.clone());
         }
+        // the servers of an older setup go: one server, `drgnx`, serves every tool
+        let older: Vec<String> = servers
+            .keys()
+            .filter(|k| older_server(k))
+            .cloned()
+            .collect();
+        for n in older {
+            servers.remove(&n);
+            what.push(format!("remove the older MCP server {n}"));
+        }
     }
     if !what.is_empty() {
         out.extend(change(
@@ -739,11 +741,7 @@ pub fn plan_remove(b: &saman::Blocking, s: &Setup) -> villa::Result<Vec<Change>>
         if let Some(servers) = m.get_mut(w.servers_key).and_then(Value::as_object_mut) {
             let names: Vec<String> = servers
                 .keys()
-                .filter(|k| {
-                    k.as_str() == "drgnx-search"
-                        || k.as_str() == "drgnx-work"
-                        || k.starts_with("drgnx-code")
-                })
+                .filter(|k| k.as_str() == SERVER || older_server(k))
                 .cloned()
                 .collect();
             for n in names {

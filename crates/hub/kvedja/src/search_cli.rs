@@ -16,9 +16,8 @@
 //!   project's history, printed as the MCP `commits` tool prints it.
 //! - `search model import MODEL FROM`: `search/model-import`, MODEL's files from the folder FROM (the air-gapped
 //!   install).
-//! - `search mcp [ROOT]`: the MCP search tools on stdio, pinned to ROOT (the working folder by default). It is a bridge
-//!   to the hub (`mcp/search-attach`): the hub runs the tools and this process decodes none of its answers, so it
-//!   keeps working after the hub is updated. Outside agents run it (`docs/guide/agents.md`).
+//! - An agent asks about the code with the `code` tool of the `drgnx` MCP server (`docs/guide/agents.md`); there is no
+//!   `search mcp`.
 //!
 //! Exit 0 when the hub did what was asked, 1 when it answered with an error (its text on stderr), 2 for arguments that do
 //! not parse.
@@ -55,9 +54,6 @@ pub enum SearchCommand {
         /// `--mode`: auto (default), text, regex, name, pattern, meaning.
         mode: Option<String>,
         json: bool,
-    },
-    Mcp {
-        root: Option<PathBuf>,
     },
     Symbols {
         root: PathBuf,
@@ -123,14 +119,9 @@ pub enum SearchCommand {
     /// `eval gen|run|compare` (`muninn::eval_cli`): needs no hub.
     Eval(muninn::eval_cli::EvalCommand),
     /// Every root's index (`search/list`).
-    List {
-        json: bool,
-    },
+    List { json: bool },
     /// One root's index (`search/status`), the working folder's without ROOT.
-    Status {
-        root: Option<PathBuf>,
-        json: bool,
-    },
+    Status { root: Option<PathBuf>, json: bool },
     /// `pause`, `resume` or `stop` of ROOT's index, or of every root's with `--all`.
     Manage {
         verb: Verb,
@@ -140,21 +131,12 @@ pub enum SearchCommand {
     /// `download MODEL --consent-bytes N`: the consent to a model's (or the local engine's) download and the download
     /// itself (`search/model-download`); N must be the bytes the hub names. Without N (sent as 0) the hub refuses and
     /// lists each file, its bytes, the total and the command to run.
-    Download {
-        model: String,
-        bytes: u64,
-    },
+    Download { model: String, bytes: u64 },
     /// `model import MODEL FROM`: MODEL's files from the folder FROM on this machine (`search/model-import`), the
     /// air-gapped install.
-    ModelImport {
-        model: String,
-        from: PathBuf,
-    },
+    ModelImport { model: String, from: PathBuf },
     /// ROOT's index removed (`search/delete`); asks first unless YES.
-    Delete {
-        root: PathBuf,
-        yes: bool,
-    },
+    Delete { root: PathBuf, yes: bool },
 }
 
 /// What `search pause|resume|stop` does.
@@ -218,7 +200,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
         Some(other) => return Err(villa::Error::invalid(other.unexpected().to_string())),
         None => {
             return Err(villa::Error::invalid(
-                "search needs a subcommand: index, query, mcp, export, import or eval",
+                "search needs a subcommand: index, query, export, import or eval",
             ));
         }
     };
@@ -530,16 +512,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
                 json,
             }
         }
-        _ => {
-            let root = words.next();
-            if let Some(extra) = words.next() {
-                return Err(villa::Error::invalid(format!(
-                    "search mcp: unexpected argument {extra:?}"
-                )));
-            }
-            SearchCommand::Mcp {
-                root: root.map(PathBuf::from),
-            }
+        "mcp" => {
+            return Err(villa::Error::invalid(
+                "search mcp is gone: an agent asks about the code with the `code` tool of the `drgnx` server (`ratatoskr agents setup` writes it)",
+            ));
+        }
+        other => {
+            return Err(villa::Error::invalid(format!(
+                "search {other} is not a subcommand: index, query, export, import or eval"
+            )));
         }
     })
 }
@@ -770,10 +751,6 @@ pub fn run(b2: &saman::Blocking, env: &Env, cmd: SearchCommand) -> i32 {
         return hub;
     }
     let (method, params, json) = match &cmd {
-        SearchCommand::Mcp { root } => {
-            let root = root.as_ref().map_or(cwd.clone(), |r| cwd.join(r));
-            return i32::from(crate::bridge::search_main(b2, root));
-        }
         SearchCommand::Eval(_) => unreachable!("handled above"),
         SearchCommand::List { json } => ("search/list", json!({}), *json),
         SearchCommand::Status { root, json } => {
@@ -1052,7 +1029,10 @@ mod tests {
             }
         );
         assert!(p(&["query", "/r", "x", "--mode", "fuzzy"]).is_err());
-        assert_eq!(p(&["mcp"]).unwrap(), SearchCommand::Mcp { root: None });
+        // `mcp` is gone: the answer names the tool that replaces it
+        let gone = p(&["mcp"]).unwrap_err().to_string();
+        assert!(gone.contains("`code` tool"), "{gone}");
+        assert!(p(&["nothing"]).is_err());
         assert!(p(&[]).is_err());
         assert!(p(&["query", "/r"]).is_err());
         assert!(p(&["index"]).is_err());

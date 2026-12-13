@@ -33,14 +33,16 @@ What each CLI gets:
 | Zed, project | `.zed/settings.json` (`context_servers`) | none (Zed has no hooks) | `.agents/skills/drgnx-*/SKILL.md` | `AGENTS.md` |
 | Zed, `--user` | `~/.config/zed/settings.json` | none | `~/.agents/skills/` | none (Zed keeps your rules in its Rules Library) |
 
-- **Servers.** `drgnx-search` serves the project's folder (with `--user`, the folder the agent starts in). Each
-  repository inside the project that the hub serves gets a `drgnx-code` server, named `drgnx-code-NAME` when there are
-  several. `drgnx-work` is the hub's work tools (`ratatoskr mcp-bridge --outside`).
-- **After a hub update the servers keep working.** Your agent starts each MCP server once and never starts it again,
-  so a server of the old build runs after `ratatoskr update`. Both kinds are relays: `drgnx-work` and the search
-  servers (`ratatoskr search mcp [ROOT]`) hand every line to the hub, and the hub runs the tools. The relay decodes no
-  answer, so a hub of a newer build changes nothing for it. While the hub restarts, a call waits a few seconds, then
-  answers "drgnx hub restarting; retry". You do not run `/mcp` or restart the agent.
+- **One server.** Setup writes one MCP server, `drgnx` (`ratatoskr mcp-bridge --outside`). Its tool `code` answers about
+  the code of the folder the agent works in (a linked worktree asks its project's index): the `op` is `search`,
+  `files`, `symbols`, `outline`, `map`, `usages`, `commits`, `commit`, `index`, `status`, `why`, `at`, `bases` or
+  `searches`, and `args` are the arguments of that question. A setup that finds the servers of an older one
+  (`drgnx-search`, `drgnx-code`, `drgnx-work`) takes them out. There is no `ratatoskr search mcp`.
+- **After a hub update the server keeps working.** Your agent starts each MCP server once and never starts it again,
+  so a server of the old build runs after `ratatoskr update`. It is a relay: `drgnx` hands every line to the hub, and
+  the hub runs the tools. The relay decodes no answer, so a hub of a newer build changes nothing for it. While the hub
+  restarts, a call waits a few seconds, then answers "drgnx hub restarting; retry". You do not run `/mcp` or restart
+  the agent.
 - **The rules** are five texts shipped with drgnx: `drgnx-search-and-read`, `drgnx-edit`, `drgnx-wait`,
   `drgnx-knowledge` and `drgnx-design`.
 - **The work loop's skills** are eight more: `drgnx-next`, `drgnx-brainstorm`, `drgnx-plan`, `drgnx-build`,

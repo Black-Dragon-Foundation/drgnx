@@ -1705,47 +1705,37 @@ impl Sessions {
         let id = who.id().unwrap_or_default().to_owned();
         tracing::info!(identity = id, "an outside agent's bridge attached");
         // a live list: the debugger's tools come to a `full` bridge when its project begins to debug
-        let (_seat, tools) = self.outside_watch(&who, tier).await;
+        let (_seat, mut raw) = self.outside_watch(&who, tier).await;
         crate::workbench::bridge_attached(self, &id).await;
+        // the client sees the folded list (`work`, `memory`, `code`, `tools`, …); `tools op=load` lists a rare tool, and
+        // the debugger's tools coming to the folder change the raw list: either way the list is folded again and told
+        let loader: Arc<norn::tools::facade::Loader> = Arc::default();
+        let fold = |list: &ToolList| norn::tools::facade::fold(list.clone(), tier, &loader);
+        let (folded_tx, folded) = tokio::sync::watch::channel(fold(&raw.borrow()));
+        let refold = async {
+            loop {
+                tokio::select! {
+                    changed = raw.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
+                    () = loader.changed() => {}
+                }
+                let list = fold(&raw.borrow_and_update());
+                folded_tx.send_replace(list);
+            }
+        };
         let ctx: Arc<Ctx> = Arc::new((self.tools.clone(), who));
-        let serve = mimir::serve_live(ctx, tools, ServerInfo::default(), r, w, Limits::default());
+        let serve = mimir::serve_live(ctx, folded, ServerInfo::default(), r, w, Limits::default());
         tokio::select! {
+            () = refold => tracing::info!(identity = id, "an outside agent's tool list ended"),
             end = serve => tracing::info!(identity = id, ?end, "an outside agent's bridge ended"),
             () = self.outside_end.cancelled() => {
                 tracing::info!(identity = id, "closed an outside agent's bridge: the hub ends");
             }
         }
         crate::workbench::bridge_ended(self, &id).await;
-    }
-
-    /// The connection of a user's `ratatoskr search mcp`, after `mcp/search-attach`'s answer: the search tools, pinned to
-    /// ROOT and answered by this hub, until it closes or the hub ends ([`Sessions::end_outside`]). The client decodes
-    /// none of the answers, so a client of another build works with this hub.
-    pub async fn serve_search<R, W>(&self, root: PathBuf, r: R, w: W)
-    where
-        R: AsyncRead + Unpin,
-        W: AsyncWrite + Unpin,
-    {
-        let Some(front) = self.front.get().cloned() else {
-            tracing::warn!("a search bridge came before the hub bound: closed");
-            return;
-        };
-        tracing::info!(root = %root.display(), "a search bridge attached");
-        let ctx = Arc::new(crate::search::mcp::SearchCtx {
-            root,
-            backend: Arc::new(crate::search::mcp::HubBackend(front)),
-        });
-        let tools = self
-            .search_tools
-            .get_or_init(crate::search::mcp::tools)
-            .clone();
-        let serve = mimir::serve(ctx, tools, ServerInfo::default(), r, w, Limits::default());
-        tokio::select! {
-            end = serve => tracing::info!(?end, "a search bridge ended"),
-            () = self.outside_end.cancelled() => {
-                tracing::info!("closed a search bridge: the hub ends");
-            }
-        }
     }
 
     /// The tools an outside bridge WHO is served: a bound one's (its role as read at `mcp/attach`) has the plan and

@@ -12,9 +12,11 @@ use urdr::graph::{ReadPool, WriterHandle};
 use crate::deny::{DenyList, SharedDeny};
 use crate::store::CoordDb;
 
+pub mod code;
 pub mod comment;
 pub mod debug;
 pub mod extensions;
+pub mod facade;
 pub mod gitfacts;
 pub mod graph;
 pub mod guard;
@@ -36,7 +38,6 @@ pub mod report;
 pub mod reports;
 pub mod research;
 pub mod settings;
-pub mod streams;
 pub mod table;
 pub mod tracker;
 
@@ -221,6 +222,17 @@ pub trait Hub: Send + Sync {
     /// hub): none.
     fn session_role(&self, _sid: &str) -> Option<crate::matrix::Role> {
         None
+    }
+
+    /// The question OP of the `code` tool (`search`, `symbols`, `outline`, …) with ARGS, about the project at ROOT, the
+    /// folder the caller works in: the hub's index answers it. The default (no hub): refused.
+    fn code(
+        &self,
+        _root: PathBuf,
+        _op: String,
+        _args: serde_json::Value,
+    ) -> BoxFuture<'_, mimir::ToolResult> {
+        Box::pin(async { mimir::ToolResult::Err("the code index is the hub's: none here".into()) })
     }
 
     /// Whether only the manager writes the loop's records (`work.loop-records-need-manager`), read now. The default (no
@@ -461,6 +473,7 @@ pub fn tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
     all.extend(tracker::tools());
     all.extend(graph::tools());
     all.extend(settings::tools());
+    all.extend(code::tools());
     all
 }
 
@@ -585,6 +598,7 @@ pub fn session_tools(sets: ToolSets, role: crate::matrix::Role) -> Vec<Box<dyn m
     }
     all.extend(records::conflict_tools());
     all.extend(records::session_area_tools());
+    all.extend(code::tools());
     all
 }
 

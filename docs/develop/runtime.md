@@ -2258,11 +2258,9 @@ hub's clock) without one, and started again, once, when it dies inside a request
   project. The question then goes to the hub with that worktree as its root, and `Project::view_for` answers from its
   overlay ("Worktrees in the hub"); the lag line (or a structural answer's last line) says `worktree: N files differ
   from the base`. Without it the tool answers as before.
-  The agent's `mcpServers` list them as `drgnx-search`. `ratatoskr search mcp [ROOT]` serves the same tools on stdio
-  for an agent outside drgnx. It is a bridge (`kvedja::bridge::Search`, `mimir::bridge`): a user connection (the cap's
-  proof both ways), then `mcp/search-attach {root}`, after which the hub runs the tools pinned to ROOT
-  (`Sessions::serve_search`, `HubBackend`). The process decodes no answer of the hub's, so an agent's old process works
-  with a hub of a newer build, and it redials and replays its handshake over a hub restart. `ratatoskr search
+  An agent outside drgnx asks the same questions through the `code` tool of the one server `drgnx` (its `op` names the
+  tool above: `files`, `symbols`, `outline`, `map`, `usages`, `commits`, `commit`, `index`, `status`, `why`, `at`,
+  `bases`, `searches`, `search`); `ratatoskr search mcp` and `mcp/search-attach` are gone. `ratatoskr search
   index|query|symbols|outline` are
   terminal clients of the `search/*` methods, and `search list|status|pause|resume|stop|delete` manage every root's
   index (`delete` asks first unless `--yes`). The tools `index_list` and `index_status` (no arguments) read every
