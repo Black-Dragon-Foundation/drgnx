@@ -86,17 +86,18 @@ fn a_limit_and_its_spend_survive_a_rebuild_of_runtime_db() {
 fn a_limit_is_kept_as_it_is_set() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let (_runtime_store, kept_store, _, budgets, tree) = start(dir.path()).await;
+        let (_runtime_store, kept_store, _, budgets, _tree) = start(dir.path()).await;
         budgets.set(&scope(), vec![usd(4.0)]);
-        // the set's background write runs on this thread when it yields; its job is on the store's queue before the read
-        tokio::task::yield_now().await;
+        // the set's background write is awaited through its owner (`flushed`): its job is in the store's queue before the
+        // read, whatever the load of the machine (a `yield_now` left the order to the scheduler, and a loaded runner
+        // read before the save ran). The tree's stop would abort it, not wait for it.
+        budgets.flushed().await;
         let (_kept_store, kept) = (kept_store, budgets.0.db.get().unwrap().clone());
         let text = decisions_db::get(&kept, decisions_db::BUDGET, ROW)
             .await
             .expect("the row is there");
         let saved: Saved = serde_json::from_str(&text).unwrap();
         assert_eq!(saved.limits.len(), 1);
-        tree.stop(&saman::Cancel::new()).await;
     })
 }
 
@@ -108,8 +109,8 @@ fn no_store_write_is_queued_after_its_store_stopped() {
         let dir = tempfile::tempdir().unwrap();
         let (_runtime_store, kept_store, _, budgets, tree) = start(dir.path()).await;
         budgets.set(&scope(), vec![usd(4.0)]);
-        // the set's background write runs on this thread when it yields
-        tokio::task::yield_now().await;
+        // the set's background write is done before the stop (awaited through its owner, not left to the scheduler)
+        budgets.flushed().await;
         let ends = tree.stop(&saman::Cancel::new()).await;
         assert!(
             ends.iter()

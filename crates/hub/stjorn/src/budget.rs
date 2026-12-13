@@ -609,6 +609,13 @@ impl Budgets {
         saves.spawn("budget:save", async move { me.write().await });
     }
 
+    /// Returns once every background save asked for so far has written ([`Budgets::save`] returns at once).
+    pub async fn flushed(&self) {
+        if let Some(saves) = self.0.saves.get() {
+            saves.drained().await;
+        }
+    }
+
     /// The state as it is now, written to `decisions.db` and awaited ([`Budgets::save`] does it in the background).
     pub async fn write(&self) {
         let Some(db) = self.0.db.get() else {
