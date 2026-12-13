@@ -811,7 +811,18 @@ pub async fn fill_chain(
             stops.push(format!("{model}: {why}"));
             changes.extend(chain.fail(&model, &why, now));
         }
-        let Some((m, vectors)) = answer else { continue };
+        // no embedder gave the batch its vectors: the round ends and says why (it is never sent again at once, whether or
+        // not the chain marked the failure)
+        let Some((m, vectors)) = answer else {
+            return Outcome::Stopped {
+                embedded,
+                why: if stops.is_empty() {
+                    "no embedder of the chain answered the batch".to_owned()
+                } else {
+                    stops.join("; ")
+                },
+            };
+        };
         let put: Vec<(Row, Vec<f32>)> = send.into_iter().zip(vectors).collect();
         let wrote = db
             .write(meta(), move |tx| {
@@ -821,7 +832,7 @@ pub async fn fill_chain(
                     // keeps no vector of the text that was sent (it is stale again; this round passes over it, and
                     // the next one sends its text of now)
                     if !unchanged(tx.sql(), r)? {
-                        passed.push(r.n);
+                        passed.push((r.n, r.id.clone(), r.ver));
                         continue;
                     }
                     vec_put(tx, r.n, &m, v).map_err(CoordError::from)?;
@@ -833,7 +844,14 @@ pub async fn fill_chain(
         match wrote {
             Ok((count, passed)) => {
                 embedded += count;
-                skipped.extend(passed);
+                if let Some((_, id, ver)) = passed.first() {
+                    tracing::warn!(
+                        passed = passed.len(),
+                        stored = count,
+                        "entity vectors not stored: the entity changed after its text was read (first: {id} at version {ver})"
+                    );
+                }
+                skipped.extend(passed.iter().map(|(n, _, _)| *n));
             }
             Err(e) => {
                 return Outcome::Stopped {
@@ -1578,6 +1596,95 @@ pub(crate) mod tests {
                         denied: 0
                     }
                 );
+            })
+        })
+        .unwrap();
+    }
+
+    /// An embedder that answers one vector too few (as one that merges two equal texts does). The round ends at that
+    /// answer, with the reason; it does not send the batch again.
+    struct Short {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Embedder for Short {
+        fn embed<'a>(
+            &'a self,
+            texts: &'a [String],
+        ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(texts[1..].iter().map(|t| Fake::vector(t)).collect())
+            })
+        }
+
+        fn model(&self) -> String {
+            "short".to_owned()
+        }
+    }
+
+    #[test]
+    fn a_batch_with_too_few_vectors_ends_the_round_and_is_not_sent_again() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                put(&db, "task:a", None, "same text", json!({})).await;
+                put(&db, "task:b", None, "same text", json!({})).await;
+                let e = Short {
+                    calls: Default::default(),
+                };
+                let deny = allow_all(b, dir.path());
+                let out = fill(&db, &e, &deny).await;
+                let Outcome::Stopped { why, .. } = out else {
+                    panic!("the round must stop: {out:?}");
+                };
+                assert!(why.contains("vectors for 2 texts"), "{why}");
+                assert_eq!(e.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            })
+        })
+        .unwrap();
+    }
+
+    /// A work.db that the schema manager moved from 21 to 22 takes the round's writes as a new one does: every note gets
+    /// its vector and the round says so, and a second round has nothing left to send.
+    #[test]
+    fn a_store_moved_from_schema_21_is_filled() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("work.db");
+                norn::schema::make_file(b, &path).unwrap();
+                let c = urdr::Connection::open(&path).unwrap();
+                c.execute_batch(
+                    "alter table tx add column imported integer not null default 0;
+                     insert into tx (at, actor, class, imported) values (1, 'old', 'user', 1);
+                     update kv set value = '21' where key = 'schema';",
+                )
+                .unwrap();
+                drop(c);
+                let db = coord_db(b, dir.path());
+                for i in 0..3 {
+                    put(
+                        &db,
+                        &format!("task:n{i}"),
+                        None,
+                        &format!("note {i}"),
+                        json!({}),
+                    )
+                    .await;
+                }
+                let e = Fake::new(false);
+                let deny = allow_all(b, dir.path());
+                assert_eq!(
+                    fill(&db, &e, &deny).await,
+                    Outcome::Filled {
+                        embedded: 3,
+                        denied: 0
+                    }
+                );
+                assert_eq!(vectors(&db).await, 3);
+                assert_eq!(fill(&db, &e, &deny).await, Outcome::Nothing);
             })
         })
         .unwrap();
