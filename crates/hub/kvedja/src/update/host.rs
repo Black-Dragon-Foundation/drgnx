@@ -95,10 +95,30 @@ impl RealHost<'_> {
         }
     }
 
-    fn status(&self, b: &saman::Blocking) -> Option<HubStatus> {
-        let mut c = Client::user(b, self.env, Duration::from_secs(2)).ok()?;
-        let v = c.call("status", json!({}), CALL).ok()?;
-        serde_json::from_value(v).ok()
+    /// The hub's `status` now, or why it did not give one (no cap, no socket, no challenge in time, a refused call, a
+    /// shape that is not read).
+    fn status(&self, b: &saman::Blocking) -> villa::Result<HubStatus> {
+        let mut c = Client::user(b, self.env, Duration::from_secs(2))?;
+        let v = c.call("status", json!({}), CALL)?;
+        serde_json::from_value(v)
+            .map_err(|e| villa::Error::invalid(format!("the hub's status is not read: {e}")))
+    }
+
+    /// The `status` of a hub that was just started: asked again until START has passed, as the hub binds its socket
+    /// before it serves, so the first tries can wait on a start that is still running. The error is the last try's.
+    fn status_of_new_hub(&self, b: &saman::Blocking) -> villa::Result<HubStatus> {
+        let end = eykt::clock::real_now() + START;
+        answered_within(
+            &mut || self.status(b),
+            &mut || eykt::clock::real_now() < end,
+            &mut || stund::real::sleep_blocking(Duration::from_millis(100)),
+        )
+        .map_err(|e| {
+            villa::Error::unavailable(format!(
+                "the hub did not answer `status` within {} s: {e}",
+                START.as_secs()
+            ))
+        })
     }
 }
 
@@ -211,7 +231,7 @@ impl Host for RealHost<'_> {
     }
 
     fn hub(&self, b: &saman::Blocking) -> Option<HubNow> {
-        hub_from(self.status(b), self.lock_free(b))
+        hub_from(self.status(b).ok(), self.lock_free(b))
     }
 
     fn lock_free(&self, b: &saman::Blocking) -> bool {
@@ -254,9 +274,7 @@ impl Host for RealHost<'_> {
         _layout: &Layout,
         plan: &StorePlan,
     ) -> villa::Result<Checked> {
-        let st = self
-            .status(b)
-            .ok_or_else(|| villa::Error::not_found("the hub does not answer"))?;
+        let st = self.status_of_new_hub(b)?;
         let commit = st.runtime.map(|r| r.commit).unwrap_or_default();
         let mut surprises = Vec::new();
         for s in st.store.map(|s| s.stores).unwrap_or_default() {
@@ -353,6 +371,22 @@ impl Host for RealHost<'_> {
     /// half done by one (the lock and the links are renamed whole). So no step looks.
     fn interrupted(&self, _at: Step) -> bool {
         false
+    }
+}
+
+/// ASK until it answers, while MORE says there is time left (PAUSE between two tries): the answer, or the reason of the last
+/// try.
+fn answered_within<T>(
+    ask: &mut dyn FnMut() -> villa::Result<T>,
+    more: &mut dyn FnMut() -> bool,
+    pause: &mut dyn FnMut(),
+) -> villa::Result<T> {
+    loop {
+        match ask() {
+            Ok(v) => return Ok(v),
+            Err(e) if !more() => return Err(e),
+            Err(_) => pause(),
+        }
     }
 }
 

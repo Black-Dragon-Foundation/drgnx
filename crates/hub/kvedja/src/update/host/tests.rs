@@ -22,6 +22,52 @@ fn status(v: Value) -> HubStatus {
     serde_json::from_value(v).unwrap()
 }
 
+/// The check of a new hub waits for it to serve: a start takes its time (the socket is bound before the hub accepts), so
+/// an answer that fails is asked again until the time is out.
+#[test]
+fn a_status_that_fails_at_first_is_asked_again() {
+    let mut asked = 0;
+    let got = answered_within(
+        &mut || {
+            asked += 1;
+            if asked < 3 {
+                Err(villa::Error::timeout("the challenge did not come"))
+            } else {
+                Ok(7)
+            }
+        },
+        &mut || true,
+        &mut || {},
+    );
+    assert_eq!(got.unwrap(), 7);
+    assert_eq!(asked, 3);
+}
+
+/// A hub that never answers is told with the reason of its last try, not with a bare "does not answer".
+#[test]
+fn a_status_that_never_answers_says_why_it_failed() {
+    let (mut asked, mut time) = (0, 0);
+    let got: villa::Result<u8> = answered_within(
+        &mut || {
+            asked += 1;
+            Err(villa::Error::timeout(format!(
+                "the challenge did not come ({asked})"
+            )))
+        },
+        &mut || {
+            time += 1;
+            time < 3
+        },
+        &mut || {},
+    );
+    let e = got.unwrap_err().to_string();
+    assert!(e.contains("the challenge did not come (3)"), "{e}");
+    assert_eq!(
+        asked, 3,
+        "it asks while the time lasts, and says the last reason"
+    );
+}
+
 /// [D] A hub whose `status` is not read (an older shape, or no answer) but whose lock is held is a running hub: the
 /// update stops it. Only a free lock and no answer means no hub.
 #[test]
