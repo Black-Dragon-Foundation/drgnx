@@ -2030,8 +2030,12 @@ hub's clock) without one, and started again, once, when it dies inside a request
   edit's pass, or a worktree's re-checked saves) whose keys a cache lacks, a query per cache, so one fingerprint filled
   leaves the others' fresh; the cause decides, never a count (a first build or a branch switch is the backlog's).
   `search/query` embeds their missing keys (`hrafn::missing_of`, nothing of the rest) before the vector list, within
-  `search.fresh-ms` (150 ms by default, from Task 33's 22–58 ms a key), with a chain of its own past the battery rule; a
-  request still in flight at the limit is dropped, and the lag line adds `pending: N chunks newer than the vectors` (and `Answer::lag_line` says `vectors: pending: N chunks in M
+  `search.fresh-ms` (150 ms by default, from Task 33's 22–58 ms a key), with a chain of its own past the battery rule.
+  The step is bounded in keys (`FRESH_QUERY_KEYS`, 32) and is a task of the project, one at a time for a cache: the
+  question waits for it within the limit and starts none while one runs. A request in flight at the limit is not
+  dropped (a dropped request was never kept, so each question sent the same texts again, and a worktree that differs
+  from the base in many files kept the engine busy): it ends and its vectors are kept, so the next question finds them.
+  The lag line adds `pending: N chunks newer than the vectors` (and `Answer::lag_line` says `vectors: pending: N chunks in M
   files`, with exact, keyword and symbol results named as current). Tier 2
   embeds them before the backlog (`SourceChain::fill_fresh`), on battery and while typing; only the backlog waits, and
   nothing clears them but their vectors.

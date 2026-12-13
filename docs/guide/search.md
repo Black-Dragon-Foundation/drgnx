@@ -246,7 +246,9 @@ embedded before anything else, on battery and while you type too. Only the backl
 and for a pause in typing.
 
 A question asked right after an edit embeds the edited files' missing chunks first, within `search.fresh-ms`
-(150 ms by default; 0 turns it off). What doesn't fit is answered from the vectors there are, and the lag line says
+(150 ms by default; 0 turns it off), at most 32 keys for one question. A request that is still running when the time
+is up goes on, and its vectors are kept for the next question. What doesn't fit is answered from the vectors there are,
+and the lag line says
 `pending: N chunks newer than the vectors`. Chunks without a vector yet are never silently missing: the lag line says
 `vectors: pending: N chunks in M files`, and exact, keyword and symbol search already find them.
 

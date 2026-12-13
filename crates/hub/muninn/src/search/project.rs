@@ -87,6 +87,10 @@ const SETTLE: Settle = Settle {
 };
 /// The most keys of the dirty set one fresh step reads.
 pub const FRESH_KEYS: u32 = 256;
+/// The most keys one query-time fresh step starts (`Project::embed_dirty`): a larger dirty set (a worktree that differs
+/// from the base in thousands of files) is tier 2's, and the answer says what lags. It is a bound in keys, as
+/// `search.fresh-ms` is one in time.
+pub const FRESH_QUERY_KEYS: usize = 32;
 /// `search.fresh-ms`'s default: how long a query may embed the dirty set (Task 33: one key is 22 ms on an RX 7900 XTX
 /// and 58 ms on an RTX 2060, so a few keys fit).
 pub const FRESH_MS: Duration = Duration::from_millis(150);
@@ -484,6 +488,9 @@ struct Inner {
     history: tokio::sync::OnceCell<Arc<History>>,
     /// The fingerprints (hex) whose cache holds the history's keys as of its last read.
     history_held: Mutex<HashSet<String>>,
+    /// The query-time fresh steps that run, by the cache's fingerprint (hex): each ends by sending true. A question
+    /// that finds one waits for it within its limit and starts no second one over the same keys ([`Project::embed_dirty`]).
+    fresh_flights: Mutex<HashMap<String, watch::Receiver<bool>>>,
     #[cfg(feature = "test-hooks")]
     permits: Option<Arc<tokio::sync::Semaphore>>,
     /// Test-hooks: the limits the stores judge their disk by ([`ProjectSpec::test_pressure`]).
@@ -662,6 +669,7 @@ impl Project {
                 listing: Default::default(),
                 history: tokio::sync::OnceCell::new(),
                 history_held: Mutex::new(HashSet::new()),
+                fresh_flights: Mutex::new(HashMap::new()),
                 #[cfg(feature = "test-hooks")]
                 permits: spec.test_permits,
                 #[cfg(feature = "test-hooks")]

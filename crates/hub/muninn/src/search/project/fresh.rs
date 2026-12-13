@@ -23,15 +23,73 @@ pub enum FreshWhy {
     Timeout,
 }
 
+/// The chunk keys of ITEMS.
+fn chunks(items: &[Item]) -> usize {
+    items
+        .iter()
+        .filter(|(k, _, _)| *k == hrafn::KeyKind::Chunk)
+        .count()
+}
+
+/// What a fresh step has done so far, for the question that started it.
+#[derive(Default)]
+struct Progress {
+    embedded: usize,
+    why: Option<FreshWhy>,
+}
+
+/// The fresh step over ITEMS, in the batches of CHAIN, to its end: a question's limit decides how long the question
+/// waits, never whether a request that was sent finishes. What it embeds is in CACHE for every later question (a key
+/// that has its vector is no longer fresh, so none is sent again). It is the one step of its cache (`fresh_flights`)
+/// until it ends.
+async fn flight(
+    inner: Arc<Inner>,
+    cache: Arc<VectorCache>,
+    mut chain: SourceChain,
+    items: Vec<Item>,
+    down: Option<String>,
+    progress: Arc<Mutex<Progress>>,
+    done: watch::Sender<bool>,
+) {
+    let batch = chain.batch();
+    for part in items.chunks(batch) {
+        let filled = chain.fill(&cache, part, clock::now()).await;
+        if let Err(e) = chain.record_skipped(&inner.store, &cache).await {
+            tracing::warn!("search: a fresh step could not record its skipped keys: {e}");
+            break;
+        }
+        match filled {
+            FillOutcome::Filled { n, .. } => {
+                // the counts are of chunks: a part's path keys are not
+                saman::lock(&progress).embedded += n.min(chunks(part));
+            }
+            FillOutcome::AllDown => {
+                saman::lock(&progress).why =
+                    Some(FreshWhy::SourceDown(down.unwrap_or_else(|| {
+                        "every source is down, held or not due".to_string()
+                    })));
+                break;
+            }
+            FillOutcome::Nothing => break,
+        }
+    }
+    saman::lock(&inner.fresh_flights).remove(cache.fp_hex());
+    done.send_replace(true);
+}
+
 impl Project {
     /// Before a query's vector list (Hrafn Task 34): the keys CACHE lacks of the files edited since their last index
-    /// (the dirty set), embedded by CACHE's chain within WITHIN; what does not fit is left to tier 2 and counted.
+    /// (the dirty set), embedded by CACHE's chain, the question waiting for it within WITHIN; what does not fit is left
+    /// to tier 2 and counted.
     ///
     /// The chain is one of its own over the sources that state CACHE's fingerprint, past the battery rule (a fresh
-    /// edit's few keys go on battery too); a request still in flight at the limit is dropped, and its keys counted left.
+    /// edit's few keys go on battery too). The step is bounded in keys ([`FRESH_QUERY_KEYS`]: a worktree that differs
+    /// from the base in thousands of files is tier 2's) and runs as a task of the project, so a request in flight when
+    /// the question gives up is not dropped: it ends and its vectors are kept. One step runs for a cache at a time: a
+    /// question that finds one waits for it, and starts none.
     pub async fn embed_dirty(
         &self,
-        cache: &VectorCache,
+        cache: &Arc<VectorCache>,
         within: Duration,
     ) -> Result<FreshEmbed, ProjectError> {
         let paths = self.inner.fresh_paths(cache).await?;
@@ -39,13 +97,7 @@ impl Project {
             return Ok(FreshEmbed::default());
         }
         let deadline = clock::now() + within;
-        let items = self.inner.fresh_items(cache, &paths).await?;
-        let chunks = |items: &[Item]| {
-            items
-                .iter()
-                .filter(|(k, _, _)| *k == hrafn::KeyKind::Chunk)
-                .count()
-        };
+        let mut items = self.inner.fresh_items(cache, &paths).await?;
         let mut out = FreshEmbed {
             embedded: 0,
             left: chunks(&items),
@@ -54,6 +106,54 @@ impl Project {
         if items.is_empty() {
             return Ok(out);
         }
+        let key = cache.fp_hex().to_string();
+        // a step of this cache runs: this question waits for it
+        let running = saman::lock(&self.inner.fresh_flights).get(&key).cloned();
+        let (mut wait, progress) = match running {
+            Some(rx) => (rx, None),
+            None => match self.begin_fresh(cache, &mut items, deadline).await? {
+                Ok(started) => started,
+                Err(why) => {
+                    out.why = Some(why);
+                    return Ok(out);
+                }
+            },
+        };
+        let rest = deadline.saturating_duration_since(clock::now());
+        // the wait is only a bound: the step's own flag says whether it ended
+        match clock::timeout(rest, wait.wait_for(|d| *d)).await {
+            Ok(_) | Err(_) => {}
+        }
+        let ended = *wait.borrow();
+        if let Some(p) = &progress {
+            let p = saman::lock(p);
+            out.embedded = p.embedded;
+            out.left = out.left.saturating_sub(p.embedded);
+            out.why = p.why.clone();
+        } else if ended {
+            // another question's step ended: what it filled is not left
+            let now = self.inner.fresh_items(cache, &paths).await?;
+            out.left = chunks(&now);
+        }
+        if !ended && out.left > 0 && out.why.is_none() {
+            out.why = Some(FreshWhy::Timeout);
+        }
+        // nothing is left (only path keys were dirty): no reason is owed
+        if out.left == 0 {
+            out.why = None;
+        }
+        Ok(out)
+    }
+
+    /// The step of CACHE over the first [`FRESH_QUERY_KEYS`] of ITEMS, started as a task of the project: its receiver
+    /// (true at its end) and what it has done. The reason why none can start (no source states the model now) otherwise.
+    async fn begin_fresh(
+        &self,
+        cache: &Arc<VectorCache>,
+        items: &mut Vec<Item>,
+        deadline: stund::Instant,
+    ) -> Result<Result<(watch::Receiver<bool>, Option<Arc<Mutex<Progress>>>), FreshWhy>, ProjectError>
+    {
         let mut sources = Vec::new();
         let mut fp = None;
         // the last probe that failed: a source that is down is a reason, never just skipped
@@ -81,48 +181,33 @@ impl Project {
             }
         }
         let Some(fp) = fp else {
-            out.why =
-                Some(FreshWhy::SourceDown(down.unwrap_or_else(|| {
-                    "no source states this model now".to_string()
-                })));
-            return Ok(out);
+            return Ok(Err(FreshWhy::SourceDown(down.unwrap_or_else(|| {
+                "no source states this model now".to_string()
+            }))));
         };
         let mut chain = SourceChain::new(fp, sources);
         chain.set_gates(false, true);
-        let batch = chain.batch();
-        for part in items.chunks(batch) {
-            let rest = deadline.saturating_duration_since(clock::now());
-            if rest.is_zero() {
-                out.why = Some(FreshWhy::Timeout);
-                break;
+        let (done, ends) = watch::channel(false);
+        {
+            // the step of this cache is the first one registered: a question that came in while this one probed has it
+            let mut flights = saman::lock(&self.inner.fresh_flights);
+            if let Some(running) = flights.get(cache.fp_hex()) {
+                return Ok(Ok((running.clone(), None)));
             }
-            let filled = clock::timeout(rest, chain.fill(cache, part, clock::now())).await;
-            chain.record_skipped(&self.inner.store, cache).await?;
-            match filled {
-                Ok(FillOutcome::Filled { n, .. }) => {
-                    // the counts are of chunks: a part's path keys are not
-                    let n = n.min(chunks(part));
-                    out.embedded += n;
-                    out.left = out.left.saturating_sub(n);
-                }
-                Ok(FillOutcome::AllDown) => {
-                    out.why = Some(FreshWhy::SourceDown(down.unwrap_or_else(|| {
-                        "every source is down, held or not due".to_string()
-                    })));
-                    break;
-                }
-                Ok(FillOutcome::Nothing) => break,
-                Err(_) => {
-                    out.why = Some(FreshWhy::Timeout);
-                    break;
-                }
-            }
+            flights.insert(cache.fp_hex().to_string(), ends.clone());
         }
-        // nothing is left (only path keys were dirty): no reason is owed
-        if out.left == 0 {
-            out.why = None;
-        }
-        // fresh is per cache: what this one now has is no longer fresh for it, and still is for the others
-        Ok(out)
+        items.truncate(FRESH_QUERY_KEYS);
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        let task = flight(
+            self.inner.clone(),
+            cache.clone(),
+            chain,
+            std::mem::take(items),
+            down,
+            progress.clone(),
+            done,
+        );
+        self.own_task(clock::spawn("search:fresh", task));
+        Ok(Ok((ends, Some(progress))))
     }
 }

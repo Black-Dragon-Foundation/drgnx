@@ -462,6 +462,108 @@ fn a_dirty_set_over_the_limit_answers_in_time_and_names_the_rest() {
     .unwrap()
 }
 
+/// A query's fresh step on the hub's clock: a task that the clock moves 25 ms at a time, each time it waits on it, until
+/// it answers.
+async fn embed_dirty_on_clock(
+    fx: &Arc<Fx>,
+    cache: &Arc<hrafn::VectorCache>,
+    within: Duration,
+) -> ratatoskr::search::project::FreshEmbed {
+    let step = {
+        let (fx, cache) = (fx.clone(), cache.clone());
+        clock::spawn("test:embed_dirty", async move {
+            fx.p.embed_dirty(&cache, within).await.unwrap()
+        })
+    };
+    let mut step = std::pin::pin!(step);
+    for _ in 0..40 {
+        clock::barrier().await;
+        if let Some(d) = real_bound(Duration::ZERO, step.as_mut()).await {
+            return d.expect("the step ran");
+        }
+        clock::advance(Duration::from_millis(25)).await;
+    }
+    panic!("the fresh step never answered");
+}
+
+/// A request the limit cut off is not lost: the query answers in time and names what lags, and the request that was in
+/// flight goes on and its vectors are kept, so the next question finds them and sends nothing. (Before, the request was
+/// dropped at the limit, its vectors never kept, and each question sent the same texts again: a worktree that differs
+/// from the base in many files kept the engine busy for as long as it was asked.)
+#[test]
+fn a_request_the_limit_cut_off_still_fills_the_cache_and_is_not_sent_again() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let m = Meaning::new(SourceKind::LocalEngine, Duration::from_millis(50));
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 0).await;
+            append(b, &fx.root, "core/alpha.el", SUITCASE);
+            fx.p.fresh_for_query().await.unwrap();
+            let cache = fx.p.cache(&ident()).await.unwrap();
+            let fx = Arc::new(fx);
+            let first = embed_dirty_on_clock(&fx, &cache, Duration::from_millis(20)).await;
+            assert_eq!(first.why, Some(FreshWhy::Timeout), "{first:?}");
+            assert!(first.left > 0, "{first:?}");
+            // the request that was in flight goes on, and so do the rest of the step's keys
+            until("the cut-off keys were embedded", || {
+                m.texts().iter().any(|t| t.contains("pack-the-suitcase"))
+            })
+            .await;
+            // the rest of the step's keys, on the clock
+            clock::advance(Duration::from_secs(2)).await;
+            let sent = m.calls.load(Ordering::SeqCst);
+            let after = embed_dirty_on_clock(&fx, &cache, Duration::from_millis(500)).await;
+            assert_eq!(after, Default::default(), "nothing is fresh now");
+            assert_eq!(
+                m.calls.load(Ordering::SeqCst),
+                sent,
+                "the next question sent nothing"
+            );
+            assert!(
+                lacking(&fx.p)
+                    .await
+                    .iter()
+                    .all(|t| !t.contains("pack-the-suitcase")),
+                "its vector is in the cache"
+            );
+        })
+    })
+    .unwrap()
+}
+
+/// A dirty set of many files is not embedded by a query: a query starts at most [`FRESH_QUERY_KEYS`] keys, and a second
+/// question while that step runs starts none (the keys are the first step's; each text is sent once).
+#[test]
+fn a_query_over_a_large_dirty_set_starts_a_bounded_step_and_one_at_a_time() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let m = Meaning::new(SourceKind::LocalEngine, Duration::from_millis(10));
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 0).await;
+            let words = "word ".repeat(250);
+            let more: String = (0..60)
+                .map(|i| format!("\n(defun dirty-{i} ()\n  \"Number {i}: {words}\"\n  {i})\n"))
+                .collect();
+            append(b, &fx.root, "core/alpha.el", &more);
+            fx.p.fresh_for_query().await.unwrap();
+            let cache = fx.p.cache(&ident()).await.unwrap();
+            let fx = Arc::new(fx);
+            let first = embed_dirty_on_clock(&fx, &cache, Duration::from_millis(5)).await;
+            let second = embed_dirty_on_clock(&fx, &cache, Duration::from_millis(5)).await;
+            assert!(first.left > 0 && second.left > 0, "{first:?} {second:?}");
+            let cap = ratatoskr::search::project::FRESH_QUERY_KEYS;
+            until("the step's keys were embedded", || m.texts().len() >= cap).await;
+            // the clock goes on: the step has no more to send, and neither question started another
+            clock::advance(Duration::from_secs(2)).await;
+            let sent = m.texts();
+            assert_eq!(sent.len(), cap, "the step is bounded: {}", sent.len());
+            let mut unique = sent.clone();
+            unique.sort();
+            unique.dedup();
+            assert_eq!(unique.len(), sent.len(), "no text is sent twice");
+        })
+    })
+    .unwrap()
+}
+
 /// A dead part shows a state. The only source of the cache's model is down: the query's fresh step leaves every dirty
 /// key without a vector and says why (`SourceDown`), not only how many are left.
 #[test]
