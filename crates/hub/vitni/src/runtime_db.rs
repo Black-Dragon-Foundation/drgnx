@@ -275,7 +275,9 @@ pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, 
         path: path.clone(),
         mode: urdr::Mode::ReadWrite {
             file_mode: 0o600,
-            synchronous_full: true,
+            // WAL with NORMAL: a commit makes no flush; the store's sync thread flushes (`urdr::thread`). A power cut may
+            // end the last commits of a state that the hub rebuilds; an application crash loses nothing.
+            synchronous_full: false,
         },
         schema: Some(&SCHEMA),
     };

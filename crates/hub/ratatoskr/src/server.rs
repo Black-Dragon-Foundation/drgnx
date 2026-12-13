@@ -1412,6 +1412,8 @@ async fn open_store(
     let opts = urdr::graph::WriterOpts {
         guard: Arc::new(guard),
         bus: Some(bus),
+        // WAL with NORMAL: a batch's commit makes no flush; only a checkpoint does, and no read waits for either
+        synchronous_full: false,
         ..urdr::graph::WriterOpts::default()
     };
     // the open rule reads the store's file: made on a blocking thread
