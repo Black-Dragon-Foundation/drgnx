@@ -334,3 +334,11 @@ The table is TEI's README at release 1.9, read on 2026-11-24
 
 Vectors from TEI and from llama.cpp are never mixed: another model or provider is another fingerprint, and the project
 is indexed again for it.
+
+## What the engine does
+
+Once each minute in which it had requests, the hub log has one INFO line, "search: engine requests in the last minute", that
+names each caller with its requests and texts (for example `tier2 <project> requests 4 texts 120`; the callers are `tier2`,
+`history`, `fresh`, `overlay`, `entities`, `question`, `self-check`, `hold-look` and `unknown`). The warnings and errors of
+llama-server's own output go to the hub log at WARN. A round of entity vectors that stores nothing, or that no embedder
+answers, ends with a WARN line that names why.
