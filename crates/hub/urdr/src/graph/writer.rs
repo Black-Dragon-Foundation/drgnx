@@ -726,7 +726,12 @@ fn one(
             return One::err(WriteError::Sql(format!("the write panicked: {text}")));
         }
     };
-    if !keyed && detect_noop && tx.sql().total_changes() == base {
+    assert!(base < u64::MAX);
+    let seen_by_hook: i64 = tx
+        .sql()
+        .query_row("select count(*) from t where tx = ?1", [id], |r| r.get(0))
+        .unwrap_or(1);
+    if !keyed && detect_noop && seen_by_hook == 0 {
         // no row changed (SQLite counts every insert, update and delete of the closure, in a table WITHOUT ROWID and a
         // bookkeeping table too, which the update hook does not report): dropping `tx` rolls its savepoint back, the `tx`
         // row with it, so the store has no new version
