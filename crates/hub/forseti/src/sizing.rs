@@ -29,6 +29,20 @@ pub enum RerunMode {
     Smart,
 }
 
+/// What decides a running probe's reservation ([`crate::grant::probe_reserve`]): the hub's settings, carried into the
+/// attempt's record when the runner admits it, so the runner applies the hub's values and never its own.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProbeFollow {
+    pub margin: f64,
+    pub floor_mib: u64,
+}
+
+impl Default for ProbeFollow {
+    fn default() -> Self {
+        SizingSettings::default().follow()
+    }
+}
+
 /// The sizing settings of a machine, after the layers (user, machine, repository) are resolved.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -53,8 +67,14 @@ pub struct SizingSettings {
     pub keep_warm: usize,
     /// Warm rows older than this are pruned, seconds; the cold window is never pruned by age.
     pub keep_for_s: u64,
-    /// Heavy jobs with no cold row run at a time on one machine.
+    /// The most heavy jobs with no cold row (probes) that run at a time on one machine: an upper bound. A probe starts at
+    /// its ceiling and its reservation follows its peak ([`crate::grant::probe_reserve`]), so how many run is what the
+    /// machine's memory budget lets in.
     pub probes: u32,
+    /// A probe's reservation is `peak so far × probe_margin` (never below its peak, never above its ceiling).
+    pub probe_margin: f64,
+    /// The least a probe's reservation falls to, MiB.
+    pub probe_floor_mib: u64,
     /// A job whose `mem_max` is at least this share of the machine's usable memory is heavy, percent.
     pub heavy_share_pct: u64,
     /// One unit's memory before any peak is measured, MiB.
@@ -85,7 +105,9 @@ impl Default for SizingSettings {
             heavy_units: 3,
             keep_warm: 20,
             keep_for_s: 30 * 86_400,
-            probes: 1,
+            probes: 4,
+            probe_margin: 1.25,
+            probe_floor_mib: 2048,
             heavy_share_pct: 25,
             unit_mib: 2048,
             settle_s: 15,
@@ -98,6 +120,14 @@ impl Default for SizingSettings {
 }
 
 impl SizingSettings {
+    /// The part of these settings a running probe's reservation follows.
+    pub fn follow(&self) -> ProbeFollow {
+        ProbeFollow {
+            margin: self.probe_margin,
+            floor_mib: self.probe_floor_mib,
+        }
+    }
+
     /// The settings a repository's `.drgnx/settings.toml` may set: only what makes the rules safer. Each field of
     /// REPO that is less safe than SELF's is ignored (a lower `cap_margin` or `oom_bump`, fewer `cold_runs`, a shorter
     /// `settle`, more `probes`); the rest is the safer of the two. The returned list names each field it refused.
@@ -129,6 +159,13 @@ impl SizingSettings {
         });
         let probes = repo.probes;
         take("probes", probes <= self.probes, &mut |o| o.probes = probes);
+        let (margin, floor) = (repo.probe_margin, repo.probe_floor_mib);
+        take("probe-margin", margin >= self.probe_margin, &mut |o| {
+            o.probe_margin = margin
+        });
+        take("probe-floor", floor >= self.probe_floor_mib, &mut |o| {
+            o.probe_floor_mib = floor
+        });
         (out, refused)
     }
 }

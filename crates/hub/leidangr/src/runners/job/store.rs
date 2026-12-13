@@ -1184,13 +1184,21 @@ impl Store {
         while let Some((mut j, ev)) = todo.pop_front() {
             let (phase, fx) = transition::transition(&j, &ev, ctx)?;
             // the process facts are the job's data beside its phase, written by this one transition
-            let process = matches!(ev, Event::Launched(_) | Event::Exited(_));
+            let process = matches!(
+                ev,
+                Event::Launched(_) | Event::Exited(_) | Event::Lent { .. }
+            );
             if phase == j.phase && fx.is_empty() && !process {
                 continue;
             }
             match &ev {
                 Event::Launched(p) => j.proc = Some(p.clone()),
                 Event::Exited(code) => j.exit = *code,
+                // one fact of each attempt: a word of the same attempt again replaces it
+                Event::Lent { attempt, fact } => {
+                    j.lends.retain(|(n, _)| n != attempt);
+                    j.lends.push((*attempt, fact.clone()));
+                }
                 // the attempt's grant stays with the job, in the transaction that decides its next one
                 Event::Oom(run) if j.phase.ended().is_none() => j.oom_grants.push(run.grant),
                 // each eviction of its attempts is counted in the transaction that sends it back, or ends it

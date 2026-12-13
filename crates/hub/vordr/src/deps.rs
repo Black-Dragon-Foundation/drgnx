@@ -167,6 +167,7 @@ fn artifact(w: &Wanted) -> Entry {
         host: false,
         preset: Some(w.preset.clone()),
         outputs_pool: true,
+        outputs_share: String::new(),
         tmp_disk: false,
         inputs: vec![],
         key_ignore: vec![],

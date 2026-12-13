@@ -935,6 +935,12 @@ The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/
 `meta.json`. Partitions keep a gate away from an author's folders, a toolchain from another's, and a lock-keyed output
 (`reuse = lock`, a `node_modules`) to the same lock files (the hash of their blob ids, `lock_hash`).
 
+`select` takes, in order: the stage's own newest free folder (`Pick::Stage`), a free folder no stage claimed
+(`Free`), a free folder of another stage with the same `outputs-share` (`Share`, `Derived::outputs_share`; warm for
+this stage), a new folder if the partition has room (`New`), and the oldest free folder (`Taken`). The runner's
+result carries the `lend` fact; the hub keeps it as `Job::lends` (`job::Event::Lent`) so `jobs why` names it after the
+attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its reservation (`grant::probe_reserve`).
+
 - **Borrow.** `<partition>/lock` is taken, briefly, by every borrow and trim. A folder is held while anyone holds a
   shared lock on its `hold` file: `serve` from the borrow, and the job's `job-exec` for its whole life (`hold_for_job`,
   named in the attempt's `pool-hold` file), so a restarted `serve` frees nothing a running job uses. The choice

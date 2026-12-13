@@ -2100,6 +2100,11 @@ impl Queue {
                         evidence.failure =
                             super::failure::failure_of(&j.spec, &verdict, &result, boxed);
                     }
+                    // what its runner did for its outputs is the job's, kept before the attempt's own record is forgotten
+                    // (the attempt ends, or goes back to the queue, and `jobs why` still names the folders it got)
+                    if let Some(fact) = result.get("lend").cloned() {
+                        drop(st.apply(&job, jb::Event::Lent { attempt, fact }, now));
+                    }
                     let back = self.back_of(st, &job, attempt, runner.as_deref());
                     let oom = Self::oom_run(st, &job, &verdict, &result, runner.as_deref());
                     let ran = Ran {

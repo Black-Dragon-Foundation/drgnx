@@ -603,6 +603,76 @@ mod tests {
         .unwrap();
     }
 
+    /// [D] (proof 10e: a probe held its whole 22528 MiB ceiling while it used a few GiB, and every other stage waited) A
+    /// job that waits for room starts once a running probe's reservation has followed its peak down: at its ceiling the
+    /// probe holds the room, at `peak × margin` it frees it.
+    #[test]
+    fn a_waiting_job_is_admitted_when_a_probes_reservation_follows_its_peak() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let p = probe(b, d.path());
+            let s = spec(2048);
+            let offer = Offer {
+                id: "b1",
+                attempt: 1,
+                spec: &s,
+                priority: Priority::P3,
+                expected: None,
+                island: None,
+                disk_unused_gib: 0,
+                basis: None,
+                probes_running: 1,
+            };
+            let probe_job = |reserve_mib: u64| {
+                [RunningJob {
+                    id: JobId("a1".into()),
+                    priority: Priority::P3,
+                    started: 1000,
+                    reserve_mib,
+                    current_mib: 300,
+                    cores: 1,
+                    expected: unknown(&s),
+                    restartable: true,
+                    evicted_once: false,
+                    long_build: false,
+                }]
+            };
+            let lim = limits();
+            let platform = lp(&p);
+            // at its ceiling the probe holds the room: the waiting job's 4096 MiB does not fit
+            let at_ceiling = probe_job(7168);
+            let refused = admit(
+                b,
+                &here(b, &platform, &lim, "drgnx-hubA", &at_ceiling, 2000),
+                LastStart::default(),
+                &offer,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(refused.reason, Some(WaitReason::NoRoom { .. })),
+                "{refused:?}"
+            );
+            // its peak so far is 300 MiB: its reservation is the floor, and the job is admitted
+            let followed = forseti::grant::probe_reserve(
+                7168,
+                300,
+                &forseti::SizingSettings::default().follow(),
+            );
+            assert_eq!(followed, 2048);
+            let at_peak = probe_job(followed);
+            assert!(
+                admit(
+                    b,
+                    &here(b, &platform, &lim, "drgnx-hubA", &at_peak, 2000),
+                    LastStart::default(),
+                    &offer
+                )
+                .is_ok()
+            );
+        })
+        .unwrap();
+    }
+
     /// [D] The hub's head reserved here holds a grow to what the machine will have at the head's start less the head's
     /// need: a head starting before the job's expected end, needing the room, leaves no grow; one starting after it
     /// counts the job's memory back by then, and the job grows.

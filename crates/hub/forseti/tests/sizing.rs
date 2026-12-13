@@ -115,6 +115,60 @@ fn ctx() -> SizeCtx {
     }
 }
 
+// ---- a probe's reservation follows its peak (proof 10e: nextest held 22528 MiB while it used a few GiB, and the other
+// stages waited on it one by one)
+
+/// [D] A probe starts at its ceiling, and its reservation then is `peak × probe-margin`: never under `probe-floor`, never
+/// under its peak, never over its ceiling while the peak is under it.
+#[test]
+fn a_probes_reservation_follows_its_peak_and_never_goes_under_it() {
+    use forseti::grant::probe_reserve;
+    let s = SizingSettings::default().follow();
+    assert_eq!(probe_reserve(22_528, 0, &s), 22_528, "no peak told yet");
+    assert_eq!(probe_reserve(22_528, 4000, &s), 5000, "peak 4000 at 1.25");
+    assert_eq!(probe_reserve(22_528, 100, &s), s.floor_mib, "the floor");
+    assert_eq!(probe_reserve(22_528, 20_000, &s), 22_528, "never over");
+    let flat = forseti::sizing::ProbeFollow {
+        margin: 1.0,
+        floor_mib: 0,
+    };
+    assert_eq!(probe_reserve(22_528, 9000, &flat), 9000);
+    assert_eq!(
+        probe_reserve(22_528, 30_000, &s),
+        30_000,
+        "never under its peak, though that is past the ceiling"
+    );
+}
+
+/// [D] Two probes run at once when the budget holds both; `probes` is only the upper bound.
+#[test]
+fn two_probes_run_at_once_when_they_fit() {
+    let s = SizingSettings::default();
+    let e = est(&[], &s);
+    let c = |running: u32, budget: i64| SizeCtx {
+        probes_running: running,
+        budget_mem_mib: budget,
+        ..ctx()
+    };
+    assert!(
+        size(&e, &c(1, 28_000), &s)
+            .expect("a second probe fits")
+            .probe,
+        "the second probe starts while one runs"
+    );
+    assert!(
+        matches!(size(&e, &c(1, 10_000), &s), Err(WaitReason::NoRoom { .. })),
+        "the room decides, not the count"
+    );
+    assert!(
+        matches!(
+            size(&e, &c(s.probes, 28_000), &s),
+            Err(WaitReason::Probe { .. })
+        ),
+        "the limit is the upper bound"
+    );
+}
+
 // ---- the replay of the switch's proof run
 
 /// The cold build's units on the desktop (MiB): the six the pack's comment names, then the smaller crates.
@@ -150,8 +204,9 @@ fn job_sizing_replays_the_switch_proof_run() {
             first.grant.reserve_mib, 22_528,
             "a probe reserves its whole cap"
         );
+        // the `probes` limit is an upper bound: at it, the next probe waits
         let c = SizeCtx {
-            probes_running: 1,
+            probes_running: s.probes,
             ..ctx()
         };
         for _ in 0..2 {

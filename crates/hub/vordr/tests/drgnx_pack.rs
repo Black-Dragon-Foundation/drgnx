@@ -53,14 +53,15 @@ fn drgnx_build_runs_in_two_steps() {
     assert_eq!(run.matches("cargo build").count(), 2, "{run}");
 }
 
-/// [D] pure (runners batch 2, the manager 2026-11-28): the heavy stages take the desktop's room: at most 22 GiB each
-/// (clippy, build, nextest), and nextest runs 16 test threads.
+/// [D] pure (runners batch 2, the manager 2026-11-28; the proof run 10e, 2026-12-13): the heavy stages' ceilings are
+/// their measured peaks times the `cap-margin` (never the whole 22 GiB: a probe reserves its ceiling until its peak is
+/// told), and nextest runs 16 test threads.
 #[test]
 fn drgnx_heavy_stages_take_the_desktops_limits() {
     let p = pack();
-    for name in ["clippy", "build", "nextest"] {
+    for (name, ceiling) in [("clippy", "4484"), ("build", "13370"), ("nextest", "13602")] {
         let mem = format!("{:?}", p.resolve(name).unwrap().get("mem"));
-        assert!(mem.contains("22528"), "{name}: mem {mem}");
+        assert!(mem.contains(ceiling), "{name}: mem {mem}");
     }
     let run = format!("{:?}", p.resolve("nextest").unwrap().get("run"));
     let at = run
