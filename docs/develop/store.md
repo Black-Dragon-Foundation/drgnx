@@ -38,6 +38,12 @@ nothing else in the process writes it, and no request runs SQLite on its caller'
 - **The connection.** The writer makes a missing file with mode 0600, then opens it with WAL, `synchronous=FULL`
   (`WriterOpts::synchronous_full`), a 5 s busy timeout and `secure_delete=ON`, so deleted cells are zeroed rather
   than left in free pages.
+- **A post is a write nobody waits for.** `WriterHandle::post` (`CoordDb::post`, the front's `Writer::post`) queues a
+  request on the same bounded channel (256) as `write` and returns at once, whatever the disk does: for the hub's own
+  records whose caller has a budget of its own (a plugin's `proxy-denied` event), so a commit on a loaded disk is never
+  spent from that budget. It never waits for room: a full queue refuses it (`PostError::Full`, `CoordError::Busy`) and
+  counts it (`dropped_posts`), and a store that is not open refuses it. Nobody is told that it committed; the caller's
+  own later `write` is ordered after it.
 - **Opening is the caller's.** The generic writer knows no schema: the caller's `OpenRule` (norn's
   `schema::open_rule`) runs on the writer thread with the connection before the first request, and answers
   `Ready { schema }`, `NotReady(text)` or `Failed(reason)`.

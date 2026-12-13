@@ -8,6 +8,7 @@ use std::fmt;
 use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
@@ -19,7 +20,7 @@ use saman::owner::ThreadEnd;
 use saman::tree::End;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, oneshot};
 
 use super::guard::Guard;
 use super::tx::{Tx, TxMeta};
@@ -110,6 +111,26 @@ impl fmt::Display for WriteError {
 
 impl std::error::Error for WriteError {}
 
+/// Why a post was not queued ([`WriterHandle::post`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostError {
+    /// The writer's queue is full: the post is dropped and counted ([`WriterHandle::dropped_posts`]).
+    Full,
+    /// The writer thread is gone.
+    Closed,
+}
+
+impl fmt::Display for PostError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            PostError::Full => "the writer's queue is full",
+            PostError::Closed => "the store is closed",
+        })
+    }
+}
+
+impl std::error::Error for PostError {}
+
 impl From<rusqlite::Error> for WriteError {
     fn from(e: rusqlite::Error) -> Self {
         WriteError::Sql(e.to_string())
@@ -185,6 +206,8 @@ pub struct WriterHandle {
     /// The channel's bound: a write holds a permit until the writer thread takes it off the channel.
     permits: Arc<Semaphore>,
     status: Arc<Mutex<WriterStatus>>,
+    /// The posts the full queue refused ([`WriterHandle::post`]).
+    dropped: Arc<AtomicU64>,
 }
 
 /// A clock answering unix seconds.
@@ -331,6 +354,7 @@ fn spawn(
         tx: tx.clone(),
         permits: Arc::new(Semaphore::new(QUEUE)),
         status,
+        dropped: Arc::default(),
     };
     Ok((Writer { thread, beat }, handle))
 }
@@ -371,6 +395,42 @@ impl WriterHandle {
             })
             .map_err(|_| WriteError::Closed)?;
         answer.await.map_err(|_| WriteError::Closed)?
+    }
+
+    /// Queue F as [`WriterHandle::write`] does, for a record nobody waits for (an event of the hub's own): it returns at
+    /// once, whatever the disk does, and F runs in the next batch with its own savepoint. Never waits for the queue: a
+    /// full queue refuses the post ([`PostError::Full`]), counted in [`WriterHandle::dropped_posts`], so a storm of
+    /// posts never blocks its caller and never grows without bound. Nobody is told whether it was written: a post
+    /// whose closure refuses, or whose batch fails to commit, is lost.
+    pub fn post<F>(&self, meta: TxMeta, f: F) -> Result<(), PostError>
+    where
+        F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<(), WriteError> + Send + 'static,
+    {
+        let permit = match self.permits.clone().try_acquire_owned() {
+            Ok(p) => p,
+            Err(TryAcquireError::NoPermits) => {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+                return Err(PostError::Full);
+            }
+            Err(TryAcquireError::Closed) => return Err(PostError::Closed),
+        };
+        let job = Box::new(Req::<(), F> {
+            f: Some(f),
+            value: None,
+            reply: None,
+        });
+        self.tx
+            .send(Msg::Write {
+                meta: Box::new(meta),
+                job,
+                _permit: permit,
+            })
+            .map_err(|_| PostError::Closed)
+    }
+
+    /// How many posts the full queue refused since the writer started.
+    pub fn dropped_posts(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
     }
 
     /// `wal_checkpoint(TRUNCATE)` on the writer thread between batches, outside a transaction. Never a `VACUUM`: that
@@ -1207,6 +1267,94 @@ pub(crate) mod tests {
         let path = dir.path().join("work.db");
         let (w, h) = Writer::spawn_with_hooks(b, &path, opts, rule(), hooks).unwrap();
         (w, h, path)
+    }
+
+    /// A post returns before the commit, whatever the disk does (the batch is held at its `COMMIT`), and its row is
+    /// there once the commit is released: nobody waited for it.
+    #[test]
+    fn a_post_returns_before_the_commit_and_its_row_follows() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (_g, hooks, at_commit, release) = gate();
+                let (w, h, path) = spawn_at(b, &dir, opts(256, 5), hooks);
+                let post = |v: i64| {
+                    h.post(meta(), move |tx: &mut Tx<'_>| {
+                        tx.sql().execute(
+                            "insert into t (v, tx) values (?1, ?2)",
+                            params![v, tx.id()],
+                        )?;
+                        Ok(())
+                    })
+                };
+                post(1).unwrap();
+                reached(at_commit).await;
+                // the writer sits at the first batch's COMMIT: the post is back, the row is not there
+                post(2).unwrap();
+                assert_eq!(count(&path, "select count(*) from t"), 0, "held at COMMIT");
+                release.send(()).unwrap();
+                saman::spawn_blocking("urdr-test", {
+                    let path = path.clone();
+                    move |_b| {
+                        skuld::wait_until("both posts are written", 30, || {
+                            (count(&path, "select count(*) from t") == 2).then_some(())
+                        })
+                    }
+                })
+                .await
+                .unwrap();
+                assert_eq!(values(&path), vec![1, 2]);
+                assert_eq!(h.dropped_posts(), 0);
+                stop(w).await;
+            })
+        })
+        .unwrap();
+    }
+
+    /// A full queue refuses a post at once, and counts it: the post never waits for room.
+    #[test]
+    fn a_post_into_a_full_queue_is_dropped_and_counted_never_waited_for() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (_g, hooks, at_commit, release) = gate();
+                // one request per batch: the held batch takes one off the channel, and the rest wait on it
+                let (w, h, path) = spawn_at(b, &dir, opts(1, 0), hooks);
+                let post = |v: i64| {
+                    h.post(meta(), move |tx: &mut Tx<'_>| {
+                        tx.sql().execute(
+                            "insert into t (v, tx) values (?1, ?2)",
+                            params![v, tx.id()],
+                        )?;
+                        Ok(())
+                    })
+                };
+                post(0).unwrap();
+                reached(at_commit).await;
+                for v in 1..=QUEUE as i64 {
+                    post(v).unwrap();
+                }
+                assert_eq!(h.queued(), QUEUE);
+                assert_eq!(post(9999), Err(PostError::Full));
+                assert_eq!(post(9999), Err(PostError::Full));
+                assert_eq!(h.dropped_posts(), 2);
+                release.send(()).unwrap();
+                saman::spawn_blocking("urdr-test", {
+                    let path = path.clone();
+                    move |_b| {
+                        skuld::wait_until("every queued post is written", 60, || {
+                            (count(&path, "select count(*) from t") == QUEUE as i64 + 1)
+                                .then_some(())
+                        })
+                    }
+                })
+                .await
+                .unwrap();
+                assert_eq!(count(&path, "select count(*) from t where v = 9999"), 0);
+                stop(w).await;
+            })
+        })
+        .unwrap();
     }
 
     // the writer's own `COMMIT`, held by the disk (a SQLite commit hook that waits), reads `Slow` with the label

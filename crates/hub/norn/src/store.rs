@@ -17,7 +17,7 @@ use std::fmt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use urdr::graph::{OpenOutcome, Writer, WriterHandle, WriterOpts};
+use urdr::graph::{OpenOutcome, PostError, Writer, WriterHandle, WriterOpts};
 use urdr::graph::{TxMeta, WriteError};
 use urdr::{Handle, Mode, Store, StoreSpec};
 
@@ -282,6 +282,33 @@ impl CoordDb {
             )),
             (Err(e), None) => Err(e.into()),
         }
+    }
+
+    /// Queue `f` as [`CoordDb::write`] would run it, for a record nobody waits for (an event of the hub's own): this
+    /// returns at once, with the commit still to come, so a caller with a budget of its own never pays for the disk.
+    /// `Busy` when the writer's queue is full (the post is dropped and counted: [`CoordDb::dropped_posts`]);
+    /// `NotReady` when the store is not open (no tick is waited for). Nobody learns whether `f` committed.
+    pub fn post(
+        &self,
+        meta: TxMeta,
+        f: impl FnOnce(&mut WTx<'_>) -> Result<(), CoordError> + Send + 'static,
+    ) -> Result<(), CoordError> {
+        if !self.open_for() {
+            return Err(self.closed());
+        }
+        self.graph
+            .post(meta, move |tx| {
+                f(tx).map_err(|e| WriteError::Refused(e.to_string()))
+            })
+            .map_err(|e| match e {
+                PostError::Full => CoordError::Busy,
+                PostError::Closed => CoordError::NotReady("the store is closed".into()),
+            })
+    }
+
+    /// How many posts the writer's full queue refused since it started.
+    pub fn dropped_posts(&self) -> u64 {
+        self.graph.dropped_posts()
     }
 
     /// Run `f` on the read connection's thread, outside a transaction.

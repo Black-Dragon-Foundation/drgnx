@@ -584,6 +584,39 @@ pub fn blocked_on_disk(b: &saman::Blocking, pid: u32) -> bool {
     })
 }
 
+/// The time a thread has spent ready to run and not run, from its `schedstat` (`CPU_NS RUN_DELAY_NS SLICES`).
+fn parse_run_delay(text: &str) -> Option<u64> {
+    text.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Each thread's total run-queue delay (ns) of process PID now, by thread id: what a loaded host kept from a hub that
+/// wanted to run. Empty where `/proc` does not say (not Linux, or the process is gone).
+fn run_delays(b: &saman::Blocking, pid: u32) -> BTreeMap<u32, u64> {
+    let Ok(tasks) = eitri::fs::read_dir(b, format!("/proc/{pid}/task")) else {
+        return BTreeMap::new();
+    };
+    tasks
+        .flatten()
+        .filter_map(|t| {
+            let tid = t.file_name().to_str()?.parse().ok()?;
+            let text = eitri::fs::read_to_string(b, t.path().join("schedstat")).ok()?;
+            Some((tid, parse_run_delay(&text)?))
+        })
+        .collect()
+}
+
+/// How long the busiest thread of the hub was kept from running between two looks: the largest increase of one thread's
+/// run-queue delay (a thread that is new counts from its start). One thread, not the sum: many threads that each wait a
+/// little do not add up to a stretch longer than the one that passed.
+fn starved_since(before: &BTreeMap<u32, u64>, now: &BTreeMap<u32, u64>) -> Duration {
+    let most = now
+        .iter()
+        .map(|(tid, delay)| delay.saturating_sub(before.get(tid).copied().unwrap_or(0)))
+        .max()
+        .unwrap_or(0);
+    Duration::from_nanos(most)
+}
+
 /// How often a wait looks at what the hub is doing.
 pub const SLICE: Duration = Duration::from_millis(100);
 
@@ -595,6 +628,8 @@ pub const SLICE: Duration = Duration::from_millis(100);
 pub struct Deadline {
     budget: stund::Budget,
     pid: Option<u32>,
+    /// The hub's threads' run-queue delays at the last look.
+    delays: BTreeMap<u32, u64>,
 }
 
 impl Deadline {
@@ -602,18 +637,50 @@ impl Deadline {
         Deadline {
             budget: stund::Budget::new(within, SLICE),
             pid,
+            delays: BTreeMap::new(),
         }
     }
 
-    /// The time left at NOW: the stretch since the last look is not charged when the hub was BLOCKED on the disk.
-    fn left_at(&mut self, now: stund::real::Instant, blocked: bool) -> Duration {
-        self.budget.look(now, !blocked)
+    /// The time left at NOW: the stretch since the last look is not charged when the hub was BLOCKED on the disk, nor
+    /// the CREDIT of it: the time the hub wanted to run and the host did not let it ([`starved_since`]).
+    fn left_credited(
+        &mut self,
+        now: stund::real::Instant,
+        blocked: bool,
+        credit: Duration,
+    ) -> Duration {
+        self.budget.look_credited(now, !blocked, credit)
     }
 
-    /// The time left now (zero: the wait is over), looking at the hub.
+    /// The time left now (zero: the wait is over), looking at the hub: blocked on its disk, or kept from running.
     pub fn left(&mut self, b: &saman::Blocking) -> Duration {
         let blocked = self.pid.is_some_and(|pid| blocked_on_disk(b, pid));
-        self.left_at(stund::real::instant(), blocked)
+        let delays = self.pid.map(|pid| run_delays(b, pid));
+        self.left_seen(stund::real::instant(), blocked, delays)
+    }
+
+    /// [`Deadline::left`] with what the hub showed at NOW: BLOCKED on its disk, and its threads' run-queue DELAYS (none:
+    /// no hub to look at). The first look of a hub only takes the baseline: a thread's delay since its start is no
+    /// stretch of this wait.
+    fn left_seen(
+        &mut self,
+        now: stund::real::Instant,
+        blocked: bool,
+        delays: Option<BTreeMap<u32, u64>>,
+    ) -> Duration {
+        let credit = match delays {
+            Some(now_delays) => {
+                let credit = if self.delays.is_empty() {
+                    Duration::ZERO
+                } else {
+                    starved_since(&self.delays, &now_delays)
+                };
+                self.delays = now_delays;
+                credit
+            }
+            None => Duration::ZERO,
+        };
+        self.left_credited(now, blocked, credit)
     }
 
     /// Why the wait ended, for its failure text: `within N ms`, or that the host did not run the wait.
@@ -1206,6 +1273,17 @@ impl Drop for Conn {
 mod tests {
     use super::*;
 
+    /// A look with no credit: the disk alone.
+    trait LeftAt {
+        fn left_at(&mut self, now: stund::real::Instant, blocked: bool) -> Duration;
+    }
+
+    impl LeftAt for Deadline {
+        fn left_at(&mut self, now: stund::real::Instant, blocked: bool) -> Duration {
+            self.left_credited(now, blocked, Duration::ZERO)
+        }
+    }
+
     /// GOT is WANT, to a millisecond (the deadline began a moment before the test read its own clock).
     fn near(got: Duration, want: Duration) {
         let off = got.abs_diff(want);
@@ -1255,6 +1333,68 @@ mod tests {
         assert!(d.left_at(at + Duration::from_secs(13), false).is_zero());
         let said = d.ended(Duration::from_secs(10));
         assert!(said.contains("the host did not run the wait for"), "{said}");
+    }
+
+    #[test]
+    fn schedstat_gives_a_threads_run_delay() {
+        assert_eq!(parse_run_delay("123456 7000000 12\n"), Some(7_000_000));
+        assert_eq!(parse_run_delay("0 0 0"), Some(0));
+        assert_eq!(parse_run_delay("garbage"), None);
+        assert_eq!(parse_run_delay("1"), None);
+        assert_eq!(parse_run_delay(""), None);
+    }
+
+    #[test]
+    fn starvation_is_the_busiest_threads_increase_not_the_sum() {
+        let before: BTreeMap<u32, u64> = [(1, 100), (2, 500)].into();
+        // thread 1 +200, thread 2 +100, thread 3 is new (counts from its start)
+        let now: BTreeMap<u32, u64> = [(1, 300), (2, 600), (3, 900)].into();
+        assert_eq!(starved_since(&before, &now), Duration::from_nanos(900));
+        // a thread that ended is no increase; nothing seen before is the first look
+        assert_eq!(
+            starved_since(&now, &[(1, 300)].into()),
+            Duration::ZERO,
+            "no thread waited longer"
+        );
+        assert_eq!(
+            starved_since(&BTreeMap::new(), &BTreeMap::new()),
+            Duration::ZERO
+        );
+    }
+
+    /// The hub kept from running for part of a stretch is not charged for that part, and the rest is.
+    #[test]
+    fn a_deadline_does_not_run_while_the_hub_is_kept_from_running() {
+        let mut d = Deadline::new(Duration::from_secs(5), None);
+        let ms = Duration::from_millis;
+        let mut at = stund::real::instant();
+        at += ms(100);
+        near(d.left_credited(at, false, ms(60)), ms(4960));
+        at += ms(100);
+        near(d.left_credited(at, false, ms(100)), ms(4960));
+        at += ms(100);
+        near(d.left_credited(at, false, Duration::ZERO), ms(4860));
+    }
+
+    /// A hub's own look: the first one is the baseline (nothing credited), the next credits what its busiest thread was
+    /// kept from running since.
+    #[test]
+    fn a_looked_at_hub_credits_what_its_busiest_thread_was_kept_from_running() {
+        let mut d = Deadline::new(Duration::from_secs(5), Some(1));
+        let ms = Duration::from_millis;
+        let mut at = stund::real::instant();
+        let delay = |tid: u32, ms: u64| -> Option<BTreeMap<u32, u64>> {
+            Some([(tid, ms * 1_000_000), (tid + 1, 0)].into())
+        };
+        at += ms(100);
+        // a thread already 900 ms behind at the first look: the baseline, not this wait's
+        near(d.left_seen(at, false, delay(1, 900)), ms(4900));
+        at += ms(100);
+        // 60 ms more behind over a 100 ms stretch: 40 ms charged
+        near(d.left_seen(at, false, delay(1, 960)), ms(4860));
+        // a hub nobody looked at (no pid) credits nothing
+        at += ms(100);
+        near(d.left_seen(at, false, None), ms(4760));
     }
 
     #[test]

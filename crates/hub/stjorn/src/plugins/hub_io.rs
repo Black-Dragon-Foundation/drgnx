@@ -358,33 +358,34 @@ impl HubIo {
             None => (None, None),
         };
         let summary = format!("plugin {plugin}'s request to {host} was refused: {why}");
-        let r = self
-            .parts
-            .writer
-            .write(
-                &crate::runner::service(),
-                "plugins/proxy-denied",
-                move |tx| {
-                    use norn::write::event::{Event, EventKind, event};
-                    event(
-                        tx,
-                        Event {
-                            at: crate::clock::wall_secs(),
-                            agent,
-                            job,
-                            task: None,
-                            kind: EventKind::Status,
-                            summary,
-                            data: Some(data),
-                            turn: false,
-                        },
-                    )
-                    .map(|_| ())
-                },
-            )
-            .await;
+        // queued, never awaited: the plugin's call has a budget of its own, and a commit on a loaded disk is not the
+        // plugin's work. A full queue or a closed store drops the event, said here with the count of the drops.
+        let r = self.parts.writer.post(
+            &crate::runner::service(),
+            "plugins/proxy-denied",
+            move |tx| {
+                use norn::write::event::{Event, EventKind, event};
+                event(
+                    tx,
+                    Event {
+                        at: crate::clock::wall_secs(),
+                        agent,
+                        job,
+                        task: None,
+                        kind: EventKind::Status,
+                        summary,
+                        data: Some(data),
+                        turn: false,
+                    },
+                )
+                .map(|_| ())
+            },
+        );
         if let Err(e) = r {
-            tracing::warn!("the proxy-denied event was not written: {e:?}");
+            tracing::warn!(
+                dropped = self.parts.writer.db.dropped_posts(),
+                "the proxy-denied event was not queued: {e:?}"
+            );
         }
     }
 }

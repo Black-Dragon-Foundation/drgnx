@@ -336,6 +336,61 @@ fn an_undeclared_host_is_denied_with_the_event_and_nothing_leaves() {
 })
 }
 
+// [C] handshake: a plugin's refused request is answered while the store's writer is held: the denial's event is queued,
+// and the plugin's call (which has a budget of its own) never pays for a commit; the row follows once the writer is free
+#[test]
+fn a_denial_never_waits_for_the_store() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let r = rig(&["other.example.com:443"]).await;
+        let host = Arc::new(Host::new(Limits::default()).unwrap());
+        let p = plugin(&host, &r, None).await;
+        let (net, _asked) = net("127.0.0.1", None, Vec::new());
+        let io = Arc::new(HubIo::new(
+            session("s1", NetCell::ProviderOnly),
+            &[p.manifest()],
+            parts(&r, net),
+        ));
+        // the writer's thread runs a request that waits for the release
+        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let writer = r.writer.clone();
+        let holder = saman::spawn("test:hold-writer", async move {
+            writer
+                .write(&crate::runner::service(), "test/hold", move |_tx| {
+                    saman::delivered(held_tx.send(()), "held");
+                    saman::entry(|b| saman::recv(b, &release_rx))
+                        .unwrap()
+                        .unwrap();
+                    Ok(())
+                })
+                .await
+        });
+        saman::spawn_blocking("test:held", move |b| saman::recv(b, &held_rx).unwrap())
+            .await
+            .unwrap();
+        refused(
+            call(
+                &host,
+                &p,
+                &io,
+                "fetch",
+                json!({"url": "https://api.example.com/v1"}),
+            )
+            .await,
+            "`plugin` tier",
+        );
+        release_tx.send(()).unwrap();
+        holder.await.unwrap().unwrap();
+        let written = skuld::wait_until_async("the denial is written", 30, || async {
+            let d = denials(&r.writer).await;
+            (!d.is_empty()).then_some(d)
+        })
+        .await;
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].1["host"], "api.example.com:443");
+    })
+}
+
 /// A CA, and a server certificate for `api.example.com` it signed.
 fn certificates() -> (
     CertificateDer<'static>,
