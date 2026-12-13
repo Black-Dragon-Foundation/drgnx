@@ -311,6 +311,19 @@ fn sockopt(fd: i32, opt: libc::c_int) -> libc::c_int {
     v
 }
 
+/// [C] An accepted socket sends a small write at once: with Nagle's delay, each small write of a multiplexed stream
+/// (an HTTP/2 or TLS record) waits for the job's delayed ACK, and a download moves in 40 ms steps.
+#[test]
+fn accepted_sockets_have_no_nagle_delay() {
+    saman::block_on_current(async {
+        let l = ferja::sidecar::listen("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = l.local_addr().unwrap();
+        let _client = TcpStream::connect(addr).await.unwrap();
+        let (s, _) = ferja::sidecar::accept(&l).await.unwrap();
+        assert!(s.nodelay().unwrap(), "TCP_NODELAY is off");
+    })
+}
+
 /// [C] An accepted socket has 64 KiB send and receive buffers (Linux reports them doubled).
 #[test]
 fn accepted_sockets_have_64k_buffers() {
