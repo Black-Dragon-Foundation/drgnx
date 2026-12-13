@@ -396,7 +396,7 @@ steps = [["bash", ".github/ci/workflows-tools.sh", "{out}"]]
 name = "workflows"
 toolchain = "ci-rust"
 git = "ro"
-run = ["sh", "-c", 'cp -R --no-preserve=mode "$0/data" "$TMPDIR/mise-data" && export MISE_DATA_DIR="$TMPDIR/mise-data" && bash test/ci/workflows/run.sh && bash .github/ci/workflows-check.sh', "{art:workflows-tools}"]
+run = ["bash", ".github/ci/workflows-stage.sh", "{art:workflows-tools}"]
 parser = "exit"
 class = "light"
 mem = [256, 2048]
