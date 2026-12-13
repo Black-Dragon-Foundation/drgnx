@@ -36,6 +36,9 @@ match stund::timeout(Duration::from_secs(5), reply).await {
   whole process (a paused VM, a stopped container, a laptop's sleep) and a plain deadline then passes with no work done.
   A `Budget` looks at the waiter every step; a look that comes more than two steps late counts as one step, and a
   stretch the thing waited for was busy in a way that is not its answer (a hub blocked on its disk) is not charged at all.
+  A stretch it spent ready to run and not run is credited (`Budget::look_credited`): `hub::Deadline` reads the run-queue
+  delay of the hub's busiest thread from `/proc/PID/task/*/schedstat` and does not charge that much of the stretch, so a
+  hub kept off the CPU by a loaded host is not read as slow; a hub that is hung earns no credit, as it does not want to run.
   A wait the host never runs ends at six windows of wall time ([`stund::Budget::OUTER`]) and says it
   (`stund::Over::HostStalled`: "the host did not run the wait for N s"), so nobody reads it as a slow answer. Under a
   virtual clock a window is plain virtual time. `domr`'s waits (`hub::Deadline`), `draugr::run`'s deadline and

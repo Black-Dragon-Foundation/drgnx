@@ -67,10 +67,24 @@ impl Budget {
     /// (a hub that waits on its disk): that stretch is not charged at all. Gives the time left; zero when the wait is over
     /// ([`Budget::over`] says why).
     pub fn look(&mut self, now: real::Instant, charged: bool) -> Duration {
+        self.look_credited(now, charged, Duration::ZERO)
+    }
+
+    /// [`Budget::look`] where CREDIT of the stretch since the last look is not charged: the time the thing waited for
+    /// wanted to run and the host gave it no CPU (its run-queue delay). A hub that answers late because the machine is
+    /// loaded is not slow in its own work; a hub that does not run and does not want to (hung) earns no credit, so the
+    /// window still ends it. The credit never makes the stretch cost less than nothing, and the outer cap counts wall time.
+    pub fn look_credited(
+        &mut self,
+        now: real::Instant,
+        charged: bool,
+        credit: Duration,
+    ) -> Duration {
         let gap = now.saturating_duration_since(self.last);
         self.last = now;
         if charged {
-            self.ran += if gap > self.step * 2 { self.step } else { gap };
+            let spent = if gap > self.step * 2 { self.step } else { gap };
+            self.ran += spent.saturating_sub(credit);
             self.wall += gap;
         }
         if self.wall >= self.window * Self::OUTER {
@@ -151,6 +165,43 @@ mod tests {
         let t0 = b.last;
         assert_eq!(b.look(t0 + MS(100), false), MS(1000));
         assert_eq!(b.ran(), Duration::ZERO);
+    }
+
+    /// A stretch the thing waited for spent wanting CPU it did not get is credited: only the rest is charged, and a
+    /// credit larger than the stretch costs nothing.
+    #[test]
+    fn a_credited_stretch_is_charged_only_for_the_rest() {
+        let mut b = Budget::new(MS(1000), MS(100));
+        let t0 = b.last;
+        // 100 ms passed, 60 ms of them the thing was starved: 40 ms charged
+        assert_eq!(b.look_credited(t0 + MS(100), true, MS(60)), MS(960));
+        // a credit beyond the stretch charges nothing, and never gives time back
+        assert_eq!(b.look_credited(t0 + MS(200), true, MS(500)), MS(960));
+        assert_eq!(b.ran(), MS(40));
+        // a late look (the host did not run the waiter) is one step less the credit
+        assert_eq!(b.look_credited(t0 + MS(5200), true, MS(30)), MS(960 - 70));
+        assert_eq!(b.over(), None);
+    }
+
+    /// The outer cap counts wall time whatever the credit: a wait the host never runs still ends.
+    #[test]
+    fn a_credit_does_not_lift_the_outer_cap() {
+        let mut b = Budget::new(Duration::from_secs(10), MS(250));
+        let t0 = b.last;
+        let mut at = t0;
+        let mut ended = false;
+        for _ in 0..4 {
+            at += Duration::from_secs(20);
+            if b.look_credited(at, true, Duration::from_secs(20)).is_zero() {
+                ended = true;
+                break;
+            }
+        }
+        assert!(
+            ended,
+            "60 s of wall time end the wait whatever was credited"
+        );
+        assert!(matches!(b.over(), Some(Over::HostStalled { .. })));
     }
 
     /// The window spent by the waiter's own run ends the wait with `Window`.
