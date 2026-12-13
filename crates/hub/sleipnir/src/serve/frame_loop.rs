@@ -89,6 +89,7 @@ fn run_with<R: Read + Send + 'static>(
     make: impl FnOnce(&Config) -> villa::Result<Box<dyn Platform>>,
     say: calls::Say,
 ) -> i32 {
+    let backlog = output.backlog();
     let (tx, rx) = mpsc::channel();
     let ended = tx.clone();
     let reading = saman::spawn_thread("serve-link", move |_b| {
@@ -116,6 +117,12 @@ fn run_with<R: Read + Send + 'static>(
             return 2;
         }
     };
+    // the writer tells the loop, as an event, when its queue falls back to the mark: no timer asks
+    let drained = ended.clone();
+    backlog.on_low(move || {
+        annall::done(drained.send(Event::Drained), "the loop's drained event");
+    });
+    s.backlog = Some(backlog);
     s.events = Some(ended);
     // the owner's beat: a watchdog thread says when the loop stands still at its start or in one frame, event or tick
     let beat = calls::owner_beat();
@@ -157,6 +164,8 @@ fn run_with<R: Read + Send + 'static>(
                 s.dirty.extend(keys.iter().cloned());
                 s.unit_dirty.extend(keys);
             }
+            // no state to take: the tick that follows every event runs the pump, and the attempts it left stay in `dirty`
+            Ok(Event::Drained) => {}
             Ok(Event::Cleaned) => s.cleaned(b2),
             Ok(Event::Freeing { step, bytes }) => s.freeing(step, bytes),
             // an end without `bye` is the hub's link-lost; the attempts run on in their units

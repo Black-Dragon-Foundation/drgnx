@@ -1148,8 +1148,12 @@ after 45 s without a frame (the hub pings every 10 s, and so does `serve`). Noth
 connections the runner has its folder and, with linger, the attempts still running in their own units. It is blocking
 and threaded (`serve::frame_loop`): one thread reads frames, the main loop handles them and ticks every 100 ms, and one
 writer thread (`serve::outbox`) writes the loop's frames from a bounded queue (1024 frames, a start value). The loop never
-waits on the link: a full queue (a hub that does not read) ends the link at once, and the attempts run on in their units.
-No async runtime. The platform is `Send + Sync` (its shared state behind a lock, each call's inputs owned), so a call can
+waits on the link: a full queue ends the link at once, and the attempts run on in their units. The fault names what
+filled the queue (frames by kind) and whether the writer was inside a write; it does not claim that the hub did not read
+(proof run 10j2: the hub's reader was current, and the logs of five builds filled the queue). The log pump is the one
+producer of many frames, so it keeps to a mark: while more than half the queue is held (`Backlog::above_mark`) it makes
+no pass, and the writer tells the loop (`Event::Drained`) when the queue is back at the mark. The attempts stay `dirty`
+meanwhile, so the next pass sends all that grew in one chunk for each, never one frame for each change. No async runtime. The platform is `Send + Sync` (its shared state behind a lock, each call's inputs owned), so a call can
 run on a worker thread. `serve` keeps its own log, `<root>/log/serve-<day>.jsonl` (the newest 7), with every line it
 says; its stderr (the hub's ssh session) gets only warnings, through the log's own worker. Each `ready` says when the
 machine was read for it (`sampled_ms`, the runner's clock); the hub keeps it on its own clock (less the skew), and

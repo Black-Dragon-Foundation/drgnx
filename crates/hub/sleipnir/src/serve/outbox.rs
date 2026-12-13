@@ -1,7 +1,12 @@
 //! `serve`'s writes to the hub (serve frame loop design, item 1a): the loop puts each whole frame in a bounded queue,
 //! and one writer thread drains it into the link. The loop never waits on the link: a pipe the hub does not read
 //! fills the queue, and a full queue is a link fault (the loop ends; the attempts run on in their units), never a wait.
-//! The pattern of `kall::outbox`.
+//! The pattern of `kall::outbox`. A full queue names what filled it (the kinds queued) and whether its writer was inside
+//! a write: it cannot say that the hub did not read, for a slow pipe or network fills it as well.
+//!
+//! The one producer of many frames, the log pump, asks [`Backlog::above_mark`] before a pass: over half the queue it
+//! waits, and the writer tells the loop (`Event::Drained`) when the queue falls back to the mark. The attempts it left
+//! stay `dirty`, so the pass that follows reads all that grew meanwhile, in one chunk for each.
 //!
 //! Two lanes keep the queue from filling with what only the latest of matters. A frame that is a level (`ready`: the
 //! machine as it is now) or a clock (`ping`) goes into [`Slots`], one slot for each kind: a newer one replaces an older
@@ -12,6 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use crate::proto::{Frame, FrameWriter};
@@ -141,14 +147,122 @@ enum Msg {
     Wake,
 }
 
+/// What the queue holds, by kind, for the loop's headroom check and for the word of a full queue: the one count of the
+/// event frames queued and not yet taken by the writer (the level lane is bounded by its kinds and is not counted).
+/// The loop's producers of many frames (the log pump) ask [`Backlog::above_mark`] before they read more; the writer
+/// tells the loop once, as an event, when the queue falls back to the mark, so a held producer starts again at once and
+/// never by a timer.
+pub struct Backlog {
+    /// The frames queued now.
+    queued: AtomicUsize,
+    /// The queue size and the mark: above it the log pump waits (half of the queue stays for events, pings and `ready`).
+    frames: usize,
+    mark: usize,
+    /// How many of each kind are queued.
+    kinds: Mutex<BTreeMap<String, usize>>,
+    /// The writer is inside one write to the link now.
+    writing: AtomicBool,
+    /// What the writer does once the queue falls to the mark (the loop's event).
+    low: Mutex<Option<Box<dyn Fn() + Send>>>,
+}
+
+impl Backlog {
+    fn new(frames: usize) -> Backlog {
+        Backlog {
+            queued: AtomicUsize::new(0),
+            frames,
+            mark: frames / 2,
+            kinds: Mutex::new(BTreeMap::new()),
+            writing: AtomicBool::new(false),
+            low: Mutex::new(None),
+        }
+    }
+
+    /// The event frames queued now.
+    pub fn queued(&self) -> usize {
+        self.queued.load(Ordering::Acquire)
+    }
+
+    /// Whether more than the mark is queued: a producer of many frames waits for [`Backlog::on_low`].
+    pub fn above_mark(&self) -> bool {
+        self.queued.load(Ordering::Acquire) > self.mark
+    }
+
+    /// F runs, on the writer's thread, each time the queue falls from above the mark to it.
+    pub fn on_low(&self, f: impl Fn() + Send + 'static) {
+        *saman::lock(&self.low) = Some(Box::new(f));
+    }
+
+    /// A frame of KIND is queued.
+    fn put(&self, kind: &str) {
+        self.queued.fetch_add(1, Ordering::AcqRel);
+        *saman::lock(&self.kinds)
+            .entry(kind.to_string())
+            .or_default() += 1;
+    }
+
+    /// A frame of KIND is not queued after all (the queue was full or its writer was gone).
+    fn undo(&self, kind: &str) {
+        self.queued.fetch_sub(1, Ordering::AcqRel);
+        self.drop_kind(kind);
+    }
+
+    fn drop_kind(&self, kind: &str) {
+        let mut kinds = saman::lock(&self.kinds);
+        if let Some(n) = kinds.get_mut(kind) {
+            *n -= 1;
+            if *n == 0 {
+                kinds.remove(kind);
+            }
+        }
+    }
+
+    /// The writer took a frame of KIND.
+    fn took(&self, kind: &str) {
+        self.drop_kind(kind);
+        if self.queued.fetch_sub(1, Ordering::AcqRel) == self.mark + 1
+            && let Some(f) = saman::lock(&self.low).as_ref()
+        {
+            f();
+        }
+    }
+
+    /// What the queue holds, for the word of a full queue: `FRAMES frames: log 900, finished 3; its writer is in a
+    /// write` (the largest kind first), so the fault names what filled it and whether the link was taking bytes.
+    pub fn describe(&self) -> String {
+        let mut by: Vec<(String, usize)> = saman::lock(&self.kinds)
+            .iter()
+            .map(|(k, n)| (k.clone(), *n))
+            .collect();
+        by.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let kinds: Vec<String> = by.iter().map(|(k, n)| format!("{k} {n}")).collect();
+        format!(
+            "{} frames: {}; its writer is {}",
+            self.frames,
+            kinds.join(", "),
+            if self.writing.load(Ordering::Acquire) {
+                "inside one write to the link"
+            } else {
+                "not in a write"
+            }
+        )
+    }
+}
+
 /// The loop's end of the queue: a [`Write`] whose each `write` is one whole frame ([`crate::proto::FrameWriter`]
 /// writes a frame in one write).
 pub struct Outbox {
     tx: mpsc::SyncSender<Msg>,
     latest: Arc<Mutex<Slots>>,
+    backlog: Arc<Backlog>,
 }
 
 impl Outbox {
+    /// The queue's backlog: what the loop's producers ask before they make many frames, and what a full queue says.
+    pub fn backlog(&self) -> Arc<Backlog> {
+        self.backlog.clone()
+    }
+
     /// The writer is told the level lane has something. A full queue is fine: the writer looks at the lane after each
     /// message it takes.
     fn wake(&self) -> io::Result<()> {
@@ -173,23 +287,32 @@ impl Write for Outbox {
                 saman::lock(&self.latest).put_state("ready", b.to_vec());
                 self.wake()?;
             }
-            _ => match self.tx.try_send(Msg::Frame(b.to_vec())) {
-                Ok(()) => {}
-                Err(mpsc::TrySendError::Full(_)) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        format!(
-                            "the link's write queue is full ({FRAMES} frames): the hub does not read"
-                        ),
-                    ));
+            _ => {
+                let kind = kind_of(b).unwrap_or("unknown");
+                self.backlog.put(kind);
+                match self.tx.try_send(Msg::Frame(b.to_vec())) {
+                    Ok(()) => {}
+                    Err(mpsc::TrySendError::Full(_)) => {
+                        self.backlog.undo(kind);
+                        // what filled it, and whether the writer was in a write: the queue cannot say that the hub did
+                        // not read (a slow pipe or network fills it as well)
+                        return Err(io::Error::new(
+                            io::ErrorKind::WouldBlock,
+                            format!(
+                                "the link's write queue is full ({})",
+                                self.backlog.describe()
+                            ),
+                        ));
+                    }
+                    Err(mpsc::TrySendError::Disconnected(_)) => {
+                        self.backlog.undo(kind);
+                        return Err(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "the link's writer ended",
+                        ));
+                    }
                 }
-                Err(mpsc::TrySendError::Disconnected(_)) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "the link's writer ended",
-                    ));
-                }
-            },
+            }
         }
         Ok(b.len())
     }
@@ -208,10 +331,15 @@ pub fn start<W: Write + Send + 'static>(
     let (tx, rx) = mpsc::sync_channel::<Msg>(frames);
     let latest = Arc::new(Mutex::new(Slots::default()));
     let lane = latest.clone();
+    let backlog = Arc::new(Backlog::new(frames));
+    let mine = backlog.clone();
     let writer = saman::spawn_thread("serve-write", move |_b| {
         let mut w = w;
         let mut put = |bytes: &[u8]| -> bool {
-            match w.write_all(bytes).and_then(|()| w.flush()) {
+            mine.writing.store(true, Ordering::Release);
+            let wrote = w.write_all(bytes).and_then(|()| w.flush());
+            mine.writing.store(false, Ordering::Release);
+            match wrote {
                 Ok(()) => true,
                 Err(e) => {
                     annall::eline!("sleipnir serve: the channel: {e}");
@@ -220,10 +348,12 @@ pub fn start<W: Write + Send + 'static>(
             }
         };
         for msg in rx {
-            if let Msg::Frame(frame) = msg
-                && !put(&frame)
-            {
-                return;
+            if let Msg::Frame(frame) = msg {
+                // taken: the queue has room again (and the loop hears it when it fell to the mark) before the write
+                mine.took(kind_of(&frame).unwrap_or("unknown"));
+                if !put(&frame) {
+                    return;
+                }
             }
             // the level lane, after each message: its newest of each kind, a ping stamped now
             loop {
@@ -248,7 +378,14 @@ pub fn start<W: Write + Send + 'static>(
             }
         }
     })?;
-    Ok((Outbox { tx, latest }, writer))
+    Ok((
+        Outbox {
+            tx,
+            latest,
+            backlog,
+        },
+        writer,
+    ))
 }
 
 #[cfg(test)]
@@ -332,6 +469,139 @@ mod tests {
         assert_eq!(st.at(100, 50, 6000), 1200, "a part past the ack is kept");
         st.acked(1000);
         assert!(st.is_empty());
+    }
+
+    /// A link the test holds: each write says it began, then waits for the test's word (or the end of its sender).
+    struct Gate {
+        entered: mpsc::Sender<()>,
+        word: mpsc::Receiver<()>,
+        open: bool,
+    }
+
+    impl Write for Gate {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            annall::done(self.entered.send(()), "the test is gone");
+            if !self.open {
+                // the writer thread is no runtime's, and `Write::write` carries no token: this makes its own
+                self.open = saman::entry(|b2| saman::recv(b2, &self.word))
+                    .expect("the writer's thread takes the token")
+                    .is_err();
+            }
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// An outbox of FRAMES over a held link: the test's word lets one write pass (its end lets all pass), and ENTERED
+    /// hears each write begin.
+    struct Held {
+        out: Outbox,
+        writer: std::thread::JoinHandle<()>,
+        word: mpsc::Sender<()>,
+        entered: mpsc::Receiver<()>,
+    }
+
+    fn held(frames: usize) -> Held {
+        let (word, word_rx) = mpsc::channel();
+        let (entered_tx, entered) = mpsc::channel();
+        let (out, writer) = start(
+            Gate {
+                entered: entered_tx,
+                word: word_rx,
+                open: false,
+            },
+            frames,
+        )
+        .unwrap();
+        Held {
+            out,
+            writer,
+            word,
+            entered,
+        }
+    }
+
+    /// [D] (proof run 10j2: five builds' logs filled the 1024 frames while the hub's reader was current) The queue's
+    /// backlog counts the event frames queued: above its mark (half the queue) a producer of many frames waits, and the
+    /// writer says so once, as an event, when the queue falls back to the mark; a ping and a `ready` are not counted.
+    #[test]
+    fn the_backlog_is_above_its_mark_while_the_writer_is_held_and_the_fall_to_it_is_told_once() {
+        saman::entry(|b| {
+            let Held {
+                mut out,
+                writer,
+                word,
+                entered,
+            } = held(8);
+            let backlog = out.backlog();
+            let (low_tx, low) = mpsc::channel();
+            backlog.on_low(move || {
+                annall::done(low_tx.send(()), "the test is gone");
+            });
+            let frame = |t: &str| format!(r#"{{"t":"{t}"}}"#).into_bytes();
+            // the writer takes the first frame and waits in its write: it is not counted as queued
+            out.write_all(&frame("log")).unwrap();
+            saman::recv(b, &entered).unwrap();
+            assert!(!backlog.above_mark());
+            for _ in 0..4 {
+                out.write_all(&frame("log")).unwrap();
+            }
+            assert!(!backlog.above_mark(), "at the mark is not above it");
+            out.write_all(&frame("log")).unwrap();
+            assert!(backlog.above_mark());
+            // levels are not counted
+            out.write_all(&frame("ping")).unwrap();
+            out.write_all(&frame("ready")).unwrap();
+            assert_eq!(backlog.queued(), 5);
+            // the writer finishes its write, writes the ping and the `ready` (a write each), and takes the next frame: 5
+            // to 4 is the fall to the mark
+            for _ in 0..3 {
+                word.send(()).unwrap();
+            }
+            saman::recv_timeout(b, &low, std::time::Duration::from_secs(20))
+                .expect("the fall to the mark is told");
+            assert!(!backlog.above_mark());
+            // the rest go out with no further word of a fall
+            drop(word);
+            drop(out);
+            saman::join(b, writer).unwrap();
+            assert!(low.try_recv().is_err(), "told once");
+            assert_eq!(backlog.queued(), 0);
+        })
+        .unwrap();
+    }
+
+    /// [D] (the same run: the runner said "the hub does not read" and nothing could tell it from a slow pipe) A full
+    /// queue says what filled it, by kind, and that its writer was inside a write.
+    #[test]
+    fn a_full_queue_names_what_filled_it_and_what_its_writer_was_doing() {
+        saman::entry(|b| {
+            let Held {
+                mut out,
+                writer,
+                word,
+                entered,
+            } = held(4);
+            let frame = |t: &str| format!(r#"{{"t":"{t}"}}"#).into_bytes();
+            out.write_all(&frame("log")).unwrap();
+            saman::recv(b, &entered).unwrap();
+            for t in ["log", "log", "log", "finished"] {
+                out.write_all(&frame(t)).unwrap();
+            }
+            let e = out.write(&frame("log")).unwrap_err().to_string();
+            for part in ["4 frames", "log 3", "finished 1", "inside one write"] {
+                assert!(e.contains(part), "{part} not in {e}");
+            }
+            assert!(!e.contains("does not read"), "{e}");
+            // the frame that failed is not counted, and the others go out
+            assert_eq!(out.backlog().queued(), 4);
+            drop(word);
+            drop(out);
+            saman::join(b, writer).unwrap();
+        })
+        .unwrap();
     }
 
     /// [D] pure: the credit left to a log is the window less the bytes sent past the hub's ack; the hub's attach (at its

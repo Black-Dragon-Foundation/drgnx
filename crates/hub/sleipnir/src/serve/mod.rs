@@ -517,6 +517,8 @@ enum Event {
     Changed(Vec<calls::AttemptKey>),
     /// The OS says these attempts' units' `cgroup.events` changed: the pump reads them and asks whether the unit is up.
     UnitChanged(Vec<calls::AttemptKey>),
+    /// The link's writer took the queue back down to its mark ([`outbox::Backlog`]): the pump may make frames again.
+    Drained,
 }
 
 /// What the loop does after a frame.
@@ -612,6 +614,10 @@ pub struct Serve<W: Write + 'static> {
     /// Where a call or a thread of this `serve` tells the loop it ended; none (a `serve` driven by hand): such work runs
     /// where it is asked for.
     events: Option<mpsc::Sender<Event>>,
+    /// The link's queue ([`outbox::Backlog`]): a pump pass makes frames only while it is under its mark, and takes the
+    /// attempts it left in `dirty` when the writer tells the loop ([`Event::Drained`]) that it fell back. None (a `serve`
+    /// driven by hand, or over a writer that is no outbox): no wait.
+    backlog: Option<std::sync::Arc<outbox::Backlog>>,
     /// The images the attempts it started ran in (so present here), for `ready`.
     images: BTreeSet<String>,
     /// With `--watchdog`: the heartbeat as last written, and when.
@@ -744,6 +750,7 @@ impl<W: Write + 'static> Serve<W> {
             cleaning: false,
             clean_again: false,
             events: None,
+            backlog: None,
             images: BTreeSet::new(),
             heartbeat: Default::default(),
             heartbeat_written: None,

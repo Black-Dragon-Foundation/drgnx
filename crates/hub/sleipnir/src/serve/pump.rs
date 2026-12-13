@@ -420,6 +420,12 @@ impl<W: Write + 'static> Serve<W> {
         if self.running("pump") {
             return Next::Go;
         }
+        // the link's queue is over its mark: the writer is behind, and a pass would only add to it (proof run 10j2: five
+        // builds' logs filled the 1024 frames and ended the link). The attempts stay in `dirty` (their offsets stand), so
+        // the pass that follows the writer's `Drained` event reads all that came meanwhile, in one chunk for each
+        if self.backlog.as_ref().is_some_and(|q| q.above_mark()) {
+            return Next::Go;
+        }
         let live_loop = self.events.is_some();
         let watched = self.watch.is_some();
         if live_loop && !watched && !pump_due(self.last_pump.map(|t| t.elapsed())) {

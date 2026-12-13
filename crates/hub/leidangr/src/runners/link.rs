@@ -77,6 +77,9 @@ pub struct LinkSeen {
     pub oldest_ms: u64,
     /// The slowest read of a frame since the last line, ms.
     pub read_ms: u64,
+    /// The slowest wait for a frame that began with bytes already in the reader's buffer, ms: with the bytes in hand a
+    /// read waits on nothing but the reader's own scheduling, so a long one says the hub did not read.
+    pub wait_ms: u64,
     /// The slowest append of a log frame since the last line, ms.
     pub append_ms: u64,
     /// The transport process (the ssh client): its kernel state and wait channel, when it is read.
@@ -86,10 +89,11 @@ pub struct LinkSeen {
 /// The line the hub logs for a lost link: WHY, then what it saw ([`LinkSeen`]), so the loss names its side.
 pub fn lost_text(why: &str, seen: &LinkSeen) -> String {
     format!(
-        "{why}: {} frames queued, oldest {} ms, slowest read {} ms, slowest append {} ms, transport {}",
+        "{why}: {} frames queued, oldest {} ms, slowest read {} ms, slowest wait with bytes in hand {} ms, slowest append {} ms, transport {}",
         seen.depth,
         seen.oldest_ms,
         seen.read_ms,
+        seen.wait_ms,
         seen.append_ms,
         seen.transport.as_deref().unwrap_or("unknown")
     )
@@ -143,6 +147,8 @@ struct LinkStats {
     working_since_queued: std::sync::atomic::AtomicU64,
     /// The slowest handling of one frame by the reader, ms (its time from the frame's receipt to the next read).
     read_ms: std::sync::atomic::AtomicU64,
+    /// The slowest read that began with bytes in the reader's buffer, ms ([`LinkSeen::wait_ms`]).
+    wait_ms: std::sync::atomic::AtomicU64,
     /// The slowest append of a log frame by the pump, ms.
     append_ms: std::sync::atomic::AtomicU64,
 }
@@ -160,6 +166,7 @@ impl LinkStats {
                 now_ms.saturating_sub(queued)
             },
             read_ms: self.read_ms.load(Relaxed),
+            wait_ms: self.wait_ms.load(Relaxed),
             append_ms: self.append_ms.load(Relaxed),
             transport: None,
         }
@@ -509,12 +516,22 @@ async fn read_loop(
     let tell = |e: LinkEvent| queue(Seq::Event(e));
     let mut rx = BufReader::new(rx);
     let why = loop {
+        // a read that begins with bytes in the buffer waits on no I/O for a frame that fits them: what it takes is the
+        // reader's own scheduling, and the loss line says the slowest (proof run 10j2: the runner said "the hub does not
+        // read", and nothing on the hub could say it did)
+        let in_hand = !rx.buffer().is_empty();
+        let began = wall_ms();
         let f = match crate::clock::timeout(LOST_AFTER, read_frame(&mut rx)).await {
             Err(_) => break format!("no frame for {} s", LOST_AFTER.as_secs()),
             Ok(Ok(None)) => break "the channel ended without bye".to_string(),
             Ok(Err(e)) => break format!("the channel: {e}"),
             Ok(Ok(Some(f))) => f,
         };
+        if in_hand {
+            stats
+                .wait_ms
+                .fetch_max(wall_ms().saturating_sub(began), Relaxed);
+        }
         // the frame's receipt: a pong's t1, stamped before anything else is done with it
         let got_ms = wall_ms();
         match f {
@@ -708,6 +725,7 @@ pub(super) mod tests {
             depth: 7,
             oldest_ms: 1500,
             read_ms: 12,
+            wait_ms: 340,
             append_ms: 800,
             transport: Some("S (sleeping), wchan poll_schedule_timeout".into()),
         };
@@ -717,6 +735,7 @@ pub(super) mod tests {
             "7 frames queued",
             "oldest 1500 ms",
             "slowest read 12 ms",
+            "slowest wait with bytes in hand 340 ms",
             "slowest append 800 ms",
             "transport S (sleeping), wchan poll_schedule_timeout",
         ] {
