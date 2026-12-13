@@ -646,6 +646,10 @@ family is at its limit; the job waits and holds nothing (`wait_for` names the jo
 the offer with `WaitReason::State{dir, holder}`). `slot_limit(free_above_floor, slot_p95, build_p95, max_slots)` is
 `free ÷ (slot + build)` clamped to 2 and `max_slots` (`runner.conf` `[slots] max_slots`, 16 by default); the sizes are
 `Register::p95(kind)` (`st_blocks`, never `du`), and an instance not sized yet counts as 1 GiB.
+The holders `serve` gives `wait_for` at an offer are every attempt it knows that reads a slot of the family: a started one
+by the instance it leased, and an admitted one that has not started by its input key (it leases its instance once its
+inputs are synced). So two offers at other inputs that come before either starts do not both pass: the second waits at its
+offer, and the hub offers it again.
 
 The hub names a job's slot by its family (`SlotFamily::of(spec).id()`, in `slot:<id>` and `build:<id>` pins); the runner's
 register items are the instances, and a pin on a family covers its instances (`forseti::disk::names`).

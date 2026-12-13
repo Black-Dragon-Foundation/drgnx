@@ -66,6 +66,25 @@ fn refuse(r: JobRef, why: impl Into<String>, reason: Option<forseti::WaitReason>
     })
 }
 
+/// The job and input key of attempt L when it reads a slot of family FAMILY, none when it does not. A started attempt
+/// reads the instance it leased; an admitted one that has not started reads none yet, but it will lease one at its
+/// input key once its inputs are synced, so it counts as well.
+fn slot_reader(l: &Live, family: &str) -> Option<(String, String)> {
+    if l.ended || l.meta.spec.writes_tree {
+        return None;
+    }
+    let reads = if l.meta.started.is_some() {
+        l.meta
+            .slot
+            .as_deref()
+            .and_then(slot::split_instance)
+            .is_some_and(|(f, _)| f == family)
+    } else {
+        !l.meta.input_key.is_empty() && SlotFamily::of(&l.meta.spec).id() == family
+    };
+    reads.then(|| (l.meta.r.job.clone(), l.meta.input_key.clone()))
+}
+
 impl Ctx {
     /// The work of offer O, in the order the checks have always run: the slot family's holders, the same offer again,
     /// the output pool, the ladder's stop, the disk, then the admission under the machine's lock.
@@ -219,17 +238,7 @@ impl<W: Write + 'static> Serve<W> {
         let holders: Vec<(String, String)> = self
             .live
             .values()
-            .filter(|l| {
-                l.meta.started.is_some()
-                    && !l.meta.spec.writes_tree
-                    && l.meta
-                        .slot
-                        .as_deref()
-                        .and_then(slot::split_instance)
-                        .is_some_and(|(f, _)| f == family)
-                    && !l.ended
-            })
-            .map(|l| (l.meta.r.job.clone(), l.meta.input_key.clone()))
+            .filter_map(|l| slot_reader(l, &family))
             .collect();
         let o = OfferIn {
             r,
@@ -411,5 +420,95 @@ impl<W: Write + 'static> Serve<W> {
                 self.send(&Frame::Admit { r, grant })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::Nonce;
+    use forseti::{Grant, Priority};
+
+    /// An attempt of job JOB at input key KEY: started on instance 0 of the test spec's family, or only admitted.
+    fn live(job: &str, key: &str, started: bool) -> Live {
+        let spec = super::super::tests_spec();
+        let slot = SlotFamily::of(&spec).instance_id(0);
+        Live::new(
+            PathBuf::from(format!("/r/jobs/{job}.1")),
+            Meta {
+                hub_id: "hubA".into(),
+                r: JobRef {
+                    job: job.into(),
+                    attempt: 1,
+                    nonce: Nonce([1; 16]),
+                },
+                spec,
+                priority: Priority::P3,
+                grant: Grant {
+                    cores: 1,
+                    mem_cap_mib: 256,
+                    reserve_mib: 128,
+                },
+                jobs: 1,
+                probe: false,
+                expected: None,
+                bundle: "v1".into(),
+                unit: None,
+                admitted: 0,
+                started: started.then_some(0),
+                input_key: key.into(),
+                slot: started.then_some(slot),
+            },
+        )
+    }
+
+    // [D] pure (the switch's proof 10: "every slot of its family is in use by jobs at other inputs" ended an attempt): two
+    // offers at other inputs that arrive before either has started both read the family's one slot. The second waits at
+    // its offer, as a queue wait with the first as its holder.
+    #[test]
+    fn an_admitted_attempt_that_has_not_started_holds_its_place_in_the_slot_family() {
+        let first = live("j1", "k1", false);
+        let family = SlotFamily::of(&first.meta.spec).id();
+        let held = [slot_reader(&first, &family)];
+        let holders: Vec<(&str, &str)> = held
+            .iter()
+            .flatten()
+            .map(|(j, k)| (j.as_str(), k.as_str()))
+            .collect();
+        assert_eq!(
+            slot::wait_for(&holders, "k2", 1),
+            Some("j1"),
+            "an admitted attempt holds no place: {held:?}"
+        );
+        assert_eq!(
+            slot::wait_for(&holders, "k1", 1),
+            None,
+            "the same inputs share"
+        );
+        // once it has ended, the place is free again
+        let mut ended = live("j1", "k1", false);
+        ended.ended = true;
+        assert_eq!(
+            slot_reader(&ended, &family),
+            None,
+            "an ended one holds none"
+        );
+    }
+
+    // [D] pure: a started attempt holds its place as before; a writer (it reads its own copy), a job with no input key
+    // (it syncs nothing) and an attempt of another family hold none
+    #[test]
+    fn only_attempts_that_read_a_slot_of_the_family_hold_a_place() {
+        let started = live("j1", "k1", true);
+        let family = SlotFamily::of(&started.meta.spec).id();
+        assert_eq!(
+            slot_reader(&started, &family),
+            Some(("j1".into(), "k1".into()))
+        );
+        let mut writer = live("j2", "k2", false);
+        writer.meta.spec.writes_tree = true;
+        assert_eq!(slot_reader(&writer, &family), None);
+        assert_eq!(slot_reader(&live("j3", "", false), &family), None);
+        assert_eq!(slot_reader(&started, &"0".repeat(32)), None);
     }
 }
