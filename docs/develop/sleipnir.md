@@ -341,8 +341,19 @@ livelock); **wall** — `wall_s` since the start, `wall_limit(pack max, p95)` = 
 maximum without history (the hub offers a runner the job's time box capped this way over its runs there, else
 elsewhere, `forseti::history::wall_p95_s`, which reads passes only: a red says nothing of how long a pass takes). A
 stop's verdict reason is `stuck (<rule>)`, so `forseti::classify` makes it
-`infra: stuck (<rule>)`: never red, never rerun; the log gets `=== stopped as stuck (<rule>, <N> min): not a test
-result`.
+`infra: stuck (<rule>)`: never red, never rerun (but an artifact's build that stalls is run once more, below); the log
+gets `=== stopped as stuck (<rule>, <N> min): not a test result`.
+
+Output that says again what the last reading said is no progress for **stall** (the proof run 10f: `rustup` hung 20 min
+on a download that stood still, and `mise` printed its progress line every minute with the same bytes, so the log grew
+and the job was never idle). `Reading.last_line_sig` is the signature of the log's last line (`tail_sig`: no terminal
+escape, no spinner glyph, no space at the ends; 0 when unknown, and then growth counts, as it did). A log that grows by
+the line it showed before does not move `stall`'s clock; CPU and IO still do. It still counts for **silent**, which asks
+only whether the job writes. The guard reads on a clock because a peer that stands still sends no event.
+
+An artifact's build (`Kind::Build`, restartable) whose attempt ends `infra: stuck (stall)` goes back to the queue once
+(`Requeue::Stalled`, `Job.stalls` counted in the store's transaction, `transition::stall_retry`): its log is kept as
+`log.N` and the next attempt starts afresh. The second stall ends it. A stage or a command is not rerun.
 
 A fourth rule, **thrash**, catches a job that is alive but going nowhere: its cgroup at or above 95 % of `memory.max`
 (`Reading.mem_current`, `mem_max`), `memory.events` `max` climbing, and CPU under 2 % of the wall time, for 300 s. At

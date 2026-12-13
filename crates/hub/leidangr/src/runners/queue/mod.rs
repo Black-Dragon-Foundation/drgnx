@@ -561,6 +561,7 @@ fn new_job(b2: &saman::Blocking, s: &Submit, now: u64) -> QJob {
         exit: None,
         oom_grants: vec![],
         evictions: 0,
+        stalls: 0,
         lends: vec![],
         attempt: 0,
         phase: Phase::Held(Held::Needs(vec![])),
@@ -676,11 +677,11 @@ struct Remote {
     /// offered to it again until the count of its probes can change, which is an attempt that finished there or a new
     /// link ([`Queue::probe_may_end`]). Event-driven: no timer clears it.
     probe_held: BTreeMap<String, WaitReason>,
-    /// The jobs it refused for a reason that does not end by itself ([`Class::Never`]: its light-only mode, a mode, an
     /// The jobs it refused because its disk guard's pass was freeing space ([`WaitReason::DiskLow`]), each with its
     /// reason: none is offered to it again until that pass ends, which the runner says with its `disk` frame (or a new
     /// link, or an attempt that finished there). Event-driven: no timer retries it.
     disk_held: BTreeMap<String, WaitReason>,
+    /// The jobs it refused for a reason that does not end by itself ([`Class::Never`]: its light-only mode, a mode, an
     /// OS), each with its reason: the job is no candidate there, and its `why` says so, until the runner's state
     /// changes: a new link, or a change of its battery ([`Queue::never_may_end`]). Event-driven: no timer clears it.
     never_held: BTreeMap<String, WaitReason>,
@@ -2179,8 +2180,8 @@ impl Queue {
                 upgrade: None,
                 gap_until: 0,
                 probe_held: BTreeMap::new(),
-                never_held: BTreeMap::new(),
                 disk_held: BTreeMap::new(),
+                never_held: BTreeMap::new(),
                 hello_link: 0,
             },
         );

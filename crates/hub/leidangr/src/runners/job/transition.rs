@@ -7,6 +7,17 @@ use super::phase::{
 };
 use forseti::Verdict;
 
+/// Whether VERDICT is the end of an attempt of JOB that runs once more: the progress guard stopped an artifact's build as
+/// `stuck (stall)` (no new output, CPU or IO for its stall limit), the build may run again, and it was not run again for a
+/// stall before. A stall of a build is a peer that stood still (a download that hangs); one more run most often meets a
+/// peer that answers. The one rule that the transition and the store's count read.
+pub fn stall_retry(job: &Job, verdict: &Verdict) -> bool {
+    job.kind == Kind::Build
+        && job.spec.restartable
+        && job.stalls == 0
+        && matches!(verdict, Verdict::Infra(why) if why == forseti::classify::infra::STUCK_STALL)
+}
+
 /// What a transition needs besides the job and the event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ctx {
@@ -580,6 +591,20 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         (Phase::Stopping { stop, .. }, Event::Evicted(_)) => {
             Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))
         }
+        // an artifact's build the progress guard stopped as `stall`: the attempt is forgotten and the build runs once more
+        (
+            Phase::Running {
+                site: Site::Runner(_),
+                ..
+            }
+            | Phase::Starting {
+                site: Site::Runner(_),
+                ..
+            }
+            | Phase::Offered { .. }
+            | Phase::Detached { .. },
+            Event::Verdict { verdict, .. },
+        ) if stall_retry(job, verdict) => Ok(requeue(Requeue::Stalled)),
         (
             Phase::Running { site, .. } | Phase::Starting { site, .. },
             Event::Verdict {
