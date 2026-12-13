@@ -28,6 +28,33 @@ pub fn agent_id(kind: &str, input: &Value) -> Option<String> {
     Some(format!("{kind}:{sid}"))
 }
 
+/// The hook's own parent chain, nearest first, at most 8 processes (`agents/hook-session`'s `pids`): the agent CLI is
+/// one of them, and the hub joins the hook's session to the first that is the agent process of a live bridge.
+pub fn agent_pids() -> Vec<u32> {
+    let mut chain = Vec::new();
+    let mut pid = i32::try_from(std::process::id()).unwrap_or(0);
+    while chain.len() < 8 {
+        match stofn::peer::parent_of(pid) {
+            Ok(parent) if parent.pid > 1 => {
+                chain.push(parent.pid);
+                pid = i32::try_from(parent.pid).unwrap_or(0);
+            }
+            _ => break,
+        }
+    }
+    chain
+}
+
+/// How the CLI's `SessionStart` says the session came (`source`): one of the four words, `startup` when it says none.
+pub fn start_source(input: &Value) -> &'static str {
+    match input["source"].as_str() {
+        Some("resume") => "resume",
+        Some("clear") => "clear",
+        Some("compact") => "compact",
+        _ => "startup",
+    }
+}
+
 /// The file an edit tool's input names (`file_path`, or a notebook's `notebook_path`).
 pub fn edited_path(input: &Value) -> Option<String> {
     ["file_path", "notebook_path"]

@@ -77,8 +77,8 @@ changed entry as drift.
 | `post-bash` | after a shell command | reports to the hub the files it changed outside the tools (`records/edited`), with a note when it was source |
 | `post-edit` | after an Edit or Write | reports the file (`records/edited`) |
 | `stop` | when the agent stops | asks the agents `agents.hook-stop-decisions` names, once after each of the user's messages, to record what the user decided |
-| `session-end` | when the session ends | releases the session's claims (`records/release`) |
-| `session-start` | when the session starts | prints the memory brief into the agent's context (see [memory](memory.md)) |
+| `session-end` | when the session ends | releases the session's claims (`records/release`) and ends the hook session's link to the agent (see [the workbench](workbench.md)) |
+| `session-start` | when the session starts | joins the hook session to the agent's bridge (`agents/hook-session`), and prints the memory brief into the agent's context (see [memory](memory.md)) |
 | `prompt` | when the user sends a prompt | prints what memory recalls for it |
 | `pre-compact` | before the agent compacts | records the transcript's end as the next recap's boundary |
 

@@ -490,6 +490,29 @@ fn handle(
     handle_with(b, &mut c, env, event, kind, project, input)
 }
 
+/// `agents/hook-session`: tells the hub that the hook session SESSION of an agent of KIND started (SOURCE is the CLI's own
+/// word) or ended (`end`), in CWD. The hub joins it to the bridge of the agent process, by the hook's parent chain. The
+/// answer is only a word for the hook's log: a hub that does not answer, or a session with no bridge, changes nothing.
+fn hook_session(
+    c: &mut dyn Calls,
+    kind: &str,
+    session: &str,
+    source: &str,
+    cwd: &str,
+) -> &'static str {
+    if session.is_empty() {
+        return "session-unjoined";
+    }
+    let params = json!({
+        "kind": kind, "session": session, "source": source, "cwd": cwd, "pids": events::agent_pids(),
+    });
+    match c.call("agents/hook-session", params, HOOK_SLICE) {
+        Ok(v) if v["key"].is_string() => "session-joined",
+        Ok(_) => "session-unjoined",
+        Err(_) => "session-dropped",
+    }
+}
+
 /// [`handle`] over the hub C.
 fn handle_with(
     b: &saman::Blocking,
@@ -611,6 +634,8 @@ fn handle_with(
             Ok(Done::of(v, out))
         }
         HookEvent::SessionStart => {
+            // the agent session joins its bridge first; a hub that cannot join changes nothing for the brief
+            let joined = hook_session(c, kind, session, events::start_source(input), cwd);
             let v = c.call(
                 "memory/read",
                 json!({"op": "brief", "home": cwd}),
@@ -623,7 +648,7 @@ fn handle_with(
             };
             Ok(Done {
                 rule: "session-brief".into(),
-                fired: vec!["session-brief".into()],
+                fired: vec!["session-brief".into(), joined.into()],
                 out: Some(events::context_output("SessionStart", &text)),
             })
         }
@@ -736,6 +761,8 @@ fn handle_with(
         }
         HookEvent::SessionEnd => {
             let mut done = Done::allow();
+            done.fired
+                .push(hook_session(c, kind, session, "end", cwd).into());
             if let Some(a) = &agent {
                 done.fired.push(
                     match c.call("records/release", json!({"agent": a}), HOOK_SLICE) {

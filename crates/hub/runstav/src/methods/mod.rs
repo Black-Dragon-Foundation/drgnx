@@ -238,6 +238,7 @@ params! {
     AgentsWheelGive(agents::ById),
     AgentsWheelSaved(agents::WheelSaved),
     AgentsProbe(agents::ProbeParams),
+    AgentsHookSession(agents::HookSessionParams),
     AgentsBackgroundCancel(agents::BackgroundCancelParams),
     AgentsBackgroundOutput(agents::BackgroundOutputParams),
     AgentsContextDrop(agents::ContextDropParams),

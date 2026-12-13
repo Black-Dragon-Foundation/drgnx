@@ -1173,6 +1173,7 @@ impl Front {
             | Params::AgentsFollow(_)
             | Params::AgentsUnfollow(_)
             | Params::AgentsProbe(_)
+            | Params::AgentsHookSession(_)
             | Params::MessagesRetract(_)
             | Params::ExecStart(_)
             | Params::ExecGet(_)

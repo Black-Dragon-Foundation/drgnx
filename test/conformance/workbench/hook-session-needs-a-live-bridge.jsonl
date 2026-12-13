@@ -1,0 +1,14 @@
+{"scenario": "workbench/hook-session-needs-a-live-bridge", "requires": ["v1"], "doc": "agents/hook-session joins an agent CLI's hook session to the bridge of the agent process, the first of the hook's ancestors that is the agent of a live bridge of that kind. With no such bridge it answers no key and changes nothing; an empty or a longer-than-8 chain of ancestors and an unknown source are invalid-params at their keys."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/hook-session", "params": {"kind": "claude", "session": "s1", "source": "startup", "cwd": "$ROOT", "pids": [1, 2]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"key": "$absent"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/hook-session", "params": {"kind": "claude", "session": "s1", "source": "end", "cwd": "$ROOT", "pids": [1]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"key": "$absent"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/hook-session", "params": {"kind": "claude", "session": "s1", "source": "startup", "cwd": "$ROOT", "pids": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params", "path": "pids"}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/hook-session", "params": {"kind": "claude", "session": "s1", "source": "startup", "cwd": "$ROOT", "pids": [1, 2, 3, 4, 5, 6, 7, 8, 9]}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "invalid-params", "path": "pids"}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/hook-session", "params": {"kind": "claude", "session": "s1", "source": "later", "cwd": "$ROOT", "pids": [1]}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "invalid-params", "path": "source"}}}

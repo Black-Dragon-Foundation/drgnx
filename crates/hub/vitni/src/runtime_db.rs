@@ -12,6 +12,7 @@
 //!   relaunches and `rev` (`einherjar::session::store`; a write lands only over an older `rev`; an ended session's row is
 //!   its tombstone, pruned after `agents.ended-days`), the job ends that must reach the session that started them, and
 //!   the cells a manager handed a worker ([`crate::agents`], [`crate::manager`]).
+//! - `agent_session`: the agent workbench's sessions, one row per agent process (`hefill::session`, from step 13).
 //! - `op`: the touched-folder ledger (`kind = 'touched'`), so plain git never runs in a sandboxed agent's folder.
 //! - the plugins: `plugin` (the hash of each plugin's files on disk) and `plugin_kv`. The approvals are the user's
 //!   decisions, so they are in `decisions.db` ([`crate::decisions_db`]), not here (the `approved_*` columns of `plugin`
@@ -174,6 +175,10 @@ fn move_runner_tables(b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::
     Ok(())
 }
 
+/// 12 to 13 (the agent workbench, plan Task 1): `agent_session`, the agent sessions that join an agent CLI's hook sessions
+/// to its bridge (`hefill::session`, its one writer).
+const STEP_13: &str = hefill::session::CREATE;
+
 /// The column names of table T on CONN, in table order.
 fn columns_of(conn: &urdr::Connection, t: &str) -> urdr::Result<Vec<String>> {
     let mut st = conn.prepare("select name from pragma_table_info(?1) order by cid")?;
@@ -226,10 +231,11 @@ fn copy_rows(
 /// commands (§8.2). One chain for the file; each step names its store in a comment.
 fn create() -> String {
     format!(
-        "{TABLES}\n{}\n{}\n{}",
+        "{TABLES}\n{}\n{}\n{}\n{}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
-        urdr::req::SCHEMA
+        urdr::req::SCHEMA,
+        hefill::session::CREATE
     )
 }
 
@@ -260,6 +266,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 12,
             up: urdr::schema::Up::Rust(move_runner_tables),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 13,
+            up: urdr::schema::Up::Sql(STEP_13),
             foreign_keys_off: false,
         },
     ],
@@ -781,8 +792,8 @@ mod tests {
             urdr::meta(&rusqlite_like(&file), "schema")
                 .unwrap()
                 .as_deref(),
-            Some("12"),
-            "runtime.db is at step 12"
+            Some("13"),
+            "runtime.db is at step 13"
         );
         // step 11 ran on the file's own tables, then step 12 moved them: the rows are in jobs.db
         let c = rusqlite_like(&dir.path().join("jobs.db"));
@@ -857,7 +868,7 @@ mod tests {
             let runtime = rusqlite_like(&file);
             assert_eq!(
                 urdr::meta(&runtime, "schema").unwrap().as_deref(),
-                Some("12")
+                Some("13")
             );
             for moved in crate::jobs_db::MOVED {
                 assert!(

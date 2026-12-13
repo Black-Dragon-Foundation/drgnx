@@ -3548,6 +3548,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "hefill"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "urdr",
+ "villa",
+]
+
+[[package]]
 name = "heimdall"
 version = "0.1.0"
 dependencies = [
@@ -6009,6 +6021,7 @@ dependencies = [
  "gleipnir",
  "glugg",
  "hattr",
+ "hefill",
  "heimdall",
  "hermod",
  "hlaup",
@@ -8689,6 +8702,7 @@ dependencies = [
  "annall",
  "eitri",
  "eykt",
+ "hefill",
  "inventory",
  "mimir",
  "norn",

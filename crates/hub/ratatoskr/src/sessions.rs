@@ -341,6 +341,9 @@ pub struct Sessions {
     sockets: crate::clock::Shots,
     /// The tools of a `search.sock`.
     search_tools: OnceLock<Arc<[Box<dyn Tool<crate::search::mcp::SearchCtx>>]>>,
+    /// The agent sessions whose process the hub waits for now (`crate::workbench`): one wait for each, whatever
+    /// the number of bridges the agent has.
+    pub(crate) agent_watch: Arc<Mutex<BTreeSet<String>>>,
     /// The columns a session's abilities run as (`bridge` says them before the session opens).
     whos: Mutex<BTreeMap<String, norn::matrix::Who>>,
 }
@@ -784,6 +787,7 @@ impl Sessions {
             front: OnceLock::new(),
             sockets: crate::clock::Shots::new(tree, "session-sockets"),
             search_tools: OnceLock::new(),
+            agent_watch: Arc::default(),
             whos: Mutex::new(BTreeMap::new()),
         }
     }
@@ -927,6 +931,11 @@ impl Sessions {
         self.store
             .get()
             .ok_or_else(|| internal("runtime.db is not open: no session sockets"))
+    }
+
+    /// `runtime.db`'s handle, once the store is open (the agent workbench's sessions are in it).
+    pub(crate) fn runtime_db(&self) -> Option<urdr::Handle> {
+        self.store.get().map(|s| s.db.clone())
     }
 
     /// `status`'s `mcp`.
@@ -1590,6 +1599,7 @@ impl Sessions {
         if let Err(e) = restored {
             tracing::warn!("the sessions were not restored: {}", e.message);
         }
+        crate::workbench::restore(self).await;
     }
 
     async fn restore_rows(&self, all: Vec<Row>) {
@@ -1696,6 +1706,7 @@ impl Sessions {
         tracing::info!(identity = id, "an outside agent's bridge attached");
         // a live list: the debugger's tools come to a `full` bridge when its project begins to debug
         let (_seat, tools) = self.outside_watch(&who, tier).await;
+        crate::workbench::bridge_attached(self, &id).await;
         let ctx: Arc<Ctx> = Arc::new((self.tools.clone(), who));
         let serve = mimir::serve_live(ctx, tools, ServerInfo::default(), r, w, Limits::default());
         tokio::select! {
@@ -1704,6 +1715,7 @@ impl Sessions {
                 tracing::info!(identity = id, "closed an outside agent's bridge: the hub ends");
             }
         }
+        crate::workbench::bridge_ended(self, &id).await;
     }
 
     /// The connection of a user's `ratatoskr search mcp`, after `mcp/search-attach`'s answer: the search tools, pinned to

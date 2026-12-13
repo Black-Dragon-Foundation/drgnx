@@ -20,6 +20,7 @@
   "agents/history/resume": ["user"],
   "agents/history/search": ["user"],
   "agents/history/status": ["user"],
+  "agents/hook-session": ["user"],
   "agents/huddle/get": ["user"],
   "agents/huddle/start": ["user"],
   "agents/kill": ["user"],

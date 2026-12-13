@@ -9050,6 +9050,94 @@
       "classes": [
         "user"
       ],
+      "doc": "an outside agent CLI's hook session starts or ends (a hook's session-start and session-end): the hub joins it to the bridge of the agent process, the first of the hook's ancestors that is the agent of a live bridge of that kind; the answer is the bridge identity, or none",
+      "name": "agents/hook-session",
+      "params": {
+        "$defs": {
+          "HookSource": {
+            "description": "How an agent CLI's hook session came or went: `SessionStart`'s `source`, or `end` for `SessionEnd`.",
+            "oneOf": [
+              {
+                "enum": [
+                  "startup",
+                  "resume",
+                  "compact",
+                  "end"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "clear",
+                "description": "`/clear`: a new hook session in the same agent process.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "A hook session of an outside agent CLI starts or ends (the hook's `session-start` and `session-end`).",
+        "properties": {
+          "cwd": {
+            "description": "The folder the hook ran in.",
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "kind": {
+            "description": "The agent CLI's kind (`claude`, `codex`, …).",
+            "maxLength": 32,
+            "type": "string"
+          },
+          "pids": {
+            "description": "The hook's process and its ancestors, nearest first (at most 8): the hub joins the first that is the agent process\nof a live bridge of this kind.",
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "session": {
+            "description": "The CLI's own session id.",
+            "maxLength": 128,
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/$defs/HookSource"
+          }
+        },
+        "required": [
+          "kind",
+          "session",
+          "source",
+          "cwd",
+          "pids"
+        ],
+        "title": "HookSessionParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "The agent session the hook session joined.",
+        "properties": {
+          "key": {
+            "description": "The bridge identity (`ext:KIND:PID-HASH`); none when no ancestor is the agent process of a live bridge.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "HookSessionAnswer",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "a huddle's record: its clash, the two sessions, its state, the replies (agent text), the agreement's proposal and the user's decision",
       "name": "agents/huddle/get",
       "params": {

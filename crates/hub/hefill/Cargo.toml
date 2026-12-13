@@ -1,0 +1,21 @@
+[package]
+name = "hefill"
+description = "Hefill, the agent workbench's core: the agent session that joins an agent CLI's hook sessions to its bridge and ends with the agent process, without the hub's front"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+urdr = { path = "../urdr", version = "0.1.0" }
+serde.workspace = true
+serde_json.workspace = true
+villa.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

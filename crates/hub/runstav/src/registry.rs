@@ -399,6 +399,8 @@ mod tests {
                 "agents/grants/revoke",
                 // a past session resumed: a session starts
                 "agents/history/resume",
+                // a hook session joined to its agent's session: the runtime store gets a row
+                "agents/hook-session",
                 "agents/huddle/start",
                 "agents/kill",
                 "agents/pause",

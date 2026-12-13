@@ -282,6 +282,17 @@ pub fn parent_of(pid: i32) -> io::Result<Parent> {
     })
 }
 
+/// The start time of PID in seconds since the epoch, as an outside agent's identity hashes it ([`parent_of`]'s `start`).
+pub fn start_of(pid: i32) -> io::Result<f64> {
+    if pid <= 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a process id",
+        ));
+    }
+    os::start_secs(pid)
+}
+
 /// Whether PID is a zombie (it ended and its parent has not reaped it): gone, though `kill(pid, 0)` still succeeds.
 pub fn zombie(pid: i32) -> bool {
     pid > 0 && os::zombie(pid).unwrap_or(false)

@@ -1814,8 +1814,8 @@ fn log_tell(queue: Arc<Queue>, id: &str, log: PathBuf) -> LogTell {
 }
 
 /// Wait until the process PID that started at START_TIME is gone: on Linux for the pidfd's event (no polling), else (or
-/// where a pidfd cannot be had) by looking every 100 ms.
-async fn wait_gone(pid: i32, start_time: u64) {
+/// where a pidfd cannot be had) by looking every 100 ms. The agent workbench waits for an agent process the same way.
+pub async fn wait_gone(pid: i32, start_time: u64) {
     #[cfg(target_os = "linux")]
     if let Some(fd) = rustix::process::Pid::from_raw(pid)
         .and_then(|p| rustix::process::pidfd_open(p, rustix::process::PidfdFlags::empty()).ok())
