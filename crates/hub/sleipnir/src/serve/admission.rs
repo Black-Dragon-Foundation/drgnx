@@ -70,14 +70,18 @@ fn refuse(r: JobRef, why: impl Into<String>, reason: Option<forseti::WaitReason>
 /// reads the instance it leased; an admitted one that has not started reads none yet, but it will lease one at its
 /// input key once its inputs are synced, so it counts as well.
 fn slot_reader(l: &Live, family: &str) -> Option<(String, String)> {
-    let reads = l.meta.started.is_some()
-        && !l.meta.spec.writes_tree
-        && l.meta
+    if l.ended || l.meta.spec.writes_tree {
+        return None;
+    }
+    let reads = if l.meta.started.is_some() {
+        l.meta
             .slot
             .as_deref()
             .and_then(slot::split_instance)
             .is_some_and(|(f, _)| f == family)
-        && !l.ended;
+    } else {
+        !l.meta.input_key.is_empty() && SlotFamily::of(&l.meta.spec).id() == family
+    };
     reads.then(|| (l.meta.r.job.clone(), l.meta.input_key.clone()))
 }
 
