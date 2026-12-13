@@ -677,8 +677,8 @@ impl One {
 }
 
 /// One request inside the open batch: a stored answer for a repeated `(actor, req)`, else the closure in its own
-/// savepoint after its `tx` row. CHANGED (when the connection's update hook reports rows) says whether the closure
-/// changed a row: a write without a `req` that changed none is no version of the store, so its savepoint is rolled
+/// savepoint after its `tx` row. With DETECT_NOOP, a closure that changed no row (the connection's own count of changes
+/// says, in every table): a write without a `req` that changed none is no version of the store, so its savepoint is rolled
 /// back, `tx` row and all, and it answers the store's head. A keyed one keeps its row, whose answer a repeat replays.
 fn one(
     conn: &mut Connection,
@@ -687,7 +687,7 @@ fn one(
     clock: Option<&Clock>,
     meta: TxMeta,
     job: &mut dyn Job,
-    changed: Option<&dyn Fn() -> bool>,
+    detect_noop: bool,
 ) -> One {
     if let Some(req) = &meta.req {
         let hit = conn
@@ -715,6 +715,8 @@ fn one(
         Err(e) => return One::err(e.into()),
     };
     let id = tx.id();
+    // the changes the connection has counted with the `tx` row in: the closure's own are the ones after it
+    let base = tx.sql().total_changes();
     // An `Err` or a panic drops `tx`, which rolls its savepoint back: the batch's other requests stay.
     let answer = match catch_unwind(AssertUnwindSafe(|| job.run(&mut tx, keyed))) {
         Ok(Ok(answer)) => answer,
@@ -724,8 +726,10 @@ fn one(
             return One::err(WriteError::Sql(format!("the write panicked: {text}")));
         }
     };
-    if !keyed && changed.is_some_and(|f| !f()) {
-        // no row changed: dropping `tx` rolls its savepoint back, the `tx` row with it, so the store has no new version
+    if !keyed && detect_noop && tx.sql().total_changes() == base {
+        // no row changed (SQLite counts every insert, update and delete of the closure, in a table WITHOUT ROWID and a
+        // bookkeeping table too, which the update hook does not report): dropping `tx` rolls its savepoint back, the `tx`
+        // row with it, so the store has no new version
         drop(tx);
         let head = conn.query_row("select coalesce(max(id), 0) from tx", [], |r| {
             r.get::<_, i64>(0)
@@ -967,8 +971,6 @@ impl State {
         let mut items = items.into_iter();
         for Item { meta, mut job } in items.by_ref() {
             saman::lock(&self.touched).rows.clear();
-            let touched_now = || !saman::lock(&self.touched).rows.is_empty();
-            let changed: Option<&dyn Fn() -> bool> = self.hooked.then_some(&touched_now);
             let One {
                 out,
                 replay,
@@ -981,7 +983,7 @@ impl State {
                 clock.as_ref(),
                 meta,
                 &mut *job,
-                changed,
+                self.hooked,
             );
             // what a failed request touched was rolled back with its savepoint: it publishes nothing
             let touched = match out {
@@ -2380,6 +2382,55 @@ pub(crate) mod tests {
         *state ^= *state >> 7;
         *state ^= *state << 17;
         *state
+    }
+
+    /// A write that only changes a table WITHOUT ROWID (the update hook reports none of them) or a bookkeeping table is a
+    /// write: it is committed and kept, never rolled back as "no row changed" (the entity vectors of work.db were lost so,
+    /// and the answer was Ok). A write that changes nothing keeps no version.
+    #[test]
+    fn a_write_that_changes_only_a_table_without_rowid_is_committed() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let mut o = opts(256, 5);
+                o.bus = Some(straumr::Bus::new(Default::default()));
+                let (w, h, path) = spawn_at(b, &dir, o, Hooks::default());
+                h.write(meta(), |tx: &mut Tx<'_>| {
+                    tx.sql().execute_batch(
+                        "create table plain (n integer primary key, v text) without rowid",
+                    )?;
+                    tx.sql()
+                        .execute("insert into t (v, tx) values (0, ?1)", [tx.id()])?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+                let before = count(&path, "select count(*) from tx");
+                let written = h
+                    .write(meta(), |tx: &mut Tx<'_>| {
+                        tx.sql()
+                            .execute("insert into plain (n, v) values (1, 'a')", [])?;
+                        // a bookkeeping table too (its rows are not named on the bus)
+                        tx.sql().execute(
+                            "insert into entity_hist (n, ver, tx_from, tx_to) values (1, 1, 1, 1)",
+                            [],
+                        )?;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(count(&path, "select count(*) from plain"), 1);
+                assert_eq!(count(&path, "select count(*) from entity_hist"), 1);
+                assert_eq!(count(&path, "select count(*) from tx"), before + 1);
+                assert_eq!(written.tx, before + 1, "its own version");
+                // a write that changes no row: no version
+                let nothing = h.write(meta(), |_tx: &mut Tx<'_>| Ok(())).await.unwrap();
+                assert_eq!(count(&path, "select count(*) from tx"), before + 1);
+                assert_eq!(nothing.tx, before + 1, "the head");
+                stop(w).await;
+            })
+        })
+        .unwrap();
     }
 
     #[test]

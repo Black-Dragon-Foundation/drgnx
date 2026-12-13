@@ -31,8 +31,10 @@ journal (`streams/events` after the version it knows).
 
 The graph writer reads what a write changed from SQLite's update hook on its own connection, so no writer names rows by
 hand: entities by id, every other row as `row:<table>:<rowid>`. A write that touched over 2,000 rows names none; the
-store is registered at the new version and every subscriber resyncs once. A write with no `req` that changed no row is
-no version: the writer rolls back its savepoint, its `tx` row too, publishes nothing, and answers the store's head. (A
+store is registered at the new version and every subscriber resyncs once. Whether a write changed a row is SQLite's own
+count of changes (`total_changes`), not the hook: the hook does not report a table `WITHOUT ROWID`, and a bookkeeping
+table (`entity_vec`, `entity_hist`) names no row on the bus, but a write that changed only those is a write and is
+committed. A write with no `req` that changed no row is no version: the writer rolls back its savepoint, its `tx` row too, publishes nothing, and answers the store's head. (A
 start task that wrote nothing used to put an empty change on the bus, which a new subscriber read as a move.) A keyed
 write keeps its `tx` row, because a repeat replays the answer stored there, so it is a version with no ids.
 
