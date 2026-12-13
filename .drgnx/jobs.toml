@@ -90,6 +90,9 @@ uses = [
 steps = [["sh", "-c", 'sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml" && CARGO_HOME="$0" CARGO_NET_OFFLINE=true exec bash test/packs/hub-grammars.sh "$1" "$2"', "{art:deps-cargo}", "{build}", "{art:grammar-sources}"]]
 keep = { from = ".", paths = ["**"] }
 class = "io-heavy"
+# the script's last step loads each grammar in the parse worker's sandbox, which a runner's container allows only with its
+# `sandbox` feature (the switch's proof 10: "bwrap: Can't mount devpts on /dev/pts")
+features = ["sandbox"]
 # the script builds the hub (`cargo run -p ratatoskr -- packs sync`): that is a compile of the whole hub, so it has the
 # stages' sccache, the tarballs the build script reads and their memory, not a cold build in 4 GiB
 caches = ["sccache"]

@@ -246,6 +246,11 @@ and no `cores`: the runner sizes them from their own runs. Two pipelines: `quick
 stage to one of your machines goes in your overlay (`ratatoskr jobs pack show` marks what the overlay adds or replaces).
 Run it with `ratatoskr jobs check WORKTREE quick` ([jobs](jobs.md)).
 
+An artifact asks for runner features with `features`, as a stage does. The `hub-grammars` artifact asks for `sandbox`: its
+script loads each grammar in the parse worker's sandbox, which a runner's container allows only with that feature. A runner
+without the feature refuses the build with a typed reason that names the command to grant it
+(`ratatoskr runner feature NAME sandbox on --project PROJECT`).
+
 ## Fetch artifacts and networked stages
 
 A pack entry may reach the network in two ways. Both need `hosts`, a list of allowed targets (`name:port`).
