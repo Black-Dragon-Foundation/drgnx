@@ -616,7 +616,7 @@ fn ok_memory(m: &str) -> bool {
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum Feature {
-    /// `--security-opt=unmask=ALL`: bwrap and other namespace sandboxes run inside the job.
+    /// [`SANDBOX_ARGS`]: bwrap and other namespace sandboxes run inside the job.
     Sandbox,
     /// `--device=/dev/udmabuf`.
     Udmabuf,
