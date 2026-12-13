@@ -1110,7 +1110,8 @@ does not parse.
 | `telemetry-watch` / `telemetry-unwatch` | hub → runner | a viewer's stream: its id, the level (`runner`, `slot`, `reservation`, `job`), the ids (none: all) and the rate asked, ms; the viewer under an id is gone |
 | `telemetry` | runner → hub | a batch for stream ID: the rate the runner settled on, the samples (`{at_ms, level, id, values}`) and the markers (`{at_ms, id, kind, detail}`) since the last batch, batched per 16 ms |
 | `telemetry-range` / `telemetry-ranged` | hub → runner / back | the stored history of a level between two epoch-ms times in `step_ms` points (0: as stored); the series (`{level, id, metric, points[{t, min, max, mean, last}]}`) and the markers |
-| `ping` / `pong` | both | every 10 s: `ping` has the sender's clock (`at`, s; `ms`, ms), `pong` echoes both and adds the answerer's `now_ms`, from which the hub reads the runner's clock |
+| `room` | runner → hub | once for each crossing: the headroom of the runner's machine read reached what its largest refused offer needed (`refuse` with `no-room`), with no attempt of ours ended there; the hub offers the jobs it held off this runner for room again (`serve::room`) |
+| `ping` / `pong` | both | every 10 s: `ping` has the sender's clock (`at`, s; `ms`, ms), `pong` echoes both and adds the answerer's `now_ms`, from which the hub reads the runner's clock; `slow` names its oldest call in flight; `watch` says why it has no file watches (absent: it has them) |
 | `bye` | both | a clean end: an EOF without it is `link-lost` |
 
 **A key's value** (`KeyValue`, a `secrecy::SecretString`) has no `Clone`, and its `Debug` shows `<redacted>`.
@@ -1184,7 +1185,22 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
   own queue, in order, and the owner hands it on when the call ends. Frames for other attempts, and pings, go on.
 - **A full class refuses at once.** The owner turns the refusal into the frame's normal answer (an offer's `refuse`, a
   start's setup failure), never a wait. A periodic call (`ready`, telemetry, the pump, the watchdog) is skipped while
-  one of its own runs.
+  one of its own runs. The pump is not periodic: the loop runs its tick after every event, and a call's end
+  is an event, so a pass set off by its own end would never rest (40k wakes a second with one job, proof run 10i).
+  Each live attempt's folder has an inotify watch (`serve::watch`, added when the attempt is live, removed when it
+  leaves); a thread tells the loop which attempts' folders changed (`Event::Changed`), and a pass takes exactly those
+  attempts. A pass also takes an attempt when what it reads of the loop's own memory changed (the hub attached or
+  acknowledged, the attempt started, a key waits), when the last pass stopped at its chunk cap, and once a second for a
+  test frame or a key that waits (no file says a second has passed). A unit that ends with no result written is
+  announced by its slice's `cgroup.events` (the kernel writes it when `populated` changes): a pass finds the slice of a
+  started attempt and the loop watches that file in the same inotify set (`Event::UnitChanged`); the attempt's next pass
+  asks the platform whether the unit is up, and writes `infra: killed` when it is not. An attempt with no such file
+  (a platform with no cgroup) asks at each pass its folder's change makes. There is no 2 s look of the units.
+  Where the OS gives no file watch (the limit of watches or descriptors) the pump takes every attempt, at most once a
+  `TICK`; that is loud: one error line in `serve`'s log, `watch` in each `pong` (the reason), one WARN of the hub, and
+  `runner list` shows "file watches unavailable: REASON; pump falls back to a 100 ms look". Test:
+  `serve::loop_tests::a_live_attempt_takes_a_pump_pass_only_when_its_folder_changes` (no pass over 30 events with no
+  change, one pass for one log write, `finished` for the result).
 - **Owner updates first.** A control that changes the owner's view (a pause, a weight, an IO cap, the island) sets it
   at once and sets it back when the call fails.
 - **A stuck call shows.** Each `pong` names the oldest call in flight (`slow`: its label, its attempt, its age); the

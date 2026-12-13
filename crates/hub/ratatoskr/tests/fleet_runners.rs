@@ -294,9 +294,15 @@ async fn drive_at<T>(
                     runner,
                     mut skew,
                     slow,
+                    watch,
                 } => {
                     skew.ms -= offset as i64 * 1000;
-                    LinkEvent::Clock { runner, skew, slow }
+                    LinkEvent::Clock {
+                        runner,
+                        skew,
+                        slow,
+                        watch,
+                    }
                 }
                 ev => ev,
             };

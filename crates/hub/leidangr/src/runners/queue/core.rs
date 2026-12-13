@@ -377,6 +377,7 @@ impl Core {
                     age_ms: s.age_ms,
                 }
             }),
+            watch: r.watch.clone(),
         })
     }
 

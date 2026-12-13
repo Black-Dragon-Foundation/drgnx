@@ -407,6 +407,11 @@ impl<W: Write + 'static> Serve<W> {
                     self.p12_waiting = true;
                     self.p12_cores = self.p12_cores.max(cores_min);
                 }
+                // the hub holds the job off this runner until room comes back: the `room` frame says so when the headroom of
+                // the next machine reads reaches what it needs
+                if let Some(forseti::WaitReason::NoRoom { need_mib, free_mib }) = &no.reason {
+                    self.room.refused(self.free_seen, *free_mib, *need_mib);
+                }
                 // once per wait: the offer comes again until it is admitted
                 if self.waited.insert(r.job.clone()) {
                     self.mark(&r.job, "waited", &no.why);

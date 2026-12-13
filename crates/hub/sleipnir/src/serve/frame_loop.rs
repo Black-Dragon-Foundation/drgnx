@@ -151,6 +151,12 @@ fn run_with<R: Read + Send + 'static>(
                     return 0;
                 }
             }
+            // the OS says attempts' folders changed: the next pump pass reads exactly them
+            Ok(Event::Changed(keys)) => s.dirty.extend(keys),
+            Ok(Event::UnitChanged(keys)) => {
+                s.dirty.extend(keys.iter().cloned());
+                s.unit_dirty.extend(keys);
+            }
             Ok(Event::Cleaned) => s.cleaned(b2),
             Ok(Event::Freeing { step, bytes }) => s.freeing(step, bytes),
             // an end without `bye` is the hub's link-lost; the attempts run on in their units

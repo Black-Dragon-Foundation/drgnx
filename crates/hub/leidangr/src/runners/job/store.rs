@@ -1216,6 +1216,12 @@ impl Store {
             if let Some(n) = attempt_of(&phase) {
                 j.attempt = n;
             }
+            // an offer its runner refused with a wait was no start: the next placing takes the same number again
+            if matches!(ev, Event::Requeued(super::Requeue::Waited))
+                && let Some(n) = attempt_of(&j.phase)
+            {
+                j.attempt = j.attempt.min(n.saturating_sub(1));
+            }
             // what a job placed here holds is the placing's, kept with its phase
             if let Event::Placed { room, .. } = &ev {
                 j.room = *room;

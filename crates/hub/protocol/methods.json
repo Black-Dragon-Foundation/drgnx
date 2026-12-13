@@ -43383,6 +43383,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -44088,6 +44095,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -44660,6 +44674,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -45842,6 +45863,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -46618,6 +46646,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -47614,6 +47649,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -48534,6 +48576,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -49106,6 +49155,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [

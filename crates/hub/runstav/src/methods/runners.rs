@@ -362,6 +362,10 @@ pub struct LinkHealth {
     /// answers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slow: Option<SlowCall>,
+    /// Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every
+    /// 100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<String>,
 }
 
 /// `runners/list`'s answer.

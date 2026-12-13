@@ -439,3 +439,106 @@ fn a_cancelled_import_answers_imported_so_the_hub_ends_the_copy() {
     })
     .unwrap();
 }
+
+/// A ping and its pong: the loop has handled every frame sent before, and the events of its own threads that came
+/// before the pong.
+fn barrier(b: &saman::Blocking, hub: &Hub, n: u64) {
+    hub.send(&ping(n));
+    hub.next(b, "a pong", pong(n));
+}
+
+/// The pump passes of the loop on ROOT once they stop coming: a pass is started by an event, so after a few round trips
+/// the count holds still. Bounded; a loop that never rests fails here.
+fn settled(b: &saman::Blocking, hub: &Hub, root: &Path, n: &mut u64) -> u64 {
+    let mut last = super::passes_of(root);
+    let mut still = 0;
+    for _ in 0..200 {
+        *n += 1;
+        barrier(b, hub, *n);
+        let now = super::passes_of(root);
+        still = if now == last { still + 1 } else { 0 };
+        last = now;
+        if still == 3 {
+            return last;
+        }
+    }
+    panic!("the pump never rests: {last} passes and still counting");
+}
+
+/// [D] (hub isolation, item 19; proof run 10i: a pass's own end started the next pass, 40k wakes a second with one
+/// job) With the real loop and one running attempt: no pump pass starts while nothing changes (the loop takes many
+/// events, `ping`s, meanwhile), one starts when its log grows and sends the new bytes, and its result ends it with the
+/// `finished` frame.
+#[test]
+fn a_live_attempt_takes_a_pump_pass_only_when_its_folder_changes() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let runtime = d.path().join("run");
+        eitri::fs::create_dir_all(b, &runtime).unwrap();
+        // the attempt runs on: its log has one line and it has no result
+        let fake = Fake {
+            ends: false,
+            ..Fake::new(runtime)
+        };
+        let (calls, root) = (fake.calls.clone(), cfg(d.path()).root);
+        let hub = start(d.path(), fake);
+        hub.hello();
+        hub.next(b, "the hello-ok", |f| {
+            matches!(f, Frame::HelloOk { .. }).then_some(())
+        });
+        hub.send(&offer("j1"));
+        let grant = hub.next(b, "the admit", |f| match f {
+            Frame::Admit { grant, .. } => Some(*grant),
+            _ => None,
+        });
+        hub.send(&Frame::Start {
+            r: r("j1"),
+            image: Some("img".into()),
+            env: vec![],
+            net_hosts: vec![],
+            net: vec![],
+            pins: vec![],
+            parser: String::new(),
+        });
+        let first = hub.next(b, "the first log chunk", |f| match f {
+            Frame::Log { offset, bytes, .. } => Some((*offset, bytes.clone())),
+            _ => None,
+        });
+        assert_eq!(first, (0, b"hello from the fake\n".to_vec()));
+        let mut n = 0;
+        let rest = settled(b, &hub, &root, &mut n);
+        // many events, nothing changed: no pass
+        for _ in 0..30 {
+            n += 1;
+            barrier(b, &hub, n);
+        }
+        assert_eq!(
+            super::passes_of(&root),
+            rest,
+            "a pass started with no change to read"
+        );
+        // one line written: one pass, which sends it
+        let dir = saman::lock(&calls).dirs[0].clone();
+        let mut f = eitri::open_append(b, &dir.join(attempts::LOG), None).unwrap();
+        io::Write::write_all(&mut f, b"second line\n").unwrap();
+        drop(f);
+        let second = hub.next(b, "the second log chunk", |f| match f {
+            Frame::Log { offset, bytes, .. } => Some((*offset, bytes.clone())),
+            _ => None,
+        });
+        assert_eq!(second, (20, b"second line\n".to_vec()));
+        assert_eq!(
+            settled(b, &hub, &root, &mut n),
+            rest + 1,
+            "one write is one pass"
+        );
+        // its result is its end
+        let fake_result = Fake::new(d.path().join("run")).passing(1, grant);
+        fake_result.write(b, &dir).unwrap();
+        hub.next(b, "the finished frame", |f| {
+            matches!(f, Frame::Finished { .. }).then_some(())
+        });
+        hub.close(b);
+    })
+    .unwrap();
+}

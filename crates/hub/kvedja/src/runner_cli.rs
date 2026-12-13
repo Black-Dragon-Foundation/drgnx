@@ -771,6 +771,15 @@ fn slow_line(link: &Value) -> Option<String> {
     Some(format!("  serve's `{label}`{attempt} runs for {age_s} s"))
 }
 
+/// Why the runner's `serve` has no file watches (it then looks at its attempts every 100 ms, which costs CPU), in the
+/// words of the health warning. None when the link shows none.
+fn watch_line(link: &Value) -> Option<String> {
+    let why = link["watch"].as_str()?;
+    Some(format!(
+        "  file watches unavailable: {why}; pump falls back to a 100 ms look"
+    ))
+}
+
 /// [`format_list`] at NOW (seconds since the epoch): a runner with a link also says how long ago it was heard.
 pub fn format_list_at(list: &Value, now: u64) -> String {
     let runners = list["runners"].as_array().cloned().unwrap_or_default();
@@ -819,6 +828,12 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
         if let Some(l) = slow_line(&r["link"]) {
             out.push_str(&l.chars().take(WIDTH).collect::<String>());
             out.push('\n');
+        }
+        if let Some(l) = watch_line(&r["link"]) {
+            for l in wrap(l.trim_start(), 2) {
+                out.push_str(&l);
+                out.push('\n');
+            }
         }
         if !ready {
             for l in wrap(&state, 2) {
@@ -1487,6 +1502,23 @@ mod tests {
         assert!(text.lines().all(|l| l.chars().count() <= WIDTH), "{text}");
         let text = format_list_at(&json!({"runners": [runner("desktop", "ready")]}), 50_005);
         assert!(!text.contains("runs for"), "{text}");
+    }
+
+    /// Pattern D (hub isolation, item 19): a runner whose `serve` has no file watches says so, why, and what it does
+    /// instead, in at most 60 columns; a link with watches says nothing of it.
+    #[test]
+    fn runner_list_shows_missing_file_watches() {
+        let mut r = runner("desktop", "ready");
+        r["link"] = json!({"ping_ms": 24, "skew_ms": 0, "skew_within_ms": 12, "heard_at": 50_004,
+                           "watch": "inotify_init1: Too many open files"});
+        let text = format_list_at(&json!({"runners": [r]}), 50_005);
+        assert!(text.contains("file watches unavailable"), "{text}");
+        // the reason is wrapped to the list's width
+        assert!(text.contains("Too many open"), "{text}");
+        assert!(text.contains("100 ms look"), "{text}");
+        assert!(text.lines().all(|l| l.chars().count() <= WIDTH), "{text}");
+        let text = format_list_at(&json!({"runners": [runner("desktop", "ready")]}), 50_005);
+        assert!(!text.contains("file watches"), "{text}");
     }
 
     /// Pattern D: the list is the design's columns, in at most 60 columns, a runner that is out of rotation says why.

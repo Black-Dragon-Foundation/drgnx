@@ -206,6 +206,7 @@ impl Link {
                         ms,
                         now_ms: 0,
                         slow: None,
+                        watch: None,
                     }));
                 }
                 if tx.send(f).is_err() {

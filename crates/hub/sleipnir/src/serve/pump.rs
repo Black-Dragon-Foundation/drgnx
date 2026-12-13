@@ -19,6 +19,11 @@ use forseti::classify::infra;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+/// Whether a pump pass may start, SINCE_LAST after the last one started (none: it has not run): once a `TICK` at most.
+fn pump_due(since_last: Option<std::time::Duration>) -> bool {
+    since_last.is_none_or(|d| d >= super::TICK)
+}
+
 /// One attempt as a pump pass takes it.
 struct PumpIn {
     key: AttemptKey,
@@ -31,6 +36,11 @@ struct PumpIn {
     /// When its log was first read ([`outbox::Stamps`]).
     stamps: outbox::Stamps,
     tests: testfeed::Attempt,
+    /// Whether to ask the platform if its unit is up: its unit's `cgroup.events` changed, or no word of the unit is
+    /// watched (so any change of its folder is the only word there is).
+    check_unit: bool,
+    /// Its unit's `cgroup.events` is watched already.
+    unit_watched: bool,
 }
 
 /// What a pump pass read of one attempt.
@@ -47,6 +57,13 @@ struct PumpOut {
     ended: bool,
     /// Its log is all sent and it has its result.
     finished: bool,
+    /// The pass stopped at its chunk cap with log left: the next pass is owed, whatever the folder says.
+    more: bool,
+    /// A test frame waits for its one-a-second spacing.
+    pending: bool,
+    /// The unit's cgroup folder, found by a pass for an attempt whose unit was not watched yet: the owner watches its
+    /// `cgroup.events`.
+    cgroup: Option<PathBuf>,
 }
 
 /// What an attempt's end made ([`Ctx::finish`]): its result, its `committed` frame and what it gives back.
@@ -113,10 +130,13 @@ fn key_uses(b: &saman::Blocking, dir: &Path, r: &JobRef) -> Vec<Frame> {
 
 impl Ctx {
     /// One attempt's part of a pump pass: a unit that ended without job-exec's result (killed from outside) gets one
-    /// (CHECK_UNIT: the units are looked at this pass), and once the hub attached, what its log has past the offset.
-    fn pump_one(&self, b: &saman::Blocking, mut p: PumpIn, check_unit: bool) -> PumpOut {
+    /// (when `p.check_unit`), and once the hub attached, what its log has past the offset.
+    fn pump_one(&self, b: &saman::Blocking, mut p: PumpIn) -> PumpOut {
         let (dir, meta) = (&p.dir, &p.meta);
-        if check_unit && meta.started.is_some() && !eitri::fs::present(b, dir.join(RESULT)) {
+        let cgroup = (meta.started.is_some() && !p.unit_watched)
+            .then(|| self.platform.job_cgroup(b, &meta.r.job))
+            .flatten();
+        if p.check_unit && meta.started.is_some() && !eitri::fs::present(b, dir.join(RESULT)) {
             let up = meta
                 .unit
                 .as_deref()
@@ -141,6 +161,9 @@ impl Ctx {
             tests: testfeed::Attempt::default(),
             ended,
             finished: false,
+            more: false,
+            pending: false,
+            cgroup,
         };
         let Some(mut offset) = p.offset else {
             out.tests = p.tests;
@@ -194,8 +217,10 @@ impl Ctx {
         }
         out.offset = Some(offset);
         out.finished = ended && at_end;
+        out.more = sent >= CHUNKS_PER_TICK;
         let more = p.tests.frames(b, feed, dir, &meta.r, out.finished);
         out.frames.extend(more);
+        out.pending = p.tests.pending();
         out.tests = p.tests;
         out.stamps = p.stamps;
         out
@@ -307,24 +332,129 @@ impl Ctx {
 }
 
 impl<W: Write + 'static> Serve<W> {
-    /// One pump pass over every attempt no call holds, on its class (one pass at a time); CHECK_UNIT: the units are
-    /// looked at this pass. The owner sends what it read ([`Serve::pumped`]).
+    /// Keeps the folder watches ([`super::watch`]) as the live attempts are, and takes each attempt a pass should read:
+    /// one whose watch is new, whose memory the pass reads changed (the hub attached or acknowledged, it started, keys
+    /// wait), or whose test frame was waiting for its second. Runs at every tick (an event); it reads no file.
+    pub(super) fn watch_sync(&mut self) {
+        if self.events.is_none() || self.watch_off.is_some() {
+            return;
+        }
+        if self.watch.is_none() {
+            let Some(events) = self.events.clone() else {
+                return;
+            };
+            match super::watch::Watch::new(&self.cfg.root, events) {
+                Ok(w) => self.watch = Some(w),
+                Err(e) => {
+                    // no OS word of a change here: the pump falls back to a pass a `TICK`, taking every attempt. Not
+                    // silent: one error line here, and the reason goes to the hub in each `pong` (`runner list`)
+                    annall::eline!(
+                        "sleipnir serve: no file watches ({e}): the pump looks at every attempt every {} ms",
+                        super::TICK.as_millis()
+                    );
+                    self.watch_off = Some(e.to_string());
+                    return;
+                }
+            }
+        }
+        let Some(w) = self.watch.as_mut() else {
+            return;
+        };
+        // an attempt that left ends its watch, in the tick that sees it gone
+        for key in w.watched() {
+            if !self.live.contains_key(&key) {
+                w.remove(&key);
+                self.dirty.remove(&key);
+                self.unit_dirty.remove(&key);
+                self.retest.remove(&key);
+            }
+        }
+        let mut failed = None;
+        for (key, l) in self.live.iter_mut() {
+            if !w.has(key) {
+                if let Err(e) = w.add(key.clone(), &l.dir) {
+                    annall::eline!(
+                        "sleipnir serve: no file watch of {}'s folder ({e}): the pump looks at every attempt every {} ms",
+                        key.0,
+                        super::TICK.as_millis()
+                    );
+                    failed = Some(format!("{}'s folder: {e}", key.0));
+                    break;
+                }
+                self.dirty.insert(key.clone());
+            }
+            let seen = (l.pump, l.acked, l.meta.started.is_some(), l.keys.len());
+            if seen != l.seen {
+                l.seen = seen;
+                self.dirty.insert(key.clone());
+            }
+        }
+        if failed.is_some() {
+            // a folder that cannot be watched (the user's watch budget) leaves the pump without its word: every attempt
+            // is looked at every tick, as where the OS has no watch
+            self.watch = None;
+            self.watch_off = failed;
+            return;
+        }
+        // a test frame waits for its one-a-second spacing, which no file says: taken again once the second is out
+        let due: Vec<AttemptKey> = self
+            .retest
+            .iter()
+            .filter(|(_, due)| due.passed(super::Instant::now()))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in due {
+            self.retest.remove(&key);
+            self.dirty.insert(key);
+        }
+    }
+
+    /// One pump pass over the attempts no call holds that need one, on its class (one pass at a time); CHECK_UNIT: the
+    /// units are looked at this pass. The owner sends what it read ([`Serve::pumped`]).
+    ///
+    /// Where the OS reports a folder's changes ([`super::watch`]) a pass takes only the attempts that changed (`dirty`);
+    /// a pass's own end is an event, and a pass that its end set off is a loop that never rests (proof run 10i: 40k wakes
+    /// a second with one job). Where it reports nothing (no inotify) every attempt is taken, at most once a `TICK`: no
+    /// event can say that a log grew there.
     pub(super) fn pump(&mut self, _b: &saman::Blocking, check_unit: bool) -> Next {
         if self.running("pump") {
+            return Next::Go;
+        }
+        let live_loop = self.events.is_some();
+        let watched = self.watch.is_some();
+        if live_loop && !watched && !pump_due(self.last_pump.map(|t| t.elapsed())) {
             return Next::Go;
         }
         let keys: Vec<AttemptKey> = self
             .live
             .keys()
             .filter(|k| !self.busy(k))
+            .filter(|k| !live_loop || super::watch::takes_pass(watched, self.dirty.contains(*k)))
             .cloned()
             .collect();
         if keys.is_empty() {
             return Next::Go;
         }
+        for k in &keys {
+            self.dirty.remove(k);
+        }
+        #[cfg(test)]
+        super::count_pass(&self.cfg.root);
+        if live_loop && !watched {
+            self.last_pump = Some(super::Instant::now());
+        }
         let ins: Vec<PumpIn> = keys
             .into_iter()
             .filter_map(|key| {
+                let unit_watched = self.watch.as_ref().is_some_and(|w| w.has_unit(&key));
+                // the 2 s look stays only where nothing watches: the loop has no folder watch (or no live loop at all);
+                // with the watches, a unit is asked after when its own word came, or when none is watched for it (the
+                // folder's change is then the only word, as for an attempt on a platform with no cgroup)
+                let check_unit = if watched {
+                    self.unit_dirty.remove(&key) || !unit_watched
+                } else {
+                    check_unit
+                };
                 let l = self.live.get_mut(&key)?;
                 Some(PumpIn {
                     dir: l.dir.clone(),
@@ -333,6 +463,8 @@ impl<W: Write + 'static> Serve<W> {
                     acked: l.acked,
                     stamps: std::mem::take(&mut l.stamps),
                     tests: std::mem::take(&mut l.tests),
+                    check_unit,
+                    unit_watched,
                     key,
                 })
             })
@@ -344,7 +476,7 @@ impl<W: Write + 'static> Serve<W> {
             None,
             move |b| {
                 ins.into_iter()
-                    .map(|p| ctx.pump_one(b, p, check_unit))
+                    .map(|p| ctx.pump_one(b, p))
                     .collect::<Vec<PumpOut>>()
             },
             |s, b, done| match done {
@@ -368,6 +500,32 @@ impl<W: Write + 'static> Serve<W> {
             };
             l.tests = o.tests;
             l.stamps = o.stamps;
+            // the unit's folder is known now: its `cgroup.events` is the word that it ended. The unit may have ended
+            // before the watch, so one look follows the watch.
+            if let (Some(cg), Some(w)) = (&o.cgroup, self.watch.as_mut())
+                && !w.has_unit(&o.key)
+            {
+                match w.add_unit(o.key.clone(), &cg.join("cgroup.events")) {
+                    Ok(()) => {
+                        self.unit_dirty.insert(o.key.clone());
+                        self.dirty.insert(o.key.clone());
+                    }
+                    Err(e) => annall::eline!(
+                        "sleipnir serve: no watch of {}'s unit ({e}): its end is read at its folder's changes",
+                        o.key.0
+                    ),
+                }
+            }
+            // what this pass left to do is its own word that a pass is owed (no file need change): log past the chunk
+            // cap now; a test frame or a key waiting for the job's helper at the next second
+            if o.more {
+                self.dirty.insert(o.key.clone());
+            }
+            if o.pending || !l.keys.is_empty() {
+                self.retest.entry(o.key.clone()).or_insert_with(|| {
+                    stund::Deadline::after(super::Instant::now(), testfeed::EVERY)
+                });
+            }
             if o.ended {
                 // the job read its slot for the last time: the slot may move
                 l.slot_held = None;
@@ -377,6 +535,8 @@ impl<W: Write + 'static> Serve<W> {
                 continue;
             }
             l.pump = o.offset;
+            // the pass moved the offset itself: that is not a change for the next pass to read (the hub's attach is)
+            l.seen.0 = l.pump;
             let keys = !l.keys.is_empty();
             if o.frames.iter().any(|f| self.send(f) == Next::Stop) {
                 return Next::Stop;
@@ -416,8 +576,12 @@ impl<W: Write + 'static> Serve<W> {
             move |s, b, done| match done {
                 Ok(f) => s.finished(b, &k, f),
                 Err(e) => {
-                    // the next pump finds it at its end again and tries once more
+                    // the next pump finds it at its end again and tries once more: in a second (a pass of its own at once
+                    // would try again for as long as it fails)
                     annall::eline!("sleipnir serve: {}'s end: {e}", k.0);
+                    s.retest.entry(k.clone()).or_insert_with(|| {
+                        stund::Deadline::after(super::Instant::now(), testfeed::EVERY)
+                    });
                     Next::Go
                 }
             },
@@ -503,5 +667,25 @@ impl<W: Write + 'static> Serve<W> {
             }
         }
         Next::Go
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// [D] (proof run 10i: `serve` with one job woke 40k times a second) The loop runs `tick` after every event and a pump
+    /// pass's end is an event, so a pass that may start at once after the last one makes a loop that never rests. A pass
+    /// starts when none has run, or a `TICK` after the last one started, never sooner.
+    #[test]
+    fn a_pump_pass_starts_once_a_tick_at_most() {
+        assert!(pump_due(None));
+        assert!(!pump_due(Some(Duration::ZERO)));
+        assert!(!pump_due(Some(
+            super::super::TICK - Duration::from_millis(1)
+        )));
+        assert!(pump_due(Some(super::super::TICK)));
+        assert!(pump_due(Some(Duration::from_secs(5))));
     }
 }
