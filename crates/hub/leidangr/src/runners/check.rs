@@ -611,6 +611,9 @@ fn artifact(
     spec.derived.expand = true;
     spec.derived.env = pairs_of(&canon, "env");
     spec.derived.io_heavy = e.class == Class::IoHeavy;
+    // the features the build needs on its machine, as a stage's job has them: placement refuses a machine without them
+    // with a typed reason, and the runner's container takes what each feature allows
+    spec.features = strs(&canon, "features");
     if let Some((min, max)) = int_pair(&canon, "mem") {
         spec.mem_mib = Range { min, max };
     }
