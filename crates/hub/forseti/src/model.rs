@@ -595,6 +595,9 @@ pub enum WaitReason {
         need_mib: u64,
         free_mib: i64,
     },
+    /// Its runner's memory ladder stops admissions (it is at `tight` or above). Held off that runner like
+    /// [`WaitReason::NoRoom`] until its `room` frame says the stop is over; the health canary is never refused for it.
+    LadderStop,
     HeadProtection(JobId),
     State {
         dir: PathBuf,

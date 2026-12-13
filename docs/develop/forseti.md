@@ -348,8 +348,9 @@ and reads the PSI files every second.
 - **The ladder** is `ladder::step(&LadderIn) -> StepOut` (pure; `serve` and `LocalRunner` both call it, each keeping its
   own `Ladder` state). The levels are normal, tight, pressure and danger. Each signal (`trigger::Signal`: `mem-available`,
   `mem-fall`, `psi-full`, `psi-some`, `app-psi`) has a trigger (bar, window, `for`, highest level, own `settle`) that is a
-  setting per machine; a fact must hold for `FACT_FOR_S` before it counts. At tight and above the machine stops admitting;
-  at pressure and above its pool shrinks to its floor (`StepOut::stop_admitting`, `shrink_pool`). The ladder then does
+  setting per machine; a fact must hold for `FACT_FOR_S` before it counts. At tight and above the machine stops admitting,
+  but only while `MemAvailable` is under the floor plus `TIGHT_HEADROOM_MIB`: pressure alone, with memory to spare, never
+  stops an offer (it may still order a victim); at pressure and above its pool shrinks to its floor (`StepOut::stop_admitting`, `shrink_pool`). The ladder then does
   *one* step and waits: a dedicated machine first pauses one unpaused long build, then evicts one job (`ladder::victim`: a
   job must free `free-share` of the deficit; then the job above its reservation, the lowest priority, the most growth,
   the fewest earlier evictions, the least wall time, the newest start); a workstation kills one. The wait is `settle`

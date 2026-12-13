@@ -7,6 +7,17 @@ use super::*;
 
 /// Job x1 offered to r1, which has no room for it at step 1; the ticks after offer nothing. The attempt it was offered as.
 fn no_room_refused(q: &Queue) -> u32 {
+    refused_for(
+        q,
+        forseti::WaitReason::NoRoom {
+            need_mib: 22528,
+            free_mib: 22468,
+        },
+    )
+}
+
+/// Job x1 offered to r1, which refuses it for REASON at step 1; the ticks after offer nothing.
+fn refused_for(q: &Queue, reason: forseti::WaitReason) -> u32 {
     q.submit_on_owner(job("x1", Priority::P3, 64), 100);
     assert_eq!(placed(q, 100).as_deref(), Some("r1"));
     let r = current(q, "x1");
@@ -16,11 +27,8 @@ fn no_room_refused(q: &Queue) -> u32 {
         "r1",
         Frame::Refuse {
             r,
-            why: "NoRoom".into(),
-            reason: Some(forseti::WaitReason::NoRoom {
-                need_mib: 22528,
-                free_mib: 22468,
-            }),
+            why: "refused".into(),
+            reason: Some(reason),
         },
         101,
     );
@@ -29,10 +37,40 @@ fn no_room_refused(q: &Queue) -> u32 {
         assert_eq!(
             placed(q, now),
             None,
-            "{now}: no offer while the runner has no room"
+            "{now}: no offer while the runner refuses it"
         );
     }
     attempt
+}
+
+// [D] pure (proof run 10j2: a runner whose ladder stopped admissions was offered every job many times a second) A
+// refusal for the memory ladder's stop holds the job off the runner, takes no attempt number, and ends with the
+// runner's `room` frame, which it sends when the stop is over.
+#[test]
+fn a_ladder_stop_refusal_holds_the_job_off_the_runner_until_its_room_frame() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let first = refused_for(&q, forseti::WaitReason::LadderStop);
+            frame(&q, "r1", Frame::Room { free_mib: 8000 }, 106);
+            ready(&q, "r1", 8000, &[], &[], 107);
+            assert_eq!(
+                placed(&q, 107).as_deref(),
+                Some("r1"),
+                "offered again after its `room`"
+            );
+            assert_eq!(
+                current(&q, "x1").attempt,
+                first,
+                "the stop's refusal was no attempt"
+            );
+        })
+    })
+    .unwrap();
 }
 
 // [D] pure: a `NoRoom` refusal holds the job off the runner until an attempt there finishes (its memory is freed)

@@ -71,12 +71,14 @@ pub fn stop(b: &saman::Blocking, slice: &str) -> villa::Result<()> {
     run::systemctl_ok(b, &["stop", "--no-block", slice]).map(|_| ())
 }
 
-/// A job slice's memory properties from its grant (design §3 #3): `MemoryHigh` throttles at RESERVE plus a fifth (at
-/// most the cap), `MemoryMax` kills at CAP; MiB each.
-pub fn job_props(reserve_mib: u64, cap_mib: u64) -> [(&'static str, String); 2] {
-    let high = (reserve_mib * 6 / 5).min(cap_mib);
+/// A job slice's memory properties from its grant (design §3 #3): `MemoryMax` kills at CAP (MiB); `MemoryHigh` is off.
+/// A job never sits throttled below its cap (proof run 10j2: the slice stood at its `MemoryHigh`, a fifth over the
+/// reservation, with anon memory only and no swap, so the kernel throttled it for good: it never reached `memory.max`, never
+/// ended, and its pressure stopped the whole runner). A job that needs more than its cap gets the kernel's own end, which
+/// the job's verdict reads as `oom` (a larger requeue); one that uses more than it reserved is the ladder's to weigh.
+pub fn job_props(cap_mib: u64) -> [(&'static str, String); 2] {
     [
-        ("MemoryHigh", format!("{high}M")),
+        ("MemoryHigh", "infinity".to_string()),
         ("MemoryMax", format!("{cap_mib}M")),
     ]
 }
@@ -293,20 +295,16 @@ pub fn island_on(
 mod tests {
     use super::*;
 
-    /// [D] pure (design §3 #3): a runner job's slice throttles at its reservation plus a fifth and is killed at its cap
+    /// [D] pure (design §3 #3; proof run 10j2: a job stood throttled at `MemoryHigh` for good, with anon memory only) A
+    /// runner job's slice is killed at its cap and never throttled below it: `MemoryHigh` is off, whatever the job reserved.
     #[test]
-    fn a_job_slice_gets_high_at_reserve_and_max_at_cap() {
+    fn a_job_slice_has_max_at_cap_and_no_high_below_it() {
         assert_eq!(
-            job_props(4096, 6144),
+            job_props(6144),
             [
-                ("MemoryHigh", "4915M".to_string()),
+                ("MemoryHigh", "infinity".to_string()),
                 ("MemoryMax", "6144M".to_string())
             ]
-        );
-        // a reservation above the cap throttles at the cap
-        assert_eq!(
-            job_props(8192, 6144)[0],
-            ("MemoryHigh", "6144M".to_string())
         );
     }
 

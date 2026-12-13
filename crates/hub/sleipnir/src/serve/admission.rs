@@ -124,8 +124,14 @@ impl Ctx {
                 format!("every build folder of its `{output}` output is held by running jobs");
             return refuse(o.r, why, Some(forseti::WaitReason::OutputBusy { output }));
         }
-        if o.stop {
-            return refuse(o.r, "the runner's memory ladder stops admissions", None);
+        // the hub's health canary is never refused for it: its end is the runner's proof, and the runner frozen by one job
+        // could never prove itself (proof run 10j2)
+        if o.stop && o.spec.kind != forseti::Kind::Canary {
+            return refuse(
+                o.r,
+                "the runner's memory ladder stops admissions",
+                Some(forseti::WaitReason::LadderStop),
+            );
         }
         // below the evict floor the guard runs first
         if o.check_disk
@@ -387,7 +393,19 @@ impl<W: Write + 'static> Serve<W> {
     /// What an offer's call came to: the hub's answer, and on an admission the attempt's record here.
     fn offered(&mut self, out: OfferOut) -> Next {
         match out {
-            OfferOut::Answer(f) => self.send(&f),
+            OfferOut::Answer(f) => {
+                // refused for the ladder's stop: its end is told (the hub holds the job off this runner until then)
+                if matches!(
+                    &f,
+                    Frame::Refuse {
+                        reason: Some(forseti::WaitReason::LadderStop),
+                        ..
+                    }
+                ) {
+                    self.room.stop_refused();
+                }
+                self.send(&f)
+            }
             OfferOut::Low(mut o) => {
                 self.guard_pass(None);
                 // a pass that runs holds the offer; one that ran here (no loop) or had nothing to do lets it on

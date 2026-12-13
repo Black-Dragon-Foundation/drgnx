@@ -270,7 +270,10 @@ fn job_sizing_replays_the_switch_proof_run() {
             now: 1000,
         },
     );
-    assert!(out.stop_admitting, "PSI some stops admissions");
+    assert!(
+        !out.stop_admitting,
+        "PSI some alone, with memory to spare, stops no admission"
+    );
     assert_eq!(out.act, None, "PSI some alone evicts nothing");
     // memory facts: MemAvailable under floor + 1 GiB; one step per settle, and never the fetch job
     // (each eviction gives its memory back; a pause gives none)
@@ -813,7 +816,15 @@ proptest! {
             };
             let (n, out) = step(&state, &LadderIn { m: &m, limits: &lim, s: &s, signals: sig, jobs: &jobs, now });
             state = n;
-            prop_assert_eq!(out.stop_admitting, out.level >= Level::Tight);
+            let base = if profile == Profile::Workstation {
+                lim.reserve_user_mib + lim.floor_mib
+            } else {
+                lim.floor_mib
+            };
+            prop_assert_eq!(
+                out.stop_admitting,
+                out.level >= Level::Tight && avail < base + forseti::ladder::TIGHT_HEADROOM_MIB
+            );
             prop_assert_eq!(out.shrink_pool, out.level >= Level::Pressure);
             if let Some((a, _)) = &out.act {
                 if let Some(t) = last_act {

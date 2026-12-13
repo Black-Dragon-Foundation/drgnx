@@ -1221,9 +1221,14 @@ impl<W: Write + 'static> Serve<W> {
         }
         // the headroom reached what a refused offer needs (no job of ours ended: a machine short for another reason
         // says so here): told once, after the `ready` that carries the same read
-        match self.room.crossed(b.mem_mib) {
-            Some(free_mib) => self.send(&Frame::Room { free_mib }),
-            None => Next::Go,
+        // (and the ladder's stop ended, after offers it refused: the hub holds those off until it hears so)
+        let lifted = self.room.stop_lifted(self.stop_admitting);
+        match (self.room.crossed(b.mem_mib), lifted) {
+            (Some(free_mib), _) => self.send(&Frame::Room { free_mib }),
+            (None, true) => self.send(&Frame::Room {
+                free_mib: b.mem_mib,
+            }),
+            (None, false) => Next::Go,
         }
     }
 

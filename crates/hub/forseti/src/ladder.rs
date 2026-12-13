@@ -112,6 +112,9 @@ pub struct LadderIn<'a> {
     pub now: u64,
 }
 
+/// The memory above the floor (`base`) under which the machine is short: where `MemAvailable` itself turns tight.
+pub const TIGHT_HEADROOM_MIB: u64 = 2048;
+
 /// A trigger's reading in WINDOW.
 fn reading(p: &Psi3, w: Window) -> f64 {
     match w {
@@ -135,7 +138,7 @@ fn asked(sig: Signal, i: &LadderIn, workstation: bool, base: u64) -> Level {
                 Level::Danger
             } else if !workstation && avail < base + 1024 {
                 Level::Pressure
-            } else if avail < base + 2048 {
+            } else if avail < base + TIGHT_HEADROOM_MIB {
                 Level::Tight
             } else {
                 Level::Normal
@@ -262,10 +265,15 @@ pub fn step(state: &Ladder, i: &LadderIn) -> (Ladder, StepOut) {
     {
         next.settling = None;
     }
+    // a stop needs the pressure AND a memory that is short: with `MemAvailable` above the floor's headroom
+    // ([`TIGHT_HEADROOM_MIB`] over `base`, where the fact itself turns tight) pressure alone never stops admissions
+    // (proof run 10j2: one job's stalls read as 89 % on a machine with 25 GB available and stopped every offer); it may
+    // still order a victim at pressure and above, below
+    let short = i.m.mem_available_mib < base + TIGHT_HEADROOM_MIB;
     let mut out = StepOut {
         level,
         cause,
-        stop_admitting: level >= Level::Tight,
+        stop_admitting: level >= Level::Tight && short,
         shrink_pool: level >= Level::Pressure,
         act: None,
     };
@@ -410,6 +418,72 @@ mod tests {
         assert_eq!(level_at(w, 20_000, 2.5, Some(0.0)), Level::Tight);
         assert_eq!(level_at(w, 20_000, 0.0, Some(2.0)), Level::Normal);
         assert_eq!(level_at(w, 20_000, 0.0, Some(2.5)), Level::Tight);
+    }
+
+    /// [D] pure (proof run 10j2: one job of ours stalled on its limit, the system's memory `some` read 89 % with 25 GB
+    /// available, and every offer was refused) A stop of admissions needs the pressure AND a short memory: high pressure
+    /// with plenty of `MemAvailable` leaves the level tight but does not stop; the same pressure with the memory short
+    /// does, and so does a short memory alone. At pressure and above, the ladder still acts on the pressure.
+    #[test]
+    fn pressure_alone_never_stops_admissions_but_pressure_with_short_memory_does() {
+        let lim = Limits::for_profile(Profile::Dedicated, 32768, 16);
+        let s = SizingSettings::default();
+        let stop = |avail: u64, some: f64| {
+            let mut m = machine(Profile::Dedicated);
+            m.mem_available_mib = avail;
+            m.psi.mem_some10 = some;
+            let i = LadderIn {
+                m: &m,
+                limits: &lim,
+                s: &s,
+                signals: Signals::default(),
+                jobs: &[],
+                now: 1000,
+            };
+            let out = step(&Ladder::default(), &i).1;
+            (out.level, out.stop_admitting)
+        };
+        // floor 2048: the memory is short under 2048 + 2048
+        assert_eq!(
+            stop(20_000, 90.0),
+            (Level::Tight, false),
+            "plenty of memory"
+        );
+        assert_eq!(stop(4095, 90.0), (Level::Tight, true), "short");
+        assert_eq!(stop(4096, 90.0), (Level::Tight, false), "just not short");
+        assert_eq!(stop(4095, 0.0), (Level::Tight, true), "short alone");
+        assert_eq!(stop(20_000, 0.0), (Level::Normal, false));
+        // the pressure bar that may evict (`psi-full`) with plenty of memory: it acts, it does not stop
+        let mut m = machine(Profile::Dedicated);
+        m.mem_available_mib = 20_000;
+        let calm = Signals {
+            full: Psi3 {
+                avg10: 90.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let at = |now: u64, state: &Ladder| {
+            step(
+                state,
+                &LadderIn {
+                    m: &m,
+                    limits: &lim,
+                    s: &s,
+                    signals: calm,
+                    jobs: &[],
+                    now,
+                },
+            )
+        };
+        let (st, _) = at(1000, &Ladder::default());
+        let (_, out) = at(1011, &st);
+        assert_eq!(out.level, Level::Pressure);
+        assert!(!out.stop_admitting, "{out:?}");
+        assert!(
+            out.shrink_pool,
+            "the pressure's other effects stay: {out:?}"
+        );
     }
 
     /// [D] pure: the second reading, a second later, is the held level.

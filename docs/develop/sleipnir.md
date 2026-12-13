@@ -1433,8 +1433,9 @@ the slot's update lock: the mirror's commit, then the overlay from the blob stor
 inputs ends the attempt `infra: setup`) and runs the job on the slot, or on `slot::private_copy` in
 `tree/` when it writes the tree; it records the slot's id in `attempt.json`. Then it writes `job.json` (the shared
 podman argv, `RunnerArgs::runner(prefix, hub id, slice)`, in the job's
-slice `drgnx-runner-work-<id>.slice`, which gets `MemoryHigh` at the grant's reservation plus a fifth (at most the cap)
-and `MemoryMax` at its cap, `slices::job_props`; job-exec reverts them at the job's end; no build tool's
+slice `drgnx-runner-work-<id>.slice`, which gets `MemoryMax` at its cap and no `MemoryHigh` (`infinity`),
+`slices::job_props`: a job is never throttled below its cap, where a job with anon memory only and no swap would stay for
+good (proof run 10j2); at its cap it ends by the kernel's OOM kill (`oom`, a larger requeue); job-exec reverts them at the job's end; no build tool's
 variable is set: a job's parallelism is `{jobs}` = `forseti::admit::jobs_for(cores, cap, unit_mib)` in its command, and
 the jobserver's tokens) and starts the unit `<prefix>-<id>-<attempt>` running `sleipnir job-exec` with
 `RuntimeMaxSec` = the timeout + 60 s (job-exec's own timeout writes the verdict first). The reservation passes to the
@@ -1465,7 +1466,12 @@ over its limit (16 MiB for the patch, 256 MiB for the outputs) is sent `kept`, w
 result is written as `infra: killed`. `cancel` writes `cancelled` and the kill reason, then kills the container, so
 job-exec writes the verdict, which `serve` reports as `Cancelled`.
 
-**The ladder** runs at every `ready` on the runner's slice tree: `tight` stops admissions; at `pressure` and
+**The ladder** runs at every `ready` on the runner's slice tree: `tight` stops admissions (an offer is refused with the
+typed reason `WaitReason::LadderStop`, which the hub holds off the runner like `NoRoom`; the runner's `room` frame, sent
+once after the `ready` where the stop is over, releases it; the hub's health canary is never refused for it). The
+stop needs the pressure AND a short memory (`MemAvailable` under the floor plus `TIGHT_HEADROOM_MIB`): a high pressure
+with plenty of memory leaves the level at `tight` or above but does not stop admissions, so one job of ours that stalls
+on its own cap no longer stops a machine with 25 GB available (proof run 10j2). At `pressure` and
 `danger` the scheduler holding the most memory (`forseti::ladder_acts`: every scheduler, ours included, counted by
 Σ `max(reserve, current)`) evicts (dedicated) or kills our newest (workstation), writing `evicted` or `infra: killed` before it kills the container. On a dedicated
 runner it pauses the lowest-priority long builds at `pressure` and lets them go on below it; a paused or evicted job
