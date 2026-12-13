@@ -959,7 +959,8 @@ mod tests {
                 admit_on(&job(), Priority::P3, &unknown(), &disk, &limits),
                 Err(WaitReason::DiskLow {
                     step: 0,
-                    freeing: 0
+                    freeing: 0,
+                    quota_holder: None,
                 })
             );
         })

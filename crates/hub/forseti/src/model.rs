@@ -617,6 +617,10 @@ pub enum WaitReason {
         step: u8,
         #[serde(default)]
         freeing: u64,
+        /// The runner's quota cannot be met by anything that may go: the biggest item that stays (an item id) and its
+        /// size in bytes; the pass removes nothing for the quota (none: met, or the runner has no quota).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quota_holder: Option<(String, u64)>,
     },
     OnBattery,
     Pressure {

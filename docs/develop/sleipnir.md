@@ -1227,9 +1227,30 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 `serve` runs the guard (above) on its own register:
 
 - **Before admission.** Below the evict floor an offer starts a pass and is refused with `WaitReason::DiskLow` ("the
-  disk guard is freeing space"); the hub offers again. While a pass runs, the refusal carries the step of the pass's first
-  removal and the bytes its plan frees: the pass thread tells the loop (`Event::Freeing`, from `freeing_of`) before its
-  first removal, and the loop keeps them in `DiskState::freeing` until the pass ends.
+  disk guard is freeing space"). The hub holds that job off the runner (`Remote::disk_held`) until the pass ends: the
+  runner sends its `disk` frame at the end of every pass that refused an offer (`DiskState::refused_offer`), and a new
+  link, a lost link or a finished attempt there ends the hold too. No timer offers it again. While a pass runs, the
+  refusal carries the step of the pass's first removal and the bytes its plan frees: the pass thread tells the loop
+  (`Event::Freeing`, from `freeing_of`) before its first removal, and the loop keeps them in `DiskState::freeing` until
+  the pass ends.
+- **The quota is enforced by events only.** `needs_pass` also fires when what drgnx keeps is over the owner's quota (a
+  job's end, a commit, a pull); a pass the check interval's timer starts plans with no quota (the timer exists for
+  writers outside drgnx, which send no event, and they do not change drgnx's own bytes).
+- **A quota that cannot be met takes nothing.** Step 2 of the plan (`forseti::disk::plan::plan_noted`) adds up what may
+  go (not active, not pinned, not within `min-age`); when that cannot cover the bytes over the quota, it removes nothing
+  and returns a `Shortfall` naming the biggest item that stays. The runner keeps it (`DiskState::short`), tells the log
+  once per holder, and carries it in the `disk` report (`quota_short`; `runner disk`, the machine block of `jobs
+  status`, and the wait text of a job refused meanwhile show it). Before each removal for the quota, `carry_out` reads the
+  quota from the register again, so a quota that is met by now takes nothing more.
+- **An item whose folder is gone leaves the register.** A planned item at rest whose every path is missing (a folder
+  removed by hand) is forgotten in the same pass (`forget_if_gone`): removed, 0 bytes freed, no ratio learns from it.
+  The register (`register.json` under the runner folder, one writer: `Register::change`) is the only record of what
+  drgnx keeps; a runner restart reads it, it does not scan the disk (only `reconcile`, at a timer pass, drops items whose
+  folder is gone and adds unknown folders).
+- **Warm pool folders follow the toolchain.** The hub's pins carry `toolchain:sha256:<hex>` for each running or queued
+  job (the key its pool folders are partitioned by: an image artifact's key, or a pulled image's platform digest). The
+  plan keeps the newest folder of a stage only for such a toolchain (`best_per_stage`); the folders of an image that no
+  job names any more are not pinned, and the quota takes them first.
 - **At the check interval** (`disk.check`, `check_interval`): `auto` checks every 60 s at or below `clean_below`,
   else in a quarter of the time the fill rate needs to reach it (60 s to 30 min); `every = S` every S seconds;
   `events` never on a timer. A timer pass runs `reconcile` (an unknown folder is reported, kept), `measure` for at most

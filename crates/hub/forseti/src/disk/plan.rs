@@ -6,7 +6,7 @@
 //! 1. below the stop floor `S`: everything not active or user-pinned, lowest value first, no `min-age`; a queued job's
 //!    pin goes after every unpinned item, and `never` items last of all;
 //! 2. over the owner's quota: everything not active or pinned, lowest value first (a queued job's pin and a user's pin
-//!    stay: placement spec §7.2);
+//!    stay: placement spec §7.2); a quota that these together cannot meet takes nothing and is reported ([`Shortfall`]);
 //! 3. below `F_low`: the classes over their share first, then every kind in its style's order, until `F_high`, never
 //!    under the reserve; `never` items are skipped;
 //! 4. a kind over its hard `max`: that kind, in its style's order, until under;
@@ -127,6 +127,16 @@ pub struct Pass {
     pub now: u64,
 }
 
+/// A quota that the plan cannot meet: what drgnx keeps stays OVER it by this many bytes although every item that may go
+/// has gone into the plan's count. The plan then takes nothing for the quota (step 2): items removed for a quota that
+/// stays unmet are lost for nothing, and what a job will need next is among them. HOLDER is the biggest item that stays
+/// (active, pinned or used within its `min-age`): the one the user may act on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shortfall {
+    pub over: u64,
+    pub holder: Option<(String, u64)>,
+}
+
 /// The plan of one pass over ITEMS: the removals in order, at most `max_removals` of them.
 pub fn plan(
     pass: &Pass,
@@ -135,6 +145,17 @@ pub fn plan(
     p: &DiskPolicy,
     ratios: &Ratios,
 ) -> Vec<Evict> {
+    plan_noted(pass, items, pins, p, ratios).0
+}
+
+/// [`plan`], and the [`Shortfall`] of the quota when step 2 could not meet it.
+pub fn plan_noted(
+    pass: &Pass,
+    items: &[Entry],
+    pins: &PlanPins,
+    p: &DiskPolicy,
+    ratios: &Ratios,
+) -> (Vec<Evict>, Option<Shortfall>) {
     let held = newest_held(items, p);
     let cands: Vec<Cand> = items
         .iter()
@@ -147,7 +168,7 @@ pub fn plan(
         run.step1(&cands);
     }
     if let Some(quota) = p.quota {
-        run.step2(&cands, quota);
+        run.step2(&cands, quota, items);
     }
     if starts_below_f_low {
         run.step3(&cands);
@@ -157,7 +178,7 @@ pub fn plan(
         run.step5(&cands);
         run.step6(&cands);
     }
-    run.out
+    (run.out, run.short)
 }
 
 /// What `keep-newest` counts together: the items of one name, of one project when it sets its own number.
@@ -353,6 +374,8 @@ struct Run<'p> {
     owner_kind_use: BTreeMap<(ItemKind, String), u64>,
     /// Each project's child budget of each class, by (class, owner): the projects that claim a share of it.
     child: BTreeMap<(ItemKind, String), u64>,
+    /// Step 2 could not meet the quota.
+    short: Option<Shortfall>,
 }
 
 impl<'p> Run<'p> {
@@ -368,6 +391,7 @@ impl<'p> Run<'p> {
             owner_use: BTreeMap::new(),
             owner_kind_use: BTreeMap::new(),
             child: BTreeMap::new(),
+            short: None,
         };
         for e in items.iter().filter(|e| e.item.kind != ItemKind::Unknown) {
             let (kind, owner) = (e.item.kind, &e.item.owner);
@@ -493,12 +517,34 @@ impl<'p> Run<'p> {
     }
 
     /// Step 2: over the owner's quota: everything not active or pinned, `never` last. A queued job's pin goes only at
-    /// step 1, a user's pin never.
-    fn step2(&mut self, cands: &[Cand], quota: u64) {
+    /// step 1, a user's pin never. A quota that all of these together cannot meet takes nothing (a [`Shortfall`] says
+    /// so): what a pass removes for a quota it cannot meet is lost for nothing, and the next job needs it.
+    fn step2(&mut self, cands: &[Cand], quota: u64, items: &[Entry]) {
         let mut list: Vec<&Cand> = cands
             .iter()
             .filter(|c| !c.young && !c.user && !c.queued && self.open(c))
             .collect();
+        let removable: u64 = list.iter().map(|c| c.e.item.bytes).sum();
+        let over = self.ours.saturating_sub(quota);
+        if over > removable {
+            let may: BTreeSet<&str> = list.iter().map(|c| c.id()).collect();
+            let holder = items
+                .iter()
+                .filter(|e| e.item.kind != ItemKind::Unknown)
+                .filter(|e| !may.contains(e.item.id.as_str()) && !self.gone.contains(&e.item.id))
+                .max_by(|a, b| {
+                    a.item
+                        .bytes
+                        .cmp(&b.item.bytes)
+                        .then_with(|| b.item.id.cmp(&a.item.id))
+                })
+                .map(|e| (e.item.id.clone(), e.item.bytes));
+            self.short = Some(Shortfall {
+                over: over - removable,
+                holder,
+            });
+            return;
+        }
         // what is cheap to make again goes first: an image artifact and the build caches only when nothing cheaper is left
         list.sort_by(|a, b| {
             a.never()

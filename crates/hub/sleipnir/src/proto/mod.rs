@@ -181,6 +181,11 @@ mod tests {
                 what: "podman images".into(),
                 bytes: 3 << 30,
             }],
+            quota_short: Some(forseti::disk::QuotaShort {
+                over: 9 << 30,
+                holder: "output:pool/p/private/author/sha256%3Aaa/target/o1".into(),
+                holder_bytes: 109 << 30,
+            }),
         }
     }
 

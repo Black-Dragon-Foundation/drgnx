@@ -811,7 +811,8 @@ mod tests {
             .reason,
             Some(WaitReason::DiskLow {
                 step: 0,
-                freeing: 0
+                freeing: 0,
+                quota_holder: None,
             })
         );
         // a broken facts file is a loud refusal, never the host's figures

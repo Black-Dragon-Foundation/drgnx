@@ -677,6 +677,10 @@ struct Remote {
     /// link ([`Queue::probe_may_end`]). Event-driven: no timer clears it.
     probe_held: BTreeMap<String, WaitReason>,
     /// The jobs it refused for a reason that does not end by itself ([`Class::Never`]: its light-only mode, a mode, an
+    /// The jobs it refused because its disk guard's pass was freeing space ([`WaitReason::DiskLow`]), each with its
+    /// reason: none is offered to it again until that pass ends, which the runner says with its `disk` frame (or a new
+    /// link, or an attempt that finished there). Event-driven: no timer retries it.
+    disk_held: BTreeMap<String, WaitReason>,
     /// OS), each with its reason: the job is no candidate there, and its `why` says so, until the runner's state
     /// changes: a new link, or a change of its battery ([`Queue::never_may_end`]). Event-driven: no timer clears it.
     never_held: BTreeMap<String, WaitReason>,
@@ -1265,11 +1269,28 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::DrainWaits => "the machine is draining".into(),
         WaitReason::DesktopUnreachable { .. } => "its runner can't be reached".into(),
         WaitReason::SpillIn { minutes } => format!("may go to a runner in {minutes} min"),
-        WaitReason::DiskLow { step: 0, .. } => "the disk is below its floor".into(),
-        WaitReason::DiskLow { step, freeing } => format!(
-            "the disk is below its floor: step {step} of the disk pass is freeing {:.1} GB",
-            *freeing as f64 / 1e9
-        ),
+        WaitReason::DiskLow {
+            step,
+            freeing,
+            quota_holder,
+        } => {
+            let mut text = if *step == 0 {
+                "the disk is below its floor".to_string()
+            } else {
+                format!(
+                    "the disk is below its floor: step {step} of the disk pass is freeing {:.1} GB",
+                    *freeing as f64 / 1e9
+                )
+            };
+            // the quota can't be met by what may go: the pass removes nothing for it, and this holds the rest
+            if let Some((item, bytes)) = quota_holder {
+                text.push_str(&format!(
+                    "; the owner's quota is not met and nothing was removed for it: {item} ({:.1} GB) is held by a job or a pin",
+                    *bytes as f64 / 1e9
+                ));
+            }
+            text
+        }
         WaitReason::OnBattery => "this machine is on battery".into(),
         WaitReason::Pressure { what, value, limit } => {
             format!("{what} pressure is {value:.0} % (the limit is {limit:.0} %)")
@@ -2159,6 +2180,7 @@ impl Queue {
                 gap_until: 0,
                 probe_held: BTreeMap::new(),
                 never_held: BTreeMap::new(),
+                disk_held: BTreeMap::new(),
                 hello_link: 0,
             },
         );

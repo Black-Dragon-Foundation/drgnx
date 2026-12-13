@@ -1014,8 +1014,13 @@ fn a_planned_pool_folder_names_its_rule_and_each_stages_newest_is_pinned() {
         assert_eq!(plan[1].why, PlanWhy::Quota, "no pool folder: as it was");
         let reg = crate::sync::register::Register::open(b, &root).unwrap();
         let items = reg.items();
-        let kept =
-            crate::sync::outputs::best_per_stage(b, &root, items.iter().map(|i| i.id.as_str()));
+        // a job of no toolchain (a host stage) has none to be dead
+        let kept = crate::sync::outputs::best_per_stage(
+            b,
+            &root,
+            items.iter().map(|i| i.id.as_str()),
+            &BTreeSet::new(),
+        );
         assert_eq!(kept, BTreeSet::from([new_id]), "only the stage's newest");
         assert!(!kept.contains(&old_id));
     })
