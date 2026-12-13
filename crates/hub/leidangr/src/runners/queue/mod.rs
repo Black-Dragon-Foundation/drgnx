@@ -573,6 +573,7 @@ fn requeue_of(reason: &str) -> jb::Requeue {
     match reason {
         attempts::PREEMPTED => jb::Requeue::Preempted,
         attempts::REFUSED => jb::Requeue::Refused,
+        attempts::WAITED => jb::Requeue::Waited,
         attempts::MOVED => jb::Requeue::Moved,
         attempts::EVICTED => jb::Requeue::Evicted,
         _ => jb::Requeue::RunnerLost,
@@ -652,6 +653,9 @@ struct Remote {
     slow: Option<sleipnir::proto::SlowCall>,
     /// The slow call last warned of ([`health::slow_warning`]): one WARN per call.
     slow_told: Option<u64>,
+    /// Why its `serve` has no file watches, from its last `pong` (it then looks at its attempts every tick); none: it
+    /// has them. Shown in `runner list`, and one WARN when it begins.
+    watch: Option<String>,
     /// The hub's time (the queue's clock, seconds) at the last event of its link, any frame: none until one came.
     heard_at: Option<u64>,
     /// What its last `hello` said of linger: without it the runner's jobs end with its login, so an attempt there gets
@@ -681,6 +685,10 @@ struct Remote {
     /// reason: none is offered to it again until that pass ends, which the runner says with its `disk` frame (or a new
     /// link, or an attempt that finished there). Event-driven: no timer retries it.
     disk_held: BTreeMap<String, WaitReason>,
+    /// The jobs it refused for want of memory ([`WaitReason::NoRoom`]), each with its reason: none is offered to it again
+    /// until memory is freed there (an attempt that finished) or its link is new ([`Queue::mem_may_end`]).
+    /// Event-driven: no timer retries it, and no offer loop.
+    mem_held: BTreeMap<String, WaitReason>,
     /// The jobs it refused for a reason that does not end by itself ([`Class::Never`]: its light-only mode, a mode, an
     /// OS), each with its reason: the job is no candidate there, and its `why` says so, until the runner's state
     /// changes: a new link, or a change of its battery ([`Queue::never_may_end`]). Event-driven: no timer clears it.
@@ -2170,6 +2178,7 @@ impl Queue {
                 skew: None,
                 slow: None,
                 slow_told: None,
+                watch: None,
                 heard_at: None,
                 linger: true,
                 ready: None,
@@ -2180,6 +2189,7 @@ impl Queue {
                 upgrade: None,
                 gap_until: 0,
                 probe_held: BTreeMap::new(),
+                mem_held: BTreeMap::new(),
                 disk_held: BTreeMap::new(),
                 never_held: BTreeMap::new(),
                 hello_link: 0,

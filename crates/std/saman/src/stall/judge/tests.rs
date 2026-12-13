@@ -2,6 +2,7 @@
 //! test-pattern: pure (D)
 
 use super::*;
+use crate::stall::{Mapping, Syscall, parse_maps};
 
 const MS: fn(u64) -> Duration = Duration::from_millis;
 
@@ -29,11 +30,22 @@ fn read(workers: Vec<Worker>, throttled: Option<u64>, pressure: Option<(f64, f64
 }
 
 fn judged(late: u64, held: &[HeldPoll], evidence: Evidence) -> Verdict {
+    judged_in(late, held, evidence, None)
+}
+
+/// [`judged`] with the process's MAPS.
+fn judged_in(
+    late: u64,
+    held: &[HeldPoll],
+    evidence: Evidence,
+    maps: Option<&[Mapping]>,
+) -> Verdict {
     judge(&Look {
         late: MS(late),
         threshold: MS(250),
         held,
         evidence,
+        maps,
     })
 }
 
@@ -43,7 +55,142 @@ fn poll(task: &str, ms: u128, wait: Option<(&str, &str)>) -> HeldPoll {
         task: task.into(),
         ms,
         wait: wait.map(|(s, w)| (s.to_owned(), w.to_owned())),
+        call: None,
+        pc: None,
     }
+}
+
+/// A hub's mappings as `/proc/self/maps` shows them: its binary (code at `0x5615_0000_0000`), a library, the heap, and
+/// EXTRA lines.
+fn maps_with(extra: &str) -> Vec<Mapping> {
+    parse_maps(&format!(
+        "561500000000-561501000000 r-xp 00000000 00:2a 11 /opt/hub/ratatoskr\n\
+         561501000000-561502000000 rw-p 01000000 00:2a 11 /opt/hub/ratatoskr\n\
+         7f8db0000000-7f8db0200000 r-xp 00000000 00:2a 12 /usr/lib64/libc.so.6\n\
+         7f8db0200000-7f8db0300000 r--p 00200000 00:2a 12 /usr/lib64/libc.so.6\n\
+         7f8dc0000000-7f8dc0400000 rw-p 00000000 00:00 0 [heap]\n\
+         {extra}"
+    ))
+}
+
+/// A pc in the hub's binary's code.
+const PC_IN_BINARY: u64 = 0x5615_0033_8350;
+
+/// `openat` on the machine's architecture.
+#[cfg(target_arch = "x86_64")]
+const OPENAT: i64 = 257;
+#[cfg(target_arch = "aarch64")]
+const OPENAT: i64 = 56;
+
+/// A poll of TASK whose worker sleeps in the disk's wait (`folio_wait_bit_common`) in CALL.
+fn sleeping_in(task: &str, call: Syscall) -> HeldPoll {
+    HeldPoll {
+        call: Some(call),
+        ..poll(task, 319, Some(("D (disk sleep)", "folio_wait_bit_common")))
+    }
+}
+
+/// A poll of `debug:bisect` asleep in no call with its pc at PC.
+fn page_wait_at(pc: u64) -> HeldPoll {
+    HeldPoll {
+        pc: Some(pc),
+        ..sleeping_in("debug:bisect", Syscall::Outside)
+    }
+}
+
+/// The stall of the conformance row `debug/bisect-runs-sealed`: a worker in `debug:bisect` sleeps in the disk's wait for
+/// 319 ms, in no system call, its pc in the hub's binary, the process maps no data file, and the disk's pressure is 0.8
+/// (under its bound). A page of the binary is read: no call of the hub's made it, so it is the machine's.
+#[test]
+fn a_worker_asleep_for_a_page_of_the_binary_in_no_call_is_the_disks_whatever_its_pressure() {
+    let (p, maps) = ([page_wait_at(PC_IN_BINARY)], maps_with(""));
+    let ev = || read(vec![worker(0, 0)], Some(0), Some((0.0, 0.8)));
+    let v = judged_in(55, &p, ev(), Some(&maps));
+    let Verdict::Late(line) = v else {
+        panic!("{v:?}")
+    };
+    assert!(line.contains("a page of the hub's own binary"), "{line}");
+    assert!(line.contains("in no call"), "{line}");
+}
+
+/// The other side: a data file that the hub maps (a store's, an index's) is read by a fault of the hub's own code, so the
+/// sleep is a hold, and it names the files. So is a pc in no code of the binary or a library, and so is a process whose
+/// mappings cannot be read.
+#[test]
+fn a_page_wait_is_held_when_the_hub_maps_a_data_file_or_its_pc_is_in_no_image_or_its_maps_are_unknown()
+ {
+    let ev = || read(vec![worker(0, 0)], Some(0), Some((0.0, 0.8)));
+    // the pc is in the binary, but the process maps a store
+    let data = maps_with(
+        "7f8dd0000000-7f8dd0800000 rw-s 00000000 00:2a 99 /data/hub/runtime.db\n\
+         7f8dd0800000-7f8dd0900000 r--s 00000000 00:2a 98 /data/hub/index.mdb\n",
+    );
+    let v = judged_in(55, &[page_wait_at(PC_IN_BINARY)], ev(), Some(&data));
+    let Verdict::Held(lines) = v else {
+        panic!("{v:?}")
+    };
+    let last = lines.last().unwrap();
+    assert!(
+        last.contains("/data/hub/runtime.db") && last.contains("/data/hub/index.mdb"),
+        "{lines:?}"
+    );
+    // the pc is in the mapped store itself (code read from a data file), and in the heap
+    for pc in [0x7f8d_d000_1000, 0x7f8d_c000_1000] {
+        let maps =
+            maps_with("7f8dd0000000-7f8dd0800000 rw-s 00000000 00:2a 99 /data/hub/runtime.db\n");
+        let v = judged_in(55, &[page_wait_at(pc)], ev(), Some(&maps));
+        assert!(matches!(v, Verdict::Held(_)), "pc {pc:#x}: {v:?}");
+    }
+    let clean = maps_with("");
+    let v = judged_in(55, &[page_wait_at(0x7f8d_c000_1000)], ev(), Some(&clean));
+    let Verdict::Held(lines) = v else {
+        panic!("{v:?}")
+    };
+    assert!(
+        lines.last().unwrap().contains("no code of the binary"),
+        "{lines:?}"
+    );
+    // no pc, or maps that cannot be read: not proven, so a hold
+    let nopc = HeldPoll {
+        pc: None,
+        ..page_wait_at(0)
+    };
+    assert!(matches!(
+        judged_in(55, &[nopc], ev(), Some(&clean)),
+        Verdict::Held(_)
+    ));
+    let v = judged_in(55, &[page_wait_at(PC_IN_BINARY)], ev(), None);
+    assert!(matches!(v, Verdict::Held(_)), "{v:?}");
+}
+
+/// The same sleep inside `openat` is the hub's own file call on a worker: held and named, with the disk loaded or not.
+#[test]
+fn a_worker_asleep_in_a_file_call_is_held_and_names_the_call_whatever_the_disks_pressure() {
+    let p = [sleeping_in("debug:bisect", Syscall::In(OPENAT))];
+    for io in [0.8, 40.0] {
+        let v = judged(55, &p, read(vec![worker(0, 0)], Some(0), Some((0.0, io))));
+        let Verdict::Held(lines) = v else {
+            panic!("io {io}: {v:?}")
+        };
+        assert!(
+            lines[0].contains("debug:bisect") && lines[0].contains("in the file call openat"),
+            "{lines:?}"
+        );
+    }
+}
+
+/// A sleep in the disk's wait with no word of the call (a kernel that gives none) keeps the judge's old rule: the
+/// machine's only when the disk's pressure is over its bound.
+#[test]
+fn a_disk_sleep_with_no_word_of_its_call_is_judged_by_the_disks_pressure() {
+    let p = [HeldPoll {
+        call: None,
+        ..sleeping_in("debug:bisect", Syscall::Outside)
+    }];
+    let calm = judged(55, &p, read(vec![worker(0, 0)], Some(0), Some((0.0, 0.8))));
+    assert!(matches!(calm, Verdict::Held(_)), "{calm:?}");
+    let loaded = judged(55, &p, read(vec![worker(0, 0)], Some(0), Some((0.0, 12.0))));
+    assert!(matches!(loaded, Verdict::Late(_)), "{loaded:?}");
 }
 
 /// The case of the gate `ui-w6-g4`: late 1505 ms, the workers ran and did not wait, the machine shows no load: the hub's

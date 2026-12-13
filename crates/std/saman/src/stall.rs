@@ -308,6 +308,187 @@ pub fn kernel_wait(tid: i64) -> Option<(String, String)> {
     Some((state, proc_read(tid, "wchan")?.trim().to_owned()))
 }
 
+/// Where a thread is in the kernel, from `/proc/self/task/TID/syscall`: in a system call (its number), or in none. A thread
+/// that sleeps in the disk's wait while it is in no call waits for a page of a mapped file (a page of the hub's own binary
+/// or of a map that the disk had to read: a page fault), which no call of the hub's made. One that sleeps there inside a
+/// file call is the hub's own call, made on a worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Syscall {
+    /// In no system call: running, or blocked by a page fault.
+    Outside,
+    /// In the system call with this number (of the machine's architecture).
+    In(i64),
+}
+
+/// The words of `/proc/<pid>/task/<tid>/syscall`: `running`, `-1 SP PC` (blocked, in no call), or `NR ARGS… SP PC`.
+pub fn parse_syscall(text: &str) -> Option<Syscall> {
+    let first = text.split_whitespace().next()?;
+    if first == "running" {
+        return Some(Syscall::Outside);
+    }
+    match first.parse::<i64>().ok()? {
+        -1 => Some(Syscall::Outside),
+        nr => Some(Syscall::In(nr)),
+    }
+}
+
+/// Where thread TID is in the kernel now; none off Linux, when the thread has ended, or when the kernel does not say.
+pub fn syscall_of(tid: i64) -> Option<Syscall> {
+    parse_syscall(&proc_read(tid, "syscall")?)
+}
+
+/// The program counter of a thread blocked in no call: the third word of `-1 SP PC`; none for a thread in a call, running,
+/// or when the text says none.
+pub fn parse_pc(text: &str) -> Option<u64> {
+    let mut words = text.split_whitespace();
+    (words.next()? == "-1").then_some(())?;
+    let pc = words.nth(1)?;
+    u64::from_str_radix(pc.strip_prefix("0x")?, 16).ok()
+}
+
+/// The program counter of thread TID when it is blocked in no call.
+pub fn pc_of(tid: i64) -> Option<u64> {
+    parse_pc(&proc_read(tid, "syscall")?)
+}
+
+/// One line of `/proc/self/maps`: a range of the process's memory, its permissions and the file it maps (none: anonymous).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mapping {
+    pub start: u64,
+    pub end: u64,
+    pub perms: String,
+    pub path: String,
+}
+
+impl Mapping {
+    /// Whether the range runs code.
+    fn runs_code(&self) -> bool {
+        self.perms.as_bytes().get(2) == Some(&b'x')
+    }
+}
+
+/// The lines of `/proc/<pid>/maps`: `START-END PERMS OFFSET DEV INODE   PATH`. A line that does not parse is left out.
+pub fn parse_maps(text: &str) -> Vec<Mapping> {
+    text.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let (range, perms) = (words.next()?, words.next()?);
+            let (start, end) = range.split_once('-')?;
+            // offset, device and inode, then the path (which may hold a space: the rest of the line)
+            let path = words.skip(3).collect::<Vec<_>>().join(" ");
+            Some(Mapping {
+                start: u64::from_str_radix(start, 16).ok()?,
+                end: u64::from_str_radix(end, 16).ok()?,
+                perms: perms.to_owned(),
+                path,
+            })
+        })
+        .collect()
+}
+
+/// This process's mappings now; none off Linux.
+pub fn maps_now() -> Option<Vec<Mapping>> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    use std::io::Read;
+    let mut text = String::new();
+    // procfs, not a disk (see `proc_read`)
+    std::fs::File::open("/proc/self/maps")
+        .ok()?
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(parse_maps(&text))
+}
+
+/// Whether PC is in the hub's own code: a range that runs code and maps a file (the binary or a shared library).
+pub fn pc_in_image(pc: u64, maps: &[Mapping]) -> bool {
+    maps.iter()
+        .any(|m| m.start <= pc && pc < m.end && m.runs_code() && m.path.starts_with('/'))
+}
+
+/// The files this process maps as data: a mapped file that is no code's (not the binary, not a library: no range of it runs
+/// code), not a device or a memory file. A store or an index that the hub maps is one; reading it faults a page in, which
+/// the code of the hub made, so it is the hub's own.
+pub fn data_files(maps: &[Mapping]) -> Vec<String> {
+    let code: std::collections::BTreeSet<&str> = maps
+        .iter()
+        .filter(|m| m.runs_code())
+        .map(|m| m.path.as_str())
+        .collect();
+    let mut files: Vec<String> = maps
+        .iter()
+        .filter(|m| m.path.starts_with('/'))
+        .filter(|m| !m.path.starts_with("/dev/") && !m.path.starts_with("/memfd:"))
+        .filter(|m| !code.contains(m.path.as_str()))
+        .map(|m| m.path.clone())
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
+/// The name of the file call NR is, when it is one a worker must never make (a file is opened, read, written, listed,
+/// renamed or removed, or its data is forced out): the call the hub's own code made on a thread that runs tasks.
+pub fn file_call(nr: i64) -> Option<&'static str> {
+    // the numbers of the architectures the hub runs on (`unistd.h`); no other call is named
+    #[cfg(target_arch = "x86_64")]
+    const CALLS: &[(i64, &str)] = &[
+        (0, "read"),
+        (1, "write"),
+        (2, "open"),
+        (4, "stat"),
+        (5, "fstat"),
+        (6, "lstat"),
+        (17, "pread64"),
+        (18, "pwrite64"),
+        (21, "access"),
+        (73, "flock"),
+        (74, "fsync"),
+        (75, "fdatasync"),
+        (77, "ftruncate"),
+        (78, "getdents"),
+        (82, "rename"),
+        (83, "mkdir"),
+        (84, "rmdir"),
+        (87, "unlink"),
+        (89, "readlink"),
+        (217, "getdents64"),
+        (257, "openat"),
+        (258, "mkdirat"),
+        (262, "newfstatat"),
+        (263, "unlinkat"),
+        (267, "readlinkat"),
+        (269, "faccessat"),
+        (316, "renameat2"),
+        (332, "statx"),
+    ];
+    #[cfg(target_arch = "aarch64")]
+    const CALLS: &[(i64, &str)] = &[
+        (32, "flock"),
+        (34, "mkdirat"),
+        (35, "unlinkat"),
+        (46, "ftruncate"),
+        (48, "faccessat"),
+        (56, "openat"),
+        (61, "getdents64"),
+        (63, "read"),
+        (64, "write"),
+        (67, "pread64"),
+        (68, "pwrite64"),
+        (78, "readlinkat"),
+        (79, "newfstatat"),
+        (80, "fstat"),
+        (82, "fsync"),
+        (83, "fdatasync"),
+        (276, "renameat2"),
+        (291, "statx"),
+    ];
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    const CALLS: &[(i64, &str)] = &[];
+    CALLS.iter().find(|(n, _)| *n == nr).map(|(_, name)| *name)
+}
+
 /// The kernel's file F of thread TID (`/proc/self/task/TID/F`); none off Linux or when the thread has ended.
 fn proc_read(tid: i64, f: &str) -> Option<String> {
     if !cfg!(target_os = "linux") {
@@ -334,13 +515,17 @@ pub fn late_verdict(threshold: Duration, late: Duration) -> Verdict {
             task,
             ms,
             wait: kernel_wait(tid),
+            call: syscall_of(tid),
+            pc: pc_of(tid),
         })
         .collect();
+    let maps = (!held.is_empty()).then(maps_now).flatten();
     judge(&Look {
         late,
         threshold,
         held: &held,
         evidence: evidence::read(late),
+        maps: maps.as_deref(),
     })
 }
 

@@ -5336,7 +5336,14 @@ runner (`Remote::probe_held`): the job is a machine kept off for that runner (`P
 probe count can change, which is a `finished` frame from that runner, its `hello-ok` or the loss of its link. Nothing
 else clears it: no timer and no tick. The queue ticks on every link event, so without the hold each `refuse` made a
 new tick that offered the same job again (one store write per offer). The frames of one link arrive in order, so a
-probe that ended before the `refuse` was read can't be missed: its `finished` is read after it, and clears the hold. `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
+probe that ended before the `refuse` was read can't be missed: its `finished` is read after it, and clears the hold. A
+`refuse` for want of memory (`WaitReason::NoRoom`) is held the same way (`Remote::mem_held`): the job is kept off that runner
+until a `finished` frame from it (memory freed), its `room` frame (its headroom reached what the refused offer needed with
+no job of ours ended: other processes freed it; `serve::room`, one for each crossing, from the machine read of `ready`),
+its `hello-ok` or the loss of its link (proof run 10i: 90 offers of one
+artifact in a minute, each taking an attempt number). An offer refused with any wait (`reason` set: before any
+admission) was no start: the attempt goes back as `Requeue::Waited` and the job keeps its attempt number, so the next
+offer is the same number (`runners::queue::tests::mem_hold::`). `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
 reads `offered` for a job that ran); `finished`, a lost link, a `hello` and a preemption go
 through the attempt state machine, whose verdicts, losses and late results become `Outcome`s: the job layer writes the
 verdict as the job's `exit` (or `why`) and ends it as a job here ends. The session's `Route` writes a runner's log
@@ -5782,6 +5789,14 @@ ago` (minutes after 120 s). Tests: `runners::queue::tests::link_health::` [D], `
 `runner list` prints `serve's `LABEL` (JOB.ATTEMPT) runs for N s` under the link line. The conformance hub has no
 runner, so the slow call has no conformance case; the tests are in `runners::queue::tests::link_health::` and
 `runner_cli::tests::`.
+
+**A runner without file watches (`LinkHealth.watch`).** A `serve` whose OS gives no inotify watch (item 19 of the hub
+isolation plan) pumps every attempt each `TICK` (100 ms) instead of on the OS's word, and says why in each `pong`
+(`Pong.watch`). The clock reading keeps it (`Remote.watch`); the hub writes one WARN when it begins (`file watches
+unavailable: REASON`), `link_health` carries it as `watch`, and `runner list` prints `file watches unavailable: REASON;
+pump falls back to a 100 ms look`. Tests: `runners::queue::tests::link_health::missing_file_watches_are_one_warn_and_shown`
+and `runner_cli::tests::runner_list_shows_missing_file_watches`. `ratatoskr doctor` has no runners section; the list is
+where a runner's health shows.
 
 Tests: `runners::health::` [D] (the strike table, two in an hour, the check's parts); `runners::queue::tests::`
 `an_added_runner_gets_no_job_before_its_canary_passes`, `an_unproven_runner_that_fails_its_check_stays_out_across_a_restart`,

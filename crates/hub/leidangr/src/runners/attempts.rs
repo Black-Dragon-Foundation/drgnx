@@ -131,8 +131,14 @@ pub enum Event {
     },
     /// Any other job frame from RUNNER (`log`, `row`, `key-use`, `admit`).
     FrameFrom { runner: String, r: JobRef },
-    /// RUNNER's `refuse` of an offer: the attempt ends before it started, and its job goes back to the queue.
-    Refused { runner: String, r: JobRef },
+    /// RUNNER's `refuse` of an offer: the attempt ends before it started, and its job goes back to the queue. WAITED:
+    /// the refusal names a wait (no room, a full probe slot, a disk pass), so it came before any admission: the offer was
+    /// no start and the job keeps its attempt number ([`WAITED`]).
+    Refused {
+        runner: String,
+        r: JobRef,
+        waited: bool,
+    },
     /// RUNNER's control link is down: no frame for 45 s, its master failed its check, or an EOF without `bye`.
     LinkLost { runner: String },
     /// RUNNER's `hello-ok` with the attempts it holds.
@@ -235,6 +241,8 @@ pub const RUNNER_LOST: &str = "infra: runner lost";
 pub const PREEMPTED: &str = "infra: preempted";
 /// The reason a requeue for a refused offer carries.
 pub const REFUSED: &str = "refused";
+/// The reason a requeue for an offer refused with a wait (before any admission: no start, no attempt number) carries.
+pub const WAITED: &str = "refused: waits";
 /// The reason a requeue for the user's move carries.
 pub const MOVED: &str = "moved by you";
 /// Why a job a whole-machine run's drain evicted goes back to the queue (design §5.6).
@@ -305,7 +313,7 @@ impl Core {
                     a.asked = None;
                 }
             }
-            Event::Refused { runner, r } => match self.frame_ok(&runner, &r) {
+            Event::Refused { runner, r, waited } => match self.frame_ok(&runner, &r) {
                 None => out.push(ignore(&runner, &r, "refuse")),
                 // never ran, so never lost: back to the queue whatever the job is, unless it was stopped (then the
                 // refusal is its end)
@@ -327,7 +335,7 @@ impl Core {
                         if !late {
                             out.push(Effect::Requeue {
                                 job: r.job,
-                                reason: REFUSED.into(),
+                                reason: if waited { WAITED } else { REFUSED }.into(),
                             });
                         }
                     }

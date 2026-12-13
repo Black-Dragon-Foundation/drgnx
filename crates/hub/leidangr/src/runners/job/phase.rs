@@ -71,6 +71,9 @@ pub enum Requeue {
     RunnerLost,
     Preempted,
     Refused,
+    /// Its runner refused the offer with a wait (no room, a full probe slot, a disk pass): before any admission, so the
+    /// offer was no start and the job keeps its attempt number ([`super::store::Store::apply`]).
+    Waited,
     Moved,
     Evicted,
     /// The hub restarted while its launch here was starting, and no process of it lived: it never ran.

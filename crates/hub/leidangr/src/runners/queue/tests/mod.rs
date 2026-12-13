@@ -16,6 +16,7 @@ mod local_child;
 mod local_runner;
 mod log_copy;
 mod machine_block;
+mod mem_hold;
 mod never_hold;
 mod old_protocol;
 mod owner_end;
@@ -363,6 +364,7 @@ fn check_answered_with(q: &Queue, name: &str, probe: Frame, verdict: &str, now: 
                 within_ms: 5,
             },
             slow: None,
+            watch: None,
         },
         now,
     );
@@ -582,6 +584,7 @@ fn a_link_lost_during_the_check_abandons_it_and_the_next_passes() {
                         within_ms: 5,
                     },
                     slow: None,
+                    watch: None,
                 },
                 111,
             );

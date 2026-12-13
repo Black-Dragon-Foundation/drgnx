@@ -342,9 +342,23 @@ impl Queue {
                 }
             }
             // read where the pong was received (the session), never against this event's handling
-            LinkEvent::Clock { runner, skew, slow } => {
+            LinkEvent::Clock {
+                runner,
+                skew,
+                slow,
+                watch,
+            } => {
                 if let Some(r) = st.runners.get_mut(&runner) {
                     r.skew = Some(skew);
+                    // the runner has no file watches: said once when it begins (it falls back to a look every tick),
+                    // and shown in the list for as long as it lasts
+                    if watch.is_some() && r.watch != watch {
+                        tracing::warn!(
+                            "runners: {runner}: file watches unavailable: {}",
+                            watch.as_deref().unwrap_or_default()
+                        );
+                    }
+                    r.watch = watch;
                     if let Some(s) = health::past_bound(slow.as_ref())
                         && let Some(line) = health::slow_warning(&runner, s, &mut r.slow_told)
                     {
@@ -444,6 +458,14 @@ impl Queue {
         }
     }
 
+    /// Memory was freed on runner NAME (an attempt finished there) or its link is new: the jobs it refused for room are
+    /// offered to it again.
+    fn mem_may_end(st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
+            r.mem_held.clear();
+        }
+    }
+
     /// Runner NAME's state changed (a new link, its battery, its switches): what it refused for a reason that does not end
     /// by itself ([`Class::Never`]) is offered to it again.
     pub(super) fn never_may_end(st: &mut Core, name: &str) {
@@ -477,6 +499,7 @@ impl Queue {
         st.telemetry.lost(runner);
         Self::probe_may_end(st, runner);
         Self::disk_may_end(st, runner);
+        Self::mem_may_end(st, runner);
         Self::never_may_end(st, runner);
         // a copy from it ends; one to it waits for its next link
         self.relays_lost(b, st, runner, now);
@@ -563,6 +586,7 @@ impl Queue {
                 let health = st.store.health(runner);
                 Self::probe_may_end(st, runner);
                 Self::disk_may_end(st, runner);
+                Self::mem_may_end(st, runner);
                 Self::never_may_end(st, runner);
                 if let Some(r) = st.runners.get_mut(runner) {
                     // a benched runner stays out of rotation until a check passes or the user unbenches it; an
@@ -655,6 +679,15 @@ impl Queue {
                 {
                     rr.disk_held.insert(job.clone(), held.clone());
                 }
+                // it has no room for this job now: the job waits for memory to be freed there (a job's end, a new link),
+                // never for a tick or a loop of offers (proof run 10i: 90 offers in a minute, up to 10 a second)
+                if let Some(held @ WaitReason::NoRoom { .. }) = &reason
+                    && current
+                    && !is_canary(&job)
+                    && let Some(rr) = st.runners.get_mut(runner)
+                {
+                    rr.mem_held.insert(job.clone(), held.clone());
+                }
                 // a refusal that does not end by itself (its light-only mode, a mode, an OS): this job is offered to that
                 // runner no more until its state changes, and `jobs why` says why
                 if let Some(why) = &reason
@@ -666,11 +699,15 @@ impl Queue {
                 {
                     rr.never_held.insert(job.clone(), why.clone());
                 }
+                // a refusal that names a wait (room, a probe slot, a disk pass, a gap) came before any admission: the offer
+                // was no start, and takes no attempt number
+                let waited = reason.is_some();
                 let effects = st.attempts.step(
                     now,
                     AEvent::Refused {
                         runner: runner.into(),
                         r,
+                        waited,
                     },
                 );
                 if current && !is_canary(&job) {
@@ -687,6 +724,12 @@ impl Queue {
                 return;
             }
             // how far the current attempt's tests are, and that it used CPU: live facts, never a job's state
+            // its headroom reached what a refused offer needed, with no attempt of ours ended there: what it refused
+            // for room is offered again
+            Frame::Room { .. } => {
+                Self::mem_may_end(st, runner);
+                return;
+            }
             Frame::Tests { r, progress } => {
                 st.attempts.heard_from(&r, now);
                 if st.attempts.frame_ok(runner, &r) == Some(false) {
@@ -841,6 +884,8 @@ impl Queue {
                 // refused while its disk guard freed space (the job's end is an event that guard passes run on)
                 Self::probe_may_end(st, runner);
                 Self::disk_may_end(st, runner);
+                // and its memory is free: what it refused for room is offered again
+                Self::mem_may_end(st, runner);
                 self.end_redaction(st, runner, &r);
                 let late = st.attempts.frame_ok(runner, &r) == Some(true)
                     || st

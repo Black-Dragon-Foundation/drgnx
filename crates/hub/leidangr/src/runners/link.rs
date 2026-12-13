@@ -190,11 +190,13 @@ pub enum LinkEvent {
         copy_len: u64,
     },
     /// The runner's clock against the hub's, read from its `pong` to the hub's `ping`: the health check's clock reading.
-    /// SLOW: the oldest call its `serve` had in flight as it answered (none: none).
+    /// SLOW: the oldest call its `serve` had in flight as it answered (none: none). WATCH: why its `serve` has no file
+    /// watches (none: it has them).
     Clock {
         runner: String,
         skew: super::health::Skew,
         slow: Option<sleipnir::proto::SlowCall>,
+        watch: Option<String>,
     },
     /// The link is lost (no frame for 45 s, an EOF without `bye`, a channel error): never a job's result.
     Lost { runner: String, why: String },
@@ -524,18 +526,24 @@ async fn read_loop(
                         ms,
                         now_ms: got_ms,
                         slow: None,
+                        watch: None,
                     }),
                     "out send",
                 );
             }
             Frame::Pong {
-                ms, now_ms, slow, ..
+                ms,
+                now_ms,
+                slow,
+                watch,
+                ..
             } => {
                 if ms > 0 && now_ms > 0 {
                     tell(LinkEvent::Clock {
                         runner: runner.clone(),
                         skew: super::health::skew_of(ms, now_ms, got_ms),
                         slow,
+                        watch,
                     });
                 }
             }
@@ -882,6 +890,7 @@ pub(super) mod tests {
                 ms,
                 now_ms: ms,
                 slow: None,
+                watch: None,
             })
             .unwrap();
             w.write(&Frame::Bye { why: "done".into() }).unwrap();

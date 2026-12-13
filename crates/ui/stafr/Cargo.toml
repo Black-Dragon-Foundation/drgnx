@@ -18,11 +18,13 @@ skrifa.workspace = true
 unicode-segmentation.workspace = true
 eitri.workspace = true  # a font file's bytes
 saman.workspace = true  # the blocking token that read takes
+stig.workspace = true  # fontconfig's cache folder is the editor's own
 
 [dev-dependencies]
 vag = { path = "../../std/vag", version = "0.1.0" }
 toml.workspace = true
 stund.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

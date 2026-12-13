@@ -193,6 +193,7 @@ fn quiet_uses_the_hub_clock_for_runner_facts() {
                         within_ms: 10,
                     },
                     slow: None,
+                    watch: None,
                 },
                 200,
             );

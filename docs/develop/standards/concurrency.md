@@ -204,6 +204,15 @@ async task has none:
   however old; `status` shows it with its label and age. A request that does its own work stays busy, and its budget is
   the rule. Nothing waits inside the work.db writer's transaction for another thread, a file or git: the close rule
   ("only the user closes tasks") is asked before the write (`Coord::closes_for_task`) and goes into it as a value.
+- **What the stall judge says of a worker asleep in the disk's wait** (`saman::stall::judge`): it reads the thread's
+  `/proc/self/task/TID/syscall`. A worker in a file call (`openat`, `read`, `statx`, … named by `stall::file_call`) is the
+  hub's own file call made on a worker: held, the call named, whatever the disk's pressure, and a test fails. A worker
+  in no call at all (`-1 SP PC`) waits for a page of a mapped file. It is the machine's cache (`Late`) only when its PC is
+  in the hub's binary or a library and `/proc/self/maps` shows no data file that the process maps; a mapped store or index
+  is read by the hub's own code, so it is `Held` and names the files (and so is a PC in no code, or maps that cannot be
+  read). No call of the hub's makes the first kind, and the standards make the first kind hard to write: a crate marked `clean` has no
+  raw `std::fs`, and `eitri`'s calls take a `&Blocking` that a worker cannot get (`saman::entry` refuses on a runtime
+  thread).
 - No hub task runs a tool, or writes or reads a file, on a worker. The machine's toolchain stamp
   (`leidangr::exec::env_stamp`: `rustc` and `cargo` `--version`, no editor) is read at each use and never kept, so a
   toolchain that changes under a running hub gives a new stamp at once: a task of the hub reads it with
