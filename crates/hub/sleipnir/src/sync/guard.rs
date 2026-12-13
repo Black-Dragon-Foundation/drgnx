@@ -90,6 +90,10 @@ pub fn wire_why(w: &fplan::Why) -> Why {
         fplan::Why::Quota => Why::Quota,
         fplan::Why::Budget(ItemKind::Cache) => Why::CacheBudget,
         fplan::Why::Ordered(why) => Why::Ordered(why.clone()),
+        fplan::Why::Folder(rule, why) => Why::Folder {
+            rule: *rule,
+            why: Box::new(wire_why(why)),
+        },
         other => Why::Ordered(other.text()),
     }
 }

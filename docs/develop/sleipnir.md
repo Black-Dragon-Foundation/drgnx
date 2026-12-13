@@ -937,9 +937,23 @@ The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/
 
 - **Borrow.** `<partition>/lock` is taken, briefly, by every borrow and trim. A folder is held while anyone holds a
   shared lock on its `hold` file: `serve` from the borrow, and the job's `job-exec` for its whole life (`hold_for_job`,
-  named in the attempt's `pool-hold` file), so a restarted `serve` frees nothing a running job uses. The choice is the
-  folder that last built the same worktree, else the least recently used, else a new one while fewer than `max-folders`
-  exist. A new or empty folder is a **cold** borrow, one with earlier work in it a **warm** one (`Lease::borrow`). Several outputs are borrowed in name order, all or none.
+  named in the attempt's `pool-hold` file), so a restarted `serve` frees nothing a running job uses. The choice
+  (`Pick`) is by **stage**: the folder the same stage (`JobSpec::name`) borrowed last (`Pick::Stage`; its newest, the
+  same worktree's first), else a folder no stage claimed (`Free`), else a new one while fewer than `max-folders` exist
+  (`New`), else the least recently used folder of another stage (`Taken`). A stage never takes another stage's folder
+  while a new one may be made, so concurrent stages (a `clippy` and a `build`) each keep their own warm folder instead of
+  a new `oK` every run. A job with no stage takes the same worktree's folder, else the least recently used. A new or
+  empty folder is a **cold** borrow, one with earlier work in it a **warm** one (`Lease::borrow`). Several outputs are
+  borrowed in name order, all or none.
+- **The attempt's fact.** `lend` writes what it did to the attempt's folder (`lend.json`, `outputs::Lend`) and logs it;
+  `finish` returns it in the result as `lend`, the hub keeps it on the attempt (`Attempt::lend`, in its row), and `jobs why`
+  prints one line for each attempt that named it (`attempt 2 outputs: target o2 (warm; the folder its stage built in last)`):
+  `lent` (each folder `oK`, warm or cold, and its `pick`), `not-pooled`
+  (`no-outputs`, `opted-out`, `network`, `keys`) or `private` (`busy`, `pool-open`, `io`: the job builds in folders of its
+  own, which are gone with it). A cold build always has its reason.
+- **Ends that are not a pass or a red.** An evicted, cancelled or infra-ended attempt keeps its folder as the job left
+  it (`Pool::release_unfinished`): the manifest stays unknown, the folder counts as used by its stage and worktree. Nothing
+  resets a folder.
 - **Waiting.** At the offer, a pooled job whose output's partition has every folder held is refused with
   `WaitReason::OutputBusy` (`jobs why` names the output). An output tied to lock files is not asked then (the lock files
   are not read yet); a job that finds one busy at its start builds in folders of its own.
@@ -958,7 +972,11 @@ The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/
   the folder's `hold` exclusively first, so a folder a job holds never goes. At release (`Pool::release_with`) the
   job's cost (`max(cpu_s, wall_s)` of its `result.json`; none for a disturbed job) is recorded in the register's
   `partitions` as a cold or a warm borrow: what a warm folder saves is the value the plan reads. A new folder starts
-  empty (no reflink clone yet).
+  empty (no reflink clone yet). The plan keeps the newest folder of each stage in each partition (`best_per_stage`: a
+  queued pin, so it goes only at the stop floor); the quota and the budgets take the others first. Each planned folder's
+  reason is `Why::Folder`: the kind of reason (the quota) and the rule of the folder order that chose it
+  (`forseti::disk::FolderRule`: `empty`, `no-stage`, `not-newest`, from `removal_class`). It is a typed field of the
+  `evicted` record and the plan, and the guard logs it.
 - **Trimming.** No timer. When a job releases a folder over the policy's `folder-cap`, the folder is trimmed at once,
   under the partition's lock and only once no job-exec still holds it: files under the preset's `dirs` unread for
   `unread_days` go, then the `drop_order` entries in order until it is under the cap (an output with no rule is

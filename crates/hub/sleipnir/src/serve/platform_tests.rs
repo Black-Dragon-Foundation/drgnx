@@ -716,6 +716,245 @@ fn an_attempt_runs_through_the_platform() {
     .unwrap();
 }
 
+/// A spec whose stage declares the output `target`, as a cargo stage does.
+fn spec_with_target() -> forseti::JobSpec {
+    let mut spec = super::tests_spec();
+    spec.name = "build".into();
+    spec.derived.outputs = vec![forseti::OutputDecl {
+        name: "target".into(),
+        path: "target".into(),
+        point: forseti::Point::Env("OUT_DIR".into()),
+        mtime: true,
+        reuse: forseti::Reuse::Always,
+        trim: forseti::TrimDecl::default(),
+    }];
+    spec
+}
+
+/// Offers SPEC's attempt to S and starts it; the frames the start gives.
+fn offer_and_start(b: &saman::Blocking, s: &mut Serve<Out>, out: &Out, spec: &forseti::JobSpec) {
+    s.handle(
+        b,
+        Frame::Offer {
+            r: jr(),
+            spec: Box::new(spec.clone()),
+            priority: forseti::Priority::P3,
+            expected: None,
+            input_key: String::new(),
+            grant_hint: None,
+            sizing: None,
+        },
+    );
+    let frames = out.take();
+    assert!(
+        matches!(frames.first(), Some(Frame::Admit { .. })),
+        "{frames:?}"
+    );
+    s.handle(
+        b,
+        Frame::Start {
+            r: jr(),
+            image: Some("img".into()),
+            env: vec![],
+            net_hosts: vec![],
+            net: vec![],
+            pins: vec![],
+            parser: String::new(),
+        },
+    );
+}
+
+/// The `lend` of the result of the attempt S ends now (its unit down, the result written as a pass).
+fn ended_lend(
+    b: &saman::Blocking,
+    s: &mut Serve<Out>,
+    out: &Out,
+    up: &Up,
+    dir: &Path,
+) -> serde_json::Value {
+    eitri::replace_file(
+        b,
+        std::path::Path::new(&dir.join(RESULT)),
+        br#"{"verdict":"Pass"}"#,
+    )
+    .unwrap();
+    saman::lock(up).clear();
+    assert!(s.pump(b, true) == Next::Go);
+    s.cleanup(b);
+    out.take()
+        .into_iter()
+        .find_map(|f| match f {
+            Frame::Finished { result, .. } => Some(result),
+            _ => None,
+        })
+        .expect("a finished frame")["lend"]
+        .clone()
+}
+
+/// [D] (the proof run of 2026-12-13: nothing said which folder a cold build got) An attempt's outputs are lent, the
+/// runner keeps what it did in the attempt's folder (`lend.json`), and its result returns it as `lend`: each folder, warm or
+/// cold, and the rule that chose it.
+#[test]
+fn an_attempt_records_the_folders_it_was_lent_and_returns_them_in_its_result() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, up) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        offer_and_start(b, &mut s, &out, &spec_with_target());
+        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+        let kept = eitri::read_string(
+            b,
+            std::path::Path::new(&dir.join(crate::sync::outputs::LEND_FILE)),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
+        let fact: crate::sync::outputs::Lend = serde_json::from_str(&kept).unwrap();
+        let crate::sync::outputs::Lend::Lent { folders } = fact else {
+            panic!("a pooled stage is lent a folder: {kept}");
+        };
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].folder, "o1");
+        assert!(!folders[0].warm, "the first folder is new");
+        assert_eq!(folders[0].pick, crate::sync::outputs::Pick::New);
+        let lend = ended_lend(b, &mut s, &out, &up, &dir);
+        assert_eq!(lend["outcome"], "lent", "{lend}");
+        assert_eq!(lend["folders"][0]["folder"], "o1");
+    })
+    .unwrap();
+}
+
+/// [D] An attempt that finds every folder held at its start (another job took the last one after its offer) builds in
+/// folders of its own, and its result says so with the typed reason, not only the runner's log.
+#[test]
+fn a_busy_pool_at_the_start_is_a_private_outputs_fact_in_the_result() {
+    saman::entry(|b| {
+        use crate::sync::outputs::{Pool, key_of};
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, up) = serve(b, d.path());
+        let root = d.path().join("root");
+        let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
+        let mut one = reg.policy_or_builtin(1000 * GB, forseti::Profile::Dedicated);
+        one.max_folders = 1;
+        reg.set_policy(b, &one).unwrap();
+        drop(reg);
+        let spec = spec_with_target();
+        let decl = spec.derived.outputs[0].clone();
+        hello(b, &mut s);
+        out.take();
+        // admitted: the folder is free at the offer ...
+        let mut pool = Pool::open(b, &root, 1, 80 * GB).unwrap();
+        let first = pool
+            .borrow(b, &key_of(&spec, &decl, &[]), &decl, d.path(), "w", &[])
+            .unwrap();
+        drop(first);
+        s.handle(
+            b,
+            Frame::Offer {
+                r: jr(),
+                spec: Box::new(spec.clone()),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                grant_hint: None,
+                sizing: None,
+            },
+        );
+        assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
+        // ... and taken by another job before the start
+        let held = pool
+            .borrow(b, &key_of(&spec, &decl, &[]), &decl, d.path(), "w2", &[])
+            .unwrap();
+        s.handle(
+            b,
+            Frame::Start {
+                r: jr(),
+                image: Some("img".into()),
+                env: vec![],
+                net_hosts: vec![],
+                net: vec![],
+                pins: vec![],
+                parser: String::new(),
+            },
+        );
+        let dir = attempts::dir(&root, "j1", 1);
+        let lend = ended_lend(b, &mut s, &out, &up, &dir);
+        assert_eq!(
+            lend,
+            serde_json::json!({"outcome": "private", "reason": "busy"})
+        );
+        drop(held);
+    })
+    .unwrap();
+}
+
+/// [D] (the proof run of 2026-12-13: the guard took the warm gate folder under the quota) The guard's plan names the rule
+/// that chose each pool folder (`Why::Folder`), and the newest folder of each stage is a queued pin of the plan.
+#[test]
+fn a_planned_pool_folder_names_its_rule_and_each_stages_newest_is_pinned() {
+    saman::entry(|b| {
+        use crate::sync::outputs::{Pool, key_of};
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        let spec = spec_with_target();
+        let decl = spec.derived.outputs[0].clone();
+        let k = key_of(&spec, &decl, &[]);
+        let mut pool = Pool::open(b, &root, 4, 80 * GB).unwrap();
+        let tree: Vec<(String, String)> = vec![];
+        let mut lend = |stage: &str| {
+            let l = pool
+                .borrow_all(
+                    b,
+                    &[(k.clone(), decl.clone())],
+                    d.path(),
+                    ("w", stage),
+                    &tree,
+                )
+                .unwrap()
+                .remove(0);
+            eitri::replace_file(b, std::path::Path::new(&l.path.join("f")), b"built").unwrap();
+            l
+        };
+        let (old, new) = (lend("build"), lend("build"));
+        let (old_id, new_id) = (old.id.clone(), new.id.clone());
+        pool.release(b, old, "w", &tree).unwrap();
+        pool.release(b, new, "w", &tree).unwrap();
+        use forseti::disk::plan::{Evict, Why as PlanWhy};
+        let mut plan = vec![
+            Evict {
+                id: old_id.clone(),
+                step: 2,
+                why: PlanWhy::Quota,
+                score: None,
+                rule: "disk.quota".into(),
+            },
+            Evict {
+                id: "image:abc".into(),
+                step: 2,
+                why: PlanWhy::Quota,
+                score: None,
+                rule: "disk.quota".into(),
+            },
+        ];
+        super::disk::name_folder_rules(b, &root, &mut plan);
+        assert_eq!(
+            plan[0].why,
+            PlanWhy::Folder(
+                forseti::disk::FolderRule::NotNewest,
+                Box::new(PlanWhy::Quota)
+            )
+        );
+        assert_eq!(plan[1].why, PlanWhy::Quota, "no pool folder: as it was");
+        let reg = crate::sync::register::Register::open(b, &root).unwrap();
+        let items = reg.items();
+        let kept =
+            crate::sync::outputs::best_per_stage(b, &root, items.iter().map(|i| i.id.as_str()));
+        assert_eq!(kept, BTreeSet::from([new_id]), "only the stage's newest");
+        assert!(!kept.contains(&old_id));
+    })
+    .unwrap();
+}
+
 /// [D] (serve frame loop design, 7b: the hub cancels a running attempt it never gave) An attempt an earlier `serve`
 /// started, which this one only finds in its folder (and lists at hello), is killed by the hub's `cancel` all the same.
 #[test]

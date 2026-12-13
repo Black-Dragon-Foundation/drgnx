@@ -86,6 +86,8 @@ pub enum Why {
     /// Named outside the six steps: the user's `reclaim`, an older version ([`versions_to_drop`]), a build dir from
     /// before the output pool. The words say which.
     Ordered(String),
+    /// A pool folder that goes for the inner reason, and the rule of the folder order that chose it.
+    Folder(super::FolderRule, Box<Why>),
 }
 
 impl Why {
@@ -99,6 +101,7 @@ impl Why {
             Why::Age => "past max-age".into(),
             Why::Keep => "past keep".into(),
             Why::Ordered(why) => why.clone(),
+            Why::Folder(rule, why) => format!("{}; {}", why.text(), rule.text()),
         }
     }
 }

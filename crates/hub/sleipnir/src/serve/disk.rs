@@ -967,6 +967,14 @@ impl Ctx {
         let mut pins = plan_pins(b2, root, hub_pins, live.clone());
         pins.active.extend(running);
         pins.queued.extend(uncollected);
+        // the newest pool folder of each stage is what a queued job of the stage borrows: kept until the stop floor
+        // (the quota and the budgets take every other folder first)
+        let items = reg.items();
+        pins.queued.extend(outputs::best_per_stage(
+            b2,
+            root,
+            items.iter().map(|i| i.id.as_str()),
+        ));
         // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one, the
         // newest older one) is never taken, not even at the stop floor
         pins.active.extend(
@@ -976,6 +984,7 @@ impl Ctx {
                 .map(|b| format!("version:{}", b.name)),
         );
         let mut plan = sg::plan_pass(&reg, &policy, &pass, &pins);
+        name_folder_rules(b2, root, &mut plan);
         plan.extend(old.iter().map(|name| fplan::Evict {
             id: format!("version:{name}"),
             step: 0,
@@ -1409,6 +1418,23 @@ impl<W: Write + 'static> Serve<W> {
         };
         self.disk.reported = now;
         report
+    }
+}
+
+/// Each pool folder of PLAN (in ROOT) goes for its reason and the rule of the folder order that chose it
+/// ([`fplan::Why::Folder`]): the record and the log say which rule took it, never only the kind of reason.
+pub(super) fn name_folder_rules(b: &saman::Blocking, root: &Path, plan: &mut [fplan::Evict]) {
+    for e in plan.iter_mut() {
+        let Some(rule) = outputs::removal_class(b, root, &e.id) else {
+            continue;
+        };
+        e.why = fplan::Why::Folder(rule, Box::new(e.why.clone()));
+        annall::eline!(
+            "sleipnir serve: the disk guard plans {} (step {}): {}",
+            e.id,
+            e.step,
+            e.why.text()
+        );
     }
 }
 

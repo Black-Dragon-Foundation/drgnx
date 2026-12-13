@@ -16,6 +16,50 @@ pub(super) struct ChecksRead {
     pub progress: BTreeMap<String, (u32, u32)>,
 }
 
+/// The `jobs why` line of attempt N's `lend` fact, as its runner's result carries it (the runner's `outputs::Lend`): the
+/// folders it lent with their warmth and the rule that chose each, or why it lent none. A shape it does not know is shown
+/// as it is, never dropped.
+pub(super) fn lend_line(n: u32, lend: &Value) -> String {
+    let word = |v: &Value| v.as_str().unwrap_or("?").to_string();
+    let pick = |p: &str| match p {
+        "stage" => "the folder its stage built in last",
+        "free" => "a folder no stage claimed",
+        "new" => "a new folder",
+        "taken" => "another stage's least recently used folder",
+        _ => "an unknown rule",
+    };
+    let text = match lend["outcome"].as_str() {
+        Some("lent") => lend["folders"]
+            .as_array()
+            .map(|fs| {
+                fs.iter()
+                    .map(|f| {
+                        format!(
+                            "{} {} ({}; {})",
+                            word(&f["output"]),
+                            word(&f["folder"]),
+                            if f["warm"].as_bool().unwrap_or(false) {
+                                "warm"
+                            } else {
+                                "cold"
+                            },
+                            pick(f["pick"].as_str().unwrap_or(""))
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default(),
+        Some("not-pooled") => format!("not pooled: {}", word(&lend["reason"])),
+        Some("private") => format!(
+            "built in folders of its own (it started cold): {}",
+            word(&lend["reason"])
+        ),
+        _ => lend.to_string(),
+    };
+    format!("attempt {n} outputs: {text}")
+}
+
 /// The checks and `jobs` views of the queue (docs/develop/hub.md, "Runners: checks").
 impl Queue {
     /// Calls CB with every check that ends, once, when its last stage's row is final.
@@ -666,6 +710,12 @@ impl Queue {
             lines.push("ran on battery (battery_ok is set)".to_string());
         }
         lines.extend(Self::sizing_lines(st, id));
+        lines.extend(
+            st.attempts
+                .lends(id)
+                .into_iter()
+                .map(|(n, v)| lend_line(n, v)),
+        );
         lines
     }
 
@@ -1066,6 +1116,44 @@ impl Queue {
 pub(super) const P50_RUNS: usize = 10;
 /// The fewest runs that give a usual time.
 pub(super) const P50_MIN_RUNS: usize = 3;
+
+#[cfg(test)]
+mod lend_tests {
+    use super::*;
+
+    // [D] pure (the proof run of 2026-12-13): `jobs why` says, for each attempt, which folders its runner lent, warm or
+    // cold, by which rule, or why it built in folders of its own
+    #[test]
+    fn jobs_why_words_each_attempts_lend_fact() {
+        let lent = serde_json::json!({"outcome": "lent", "folders": [
+            {"output": "target", "folder": "o2", "warm": true, "pick": "stage"},
+            {"output": "deps", "folder": "o1", "warm": false, "pick": "new"},
+        ]});
+        assert_eq!(
+            lend_line(2, &lent),
+            "attempt 2 outputs: target o2 (warm; the folder its stage built in last), deps o1 (cold; a new folder)"
+        );
+        assert_eq!(
+            lend_line(
+                1,
+                &serde_json::json!({"outcome": "private", "reason": "busy"})
+            ),
+            "attempt 1 outputs: built in folders of its own (it started cold): busy"
+        );
+        assert_eq!(
+            lend_line(
+                3,
+                &serde_json::json!({"outcome": "not-pooled", "reason": "network"})
+            ),
+            "attempt 3 outputs: not pooled: network"
+        );
+        // a shape it does not know is shown as it is
+        assert_eq!(
+            lend_line(4, &serde_json::json!({"outcome": "later"})),
+            r#"attempt 4 outputs: {"outcome":"later"}"#
+        );
+    }
+}
 
 /// The usual time of a job in minutes: the median `wall_s` of the last [`P50_RUNS`] of RUNS (each `(at, wall_s)`, any
 /// order); none under [`P50_MIN_RUNS`] runs.
