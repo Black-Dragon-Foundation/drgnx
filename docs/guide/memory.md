@@ -16,7 +16,7 @@ An agent bound to a role has the tool `memory` (`memory op=NAME args={...}`) wit
 | `recall` | Recalls memories for a question: rules, facts and a task's dead ends, each with its authority. |
 | `recap`, `dead_end` | A task's recap, and an approach that was tried and rejected. |
 | `entity` | Names a thing memories talk about, with its aliases, so a description finds it. |
-| `research_write`, `source`, `finding` | A research with numbered sources, and graded findings that cite them. |
+| `memory op=research_write`, `source`, `finding` | A research with numbered sources, and graded findings that cite them. |
 | `research`, `why` | Findings for a question with their grade and sources; what a record rests on. |
 
 An agent's memory is a fact. A rule needs your own words, and only you can forget or replace a rule. A body that leans

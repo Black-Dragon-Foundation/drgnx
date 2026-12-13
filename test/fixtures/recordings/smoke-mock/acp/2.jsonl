@@ -4,7 +4,7 @@
 {"seq":28,"t_ms":389,"dir":"out","msg":{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}}
 {"seq":29,"t_ms":389,"dir":"in","msg":{"jsonrpc":"2.0","id":3,"method":"session/set_mode","params":{"sessionId":"s1","modeId":"default"}}}
 {"seq":30,"t_ms":389,"dir":"out","msg":{"jsonrpc":"2.0","id":3,"result":{}}}
-{"seq":31,"t_ms":458,"dir":"in","msg":{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s1","prompt":[{"type":"text","text":"tool:edit hello2.txt\nask:permission edit\ncall:record_decision {\"kind\": \"build\", \"subject\": \"smoke ok two\", \"reason\": \"the smoke\", \"seen_version\": 0}\ncommit smoke"}]}}}
+{"seq":31,"t_ms":458,"dir":"in","msg":{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s1","prompt":[{"type":"text","text":"tool:edit hello2.txt\nask:permission edit\ncall:work!decide {\"kind\": \"build\", \"subject\": \"smoke ok two\", \"reason\": \"the smoke\", \"seen_version\": 0}\ncommit smoke"}]}}}
 {"seq":32,"t_ms":459,"dir":"out","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"tc-1-1000","title":"Edit hello2.txt","kind":"edit","status":"pending","rawInput":{"path":"hello2.txt"}}}}}
 {"seq":33,"t_ms":459,"dir":"effect","msg":{"path":"effects/2-33"}}
 {"seq":34,"t_ms":459,"dir":"out","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-1-1000","status":"completed","content":[{"type":"content","content":{"type":"text","text":"edited"}}]}}}}

@@ -12,7 +12,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
 {"do": "send", "conn": "e", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}}
 {"do": "expect", "conn": "e", "json": {"id": 901, "result": {"seq": "$number"}}}
-{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "tool:edit hello.txt\nask:permission edit\ncall:record_decision {\"kind\": \"build\", \"subject\": \"smoke ok\", \"reason\": \"the smoke\", \"seen_version\": 0}\ncommit smoke"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "tool:edit hello.txt\nask:permission edit\ncall:work!decide {\"kind\": \"build\", \"subject\": \"smoke ok\", \"reason\": \"the smoke\", \"seen_version\": 0}\ncommit smoke"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"permissions": {"$contains": [{"id": "$capture:req", "options": "$any"}]}}}}, "within_ms": 15000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/permission", "params": {"id": "$sid", "request": "$req", "option": "allow_once"}}}
@@ -43,7 +43,7 @@
 {"do": "expect", "conn": "r", "json": {"id": 1, "result": {"id": "$capture:sid2", "name": "$string"}}}
 {"do": "send", "conn": "f", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid2"}}}
 {"do": "expect", "conn": "f", "json": {"id": 901, "result": {"seq": "$number"}}}
-{"do": "send", "conn": "r", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid2", "text": "tool:edit hello.txt\nask:permission edit\ncall:record_decision {\"kind\": \"build\", \"subject\": \"smoke ok\", \"reason\": \"the smoke\", \"seen_version\": 0}\ncommit smoke"}}}
+{"do": "send", "conn": "r", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid2", "text": "tool:edit hello.txt\nask:permission edit\ncall:work!decide {\"kind\": \"build\", \"subject\": \"smoke ok\", \"reason\": \"the smoke\", \"seen_version\": 0}\ncommit smoke"}}}
 {"do": "expect", "conn": "r", "json": {"id": 2, "result": true}}
 {"do": "expect", "conn": "f", "json": {"event": "agent", "data": {"id": "$sid2", "session": {"permissions": {"$contains": [{"id": "$capture:req2", "options": "$any"}]}}}}, "within_ms": 15000}
 {"do": "send", "conn": "r", "json": {"id": 3, "method": "agents/permission", "params": {"id": "$sid2", "request": "$req2", "option": "allow_once"}}}

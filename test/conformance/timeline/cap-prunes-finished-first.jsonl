@@ -11,8 +11,8 @@
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "job/propose", "params": {"plan": "$ROOT/plan.md"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:job", "status": "proposed"}}, "within_ms": 10000}
-{"do": "write_file", "path": "$ROOT/w1.txt", "text": "tool:edit note.txt\\ncommit work\\ncall:complete_task {\"task\": \"$job#1\", \"seen_version\": 0}\n"}
-{"do": "write_file", "path": "$ROOT/w2.txt", "text": "tool:edit note2.txt\\ncommit work\\ncall:complete_task {\"task\": \"$job#2\", \"seen_version\": 0}\n"}
+{"do": "write_file", "path": "$ROOT/w1.txt", "text": "tool:edit note.txt\\ncommit work\\ncall:work!complete {\"task\": \"$job#1\", \"seen_version\": 0}\n"}
+{"do": "write_file", "path": "$ROOT/w2.txt", "text": "tool:edit note2.txt\\ncommit work\\ncall:work!complete {\"task\": \"$job#2\", \"seen_version\": 0}\n"}
 {"do": "write_file", "path": "$ROOT/r.txt", "text": "say VERDICT: pass\n"}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "job/approve", "params": {"id": "$job"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$job"}}, "within_ms": 10000}

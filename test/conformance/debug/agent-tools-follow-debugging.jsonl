@@ -13,7 +13,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:a", "name": "$string"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 102, "method": "agents/send", "params": {"id": "$a", "text": "call:debug!read {\"what\": \"sessions\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 102, "result": true}}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "[ \"$(grep -c 'call: Unknown tool: debug_read' $STATE/hub/transcripts/$a.jsonl)\" -ge 1 ] || { grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1; }"], "expect_code": 0, "retry_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "[ \"$(grep -c 'call: Unknown tool: debug' $STATE/hub/transcripts/$a.jsonl)\" -ge 1 ] || { grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1; }"], "expect_code": 0, "retry_ms": 30000}
 {"do": "write_file", "path": "$ROOT/proj/.vscode/launch.json", "json": {"version": "0.2.0", "configurations": [{"type": "mock", "request": "launch", "name": "Mock", "program": "app"}]}}
 {"do": "send", "conn": "e", "json": {"id": 2, "method": "debug/trust", "params": {"root": "$ROOT/proj", "trusted": true}}}
 {"do": "expect", "conn": "e", "json": {"id": 2, "result": true}}
