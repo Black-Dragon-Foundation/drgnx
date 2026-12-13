@@ -1,7 +1,5 @@
 //! The kit's expansion in the hub: a component and its props (a [`Comp`]) become a row's text, face runs, properties
-//! and spaces, from the generated tables of `etc/ui/components.eld` ([`crate::kit_gen`]). `core/drgnx-ui-kit.el`
-//! expands the same file the same way for Lisp-drawn chrome; the conformance fixture (`test/fixtures/kit`) keeps the
-//! two equal (`docs/develop/hub.md`, "The kit").
+//! and spaces, from the tables of [`crate::kit_gen`] (`docs/develop/hub.md`, "The kit").
 //!
 //! The rule both follow:
 //! - padding is a pad of `px = floor(logical × scale + 0.5 + 1e-9)` device px per part, a size made of parts the sum of

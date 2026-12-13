@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The tag of an image built from test/container: the first 16 hex digits of a sha256 over its Containerfile and every
 # file its COPY and ADD lines take from the build context (this directory; a directory source counts each file in it).
-# So an edit of anything the image is built from (nidhogg.sh with the Nidhogg pin, the child-frame pins, a build
+# So an edit of anything the image is built from (a tool's pin, a build
 # script) is a new tag, and an unchanged image keeps its tag; so is a change of the base image a `# base: NAME FILE`
 # line names (test/container/base/).  `Test images` (.github/workflows/images.yml) publishes
 # under it, the CI jobs look it up, and `bin/drgnx test --container` tags its local builds with it.

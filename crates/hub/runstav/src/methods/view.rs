@@ -78,7 +78,7 @@ pub struct ViewEnv {
     /// draws bars' tails as outlines.
     #[serde(default)]
     pub hc: bool,
-    /// `[name, glyph]`: the kit's glyphs (those `etc/ui/components.eld` names) as `drgnx-face-glyph` draws them on the
+    /// `[name, glyph]`: the kit's glyphs (those the kit's components name, `rodd::kit_gen::GLYPHS`) as the view draws them on the
     /// class's frame, ASCII on a terminal that is not UTF-8; a name missing here is drawn in its Unicode form
     /// (`rodd::kit`).
     #[serde(default)]

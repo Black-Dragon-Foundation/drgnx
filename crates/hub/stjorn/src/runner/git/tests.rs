@@ -238,7 +238,7 @@ fn ci_workflow_change_is_a_card() {
     })
 }
 
-/// A tip that edits the gates' policy (`test/affected.eld`, `test/frozen.eld`, `test/flaky.eld`) can't certify itself:
+/// A tip that edits the gates' policy (`test/affected.toml`, `test/frozen.toml`, `test/flaky.toml`) can't certify itself:
 /// its merge asks the user (`code.ci-config`), and the policy the gates read is the base's, whatever the tip says.
 #[test]
 fn a_tip_editing_the_gates_policy_asks_and_is_read_from_the_base() {
@@ -256,7 +256,7 @@ fn a_tip_editing_the_gates_policy_asks_and_is_read_from_the_base() {
             None,
         );
         let b = base(&e).await;
-        for (i, file) in ["test/affected.eld", "test/frozen.eld", "test/flaky.eld"]
+        for (i, file) in ["test/affected.toml", "test/frozen.toml", "test/flaky.toml"]
             .iter()
             .enumerate()
         {
@@ -264,7 +264,7 @@ fn a_tip_editing_the_gates_policy_asks_and_is_read_from_the_base() {
                 .task_worktree(&e.repo, "r1", &format!("p{i}"), &b)
                 .await
                 .unwrap();
-            commit(&e, &t, file, "()\n").await;
+            commit(&e, &t, file, "# policy\n").await;
             accept_all(&h, &e, &t, &p.marks).await;
             let g = h.merge_gate(&e.repo, &t).await.unwrap();
             assert!(matches!(g, Gate::Ask(_)), "{file}: {g:?}");
@@ -274,8 +274,8 @@ fn a_tip_editing_the_gates_policy_asks_and_is_read_from_the_base() {
         commit(
             &e,
             &t,
-            "test/frozen.eld",
-            "((\"test/unit/x-test.el\" :tests (x/one x/two)))\n",
+            "test/frozen.toml",
+            "[[row]]\nfile = \"test/unit/x_test.rs\"\ntests = [\"x/one\", \"x/two\"]\n",
         )
         .await;
         let tip =
@@ -285,7 +285,7 @@ fn a_tip_editing_the_gates_policy_asks_and_is_read_from_the_base() {
         assert_eq!(
             tip.frozen,
             vec![crate::orch::policy::Frozen {
-                file: "test/unit/x-test.el".into(),
+                file: "test/unit/x_test.rs".into(),
                 tests: vec!["x/one".into(), "x/two".into()],
             }],
             "the tip's own row read at the tip"

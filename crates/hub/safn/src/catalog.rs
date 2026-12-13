@@ -880,8 +880,8 @@ mod tests {
 
     const CATALOG: &str = include_str!("../../../../test/fixtures/extensions/catalog.json");
     const LOCK: &str = include_str!("../../../../test/fixtures/extensions/drgnx.lock.eld");
-    const WANTED: &str = include_str!("../../../../test/fixtures/extensions/packages-wanted.eld");
-    const PACKAGES: &str = include_str!("../../../../test/fixtures/extensions/packages.eld");
+    const WANTED: &str = include_str!("../../../../test/fixtures/extensions/packages-wanted.toml");
+    const PACKAGES: &str = include_str!("../../../../test/fixtures/extensions/packages.toml");
 
     /// Files held in memory: a write bumps the signature, and every read is counted.
     #[derive(Default)]
@@ -1133,6 +1133,20 @@ mod tests {
 
     // pattern D
     #[test]
+    fn the_wanted_and_packages_files_are_toml_of_schema_1() {
+        assert_eq!(parse_names(WANTED.as_bytes()).unwrap(), ["forge", "magit"]);
+        assert_eq!(
+            parse_packages(PACKAGES.as_bytes()).unwrap(),
+            ["git-link", "from-a-repo"]
+        );
+        assert!(parse_names(b"schema = 2\n").is_err());
+        assert!(parse_names(b"(forge magit)").is_err());
+        assert!(parse_names(b"schema = 1\nextra = 1\n").is_err());
+        assert!(parse_packages(b"schema = 1\ngit = [{ url = \"u\" }]\n").is_err());
+    }
+
+    // pattern D
+    #[test]
     fn a_changed_file_is_read_again_and_an_unchanged_one_is_not() {
         saman::entry(|b| {
             let files = Fake::fixtures();
@@ -1142,7 +1156,7 @@ mod tests {
             let second = cache.refresh(b, &files);
             assert_eq!(files.reads.get(), 4, "nothing changed: a stat, no read");
             assert!(Arc::ptr_eq(&first, &second), "the same index is handed out");
-            files.put(Src::Wanted, "(forge)\n");
+            files.put(Src::Wanted, "schema = 1\nnames = [\"forge\"]\n");
             let third = cache.refresh(b, &files);
             assert_eq!(files.reads.get(), 5, "only the changed file is read");
             assert_eq!(

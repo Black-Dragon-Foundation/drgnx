@@ -41,53 +41,6 @@ const LABELS: [&str; 4] = [
     "WWWWWWWWWWiiiiiiiiii..........,,,,,,,,,,",
 ];
 
-/// Writes skrifa's sums for the fixture strings (fractional and rounded per glyph) to
-/// test/fixtures/rows-fit-sums.eld, which the GUI row compares with Emacs's `string-pixel-width`.
-#[test]
-fn fit_sums() {
-    saman::entry(|b| {
-    let strings = [
-        "The quick brown fox jumps over the lazy d",
-        "0123456789 0123456789 0123456789 0123456",
-        "(a, b); [c: d] {e - f} 'g' \"h\" i/j k_l m.",
-        "Implement the render offload's row format",
-        "fix: 3 flaky tests (#4711), part 2/5 done",
-        "WWWWWWWWWWiiiiiiiiiiMMMMMMMMMMllllllllll",
-    ];
-    let mut out = String::from(
-        ";; skrifa's advance sums per string, written by `cargo test -p rodd fit_sums` when missing (test/ui/rows-fit-gui-test.el reads it)\n(\n",
-    );
-    for (family, file) in [
-        ("Inter", "Inter-Regular.ttf"),
-        ("JetBrains Mono", "JetBrainsMono-Regular.otf"),
-    ] {
-        for px in 11..=16 {
-            let f = Font::new(fixture(b, file), 0, px as f32, &[]).unwrap();
-            for s in strings {
-                let adv: Vec<f32> = s.chars().map(|c| f.advance(c).unwrap()).collect();
-                let frac: f32 = adv.iter().sum();
-                let round: f32 = adv.iter().map(|a| a.round()).sum();
-                out.push_str(&format!(
-                    " (:family {family:?} :px {px} :text {s:?} :fractional {frac:.3} :per-glyph {round:.0})\n"
-                ));
-            }
-        }
-    }
-    out.push_str(")\n");
-    let path = repo_root().join("test/fixtures/rows-fit-sums.eld");
-    // written when missing (delete it to write it again: the GUI row then measures the new sums)
-    if !eitri::fs::present(b, &path) {
-        eitri::replace_file(b, &path, out.as_bytes()).unwrap();
-    }
-    assert_eq!(
-        eitri::read_string(b, &path, 1 << 20).unwrap(),
-        out,
-        "{} is not these sums: delete it to write it again",
-        path.display()
-    );
-}).unwrap();
-}
-
 #[test]
 fn fits_within_width_minus_slack() {
     saman::entry(|b| {

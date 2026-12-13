@@ -1,0 +1,6 @@
+schema = 1
+packages = ["git-link"]
+
+[[git]]
+name = "from-a-repo"
+url = "https://example.invalid/r.git"

@@ -60678,7 +60678,7 @@
           },
           "glyphs": {
             "default": [],
-            "description": "`[name, glyph]`: the kit's glyphs (those `etc/ui/components.eld` names) as `drgnx-face-glyph` draws them on the\nclass's frame, ASCII on a terminal that is not UTF-8; a name missing here is drawn in its Unicode form\n(`rodd::kit`).",
+            "description": "`[name, glyph]`: the kit's glyphs (those the kit's components name, `rodd::kit_gen::GLYPHS`) as the view draws them on the\nclass's frame, ASCII on a terminal that is not UTF-8; a name missing here is drawn in its Unicode form\n(`rodd::kit`).",
             "items": {
               "maxItems": 2,
               "minItems": 2,

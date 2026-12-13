@@ -430,7 +430,7 @@ pub(crate) mod graph_plan_tests {
         })
     }
 
-    /// Pure (D): a temp store.  A plan under a pack with `:models` and `:procedures`: the procedures' text is read
+    /// Pure (D): a temp store.  A plan under a pack with `models` and `procedures`: the procedures' text is read
     /// beside the pack and frozen in the proposal; a task runs on its role's (and its paths') first profile; a plan
     /// line's `**Profile:**` narrows that, and one outside the role's profiles is refused.
     #[test]
@@ -450,16 +450,17 @@ pub(crate) mod graph_plan_tests {
         ).await
         .unwrap();
         eitri::fs::write_async(
-            dir.path().join("pack.eld"),
-            "(:name \"t\" :version 1 :rules ((:id \"red-first\" :kind \"enforced\" :doc \"d\"))
-              :models ((:role \"implement\" :profiles (\"sonnet\" \"opus\"))
-                       (:role \"implement\" :paths (\"runtime/*\") :profiles (\"opus\")))
-              :procedures ((:name \"red-first\" :path \"procedures/red-first.md\" :roles (\"implement\"))))\n",
+            dir.path().join("pack.toml"),
+            "name = \"t\"\nversion = 1\n\
+             [[rules]]\nid = \"red-first\"\nkind = \"enforced\"\ndoc = \"d\"\n\
+             [[models]]\nrole = \"implement\"\nprofiles = [\"sonnet\", \"opus\"]\n\
+             [[models]]\nrole = \"implement\"\npaths = [\"runtime/*\"]\nprofiles = [\"opus\"]\n\
+             [[procedures]]\nname = \"red-first\"\npath = \"procedures/red-first.md\"\nroles = [\"implement\"]\n",
         ).await
         .unwrap();
         let plan = |profile: &str| {
             format!(
-                "# P\n\n**Pack:** pack.eld\n\n### Task 1: a\n\nTouch `wb/a.el`.\n\n### Task 2: b\n\nTouch \
+                "# P\n\n**Pack:** pack.toml\n\n### Task 1: a\n\nTouch `wb/a.rs`.\n\n### Task 2: b\n\nTouch \
                  `runtime/x.rs`.\n{profile}\n"
             )
         };

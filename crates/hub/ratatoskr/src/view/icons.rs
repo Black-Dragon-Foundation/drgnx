@@ -6,8 +6,8 @@ use rodd::ImageId;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// The file-kind table: a plist of `:names` and `:extensions`, each a list of `(ICON "word" ...)`.
-const FILES: &str = include_str!("../../../../../etc/icons/files.eld");
+/// The file-kind table (`etc/icons/files.toml`): `[[names]]` and `[[extensions]]`, each an icon and its words.
+const FILES: &str = include_str!("../../../../../etc/icons/files.toml");
 
 /// The icons a row can show, by name: the Explorer's and the Buffers list's (file kinds), the Work space's Flow (its
 /// columns and chips), the Extensions list's kinds, the Outline's notice, the agent panel's header and review rows,
@@ -220,6 +220,11 @@ struct Table {
     extensions: HashMap<String, String>,
 }
 
+/// The table in TEXT (a `files.toml`).
+fn parse(_text: &str) -> villa::Result<Table> {
+    Err(villa::Error::invalid("not read yet"))
+}
+
 fn table() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
     TABLE.get_or_init(|| {
@@ -311,6 +316,19 @@ mod tests {
         for icon in t.names.values().chain(t.extensions.values()) {
             assert!(svg(icon, 16).is_some(), "{icon} has a file");
         }
+    }
+
+    /// [D] The shipped table is TOML of schema 1 that reads whole; another schema, a key the schema does not have and
+    /// Lisp are refused.
+    #[test]
+    fn the_table_is_toml_with_a_schema_and_a_bad_one_is_refused() {
+        let t = parse(FILES).expect("etc/icons/files.toml reads");
+        assert!(t.names.len() > 50 && t.extensions.len() > 150);
+        assert_eq!(t.extensions.get("rs").map(String::as_str), Some("file-code"));
+        assert_eq!(t.names.get("makefile").map(String::as_str), Some("file-code"));
+        assert!(parse("schema = 2\n").is_err());
+        assert!(parse("schema = 1\n[[names]]\nicon = \"x\"\nwords = []\nextra = 1\n").is_err());
+        assert!(parse("(:names ())").is_err());
     }
 
     /// [D] An icon is sized and stroked as `drgnx-icons--make` does, in `currentColor`; the same icon at the same size

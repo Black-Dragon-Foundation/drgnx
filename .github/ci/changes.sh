@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Which jobs a change can affect, from one path table (paths.txt beside this script).  The same script runs in Nidhogg
-# (nidhogg/ci/) and drgnx (.github/ci/); only the tables differ.
+# Which jobs a change can affect, from one path table (paths.txt beside this script).  The script runs in drgnx
+# (.github/ci/).
 #
 #   changes.sh TABLE                  in a workflow: the environment below; prints GITHUB_OUTPUT lines
 #   changes.sh TABLE --files LIST     the same, with the changed paths read from LIST (one per line), no API

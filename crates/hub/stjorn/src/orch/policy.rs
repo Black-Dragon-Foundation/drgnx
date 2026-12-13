@@ -10,7 +10,7 @@ use huginn::value::{Datum, Node};
 use vordr::pack::Pack;
 
 /// The pack drgnx ships: the one a plan run meets unless its plan names another (`**Pack:** FILE`).
-pub const DEFAULT_PACK: &str = include_str!("../../../../../etc/orch/drgnx-default.eld");
+pub const DEFAULT_PACK: &str = include_str!("../../../../../etc/orch/drgnx-default.toml");
 
 /// The most a procedure's text may hold (it rides in the pack's record and in briefs).
 pub const PROCEDURE_CAP: usize = 8 * 1024;
@@ -179,32 +179,39 @@ mod tests {
         // any project's: no project's commands (the author check is the task's own tests)
         assert!(p.author_check.is_empty() && p.rule_tests.is_empty() && p.push_tiers.is_empty());
         assert!(p.groups.is_empty() && p.shared_paths.is_empty());
-        assert!(read_pack("(:name \"x\" :rules ((:id \"nope\" :kind \"enforced\")))").is_err());
+        assert!(
+            read_pack("name = \"x\"\n[[rules]]\nid = \"nope\"\nkind = \"enforced\"\n").is_err()
+        );
+        // Lisp is no pack
+        assert!(read_pack("(:name \"x\")").is_err());
     }
 
     #[test]
     fn frozen_and_flaky_rows_read() {
         let f = frozen_rows(
-            ";; c\n((\"a.el\" :by \"p\" :tests (x y) :keep (z)) (\"b.el\" :tests (w)))\n",
+            "# c\n[[row]]\nfile = \"a.rs\"\nby = \"p\"\ntests = [\"x\", \"y\"]\nkeep = [\"z\"]\n\
+             [[row]]\nfile = \"b.rs\"\ntests = [\"w\"]\n",
         )
         .unwrap();
         assert_eq!(
             f,
             vec![
                 Frozen {
-                    file: "a.el".into(),
+                    file: "a.rs".into(),
                     tests: vec!["x".into(), "y".into()]
                 },
                 Frozen {
-                    file: "b.el".into(),
+                    file: "b.rs".into(),
                     tests: vec!["w".into()]
                 },
             ]
         );
-        assert!(frozen_rows("()\n").unwrap().is_empty());
+        assert!(frozen_rows("").unwrap().is_empty());
+        assert!(frozen_rows("[[row]]\nfile = \"a.rs\"\ntypo = 1\n").is_err());
         assert_eq!(
-            heads("((t1 :reason \"r\") (t2))").unwrap(),
+            heads("[[test]]\nname = \"t1\"\nreason = \"r\"\n[[test]]\nname = \"t2\"\n").unwrap(),
             vec!["t1", "t2"]
         );
+        assert!(heads("").unwrap().is_empty());
     }
 }

@@ -10,12 +10,14 @@
 //!   other file does no work. The rules that need the whole tree (a new `use` of a crate the layers refuse, a file of
 //!   another crate that a change makes wrong) are the gate's: `cargo xtask standards` without `--changed` runs every
 //!   check on every file.
+//! - `data` (full run only): no `.eld`, `.elc` or `.el` file in the tree, except the Emacs Lisp chunker's fixtures.
 //! - Every member and every separate workspace (the root's `exclude`) is scanned. A file has at most `MAX_LINES`
 //!   lines (`file-size`); like the other rules it is enforced in a crate marked clean.
 //! - `standards --commit-msg MSGFILE FILE…` (the commit-msg hook): a commit touching a crate not yet clean must be a
 //!   migration (its subject starts with `migrate`).
 
 mod allows;
+mod data;
 mod deps;
 mod locks;
 mod scan;
@@ -139,6 +141,9 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         }
     }
     let mut findings = Vec::new();
+    if a.changed.is_none() {
+        findings.extend(data::check(b, &a.root));
+    }
     if scope.tables {
         findings = table::check(b, &a.root, &table, &members, &separate);
         findings.extend(table::check_separate(b, &a.root, &table, &separate));
