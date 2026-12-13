@@ -10,9 +10,24 @@ Everything is in your data folder:
 - `versions/COMMIT-BUILD/`: one folder per build. It holds `bin/ratatoskr`, the runners' `bundle/` and a
   `manifest.json` (the commit, the protocol numbers and a checksum of each file).
 - `current` and `previous`: links to two of those folders. An update changes them with one rename each.
-- `bin/ratatoskr`: the path you run. It leads through `current`, so a swap changes what it starts.
+- `bin/NAME`: the stable path of each command the build ships (`ratatoskr`, and `drgnx` when the build holds the
+  editor; the list comes from the build's manifest). Each leads through `current`, so a swap changes what it starts.
 - `backup/pre-COMMIT/`: copies of the source stores the update changed.
 - `update.lock`: held while an update runs.
+
+### Your commands
+
+Every update, and `update --back`, makes sure each command is in your user command folder (`$XDG_BIN_HOME`, else
+`~/.local/bin`) as a link to its `bin/NAME`: `~/.local/bin/ratatoskr -> <data>/bin/ratatoskr`. The link names the stable
+path, not a version, so a later update or `--back` changes what it runs and the link stays.
+
+- A link that is already ours stays as it is.
+- A file or a link that is not ours is never changed. The update names it, counts a warning, and prints the one command
+  that would replace it, for example `ln -sfn <data>/bin/ratatoskr ~/.local/bin/ratatoskr`. Run it only if you want
+  drgnx's command there.
+- When the folder is not in your `PATH`, the update and `ratatoskr doctor` say so and print the line to add, for example
+  `export PATH="$HOME/.local/bin:$PATH"` (with your real folder). They never edit a shell profile. `doctor --json` has
+  these facts in `commands` (`links`, `on_path`, `warnings`).
 
 ## Look first: `ratatoskr store plan`
 

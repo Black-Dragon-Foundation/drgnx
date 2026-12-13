@@ -259,7 +259,10 @@ mod tests {
         Env::new(
             &[
                 ("DRGNX_DATA_DIR", &path(&dir.join("data"))),
-                ("DRGNX_STATE_DIR", &path(&dir.join("state"))),
+                // the state and the home are the temp folder's: with no HOME a folder falls to "/", and with the
+                // job's own HOME it falls to the user's (`DRGNX_STATE_DIR` names nothing)
+                (stig::Xdg::State.var(), &path(&dir.join("state"))),
+                (stig::HOME_VAR, &path(&dir.join("home"))),
                 ("DRGNX_CONFIG_DIR", &path(&dir.join("config"))),
                 (stig::Xdg::Runtime.var(), &path(&dir.join("run"))),
             ],
@@ -337,6 +340,29 @@ mod tests {
             assert!(words(bad).is_err(), "{bad:?}");
         }
         assert!(words(&["plan", "work.db"]).is_err());
+    }
+
+    /// A test's folders are all in its temp folder, whatever HOME the job has (none: a folder fell to "/", read-only in a
+    /// container; the user's: a test wrote there).
+    #[test]
+    fn the_test_env_keeps_every_folder_in_the_temp_folder() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let env = data_env(d.path());
+            for p in [
+                runstav::paths::data_dir(&env),
+                runstav::paths::state_dir(&env),
+                runstav::paths::config_dir(&env),
+                runstav::paths::socket_path(b, &env),
+            ] {
+                assert!(
+                    p.starts_with(d.path()),
+                    "{} is outside the temp folder",
+                    p.display()
+                );
+            }
+        })
+        .unwrap();
     }
 
     #[test]

@@ -207,11 +207,6 @@ pub struct Attempt {
     /// Why the hub ended it without a verdict (none: it did not, or its runner said so).
     #[serde(default)]
     pub why: Option<EndWhy>,
-    /// What its runner did for its outputs, as its result says (`lend`: the folders it lent, warm or cold, and the rule
-    /// that chose each, or why it built in folders of its own): the attempt's fact, which `jobs why` shows. None: its
-    /// runner said nothing (an older runner, an attempt that ended with no result).
-    #[serde(default)]
-    pub lend: Option<Value>,
     /// When a frame about it last came, or the hub started again (seconds). Never kept.
     #[serde(skip)]
     pub heard: u64,
@@ -274,7 +269,6 @@ impl Core {
                         box_s: 0,
                         held: false,
                         why: None,
-                        lend: None,
                         heard: now,
                         asked: None,
                     },
@@ -351,7 +345,6 @@ impl Core {
                     return out;
                 }
                 a.state = AttemptState::Finished;
-                a.lend = result.get("lend").cloned();
                 if late || !was.open() {
                     out.push(Effect::KeepLate {
                         job: r.job,
@@ -661,14 +654,6 @@ impl Core {
     /// Attempt ATTEMPT of JOB.
     pub fn attempt(&self, job: &str, attempt: u32) -> Option<&Attempt> {
         self.attempts.get(&(job.to_string(), attempt))
-    }
-
-    /// What JOB's attempts say their runners did for their outputs, by attempt number (the ones that said).
-    pub fn lends(&self, job: &str) -> Vec<(u32, &Value)> {
-        self.attempts
-            .range((job.to_string(), 0)..=(job.to_string(), u32::MAX))
-            .filter_map(|((_, n), a)| Some((*n, a.lend.as_ref()?)))
-            .collect()
     }
 
     /// JOB's current attempt: its number and state.
@@ -1483,41 +1468,5 @@ mod tests {
         old.as_object_mut().unwrap().remove("box_s");
         let old: Attempt = serde_json::from_value(old).unwrap();
         assert_eq!(old.box_s, 0, "an older row");
-    }
-
-    // [D] pure (the proof run of 2026-12-13: nothing said which folder a cold build got): what the runner's result says it
-    // did for the attempt's outputs (`lend`) is kept on the attempt, in the row the database keeps; a row an older hub wrote
-    // has none, and an attempt whose result names none keeps none
-    #[test]
-    fn an_attempt_keeps_the_lend_fact_of_its_result() {
-        let lend = serde_json::json!({"outcome": "private", "reason": "busy"});
-        let mut c = running(0, false);
-        assert!(c.lends("j1").is_empty());
-        c.step(
-            200,
-            Event::Finished {
-                runner: A.into(),
-                r: r1(),
-                result: serde_json::json!({"verdict": "Evicted", "lend": lend}),
-            },
-        );
-        assert_eq!(c.lends("j1"), vec![(1, &lend)]);
-        let (_, a) = c.current("j1").expect("the attempt");
-        let back: Attempt = serde_json::from_str(&serde_json::to_string(a).unwrap()).unwrap();
-        assert_eq!(back.lend.as_ref(), Some(&lend), "the row round trip");
-        let mut old = serde_json::to_value(a).unwrap();
-        old.as_object_mut().unwrap().remove("lend");
-        let old: Attempt = serde_json::from_value(old).unwrap();
-        assert_eq!(old.lend, None, "an older row");
-        let mut none = running(0, false);
-        none.step(
-            200,
-            Event::Finished {
-                runner: A.into(),
-                r: r1(),
-                result: serde_json::json!({"verdict": "Pass"}),
-            },
-        );
-        assert!(none.lends("j1").is_empty());
     }
 }

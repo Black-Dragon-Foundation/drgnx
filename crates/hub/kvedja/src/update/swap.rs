@@ -71,7 +71,12 @@ impl Layout {
 }
 
 /// The link NAME in the folder DIR made to hold TARGET, renamed over an old one.
-fn set_link(b: &saman::Blocking, dir: &Path, name: &str, target: &str) -> villa::Result<()> {
+pub(super) fn set_link(
+    b: &saman::Blocking,
+    dir: &Path,
+    name: &str,
+    target: &str,
+) -> villa::Result<()> {
     eitri::fs::create_dir_all(b, dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
     let pinned = eitri::open_path(b, dir, eitri::Kind::Dir)?;
@@ -101,12 +106,40 @@ pub fn swap(b: &saman::Blocking, layout: &Layout, id: &str) -> villa::Result<()>
         set_link(b, &layout.root, "previous", &format!("versions/{old}"))?;
     }
     set_link(b, &layout.root, "current", &format!("versions/{id}"))?;
-    set_link(
-        b,
-        &layout.root.join("bin"),
-        "ratatoskr",
-        "../current/bin/ratatoskr",
-    )
+    // the stable path of every command the version ships (`bin/NAME -> ../current/bin/NAME`: the same link every time);
+    // the user's own command links lead to these, so a swap of `current` changes what they run
+    for name in commands_of(b, layout, id) {
+        set_link(
+            b,
+            &layout.root.join("bin"),
+            &name,
+            &format!("../current/bin/{name}"),
+        )?;
+    }
+    Ok(())
+}
+
+/// The commands version ID ships: the files its manifest lists directly under `bin/`. A version with no readable
+/// manifest ships `ratatoskr`, the one command every build has.
+pub fn commands_of(b: &saman::Blocking, layout: &Layout, id: &str) -> Vec<String> {
+    let Ok(m) = super::manifest::Manifest::read(b, &layout.version(id)) else {
+        return vec!["ratatoskr".to_string()];
+    };
+    let mut names: Vec<String> = m
+        .sha256
+        .keys()
+        .filter_map(|p| {
+            let rest = p.strip_prefix("bin").ok()?;
+            let mut parts = rest.components();
+            let name = parts.next()?.as_os_str().to_str()?.to_string();
+            parts.next().is_none().then_some(name)
+        })
+        .collect();
+    if !names.iter().any(|n| n == "ratatoskr") {
+        names.push("ratatoskr".to_string());
+    }
+    names.sort();
+    names
 }
 
 /// `previous` made current again, and the version that was current now `previous` (so another `--back` returns).

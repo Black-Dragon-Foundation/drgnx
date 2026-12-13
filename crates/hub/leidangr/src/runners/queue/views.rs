@@ -710,12 +710,12 @@ impl Queue {
             lines.push("ran on battery (battery_ok is set)".to_string());
         }
         lines.extend(Self::sizing_lines(st, id));
-        lines.extend(
-            st.attempts
-                .lends(id)
-                .into_iter()
-                .map(|(n, v)| lend_line(n, v)),
-        );
+        // the job's own record of each attempt's outputs (the attempts' map forgets an attempt at its end)
+        if let Some(j) = st.store.get(id) {
+            let mut lends: Vec<_> = j.lends.iter().collect();
+            lends.sort_by_key(|(n, _)| *n);
+            lines.extend(lends.into_iter().map(|(n, v)| lend_line(*n, v)));
+        }
         lines
     }
 

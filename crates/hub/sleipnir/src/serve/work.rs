@@ -34,17 +34,44 @@ pub(super) struct Ctx {
     pub bundle: String,
 }
 
-/// Our running attempts METAS (each started) as `forseti` counts them, with CURRENT their memory in use.
-pub(super) fn running_of(metas: &[Meta], current: impl Fn(&str) -> Option<u64>) -> Vec<RunningJob> {
+/// The peak a running attempt's job-exec told, MiB ([`jobexec::MEM_PEAK`] in the attempt's folder under ROOT); none: it told
+/// none yet (a job under its first step), or it is no Linux job.
+pub(super) fn peak_told(b: &saman::Blocking, root: &Path, m: &Meta) -> Option<u64> {
+    let dir = attempts::dir(root, &m.r.job, m.r.attempt);
+    eitri::read_string(
+        b,
+        Path::new(&dir.join(crate::linux::jobexec::MEM_PEAK)),
+        eitri::SMALL_FILE,
+    )
+    .ok()?
+    .trim()
+    .parse()
+    .ok()
+}
+
+/// Our running attempts METAS (each started) as `forseti` counts them, with CURRENT their memory in use and PEAK the
+/// peak of each so far. A probe reserved its whole ceiling at its start; its reservation then follows its peak
+/// ([`forseti::grant::probe_reserve`]): the memory it does not need frees the budget at every look, and the offer that
+/// waited on it is judged again.
+pub(super) fn running_of(
+    metas: &[Meta],
+    current: impl Fn(&str) -> Option<u64>,
+    peak: impl Fn(&Meta) -> Option<u64>,
+) -> Vec<RunningJob> {
     metas
         .iter()
         .filter_map(|m| {
             let started = m.started?;
+            let reserve_mib = if m.probe {
+                forseti::grant::probe_reserve(m.grant.reserve_mib, peak(m).unwrap_or(0), &m.follow)
+            } else {
+                m.grant.reserve_mib
+            };
             Some(RunningJob {
                 id: JobId(m.r.job.clone()),
                 priority: m.priority,
                 started,
-                reserve_mib: m.grant.reserve_mib,
+                reserve_mib,
                 current_mib: current(&m.r.job).unwrap_or(0),
                 cores: m.grant.cores,
                 expected: m.expected.unwrap_or_else(|| admit::unknown(&m.spec)),
@@ -104,7 +131,11 @@ impl Ctx {
             .platform
             .machine(b, now_s(), &self.limits)
             .map_err(|e| e.to_string());
-        let running = running_of(started, |id| self.platform.current_mib(b, id));
+        let running = running_of(
+            started,
+            |id| self.platform.current_mib(b, id),
+            |m| peak_told(b, &self.cfg.root, m),
+        );
         let candidates = near
             .into_iter()
             .filter_map(|(k, id, cap, max)| {
@@ -292,7 +323,8 @@ impl Ctx {
             .map(|d| (outputs::key_of(&meta.spec, d, &tree), d.clone()))
             .collect();
         let worktree = meta.spec.tree.display().to_string();
-        match pool.borrow_all(b, &wants, src, (&worktree, &meta.spec.name), &tree) {
+        let share = &meta.spec.derived.outputs_share;
+        match pool.borrow_all(b, &wants, src, (&worktree, &meta.spec.name, share), &tree) {
             Ok(leases) => {
                 note("the pool's hold file", outputs::write_hold(b, dir, &leases));
                 self.record_lend(b, dir, meta, &outputs::Lend::of(&leases));

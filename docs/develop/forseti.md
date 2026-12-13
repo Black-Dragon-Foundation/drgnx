@@ -238,6 +238,13 @@ a timer or a count of runs.
   that job off that runner until a `finished` frame, a `hello-ok` or a lost link of the runner (the queue's
   `Remote::probe_held`, docs/develop/hub.md). `grant::size_for(basis, key, spec, m, limits, budget, probes)` builds the
   context from a runner's own machine and the hub's `Basis` (the offer frame's `sizing`).
+- **A probe's reservation follows its peak** (`grant::probe_reserve`): a probe starts at its ceiling, and the budget
+  counts `peak × probe-margin` (default 1.25), never under `probe-floor` (2048 MiB), never under the peak, never over
+  the ceiling. The peak is a fact of the attempt's job-exec: it writes `mem-peak` (MiB) in the attempt's folder each time
+  its peak grew by 64 MiB (an event on growth, no clock), and `serve` reads it at every machine read (`work::running_of`),
+  so a restart restores the reservation from the folder. `probes` is the upper bound of probes at once; how many run is
+  what the budget lets in. The ceiling of a stage (`mem = [min, max]` in `.drgnx/jobs.toml`) is the measured peak of its
+  basis-1 rows times the pack's margin, rounded up; the comment at each line names the source.
 - **The warm mode** (`warm::mode`, `predict`): a key earns the warm figure when its last `warm-hits` warm predictions were
   all hits; the mode is a function of the rows. `warm-reserve` is `cold`, `typical` or `auto`.
 - **The `oom` re-run** (`rerun::next(mode, max, prior, want_mib, ceiling_mib)`, pure): each re-run is strictly larger than

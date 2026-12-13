@@ -367,6 +367,7 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
             },
             jobs: 1,
             probe: false,
+            follow: Default::default(),
             expected: None,
             bundle: String::new(),
             unit: None,
@@ -394,6 +395,72 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
         for id in &want {
             assert!(ids.contains(id), "{id} is not kept: {ids:?}");
         }
+    })
+    .unwrap();
+}
+
+/// [D] (proof 10e) a running probe holds its ceiling until its job-exec tells a peak; then its reservation is the peak
+/// times the margin (never under the peak, never over the ceiling). A job that is no probe holds its grant whatever its
+/// peak. A restart reads the same file, so the reservation comes back.
+#[test]
+fn a_running_probes_reservation_follows_the_peak_its_job_exec_told() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        let meta = |probe: bool| attempts::Meta {
+            hub_id: "hubA".into(),
+            r: jr(),
+            spec: tests_spec(),
+            priority: forseti::Priority::P3,
+            grant: forseti::Grant {
+                cores: 1,
+                mem_cap_mib: 22_528,
+                reserve_mib: 22_528,
+            },
+            jobs: 1,
+            probe,
+            follow: forseti::sizing::ProbeFollow {
+                margin: 2.0,
+                floor_mib: 2048,
+            },
+            expected: None,
+            bundle: String::new(),
+            unit: None,
+            admitted: 0,
+            started: Some(5),
+            input_key: String::new(),
+            slot: None,
+        };
+        let dir = attempts::dir(&root, "j1", 1);
+        eitri::fs::create_dir_all(b, &dir).unwrap();
+        let reserve = |m: &attempts::Meta| {
+            work::running_of(
+                std::slice::from_ref(m),
+                |_| Some(0),
+                |m| work::peak_told(b, &root, m),
+            )[0]
+            .reserve_mib
+        };
+        assert_eq!(reserve(&meta(true)), 22_528, "no peak told: the ceiling");
+        eitri::replace_file(
+            b,
+            std::path::Path::new(&dir.join(crate::linux::jobexec::MEM_PEAK)),
+            b"4000",
+        )
+        .unwrap();
+        assert_eq!(
+            reserve(&meta(true)),
+            8000,
+            "the peak 4000 at the hub's margin 2.0, not the runner's own 1.25"
+        );
+        assert_eq!(reserve(&meta(false)), 22_528, "no probe: its grant");
+        eitri::replace_file(
+            b,
+            std::path::Path::new(&dir.join(crate::linux::jobexec::MEM_PEAK)),
+            b"30000",
+        )
+        .unwrap();
+        assert_eq!(reserve(&meta(true)), 30_000, "never under the peak it told");
     })
     .unwrap();
 }
@@ -907,7 +974,7 @@ fn a_planned_pool_folder_names_its_rule_and_each_stages_newest_is_pinned() {
                     b,
                     &[(k.clone(), decl.clone())],
                     d.path(),
-                    ("w", stage),
+                    ("w", stage, ""),
                     &tree,
                 )
                 .unwrap()
@@ -1871,6 +1938,7 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
                 },
                 jobs: 1,
                 probe: false,
+                follow: Default::default(),
                 expected: None,
                 bundle: "v1".into(),
                 unit: None,

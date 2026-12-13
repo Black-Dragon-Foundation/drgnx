@@ -178,6 +178,18 @@ pub fn size_for(
     size(&estimate, &ctx, &settings)
 }
 
+/// What a running probe reserves, MiB: it starts at its CEILING and its reservation follows its peak so far, `peak ×
+/// probe_margin` (the settings' `probe-margin`) but never under `probe-floor`, never under the peak itself, and never over
+/// the ceiling (a peak that passed the ceiling is the ceiling's breach, which the ladder judges). No peak told yet
+/// (PEAK_MIB 0) keeps the whole ceiling. Pure: the one rule of a probe's held memory, read by admission at every look.
+pub fn probe_reserve(ceiling_mib: u64, peak_mib: u64, s: &crate::sizing::ProbeFollow) -> u64 {
+    if peak_mib == 0 {
+        return ceiling_mib;
+    }
+    let followed = up(peak_mib as f64 * s.margin).max(s.floor_mib);
+    followed.min(ceiling_mib).max(peak_mib)
+}
+
 /// The decision for a job with ESTIMATE under CTX and S: its grant, or why it waits.
 pub fn size(est: &Estimate, ctx: &SizeCtx, s: &SizingSettings) -> Result<Sized, WaitReason> {
     let mem = ctx.mem;

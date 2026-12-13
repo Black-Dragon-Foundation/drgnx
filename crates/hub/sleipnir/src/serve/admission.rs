@@ -137,7 +137,11 @@ impl Ctx {
             return OfferOut::Low(Box::new(o));
         }
         let metas: Vec<Meta> = o.started.iter().map(|(m, _)| m.clone()).collect();
-        let ours: Vec<RunningJob> = work::running_of(&metas, |id| self.platform.current_mib(b, id));
+        let ours: Vec<RunningJob> = work::running_of(
+            &metas,
+            |id| self.platform.current_mib(b, id),
+            |m| work::peak_told(b, &self.cfg.root, m),
+        );
         let disk_unused_gib = o
             .started
             .iter()
@@ -186,6 +190,11 @@ impl Ctx {
             }
             Ok(a) => a,
         };
+        // the hub's settings of the probe's reservation ride in the offer's basis
+        let follow = offer
+            .basis
+            .as_ref()
+            .map_or_else(Default::default, |b| b.settings.follow());
         let meta = Meta {
             hub_id: self.cfg.hub_id.clone(),
             r: o.r.clone(),
@@ -194,6 +203,7 @@ impl Ctx {
             grant: admitted.grant,
             jobs: admitted.jobs,
             probe: admitted.probe,
+            follow,
             expected: o.expected,
             bundle: self.bundle.clone(),
             unit: None,
@@ -451,6 +461,7 @@ mod tests {
                 },
                 jobs: 1,
                 probe: false,
+                follow: Default::default(),
                 expected: None,
                 bundle: "v1".into(),
                 unit: None,

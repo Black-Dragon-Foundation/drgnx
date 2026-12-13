@@ -108,6 +108,14 @@ pub enum Event {
     /// Its process here exited with this code (none: a signal, or never started): kept as [`Job::exit`] before the
     /// verdict that ends the job. Its phase doesn't change.
     Exited(Option<i32>),
+    /// What the runner did for attempt ATTEMPT's outputs (its result's `lend`: the folders it lent, warm or cold, and the
+    /// rule that chose each, or why it built in folders of its own): kept as one of the job's [`Job::lends`], in the
+    /// transaction beside its end, so `jobs why` shows it after the attempt is forgotten, whatever the end. Its phase
+    /// doesn't change.
+    Lent {
+        attempt: u32,
+        fact: serde_json::Value,
+    },
     /// Placement chose MACHINE for it, and the artifacts it uses named in WAITS are made present there first: it is held
     /// there ([`Held::Inputs`]); held already, WAITS is what is left.
     HoldInputs { machine: String, waits: Vec<String> },
@@ -689,6 +697,8 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             Event::Clock,
         ) if now >= *grace_until => Ok(lost(runner)),
         (_, Event::Clock) => same(),
+        // a runner's word of the attempt's outputs is data of the job, from any phase
+        (_, Event::Lent { .. }) => same(),
 
         // a start here is out once its process is: the process that runs it is the store's, in this one transition
         (
