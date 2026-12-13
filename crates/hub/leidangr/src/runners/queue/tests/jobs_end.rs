@@ -141,11 +141,81 @@ fn a_ready_that_lacks_a_running_job_ends_it_lost() {
     .unwrap();
 }
 
-// [D] pure (the artifact job of 2026-12-11, after the hub's restart: its job row ended cancelled at the stop wait, its attempt
-// stayed `running` and the runner list counted it): a job ended at its stop wait while its runner holds nothing leaves no
-// open attempt once the runner's `ready` lacks it, and its end stays the stop's
+// [D] pure (the cross-path row that failed twice under load, 2026-12-13): a runner's `ready` that lacks a started job
+// (a runner that could not read its machine sends it empty, between `started` and `finished`) changes nothing: the
+// attempt ends by its own `finished`, never by what `ready` lacks, so the job's history is the same as when no `ready`
+// came
 #[test]
-fn a_ready_closes_the_attempt_of_a_job_that_ended_at_its_stop_wait() {
+fn a_ready_that_lacks_a_started_job_changes_nothing() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = fetch_on_r1(&q);
+            ready_listing(&q, "r1", 8000, &[], &[], 110, Some(vec![]));
+            ready_listing(&q, "r1", 8000, &[], &[], 112, Some(vec![]));
+            let job = stored(&q, &fetch_id()).await;
+            assert!(
+                matches!(job.phase, Phase::Running { .. }),
+                "the empty ready did not end it: {:?}",
+                job.phase
+            );
+            frame(
+                &q,
+                "r1",
+                Frame::Finished {
+                    r,
+                    result: json!({"verdict": "Pass", "wall_s": 1.0}),
+                },
+                114,
+            );
+            let job = stored(&q, &fetch_id()).await;
+            let end = job
+                .phase
+                .ended()
+                .cloned()
+                .expect("its own `finished` ended it");
+            assert!(
+                !matches!(end.how, crate::runners::job::How::Lost(_)),
+                "it ran to its end: {end:?}"
+            );
+            assert_eq!(end.verdict, forseti::Verdict::Pass);
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a reconnect (`hello-ok`) is the one event that ends, as lost with its typed reason, the attempts the runner
+// does not name; an attempt it names stays
+#[test]
+fn a_reconnect_that_does_not_name_an_attempt_ends_it_lost() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            fetch_on_r1(&q);
+            // the runner's new link names nothing
+            hello(&q, "r1", true, 120);
+            let job = stored(&q, &fetch_id()).await;
+            let end = job
+                .phase
+                .ended()
+                .cloned()
+                .expect("the runner did not name it");
+            assert!(
+                matches!(end.how, crate::runners::job::How::Lost(_)),
+                "{end:?}"
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (the artifact job of 2026-12-11, after the hub's restart: its job row ended cancelled at the stop wait, its attempt
+// stayed `running`): a job ended at its stop wait keeps its attempt open while a `ready` lacks it, and the reconnect that
+// does not name the attempt closes it; the job's end stays the stop's
+#[test]
+fn a_reconnect_closes_the_attempt_of_a_job_that_ended_at_its_stop_wait() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -166,7 +236,9 @@ fn a_ready_closes_the_attempt_of_a_job_that_ended_at_its_stop_wait() {
             assert!(job.phase.ended().is_some(), "the stop wait ended it");
             assert_eq!(open(&q), 1, "its attempt is still held open");
             ready_listing(&q, "r1", 8000, &[], &[], late + 2, Some(vec![]));
-            assert_eq!(open(&q), 0, "the runner holds nothing: no open attempt");
+            assert_eq!(open(&q), 1, "a ready that lacks it closes nothing");
+            hello(&q, "r1", true, late + 4);
+            assert_eq!(open(&q), 0, "the reconnect names nothing: no open attempt");
             let job = stored(&q, &fetch_id()).await;
             assert!(
                 matches!(
