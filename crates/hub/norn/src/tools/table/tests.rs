@@ -251,7 +251,11 @@ fn the_cases_that_count_a_sessions_tools_count_the_tables() {
     }
     // an outside bridge's list at each tier, with the bridge's own tools (the project has nothing to debug); an unbound
     // bridge gets the core list: in the case's order, the unbound one, the manager's at full, a core and a process one
-    let bridge = |tier| crate::tools::outside_tools_at(tier, false).len() + BRIDGE_TOOLS.len();
+    let bridge = |tier| {
+        let raw = crate::tools::outside_tools_at(tier, false);
+        let loader = std::sync::Arc::default();
+        crate::tools::facade::fold(raw.into(), tier, &loader).len() + BRIDGE_TOOLS.len()
+    };
     let (core, process, full) = (
         bridge(ToolTier::Core),
         bridge(ToolTier::Process),

@@ -1039,12 +1039,27 @@ pub fn judge_run(cmd: &str, cwd: &Path, background: bool, cx: &Context) -> Verdi
 
 // ---------------------------------------------------------------- messages
 
-/// The MCP tool TOOL of SERVER as the agent names it.
-fn tool(cx: &Context, server: &str, tool: &str) -> String {
+/// The op OP of the tool `code` (the one server `drgnx`), as the agent names it, with its ARGS (a JSON object, see
+/// [`args`]): `mcp__drgnx__code op=symbols args={"name":"x"}`.
+fn code_call(cx: &Context, op: &str, args: &str) -> String {
     match cx.kind.as_str() {
-        "opencode" => format!("{server}_{tool}"),
-        _ => format!("mcp__{server}__{tool}"),
+        "opencode" => format!("drgnx_code op={op} args={args}"),
+        _ => format!("mcp__drgnx__code op={op} args={args}"),
     }
+}
+
+/// The JSON object of PAIRS (each value as JSON text), in the given order, and the worktree WT when the root is one.
+fn args(pairs: &[(&str, String)], wt: Option<&str>) -> String {
+    let mut parts: Vec<String> = pairs.iter().map(|(k, v)| format!("\"{k}\":{v}")).collect();
+    if let Some(w) = wt {
+        parts.push(format!("\"worktree\":{}", json!(w)));
+    }
+    format!("{{{}}}", parts.join(","))
+}
+
+/// A string as JSON text.
+fn jstr(s: &str) -> String {
+    json!(s).to_string()
 }
 
 /// The served root the verdict's files are about: a worktree first, then a repository, then the project's folder.
@@ -1072,10 +1087,11 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
     let t = target(v, cx);
     let server = t.map_or("drgnx-search", |s| s.server.as_str());
     let code = server != "drgnx-search";
-    let wt = match t {
-        Some(s) if s.worktree => format!(" worktree=\"{}\"", s.root.display()),
-        _ => String::new(),
+    let wt_path = match t {
+        Some(s) if s.worktree => Some(s.root.display().to_string()),
+        _ => None,
     };
+    let wt = wt_path.as_deref();
     let read = "then Read with offset and limit at the line range it gives";
     let path = v
         .paths
@@ -1085,44 +1101,55 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
     let text = match v.rule.as_str() {
         "deny-def" => {
             let call = match v.names.as_slice() {
-                [one] => format!("{} name=\"{one}\" match=exact", tool(cx, server, "symbols")),
-                several => format!(
-                    "{} names=[{}]",
-                    tool(cx, server, "symbols"),
-                    several
-                        .iter()
-                        .map(|n| format!("\"{n}\""))
-                        .collect::<Vec<_>>()
-                        .join(",")
+                [one] => code_call(
+                    cx,
+                    "symbols",
+                    &args(&[("name", jstr(one)), ("match", jstr("exact"))], wt),
+                ),
+                several => code_call(
+                    cx,
+                    "symbols",
+                    &args(
+                        &[(
+                            "names",
+                            format!(
+                                "[{}]",
+                                several.iter().map(|n| jstr(n)).collect::<Vec<_>>().join(",")
+                            ),
+                        )],
+                        wt,
+                    ),
                 ),
             };
             format!(
-                "Refused: a definition lookup by grep. One call answers it: {call}{wt} (file, line range, \
+                "Refused: a definition lookup by grep. One call answers it: {call} (file, line range, \
                  signature); {read}."
             )
         }
         "deny-body" => format!(
-            "Refused: reading code through grep context lines. Get the range from {} (name=...{wt}) or {} \
-             (path=...{wt}), {read}.",
-            tool(cx, server, "symbols"),
-            tool(cx, server, "outline"),
+            "Refused: reading code through grep context lines. Get the range from {} or {}, {read}.",
+            code_call(cx, "symbols", &args(&[("name", jstr("..."))], wt)),
+            code_call(cx, "outline", &args(&[("path", jstr("..."))], wt)),
         ),
         "deny-headings" => format!(
-            "Refused: a document's headings by grep. One call lists them with their line ranges: {} \
-             path=\"{path}\"{wt}; {read}.",
-            tool(cx, server, "outline"),
+            "Refused: a document's headings by grep. One call lists them with their line ranges: {}; {read}.",
+            code_call(cx, "outline", &args(&[("path", jstr(&path))], wt)),
         ),
         "deny-regex" => format!(
-            "Refused: a regex search over {}. Ask {}{wt} query=\"<your question or the name>\". grep stays allowed \
-             for exact strings and names: -F, plain words, or several as a\\|b.",
+            "Refused: a regex search over {}. Ask {}. grep stays allowed for exact strings and names: -F, plain \
+             words, or several as a\\|b.",
             if code { "code" } else { "the project's files" },
-            tool(cx, server, "search"),
+            code_call(
+                cx,
+                "search",
+                &args(&[("query", jstr("<your question or the name>"))], wt)
+            ),
         ),
         "deny-pipe" => format!(
             "Refused: a project file read through a pipe (cat/head/tail/git show FILE | grep/sed/awk). Read it with \
-             offset and limit; for its sections use {}{wt}; to find something in it, grep the file itself for the \
+             offset and limit; for its sections use {}; to find something in it, grep the file itself for the \
              exact string.",
-            tool(cx, server, "outline"),
+            code_call(cx, "outline", &args(&[("path", jstr(&path))], wt)),
         ),
         "deny-read" => {
             "Refused: sed/awk/perl reading a project file. Read it (offset and limit); change it with Edit.".into()
@@ -1146,23 +1173,30 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
                         Hrafn bug and use grep -l to go on.";
             if plain {
                 format!(
-                    "Refused: grep over code for a name. Every use, with its line: {} name=\"{}\"{wt}{}; its \
-                     definition: {} name=\"{}\" match=exact{wt}. {more}",
-                    tool(cx, server, "find_usages"),
-                    names[0],
+                    "Refused: grep over code for a name. Every use, with its line: {}{}; its definition: {}. {more}",
+                    code_call(cx, "usages", &args(&[("name", jstr(names[0]))], wt)),
                     if names.len() > 1 {
                         format!(" (one call per name: {})", names.join(", "))
                     } else {
                         String::new()
                     },
-                    tool(cx, server, "symbols"),
-                    names[0],
+                    code_call(
+                        cx,
+                        "symbols",
+                        &args(&[("name", jstr(names[0])), ("match", jstr("exact"))], wt)
+                    ),
                 )
             } else {
                 format!(
-                    "Refused: grep over code for a string. Ask {}{wt} query=\"{}\" (exact text ranks first). {more}",
-                    tool(cx, server, "search"),
-                    names.first().copied().unwrap_or_default(),
+                    "Refused: grep over code for a string. Ask {} (exact text ranks first). {more}",
+                    code_call(
+                        cx,
+                        "search",
+                        &args(
+                            &[("query", jstr(names.first().copied().unwrap_or_default()))],
+                            wt
+                        )
+                    ),
                 )
             }
         }
@@ -1217,8 +1251,8 @@ fn mirror_message(v: &Verdict) -> String {
         .map(|p| p.display().to_string())
         .unwrap_or_default();
     format!(
-        "{path} is a mirror of the hub's records: use task_write (status, fields), records/write (spec sections) or \
-         plans/write (tasks) instead. Only the user edits a mirror by hand (the hub applies the user's edit); an \
+        "{path} is a mirror of the hub's records: use `work op=task_write` (status, fields), `work op=records_write` \
+         (spec sections) or `work op=plan_write` (tasks) instead. Only the user edits a mirror by hand (the hub applies the user's edit); an \
          agent's change goes through the tools, which render the file again."
     )
 }

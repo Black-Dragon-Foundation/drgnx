@@ -327,8 +327,8 @@ fn a_refusal_names_the_exact_call() {
     assert_eq!(v.names, ["alpha", "beta"]);
     let m = message(&v, &cx);
     assert!(
-        m.contains("mcp__drgnx-code__symbols names=[\"alpha\",\"beta\"]")
-            && m.contains(&format!("worktree=\"{W}\"")),
+        m.contains("mcp__drgnx__code op=symbols args={\"names\":[\"alpha\",\"beta\"]")
+            && m.contains(&format!("\"worktree\":\"{W}\"")),
         "several names: one symbols call with the worktree: {m}"
     );
     let one = message(
@@ -336,18 +336,18 @@ fn a_refusal_names_the_exact_call() {
         &cx,
     );
     assert!(
-        one.contains("mcp__drgnx-code__symbols name=\"alpha\" match=exact")
-            && !one.contains("worktree="),
+        one.contains("mcp__drgnx__code op=symbols args={\"name\":\"alpha\",\"match\":\"exact\"}")
+            && !one.contains("worktree"),
         "the base checkout takes no worktree: {one}"
     );
     let docs = message(&judge("grep -rn 'why.*TEI' kb", Path::new(ORG), &cx), &cx);
-    assert!(docs.contains("mcp__drgnx-search__search"), "{docs}");
+    assert!(docs.contains("mcp__drgnx__code op=search"), "{docs}");
     let heads = message(
         &judge("grep -n '^### Task' docs/plans/x.md", Path::new(ORG), &cx),
         &cx,
     );
     assert!(
-        heads.contains("mcp__drgnx-search__outline") && heads.contains("docs/plans/x.md"),
+        heads.contains("mcp__drgnx__code op=outline") && heads.contains("docs/plans/x.md"),
         "{heads}"
     );
     for (cmd, word) in [
@@ -363,7 +363,7 @@ fn a_refusal_names_the_exact_call() {
         let m = message(&judge(&cmd, Path::new(ORG), &cx), &cx);
         assert!(m.starts_with("Refused: ") && m.contains(word), "{cmd}: {m}");
     }
-    // opencode names an MCP tool SERVER_TOOL
+    // opencode names an MCP tool SERVER_TOOL (`drgnx_code`)
     let oc = Context {
         kind: "opencode".into(),
         ..org(&["runners-a3b"])
@@ -372,7 +372,10 @@ fn a_refusal_names_the_exact_call() {
         &judge("grep -n 'fn alpha' drgnx/crates/x.rs", Path::new(ORG), &oc),
         &oc,
     );
-    assert!(m.contains("drgnx-code_symbols name=\"alpha\""), "{m}");
+    assert!(
+        m.contains("drgnx_code op=symbols args={\"name\":\"alpha\""),
+        "{m}"
+    );
     assert_eq!(message(&judge("ls", Path::new(ORG), &cx), &cx), "");
 }
 
@@ -641,7 +644,7 @@ fn the_hook_command_asks_the_running_hub() {
         .as_str()
         .unwrap();
     assert!(
-        why.contains("mcp__drgnx-code__symbols name=\"alpha\""),
+        why.contains("mcp__drgnx__code op=symbols args={\"name\":\"alpha\""),
         "{why}"
     );
     // a folder no root covers is no business of the hook
@@ -726,7 +729,8 @@ fn the_hook_command_guards_a_repositorys_worktree() {
             .as_str()
             .unwrap();
         assert!(
-            why.contains("mcp__drgnx-code__symbols name=\"alpha\"") && why.contains("worktree=\""),
+            why.contains("mcp__drgnx__code op=symbols args={\"name\":\"alpha\"")
+                && why.contains("\"worktree\":\""),
             "{why}"
         );
         hub.end(b);
@@ -743,21 +747,22 @@ fn a_name_over_code_is_refused_with_find_usages_and_a_string_with_search() {
     let name = ask(&format!("cd {W} && grep -rn 'create_dir_all' crates"));
     assert!(
         name.contains(&format!(
-            "mcp__drgnx-code__find_usages name=\"create_dir_all\" worktree=\"{W}\""
-        )) && name.contains("mcp__drgnx-code__symbols name=\"create_dir_all\" match=exact")
-            && name.contains("grep -c, -l"),
+            "mcp__drgnx__code op=usages args={{\"name\":\"create_dir_all\",\"worktree\":\"{W}\"}}"
+        )) && name.contains(
+            "mcp__drgnx__code op=symbols args={\"name\":\"create_dir_all\",\"match\":\"exact\""
+        ) && name.contains("grep -c, -l"),
         "{name}"
     );
     let several = ask(&format!("cd {W} && grep -rn 'alpha\\|beta' crates"));
     assert!(
-        several.contains("find_usages name=\"alpha\"")
+        several.contains("op=usages args={\"name\":\"alpha\"")
             && several.contains("one call per name: alpha, beta"),
         "{several}"
     );
     let text = ask(&format!("cd {W} && grep -rn -F 'not built (' crates"));
     assert!(
         text.contains(&format!(
-            "mcp__drgnx-code__search worktree=\"{W}\" query=\"not built (\""
+            "mcp__drgnx__code op=search args={{\"query\":\"not built (\",\"worktree\":\"{W}\"}}"
         )),
         "{text}"
     );

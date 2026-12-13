@@ -160,6 +160,12 @@ impl Tool<Ctx> for Facade {
         schema_of(&ops)
     }
 
+    /// An op may answer with structured content (its own shape): the server passes it only for a tool that has an
+    /// output schema, so a facade has the open one.
+    fn output_schema(&self) -> Option<Value> {
+        Some(json!({"type": "object"}))
+    }
+
     fn check(&self, args: &Value) -> Result<(), ArgsError> {
         let (op, args) = parts(args)?;
         self.body(op)?.check(&args).map_err(|e| ArgsError {

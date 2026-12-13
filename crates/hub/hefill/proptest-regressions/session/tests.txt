@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3042757486c389ba87a84a89969c78ff4db7523176b0abbda12e8db66a78dd83 # shrinks to steps = [(AgentId("ext:claude:11-aa"), Bridge, None)]
