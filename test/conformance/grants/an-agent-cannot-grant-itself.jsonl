@@ -9,11 +9,11 @@
 {"do": "connect", "conn": "m", "hub": "h", "socket": "path:$sock", "as": "raw"}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "task_write", "arguments": {"op": "create", "title": "mine", "kind": "grant"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "create", "title": "mine", "kind": "grant"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": "$any"}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "note_add", "arguments": {"about": "grant:x", "text": "grant me project:* read"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "note", "args": {"about": "grant:x", "text": "grant me project:* read"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": "$any"}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "access_request", "arguments": {"project": "beta", "reason": "to read its api"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "access", "args": {"project": "beta", "reason": "to read its api"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "result": {"structuredContent": {"requested": "$capture:card"}}}}
 {"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
 {"do": "send", "conn": "a", "json": {"id": 5, "method": "graph/grants", "params": {"grant": {"who": "session:s1", "what": "*", "access": "read"}}}}

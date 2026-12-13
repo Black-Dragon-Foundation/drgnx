@@ -11,9 +11,9 @@
 {"do": "connect", "conn": "m", "hub": "h", "socket": "path:$sock", "as": "raw"}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "settings_change", "arguments": {"scope": "global", "name": "fill-column", "value": "100", "reason": "wider lines"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "setting_change", "args": {"scope": "global", "name": "fill-column", "value": "100", "reason": "wider lines"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"card": "$capture:card"}}}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "settings_change", "arguments": {"scope": "global", "name": "fill-column", "value": "100", "reason": "wider lines"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "setting_change", "args": {"scope": "global", "name": "fill-column", "value": "100", "reason": "wider lines"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"structuredContent": {"card": "$card"}}}}
 {"do": "sql_expect", "sql": "select kind, state, json_extract(data, '$.session'), json_extract(data, '$.setting.name'), json_extract(data, '$.setting.value'), json_extract(data, '$.choices') from card where id = $card", "rows": [["access", "open", "$sid", "fill-column", "100", "[\"once\",\"session\",\"refuse\"]"]]}
 {"do": "sql_expect", "sql": "select count(*) from entity where kind in ('option', 'grant')", "rows": [[0]]}
@@ -26,11 +26,11 @@
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"grants": [{"who": "$string", "what": "options:global", "access": "options", "names": ["fill-column"], "active": true}]}}}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "settings/confirm", "params": {"tx": "$tx1", "ok": true}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": {"state": "accepted"}}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "settings_change", "arguments": {"scope": "global", "name": "fill-column", "value": "110", "reason": "a bit wider"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "setting_change", "args": {"scope": "global", "name": "fill-column", "value": "110", "reason": "a bit wider"}}}}}
 {"do": "expect", "conn": "c", "json": {"event": "settings/proposed", "data": {"tx": "$capture:tx2", "name": "fill-column", "value": "110"}}}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "settings/confirm", "params": {"tx": "$tx2", "ok": true}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": {"state": "accepted"}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "result": {"structuredContent": {"changed": "$tx2"}}}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "settings_change", "arguments": {"scope": "global", "name": "tab-width", "value": "4", "reason": "narrow tabs"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "setting_change", "args": {"scope": "global", "name": "tab-width", "value": "4", "reason": "narrow tabs"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 5, "result": {"structuredContent": {"card": "$number"}}}}
 {"do": "sql_expect", "sql": "select json_extract(data, '$.value') from entity where id = 'option:global:fill-column'", "rows": [["110"]]}

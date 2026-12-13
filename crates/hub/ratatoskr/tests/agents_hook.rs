@@ -1283,7 +1283,7 @@ fn the_stop_asks_once_after_the_users_words_and_only_the_agents_the_setting_name
     assert_eq!(out["decision"], "block");
     let reason = out["reason"].as_str().unwrap();
     assert!(
-        reason.contains("record_decision") && reason.contains("needs-user"),
+        reason.contains("work op=decide") && reason.contains("needs-user"),
         "{reason}"
     );
     assert_eq!(
@@ -1423,7 +1423,7 @@ fn the_stop_decisions_setting_reaches_the_stop() {
     let (code, out) = hook_call(b, &root, &proj, "stop", &asked);
     assert_eq!(code, 0);
     assert!(
-        out.contains("\"decision\":\"block\"") && out.contains("record_decision"),
+        out.contains("\"decision\":\"block\"") && out.contains("work op=decide"),
         "{out}"
     );
     assert_eq!(

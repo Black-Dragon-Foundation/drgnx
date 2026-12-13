@@ -12,15 +12,15 @@
 {"do": "connect", "conn": "m", "hub": "h", "socket": "path:$sock1", "as": "raw"}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "task_write", "arguments": {"op": "create", "title": "CANARYzq81xyz7", "body": "CANARYzq81xyz7", "req": "k1"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "create", "title": "CANARYzq81xyz7", "body": "CANARYzq81xyz7", "req": "k1"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"done": {"id": "$capture:t"}}}}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "task_write", "arguments": {"op": "claim", "id": "$t"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "claim", "id": "$t"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"structuredContent": {"done": {"ver": "$capture:v"}}}}}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "tasks/write", "params": {"op": "reassign", "id": "$t", "ver": "$v", "to": "agent:$sid2", "note": "CANARYzq81xyz7"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$t"}}}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "graph/sql", "params": {"sql": "select updated_tx from entity where id = ?1", "params": ["$t"]}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"rows": [["$capture:rtx"]]}}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "access_request", "arguments": {"project": "beta", "reason": "CANARYzq81xyz7"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "access", "args": {"project": "beta", "reason": "CANARYzq81xyz7"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "result": {"structuredContent": {"requested": "$number"}}}}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "graph/sql", "params": {"sql": "select max(id) from tx where tool = 'mcp:access_request'"}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": {"rows": [["$capture:atx"]]}}}

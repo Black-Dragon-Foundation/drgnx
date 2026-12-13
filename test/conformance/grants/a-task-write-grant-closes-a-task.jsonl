@@ -17,19 +17,19 @@
 {"do": "connect", "conn": "m", "hub": "h", "socket": "path:$sock", "as": "raw"}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "task_read", "arguments": {"op": "ready"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task", "args": {"op": "ready"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"tasks": [{"id": "$t"}]}}}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "task_write", "arguments": {"op": "claim", "id": "$t"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "claim", "id": "$t"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"structuredContent": {"done": {"id": "$t", "lease": "$capture:lease"}}}}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "task_write", "arguments": {"op": "complete", "id": "$t", "lease": "$lease", "note": "all green"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "complete", "id": "$t", "lease": "$lease", "note": "all green"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "result": {"structuredContent": {"done": {"id": "$t"}}}}}
 {"do": "sql_expect", "sql": "select status, (select count(*) from card where kind = 'close') from entity where id = '$t'", "rows": [["done", 0]]}
 {"do": "sql_expect", "sql": "select count(*) from tx where class = 'user' and tool = 'proto:graph/grants'", "rows": [[1]]}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "tasks/write", "params": {"op": "create", "title": "another", "cwd": "$ROOT/work/alpha"}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": {"id": "$capture:u"}}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "task_write", "arguments": {"op": "claim", "id": "$u"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "claim", "id": "$u"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 6, "result": {"structuredContent": {"done": {"id": "$u", "lease": "$capture:ulease"}}}}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "task_write", "arguments": {"op": "complete", "id": "$u", "lease": "$ulease"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "complete", "id": "$u", "lease": "$ulease"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 7, "result": {"structuredContent": {"done": {"id": "$u"}}}}}
 {"do": "sql_expect", "sql": "select status from entity where id = '$u'", "rows": [["in-review"]]}
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "graph/grants", "params": {"revoke": "$g"}}}

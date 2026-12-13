@@ -125,7 +125,7 @@ fn the_session_start_hook_injects_the_bootstrap_and_the_index() {
             .unwrap();
         assert!(text.starts_with(events::BOOTSTRAP), "{text}");
         assert!(
-            text.contains("work_next") && text.contains("drgnx-review"),
+            text.contains("work op=next") && text.contains("drgnx-review"),
             "{text}"
         );
         assert!(text.ends_with("INDEX: slot-queue"), "{text}");
@@ -156,7 +156,7 @@ fn the_stop_hook_asks_what_was_decided_and_remembers_it_asked() {
         let input = json!({"session_id": "s1", "transcript_path": t, "cwd": s.dir.path()});
         let d = run(b, &s, &mut hub, HookEvent::Stop, input.clone()).unwrap();
         assert_eq!(d.rule, "stop-asked");
-        assert!(d.out.unwrap().contains("record_decision"));
+        assert!(d.out.unwrap().contains("work op=decide"));
         assert_eq!(
             hub.of("settings/get")[0]["key"],
             "agents.hook-stop-decisions"

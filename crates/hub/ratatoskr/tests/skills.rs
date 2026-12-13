@@ -155,8 +155,12 @@ fn no_shipped_text_names_an_old_tool() {
     ];
     let mut hits: Vec<String> = Vec::new();
     for (name, source) in skills.chain(texts) {
+        // a word after `op=` is an op that has its body's name (`work op=plan_write`), not an old tool
+        let mut at = 0;
         for word in source.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-            if old.contains(word) {
+            let start = source[at..].find(word).map_or(at, |i| at + i);
+            at = start + word.len();
+            if old.contains(word) && !source[..start].ends_with("op=") {
                 hits.push(format!("{name}: {word}"));
             }
         }

@@ -13,7 +13,7 @@
 {"do": "connect", "conn": "m", "hub": "h", "socket": "path:$sock", "as": "raw"}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "settings_change", "arguments": {"scope": "global", "name": "fill-column", "value": "100", "reason": "wider lines"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "setting_change", "args": {"scope": "global", "name": "fill-column", "value": "100", "reason": "wider lines"}}}}}
 {"do": "expect", "conn": "c", "json": {"event": "settings/proposed", "data": {"tx": "$capture:tx", "scope": "global", "name": "fill-column", "value": "100", "agent": "$string", "reason": "wider lines", "root": "$string"}}}
 {"do": "sql_expect", "sql": "select state, tool, note from tx where id = $tx and actor = 'agent:$sid'", "rows": [["proposed", "mcp:settings_change", "wider lines"]]}
 {"do": "sql_expect", "sql": "select kind, json_extract(data, '$.value') from entity where id = 'option:global:fill-column'", "rows": [["option", "100"]]}
