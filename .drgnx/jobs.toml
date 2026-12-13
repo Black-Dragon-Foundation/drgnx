@@ -380,14 +380,15 @@ uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # The tools of the workflows check (actionlint, zizmor), installed by mise at the versions and checksums of `mise.lock`, and
-# the check that each `mise.lock` is what `mise lock` writes (that one needs the network, so it runs here and not in the stage).
+# nothing else: the artifact never re-resolves a lock (`mise lock` looks up provenance at a host this list does not hold).
+# The check that each `mise.lock` is what `mise lock` writes is `workflows-check.sh --lock-check`, which `drgnx-check.sh` runs.
 [[artifact]]
 name = "workflows-tools"
 kind = "fetch"
 toolchain = "ci-rust"
-pins = [".github/ci/mise.toml", ".github/ci/mise.lock", "test/container/mise.toml", "test/container/mise.lock", ".github/ci/workflows-check.sh", "test/container/mise.sh"]
+pins = [".github/ci/mise.toml", ".github/ci/mise.lock", ".github/ci/workflows-tools.sh"]
 hosts = ["github.com:443", "api.github.com:443", "objects.githubusercontent.com:443", "release-assets.githubusercontent.com:443"]
-steps = [["sh", "-c", 'set -eu; (cd .github/ci && MISE_TRUSTED_CONFIG_PATHS="$PWD" MISE_YES=1 MISE_DATA_DIR="$0/data" mise install --locked) && bash .github/ci/workflows-check.sh --lock-check', "{out}"]]
+steps = [["bash", ".github/ci/workflows-tools.sh", "{out}"]]
 
 # The workflows check, as `drgnx-check.sh`'s `workflows` stage runs it (the fixtures' own test, then the real workflows). The
 # tools are the `workflows-tools` fetch's, copied where the script reads them, so the stage has no network.
