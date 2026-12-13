@@ -73,6 +73,77 @@ fn jobs_why_lists_the_sizing_of_its_key() {
     .unwrap();
 }
 
+/// [D] pure (the proof run of 2026-12-13: nothing said which folder a cold build got): `jobs why` lists, for each attempt
+/// its runner's result named, the folders the runner lent it, warm or cold, by which rule, or why it built in its own
+#[test]
+fn jobs_why_lists_what_each_attempts_runner_did_for_its_outputs() {
+    saman::entry(|b| {
+        saman::entry(|_| {
+            use crate::runners::attempts::Event;
+            use sleipnir::proto::{JobRef, Nonce};
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            q.submit_on_owner(job("x1", Priority::P3, 512), 100);
+            q.hand(|_, _, st| {
+                for (n, lend) in [
+                    (
+                        1,
+                        json!({"outcome": "lent", "folders": [
+                            {"output": "target", "folder": "o2", "warm": false, "pick": "new"}]}),
+                    ),
+                    (2, json!({"outcome": "private", "reason": "busy"})),
+                ] {
+                    let r = JobRef {
+                        job: "x1".into(),
+                        attempt: n,
+                        nonce: Nonce([n as u8; 16]),
+                    };
+                    st.attempts.step(
+                        100,
+                        Event::Placed {
+                            job: "x1".into(),
+                            attempt: n,
+                            nonce: r.nonce,
+                            runner: "r1".into(),
+                            grace_s: 0,
+                            restartable: true,
+                        },
+                    );
+                    st.attempts.step(
+                        100,
+                        Event::Started {
+                            runner: "r1".into(),
+                            r: r.clone(),
+                        },
+                    );
+                    st.attempts.step(
+                        110,
+                        Event::Finished {
+                            runner: "r1".into(),
+                            r,
+                            result: json!({"verdict": "Evicted", "lend": lend}),
+                        },
+                    );
+                }
+            });
+            let lines = q.wait_lines_on_owner("x1", 200);
+            assert!(
+                lines.contains(&"attempt 1 outputs: target o2 (cold; a new folder)".to_string()),
+                "{lines:?}"
+            );
+            assert!(
+                lines.contains(
+                    &"attempt 2 outputs: built in folders of its own (it started cold): busy"
+                        .to_string()
+                ),
+                "{lines:?}"
+            );
+        })
+        .unwrap();
+    })
+    .unwrap();
+}
+
 /// [D] pure (job-sizing design §5.5): the sizing basis of a job carries the evictions the job had (what the store counted),
 /// where `evict-max` of them make the next attempt a probe: it was a constant 0, so no job ever reached it
 #[test]

@@ -332,6 +332,27 @@ pub struct Pins {
     pub merged: BTreeSet<String>,
 }
 
+/// Which rule of the guard's order for the output pool's folders chose one: the folder holds nothing, no stage borrowed
+/// it, or it is not its stage's newest. The newest folder of each stage is kept to the stop floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FolderRule {
+    Empty,
+    NoStage,
+    NotNewest,
+}
+
+impl FolderRule {
+    /// The rule in words.
+    pub fn text(self) -> &'static str {
+        match self {
+            FolderRule::Empty => "it holds nothing",
+            FolderRule::NoStage => "no stage borrowed it",
+            FolderRule::NotNewest => "it is not its stage's newest",
+        }
+    }
+}
+
 /// Why an item is evicted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -344,6 +365,8 @@ pub enum Why {
     CacheBudget,
     /// The hub ordered it, for this reason.
     Ordered(String),
+    /// A pool folder went for WHY, and RULE of the folder order chose it.
+    Folder { rule: FolderRule, why: Box<Why> },
 }
 
 impl Why {
@@ -354,6 +377,7 @@ impl Why {
             Why::Quota => "quota".into(),
             Why::CacheBudget => "cache budget".into(),
             Why::Ordered(why) => format!("ordered: {why}"),
+            Why::Folder { rule, why } => format!("{}; {}", why.text(), rule.text()),
         }
     }
 }

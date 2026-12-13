@@ -942,7 +942,9 @@ The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/
   empty folder is a **cold** borrow, one with earlier work in it a **warm** one (`Lease::borrow`). Several outputs are
   borrowed in name order, all or none.
 - **The attempt's fact.** `lend` writes what it did to the attempt's folder (`lend.json`, `outputs::Lend`) and logs it;
-  `finish` returns it in the result as `lend`: `lent` (each folder `oK`, warm or cold, and its `pick`), `not-pooled`
+  `finish` returns it in the result as `lend`, the hub keeps it on the attempt (`Attempt::lend`, in its row), and `jobs why`
+  prints one line for each attempt that named it (`attempt 2 outputs: target o2 (warm; the folder its stage built in last)`):
+  `lent` (each folder `oK`, warm or cold, and its `pick`), `not-pooled`
   (`no-outputs`, `opted-out`, `network`, `keys`) or `private` (`busy`, `pool-open`, `io`: the job builds in folders of its
   own, which are gone with it). A cold build always has its reason.
 - **Ends that are not a pass or a red.** An evicted, cancelled or infra-ended attempt keeps its folder as the job left
@@ -967,9 +969,10 @@ The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/
   job's cost (`max(cpu_s, wall_s)` of its `result.json`; none for a disturbed job) is recorded in the register's
   `partitions` as a cold or a warm borrow: what a warm folder saves is the value the plan reads. A new folder starts
   empty (no reflink clone yet). The plan keeps the newest folder of each stage in each partition (`best_per_stage`: a
-  queued pin, so it goes only at the stop floor); the quota and the budgets take the others first, and the guard logs
-  each planned folder with the rule that chose it (`removal_class`: `empty`, `no stage borrowed it`, `not its stage's
-  newest`).
+  queued pin, so it goes only at the stop floor); the quota and the budgets take the others first. Each planned folder's
+  reason is `Why::Folder`: the kind of reason (the quota) and the rule of the folder order that chose it
+  (`forseti::disk::FolderRule`: `empty`, `no-stage`, `not-newest`, from `removal_class`). It is a typed field of the
+  `evicted` record and the plan, and the guard logs it.
 - **Trimming.** No timer. When a job releases a folder over the policy's `folder-cap`, the folder is trimmed at once,
   under the partition's lock and only once no job-exec still holds it: files under the preset's `dirs` unread for
   `unread_days` go, then the `drop_order` entries in order until it is under the cap (an output with no rule is

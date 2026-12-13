@@ -789,20 +789,22 @@ pub fn best_per_stage<'a>(
     best.into_values().map(|(_, id)| id.to_string()).collect()
 }
 
-/// Which rule of the guard's order took pool folder ID (a register id): no stage borrowed it, it holds nothing, or it
-/// is a stage's older folder, least recently used first. The plan's `rule` names it.
-pub fn removal_class(b: &saman::Blocking, root: &Path, id: &str) -> &'static str {
-    let Some(rel) = id.strip_prefix(ID_PREFIX) else {
-        return "not an output folder";
-    };
-    let dir = root.join(POOL).join(rel);
-    if blocks_bytes(b, &dir.join("data")) == 0 {
-        "empty"
+/// Which rule of the guard's order took pool folder ID (a register id): it holds nothing, no stage borrowed it, or it is
+/// a stage's older folder. None: ID is no pool folder. The plan's `Why::Folder` carries it.
+pub fn removal_class(
+    b: &saman::Blocking,
+    root: &Path,
+    id: &str,
+) -> Option<forseti::disk::FolderRule> {
+    use forseti::disk::FolderRule;
+    let dir = root.join(POOL).join(id.strip_prefix(ID_PREFIX)?);
+    Some(if blocks_bytes(b, &dir.join("data")) == 0 {
+        FolderRule::Empty
     } else if read_meta(b, &dir).stage.is_empty() {
-        "no stage borrowed it"
+        FolderRule::NoStage
     } else {
-        "not its stage's newest"
-    }
+        FolderRule::NotNewest
+    })
 }
 
 /// Whether a job of TRUST with DERIVED fields has pooled outputs: it declares some, did not opt out
@@ -1279,8 +1281,13 @@ mod tests {
             assert!(kept.contains(&bb), "build's newest");
             assert!(!kept.contains(&a), "build's older folder goes first");
             assert!(!kept.contains(&n), "a folder no stage borrowed goes first");
-            assert_eq!(removal_class(b, root.path(), &a), "not its stage's newest");
-            assert_eq!(removal_class(b, root.path(), &n), "no stage borrowed it");
+            use forseti::disk::FolderRule;
+            assert_eq!(
+                removal_class(b, root.path(), &a),
+                Some(FolderRule::NotNewest)
+            );
+            assert_eq!(removal_class(b, root.path(), &n), Some(FolderRule::NoStage));
+            assert_eq!(removal_class(b, root.path(), "image:abc"), None);
         })
         .unwrap();
     }
