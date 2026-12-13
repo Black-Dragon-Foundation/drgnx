@@ -60,7 +60,10 @@ if [ -f "$tree/ci/workflows-tools.sh" ]; then
 fi
 # and the pack's artifact runs that step, not the lock check
 pack="$here/../../../.drgnx/jobs.toml"
-if grep -q 'workflows-tools.sh' "$pack" && ! grep -q -e '--lock-check' "$pack"; then
+code=$(grep -v '^ *#' "$pack")
+case "$code" in *workflows-tools.sh*) ran=1 ;; *) ran=0 ;; esac
+case "$code" in *--lock-check*) locked=1 ;; *) locked=0 ;; esac
+if [ $ran = 1 ] && [ $locked = 0 ]; then
   echo "ok: the pack's workflows-tools artifact runs workflows-tools.sh and no lock check"
 else
   report ".drgnx/jobs.toml: the workflows-tools artifact must run workflows-tools.sh and never --lock-check"
