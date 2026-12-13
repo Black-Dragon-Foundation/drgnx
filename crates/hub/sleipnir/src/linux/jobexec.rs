@@ -235,6 +235,10 @@ struct Seen {
     signal: Option<i32>,
     exit_code: Option<i32>,
     setup: Option<String>,
+    /// The most of the job's non-reclaimable memory ([`CgroupStat::used_bytes`]) any look at its slice found, bytes. The
+    /// one source of the row's peak: no cgroup file holds the peak of memory without the page cache (`memory.peak` counts
+    /// it, and a build's written files make it many GiB).
+    mem_peak: u64,
 }
 
 /// The job helper, running: dropping its stdin ends it.
@@ -434,12 +438,15 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                         break;
                     }
                 }
-                if slice
+                // this look at the slice (the loop's own, every TICK: no timer of its own) also feeds the job's peak
+                let looked = slice
                     .as_ref()
                     .ok()
-                    .and_then(|d| CgroupStat::read(b, d).ok())
-                    .is_some_and(|s| killed(&s))
-                {
+                    .and_then(|d| CgroupStat::read(b, d).ok());
+                if let Some(s) = &looked {
+                    seen.mem_peak = seen.mem_peak.max(s.used_bytes());
+                }
+                if looked.is_some_and(|s| killed(&s)) {
                     seen.oom = true;
                     break;
                 }
@@ -492,6 +499,9 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     let stop_slice = seen.oom || seen.timed_out || seen.stopped;
     let mut result = judge_run(b, dir, spec, &seen, &before, &after, t0.elapsed());
     result.peaks = end_peaks(b, peaks);
+    // the per-process peaks are a lower bound that a short spike between two looks cannot escape
+    let biggest = result.peaks.iter().map(|p| p.peak_mib).max().unwrap_or(0);
+    result.mem_peak_mib = result.mem_peak_mib.max(biggest);
     // the stats command ran in the job's container after the job's own command; they never change the verdict
     result.cache = spec
         .cache_stats
@@ -711,7 +721,8 @@ fn judge_run(
         grant: spec.grant,
         wall_s: wall.as_secs_f64(),
         cpu_s: after.cpu_usec.saturating_sub(before.cpu_usec) as f64 / 1e6,
-        mem_peak_mib: after.peak / (1024 * 1024),
+        mem_peak_mib: seen.mem_peak.max(after.used_bytes()) / (1024 * 1024),
+        peak_with_cache_mib: after.peak / (1024 * 1024),
         io_mib: after
             .io_bytes
             .saturating_sub(before.io_bytes)
@@ -1032,6 +1043,89 @@ mod tests {
             // the spec round-trips through its file
             s.write(b, d.path()).unwrap();
             assert_eq!(JobExec::read(b, d.path()).unwrap(), s);
+        })
+        .unwrap();
+    }
+
+    const MIB: u64 = 1024 * 1024;
+
+    /// [D] pure (the runners' memory sizing of 2026-12-13: a build's written files made `memory.peak` 22 GiB): a job
+    /// whose cgroup shows a large page cache and a small anon peak is sized by the anon peak; `memory.peak` is kept as the
+    /// diagnosis figure and never sizes.
+    #[test]
+    fn a_builds_page_cache_is_not_its_peak() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let s = spec(&d.path().join("a3f.1.log"));
+            // the look in the middle of the job: 3 GiB of its own, 18 GiB of written files
+            let mid = CgroupStat {
+                anon: 2800 * MIB,
+                kernel: 200 * MIB,
+                file: 18 * 1024 * MIB,
+                current: 21 * 1024 * MIB,
+                peak: 22 * 1024 * MIB,
+                ..Default::default()
+            };
+            // the look at the end: the job's own memory is gone, its files are still cached
+            let after = CgroupStat {
+                anon: 10 * MIB,
+                file: 19 * 1024 * MIB,
+                current: 19 * 1024 * MIB + 10 * MIB,
+                peak: 22 * 1024 * MIB,
+                ..Default::default()
+            };
+            let seen = Seen {
+                exit_code: Some(0),
+                mem_peak: mid.used_bytes(),
+                ..Default::default()
+            };
+            let r = judge_run(
+                b,
+                d.path(),
+                &s,
+                &seen,
+                &CgroupStat::default(),
+                &after,
+                Duration::from_secs(1),
+            );
+            assert_eq!(r.mem_peak_mib, 3000, "the job's own peak");
+            assert_eq!(r.peak_with_cache_mib, 22 * 1024, "diagnosis only");
+        })
+        .unwrap();
+    }
+
+    /// [D] pure: what a job holds is `anon + kernel + shmem` of its cgroup, never its page cache; shared memory counts
+    /// although `memory.stat` puts it in `file`; a kernel that has no `kernel` line gives what `memory.current` holds
+    /// beyond `file` and `anon`.
+    #[test]
+    fn a_jobs_used_memory_is_anon_kernel_and_shmem() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let cg = d.path().join("cg");
+            eitri::fs::create_dir_all(b, &cg).unwrap();
+            let put = |f: &str, s: &str| {
+                eitri::replace_file(b, std::path::Path::new(&cg.join(f)), s.as_bytes()).unwrap()
+            };
+            put("memory.current", &format!("{}\n", 5000 * MIB));
+            put(
+                "memory.stat",
+                &format!(
+                    "anon {}\nfile {}\nshmem {}\nkernel {}\n",
+                    1000 * MIB,
+                    3500 * MIB,
+                    300 * MIB,
+                    400 * MIB
+                ),
+            );
+            let s = CgroupStat::read(b, &cg).unwrap();
+            assert_eq!(s.used_mib(), 1700, "{s:?}");
+            // no `kernel` line: current − file − anon
+            put(
+                "memory.stat",
+                &format!("anon {}\nfile {}\nshmem 0\n", 1000 * MIB, 3500 * MIB),
+            );
+            let s = CgroupStat::read(b, &cg).unwrap();
+            assert_eq!(s.used_mib(), 1500, "{s:?}");
         })
         .unwrap();
     }

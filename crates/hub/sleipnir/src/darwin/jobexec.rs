@@ -30,6 +30,8 @@ use std::time::Duration;
 
 /// How often job-exec looks at the command, the clock and the kill reason.
 const TICK: Duration = Duration::from_millis(100);
+/// The file in the attempt's folder that holds what the job's processes hold now, MiB (the watchdog writes it at each scan).
+pub const MEM_NOW: &str = "mem-now";
 /// The only program a Mac job's command may start with.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
@@ -311,6 +313,16 @@ fn watch(
         if tick.is_multiple_of(every) {
             let s = memwatch::scan(b, me, sid, born, marker);
             seen.peak = seen.peak.max(s.bytes);
+            // what the job holds now (the sum of its processes' physical footprint, no page cache), for `ready`'s
+            // current use: the scan's own look, no timer of its own
+            let now = (s.bytes >> 20).to_string();
+            if let Err(e) = eitri::replace_file(
+                b,
+                std::path::Path::new(&dir.join(MEM_NOW)),
+                AsRef::<[u8]>::as_ref(&now),
+            ) {
+                annall::eline!("sleipnir job-exec: {MEM_NOW}: {e}");
+            }
             if s.bytes > cap {
                 memwatch::kill_all(&s.pids);
                 seen.oom = true;
@@ -430,6 +442,8 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
         wall_s,
         cpu_s: tv(ru.ru_utime) + tv(ru.ru_stime),
         mem_peak_mib: peak_bytes / (1024 * 1024),
+        // a Mac's footprint has no page cache: there is no second figure
+        peak_with_cache_mib: 0,
         // getrusage counts 512-byte blocks the job's processes read and wrote (no per-job io.stat here)
         io_mib: (u64::try_from(ru.ru_inblock).unwrap_or(0)
             + u64::try_from(ru.ru_oublock).unwrap_or(0))

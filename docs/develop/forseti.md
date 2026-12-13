@@ -384,6 +384,12 @@ The named reasons are in `classify::infra`: `runner lost`, `preempted`, `disk`, 
 Every finished run leaves a `HistRow { key, machine, grant, wall_s, cpu_s, mem_peak_mib, verdict, disturbed, at,
 warm, disk_gib }` (`disk_gib`: its build dir plus outputs, measured by the runner at its end).
 
+`mem_peak_mib` is the job's peak **non-reclaimable** memory, never its page cache: on Linux the most of `anon + kernel +
+shmem` of its cgroup, on a Mac the most of its processes' physical footprint (`HistRow::mem_peak_mib`, and
+`docs/develop/sleipnir.md`, "`result.json`"). `RowSizing::mem_basis` (`history::MEM_BASIS`, `rq_history.mem_basis`, jobs.db
+step 3) names that definition; a row of an older one (basis 0: Linux's `memory.peak`, which counted the cache and made a
+build's need 22 GiB) is ignored by the estimate, by the expected-memory p95 and by the warm record.
+
 - **`disk_need_gib(rows, declared)`**: the p95 of `disk_gib` over the last 5 undisturbed runs that measured it, else
   the declared need: history replaces the pack's value once it has a measurement.
 

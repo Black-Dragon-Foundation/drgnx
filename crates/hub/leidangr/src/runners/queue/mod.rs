@@ -55,12 +55,14 @@ mod live;
 mod owner;
 mod place;
 mod routes;
+mod stored;
 mod tests_feed;
 mod views;
 mod watch;
 
 use self::core::{Core, Msg};
 use self::routes::{QRoute, Routes};
+use self::stored::StoredRun;
 pub use handle::QueueOwner;
 #[cfg(any(test, feature = "test-support"))]
 pub use handle::TestQueue;
@@ -885,6 +887,8 @@ fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<H
         disk_gib: result["disk_gib"].as_u64(),
         io_mib: result["io_mib"].as_u64().unwrap_or(0),
         sz: forseti::RowSizing {
+            // the runner's peak is the job's non-reclaimable memory (`HistRow::mem_peak_mib`)
+            mem_basis: forseti::history::MEM_BASIS,
             // an `oom` ended at its cap; an eviction while the job used more than it reserved ended at its use then
             censored_mem: matches!(verdict, Verdict::Oom)
                 || (matches!(verdict, Verdict::Evicted) && peak > grant.reserve_mib),
@@ -916,66 +920,6 @@ fn merged(result: &Value, rows: &Rows, spec: &JobSpec, suite: Option<&Suite>) ->
         o.insert("split".into(), line.into());
     }
     out
-}
-
-/// A row of `rq_history` as the table holds it.
-struct StoredRun {
-    key: String,
-    machine: String,
-    warm: bool,
-    wall: f64,
-    cpu: f64,
-    peak: Option<i64>,
-    verdict: String,
-    at: f64,
-    io_mib: i64,
-    censored_mem: bool,
-    cap_mib: Option<i64>,
-    reserve_mib: Option<i64>,
-    cores: Option<i64>,
-    jobs: i64,
-    reuse: String,
-    predicted: Option<String>,
-    warm_figure_mib: i64,
-    censored_cpu: bool,
-    units: String,
-}
-
-impl StoredRun {
-    /// The row the table holds; none when its verdict is not one this build knows.
-    fn row(self) -> Option<HistRow> {
-        Some(HistRow {
-            key: self.key,
-            machine: self.machine,
-            grant: forseti::Grant {
-                cores: self.cores.unwrap_or(0).max(0) as u32,
-                mem_cap_mib: self.cap_mib.unwrap_or(0).max(0) as u64,
-                reserve_mib: self.reserve_mib.unwrap_or(0).max(0) as u64,
-            },
-            wall_s: self.wall,
-            cpu_s: self.cpu,
-            mem_peak_mib: self.peak.unwrap_or(0).max(0) as u64,
-            verdict: serde_json::from_str(&self.verdict).ok()?,
-            disturbed: false,
-            at: self.at.max(0.0) as u64,
-            warm: self.warm,
-            disk_gib: None,
-            io_mib: self.io_mib.max(0) as u64,
-            sz: forseti::RowSizing {
-                censored_mem: self.censored_mem,
-                jobs: self.jobs.max(0) as u32,
-                reuse: forseti::history::Reuse::from_word(&self.reuse),
-                predicted: self.predicted.as_deref().and_then(|p| match p {
-                    "cold" => Some(forseti::Predicted::Cold),
-                    "warm" => Some(forseti::Predicted::Warm),
-                    _ => None,
-                }),
-                warm_figure_mib: self.warm_figure_mib.max(0) as u64,
-                censored_cpu: self.censored_cpu,
-                units: serde_json::from_str(&self.units).unwrap_or_default(),
-            },
-        })
-    }
 }
 
 /// A row `rq_rows` kept.
@@ -1028,7 +972,7 @@ pub async fn kept(queue: &Queue, sessions: Option<&urdr::Handle>) -> Kept {
     let history = ask_rows(queue, |c| {
             let mut st = c.prepare(
                 "select key, machine, warm, wall, cpu, peak_mib, verdict, at, io_mib, censored_mem, cap_mib, \
-                 reserve_mib, cores, jobs, reuse, predicted, warm_figure_mib, censored_cpu, units \
+                 reserve_mib, cores, jobs, reuse, predicted, warm_figure_mib, censored_cpu, units, mem_basis \
                  from rq_history order by at, rowid",
             )?;
             let rows = st
@@ -1053,6 +997,7 @@ pub async fn kept(queue: &Queue, sessions: Option<&urdr::Handle>) -> Kept {
                         warm_figure_mib: r.get(16)?,
                         censored_cpu: r.get(17)?,
                         units: r.get(18)?,
+                        mem_basis: r.get(19)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -2595,7 +2540,7 @@ impl Queue {
                 // the sizing columns of the row just inserted
                 c.execute(
                 "update rq_history set censored_mem = ?1, cap_mib = ?2, reserve_mib = ?3, cores = ?4, jobs = ?5, \
-                 reuse = ?6, predicted = ?7, warm_figure_mib = ?8, censored_cpu = ?9, units = ?10 \
+                 reuse = ?6, predicted = ?7, warm_figure_mib = ?8, censored_cpu = ?9, units = ?10, mem_basis = ?11 \
                  where rowid = last_insert_rowid()",
                 (
                     r.sz.censored_mem,
@@ -2608,6 +2553,7 @@ impl Queue {
                     r.sz.warm_figure_mib as i64,
                     r.sz.censored_cpu,
                     units,
+                    i64::from(r.sz.mem_basis),
                 ),
             )?;
                 for gone in dropped {
