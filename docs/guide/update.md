@@ -50,7 +50,10 @@ The steps, in order:
    `bin/ratatoskr` and a `bundle/` folder beside it. The first update copies them to `versions/` as the old build
    (named by what the old binary says it is, or `flat`), so `previous` exists and `--back` works. Your own `*.bak-*`
    copies are not part of that version, and no update removes them.
-9. Start the hub from the new build and check that it runs this commit and opened every store.
+9. Start the hub from the new build and check that it runs this commit and opened every store. A new hub binds its
+   socket before it serves, so the check asks for the hub's `status` again until it answers, for up to 60 seconds. If it
+   never answers, the update says why the last try failed (for example, that the hub's challenge did not come). The hub
+   logs each phase of its start as `start: WHAT` with the time it took, in `<state>/hub/log`.
 10. If the check fails, the update rolls back (exit 6): the old build is current again, the migrated source stores are
     put back from the backup, and the hub starts from the old build. Writes made to those stores after the backup are
     lost, and the update says which files. One kind of write is not lost: the allow-lists of `runtime.db`. Before the

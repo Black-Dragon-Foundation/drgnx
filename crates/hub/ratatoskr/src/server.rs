@@ -110,6 +110,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         return Exit::CannotStart;
     }
     let env = Env::process();
+    let mut phases = Phases::begin();
     let socket = {
         let at = env.clone();
         match crate::clock::blocking(move |b| paths::socket_path(b, &at)).await {
@@ -687,8 +688,10 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the settings files and the shipped defaults, as data, before anything is served (its last good values in runtime.db)
     let config_dir = paths::config_dir(&env);
     front.settings.open(config_dir, runtime.clone());
+    phases.done("the stores opened");
     front.settings.keep_overrides(decisions.clone());
     front.refresh_settings().await;
+    phases.done("the settings read");
     crate::settings::watch(&front, &tree);
     // the matrix cards an earlier hub's sessions waited on: nobody waits any more (before any session resumes, so a
     // card a resumed session raises is never taken for one of them)
@@ -768,6 +771,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             "the jobs, the disk sources and the streams opened",
         );
     }
+    phases.done("the jobs, the disk sources and the streams opened");
     // the terminals a hub before this one left running are connected to again (in the background)
     crate::term::start(&front);
     crate::work::machines::seed(&front).await;
@@ -781,6 +785,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         front.settings.clone(),
     );
     crate::plugins::start(&front).await;
+    phases.done("the plugins read");
     front.core.runs.set_recovering(true);
     {
         let f = front.clone();
@@ -818,6 +823,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         }
         Err(e) => tracing::error!("the gateway does not listen: {e}"),
     }
+    phases.done("the gateway listens");
     // read-only at start and at each tick while work.db is newer than this hub
     front.set_schema(front.work_db.schema().await.unwrap_or(0));
     note_store_marks(&front).await;
@@ -1204,6 +1210,35 @@ async fn stop_tree(
             abandon.cancel();
             stopping.await
         }
+    }
+}
+
+/// The start's phases, each in the log with the time it took and the time since the start began (`start: WHAT`): a start
+/// that is slow names its step, and the update's check and a client that waits for the hub can be set against it.
+struct Phases {
+    begun: stund::real::Instant,
+    last: stund::real::Instant,
+}
+
+impl Phases {
+    fn begin() -> Phases {
+        let now = crate::clock::real_now();
+        Phases {
+            begun: now,
+            last: now,
+        }
+    }
+
+    /// The phase WHAT ended now.
+    fn done(&mut self, what: &str) {
+        let now = crate::clock::real_now();
+        let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+        tracing::info!(
+            ms = ms(now.saturating_duration_since(self.last)),
+            total_ms = ms(now.saturating_duration_since(self.begun)),
+            "start: {what}"
+        );
+        self.last = now;
     }
 }
 

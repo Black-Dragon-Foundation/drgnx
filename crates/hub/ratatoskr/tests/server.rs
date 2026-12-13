@@ -610,6 +610,40 @@ fn a_listed_log_file_that_is_gone_is_not_there() {
     .unwrap();
 }
 
+// a slow start names its step: each phase of the start says, in the log, how long it took and how long the start had run
+#[cfg(feature = "test-hooks")]
+#[test]
+fn the_start_logs_each_of_its_phases_with_the_time_it_took() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut hub = Hub::start_with(b, &root, 1, &[]);
+        hub.wait_ready(b, &socket);
+        let text = log_text(b, root.log_dir());
+        let mut at = 0;
+        for phase in [
+            "the stores opened",
+            "the settings read",
+            "the jobs, the disk sources and the streams opened",
+            "the plugins read",
+            "the gateway listens",
+        ] {
+            let line = format!("start: {phase}");
+            let Some(found) = text[at..].find(&line) else {
+                panic!("the log has no `{line}` (after byte {at}):\n{text}");
+            };
+            at += found;
+            let row = text[at..].lines().next().unwrap_or_default();
+            assert!(
+                row.contains("\"ms\":") && row.contains("\"total_ms\":"),
+                "`{line}` gives no time: {row}"
+            );
+        }
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 #[cfg(feature = "test-hooks")]
 #[test]
 fn a_hub_whose_store_is_slow_at_its_end_closes_its_connections_then_writes_its_queue() {
