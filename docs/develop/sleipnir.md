@@ -261,7 +261,9 @@ use the placement names, `build-net` for `BuildNet`; `Ptrace` → `--cap-add=SYS
 and the hub offers it only on a `mine` runner whose user enabled it for the project, as for `sandbox`): `ContainerReq.features` is what the job asks, `RunnerArgs.allowed` what the
 user allowed for its project (`serve --feature PROJECT:FEATURE`, repeatable, from the registry record's
 `enabled_features`; `LinuxPlatform::start` keeps the ones of the job's `spec.project`), and `argv` maps each asked
-feature only if allowed, else refuses it: `Sandbox` → `--security-opt=unmask=ALL`, `Udmabuf` → `--device=/dev/udmabuf`,
+feature only if allowed, else refuses it: `Sandbox` → `--security-opt=unmask=ALL` and `--security-opt=label=disable` (`podman::SANDBOX_ARGS`: bwrap
+mounts a `devpts` in its new namespace, which SELinux's confined container refuses; the capabilities stay dropped),
+`Udmabuf` → `--device=/dev/udmabuf`,
 `Kvm` → `--device=/dev/kvm`, `Render` → `--device=` `RunnerArgs.render_node` (`Probe::render_node`, checked against
 `/dev/dri/renderD<digits>`; none: refused). `BuildNet` is refused on every `podman run`: it belongs to an artifact
 build. The probe adds `udmabuf` to its device findings; the hub offers `render`, `sandbox`, `udmabuf` and `kvm` to a

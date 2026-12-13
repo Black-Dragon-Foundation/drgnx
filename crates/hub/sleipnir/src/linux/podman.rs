@@ -616,7 +616,7 @@ fn ok_memory(m: &str) -> bool {
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum Feature {
-    /// `--security-opt=unmask=ALL`: bwrap and other namespace sandboxes run inside the job.
+    /// [`SANDBOX_ARGS`]: bwrap and other namespace sandboxes run inside the job.
     Sandbox,
     /// `--device=/dev/udmabuf`.
     Udmabuf,
@@ -712,6 +712,12 @@ pub fn kvm_projects(text: &str) -> Vec<String> {
     vec![]
 }
 
+/// What the `sandbox` feature gives the container, so that bwrap and other namespace sandboxes run inside the job:
+/// `/proc` and `/sys` unmasked, and no SELinux confinement of the container's process (on a Fedora runner the confined
+/// `container_t` may not mount a `devpts` in a new namespace: bwrap's "Can't mount devpts on /dev/pts: Permission
+/// denied"). The capabilities stay dropped and `no-new-privileges` stays on. The one owner of these arguments.
+pub const SANDBOX_ARGS: [&str; 2] = ["--security-opt=unmask=ALL", "--security-opt=label=disable"];
+
 /// The `podman run` arguments for the features REQ asks for: each only when RA allows it, else a refusal.
 fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusal> {
     let mut a: Vec<OsString> = vec![];
@@ -723,7 +729,10 @@ fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Re
             )));
         }
         a.push(match f {
-            Feature::Sandbox => "--security-opt=unmask=ALL".into(),
+            Feature::Sandbox => {
+                a.extend(SANDBOX_ARGS.iter().map(OsString::from));
+                continue;
+            }
             Feature::Udmabuf => "--device=/dev/udmabuf".into(),
             Feature::Kvm => "--device=/dev/kvm".into(),
             Feature::Ptrace => "--cap-add=SYS_PTRACE".into(),
@@ -1705,6 +1714,32 @@ mod tests {
         for f in [Feature::BuildNet, Feature::Sandbox] {
             assert_eq!(Feature::parse(f.name()), Some(f));
         }
+    }
+
+    /// [D] pure (the hub-grammars build of 2026-12-13: "bwrap: Can't mount devpts on /dev/pts: Permission denied" on the
+    /// desktop runner): the `sandbox` feature gives the container what a namespace sandbox needs, the unmasked paths and
+    /// no SELinux confinement, and still drops every capability and keeps `no-new-privileges`
+    #[test]
+    fn the_sandbox_feature_gives_a_namespace_sandbox_what_it_needs() {
+        let a = with_feature(Feature::Sandbox, &[Feature::Sandbox]).unwrap();
+        for arg in [
+            "--security-opt=unmask=ALL",
+            "--security-opt=label=disable",
+            "--cap-drop=all",
+            "--security-opt=no-new-privileges",
+        ] {
+            assert!(a.iter().any(|s| s == arg), "{arg}: {a:?}");
+        }
+        // a job without the feature has neither of the two the feature adds
+        let plain = with_feature_none();
+        for arg in ["--security-opt=unmask=ALL", "--security-opt=label=disable"] {
+            assert!(!plain.iter().any(|s| s == arg), "{arg}: {plain:?}");
+        }
+    }
+
+    fn with_feature_none() -> Vec<String> {
+        let r = req(&["ls"]);
+        strs(argv(&r, &caps(), &RunnerArgs::local(TAG)).unwrap())
     }
 
     /// [D] pure: the hub's rows allow a project its own features and every project's `*` rows; `kvm` for one project
