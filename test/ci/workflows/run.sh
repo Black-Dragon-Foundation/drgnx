@@ -41,5 +41,33 @@ chmod +x "$tree/bin/mise"
 out=$(PATH="$tree/bin:$PATH" bash "$tree/.github/ci/workflows-check.sh" --lock-check 2>&1); rc=$?
 if [ $rc -eq 0 ]; then echo "ok: the lock check needs no workflow file"; else report "the lock check in a tree with no workflows: exit $rc, expected 0"; echo "$out" | sed 's/^/    /'; fi
 
+# The `workflows-tools` artifact only makes the tools: it installs the committed pins (`mise install --locked`) and never
+# calls `mise lock` (the proof run of 2026-12-13: "lock-time provenance verification failed", a host the artifact's
+# allow-list does not hold). Its step is `workflows-tools.sh`, run here with a stub `mise` that logs its arguments.
+mkdir -p "$tree/ci" "$tree/out" || exit 2
+cp "$here/../../../.github/ci/workflows-tools.sh" "$tree/ci/workflows-tools.sh" 2>/dev/null \
+  || report "the artifact's step .github/ci/workflows-tools.sh does not exist"
+printf '#!/bin/sh\necho "$*" >> "%s/mise.log"\nexit 0\n' "$tree" > "$tree/bin/mise"
+chmod +x "$tree/bin/mise"
+if [ -f "$tree/ci/workflows-tools.sh" ]; then
+  : > "$tree/mise.log"
+  out=$(PATH="$tree/bin:$PATH" bash "$tree/ci/workflows-tools.sh" "$tree/out" 2>&1); rc=$?
+  if [ $rc -eq 0 ] && [ "$(cat "$tree/mise.log")" = "install --locked" ]; then
+    echo "ok: the artifact's step only installs the locked tools"
+  else
+    report "the artifact's step: exit $rc, mise calls: $(tr '\n' ';' < "$tree/mise.log")"; echo "$out" | sed 's/^/    /'
+  fi
+fi
+# and the pack's artifact runs that step, not the lock check
+pack="$here/../../../.drgnx/jobs.toml"
+code=$(grep -v '^ *#' "$pack")
+case "$code" in *workflows-tools.sh*) ran=1 ;; *) ran=0 ;; esac
+case "$code" in *--lock-check*) locked=1 ;; *) locked=0 ;; esac
+if [ $ran = 1 ] && [ $locked = 0 ]; then
+  echo "ok: the pack's workflows-tools artifact runs workflows-tools.sh and no lock check"
+else
+  report ".drgnx/jobs.toml: the workflows-tools artifact must run workflows-tools.sh and never --lock-check"
+fi
+
 [ $fail = 0 ] && echo "workflows fixtures: all as expected"
 exit $fail
