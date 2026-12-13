@@ -342,10 +342,66 @@ uses = [
 ]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# What the release build builds, as `drgnx-check.sh`'s `ship` stage runs it: clippy with `-D warnings` over the shipped
+# packages alone (their own feature set, so a path that compiles only there is seen), for both musl targets, no build.
+[[stage]]
+name = "ship"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["bash", "-c", 'CARGO_BUILD_JOBS={jobs} bash xtask/runner-bundle.sh --check --arch x86_64 && CARGO_BUILD_JOBS={jobs} bash xtask/runner-bundle.sh --check --arch aarch64']
+parser = "exit"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+mem = [6144, 12288]
+cores = [4, 8]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The wire's registry, as `drgnx-check.sh`'s `registry` stage runs it: the test that writes `crates/hub/protocol/methods.json`
+# and its table. The job's tree is read-only (`git = "ro"`): what it writes stays in the job, and the test's own check of the
+# committed file against the registry is what can fail.
+[[stage]]
+name = "registry"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["env", "UPDATE_METHODS_JSON=1", "cargo", "test", "--locked", "-j", "{jobs}", "-p", "runstav", "registry"]
+parser = "exit"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+mem = [2048, 12288]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The tools of the workflows check (actionlint, zizmor), installed by mise at the versions and checksums of `mise.lock`, and
+# the check that each `mise.lock` is what `mise lock` writes (that one needs the network, so it runs here and not in the stage).
+[[artifact]]
+name = "workflows-tools"
+kind = "fetch"
+toolchain = "ci-rust"
+pins = [".github/ci/mise.toml", ".github/ci/mise.lock", "test/container/mise.toml", "test/container/mise.lock", ".github/ci/workflows-check.sh", "test/container/mise.sh"]
+hosts = ["github.com:443", "api.github.com:443", "objects.githubusercontent.com:443", "release-assets.githubusercontent.com:443"]
+steps = [["sh", "-c", 'set -eu; (cd .github/ci && MISE_TRUSTED_CONFIG_PATHS="$PWD" MISE_YES=1 MISE_DATA_DIR="$0/data" mise install --locked) && bash .github/ci/workflows-check.sh --lock-check', "{out}"]]
+
+# The workflows check, as `drgnx-check.sh`'s `workflows` stage runs it (the fixtures' own test, then the real workflows). The
+# tools are the `workflows-tools` fetch's, copied where the script reads them, so the stage has no network.
+[[stage]]
+name = "workflows"
+toolchain = "ci-rust"
+git = "ro"
+run = ["sh", "-c", 'cp -R --no-preserve=mode "$0/data" "$TMPDIR/mise-data" && export MISE_DATA_DIR="$TMPDIR/mise-data" && bash test/ci/workflows/run.sh && bash .github/ci/workflows-check.sh', "{art:workflows-tools}"]
+parser = "exit"
+class = "light"
+mem = [256, 2048]
+uses = [{ artifact = "workflows-tools", use = "ro" }]
+
 [gate]
 stages = ["fmt", "clippy", "build", "nextest", "deny"]
 max-age = { deny = "24h" }
 
 [pipelines]
 quick = ["fmt", "clippy", "build"]
-full = ["fmt", "clippy", "build", "nextest", "conformance", "doctest", "deny", "xtask", "bundle"]
+full = ["fmt", "clippy", "build", "nextest", "conformance", "doctest", "deny", "xtask", "bundle", "registry", "ship", "workflows"]
