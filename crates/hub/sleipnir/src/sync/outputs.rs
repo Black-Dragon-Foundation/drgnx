@@ -1111,7 +1111,7 @@ mod tests {
             .borrow_all(b, &[(k.clone(), target())], src.path(), (wt, stage), &tree)
             .unwrap()
             .remove(0);
-        write(b, &l.path, "built", stage);
+        write(b, &l.path, "built", "object file");
         l
     }
 
