@@ -151,7 +151,7 @@ pub struct LaunchReq {
     pub net_hosts: Vec<String>,
     pub pins: Pins,
     pub parser: String,
-    /// The read-only git dir of a `git = "ro"` job (outside its slot), mounted read-only as `GIT_DIR`, and the mirror
+    /// The read-only git dir of a `git = "ro"` job (outside its slot), mounted read-only as the source's `.git`, and the mirror
     /// objects it borrows.
     pub git_ro: Option<crate::sync::slot::GitRo>,
     /// The machine's jobserver fifo, for a job that takes part in it.

@@ -77,7 +77,9 @@ fn a_test_child_talks_on_stdout_and_goes_with_its_group() {
         std::path::Path::new("/bin/sh"),
         &[
             OsStr::new("-c"),
-            OsStr::new("echo READY; echo $MARK; echo ${HOME-unset}; sleep 60 & wait"),
+            OsStr::new(
+                "echo READY; echo $MARK; echo ${HOME-unset}; echo ${GIT_DIR-unset}; sleep 60 & wait",
+            ),
         ],
         &[("MARK", OsStr::new("given"))],
     )
@@ -89,6 +91,13 @@ fn a_test_child_talks_on_stdout_and_goes_with_its_group() {
         child.read_line().unwrap(),
         "unset\n",
         "HOME is not passed on"
+    );
+    // nor is a repository variable of the process that runs the tests (a job's `GIT_DIR`): a child through draugr gets
+    // only the environment it is given, so it never sees the outer repository
+    assert_eq!(
+        child.read_line().unwrap(),
+        "unset\n",
+        "GIT_DIR is not passed on"
     );
     let pid = child.pid();
     assert!(draugr::alive(pid));

@@ -718,14 +718,18 @@ on lease, and touches it on every use. A slot owns its checkout only: build outp
 
 A job whose pack says `git = "ro"` (`Derived::git_ro`) gets a git dir outside the slot (`slot::git_ro`, in the attempt's
 folder): `HEAD` at the commit, a copy of the slot's index, the mirror's objects by `objects/info/alternates` and its
-packed refs and tags, every file mode 0444 (folders stay removable). It is mounted read-only at `/gitdir` with
-`GIT_DIR=/gitdir` and `GIT_WORK_TREE=/work`, so `git describe` and `git status` work and no job can change history.
+packed refs and tags, every file mode 0444 (folders stay removable). It is mounted read-only at `/work/.git`, with no
+`GIT_*` variable, so `git describe` and `git status` work from any folder of the source and no job can change history.
 The alternates name `/gitobjects` (`slot::GIT_OBJECTS_INSIDE`), where the container mounts the mirror's `objects`
 folder read-only: a host path is not in the container (`slot::GitRo` carries both paths to the mount). What keeps those
 objects valid while a job reads them: the runner never prunes or repacks a mirror, only fetches and receives into it
 (git's own gc keeps every object a ref reaches, and a reader re-reads the pack list); the disk guard may remove a mirror
 only after 3 days unused (`DiskRules::other_idle_s`), and a checkout stamps its use (`mirror::used`) when it makes the
-dir. Every job gets `GIT_NO_LAZY_FETCH=1`.
+dir. Every job gets `GIT_NO_LAZY_FETCH=1`, a switch. No job's environment carries `GIT_DIR`, `GIT_WORK_TREE` or any other
+variable that names a repository (they reach every child: a test's `git init` in a temp folder wrote into the read-only
+dir, 375 tests of the proof run of 2026-12-13): the git dir is mounted read-only at `/work/.git`, where git finds it from
+any folder of the source. Its mountpoint is made in the attempt's own layer (the overlay, or the private copy), so a
+`git = "ro"` job without one is refused.
 
 ### The jobserver and IO as budgets (`linux::jobserver`, `linux::io`)
 

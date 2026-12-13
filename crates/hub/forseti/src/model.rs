@@ -314,8 +314,9 @@ pub struct Derived {
     /// dialects' selections never share a history.
     #[serde(default)]
     pub dialect: Option<String>,
-    /// The job gets a read-only git dir made outside its slot (`GIT_DIR`, `GIT_WORK_TREE`): `git describe` and the like
-    /// work, and nothing it does can change the slot's history. The pack declares it (`git = "ro"`).
+    /// The job gets a read-only git dir made outside its slot, mounted as the source's own `.git` (no `GIT_*` variable
+    /// names it, so a git call in a temp folder never reaches it): `git describe` and the like work, and nothing it does can
+    /// change the slot's history. The pack declares it (`git = "ro"`).
     #[serde(default)]
     pub git_ro: bool,
     /// A `host = true` stage: it runs on the machine, not in a container, in its own transient cgroup scope under the

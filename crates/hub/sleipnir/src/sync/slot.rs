@@ -839,8 +839,8 @@ pub fn register(
 
 /// A read-only git dir for a job whose pack says `git = "ro"`, made at DEST (which must not exist), outside the slot:
 /// `HEAD` at COMMIT, a copy of the slot P's index, the mirror's objects through `objects/info/alternates` and its tags,
-/// and no file writable (its folders stay removable, so the attempt's cleanup needs no chmod). The job gets it as `GIT_DIR` (with `GIT_WORK_TREE` the slot), mounted
-/// read-only, so `git describe` and `git status` work and nothing a job does can change history. Through the alternates
+/// and no file writable (its folders stay removable, so the attempt's cleanup needs no chmod). The job gets it as the source's own `.git` (`/work/.git`, no `GIT_*`
+/// variable), mounted read-only, so `git describe` and `git status` work and nothing a job does can change history. Through the alternates
 /// it can read every object of its project's mirror at its trust.
 ///
 /// The alternates name [`GIT_OBJECTS_INSIDE`], where the container sees the mirror's `objects` folder (a bind mount, read
@@ -871,10 +871,19 @@ pub fn git_ro(
             dest.join("index"),
             eitri::fs::read(b2, p.git_dir.join("index"))?,
         ),
-        (
-            dest.join("config"),
-            eitri::fs::read(b2, p.git_dir.join("config")).unwrap_or_default(),
-        ),
+        (dest.join("config"), {
+            // the dir is the source's own `.git` in the container (git finds its work tree from where it is, no
+            // `GIT_WORK_TREE`): the slot's config may name its work tree on the host (`core.worktree`, which `git init`
+            // writes for a work tree apart from the git dir), which the container has not, so that line goes
+            let slot_config = eitri::fs::read(b2, p.git_dir.join("config")).unwrap_or_default();
+            let mut config: String = String::from_utf8_lossy(&slot_config)
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("worktree"))
+                .flat_map(|l| [l, "\n"])
+                .collect();
+            config.push_str("[core]\n\tbare = false\n");
+            config.into_bytes()
+        }),
         (dest.join("info/attributes"), ATTRIBUTES.as_bytes().to_vec()),
     ];
     let mut alternates = GIT_OBJECTS_INSIDE.as_bytes().to_vec();
@@ -1758,6 +1767,70 @@ mod tests {
             assert!(
                 eitri::fs::symlink_metadata(b, p.slot.join(".git")).is_err(),
                 "the slot keeps no .git"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] pure (real git): the job's git dir, as the source's own `.git` and with no `GIT_*` variable (how the container
+    // has it: `/work/.git`), answers `git describe` and `git status` from the work tree it sits in, whatever work tree
+    // the slot's own config named (the proof run of 2026-12-13: the dir came as `GIT_DIR=/gitdir`, which reached every
+    // test's own `git init`)
+    #[test]
+    fn a_git_ro_dir_as_dot_git_serves_its_work_tree() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (mirror, p, tip) = mirror_and_slot(b, t.path());
+            let dest = t.path().join("job/git");
+            eitri::fs::create_dir_all(b, dest.parent().unwrap()).unwrap();
+            let made = git_ro(b, &dest, &p, &mirror, &tip).unwrap();
+            // the work tree: a copy of the slot, so the slot keeps no `.git`; the git dir (writable here: a copy) is its `.git`
+            let work = t.path().join("job/work");
+            let mut stack = vec![(p.slot.clone(), work.clone())];
+            while let Some((from, to)) = stack.pop() {
+                eitri::fs::create_dir_all(b, &to).unwrap();
+                for e in eitri::fs::read_dir(b, &from).unwrap().map(|e| e.unwrap()) {
+                    let (f, g) = (e.path(), to.join(e.file_name()));
+                    if e.file_type().unwrap().is_dir() {
+                        stack.push((f, g));
+                    } else {
+                        eitri::replace_file(b, &g, &eitri::fs::read(b, &f).unwrap()).unwrap();
+                    }
+                }
+            }
+            let mut stack = vec![(dest.clone(), work.join(".git"))];
+            while let Some((from, to)) = stack.pop() {
+                eitri::fs::create_dir_all(b, &to).unwrap();
+                for e in eitri::fs::read_dir(b, &from).unwrap().map(|e| e.unwrap()) {
+                    let (f, g) = (e.path(), to.join(e.file_name()));
+                    if e.file_type().unwrap().is_dir() {
+                        stack.push((f, g));
+                    } else if f.ends_with("objects/info/alternates") {
+                        let own = format!("{}\n", made.objects.display());
+                        eitri::replace_file(b, &g, own.as_bytes()).unwrap();
+                    } else {
+                        eitri::replace_file(b, &g, &eitri::fs::read(b, &f).unwrap()).unwrap();
+                    }
+                }
+            }
+            let config = eitri::read_string(
+                b,
+                std::path::Path::new(&work.join(".git/config")),
+                eitri::SMALL_FILE,
+            )
+            .unwrap();
+            assert!(!config.contains("worktree"), "no host work tree: {config}");
+            let described = user_git(b, &work, &["describe"]);
+            assert!(
+                String::from_utf8_lossy(&described).starts_with("v1-1-g"),
+                "{}",
+                String::from_utf8_lossy(&described)
+            );
+            let status = user_git(b, &work, &["status", "--porcelain"]);
+            assert!(
+                status.is_empty(),
+                "clean: {}",
+                String::from_utf8_lossy(&status)
             );
         })
         .unwrap();
