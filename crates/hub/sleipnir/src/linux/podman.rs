@@ -1821,6 +1821,8 @@ mod tests {
         let mut served = runner_req(&["make"]);
         let m = served.runner.as_mut().unwrap();
         m.git_ro = Some(git_ro_at("/r/jobs/x1a.1/git"));
+        // the `.git` mountpoint needs the attempt's own layer
+        m.writes_tree = true;
         m.jobserver = Some("/r/jobserver/pool".into());
         for a in [
             on_runner(&served, &rcaps()).unwrap(),
