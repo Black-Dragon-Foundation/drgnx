@@ -355,12 +355,16 @@ impl<W: Write + 'static> Serve<W> {
     /// Offer O on the admission class; a guard pass that runs holds it ([`forseti::WaitReason::DiskLow`]).
     fn admit_call(&mut self, o: OfferIn) -> Next {
         if self.disk.guarding {
+            // the hub holds this job off the runner until the pass's `disk` frame (the pass's end), so it is sent at the
+            // end whatever the pass did
+            self.disk.refused_offer = true;
             return self.send(&Frame::Refuse {
                 r: o.r,
                 why: "the disk guard is freeing space".into(),
                 reason: Some(forseti::WaitReason::DiskLow {
                     step: self.disk.freeing.0,
                     freeing: self.disk.freeing.1,
+                    quota_holder: self.disk.short.as_ref().and_then(|s| s.holder.clone()),
                 }),
             });
         }

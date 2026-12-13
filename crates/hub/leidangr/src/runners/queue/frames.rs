@@ -436,6 +436,14 @@ impl Queue {
         }
     }
 
+    /// Runner NAME's disk guard pass ended (its `disk` frame), or its link is new, or an attempt finished there: the jobs
+    /// it refused while the pass freed space are offered to it again.
+    fn disk_may_end(st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
+            r.disk_held.clear();
+        }
+    }
+
     /// Runner NAME's state changed (a new link, its battery, its switches): what it refused for a reason that does not end
     /// by itself ([`Class::Never`]) is offered to it again.
     pub(super) fn never_may_end(st: &mut Core, name: &str) {
@@ -468,6 +476,7 @@ impl Queue {
     ) {
         st.telemetry.lost(runner);
         Self::probe_may_end(st, runner);
+        Self::disk_may_end(st, runner);
         Self::never_may_end(st, runner);
         // a copy from it ends; one to it waits for its next link
         self.relays_lost(b, st, runner, now);
@@ -553,6 +562,7 @@ impl Queue {
             } => {
                 let health = st.store.health(runner);
                 Self::probe_may_end(st, runner);
+                Self::disk_may_end(st, runner);
                 Self::never_may_end(st, runner);
                 if let Some(r) = st.runners.get_mut(runner) {
                     // a benched runner stays out of rotation until a check passes or the user unbenches it; an
@@ -636,6 +646,14 @@ impl Queue {
                     && let Some(rr) = st.runners.get_mut(runner)
                 {
                     rr.probe_held.insert(job.clone(), held.clone());
+                }
+                // its disk guard is freeing space: this job waits for the pass's end (its `disk` frame), never for a tick
+                if let Some(held @ WaitReason::DiskLow { .. }) = &reason
+                    && current
+                    && !is_canary(&job)
+                    && let Some(rr) = st.runners.get_mut(runner)
+                {
+                    rr.disk_held.insert(job.clone(), held.clone());
                 }
                 // a refusal that does not end by itself (its light-only mode, a mode, an OS): this job is offered to that
                 // runner no more until its state changes, and `jobs why` says why
@@ -819,8 +837,10 @@ impl Queue {
             }
             Frame::Finished { r, result } => {
                 let job = r.job.clone();
-                // a probe may have ended there: what it refused for full probe slots is offered again
+                // a probe may have ended there: what it refused for full probe slots is offered again; so is what it
+                // refused while its disk guard freed space (the job's end is an event that guard passes run on)
                 Self::probe_may_end(st, runner);
+                Self::disk_may_end(st, runner);
                 self.end_redaction(st, runner, &r);
                 let late = st.attempts.frame_ok(runner, &r) == Some(true)
                     || st
@@ -928,8 +948,13 @@ impl Queue {
                 return;
             }
             // this machine's disk is the hub's own pass's (`tick_jobs`): the one writer of the register's `local`
-            Frame::Disk(_) if runner == LOCAL => return,
+            Frame::Disk(_) if runner == LOCAL => {
+                Self::disk_may_end(st, runner);
+                return;
+            }
             Frame::Disk(rep) => {
+                // a pass ended there: what it refused while it freed space is offered again
+                Self::disk_may_end(st, runner);
                 // what its own guard removed: those artifact copies are gone
                 let gone: Vec<(String, Option<String>, String)> = rep
                     .gone
@@ -1022,9 +1047,18 @@ impl Queue {
                     )
                 })
                 .collect();
+            // the toolchain its pool folders are keyed by (an image artifact's key or a pulled image's platform digest):
+            // the runner keeps the warm folders of a toolchain a live job names, and takes those of any other first
+            let toolchain = j
+                .spec
+                .derived
+                .toolchain
+                .as_ref()
+                .map(|t| format!("{}{t}", sleipnir::sync::outputs::TOOLCHAIN_PIN));
             match st.attempts.current(id) {
                 Some((n, a)) if a.runner == runner && a.state.open() => {
                     running.extend(arts);
+                    running.extend(toolchain);
                     // the caches it mounts are kept while it runs, whatever their budget says
                     let spec = &j.spec;
                     let caches: Vec<sleipnir::sync::cache::SuiteCache> = spec
@@ -1048,6 +1082,7 @@ impl Queue {
                 }
                 _ if j.phase.queued() => {
                     needed.extend(arts);
+                    needed.extend(toolchain);
                     needed.extend(sid.map(|s| format!("slot:{s}")))
                 }
                 _ => {}

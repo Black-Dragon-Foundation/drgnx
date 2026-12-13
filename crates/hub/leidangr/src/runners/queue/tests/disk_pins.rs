@@ -104,6 +104,35 @@ fn pins_go_out_when_a_job_enters_and_on_commit() {
     .unwrap();
 }
 
+/// [D] pure (the proof run 10g; artifact image or pulled image alike): a queued job's toolchain, the key its pool folders
+/// are partitioned by, is in the runner's pins, so the runner keeps its warm folders and takes those of any other
+/// toolchain first; the pin goes when the job ends
+#[test]
+fn a_queued_jobs_toolchain_is_pinned_and_let_go_when_it_ends() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let mut s = consumer();
+            let tc = format!("sha256:{}", "6a".repeat(32));
+            s.spec.derived.toolchain = Some(tc.clone());
+            let pin = format!("{}{tc}", sleipnir::sync::outputs::TOOLCHAIN_PIN);
+            q.submit_on_owner(s, 102);
+            let after_enter = frames_heard(&q, "r1", &mut heard, 1, "pins").await;
+            let last = after_enter.last().expect("no pins after the job entered");
+            assert!(pins_name(last, &pin), "{last}");
+            q.stop_on_owner("x1", "test", 103).unwrap();
+            let after_end = frames_heard(&q, "r1", &mut heard, 2, "pins").await;
+            let last = after_end.last().expect("no pins after the job ended");
+            assert!(!pins_name(last, &pin), "{last}");
+        })
+    })
+    .unwrap();
+}
+
 /// [D] pure (links fed by hand; placement spec §7.2): a queued consumer of an artifact ends (the user stops it): the
 /// runner hears its pins at once, and they no longer name the artifact
 #[test]

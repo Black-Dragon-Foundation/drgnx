@@ -41,6 +41,11 @@ use super::slot::trust_word;
 /// The register's ids of pool folders start with this: the guard trims them, never removes one.
 pub const ID_PREFIX: &str = "output:";
 
+/// A pin of the hub's that names a toolchain (`toolchain:sha256:<hex>`, the identity a job's pool folders are keyed by:
+/// an image artifact's key, or a pulled image's platform digest). It holds no item: it says which folders are warm for a
+/// job that runs or waits ([`best_per_stage`]).
+pub const TOOLCHAIN_PIN: &str = "toolchain:";
+
 /// The file in an attempt's folder that names the `hold` files its job-exec holds (one path a line).
 pub const POOL_HOLD: &str = "pool-hold";
 
@@ -776,19 +781,57 @@ impl Pool {
     }
 }
 
+/// The bare hex of every toolchain that PINS name (`toolchain:` pins of a running or queued job, [`TOOLCHAIN_PIN`]): a pool
+/// folder of one of them is warm for a job ([`best_per_stage`]). The hub names the key the folders use, so it matches for
+/// an image artifact and for a pulled image alike.
+pub fn toolchains_named(pins: &forseti::disk::plan::PlanPins) -> BTreeSet<String> {
+    [&pins.active, &pins.queued, &pins.user]
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.strip_prefix(TOOLCHAIN_PIN))
+        .map(|t| t.strip_prefix("sha256:").unwrap_or(t).to_string())
+        .collect()
+}
+
+/// The toolchain a pool folder's register id names, as the bare hex of its image's identity (the folder's partition is
+/// `<project>/<trust>/<role>/<toolchain>[~<lock>]/<output>/oK`): none for a folder of no toolchain (a host stage) or an
+/// id that is no pool folder's.
+pub fn toolchain_of_id(id: &str) -> Option<String> {
+    let rel = id.strip_prefix(ID_PREFIX)?;
+    let word = rel.split('/').nth(3)?;
+    let word = word.split_once('~').map_or(word, |(t, _)| t);
+    if word == "%" {
+        return None;
+    }
+    let hex = word
+        .strip_prefix("sha256%3A")
+        .or_else(|| word.strip_prefix("sha256:"))
+        .unwrap_or(word);
+    Some(hex.to_string())
+}
+
 /// The pool folders of IDS (register ids) that the disk plan keeps until the stop floor: the newest folder of each stage
 /// in each partition. A stage borrows its own folder again ([`Pick::Stage`]), so that folder is the warm one; the guard
 /// takes the others first and never the one a queued job of the stage would borrow.
+///
+/// Only a folder of a LIVE toolchain is kept (the bare hex of the image artifacts that a running or queued job names, or
+/// of the images those jobs run), or one of no toolchain: a folder of a toolchain no job names is warm for nothing. A new
+/// image has a new key, and the folders of the old one (109 GB in the proof run 10g) are dead from then on; held as "the
+/// newest of their stage" they sat over the quota for good.
 pub fn best_per_stage<'a>(
     b: &saman::Blocking,
     root: &Path,
     ids: impl IntoIterator<Item = &'a str>,
+    live: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     let mut best: BTreeMap<(PathBuf, String), (u64, &'a str)> = BTreeMap::new();
     for id in ids {
         let Some(rel) = id.strip_prefix(ID_PREFIX) else {
             continue;
         };
+        if toolchain_of_id(id).is_some_and(|t| !live.contains(&t)) {
+            continue;
+        }
         let dir = root.join(POOL).join(rel);
         let meta = read_meta(b, &dir);
         if meta.stage.is_empty() {
@@ -1334,7 +1377,8 @@ mod tests {
                 done(b, &mut p, l, "w");
             }
             let ids = [a.as_str(), bb.as_str(), c.as_str(), n.as_str()];
-            let kept = best_per_stage(b, root.path(), ids);
+            let live: BTreeSet<String> = ["tc1".to_string()].into();
+            let kept = best_per_stage(b, root.path(), ids, &live);
             assert!(kept.contains(&c), "clippy's only folder");
             assert!(kept.contains(&bb), "build's newest");
             assert!(!kept.contains(&a), "build's older folder goes first");
@@ -1346,6 +1390,75 @@ mod tests {
             );
             assert_eq!(removal_class(b, root.path(), &n), Some(FolderRule::NoStage));
             assert_eq!(removal_class(b, root.path(), "image:abc"), None);
+        })
+        .unwrap();
+    }
+
+    // [D] (the proof run 10g of 2026-12-13: 109 GB of warm folders of the OLD ci-rust-image, whose key no job names any
+    // more, were the newest of their stage and so a queued pin: the quota could never be met, and the guard removed the
+    // running proof's own folders every five minutes instead) A folder of a toolchain that no running or queued job
+    // names is no stage's newest: the quota takes it, alone, and the folder of the live toolchain stays.
+    #[test]
+    fn a_folder_of_a_dead_toolchain_is_no_stages_newest_and_the_quota_takes_it_alone() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 4);
+            let (old_hex, new_hex) = ("6a".repeat(32), "c3".repeat(32));
+            let on = |hex: &str| PoolSlot {
+                toolchain: format!("sha256:{hex}"),
+                ..key(Role::Author, None)
+            };
+            let dead = staged(b, &mut p, &on(&old_hex), "w", "build");
+            let alive = staged(b, &mut p, &on(&new_hex), "w", "build");
+            let (dead_id, alive_id) = (dead.id.clone(), alive.id.clone());
+            done(b, &mut p, dead, "w");
+            done(b, &mut p, alive, "w");
+            assert_eq!(toolchain_of_id(&dead_id).as_deref(), Some(old_hex.as_str()));
+            // the hub's pin names the toolchain key the folders use: a queued job on a pulled image names its platform
+            // digest, one on an image artifact its key; no artifact id is needed to keep the folders warm
+            let named = forseti::disk::plan::PlanPins {
+                queued: [format!("{TOOLCHAIN_PIN}sha256:{new_hex}")].into(),
+                ..Default::default()
+            };
+            let live = toolchains_named(&named);
+            assert_eq!(live, BTreeSet::from([new_hex.clone()]));
+            let mut reg = Register::open(b, root.path()).unwrap();
+            reg.measure(b, std::time::Duration::from_secs(5));
+            let items = reg.items();
+            let ids = || items.iter().map(|i| i.id.as_str());
+            let kept = best_per_stage(b, root.path(), ids(), &live);
+            assert_eq!(
+                kept,
+                BTreeSet::from([alive_id.clone()]),
+                "only the live toolchain's"
+            );
+            // both over a quota that one of them meets: the dead one goes, alone
+            let mut pol = policy();
+            pol.quota = Some(items.iter().map(|i| i.bytes).max().unwrap() + 1);
+            let pass = forseti::disk::plan::Pass {
+                df: forseti::disk::plan::Df {
+                    total: 1000 * GB,
+                    avail: 900 * GB,
+                },
+                trash_pending: 0,
+                idle: true,
+                now: epoch_s() + 400 * DAY,
+            };
+            let pins = forseti::disk::plan::PlanPins {
+                queued: kept,
+                ..Default::default()
+            };
+            let (plan, short) = crate::sync::guard::plan_pass_noted(&reg, &pol, &pass, &pins);
+            let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(planned, [dead_id.as_str()], "{plan:?}");
+            assert_eq!(short, None);
+            // a quota below even the live folder: the live toolchain's warm folder (a pulled image's, while a job names
+            // it) still stays, and the shortfall names it
+            pol.quota = Some(1);
+            let (plan, short) = crate::sync::guard::plan_pass_noted(&reg, &pol, &pass, &pins);
+            let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+            assert!(!planned.contains(&alive_id.as_str()), "{plan:?}");
+            assert_eq!(short.and_then(|s| s.holder).map(|h| h.0), Some(alive_id));
         })
         .unwrap();
     }

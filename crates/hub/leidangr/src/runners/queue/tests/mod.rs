@@ -3,6 +3,7 @@ use super::*;
 mod artifact_copies;
 mod canary_hold;
 mod cross_path;
+mod disk_hold;
 mod disk_pins;
 mod disk_policy;
 mod health_relink;

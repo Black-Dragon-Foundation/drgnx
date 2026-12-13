@@ -869,6 +869,15 @@ impl Queue {
             // the output pool: each output folder with its size and idle time
             for d in disks.iter().filter(|d| d.machine == name) {
                 notes.extend(super::disk::pool_lines(d, now));
+                // a quota that nothing may be removed for: the pass took nothing, and what holds the rest
+                if let Some(q) = &d.quota_short {
+                    notes.push(format!(
+                        "the owner's quota is not met ({:.1} GB over) and nothing was removed for it: {} ({:.1} GB) is held by a job or a pin",
+                        q.over as f64 / 1e9,
+                        q.holder,
+                        q.holder_bytes as f64 / 1e9
+                    ));
+                }
             }
             notes
         };

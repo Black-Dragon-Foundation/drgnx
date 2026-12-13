@@ -496,6 +496,20 @@ pub struct DiskReport {
     /// What other programs hold on the disk (spec §5.5): listed, never planned.
     #[serde(default)]
     pub foreign: Vec<Foreign>,
+    /// The owner's quota that the runner's last pass could not meet: it removed nothing for it, and this names what holds
+    /// the rest (none: met, or no quota).
+    #[serde(default)]
+    pub quota_short: Option<QuotaShort>,
+}
+
+/// A quota that no removal can meet ([`plan::Shortfall`] on the wire): OVER bytes stay above it although everything that
+/// may go would go; HOLDER (an item id) is the biggest item that stays, HOLDER_BYTES its size, held by a running job, a
+/// pin or its `min-age`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotaShort {
+    pub over: u64,
+    pub holder: String,
+    pub holder_bytes: u64,
 }
 
 /// Disk use that is not drgnx's, as a runner reads it: the container engine's total, a path of `disk.report-paths`.
