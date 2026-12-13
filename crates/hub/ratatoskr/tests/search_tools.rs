@@ -395,6 +395,27 @@ fn a_saved_file_answers_from_the_disk_through_the_tools() {
         let root = Root::new(b);
         let (proj, _wt) = project(b, &root, "proj");
         let (hub, mut c) = ready(b, &root);
+        // the index's first pass has ended (a definition that is in the files answers): a file saved before it ends is
+        // read by that pass or owed to the next, which is the index's state and not what this row is about
+        let mut id = 500;
+        skuld::wait_until(
+            "the project's base is built",
+            FAILED_AFTER.as_secs(),
+            || {
+                id += 1;
+                let a = call(
+                    &mut c,
+                    id,
+                    "search/symbols",
+                    json!({"root": proj, "name": "make_widget"}),
+                );
+                (a["result"]["fresh"]["view"]["lags"].is_null()
+                    && a["result"]["symbols"]
+                        .as_array()
+                        .is_some_and(|s| !s.is_empty()))
+                .then_some(())
+            },
+        );
         let a = call(
             &mut c,
             1,
