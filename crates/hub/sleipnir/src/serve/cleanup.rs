@@ -335,6 +335,7 @@ mod tests {
                 },
                 jobs: 1,
                 probe: false,
+                follow: Default::default(),
                 expected: None,
                 bundle: "v1".into(),
                 unit: Some(format!("run-{job}-1")),

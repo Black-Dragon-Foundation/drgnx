@@ -368,6 +368,10 @@ pub struct Derived {
     /// By default a stage's declared outputs are pooled ([`crate::outputs`]).
     #[serde(default)]
     pub unpooled: bool,
+    /// The stage's `outputs-share`: stages with the same word build alike, so a free folder of one is warm for another
+    /// (`build` and `nextest`; `clippy` writes other files and names another). Empty: the stages that name none.
+    #[serde(default)]
+    pub outputs_share: String,
     /// An artifact job: what it builds. The runner builds it itself and commits the result ([`ArtifactBuild`]).
     #[serde(default)]
     pub build: Option<crate::artifact::ArtifactBuild>,

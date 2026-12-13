@@ -171,7 +171,11 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
 parser = "exit"
 caches = ["sccache"]
-mem = [2048, 22528]
+# the ceiling is the peak that `jobs history clippy` measured (proof 10e, one cold run on the desktop: 3736 MiB) times the
+# `cap-margin` 1.2, rounded up; a probe reserves it only until its peak is told (docs/develop/forseti.md)
+mem = [2048, 4484]
+# clippy writes metadata, not the code the stages below build: it names its own share of the pool's folders
+outputs-share = "metadata"
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -191,7 +195,8 @@ run = [
 ]
 parser = "exit"
 caches = ["sccache"]
-mem = [2048, 22528]
+# `jobs history build` (proof 10e, one cold run: 11141 MiB) times the `cap-margin` 1.2, rounded up
+mem = [2048, 13370]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -222,7 +227,8 @@ progress = "nextest"
 select = "args:--filterset=binary_id(={class}) & test(={test})"
 class = "io-heavy"
 caches = ["sccache"]
-mem = [2048, 22528]
+# `jobs history nextest` (proof 10e, one cold run: 11335 MiB) times the `cap-margin` 1.2, rounded up
+mem = [2048, 13602]
 # the tests are 16 threads wide and llvmpipe draws on the CPU: a job placed on one or two cores starves the frame tests
 # (the proof run of 2026-12-12: `first_frame` took 14 s), so the stage asks for cores, as conformance does
 cores = [8, 16]

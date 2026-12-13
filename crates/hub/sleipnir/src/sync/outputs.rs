@@ -71,7 +71,10 @@ pub enum Pick {
     Stage,
     /// No stage's own: a folder that no stage claimed, or one of the same worktree.
     Free,
-    /// A new folder, because no free one was the stage's and fewer than `max` exist.
+    /// A free folder of another stage of the same share (`outputs-share`: stages that build alike, as `build` and
+    /// `nextest` do): its work is warm for this stage, so it comes before a new folder.
+    Share,
+    /// A new folder, because no free one was the stage's or its share's and fewer than `max` exist.
     New,
     /// Another stage's folder, the least recently used: every folder is claimed and `max` exist.
     Taken,
@@ -135,6 +138,9 @@ struct Meta {
     /// folder again, so it builds on what it built before and never on another stage's.
     #[serde(default)]
     stage: String,
+    /// The share of that stage (`outputs-share`).
+    #[serde(default)]
+    share: String,
     /// The source tree (path to blob id) its content was built from; none: unknown (a job did not end).
     #[serde(default)]
     manifest: Option<BTreeMap<String, String>>,
@@ -338,6 +344,7 @@ impl Pool {
         k: &PoolSlot,
         worktree: &str,
         stage: &str,
+        share: &str,
     ) -> Result<Picked, BorrowError> {
         let part = self.partition(k);
         eitri::fs::create_dir_all(b, &part).map_err(|e| io_err("a partition", e))?;
@@ -393,6 +400,14 @@ impl Pool {
             Some(s) => newest_of(&free, &|f| f.meta.stage == s)
                 .map(|i| (i, Pick::Stage))
                 .or_else(|| oldest_of(&free, &|f| f.meta.stage.is_empty()).map(|i| (i, Pick::Free)))
+                // a folder of another stage that builds alike is warm for this one: it comes before a cold folder (the
+                // proof run of 2026-12-13: `nextest` made a new folder and compiled cold while `build`'s sat free)
+                .or_else(|| {
+                    newest_of(&free, &|f| {
+                        f.meta.share == share && !f.meta.stage.is_empty()
+                    })
+                    .map(|i| (i, Pick::Share))
+                })
                 .or_else(|| {
                     if room {
                         None
@@ -473,7 +488,7 @@ impl Pool {
     ) -> Result<Lease, BorrowError> {
         let wants = [(k.clone(), decl.clone())];
         Ok(self
-            .borrow_all(b, &wants, src, (worktree, ""), tree)?
+            .borrow_all(b, &wants, src, (worktree, "", ""), tree)?
             .remove(0))
     }
 
@@ -485,14 +500,14 @@ impl Pool {
         b2: &saman::Blocking,
         wants: &[(PoolSlot, OutputDecl)],
         src: &Path,
-        (worktree, stage): (&str, &str),
+        (worktree, stage, share): (&str, &str, &str),
         tree: &[(String, String)],
     ) -> Result<Vec<Lease>, BorrowError> {
         let mut order: Vec<&(PoolSlot, OutputDecl)> = wants.iter().collect();
         order.sort_by(|a, b| a.0.output.cmp(&b.0.output));
         let mut picked = vec![];
         for (k, d) in order {
-            picked.push((k, d, self.select(b2, k, worktree, stage)?));
+            picked.push((k, d, self.select(b2, k, worktree, stage, share)?));
         }
         let now = epoch_s();
         let mut reg = Register::open(b2, &self.root)?;
@@ -512,6 +527,7 @@ impl Pool {
             // unknown until the job ends well: a crash leaves a folder the next borrow touches whole
             meta.manifest = None;
             meta.stage = stage.to_string();
+            meta.share = share.to_string();
             meta.trim = d.trim.clone();
             meta.last_used = now;
             if meta.trimmed_at == 0 {
@@ -1107,12 +1123,49 @@ mod tests {
     /// A folder for the job of STAGE on worktree WT, with a file built in it.
     fn staged(b: &saman::Blocking, p: &mut Pool, k: &PoolSlot, wt: &str, stage: &str) -> Lease {
         let (src, tree) = source(b, &[("a.rs", "1")]);
+        // `clippy` writes metadata, every other stage here builds code
+        let share = if stage == "clippy" { "metadata" } else { "" };
         let l = p
-            .borrow_all(b, &[(k.clone(), target())], src.path(), (wt, stage), &tree)
+            .borrow_all(
+                b,
+                &[(k.clone(), target())],
+                src.path(),
+                (wt, stage, share),
+                &tree,
+            )
             .unwrap()
             .remove(0);
         write(b, &l.path, "built", "object file");
         l
+    }
+
+    // [D] (the proof run of 2026-12-13: `nextest` made a new folder and compiled cold while `build`'s warm one sat free)
+    // A stage with no folder takes a free folder of another stage of its share before a new one; a folder of another
+    // share (`clippy`'s metadata) is never taken while a new one may be made.
+    #[test]
+    fn a_stage_takes_a_free_folder_of_its_share_before_a_new_one() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 4);
+            let k = key(Role::Author, None);
+            let clippy = staged(b, &mut p, &k, "w", "clippy");
+            let build = staged(b, &mut p, &k, "w", "build");
+            let (cn, bn) = (clippy.n, build.n);
+            done(b, &mut p, clippy, "w");
+            done(b, &mut p, build, "w");
+            let nextest = staged(b, &mut p, &k, "w", "nextest");
+            assert_eq!(
+                nextest.n, bn,
+                "build's folder, not a new one and not clippy's"
+            );
+            assert_ne!(nextest.n, cn);
+            assert_eq!(nextest.pick, Pick::Share);
+            assert_eq!(nextest.borrow, Borrow::Warm);
+            // build's folder is held now: the next stage of the share finds none free and makes a new folder
+            let doctest = staged(b, &mut p, &k, "w", "doctest");
+            assert_eq!(doctest.pick, Pick::New);
+        })
+        .unwrap();
     }
 
     fn done(b: &saman::Blocking, p: &mut Pool, l: Lease, wt: &str) {
@@ -1237,7 +1290,7 @@ mod tests {
                     b,
                     &[(k.clone(), target())],
                     src.path(),
-                    ("w", "xtask"),
+                    ("w", "xtask", ""),
                     &tree,
                 )
                 .unwrap_err();
@@ -1401,7 +1454,7 @@ mod tests {
                 (named("target"), target()),
                 (named("deps"), decl("deps", true, TrimDecl::default())),
             ];
-            match p.borrow_all(b, &wants, src.path(), ("w1", ""), &tree) {
+            match p.borrow_all(b, &wants, src.path(), ("w1", "", ""), &tree) {
                 Err(BorrowError::Busy(WaitReason::OutputBusy { output })) => {
                     assert_eq!(output, "target");
                 }

@@ -895,6 +895,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             .map(|p| p.outputs.clone())
             .unwrap_or_default(),
         unpooled: !e.outputs_pool,
+        outputs_share: e.outputs_share.clone(),
         report,
         toolchain: tc.as_ref().map(|t| t.identity.clone()),
         caches,

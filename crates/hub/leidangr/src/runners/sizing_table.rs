@@ -121,6 +121,8 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "keep-warm" => s.keep_warm = whole(v).map_err(at)? as usize,
             "keep-for" => s.keep_for_s = span_s(v).map_err(at)?,
             "probes" => s.probes = whole(v).map_err(at)? as u32,
+            "probe-margin" => s.probe_margin = number(v).map_err(at)?,
+            "probe-floor" => s.probe_floor_mib = whole(v).map_err(at)?,
             "heavy-share" => s.heavy_share_pct = percent(v).map_err(at)? as u64,
             "unit-mib" => s.unit_mib = whole(v).map_err(at)?.max(1),
             "settle" => s.settle_s = span_s(v).map_err(at)?,
