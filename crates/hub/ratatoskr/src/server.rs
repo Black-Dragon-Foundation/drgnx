@@ -1032,6 +1032,9 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     }
     #[cfg(feature = "test-hooks")]
     if args.test_hold_store {
+        // the end is held on purpose until SIGUSR1: the stop's 10 s clock must not end it first (under load a test's
+        // steps took longer, the hub was forced to end, released its lock and `ensure` started a second hub)
+        stop.hold_the_clock();
         hold_store(&runtime).await;
     }
     // nothing serves and nothing is asked: the tree ends every owner, last started first: the tasks that write to a store
