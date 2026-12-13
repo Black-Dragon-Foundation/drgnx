@@ -26,7 +26,7 @@
 //! | `ask:burst N JSON` | N `session/request_permission` requests for the tool call JSON, all sent before the first answer is read (Claude's parallel tool calls); says `burst: A/N allowed` |
 //! | `ask:announced JSON` | as `ask:tool`, after a pending `tool_call` of that shape (the request keeps its `kind`: Claude, Gemini) |
 //! | `ask:folded JSON` | as `ask:tool`, after a pending `tool_call` of that shape, and the request itself has no `kind` (Kimi Code, DeepSeek Harness) |
-//! | `call:TOOL JSON` | calls the hub's MCP tool TOOL through the first stdio server of `mcpServers`; says `call: TEXT` (`record_decision` and `note_add` also show as a tool call named `mcp__drgnx__TOOL`, as the agents show them, so the hub can stamp the step) |
+//! | `call:TOOL JSON`, `call:TOOL!OP JSON` | calls the hub's MCP tool TOOL (its op OP, with JSON as `args`) through the first stdio server of `mcpServers`, after `tools op=load` for a rare tool; says `call: TEXT` (`work!decide` and `work!note` also show as a tool call named `mcp__drgnx__record_decision` and `mcp__drgnx__note_add`, so the hub can stamp the step) |
 //! | `callbg:TOOL JSON` | as `call:`, but the agent does not wait for the answer (a thread of the mock waits for it); says `call: started, not waited for`. The word of an agent that goes on while the hub holds its tool call (a `job_start` the hub answers late) |
 //! | `decide TEXT` | `call:record_decision {"text": TEXT}` |
 //! | `commit MSG` | `git add -A && git commit -m MSG` in the cwd |
@@ -1494,12 +1494,17 @@ impl Agent {
                 let r = self.mcp(b2, sid, tool, if rest.is_empty() { "{}" } else { rest });
                 // a call that records a conclusion is also a tool call of the turn, as the agents show it: the hub
                 // finds the step the conclusion was recorded in from it
-                if matches!(tool, "record_decision" | "note_add") {
+                let recorded = match tool {
+                    "work!decide" => Some("record_decision"),
+                    "work!note" => Some("note_add"),
+                    _ => None,
+                };
+                if let Some(recorded) = recorded {
                     self.tool(
                         sid,
                         turn,
                         "other",
-                        &format!("mcp__drgnx__{tool}"),
+                        &format!("mcp__drgnx__{recorded}"),
                         json!({}),
                         &r,
                     );
@@ -1795,16 +1800,42 @@ fn mcp_call(b2: &saman::Blocking, spec: Option<&Value>, tool: &str, args: &str) 
         }
     });
     let args: Value = serde_json::from_str(args).unwrap_or(json!({}));
+    // the server's tools take `{op, args}`: `TOOL!OP` names the op of the tool TOOL
+    let (tool, arguments) = match tool.split_once('!') {
+        Some((t, op)) => (t, json!({"op": op, "args": args})),
+        None => (tool, args),
+    };
     // a server that did not read its requests answers nothing, which the wait below reports
-    let requests = [
+    let mut requests = vec![
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "ratatoskr-mock", "version": "0.1.0"}}}),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": {"name": tool, "arguments": args}}),
     ];
+    // a rare tool is listed after `tools op=load`: the call waits for the server to say its list changed
+    let rare = matches!(tool, "queue" | "lane" | "debug" | "conflict");
+    if rare {
+        requests.push(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "tools", "arguments": {"op": "load", "args": {"tool": tool}}}}));
+    }
+    let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments}});
+    if !rare {
+        requests.push(call.clone());
+    }
     for r in requests {
         annall::done(stdin.write_all(format!("{r}\n").as_bytes()), "a request");
+    }
+    if rare {
+        loop {
+            match saman::recv(b2, &rx) {
+                Ok(v) if v["method"] == "notifications/tools/list_changed" => break,
+                // the load was refused (the caller's tier has no such tool): the call runs and says so
+                Ok(v) if v["id"] == 3 && v["result"]["isError"] == true => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        annall::done(stdin.write_all(format!("{call}\n").as_bytes()), "a request");
     }
     // The answer, or the end of the server (its stdout closes, the channel with it): no clock decides, so a stalled hub
     // never turns a call into a lost one.  A tool that never answers ends with the scenario's bound.
