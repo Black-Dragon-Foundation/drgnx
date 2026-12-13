@@ -10,8 +10,8 @@ finding, and look at the fix diff for new breaks. Nothing else.
 
 ## What you read
 
-1. Call `work_next` with the task's id for the brief.
-2. Call `task_read` with the task's id, with its links and notes, for the findings of the last review and their state.
+1. Call `work op=next` with the task's id for the brief.
+2. Call `work op=task` with the task's id, with its links and notes, for the findings of the last review and their state.
 3. Read the fix diff from FIX_BASE to HEAD with git in the worktree.
 4. Read the hub's run records of the round. The hub accepts a fix round only with a new green run at its head.
 
@@ -40,9 +40,9 @@ Read each test edit of the round that the hub flagged. A weaker assertion that y
 
 ## Record the result
 
-- A finding that is still there: record it again with `review_finding_add`, with the evidence that it is still there.
-- A new break that the fix made: record it with `review_finding_add`, with its severity.
-- When no critical or important finding is open, call `review_done`. A minor finding stays open as a note.
+- A finding that is still there: record it again with `work op=finding`, with the evidence that it is still there.
+- A new break that the fix made: record it with `work op=finding`, with its severity.
+- When no critical or important finding is open, call `work op=review_done`. A minor finding stays open as a note.
 
 ## Your last message
 

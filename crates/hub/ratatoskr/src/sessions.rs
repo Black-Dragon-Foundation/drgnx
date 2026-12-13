@@ -143,6 +143,42 @@ impl Tool<Ctx> for AfterTool {
     }
 }
 
+/// RAW, the tools a connection may use as the hub changes them, as the connection lists them: folded into the few tools
+/// that take `{op, args}` ([`norn::tools::facade::fold`]), and folded again when RAW changes or when `tools op=load` lists
+/// a rare tool. The folded list is the receiver; the future keeps it current and never ends, so the caller races it with
+/// its serve (the client is told `tools/list_changed` by the serve).
+pub(crate) fn fold_live(
+    mut raw: tokio::sync::watch::Receiver<ToolList>,
+    tier: ToolTier,
+) -> (
+    tokio::sync::watch::Receiver<ToolList>,
+    impl std::future::Future<Output = std::convert::Infallible>,
+) {
+    let loader: Arc<norn::tools::facade::Loader> = Arc::default();
+    let fold = {
+        let loader = loader.clone();
+        move |list: &ToolList| norn::tools::facade::fold(list.clone(), tier, &loader)
+    };
+    let (tx, rx) = tokio::sync::watch::channel(fold(&raw.borrow()));
+    let refold = async move {
+        loop {
+            tokio::select! {
+                changed = raw.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+                () = loader.changed() => {}
+            }
+            let list = fold(&raw.borrow_and_update());
+            tx.send_replace(list);
+        }
+        // the hub dropped the raw list: the connection keeps the last one until its serve ends
+        std::future::pending::<std::convert::Infallible>().await
+    };
+    (rx, refold)
+}
+
 /// LIST, each tool behind [`AfterTool`].
 fn after_each(list: Vec<Box<dyn Tool<Ctx>>>) -> ToolList {
     list.into_iter()
@@ -736,8 +772,20 @@ async fn accept<C, F, Fut>(
                 match live {
                     // the session's list as it is now, and each change after it, told to the agent
                     Some(rx) => {
-                        mimir::serve_live(ctx, rx, ServerInfo::default(), r, w, Limits::default())
-                            .await
+                        // folded into the few `{op, args}` tools, the rare ones listed after `tools op=load`
+                        let (rx, refold) = fold_live(rx, ToolTier::Full);
+                        let serve = mimir::serve_live(
+                            ctx,
+                            rx,
+                            ServerInfo::default(),
+                            r,
+                            w,
+                            Limits::default(),
+                        );
+                        tokio::select! {
+                            never = refold => match never {},
+                            end = serve => end,
+                        }
                     }
                     None => {
                         let tools = list().await;
@@ -1705,31 +1753,15 @@ impl Sessions {
         let id = who.id().unwrap_or_default().to_owned();
         tracing::info!(identity = id, "an outside agent's bridge attached");
         // a live list: the debugger's tools come to a `full` bridge when its project begins to debug
-        let (_seat, mut raw) = self.outside_watch(&who, tier).await;
+        let (_seat, raw) = self.outside_watch(&who, tier).await;
         crate::workbench::bridge_attached(self, &id).await;
         // the client sees the folded list (`work`, `memory`, `code`, `tools`, …); `tools op=load` lists a rare tool, and
         // the debugger's tools coming to the folder change the raw list: either way the list is folded again and told
-        let loader: Arc<norn::tools::facade::Loader> = Arc::default();
-        let fold = |list: &ToolList| norn::tools::facade::fold(list.clone(), tier, &loader);
-        let (folded_tx, folded) = tokio::sync::watch::channel(fold(&raw.borrow()));
-        let refold = async {
-            loop {
-                tokio::select! {
-                    changed = raw.changed() => {
-                        if changed.is_err() {
-                            break;
-                        }
-                    }
-                    () = loader.changed() => {}
-                }
-                let list = fold(&raw.borrow_and_update());
-                folded_tx.send_replace(list);
-            }
-        };
+        let (folded, refold) = fold_live(raw, tier);
         let ctx: Arc<Ctx> = Arc::new((self.tools.clone(), who));
         let serve = mimir::serve_live(ctx, folded, ServerInfo::default(), r, w, Limits::default());
         tokio::select! {
-            () = refold => tracing::info!(identity = id, "an outside agent's tool list ended"),
+            never = refold => match never {},
             end = serve => tracing::info!(identity = id, ?end, "an outside agent's bridge ended"),
             () = self.outside_end.cancelled() => {
                 tracing::info!(identity = id, "closed an outside agent's bridge: the hub ends");

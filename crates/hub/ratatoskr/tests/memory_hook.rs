@@ -38,7 +38,7 @@ fn a_write_and_an_edit_of_a_memory_file_are_routed_with_their_text() {
     assert!(!looks_like_memory("/w/org/docs/plans/drgnx/x.md"));
     let said = routed_output("saved as memory a");
     assert!(
-        said.contains("saved as memory a: memories are records; use memory_write next time"),
+        said.contains("saved as memory a: memories are records; use `memory op=write` next time"),
         "{said}"
     );
     assert!(route_refused_output("it leans on context").contains("not saved: it leans on context"));

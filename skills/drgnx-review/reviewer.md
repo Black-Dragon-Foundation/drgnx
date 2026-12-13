@@ -11,8 +11,8 @@ Then check that it is built well. For a final review, the scope is the whole bra
 
 ## What was asked
 
-Call `work_next` with the task's id. Its brief has the task's text, its interfaces, its dependencies and the rulings that
-touch it. Call `plan_read` for the plan's global constraints. Call `records_read` for the spec, if the task names one.
+Call `work op=next` with the task's id. Its brief has the task's text, its interfaces, its dependencies and the rulings that
+touch it. Call `work op=plan` for the plan's global constraints. Call `work op=records` for the spec, if the task names one.
 
 ## What the hub gives you
 
@@ -22,8 +22,8 @@ The review package is the hub's, made from its own records when the task goes in
 - the run records of the task: the red run, the green run, the mutation runs (not the runs that a report names);
 - the test edits made after the red run, each with a flag: a deleted test file, a removed or weaker assertion.
 
-`work_next` gives it in `package`. Its brief lists the open findings. Read more with `task_read` (the task's id, with
-its links and notes) and `graph_read` (the task's neighbours). Read the diff from BASE to HEAD with git in the worktree.
+`work op=next` gives it in `package`. Its brief lists the open findings. Read more with `work op=task` (the task's id, with
+its links and notes) and `work op=graph` (the task's neighbours). Read the diff from BASE to HEAD with git in the worktree.
 If `package` is empty, the hub has no red run or no run with a commit yet: record that as a gap.
 
 Your review only reads. Do not change the working tree, the index, the head or a branch.
@@ -91,7 +91,7 @@ plan asks for it. The user decides.
 
 ## Record each finding
 
-Call `review_finding_add` for each one:
+Call `work op=finding` for each one:
 - task: the task's id;
 - severity: critical, important or minor;
 - at: the file and the line;
@@ -103,7 +103,7 @@ Call `review_finding_add` for each one:
 Record minor findings too. A minor finding stays a note: it starts no fix round, and it stays open for the final review
 and the user. Only the critical and important findings go to the implementer's fix round.
 
-When you have no more findings, call `review_done`. The hub refuses it while a critical or important finding is open:
+When you have no more findings, call `work op=review_done`. The hub refuses it while a critical or important finding is open:
 that is correct. Your work ends when you recorded each finding.
 
 ## Your last message

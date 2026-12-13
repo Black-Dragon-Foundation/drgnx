@@ -8,8 +8,8 @@ editor. It connects to the hub with
 ```
 
 in its MCP configuration (KIND is a short lower-case name: `claude`, `codex`, `zed`…). Started in a project folder, it
-gets an identity of its own (`ext:KIND:…`) and the reporting tools: `hello`, `report_edit`, `report_test`,
-`ask_user`, `note_add`, the messages and the read tools. Everything it reports shows up in the Work space.
+gets an identity of its own (`ext:KIND:…`) and the reporting ops of `work`: `hello`, `report_edit`, `report_test`,
+`ask`, `note`, the messages and the read ops. Everything it reports shows up in the Work space.
 
 ## Letting it work on plans and records
 
@@ -35,7 +35,7 @@ ratatoskr outside unbind binding:claude-0123456789ab
 - An unbind applies at the agent's next call; it does not need to restart.
 - `--json` prints the answer as JSON.
 
-A bound agent also gets `plan_read`, `plan_write`, `records_read`, `records_write`, and `record_decision` for
+A bound agent also gets the `work` ops `plan`, `plan_write`, `records`, `records_write`, and `decide` for
 proposals. It works in its own project only, and it follows the matrix like drgnx's own agents, with limits of its own:
 
 - Its own plans and records it changes as its role allows. Changing one it did not create (yours, or another agent's)
@@ -50,8 +50,8 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   layer reads as an Ask, and a Never stays a Never. Only the acceptance level and the rows no agent gets stay Never.
   It claims a task with `claim_task` (a card, like any change to a task it did not make) unless a task of the same
   wave that is claimed or dispatched owns a path it owns.
-- Every tier also has two tools that the bridge answers itself, from the hub's control socket: `hub_status` (each
-  beat's age and state, the queue, the sessions, the open files) and `hub_stacks` (one dump of the hub's threads, with
+- Every tier also has one tool that the bridge answers itself, from the hub's control socket: `hub`, with the ops `status` (each
+  beat's age and state, the queue, the sessions, the open files) and `stacks` (one dump of the hub's threads, with
   its path). They answer when the hub is stalled or restarting. Both only read.
 - A bridge started with `--tier core|process|full` serves fewer or more tools (`process` is the default): `core` is
   the reads, notes, reports and task tools, `process` adds the plans, records, queue, memory and the process loop, and
@@ -77,7 +77,7 @@ matrix's `debug.*` cells decide. The debugger's
   `ratatoskr card settle CARD once` (the change goes to the editor as the agent's, which you can undo) or `refuse`.
   Every change asks again: no grant of yours lets one through without a card. Security settings (the deny-list) are
   refused outright, with no card.
-- Only an agent you bound as `manager` records your decisions (`record_decision` with `origin: needs-user` and your
+- Only an agent you bound as `manager` records your decisions (`work op=decide` with `origin: needs-user` and your
   words quoted as a source); they stay proposed until you accept them, and each becomes a file under
   `docs/decisions/<repo>/` that search finds.
 - It never runs drgnx jobs: you start those, and drgnx's own agents run them.
@@ -88,7 +88,7 @@ matrix's `debug.*` cells decide. The debugger's
   `ratatoskr queue list|add [--repo DIR]|order|refuse`. A merge queued again after it landed is a new one; a merge
   whose branch is gone, whose target is not one of `work.integration-branches`, or that waits a day after its gate
   is refused, with the reason shown. drgnx marks a merge landed itself when its head is in one of
-  `work.integration-branches`, and a task waiting for it (`task_write op=link kind=blocks wait=landed`) becomes ready;
+  `work.integration-branches`, and a task waiting for it (`work op=task_write args={op: "link", kind: "blocks", wait: "landed"}`) becomes ready;
   the manager and the waiting task's assignee are told. No agent is started by it.
 - It keeps its lane of a plan with `lane_write` (its branch, worktree and base; its current task, next step, last run
   and waits) and reads the lanes with `lane_read`: `lane_read plan=PLAN` lists them, `lane_read lane=LANE` answers
@@ -100,7 +100,7 @@ matrix's `debug.*` cells decide. The debugger's
 - `graph_read op=overlap start=A end=B` forecasts where two plans, lanes or branches (`branch:NAME`, with `path` the
   repository) will collide: the paths both touch, now or in tasks to come, each `trivial` or a `conflict`.
 - An adopted plan or spec file is a mirror of its records: drgnx's own agents get their file write refused with the
-  tools to use (`task_write`, `plan_write`, `records_write`). An outside agent's shell command that changes a mirror
+  tools to use (`work op=task_write`, `work op=plan_write`, `work op=records_write`). An outside agent's shell command that changes a mirror
   is held with its bytes (its harness hook claims the file before the command and releases it after), so the file is
   never rendered over until you answer.
 - Every change it makes is its own entry in the history, so `ratatoskr graph revert --tx N` undoes it.
@@ -124,7 +124,7 @@ tool runs, and the permissions matrix still decides after that: a role never let
 The role changes what a call may do, never which tools the agent sees.
 
 The agent does not see one tool per row. The bridge lists a few tools that take `{op, args}`: `code`, `work`, `memory`
-and `tools` (and the bridge's own `hub_status` and `hub_stacks`). `work op=plan_write` runs the row `plan_write`; an op of
+and `tools` (and the bridge's own `hub`, with the ops `status` and `stacks`). `work op=plan_write` runs the row `plan_write`; an op of
 a higher tier than the bridge's is refused with its tier. The rare tools (`queue`, `lane`, `debug` and `conflict`) are
 not listed at first: `tools op=load args={tool: "queue"}` lists one, and the server tells the client that the tool list
 changed. `tools op=help args={tool, op}` shows the arguments of an op. The first column below is the body's name; the

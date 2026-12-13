@@ -5,12 +5,12 @@ indexes on the CPU unless you say so.
 
 ## Agents that work in a worktree
 
-An agent's search tools (`search`, `files`, `symbols`, `outline`, `repo_map`, `find_usages`, `commits`, `commit`,
-`index_list`, `index_status`, `why`, `symbol_at`, `scope_bases`, `searches`) answer for the project folder the agent
+An agent's search ops (the tool `code` with `op` `search`, `files`, `symbols`, `outline`, `map`, `usages`, `commits`, `commit`,
+`index`, `status`, `why`, `at`, `bases` or `searches`) answer for the project folder the agent
 started in. An agent that works in a git worktree of that project passes `worktree` (the worktree's absolute path)
 to get answers from the worktree: its uncommitted and branch changes over the base. Only a worktree that `git worktree list` names for the project is accepted; any other path
 is refused, so an agent cannot search another project. With `base: true` the answer comes from the base (the main
-checkout's files) even in a worktree; `search`, `symbols`, `outline`, `repo_map` and `find_usages` take it.
+checkout's files) even in a worktree; `search`, `symbols`, `outline`, `map` and `usages` take it.
 
 ### Every answer is exact, or says that it lags
 

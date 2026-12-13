@@ -939,8 +939,9 @@ start; the file is written behind by the record thread (`hub-control-record`), s
 (`urdr::Stopper`), the live process groups of the hub's own children (`Owner::Hub`; a job's process outlives the hub and is left) are ended, and the process exits 75 on a restart and 0
 on a stop. A panic of the control thread exits 70.
 
-**The bridge's own tools.** `ratatoskr mcp-bridge --outside` adds `hub_status` and `hub_stacks` to every `tools/list`
-answer and answers their calls itself (`mimir::bridge::Local`), also while the hub is away.
+**The bridge's own tool.** `ratatoskr mcp-bridge --outside` adds the tool `hub` (ops `status` and `stacks`, the control
+plane's tool rows above) to every `tools/list` answer and answers its calls itself (`mimir::bridge::Local`), also while
+the hub is away.
 
 ## Every method is the hub's
 

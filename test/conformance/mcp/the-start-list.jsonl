@@ -1,4 +1,4 @@
-{"scenario": "mcp/the-start-list", "requires": ["v1"], "doc": "A bound agent at the process tier lists the start tools only (code, work, memory, tools, and the bridge's own hub_status and hub_stacks); a rare tool (queue) is listed after `tools op=load` names it, and an op of the wrong tier is refused with its tier."}
+{"scenario": "mcp/the-start-list", "requires": ["v1"], "doc": "A bound agent at the process tier lists the start tools only (code, work, memory, tools, and the bridge's own hub); a rare tool (queue) is listed after `tools op=load` names it, and an op of the wrong tier is refused with its tier."}
 {"do": "root"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=rel/0.1.0 init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m base"], "expect_code": 0}
 {"do": "start", "hub": "h"}
@@ -11,7 +11,7 @@
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"tools": ["$any", "$any", "$any", "$any", "$any", "$any"]}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"tools": ["$any", "$any", "$any", "$any", "$any"]}}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tools", "arguments": {"op": "load", "args": {"tool": "queue"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["listed"]}}], "isError": "$absent"}}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "queue", "arguments": {"op": "read", "args": {}}}}}

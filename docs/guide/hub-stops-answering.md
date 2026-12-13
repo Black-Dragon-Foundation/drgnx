@@ -9,7 +9,7 @@ The hub has a control socket that a thread of its own serves. It answers when th
 `ratatoskr status` asks it first: when a critical part of the hub has stopped, the command prints the parts and exits
 with 1. `ratatoskr restart` and `ratatoskr stop` use it first too. If the hub stalls, systemd restarts it after 60
 seconds without a sign of life, and writes the dump first; after three such restarts in one hour the hub only dumps and
-tells. An outside agent can call the MCP tools `hub_status` and `hub_stacks` the same way. A stop that does not end in
+tells. An outside agent can call the MCP tool `hub` with `op` `status` or `stacks` the same way. A stop that does not end in
 10 seconds is forced: the stores drain for at most 5 seconds and the hub's process groups end.
 
 Run:

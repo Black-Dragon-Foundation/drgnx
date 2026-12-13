@@ -28,7 +28,7 @@ short, and when a fix already failed.
    codes. The answer is often there.
 2. **Make it occur again.** Find the exact steps. Does it occur each time? If not, collect more data. Do not guess.
 3. **Look at what changed.** Read the diff and the recent commits, new dependencies, configuration and the environment.
-4. **Recall.** Call `memory_recall` with the symptom and the task's id. Call `flake_read` if the test can be a flake.
+4. **Recall.** Call `memory op=recall` with the symptom and the task's id. Call `tools op=load args={tool: "lane"}` once, then `lane op=flake` if the test can be a flake.
    Read the dead ends of the task: approaches that failed before.
 5. **Find the layer.** When the system has several parts (a client, a service, a store), log what goes in and what goes
    out at each boundary. Run once. Find the layer where it breaks. Then look at that layer only.
@@ -46,7 +46,7 @@ Use Hrafn's code tools (search, symbols, outline, find usages) to follow the cod
 
 ## Phase 3: the hypothesis
 
-1. Write one hypothesis: "X is the root cause because Y." Record it with `note_add` as a finding on the task, with its
+1. Write one hypothesis: "X is the root cause because Y." Record it with `work op=note` as a finding on the task, with its
    evidence.
 2. Make the smallest change that tests the hypothesis. Change one thing at a time.
 3. If the hypothesis is false, record that, and write a new one. Do not add a second fix on top of the first.
@@ -55,7 +55,7 @@ Use Hrafn's code tools (search, symbols, outline, find usages) to follow the cod
 ## Phase 4: the red run, then the fix
 
 1. **Write a test that shows the bug.** Make it the smallest case that fails. Add its name to the task's `**Tests:**`
-   step with `task_write`, so that the hub knows the red row.
+   step with `work op=task_write`, so that the hub knows the red row.
 2. **Run the check** in the task's worktree. The test must fail on an assertion, with the symptom of the bug. The hub
    records the gate red from this run.
 3. **Fix the root cause.** Make one change. Do not add "while I am here" changes or a refactor. Use `drgnx-build`.
@@ -63,7 +63,7 @@ Use Hrafn's code tools (search, symbols, outline, find usages) to follow the cod
 
 If the fix does not work:
 - Stop. Count your fixes.
-- Fewer than three: go back to phase 1 with the new data. Record the failed approach with `dead_end_add`.
+- Fewer than three: go back to phase 1 with the new data. Record the failed approach with `memory op=dead_end`.
 - Three: stop. The hub asks the user an architecture question. Do not try a fourth fix.
 
 ## When three fixes fail
@@ -73,7 +73,7 @@ This is not a false hypothesis. It is a wrong design. The signs:
 - a fix needs a large refactor;
 - each fix makes a new symptom in a different place.
 
-Write what you found for the user with `note_add`: the three fixes, what each showed, and the design question. Wait for
+Write what you found for the user with `work op=note`: the three fixes, what each showed, and the design question. Wait for
 the answer.
 
 ## Flaky tests and timing
@@ -93,8 +93,8 @@ Most cases of "no root cause" are an incomplete investigation.
 
 ## The sanctioned exit
 
-When the expected behaviour is not clear, or the test and the spec do not agree, stop. Call `ask_user` for a question,
-or `escalate` for a decision. Do not choose the behaviour that makes the test pass.
+When the expected behaviour is not clear, or the test and the spec do not agree, stop. Call `work op=ask` for a question,
+or `work op=escalate` for a decision. Do not choose the behaviour that makes the test pass.
 
 ## Stop and go back to phase 1 if you think
 

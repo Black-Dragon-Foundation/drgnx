@@ -11,15 +11,15 @@ records over your recollection.
 
 ## Start here, every time
 
-1. Call `hello` once per session, if you did not call it. It tells the hub who you are and where you work.
-2. Call `work_next`. With no argument, it answers for the task of your session, else the first task under way.
+1. Call `work op=hello` once per session, if you did not call it. It tells the hub who you are and where you work.
+2. Call `work op=next`. With no argument, it answers for the task of your session, else the first task under way.
 3. Read the answer (below).
 4. Load the skill that the answer names in `skill` and do what it says.
-5. Call `read_inbox` for messages and answers to your questions. Call `ack` for each message when you act on it.
+5. Call `work op=inbox` for messages and answers to your questions. Call `work op=ack` for each message when you act on it.
 
 Do this again after each compaction and each long wait. Do not continue from memory.
 
-## The answer of `work_next`
+## The answer of `work op=next`
 
 | Field | What it is |
 |---|---|
@@ -63,28 +63,28 @@ Your words never meet a gate.
 | red | One run in which each red row (a test that the plan names) ran and failed on an assertion. |
 | green | A later run, at a later tree, in which the same rows pass and the rest of the check is green. |
 | mutations | For each mutation of the plan, a run in which its row failed. |
-| review_clean | The reviewer calls `review_done` with no critical or important finding open. |
+| review_clean | The reviewer calls `work op=review_done` with no critical or important finding open. |
 | `findings_closed` | Each critical or important finding of the task is closed or ruled. |
 | `branch_green` | A green run at the head of the branch. |
 
 When `gate_waiting` names a gate, do the work that meets it. Then run the check again. Do not say that the gate is met.
 Do not look for a different path round it. When the gate is met, the hub moves the task on from brainstorm, spec, plan,
-debug and final review by itself. Call `work_next` again to see the new stage.
+debug and final review by itself. Call `work op=next` again to see the new stage.
 
 ## When the stage is "waiting"
 
 The task waits for one of these:
-- an answer to a question (`ask_user` or `escalate`): call `read_inbox`; if the answer is not there, do other work
+- an answer to a question (`work op=ask` or `work op=escalate`): call `work op=inbox`; if the answer is not there, do other work
   that does not depend on it;
 - a ruling of the controller after the fifth fix round: if you are the controller, use `drgnx-review`;
 - an architecture question after three fixes failed: only the user answers it.
 
 A waiting task did not fail. Do not start a new approach to make it move.
 
-## When `work_next` gives no task
+## When `work op=next` gives no task
 
 Stop. Tell the user that no task is under way. Do not choose a task yourself. If the user asks you to choose, call
-`task_read` for the ready tasks and propose one.
+`work op=task` for the ready tasks and propose one.
 
 ## When the hub refuses a call
 

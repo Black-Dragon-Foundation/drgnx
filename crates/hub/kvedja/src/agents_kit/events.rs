@@ -138,19 +138,19 @@ pub fn looks_like_memory(path: &str) -> bool {
 /// The deny the hook prints when the hub made the record write: SAVED is the hub's words (`saved as memory NAME`).
 pub fn routed_output(saved: &str) -> String {
     super::hook::deny_output(&format!(
-        "{saved}: memories are records; use memory_write next time"
+        "{saved}: memories are records; use `memory op=write` next time"
     ))
 }
 
 /// The deny the hook prints when the hub refused the record write: WHY is its sentence.
 pub fn route_refused_output(why: &str) -> String {
     super::hook::deny_output(&format!(
-        "not saved: {why} (a memory is a record: write it with memory_write, and research with research_write)"
+        "not saved: {why} (a memory is a record: write it with `memory op=write`, and research with `memory op=research_write`)"
     ))
 }
 
 /// What the Stop hook adds when the user corrected the agent since the last capture ask.
-pub const CAPTURE_ASK: &str = "The user corrected you in this session. If a correction holds beyond this task, call memory_write with candidate=true: a name, a one-line description, and a body that stands alone (what is true, and why). The user confirms it before anyone recalls it. If nothing lasts, say nothing.";
+pub const CAPTURE_ASK: &str = "The user corrected you in this session. If a correction holds beyond this task, call `memory op=write` with candidate=true in args: a name, a one-line description, and a body that stands alone (what is true, and why). The user confirms it before anyone recalls it. If nothing lasts, say nothing.";
 
 static CORRECTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*(no[,.! ]|nope|wrong|not that|that'?s not|don'?t |do not |stop |i said|actually[, ])")
@@ -211,7 +211,7 @@ pub fn recalled_text(hits: &Value) -> Option<String> {
 }
 
 /// What a session starts with, before the memory index: the work loop's one rule and where its skills are.
-pub const BOOTSTRAP: &str = "drgnx work loop: call `work_next` first and read the skill it names; the skills are \
+pub const BOOTSTRAP: &str = "drgnx work loop: call `work op=next` first and read the skill it names; the skills are \
 `drgnx-next`, `drgnx-brainstorm`, `drgnx-plan`, `drgnx-build`, `drgnx-debug`, `drgnx-review`, `drgnx-finish` and \
 `drgnx-remember`. The hub enforces the gates; the skills say what to do and what a refusal means.";
 
@@ -396,7 +396,7 @@ pub fn touch(b: &saman::Blocking, p: &Path) -> villa::Result<()> {
 }
 
 /// What the Stop hook asks the main session.
-pub const ASK: &str = "Before you stop: did the user decide anything in this session (a rule, a direction, a choice between options)? For each decision not yet recorded, call record_decision with origin needs-user, the user's own words as a source ({\"said\": \"...\"}) and the paths it is about; it stays proposed until the user accepts it. If there is none, stop.";
+pub const ASK: &str = "Before you stop: did the user decide anything in this session (a rule, a direction, a choice between options)? For each decision not yet recorded, call `work op=decide` with origin needs-user, the user's own words as a source ({\"said\": \"...\"}) and the paths it is about; it stays proposed until the user accepts it. If there is none, stop.";
 
 /// How many messages the user typed in TRANSCRIPT (JSON lines; a tool result is a user line too: only plain text
 /// counts).

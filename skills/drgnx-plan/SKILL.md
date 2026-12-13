@@ -15,11 +15,11 @@ user approves the plan (the gate `plan_approved`).
 
 ## Before you write
 
-1. Call `work_next` for the task and its brief.
-2. Call `records_read` for the spec. The spec is the authority. The plan is its argument. A plan for a design or a
+1. Call `work op=next` for the task and its brief.
+2. Call `work op=records` for the spec. The spec is the authority. The plan is its argument. A plan for a design or a
    feature derives from an approved spec; the hub refuses a new plan on a draft spec.
-3. Call `memory_recall` and `read_decisions` for rules and decisions that touch the work.
-4. Call `work_status` and `lane_read` for other plans and lanes that touch the same files.
+3. Call `memory op=recall` and `work op=decisions` for rules and decisions that touch the work.
+4. Call `work op=status` and (after `tools op=load args={tool: "lane"}`) `lane op=read` for other plans and lanes that touch the same files.
 5. Read the code with Hrafn's code tools (search, symbols, outline, find usages).
 
 If the spec covers several separate parts, propose one plan for each part. Each plan gives software that works and that
@@ -96,10 +96,10 @@ tests already set is a transcript. Remove both.
 
 ## Write it
 
-Call `plan_write` with the plan, its tasks and their dependencies. Give each task its tier in the field model_tier
+Call `work op=plan_write` with the plan, its tasks and their dependencies. Give each task its tier in the field model_tier
 (mechanical, standard or capable), and the mutations table in the field mutations (each row: m, task, mutation, row). The gates read these
 fields, not the text. A new plan needs its spec, its project and its view path. If the hub refuses the write because
-the records changed, call `plan_read` again and write again on the new version.
+the records changed, call `work op=plan` again and write again on the new version.
 
 ## Review it yourself
 
@@ -117,12 +117,12 @@ Fix what you find. Do not start a second review.
 
 Give the plan to the user. Ask the user to read it and to approve it with `ratatoskr task approve TASK plan` (TASK is
 the task's id). Then the hub records the gate `plan_approved` and moves the task on to its build by itself. No agent can
-approve: do not record the approval yourself. Call `work_next`: the next skill is `drgnx-build`.
+approve: do not record the approval yourself. Call `work op=next`: the next skill is `drgnx-build`.
 
 ## When to stop
 
-- The spec has two requirements that cannot both be true: stop and call `escalate`.
-- The spec does not answer a question that changes what gets built: stop and call `ask_user`.
+- The spec has two requirements that cannot both be true: stop and call `work op=escalate`.
+- The spec does not answer a question that changes what gets built: stop and call `work op=ask`.
 - The spec is not approved: stop. Use `drgnx-brainstorm`.
 
 Do not decide a conflict of the spec yourself. Do not write a plan that hides it.

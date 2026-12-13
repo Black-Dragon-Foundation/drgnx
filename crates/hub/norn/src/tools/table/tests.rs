@@ -207,14 +207,16 @@ fn listed_counts(text: &str) -> Vec<usize> {
 
 /// A worker session's list with the tracker tools ON or off, as the hub serves it (no debugger: nothing to debug).
 fn session_count(tracker: bool) -> usize {
-    session_tools(
+    let list = session_tools(
         ToolSets {
             tracker,
             debug: false,
         },
         Role::Worker,
-    )
-    .len()
+    );
+    // the socket lists the folded form (`work`, `memory`, `code`, `tools`, the hub-only tools as they are)
+    let loader = std::sync::Arc::default();
+    crate::tools::facade::fold(list.into(), ToolTier::Full, &loader).len()
 }
 
 /// The cases that count a hub session's or an outside bridge's `tools/list` expect the table's count: a tool added to a session's list (a row,
@@ -223,7 +225,11 @@ fn session_count(tracker: bool) -> usize {
 #[test]
 fn the_cases_that_count_a_sessions_tools_count_the_tables() {
     let (on, off) = (session_count(true), session_count(false));
-    assert!(on > off, "the tracker tools add to the list");
+    // the tracker tools are ops of `work`, so the folded list has the same tools with them on or off
+    assert!(
+        on >= off,
+        "the tracker tools never take a tool from the list"
+    );
     for (name, text, want) in [
         (
             "tracker-tools-on-by-default",
@@ -261,7 +267,9 @@ fn the_cases_that_count_a_sessions_tools_count_the_tables() {
         bridge(ToolTier::Process),
         bridge(ToolTier::Full),
     );
-    assert!(core < process && process < full, "each tier adds tools");
+    // the folded list lists the rare tools (the debugger's and the conflicts') only after `tools op=load`, so the full
+    // tier's start list is the process one
+    assert!(core < process && process <= full, "each tier adds tools");
     assert_eq!(
         listed_counts(include_str!(
             "../../../../../../test/conformance/work/outside-roles.jsonl"
