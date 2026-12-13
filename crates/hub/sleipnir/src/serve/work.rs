@@ -273,10 +273,17 @@ impl Ctx {
                 );
             }
         }
-        if !outputs::pooled(&meta.spec.derived, meta.spec.trust) {
+        if let Some(reason) = outputs::not_pooled(&meta.spec.derived, meta.spec.trust) {
+            self.record_lend(b, dir, meta, &outputs::Lend::NotPooled { reason });
             return None;
         }
-        let mut pool = self.pool(b)?;
+        let Some(mut pool) = self.pool(b) else {
+            let fact = outputs::Lend::Private {
+                reason: outputs::Private::PoolOpen,
+            };
+            self.record_lend(b, dir, meta, &fact);
+            return None;
+        };
         let wants: Vec<_> = meta
             .spec
             .derived
@@ -285,9 +292,10 @@ impl Ctx {
             .map(|d| (outputs::key_of(&meta.spec, d, &tree), d.clone()))
             .collect();
         let worktree = meta.spec.tree.display().to_string();
-        match pool.borrow_all(b, &wants, src, &worktree, &tree) {
+        match pool.borrow_all(b, &wants, src, (&worktree, &meta.spec.name), &tree) {
             Ok(leases) => {
                 note("the pool's hold file", outputs::write_hold(b, dir, &leases));
+                self.record_lend(b, dir, meta, &outputs::Lend::of(&leases));
                 Some(PoolLent {
                     leases,
                     worktree,
@@ -295,13 +303,34 @@ impl Ctx {
                 })
             }
             Err(e) => {
+                let reason = outputs::Private::of(&e);
                 annall::eline!(
-                    "sleipnir serve: {}: no pool folder ({e:?}): its outputs are folders of its own",
+                    "sleipnir serve: {}: no pool folder ({reason:?}: {e:?}): its outputs are folders of its own",
                     meta.r.job
                 );
+                self.record_lend(b, dir, meta, &outputs::Lend::Private { reason });
                 None
             }
         }
+    }
+
+    /// What the runner did for the attempt's outputs, kept in its folder (its restart story: the folder is the memory)
+    /// and logged with the attempt's folders, so a cold build always has its reason ([`outputs::Lend`]).
+    fn record_lend(&self, b: &saman::Blocking, dir: &Path, meta: &Meta, fact: &outputs::Lend) {
+        annall::eline!(
+            "sleipnir serve: {}.{}: outputs: {}",
+            meta.r.job,
+            meta.r.attempt,
+            serde_json::to_string(fact).unwrap_or_default()
+        );
+        note(
+            "the attempt's lend fact",
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&dir.join(outputs::LEND_FILE)),
+                AsRef::<[u8]>::as_ref(&serde_json::to_vec(fact).unwrap_or_default()),
+            ),
+        );
     }
 
     /// The attempt ended with RESULT: a pass or a red leaves its folders' manifests as built; any other end leaves them
@@ -312,10 +341,17 @@ impl Ctx {
         p: PoolLent,
         result: &serde_json::Value,
     ) {
+        let Some(mut pool) = self.pool(b) else { return };
+        // any other end keeps the folder as the job left it, its manifest unknown, and counts it used by its stage
         if !matches!(result["verdict"].as_str(), Some("Pass" | "Red")) {
+            for l in p.leases {
+                note(
+                    "the output pool",
+                    pool.release_unfinished(b, l, &p.worktree),
+                );
+            }
             return;
         }
-        let Some(mut pool) = self.pool(b) else { return };
         let cost = super::disk::job_cost(result);
         for l in p.leases {
             note(

@@ -282,7 +282,16 @@ impl Ctx {
         let returned = self.give_back(b2, dir, &meta.spec);
         // what it took on the disk, for the hub's history (§4.8: the job's disk need learned)
         let disk_gib = self.measured_gib(b2, dir, meta.slot.as_deref());
+        // what the runner did for its outputs (the folders it lent, warm or cold, or why it built in its own): the
+        // attempt's fact, so a cold build has its reason
+        let lend: Option<serde_json::Value> =
+            eitri::fs::read(b2, dir.join(crate::sync::outputs::LEND_FILE))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok());
         if let Some(o) = result.as_object_mut() {
+            if let Some(l) = lend {
+                o.insert("lend".into(), l);
+            }
             o.insert("disk_gib".into(), serde_json::json!(disk_gib));
             // the sizing facts of the run, for the hub's history (job-sizing design §5.1)
             o.insert("jobs".into(), serde_json::json!(meta.jobs));

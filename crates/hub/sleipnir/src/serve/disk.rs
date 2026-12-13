@@ -967,6 +967,14 @@ impl Ctx {
         let mut pins = plan_pins(b2, root, hub_pins, live.clone());
         pins.active.extend(running);
         pins.queued.extend(uncollected);
+        // the newest pool folder of each stage is what a queued job of the stage borrows: kept until the stop floor
+        // (the quota and the budgets take every other folder first)
+        let items = reg.items();
+        pins.queued.extend(outputs::best_per_stage(
+            b2,
+            root,
+            items.iter().map(|i| i.id.as_str()),
+        ));
         // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one, the
         // newest older one) is never taken, not even at the stop floor
         pins.active.extend(
@@ -976,6 +984,24 @@ impl Ctx {
                 .map(|b| format!("version:{}", b.name)),
         );
         let mut plan = sg::plan_pass(&reg, &policy, &pass, &pins);
+        // a pool folder's removal names the rule of the order that chose it (`why` stays the kind of reason)
+        for e in plan
+            .iter_mut()
+            .filter(|e| e.id.starts_with(outputs::ID_PREFIX))
+        {
+            e.rule = format!(
+                "{} (output folder: {})",
+                e.rule,
+                outputs::removal_class(b2, root, &e.id)
+            );
+            annall::eline!(
+                "sleipnir serve: the disk guard plans {} ({}, step {}): {}",
+                e.id,
+                e.why.text(),
+                e.step,
+                e.rule
+            );
+        }
         plan.extend(old.iter().map(|name| fplan::Evict {
             id: format!("version:{name}"),
             step: 0,
