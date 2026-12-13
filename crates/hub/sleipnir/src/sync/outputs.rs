@@ -1124,8 +1124,12 @@ mod tests {
     /// A folder for the job of STAGE on worktree WT, with a file built in it.
     fn staged(b: &saman::Blocking, p: &mut Pool, k: &PoolSlot, wt: &str, stage: &str) -> Lease {
         let (src, tree) = source(b, &[("a.rs", "1")]);
-        // `clippy` writes metadata, every other stage here builds code
-        let share = if stage == "clippy" { "metadata" } else { "" };
+        // `clippy` writes metadata; `build`, `nextest` and `doctest` build code alike; any other stage names no share
+        let share = match stage {
+            "clippy" => "metadata",
+            "build" | "nextest" | "doctest" => "code",
+            _ => "",
+        };
         let l = p
             .borrow_all(
                 b,
