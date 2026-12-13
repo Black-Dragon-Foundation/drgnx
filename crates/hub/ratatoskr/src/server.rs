@@ -1296,7 +1296,8 @@ async fn hold_store(db: &urdr::Handle) {
     };
     let (held, holding) = tokio::sync::oneshot::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
-    let h = db.clone();
+    // the hold is the owner thread's own job (a read on a reader thread would hold none)
+    let h = db.on_owner();
     crate::clock::spawn("server:hold-store", async move {
         annall::done(
             h.read(move |_| {
@@ -1412,6 +1413,8 @@ async fn open_store(
     let opts = urdr::graph::WriterOpts {
         guard: Arc::new(guard),
         bus: Some(bus),
+        // WAL with NORMAL: a batch's commit makes no flush; only a checkpoint does, and no read waits for either
+        synchronous_full: false,
         ..urdr::graph::WriterOpts::default()
     };
     // the open rule reads the store's file: made on a blocking thread

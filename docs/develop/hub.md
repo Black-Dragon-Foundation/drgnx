@@ -75,7 +75,9 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
   3. The lock (below).
   4. Only while holding the lock: a stale socket is removed, the cap is written (0600, a temporary file and a
      rename), and the socket is bound and made 0600.
-  5. `<state>/hub/runtime.db` is opened through urdr (0600, WAL, `synchronous=FULL`; schema 2: the `proc` table the
+  5. `<state>/hub/runtime.db` is opened through urdr (0600, WAL, `synchronous=NORMAL`: a commit makes no flush, and the
+     store's sync thread checkpoints the WAL; reads run on read-only connections of reader threads, so no read waits for
+     a write, a commit or a flush of the owner thread; the same holds for `decisions.db` and `work.db`; schema 2: the `proc` table the
      orphan reaper fills, and `msession`, the session sockets of
      [Sessions and their sockets](#sessions-and-their-sockets)). The schema manager (`urdr::schema`, one door for every
      store file) opens it: runtime.db is a live store, so a file of another schema, older than the base or newer
