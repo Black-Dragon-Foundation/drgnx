@@ -75,6 +75,7 @@ fn pins(active: &[&str], queued: &[&str], user: &[&str]) -> PlanPins {
         active: set(active),
         queued: set(queued),
         user: set(user),
+        ..Default::default()
     }
 }
 
@@ -191,6 +192,63 @@ fn a_dead_folder_over_the_quota_goes_first_and_alone() {
         ["output:pool/p/private/author/sha256:old/target/o1"]
     );
     assert_eq!(short, None);
+}
+
+/// [D] pure (proof run 10j: a new image key made the old image's folders dead; the plan ordered them by value with the
+/// live ones): a dead item is taken before any live one, whatever its value. An old dead folder that cost a lot to make
+/// goes before a cheap live one; the live ones keep the value order. This holds at every step that names items (the quota,
+/// the stop floor, F_low) and for a dead item of any kind, and a pin still holds a dead item.
+#[test]
+fn a_dead_item_goes_before_any_live_one_whatever_its_value() {
+    let dead = "output:pool/p/private/author/sha256:old/target/o1";
+    let items = [
+        e(dead, ItemKind::Output, 1000, OLD, 900.0),
+        e(
+            "output:pool/p/private/author/sha256:new/target/o1",
+            ItemKind::Output,
+            1000,
+            OLD,
+            1.0,
+        ),
+        e(
+            "output:pool/p/private/author/sha256:new/target/o2",
+            ItemKind::Output,
+            1000,
+            OLD,
+            2.0,
+        ),
+    ];
+    let live = "output:pool/p/private/author/sha256:new/target/o1";
+    let with_dead = PlanPins {
+        dead: [dead.to_string()].into(),
+        ..pins(&[], &[], &[])
+    };
+    // 3 GB kept, the quota 2 GB: one removal. By value the cheap live folder goes; with the dead one named, it goes
+    let mut p2 = pol();
+    p2.quota = Some(2 * GB);
+    let got = run(&pass(90, true), &items, &pins(&[], &[], &[]), &p2);
+    assert_eq!(ids(&got).first().copied(), Some(live), "by value: {got:?}");
+    let got = run(&pass(90, true), &items, &with_dead, &p2);
+    assert_eq!(ids(&got), [dead], "{got:?}");
+    // two removals needed: the dead one, then the live ones by value
+    p2.quota = Some(GB);
+    let got = run(&pass(90, true), &items, &with_dead, &p2);
+    assert_eq!(
+        ids(&got),
+        [dead, live],
+        "the dead first, the live by value: {got:?}"
+    );
+    // below the stop floor too: the dead one first, whatever its value
+    let got = run(&pass(1, false), &items, &with_dead, &pol());
+    assert_eq!(ids(&got).first().copied(), Some(dead), "{got:?}");
+    // a pin holds a dead item as it holds any: the quota leaves it
+    let pinned = PlanPins {
+        queued: [dead.to_string()].into(),
+        ..with_dead.clone()
+    };
+    p2.quota = Some(2 * GB);
+    let got = run(&pass(90, true), &items, &pinned, &p2);
+    assert!(!ids(&got).contains(&dead), "{got:?}");
 }
 
 /// [D] pure (runner disk guard): over the quota the items go by what they cost to make again, the cheapest first: idle

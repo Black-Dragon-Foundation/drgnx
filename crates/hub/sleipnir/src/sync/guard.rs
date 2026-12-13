@@ -933,6 +933,7 @@ mod tests {
             active: set(active),
             queued: set(queued),
             user: set(user),
+            ..Default::default()
         }
     }
 

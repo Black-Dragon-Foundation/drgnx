@@ -1276,8 +1276,12 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   folder is gone and adds unknown folders).
 - **Warm pool folders follow the toolchain.** The hub's pins carry `toolchain:sha256:<hex>` for each running or queued
   job (the key its pool folders are partitioned by: an image artifact's key, or a pulled image's platform digest). The
-  plan keeps the newest folder of a stage only for such a toolchain (`best_per_stage`); the folders of an image that no
-  job names any more are not pinned, and the quota takes them first.
+  plan keeps the newest folder of a stage only for such a toolchain, and for the toolchain each output's pool used last
+  (`pool_folders`: `best_per_stage` over both, the second read from the folders' own `last_used`, so an idle runner,
+  which names none, keeps what it built last). The folders of any other toolchain are dead: a new image has a new key and
+  no job borrows them again. They are `PlanPins::dead`, and every step of the plan takes them before any other item,
+  whatever their value; the live items keep the value order. A new image (a change of any file the image's artifact
+  lists, `test/container/*`) starts a cold pool by design.
 - **At the check interval** (`disk.check`, `check_interval`): `auto` checks every 60 s at or below `clean_below`,
   else in a quarter of the time the fill rate needs to reach it (60 s to 30 min); `every = S` every S seconds;
   `events` never on a timer. A timer pass runs `reconcile` (an unknown folder is reported, kept), `measure` for at most

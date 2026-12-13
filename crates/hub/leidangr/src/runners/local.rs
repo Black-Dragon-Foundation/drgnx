@@ -131,7 +131,7 @@ pub fn pass_on(
     let plan_pins = forseti::disk::plan::PlanPins {
         active: pins.active.clone(),
         queued: pins.pinned.clone(),
-        user: Default::default(),
+        ..Default::default()
     };
     let plan = guard::plan_pass(reg, &policy, &pass, &plan_pins);
     let mut log = |e: &guard::Evicted| match &e.refused {
