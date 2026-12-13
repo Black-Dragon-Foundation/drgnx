@@ -46,6 +46,9 @@ pub struct Stop {
     /// Test hooks (`--test-ignore-shutdown`): the control socket's `stop` is answered and ignored.
     #[cfg(feature = "test-hooks")]
     ignore_control_stop: AtomicBool,
+    /// Test hooks (`--test-hold-store`): the stop's clock does not force the end ([`Stop::hold_the_clock`]).
+    #[cfg(feature = "test-hooks")]
+    clock_held: AtomicBool,
     /// The forced end is asked for now, with its stall record ([`Stop::force`]): the control thread ends the process at
     /// its next turn, not after [`forced::STOP_WITHIN`].
     forced: std::sync::Mutex<Option<String>>,
@@ -69,6 +72,25 @@ impl Stop {
     #[cfg(feature = "test-hooks")]
     pub fn ignore_control_stop(&self) {
         self.ignore_control_stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Test hooks (`--test-hold-store`): the hub's end is held on purpose until a signal the test sends, so the stop's
+    /// clock ([`forced::STOP_WITHIN`], real time) never forces it: a test that waits on events never races that clock.
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_the_clock(&self) {
+        self.clock_held.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the stop's clock may force the end (always, outside a test that holds the end on purpose).
+    pub fn clock_forces(&self) -> bool {
+        #[cfg(feature = "test-hooks")]
+        {
+            !self.clock_held.load(Ordering::Relaxed)
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        {
+            true
+        }
     }
 
     /// Ask the hub to end: with exit 75 when RESTART, else 0. A restart asked once stays a restart.
