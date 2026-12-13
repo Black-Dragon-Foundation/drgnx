@@ -767,7 +767,6 @@ impl Queue {
                 images,
                 on_battery,
                 sampled_ms,
-                running,
                 ..
             } => {
                 if st
@@ -795,11 +794,10 @@ impl Queue {
                         on_battery,
                     });
                 }
-                // what it holds started, as it says now: an attempt it said it holds and no more is gone from there
-                AEvent::Ready {
-                    runner: runner.into(),
-                    running,
-                }
+                // the machine's sample only: an attempt ends by an event of its own (`finished`, `refuse`, the link's end, a
+                // `hello-ok` that does not name it), never by what this frame lacks. Its `running` list is not read: a
+                // runner that could not read its machine sends it empty (the fault of 2026-12-13: held attempts ended lost)
+                return;
             }
             Frame::KeyUse { r, name, at } => {
                 // the runner's word: recorded as runner-reported, for an attempt the hub placed there only

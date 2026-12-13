@@ -173,7 +173,13 @@ impl Run {
                     })
                 })
                 .collect();
-            format!("the job's key {own}; held: {rows:?}")
+            // every attempt the protocol holds, so a second attempt names how the first one ended
+            let attempts: Vec<String> = st
+                .attempts
+                .attempts()
+                .map(|((job, n), a)| format!("{job}.{n} on {}: {:?}", a.runner, a.state))
+                .collect();
+            format!("the job's key {own}; held: {rows:?}; attempts: {attempts:?}")
         });
         format!("{held}; told: {:?}", self.done())
     }
