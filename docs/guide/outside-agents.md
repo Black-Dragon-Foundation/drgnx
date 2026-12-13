@@ -129,6 +129,11 @@ The role changes what a call may do, never which tools the agent sees.
 - `bound, not chat`: an agent you bound as `worker` or `manager`.
 - `manager`: an agent you bound as `manager` only.
 
+The setting `work.loop-records-need-manager` (default off) makes the rows `dispatch` and `ruling_add` the manager's:
+with it on, a worker's call is refused and names the manager's bind command. Each row is one op of a served tool
+(`work`, `memory`, `queue`, `lane`, `debug`, `conflict`); a bridge of a lower tier that calls an op of a higher tier
+gets an error that names the op and its tier.
+
 <!-- tool table -->
 | Tool | Tier | Writes | Why |
 |---|---|---|---|

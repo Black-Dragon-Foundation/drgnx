@@ -596,6 +596,10 @@ impl Hub for ToolHub {
         self.front()?.agents().who(sid)?.role
     }
 
+    fn loop_records_need_manager(&self) -> bool {
+        self.settings.loop_records_need_manager()
+    }
+
     fn escalated(&self, sid: &str) {
         if let Some(f) = self.front() {
             f.core.huddles.escalated(&f.host(), sid);

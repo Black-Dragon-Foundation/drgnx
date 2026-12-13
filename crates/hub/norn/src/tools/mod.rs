@@ -223,6 +223,12 @@ pub trait Hub: Send + Sync {
         None
     }
 
+    /// Whether only the manager writes the loop's records (`work.loop-records-need-manager`), read now. The default (no
+    /// hub): no.
+    fn loop_records_need_manager(&self) -> bool {
+        false
+    }
+
     /// Session SID escalated (`escalate`): the hub may open a huddle about a clash it is in.  The default: nothing.
     fn escalated(&self, _sid: &str) {}
 

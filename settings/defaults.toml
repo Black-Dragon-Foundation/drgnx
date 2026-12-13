@@ -357,6 +357,7 @@ adopt = true
 
 [work]
 only-user-closes = false
+loop-records-need-manager = false
 integration-branches = ["rel/0.1.0", "main"]
 flake-proof-runs = 3
 

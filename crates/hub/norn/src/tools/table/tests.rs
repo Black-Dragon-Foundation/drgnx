@@ -73,6 +73,69 @@ fn the_tiers_are_the_tables_rows() {
 }
 
 #[test]
+fn an_op_above_the_callers_tier_is_refused_with_its_tier() {
+    let e = op_at(ToolTier::Core, "work", "plan_write")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("plan_write") && e.contains("process"), "{e}");
+    let e = op_at(ToolTier::Process, "debug", "probe")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("probe") && e.contains("full"), "{e}");
+    let row = op_at(ToolTier::Process, "work", "plan_write").unwrap();
+    assert_eq!(row.name, "plan_write");
+    assert_eq!(row.writes, Writes::BoundNotChat);
+}
+
+#[test]
+fn an_op_the_tool_lacks_is_refused_with_the_ops_there_are() {
+    let e = op_at(ToolTier::Full, "work", "no_such_op")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("no_such_op") && e.contains("plan_write"), "{e}");
+    assert!(op_row("work", "").is_none(), "an empty op names no row");
+    assert!(
+        op_row("job_start", "").is_none(),
+        "a hub-only tool has no op"
+    );
+}
+
+#[test]
+fn each_op_has_one_row_and_a_core_caller_has_the_core_ops_only() {
+    for r in TOOL_TABLE.iter().filter(|r| !r.op.is_empty()) {
+        let same = TOOL_TABLE
+            .iter()
+            .filter(|x| x.tool == r.tool && x.op == r.op)
+            .count();
+        assert_eq!(same, 1, "{} op {} has {same} rows", r.tool, r.op);
+    }
+    let core = ops_at(ToolTier::Core, "work");
+    assert!(
+        core.contains(&"task_write") && core.contains(&"hello"),
+        "{core:?}"
+    );
+    assert!(
+        !core.contains(&"plan_write") && !core.contains(&"dispatch"),
+        "{core:?}"
+    );
+    assert!(ops_at(ToolTier::Process, "memory").contains(&"recall"));
+    assert!(ops_at(ToolTier::Core, "memory").is_empty());
+    assert!(ops_at(ToolTier::Core, "debug").is_empty());
+    assert_eq!(tools_at(ToolTier::Core), ["work"]);
+    assert_eq!(
+        tools_at(ToolTier::Process),
+        ["work", "memory", "queue", "lane", "stream"]
+    );
+}
+
+#[test]
+fn the_loop_records_are_bound_not_chat_until_the_setting_makes_them_the_managers() {
+    for n in LOOP_RECORDS {
+        assert_eq!(row_of(n).unwrap().writes, Writes::BoundNotChat, "{n}");
+    }
+}
+
+#[test]
 fn the_hub_only_list_is_the_rows_without_a_tier() {
     let rows: Vec<&str> = TOOL_TABLE
         .iter()
