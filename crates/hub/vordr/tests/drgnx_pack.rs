@@ -147,6 +147,36 @@ fn every_drgnx_check_stage_has_a_stage() {
     }
 }
 
+/// [D] pure: the `full` pipeline names every stage that a full run of `tooling/drgnx-check.sh` has. The shell has no
+/// machine-readable stage table, so the list is fixed here: its `registry`, `ship` and `workflows` stages were missing
+/// from the pack (the switch's proof 10).
+#[test]
+fn the_full_pipeline_has_every_stage_of_the_checks_full_run() {
+    let p = pack();
+    let full = p.pipelines.iter().find(|x| x.name == "full").unwrap();
+    for stage in [
+        "fmt",
+        "clippy",
+        "build",
+        "nextest",
+        "conformance",
+        "doctest",
+        "deny",
+        "xtask",
+        "bundle",
+        "registry",
+        "ship",
+        "workflows",
+    ] {
+        assert!(p.entry(stage).is_some(), "no stage `{stage}`");
+        assert!(
+            full.stages.iter().any(|s| s == stage),
+            "`full` lacks `{stage}`: {:?}",
+            full.stages
+        );
+    }
+}
+
 /// [D] pure (pack fetch Task 11): the stages that build read their crates from one `deps-cargo` fetch (made by `deps = true`,
 /// one for all of them), the advisory data and the models are fetches too, and no stage but `fmt` keeps cargo's registry
 /// cache.
