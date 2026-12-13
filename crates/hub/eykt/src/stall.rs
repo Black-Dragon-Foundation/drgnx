@@ -314,14 +314,18 @@ fn start_to(
                                 task: task.clone(),
                                 ms: *ms,
                                 wait: saman::stall::kernel_wait(*tid),
+                                call: saman::stall::syscall_of(*tid),
+                                pc: saman::stall::pc_of(*tid),
                             })
                             .collect();
                         let ev = saman::stall::evidence::read(late);
+                        let maps = saman::stall::maps_now();
                         let v = judge(&Look {
                             late,
                             threshold,
                             held: &polls,
                             evidence: ev.clone(),
+                            maps: maps.as_deref(),
                         });
                         evidence = Some(ev);
                         v
