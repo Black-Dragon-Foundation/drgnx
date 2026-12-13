@@ -45,6 +45,11 @@ pub const BATCH: usize = 64;
 /// How long the store must be quiet (no text written) before a round.
 pub const IDLE: Duration = Duration::from_secs(60);
 
+/// The most entities one round gives a vector. A round that is bounded leaves the rest of a backlog to the next round, after
+/// the next quiet minute: a machine that has many entities without vectors (an import, a new model) is not driven flat out
+/// for hours.
+pub const ROUND_MAX: usize = 8 * BATCH;
+
 /// How long one request to the provider may take.
 const DEADLINE: Duration = Duration::from_secs(60);
 
@@ -646,6 +651,10 @@ pub async fn fill_chain(
     let (mut embedded, mut denied) = (0, 0);
     let mut stops: Vec<String> = Vec::new();
     loop {
+        // a bounded round: the rest of a backlog is the next round's, after the next quiet minute
+        if embedded >= ROUND_MAX {
+            return Outcome::Filled { embedded, denied };
+        }
         let Some(first) = embedders.iter().position(|e| chain.answering(&e.model())) else {
             return Outcome::Stopped {
                 embedded,
@@ -806,22 +815,26 @@ pub async fn fill_chain(
         let put: Vec<(Row, Vec<f32>)> = send.into_iter().zip(vectors).collect();
         let wrote = db
             .write(meta(), move |tx| {
-                let mut count = 0;
+                let (mut stored, mut passed) = (0, Vec::new());
                 for (r, v) in &put {
                     // the provider was awaited outside the writer: an entity excised, retired or changed meanwhile
-                    // keeps no vector of the text that was sent (it is stale again, and the next batch sends its
-                    // text of now)
+                    // keeps no vector of the text that was sent (it is stale again; this round passes over it, and
+                    // the next one sends its text of now)
                     if !unchanged(tx.sql(), r)? {
+                        passed.push(r.n);
                         continue;
                     }
                     vec_put(tx, r.n, &m, v).map_err(CoordError::from)?;
-                    count += 1;
+                    stored += 1;
                 }
-                Ok(count)
+                Ok((stored, passed))
             })
             .await;
         match wrote {
-            Ok(count) => embedded += count,
+            Ok((count, passed)) => {
+                embedded += count;
+                skipped.extend(passed);
+            }
             Err(e) => {
                 return Outcome::Stopped {
                     embedded,
@@ -1439,6 +1452,132 @@ pub(crate) mod tests {
                 );
                 let old = urdr::graph::search::vec::quantize(&Fake::vector("the old words")).0;
                 assert_ne!(bits_of(&db, "task:note").await, Some(old));
+            })
+        })
+        .unwrap();
+    }
+
+    /// An embedder whose every answer finds its entity changed meanwhile (an entity that is written all the time): the
+    /// vector of the text that was sent is never stored. It lets the entity be for `ends` calls, then stops changing it.
+    struct Churn {
+        db: CoordDb,
+        calls: std::sync::atomic::AtomicUsize,
+        ends: usize,
+    }
+
+    impl Embedder for Churn {
+        fn embed<'a>(
+            &'a self,
+            texts: &'a [String],
+        ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+            Box::pin(async move {
+                let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                if n <= self.ends {
+                    let title = format!("busy {n}");
+                    self.db
+                        .write(meta(), move |tx| {
+                            let e =
+                                urdr::graph::entity::by_id(tx.sql(), "task:busy")?.expect("stored");
+                            urdr::graph::entity::update(
+                                tx,
+                                e.n,
+                                None,
+                                urdr::graph::entity::Changes {
+                                    title: Some(Some(title)),
+                                    ..Default::default()
+                                },
+                            )?;
+                            Ok(())
+                        })
+                        .await
+                        .map_err(|e| EmbedError(e.to_string()))?;
+                }
+                Ok(texts.iter().map(|t| Fake::vector(t)).collect())
+            })
+        }
+
+        fn model(&self) -> String {
+            "fake".to_owned()
+        }
+    }
+
+    /// A batch whose vectors are stored for none of its entities is not sent again in the same round: the round ends, and
+    /// the entity is asked for again at the next one. (Before, the round sent the same text over and over, as long as the
+    /// entity changed during each request, with no write that would end it.)
+    #[test]
+    fn a_batch_that_stores_nothing_is_not_sent_again_in_its_round() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                put(&db, "task:busy", None, "busy 0", json!({})).await;
+                let deny = allow_all(b, dir.path());
+                let e = Churn {
+                    db: db.clone(),
+                    calls: Default::default(),
+                    ends: 6,
+                };
+                let out = fill(&db, &e, &deny).await;
+                assert_eq!(out, Outcome::Nothing, "nothing was stored");
+                assert_eq!(
+                    e.calls.load(std::sync::atomic::Ordering::SeqCst),
+                    1,
+                    "the same entity is sent once in a round"
+                );
+            })
+        })
+        .unwrap();
+    }
+
+    /// A round gives at most ROUND_MAX entities a vector, whatever the backlog; the next round goes on with the rest.
+    #[test]
+    fn a_round_is_bounded_and_the_next_one_goes_on() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                let total = ROUND_MAX.min(10_000) + 3;
+                db.write(meta(), move |tx| {
+                    for i in 0..total {
+                        urdr::graph::entity::create(
+                            tx,
+                            urdr::graph::entity::EntityNew {
+                                id: format!("task:t{i}"),
+                                kind: "task".into(),
+                                project: None,
+                                title: Some(format!("text {i}")),
+                                status: None,
+                                body: None,
+                                priority: None,
+                                assignee: None,
+                                data: json!({}),
+                                origin: urdr::graph::entity::Origin::Recorded,
+                                source: None,
+                            },
+                        )?;
+                    }
+                    Ok(())
+                })
+                .await
+                .unwrap();
+                let (e, deny) = (Fake::new(false), allow_all(b, dir.path()));
+                let first = fill(&db, &e, &deny).await;
+                assert_eq!(
+                    first,
+                    Outcome::Filled {
+                        embedded: ROUND_MAX,
+                        denied: 0
+                    }
+                );
+                assert_eq!(vectors(&db).await, ROUND_MAX as i64);
+                let second = fill(&db, &e, &deny).await;
+                assert_eq!(
+                    second,
+                    Outcome::Filled {
+                        embedded: 3,
+                        denied: 0
+                    }
+                );
             })
         })
         .unwrap();

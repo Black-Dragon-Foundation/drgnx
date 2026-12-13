@@ -881,6 +881,13 @@ schema 19 is `Ready { 19 }` and one above it is read-only. Tests:
 `search_prefer::f6_a_denied_entity_is_recorded_and_not_listed_again`, and the opening rule's rows against
 `norn::store::SCHEMA`.
 
+An entity round is bounded: it gives at most `muninn::embed::ROUND_MAX` entities a vector, and the next round (after
+the next quiet minute) goes on with the rest, so a large backlog (an import, a new model) never drives the engine flat
+out for hours. A batch whose vectors are stored for none of its entities (each entity changed while the provider
+answered) is passed over for the rest of its round, so a round never sends the same text again and again. Tests:
+`embed::tests::a_round_is_bounded_and_the_next_one_goes_on` and
+`embed::tests::a_batch_that_stores_nothing_is_not_sent_again_in_its_round`.
+
 Births (`docs/develop/records.md`, "Births") change no table: a store from before them may hold task rows the
 lifecycle cannot read (an import's bare `waiting`), refused as `Corrupt`. There is no migration before launch: such a
 store is deleted, recreated and re-imported from the docs.

@@ -1601,8 +1601,14 @@ fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
                 }
             }
         }
-        if let Some(crate::embed::Outcome::Filled { embedded, denied }) = &step.outcome {
-            tracing::info!(embedded, denied, "entity vectors made");
+        match &step.outcome {
+            Some(crate::embed::Outcome::Filled { embedded, denied }) => {
+                tracing::info!(embedded, denied, "entity vectors made");
+            }
+            Some(crate::embed::Outcome::Stopped { embedded, why }) => {
+                tracing::warn!(embedded, "an entity round stopped: {why}");
+            }
+            Some(crate::embed::Outcome::Nothing) | None => {}
         }
         let chain = driver.chain();
         {
