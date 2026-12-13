@@ -1366,9 +1366,10 @@ mod lane_tests {
             });
             let (store, h) = Store::spawn_tuned(b, spec, Limits::DEFAULT, Some(before)).unwrap();
             saman::block_on_current(async {
-                let big = |h: &Handle| {
+                async fn big(h: &Handle) -> crate::Result<usize> {
                     h.write(|c| Ok(c.execute("insert into t values (zeroblob(1048576))", [])?))
-                };
+                        .await
+                }
                 // the WAL passes its soft size: a checkpoint is asked of the held sync thread
                 for _ in 0..6 {
                     big(&h).await.unwrap();
