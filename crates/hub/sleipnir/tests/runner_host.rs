@@ -1932,7 +1932,7 @@ fn fleet_a_git_ro_job_finds_the_pin_through_the_mounted_objects() {
             let alt = format!("{alt}\n");
             eitri::fs::write(b, dir.join("HEAD"), head.as_bytes()).unwrap();
             eitri::fs::write(b, dir.join("objects/info/alternates"), alt.as_bytes()).unwrap();
-            let script = "a=$(cat /gitdir/objects/info/alternates); h=$(cat /gitdir/HEAD); \
+            let script = "a=$(cat /work/.git/objects/info/alternates); h=$(cat /work/.git/HEAD); \
                           f=\"$a/${h%${h#??}}/${h#??}\"; \
                           if test -f \"$f\"; then echo \"found $f\"; else echo \"absent $f\"; fi";
             let req = ContainerReq {
@@ -1945,7 +1945,8 @@ fn fleet_a_git_ro_job_finds_the_pin_through_the_mounted_objects() {
                 net: false,
                 keys: None,
                 runner: Some(RunnerMounts {
-                    writes_tree: false,
+                    // a private copy: the `.git` mountpoint is made in a source the job may write
+                    writes_tree: true,
                     overlay: None,
                     outputs: vec![OutputMount {
                         host: j.target.clone(),
