@@ -1714,6 +1714,58 @@ run = ["true"]
         .unwrap();
     }
 
+    /// [D] pure (the load check of a grammar runs a sandbox, and a runner's container allows one only on the `sandbox`
+    /// feature): an artifact that declares `features` has them in the spec of its build, as a stage has them in its job;
+    /// one that declares none has none
+    #[test]
+    fn an_artifacts_features_are_the_features_of_its_build() {
+        saman::entry(|b| {
+            let text = pack_text(D).replace(
+                "caches = [\"ccache\"]\ninputs = [\"src/**\"]",
+                "caches = [\"ccache\"]\nfeatures = [\"sandbox\"]\ninputs = [\"src/**\"]",
+            );
+            assert!(
+                text.contains("features = [\"sandbox\"]"),
+                "the fixture changed"
+            );
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            let p = plan_with(b, &f, Role::Author, false, "stamp-a", &["unit"]).unwrap();
+            let build = p[0].job.artifacts[0].build.as_ref().expect("a build spec");
+            assert_eq!(build.features, ["sandbox"]);
+            let plain = plan(b, &["unit"]);
+            let build = plain[0].job.artifacts[0]
+                .build
+                .as_ref()
+                .expect("a build spec");
+            assert!(build.features.is_empty(), "{:?}", build.features);
+        })
+        .unwrap();
+    }
+
+    /// [D] (the switch proof run of 2026-12-13: the grammars' load check runs in the parse worker's sandbox, which a
+    /// runner's container refuses unless the job asked for the `sandbox` feature) the repository's `hub-grammars` artifact
+    /// asks for it, and no other artifact or stage of the pack does: unmasking the container is for sandbox work only
+    #[test]
+    fn only_the_hub_grammars_artifact_of_the_repos_own_pack_asks_for_the_sandbox() {
+        saman::entry(|b| {
+            let text = include_str!("../../../../../.drgnx/jobs.toml").to_string();
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            for e in f.pack.artifacts.iter().chain(f.pack.stages.iter()) {
+                let asked = strs(&f.pack.resolve(&e.name).unwrap(), "features");
+                if e.name == "hub-grammars" {
+                    assert_eq!(asked, ["sandbox"], "hub-grammars");
+                } else {
+                    assert!(asked.is_empty(), "`{}` asks for {asked:?}", e.name);
+                }
+            }
+        })
+        .unwrap();
+    }
+
     /// [D] pure
     #[test]
     fn a_changed_toolchain_digest_changes_the_stages_identity_and_its_keys() {

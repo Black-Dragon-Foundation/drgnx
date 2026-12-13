@@ -882,6 +882,60 @@ fn an_input_no_machine_may_make_names_the_consent() {
     .unwrap();
 }
 
+// [D] pure (the grammars' load check is sandbox work): an input whose build asks for the `sandbox` feature is made only
+// on a machine that has it for the project. Where none has it, the stage is refused with a typed reason naming the
+// grant, and no build job is made (the check never runs unsandboxed)
+#[test]
+fn a_build_that_needs_the_sandbox_is_made_only_where_it_is_granted() {
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b2, dir.path(), None, false);
+            local_runner(&q, &["podman"]);
+            let mut s = consumer("x1", 's', "command", Machine::Auto);
+            if let Some(b) = s.spec.artifacts[0].build.as_mut() {
+                b.features = vec!["sandbox".into()];
+            }
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            let refusals = match phase(&q, "x1") {
+                Phase::Ended(End {
+                    how: How::NoMachine(each),
+                    ..
+                }) => each,
+                p => panic!("{p:?}"),
+            };
+            let local = refusals
+                .iter()
+                .find(|r| r.machine == LOCAL)
+                .unwrap_or_else(|| panic!("{refusals:?}"));
+            assert!(
+                matches!(
+                    &local.reason,
+                    WaitReason::InputUnreachable { why, .. }
+                        if matches!(**why, forseti::Unreach::NoGrant { ref feature, .. } if feature == "sandbox")
+                ),
+                "{local:?}"
+            );
+            assert_eq!(
+                local.class,
+                Class::NeedsUser(format!(
+                    "ratatoskr runner feature {LOCAL} sandbox on --project p"
+                ))
+            );
+            let builds = q.core(|st| {
+                st.store
+                    .live()
+                    .iter()
+                    .filter(|j| j.kind == jb::Kind::Build)
+                    .count()
+            });
+            assert_eq!(builds, 0, "no build that can't run sandboxed");
+        })
+    })
+    .unwrap();
+}
+
 // ---- Task 11: base images are pull artifacts
 
 /// The base inputs of a Containerfile whose one `FROM` names `registry.example/fedora` by the digest of key C, for an
