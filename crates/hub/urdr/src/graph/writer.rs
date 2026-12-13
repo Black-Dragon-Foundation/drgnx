@@ -2415,10 +2415,16 @@ pub(crate) mod tests {
                             "insert into entity_hist (n, ver, tx_from, tx_to) values (1, 1, 1, 1)",
                             [],
                         )?;
+                        // and link_stat, a table WITHOUT ROWID of the graph
+                        tx.sql().execute(
+                            "insert into link_stat (src, kind, dst, count, first_tx, last_tx) values (1, 'k', 2, 1, 1, 1)",
+                            [],
+                        )?;
                         Ok(())
                     })
                     .await
                     .unwrap();
+                assert_eq!(count(&path, "select count(*) from link_stat"), 1);
                 assert_eq!(count(&path, "select count(*) from plain"), 1);
                 assert_eq!(count(&path, "select count(*) from entity_hist"), 1);
                 assert_eq!(count(&path, "select count(*) from tx"), before + 1);
