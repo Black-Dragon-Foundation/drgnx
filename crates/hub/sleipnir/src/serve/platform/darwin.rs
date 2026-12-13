@@ -193,8 +193,24 @@ impl Platform for DarwinPlatform {
         reserve::start_time(pid)
     }
 
-    fn current_mib(&self, _b: &saman::Blocking, _id: &str) -> Option<u64> {
-        None
+    /// What the job's processes hold now: the watchdog's last scan (the sum of their physical footprint: no page cache,
+    /// as on Linux), from the newest attempt's folder.
+    fn current_mib(&self, b: &saman::Blocking, id: &str) -> Option<u64> {
+        let attempt = |p: &PathBuf| {
+            p.extension()
+                .and_then(|e| e.to_str()?.parse::<u32>().ok())
+                .unwrap_or(0)
+        };
+        let dir = self.dirs_of(b, id).into_iter().max_by_key(attempt)?;
+        eitri::read_string(
+            b,
+            std::path::Path::new(&dir.join(jobexec::MEM_NOW)),
+            eitri::SMALL_FILE,
+        )
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
     }
 
     fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {

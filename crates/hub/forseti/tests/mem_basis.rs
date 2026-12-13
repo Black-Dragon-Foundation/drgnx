@@ -1,0 +1,121 @@
+//! test-pattern: pure (D). What a history row's peak means (`HistRow::mem_peak_mib`: the job's non-reclaimable memory, never
+//! its page cache) and what the estimate does with a row of an older definition (2026-12-13: a build's written files made
+//! the learned peak 22 GiB, which held room the machine had).
+
+use forseti::estimate::{Estimate, Rows, of};
+use forseti::grant::{SizeCtx, size};
+use forseti::history::{HistRow, MEM_BASIS, Predicted, Reuse, RowSizing};
+use forseti::sizing::SizingSettings;
+use forseti::warm::WarmMode;
+use forseti::{Grant, Range, Verdict};
+
+/// A cold pass at AT with PEAK MiB, under the sizing SZ.
+fn row(at: u64, peak: u64, sz: RowSizing) -> HistRow {
+    HistRow {
+        key: "build".into(),
+        machine: "m".into(),
+        grant: Grant {
+            cores: 24,
+            mem_cap_mib: 22_528,
+            reserve_mib: 22_528,
+        },
+        wall_s: 600.0,
+        cpu_s: 3000.0,
+        mem_peak_mib: peak,
+        verdict: Verdict::Pass,
+        disturbed: false,
+        at,
+        warm: false,
+        disk_gib: None,
+        io_mib: 0,
+        sz,
+    }
+}
+
+fn cold(at: u64, peak: u64, mem_basis: u32) -> HistRow {
+    row(
+        at,
+        peak,
+        RowSizing {
+            mem_basis,
+            reuse: Reuse::None,
+            ..Default::default()
+        },
+    )
+}
+
+fn est(rows: &[HistRow]) -> Estimate {
+    of(
+        &Rows {
+            here: rows,
+            neighbour: &[],
+            elsewhere: &[],
+        },
+        &SizingSettings::default(),
+    )
+}
+
+fn ctx() -> SizeCtx {
+    SizeCtx {
+        key: "build".into(),
+        mem: Range {
+            min: 2048,
+            max: 22_528,
+        },
+        cores: Range { min: 1, max: 24 },
+        heavy: true,
+        unit_mib: None,
+        has_jobs: false,
+        budget_mem_mib: 28_000,
+        budget_cpu: 24.0,
+        waiting_fit: 1,
+        usable_mem_mib: 30_720,
+        max_job_mib: None,
+        predicted: Predicted::Cold,
+        mode: WarmMode::Cold { hits: 0, needed: 5 },
+        oom_jobs: None,
+        probes_running: 0,
+    }
+}
+
+/// [D] pure: a row of the old definition (basis 0: `memory.peak`, page cache counted) never sizes a job; the rows of the
+/// current definition do, and the reservation is near their peak, not the old rows' 22 GiB.
+#[test]
+fn a_row_that_counted_the_page_cache_does_not_size_a_job() {
+    let old: Vec<HistRow> = (0..4).map(|i| cold(100 + i, 22_528, 0)).collect();
+    assert!(
+        !matches!(est(&old), Estimate::Known { .. }),
+        "an old row is no sample: {:?}",
+        est(&old)
+    );
+    let mut rows = old;
+    rows.extend((0..3).map(|i| cold(200 + i, 3000, MEM_BASIS)));
+    let e = est(&rows);
+    assert!(
+        matches!(
+            e,
+            Estimate::Known {
+                envelope_mib: 3000,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    let granted = size(&e, &ctx(), &SizingSettings::default()).expect("a job of known need starts");
+    assert!(
+        (3000..8192).contains(&granted.grant.reserve_mib),
+        "the reservation follows the job's own peak: {:?}",
+        granted.grant
+    );
+}
+
+/// [D] pure: a stored row that lacks the field has basis 0; a row made now has the current one.
+#[test]
+fn a_stored_row_without_a_basis_is_old_and_a_new_row_is_current() {
+    let now = RowSizing::default();
+    assert_eq!(now.mem_basis, MEM_BASIS);
+    let mut v = serde_json::to_value(&now).unwrap();
+    v.as_object_mut().unwrap().remove("mem_basis");
+    let stored: RowSizing = serde_json::from_value(v).unwrap();
+    assert_eq!(stored.mem_basis, 0);
+}

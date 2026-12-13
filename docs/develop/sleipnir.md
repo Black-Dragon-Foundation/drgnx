@@ -39,7 +39,8 @@ tests point it at fixture trees; `Probe::system(name, scheduler, slice_root, fol
   files, memory, disk and power supplies, so the fleet rows set a quiet machine on mains power instead of admitting
   on the host's load (or refusing a `workstation` job because the host shows a battery). A file that doesn't
   parse is an error, never the host's figures; the limits judging the figures are the profile's, unchanged.
-- **`cgroup(slice) -> CgroupStat`**: `memory.current`, `memory.stat`'s `file`, `memory.peak`, `memory.events`'
+- **`cgroup(slice) -> CgroupStat`**: `memory.current`, `memory.stat`'s `file`, `anon`, `kernel` and `shmem`, `memory.peak`,
+  `memory.events`'
   `oom_kill` and `oom_group_kill`, `cpu.stat`'s `usage_usec` and `memory.pressure`. A slice's cgroup is found the way
   systemd nests it: each `-` opens a level, so `drgnx-runner-work-a3f.slice` is
   `drgnx.slice/drgnx-runner.slice/drgnx-runner-work.slice/drgnx-runner-work-a3f.slice` under the user manager.
@@ -497,8 +498,22 @@ arrives; `jobs/peaks` reads those files (no migration). The pattern travels as `
 ### `result.json` (`linux::result`)
 
 `ResultJson { verdict, step?, infra, counts { ran, passed, failed, skipped, crashed }, rows [{ name, verdict, attempt,
-machine }], failing, machine, grant, wall_s, cpu_s, mem_peak_mib, disturbed, log }`. The CPU time and the memory peak
-are the job slice's (`cpu.stat`, `memory.peak`).
+machine }], failing, machine, grant, wall_s, cpu_s, mem_peak_mib, peak_with_cache_mib, disturbed, log }`. The CPU time
+is the job slice's (`cpu.stat`).
+
+**The memory peak (`mem_peak_mib`)** is the job's non-reclaimable memory, one definition on every OS
+(`forseti::HistRow::mem_peak_mib`): never its page cache. On Linux it is `anon + kernel + shmem` of the job slice's
+`memory.stat` (`CgroupStat::used_bytes`; `shmem` is counted although `memory.stat` puts it in `file`, because nothing
+reclaims it without swap), and the most of it that any look at the slice found. The looks are job-exec's own, every
+`TICK` (100 ms) while the command runs, the ones that also watch for an OOM: no timer of its own. cgroup v2 has no file
+for the peak of memory without the cache (`memory.peak` and `memory.current` both count file pages, and a cargo build
+writes GiB of target files), so the peak must come from readings. The biggest per-process peak (`peaks`) is a floor for it,
+for a spike between two looks. `memory.peak` stays in the result as `peak_with_cache_mib`, for diagnosis only; sizing never
+reads it. On a Mac the peak is the most of the sum of the job's processes' physical footprint (the watchdog's scan, which
+also writes the attempt's `mem-now` file, the job's current use for `ready`), with the largest child's `ru_maxrss` as a
+floor: physical footprint has no page cache, so a row from either OS means the same. The same figure is the job's current
+use that the ladder (`AboveReserve`) and admission (`held_beyond_use`) read, so a job with a big cache is never "over its
+reserve" by its cache.
 
 `step { index, of, exit, signal, tail }` is there for an attempt that did not pass: the step that ended it, the exit or
 the signal, and the last 20 lines (4 KiB) of its output. A command or a fetch artifact with more than one step runs a

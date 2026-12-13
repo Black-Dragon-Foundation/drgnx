@@ -25,6 +25,15 @@ pub const BASE: u32 = 1;
 /// takes no job, one row per switch (`jobs`: 0 or 1), so a hub restart finds it again. No row: the switch is on.
 const STEP_2: &str = LOCAL_SWITCH;
 
+/// 2 to 3 (what a history row's peak counts): `rq_history.mem_basis` names the definition of the row's `peak_mib`
+/// (`forseti::history::MEM_BASIS`). Every row that exists has 0, the older definition (Linux's `memory.peak`, which counted
+/// the page cache): the estimate ignores such a row.
+const STEP_3: &str = MEM_BASIS_COLUMN;
+
+/// The `mem_basis` column: a fresh file has it from its start, an older one from [`STEP_3`].
+const MEM_BASIS_COLUMN: &str =
+    "alter table rq_history add column mem_basis integer not null default 0;";
+
 /// The `local_switch` table: a fresh file has it from its start, an older one from [`STEP_2`].
 const LOCAL_SWITCH: &str =
     "create table local_switch(name text primary key, value integer not null);";
@@ -115,7 +124,7 @@ pub(crate) const STORE: &str = "jobs";
 /// The whole of jobs.db: the tables above, then the general outbox, version counters and kept commands.
 fn create() -> String {
     format!(
-        "{TABLES}\n{}\n{}\n{}\n{LOCAL_SWITCH}",
+        "{TABLES}\n{}\n{}\n{}\n{LOCAL_SWITCH}\n{MEM_BASIS_COLUMN}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA
@@ -130,11 +139,18 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
     number: urdr::schema::NumberIn::Meta,
     base: BASE,
     create,
-    steps: &[urdr::schema::Step {
-        to: 2,
-        up: urdr::schema::Up::Sql(STEP_2),
-        foreign_keys_off: false,
-    }],
+    steps: &[
+        urdr::schema::Step {
+            to: 2,
+            up: urdr::schema::Up::Sql(STEP_2),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 3,
+            up: urdr::schema::Up::Sql(STEP_3),
+            foreign_keys_off: false,
+        },
+    ],
     refill: urdr::schema::Refill::None,
 };
 
