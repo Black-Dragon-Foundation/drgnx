@@ -225,6 +225,14 @@ fn read_log(b: &saman::Blocking, p: &Path) -> Vec<u8> {
     out
 }
 
+/// Whether the command was killed (exit 137 or SIGKILL) in a slice that had reached its `memory.max`: the kernel killed
+/// it for the slice's limit, whatever `memory.events` counted (a victim in a sub-cgroup that is not counted up, or a count
+/// that was not read). A slice that never reached its limit was killed by something else (systemd-oomd).
+fn at_its_cap(seen: &Seen, after: &CgroupStat) -> bool {
+    let killed = seen.exit_code == Some(128 + 9) || seen.signal == Some(9);
+    killed && after.limit > 0 && after.peak >= after.limit
+}
+
 /// What the run saw, for the verdict.
 #[derive(Default)]
 struct Seen {
@@ -513,7 +521,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
         .ok()
         .and_then(|d| CgroupStat::read(b, d).ok())
         .unwrap_or_default();
-    seen.oom |= killed(&after);
+    seen.oom |= killed(&after) || at_its_cap(&seen, &after);
     let stop_slice = seen.oom || seen.timed_out || seen.stopped;
     let mut result = judge_run(b, dir, spec, &seen, &before, &after, t0.elapsed());
     result.peaks = end_peaks(b, peaks);
@@ -679,6 +687,7 @@ fn judge_run(
         &text.unwrap_or_else(|| read_log(b, &spec.log)),
     );
     let reason = read_kill_reason(b, dir);
+    let oom = seen.oom || at_its_cap(seen, after);
     // a key that never came is the runner's failure, known from the helper's record, never from the exit code alone
     let key_missed = eitri::fs::present(b, dir.join(KEY_TIMEOUT));
     let ev = ExitEvidence {
@@ -689,7 +698,7 @@ fn judge_run(
             (None, None) if key_missed => Some(format!("infra: {}", infra::KEY_NOT_DELIVERED)),
             _ => None,
         },
-        oom_kill_grew: seen.oom,
+        oom_kill_grew: oom,
         oomd_line: None,
         signal: seen.signal,
         exit_code: seen.exit_code,
@@ -739,7 +748,13 @@ fn judge_run(
         grant: spec.grant,
         wall_s: wall.as_secs_f64(),
         cpu_s: after.cpu_usec.saturating_sub(before.cpu_usec) as f64 / 1e6,
-        mem_peak_mib: seen.mem_peak.max(after.used_bytes()) / (1024 * 1024),
+        // a job the kernel killed at its limit held at least the limit: the looks every TICK miss a spike that reaches it
+        // between two of them, and a row that learned less would size the next run under the cap that killed this one
+        mem_peak_mib: seen.mem_peak.max(after.used_bytes()).max(if oom {
+            spec.grant.mem_cap_mib * 1024 * 1024
+        } else {
+            0
+        }) / (1024 * 1024),
         peak_with_cache_mib: after.peak / (1024 * 1024),
         io_mib: after
             .io_bytes
@@ -848,6 +863,71 @@ mod tests {
                 Duration::from_secs(1),
             );
             assert_eq!(r.step, None);
+        })
+        .unwrap();
+    }
+
+    /// [D] (proof run 10i: `cargo clippy` killed by its own slice at 4167 MiB, recorded `infra: oomd/killed` at 2052 MiB)
+    /// A command that ended 137 in a slice that had reached its `memory.max` was killed for that limit, whatever
+    /// `memory.events` counted: the verdict is `oom`, and its peak is the cap, not the lower figure the looks saw between
+    /// two ticks. A 137 in a slice that never reached its limit is still systemd-oomd's, and its peak is what was seen.
+    #[test]
+    fn a_kill_at_the_slices_limit_is_oom_with_the_cap_as_its_peak() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let log = d.path().join("a3f.1.log");
+            eitri::replace_file(b, std::path::Path::new(&log), "Checking foo\n".as_bytes())
+                .unwrap();
+            let mut s = spec(&log);
+            s.grant.mem_cap_mib = 4167;
+            let mib = 1024 * 1024;
+            let seen = Seen {
+                exit_code: Some(137),
+                mem_peak: 2052 * mib,
+                ..Default::default()
+            };
+            let at_cap = CgroupStat {
+                limit: 4167 * mib,
+                peak: 4167 * mib,
+                ..CgroupStat::default()
+            };
+            let judge = |after: &CgroupStat| {
+                judge_run(
+                    b,
+                    d.path(),
+                    &s,
+                    &seen,
+                    &CgroupStat::default(),
+                    after,
+                    Duration::from_secs(1),
+                )
+            };
+            let r = judge(&at_cap);
+            assert_eq!(r.verdict, Verdict::Oom);
+            assert_eq!(r.mem_peak_mib, 4167);
+            // the slice never reached its limit: the kill is not the limit's
+            let below = CgroupStat {
+                peak: 3000 * mib,
+                ..at_cap
+            };
+            let r = judge(&below);
+            assert_eq!(r.verdict, Verdict::Infra(infra::OOMD_KILLED.into()));
+            assert_eq!(r.mem_peak_mib, 2052);
+            // a kill the slice counted (`memory.events`) is the cap too, with no limit read
+            let counted = Seen {
+                oom: true,
+                ..Default::default()
+            };
+            let r = judge_run(
+                b,
+                d.path(),
+                &s,
+                &counted,
+                &CgroupStat::default(),
+                &CgroupStat::default(),
+                Duration::from_secs(1),
+            );
+            assert_eq!((r.verdict, r.mem_peak_mib), (Verdict::Oom, 4167));
         })
         .unwrap();
     }
