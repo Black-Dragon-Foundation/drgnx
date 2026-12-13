@@ -12,7 +12,11 @@ pub mod infra {
     pub const KEY_NOT_DELIVERED: &str = "key not delivered";
     pub const SETUP: &str = "setup";
     pub const KILLED: &str = "killed";
+    /// Only with a `systemd-oomd` line that names the kill ([`oomd_line_matches`](super::oomd_line_matches)).
     pub const OOMD_KILLED: &str = "oomd/killed";
+    /// A SIGKILL that nothing of ours sent and no memory limit counted: another process killed the job. The reason
+    /// names who when the runner could find out ([`killed_from_outside`](super::killed_from_outside)).
+    pub const KILLED_OUTSIDE: &str = "killed from outside";
     /// The job's spec asked for what its pack may not (a placeholder not set for it): the pack's fault, never the
     /// runner's, so never a strike. The same text is the detail of the runner's error that says so.
     pub const PACK: &str = "pack";
@@ -33,6 +37,12 @@ pub struct ExitEvidence {
     pub oom_kill_grew: bool,
     /// A `systemd-oomd` journal line naming the job's cgroup, when the journal is readable.
     pub oomd_line: Option<String>,
+    /// The job's cgroup (or one under it) carries the xattrs `systemd-oomd` sets on a cgroup it kills (`user.oomd_kill`,
+    /// `user.oomd_ooms`), read once after a SIGKILL.
+    pub oomd_marked: bool,
+    /// Who sent a SIGKILL that was not ours, as far as the runner found out (for a container job, the `kill` event
+    /// that `podman events` has for its container); none when it found nothing.
+    pub killer: Option<String>,
     pub signal: Option<i32>,
     pub exit_code: Option<i32>,
     pub timed_out: bool,
@@ -50,12 +60,22 @@ pub fn oomd_line_matches(line: &str) -> bool {
     line.contains("Killed ") || (line.contains("Marked ") && line.contains(" for killing"))
 }
 
+/// The reason of a SIGKILL that came from another process: `killed from outside: WHO`, or, when the runner could not
+/// find who sent it, `killed from outside (sender unknown)`. Never `oomd`: that word needs an oomd line.
+pub fn killed_from_outside(who: Option<&str>) -> String {
+    match who.map(str::trim).filter(|w| !w.is_empty()) {
+        Some(w) => format!("{}: {w}", infra::KILLED_OUTSIDE),
+        None => format!("{} (sender unknown)", infra::KILLED_OUTSIDE),
+    }
+}
+
 /// The verdict, first match wins:
 ///
 /// 1. we evicted it → `Evicted`;
 /// 2. a reason was written before our kill → `Infra(reason)`;
 /// 3. `oom_kill` grew → `Oom` (re-run once at × 1.5);
-/// 4. an oomd line that killed or marked it, or a SIGKILL (exit 137) with no `oom_kill` → `Infra("oomd/killed")`;
+/// 4. oomd's xattrs on the job's cgroup, or an oomd line that killed or marked it → `Infra("oomd/killed")`; else a SIGKILL (exit 137) that nothing of ours
+///    sent and no `oom_kill` counted → `Infra("killed from outside: WHO")`, or `(sender unknown)` ([`killed_from_outside`]);
 /// 5. SIGSEGV or SIGABRT (exit 139 or 134) → `Crash`;
 /// 6. the timeout → `Timeout`;
 /// 7. the parser's verdict, else the exit code (0 `Pass`, other or none `Red`); a parser's pass without exit 0 is
@@ -72,9 +92,12 @@ pub fn classify(ev: &ExitEvidence) -> Verdict {
     if ev.oom_kill_grew {
         return Verdict::Oom;
     }
-    let sigkill = ev.signal == Some(SIGKILL) || ev.exit_code == Some(128 + SIGKILL);
-    if ev.oomd_line.as_deref().is_some_and(oomd_line_matches) || sigkill {
+    if ev.oomd_marked || ev.oomd_line.as_deref().is_some_and(oomd_line_matches) {
         return Verdict::Infra(infra::OOMD_KILLED.into());
+    }
+    let sigkill = ev.signal == Some(SIGKILL) || ev.exit_code == Some(128 + SIGKILL);
+    if sigkill {
+        return Verdict::Infra(killed_from_outside(ev.killer.as_deref()));
     }
     let crash = matches!(ev.signal, Some(SIGSEGV | SIGABRT))
         || matches!(ev.exit_code, Some(c) if c == 128 + SIGSEGV || c == 128 + SIGABRT);
@@ -189,9 +212,44 @@ mod tests {
                 },
                 infra(infra::OOMD_KILLED),
             ),
+            // [D] (proof run 10j: the slot guard's `podman kill` read as `oomd/killed`) a SIGKILL with no oomd line is
+            // never oomd's: it came from outside, and the reason names who when the runner found out
             (
                 ExitEvidence {
                     signal: Some(SIGKILL),
+                    ..ev()
+                },
+                infra("killed from outside (sender unknown)"),
+            ),
+            (
+                ExitEvidence {
+                    exit_code: Some(137),
+                    ..ev()
+                },
+                infra("killed from outside (sender unknown)"),
+            ),
+            (
+                ExitEvidence {
+                    exit_code: Some(137),
+                    killer: Some("podman kill of bld-run-4f2a".into()),
+                    ..ev()
+                },
+                infra("killed from outside: podman kill of bld-run-4f2a"),
+            ),
+            // an oomd line that is no kill does not make the SIGKILL oomd's
+            (
+                ExitEvidence {
+                    signal: Some(SIGKILL),
+                    oomd_line: Some("Swap used (90%) is over the limit".into()),
+                    ..ev()
+                },
+                infra("killed from outside (sender unknown)"),
+            ),
+            // [D] oomd's own mark on the cgroup (its xattrs) is oomd's, with no line to read
+            (
+                ExitEvidence {
+                    signal: Some(SIGKILL),
+                    oomd_marked: true,
                     ..ev()
                 },
                 infra(infra::OOMD_KILLED),
@@ -199,6 +257,18 @@ mod tests {
             (
                 ExitEvidence {
                     exit_code: Some(137),
+                    oomd_marked: true,
+                    killer: Some("podman kill of bld-run-4f2a".into()),
+                    ..ev()
+                },
+                infra(infra::OOMD_KILLED),
+            ),
+            // an oomd line that names the kill wins over a sender found
+            (
+                ExitEvidence {
+                    signal: Some(SIGKILL),
+                    killer: Some("podman kill of bld-run-4f2a".into()),
+                    oomd_line: Some("Killed /user.slice/job.service due to memory pressure".into()),
                     ..ev()
                 },
                 infra(infra::OOMD_KILLED),
@@ -274,6 +344,23 @@ mod tests {
             assert_eq!(&classify(e), want, "row {i}: {e:?}");
         }
         assert_eq!(infra(infra::DISK).to_string(), "infra: disk");
+    }
+
+    #[test]
+    fn a_kill_from_outside_names_its_sender_or_says_it_is_unknown() {
+        // [D] pure
+        assert_eq!(
+            killed_from_outside(Some("podman kill of x")),
+            "killed from outside: podman kill of x"
+        );
+        assert_eq!(
+            killed_from_outside(None),
+            "killed from outside (sender unknown)"
+        );
+        assert_eq!(
+            killed_from_outside(Some("  ")),
+            "killed from outside (sender unknown)"
+        );
     }
 
     #[test]

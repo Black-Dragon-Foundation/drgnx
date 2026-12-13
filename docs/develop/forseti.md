@@ -377,14 +377,18 @@ never passes it, `MemoryMax` never by more than 512 MiB, and `MemoryMax` never c
    delivered): `Infra(reason)`;
 3. the job slice's `oom_kill` grew: `Oom` (re-run once at × 1.5);
 4. an oomd line that killed or marked it (`oomd_line_matches`: systemd 259 logs "Killed …", 262 "Marked … for
-   killing" and may leave the job frozen until its timeout), or a SIGKILL (exit 137) with no `oom_kill`:
-   `Infra("oomd/killed")`;
+   killing" and may leave the job frozen until its timeout), or the xattrs `user.oomd_kill` and `user.oomd_ooms` that
+   oomd sets on a cgroup it kills (`ExitEvidence::oomd_marked`: job-exec looks once, after a SIGKILL, at the job's slice
+   and the cgroups under it): `Infra("oomd/killed")`. Only that makes a kill oomd's. A SIGKILL (exit 137) with no `oom_kill` and no such line came from another process:
+   `Infra("killed from outside: WHO")` when the runner found who (`ExitEvidence::killer`: for a container job, a
+   `kill` event of `podman events` for its container, read by job-exec, so WHO is `podman kill of NAME`), else
+   `Infra("killed from outside (sender unknown)")`. Neither is a strike: the runner did not fail;
 5. SIGSEGV or SIGABRT (exit 139 or 134): `Crash`, the only verdict the crash splitter takes;
 6. the timeout: `Timeout`;
 7. the row parser's verdict, else the exit code; a parser's pass without exit 0 is `Red`.
 
 The named reasons are in `classify::infra`: `runner lost`, `preempted`, `disk`, `key not delivered`, `setup`,
-`killed` and `oomd/killed`. The hub records `runner lost` and `preempted` itself; they leave no exit evidence.
+`killed`, `oomd/killed` and `killed from outside` (with its sender). The hub records `runner lost` and `preempted` itself; they leave no exit evidence.
 
 ## History (`history`)
 

@@ -396,6 +396,10 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
         // the watchdog's kill is the job's own OOM (the kernel's counter on Linux), never `red`
         oom_kill_grew: seen.oom,
         oomd_line: None,
+        // no systemd-oomd on a Mac
+        oomd_marked: false,
+        // a Mac has no `podman events` to ask: a SIGKILL there is "sender unknown"
+        killer: None,
         signal: seen.signal,
         exit_code: seen.exit_code,
         timed_out: seen.timed_out,

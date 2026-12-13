@@ -401,6 +401,9 @@ mod tests {
             // the job's own OOM, timeouts, preemptions and evictions
             (Verdict::Oom, ctx),
             (infra(infra::OOMD_KILLED), ctx),
+            // a kill another process sent, named or not: the runner did not fail
+            (infra("killed from outside: podman kill of x"), ctx),
+            (infra("killed from outside (sender unknown)"), ctx),
             (Verdict::Timeout, ctx),
             (infra(infra::PREEMPTED), ctx),
             (Verdict::Evicted, ctx),
