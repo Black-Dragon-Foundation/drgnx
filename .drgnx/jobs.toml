@@ -171,7 +171,7 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
 parser = "exit"
 caches = ["sccache"]
-# the ceiling is the peak that `jobs history clippy` measured (proof 10e, one cold run on the desktop: 3736 MiB) times the
+# the ceiling is the peak that `jobs history clippy` measured (proof 10e, one cold run: 3736 MiB) times the
 # `cap-margin` 1.2, rounded up; a probe reserves it only until its peak is told (docs/develop/forseti.md)
 mem = [2048, 4484]
 # clippy writes metadata, not the code the stages below build: it names its own share of the pool's folders

@@ -197,7 +197,10 @@ mod tests {
         assert_eq!(user.keep_for_s, 7 * 86_400);
         assert_eq!(user.heavy_share_pct, 30);
         assert_eq!(user.oom_rerun, RerunMode::Once);
-        assert_eq!(user.probes, 1);
+        assert_eq!(
+            user.probes, 4,
+            "the default: an upper bound of the probes that fit"
+        );
         assert_eq!(user.triggers.psi_full.for_s, 20);
         let desk = for_machine(&v, "desktop").unwrap();
         assert_eq!(desk.probes, 2);

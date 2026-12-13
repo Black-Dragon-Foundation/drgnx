@@ -86,7 +86,7 @@ fn a_limit_and_its_spend_survive_a_rebuild_of_runtime_db() {
 fn a_limit_is_kept_as_it_is_set() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let (_runtime_store, kept_store, _, budgets, _tree) = start(dir.path()).await;
+        let (_runtime_store, kept_store, _, budgets, tree) = start(dir.path()).await;
         budgets.set(&scope(), vec![usd(4.0)]);
         // the set's background write is awaited through its owner (`flushed`): its job is in the store's queue before the
         // read, whatever the load of the machine (a `yield_now` left the order to the scheduler, and a loaded runner
@@ -98,6 +98,7 @@ fn a_limit_is_kept_as_it_is_set() {
             .expect("the row is there");
         let saved: Saved = serde_json::from_str(&text).unwrap();
         assert_eq!(saved.limits.len(), 1);
+        tree.stop(&saman::Cancel::new()).await;
     })
 }
 

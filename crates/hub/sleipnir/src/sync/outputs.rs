@@ -403,8 +403,9 @@ impl Pool {
                 // a folder of another stage that builds alike is warm for this one: it comes before a cold folder (the
                 // proof run of 2026-12-13: `nextest` made a new folder and compiled cold while `build`'s sat free)
                 .or_else(|| {
+                    // (a stage that names no share shares with none)
                     newest_of(&free, &|f| {
-                        f.meta.share == share && !f.meta.stage.is_empty()
+                        !share.is_empty() && f.meta.share == share && !f.meta.stage.is_empty()
                     })
                     .map(|i| (i, Pick::Share))
                 })
