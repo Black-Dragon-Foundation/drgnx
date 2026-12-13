@@ -69,5 +69,36 @@ else
   report ".drgnx/jobs.toml: the workflows-tools artifact must run workflows-tools.sh and never --lock-check"
 fi
 
+# The `workflows` stage uses the artifact's data from a folder of the job's own, never a fixed path at `/` (the proof run of
+# 2026-12-13: "cp: cannot create directory '/mise-data': Read-only file system", `$TMPDIR` being empty there). Its step is
+# `workflows-stage.sh ARTIFACT`, run here with no `$TMPDIR`, a read-only stub artifact, and stubs of the two checks that
+# say where `MISE_DATA_DIR` points.
+stage="$here/../../../.github/ci/workflows-stage.sh"
+if [ -f "$stage" ]; then
+  mkdir -p "$tree/fake/.github/ci" "$tree/fake/test/ci/workflows" "$tree/art/data" || exit 2
+  cp "$stage" "$tree/fake/.github/ci/workflows-stage.sh"
+  echo hello > "$tree/art/data/marker"
+  chmod -R a-w "$tree/art"
+  for s in test/ci/workflows/run.sh .github/ci/workflows-check.sh; do
+    printf '#!/bin/sh\necho "$MISE_DATA_DIR" >> "%s/where"\n[ -f "$MISE_DATA_DIR/marker" ] || exit 7\n' "$tree" > "$tree/fake/$s"
+  done
+  : > "$tree/where"
+  out=$(cd "$tree/fake" && env -u TMPDIR bash .github/ci/workflows-stage.sh "$tree/art" 2>&1); rc=$?
+  chmod -R u+w "$tree/art"
+  where=$(sort -u "$tree/where")
+  if [ $rc -eq 0 ] && [ -n "$where" ] && [ "$(dirname "$(dirname "$where")")" != "/" ] && [ ! -d "$where" ]; then
+    echo "ok: the stage copies the tools into a folder of the job's own, and removes it"
+  else
+    report "the stage's step: exit $rc, data at '$where'"; echo "$out" | sed 's/^/    /'
+  fi
+else
+  report "the stage's step .github/ci/workflows-stage.sh does not exist"
+fi
+if [[ "$code" == *workflows-stage.sh* && "$code" != *'$TMPDIR/mise-data'* ]]; then
+  echo "ok: the pack's workflows stage runs workflows-stage.sh"
+else
+  report ".drgnx/jobs.toml: the workflows stage must run workflows-stage.sh and name no \$TMPDIR/mise-data"
+fi
+
 [ $fail = 0 ] && echo "workflows fixtures: all as expected"
 exit $fail
