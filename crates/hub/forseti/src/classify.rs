@@ -16,6 +16,9 @@ pub mod infra {
     /// The job's spec asked for what its pack may not (a placeholder not set for it): the pack's fault, never the
     /// runner's, so never a strike. The same text is the detail of the runner's error that says so.
     pub const PACK: &str = "pack";
+    /// The progress guard stopped the job for the `stall` rule: no new output, no CPU and no disk IO for the stall limit
+    /// (`sleipnir::linux::progress`; its `verdict_text` is this text). An artifact build that ends so is run once more.
+    pub const STUCK_STALL: &str = "stuck (stall)";
 }
 
 /// What is known about how a job's process ended.

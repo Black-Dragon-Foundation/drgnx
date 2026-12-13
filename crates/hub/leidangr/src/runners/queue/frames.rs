@@ -1949,12 +1949,13 @@ impl Queue {
             .any(|(j, e)| j == id && matches!(e, jb::Effect::Ended(_)));
         self.carry(b, st, fx, Some(id), now, out);
         if !ended {
-            // an `oom` that goes back larger: the next attempt's log starts afresh, this one's is kept as its own
+            // an `oom` that goes back larger, or a build that stalled and runs once more: the next attempt's log starts
+            // afresh, this one's is kept as its own
             if let Some(j) = st.job(id)
                 && matches!(
                     j.phase,
                     Phase::Ready {
-                        why: jb::Why::New(Some(jb::Requeue::Oom)),
+                        why: jb::Why::New(Some(jb::Requeue::Oom | jb::Requeue::Stalled)),
                         ..
                     }
                 )

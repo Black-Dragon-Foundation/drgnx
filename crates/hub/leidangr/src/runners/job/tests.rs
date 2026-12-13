@@ -703,6 +703,78 @@ fn an_oom_that_cannot_grow_ends_with_its_reason() {
     .unwrap();
 }
 
+// [D] pure (a file; the proof run 10f: the toolchain image's build hung 20 minutes on a download that stood still, and the
+// run ended with no result): an artifact's build whose attempt the progress guard stopped as `stuck (stall)` goes back to
+// the queue once, with its reason and no end (the jobs that need it keep waiting), the count in the store; the second
+// stall ends it `infra`. A job that is no build ends at its first stall.
+#[test]
+fn a_stalled_builds_attempt_runs_once_more_and_the_second_stall_ends_it() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(build("xb", "kkk"), &ctx(100)).unwrap();
+        s.submit(job("xc", &["xb"]), &ctx(100)).unwrap();
+        s.submit(job("xd", &[]), &ctx(100)).unwrap();
+        let stalled =
+            || Event::verdict(Verdict::Infra(forseti::classify::infra::STUCK_STALL.into()));
+        running_on(&mut s, "xb", "r1", 101);
+        let fx = s.apply("xb", stalled(), &ctx(110)).unwrap();
+        assert!(
+            matches!(
+                phase(&s, "xb"),
+                Phase::Ready {
+                    why: Why::New(Some(super::phase::Requeue::Stalled)),
+                    ..
+                }
+            ),
+            "{:?}",
+            phase(&s, "xb")
+        );
+        assert!(
+            fx.iter().all(|(_, e)| !matches!(e, Effect::Ended(_))),
+            "a stall that runs again is no end: {fx:?}"
+        );
+        assert!(render::phase(&phase(&s, "xb")).contains("stalled"));
+        assert_eq!(s.get("xb").unwrap().stalls, 1);
+        let mut s = reload(b, t.path());
+        assert_eq!(
+            s.get("xb").unwrap().stalls,
+            1,
+            "the count survives a restart"
+        );
+        // the second stall ends it, `infra`, and the job that needs it is told
+        s.apply(
+            "xb",
+            super::testkit::placed(Site::Runner("r1".into()), 2, 120),
+            &ctx(120),
+        )
+        .unwrap();
+        s.apply("xb", Event::Accepted, &ctx(121)).unwrap();
+        s.apply("xb", stalled(), &ctx(130)).unwrap();
+        assert!(
+            matches!(
+                phase(&s, "xb"),
+                Phase::Ended(End {
+                    verdict: Verdict::Infra(_),
+                    ..
+                })
+            ),
+            "{:?}",
+            phase(&s, "xb")
+        );
+        // a job that is no build ends at its first stall
+        running_on(&mut s, "xd", "r1", 140);
+        s.apply("xd", stalled(), &ctx(150)).unwrap();
+        assert!(
+            matches!(phase(&s, "xd"), Phase::Ended(_)),
+            "{:?}",
+            phase(&s, "xd")
+        );
+        assert_eq!(s.get("xd").unwrap().stalls, 0);
+    })
+    .unwrap();
+}
+
 // [D] pure (a file; the switch proof of 2026-12-12: the runner's ladder evicted the toolchain image's build, and every job
 // that needed the image ended "needed job failed"): an attempt its runner's ladder evicted is the machine's, not the
 // job's. A job that may run again goes back to the queue with its reason and no end, so the jobs that need it keep

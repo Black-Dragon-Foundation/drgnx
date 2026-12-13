@@ -62,6 +62,10 @@ pub struct Reading {
     pub cpu_usec: u64,
     pub io_bytes: u64,
     pub rows: u64,
+    /// The signature of the log's last line ([`tail_sig`]); 0: not known (nothing read). A log that grows by the line it
+    /// printed before is no new output for the stall rule: a tool that says every minute that its download goes on, with
+    /// the same bytes, makes no progress.
+    pub last_line_sig: u64,
     /// The slice's `memory.current`, `memory.max` (0: none) and `memory.events` `max` count: the thrash rule's.
     pub mem_current: u64,
     pub mem_max: u64,
@@ -161,6 +165,13 @@ impl Tracker {
         let window_usec = r.at.saturating_sub(self.last.at).as_micros() as u64;
         let cpu = r.cpu_usec.saturating_sub(self.last.cpu_usec);
         let output = r.log_bytes > self.last.log_bytes || r.rows > self.last.rows;
+        // output that says again what the last window said (the same last line, as far as it is known) tells nothing new:
+        // it is no progress for `stall` (a download that hangs and says every minute that it goes on). It still counts
+        // for `silent`, which asks only whether the job writes at all, whatever its CPU.
+        let repeat = r.rows <= self.last.rows
+            && r.last_line_sig != 0
+            && r.last_line_sig == self.last.last_line_sig;
+        let news = output && !repeat;
         let busy = window_usec > 0 && cpu as f64 >= l.cpu_floor * window_usec as f64;
         self.cpu_share = if window_usec > 0 {
             cpu as f64 / window_usec as f64
@@ -184,7 +195,7 @@ impl Tracker {
         if output {
             self.output_at = r.at;
         }
-        if output || busy || io {
+        if news || busy || io {
             self.active_at = r.at;
         }
         self.last = r;
@@ -274,6 +285,14 @@ pub fn read(
         .iter()
         .map(|p| eitri::fs::metadata(b, p).map(|m| m.len()).unwrap_or(0))
         .sum();
+    // the last line of each log, read only when the logs grew (a log that did not grow says what it said)
+    let last_line_sig = if log_bytes > prev.log_bytes {
+        logs.iter()
+            .map(|p| tail_sig(&tail_of(b, p)))
+            .fold(0u64, u64::wrapping_add)
+    } else {
+        prev.last_line_sig
+    };
     // no cgroups to read without the probe (Android): every slice is one that can't be read
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let stat = slice.map(|p| {
@@ -299,10 +318,75 @@ pub fn read(
         cpu_usec,
         io_bytes,
         rows: 0,
+        last_line_sig,
         mem_current,
         mem_max,
         max_events,
     }
+}
+
+/// The bytes of the log at P that its last line is in: its last [`TAIL_BYTES`]; none when it cannot be read.
+fn tail_of(b: &saman::Blocking, p: &Path) -> Vec<u8> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = eitri::fs::open(b, p) else {
+        return Vec::new();
+    };
+    let len = f.metadata().map_or(0, |m| m.len());
+    let mut buf = Vec::new();
+    if f.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))
+        .is_err()
+        || f.take(TAIL_BYTES).read_to_end(&mut buf).is_err()
+    {
+        return Vec::new();
+    }
+    buf
+}
+
+/// How much of a log's end is read for its last line: a progress line is short.
+const TAIL_BYTES: u64 = 4096;
+
+/// The line as the guard compares it: no terminal escapes, no spinner glyph (the braille block a progress bar turns
+/// through), and no space at its ends.
+pub fn normal_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // an escape sequence: `ESC [ … letter`, or `ESC` and one more character
+            if chars.next_if_eq(&'[').is_some() {
+                for n in chars.by_ref() {
+                    if n.is_ascii_alphabetic() || n == '~' {
+                        break;
+                    }
+                }
+            } else {
+                chars.next();
+            }
+            continue;
+        }
+        if ('\u{2800}'..='\u{28ff}').contains(&c) {
+            continue;
+        }
+        out.push(c);
+    }
+    out.trim().to_string()
+}
+
+/// The signature of the last non-empty line of TAIL (a log's last bytes; `\r` and `\n` end a line): never 0 for a line, 0
+/// for none. Two readings of a log that print the same line (a progress line said again) have the same signature.
+pub fn tail_sig(tail: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let text = String::from_utf8_lossy(tail);
+    let Some(line) = text
+        .split(['\n', '\r'])
+        .map(normal_line)
+        .rfind(|l| !l.is_empty())
+    else {
+        return 0;
+    };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    line.hash(&mut h);
+    h.finish() | 1
 }
 
 /// How long `podman top` may take for one container of the report.
@@ -451,6 +535,8 @@ mod tests {
                 cpu_usec: now.cpu_usec + d.cpu_usec,
                 io_bytes: now.io_bytes + d.io_bytes,
                 rows: now.rows + d.rows,
+                // the last line's signature is a level too
+                last_line_sig: d.last_line_sig,
                 // the memory is a level, the `max` events a count
                 mem_current: d.mem_current,
                 mem_max: d.mem_max,
@@ -492,6 +578,71 @@ mod tests {
                 cpu_pct: 25,
                 left_s: 2 * 3600 - 4 * 60,
             }
+        );
+    }
+
+    /// [D] (the proof run 10f: `rustup toolchain install` hung 20 min on a download that stood still, and `mise` said so
+    /// every minute with the same bytes) A job whose log grows every minute by the same last line, with no CPU and no
+    /// IO, is stalled at the stall limit: the repeated line is not progress. A line that changes (its bytes moved) is.
+    #[test]
+    fn a_log_that_repeats_its_progress_line_with_no_change_stalls_the_job() {
+        let said = tail_sig(b"mise rustup@1.100.0 downloading (128 KB of 40 MB)\n");
+        let repeating = |_| Reading {
+            log_bytes: 60,
+            last_line_sig: said,
+            ..Reading::default()
+        };
+        // the line is new in minute 1 (it was not known before); from minute 2 it only repeats: 20 minutes on, minute 21
+        let stop = run(120, repeating);
+        assert_eq!(
+            stop,
+            Some((
+                21,
+                Stop {
+                    rule: Rule::Stall,
+                    minutes: 20
+                }
+            ))
+        );
+        // the same job, its line moving each minute (the bytes it downloaded): no stop in 40 minutes
+        let moving = |m| Reading {
+            log_bytes: 60,
+            last_line_sig: tail_sig(format!("downloading ({m} KB of 40 MB)\n").as_bytes()),
+            ..Reading::default()
+        };
+        assert_eq!(run(40, moving), None);
+        // and one whose last line is not known (nothing was read) counts its growth as it did
+        let unknown = |_| Reading {
+            log_bytes: 60,
+            ..Reading::default()
+        };
+        assert_eq!(run(40, unknown), None);
+        // CPU still counts as progress under a repeating line
+        let busy = |_| Reading {
+            cpu_usec: MINUTE_USEC,
+            ..repeating(0)
+        };
+        assert_eq!(run(30, busy), None);
+    }
+
+    /// [D] A repeated line is no news for `stall` and the line is the same through a spinner glyph, a terminal escape and
+    /// a trailing space; a different line, or none, is not the same.
+    #[test]
+    fn the_last_line_is_compared_without_its_spinner_and_escapes() {
+        let a = tail_sig("\u{1b}[2K\u{283b} rustup 1.100.0  128 KB\r".as_bytes());
+        let b = tail_sig("old line\n\u{283d} rustup 1.100.0  128 KB \n\n".as_bytes());
+        assert_ne!(a, 0);
+        assert_eq!(a, b);
+        assert_ne!(a, tail_sig(b"rustup 1.100.0  129 KB\n"));
+        assert_eq!(tail_sig(b""), 0);
+        assert_eq!(tail_sig(b"\n  \n"), 0);
+        // the stop's text is the one the classifier and the store name
+        assert_eq!(
+            verdict_text(&Stop {
+                rule: Rule::Stall,
+                minutes: 20
+            }),
+            forseti::classify::infra::STUCK_STALL
         );
     }
 
@@ -753,6 +904,8 @@ mod tests {
                     cpu_usec: 5_000_000,
                     io_bytes: 30,
                     rows: 0,
+                    // each log's last line, the logs having grown
+                    last_line_sig: tail_sig(b"12345").wrapping_add(tail_sig(b"678")),
                     mem_current: 1_048_576,
                     mem_max: 2_097_152,
                     max_events: 7,

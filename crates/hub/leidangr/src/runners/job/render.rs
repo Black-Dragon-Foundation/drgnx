@@ -42,6 +42,9 @@ fn requeue(r: Requeue) -> &'static str {
         Requeue::Evicted => "evicted for a whole-machine run",
         Requeue::Oom => "ended `oom`: it runs again with more memory or fewer jobs",
         Requeue::Ladder => "its runner's memory ladder evicted it; it runs again",
+        Requeue::Stalled => {
+            "its attempt stalled (no progress for its stall limit); it runs once more"
+        }
         Requeue::NotStarted => "the hub restarted before its start here, which never ran",
     }
 }

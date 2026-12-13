@@ -32,7 +32,8 @@ fn a_tracker_never_stops_a_job_whose_every_window_grew() {
 /// seconds: its start plus its time box). A job with no limits named, no container and no test suite is not guarded.
 /// Nothing here waits on a clock of the job's: it blocks on a pipe the guard's hook feeds, one dot for each reading, and
 /// the hook waits until the dot shows in the log (or the job has ended), so every reading window holds output however
-/// slow the machine is.
+/// slow the machine is. Each reading's line differs from the last: a job that said the same line again with no CPU or
+/// disk use is a stalled job to the guard (item 15 of the hub isolation plan), not a printing one.
 #[test]
 fn a_printing_local_job_is_not_stopped_and_ends() {
     saman::entry(|b2| {
@@ -87,7 +88,7 @@ fn a_printing_local_job_is_not_stopped_and_ends() {
         );
         let start = now();
         let script = format!(
-            "echo deadline=$DRGNX_JOB_DEADLINE; i=0; while [ $i -lt {DOTS} ]; do read x < {}; echo .; i=$((i+1)); done",
+            "echo deadline=$DRGNX_JOB_DEADLINE; i=0; while [ $i -lt {DOTS} ]; do read x < {}; echo line$i; i=$((i+1)); done",
             go.display()
         );
         let id = r.start(guarded_spec(d.path(), &script)).await.unwrap();

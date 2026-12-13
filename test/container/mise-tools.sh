@@ -28,6 +28,12 @@ if [ -d /var/cache/drgnx-build ]; then
   ln -s /var/cache/drgnx-build/mise "$MISE_DATA_DIR/downloads"
 fi
 
+# A download's peer can stand still with no word (the proof run 10f: `rustup toolchain install` sat 20 minutes on three open
+# connections to the CDN that sent nothing, and rustup has no read timeout; a curl of the same file stalled at 128 KB for a
+# minute and then ran). No event tells a peer that vanished, so mise's own HTTP requests carry a time bound: they give up
+# after 2 minutes (`MISE_HTTP_TIMEOUT`). rustup has no download timeout to set; a stalled build is the runner's to retry
+# once (its progress guard stops it as `stuck (stall)`, and the hub runs the build again), never this script's.
+export MISE_HTTP_TIMEOUT=120
 mise install --locked
 
 rust=$(mise current rust)

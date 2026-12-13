@@ -1203,6 +1203,13 @@ impl Store {
                 Event::Oom(run) if j.phase.ended().is_none() => j.oom_grants.push(run.grant),
                 // each eviction of its attempts is counted in the transaction that sends it back, or ends it
                 Event::Evicted(_) if j.phase.ended().is_none() => j.evictions += 1,
+                // a stalled attempt of an artifact's build that goes back to the queue is counted in the same
+                // transaction: a build runs once more for a stall, never again
+                Event::Verdict { verdict, .. }
+                    if phase.queued() && transition::stall_retry(&j, verdict) =>
+                {
+                    j.stalls += 1
+                }
                 _ => {}
             }
             let ended = phase.ended().cloned().filter(|_| j.phase.ended().is_none());
