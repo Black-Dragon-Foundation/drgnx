@@ -233,9 +233,106 @@ fn at_its_cap(seen: &Seen, after: &CgroupStat) -> bool {
     killed && after.limit > 0 && after.peak >= after.limit
 }
 
+/// The xattrs `systemd-oomd` sets on a cgroup it kills (its `oomd-util.c`): `user.oomd_ooms` counts the kills of that
+/// cgroup, `user.oomd_kill` the processes killed.
+const OOMD_XATTRS: [&str; 2] = ["user.oomd_ooms", "user.oomd_kill"];
+/// How deep under the job's slice [`oomd_marked`] looks (the slice, its service, the containers' scopes, theirs).
+const OOMD_DEPTH: u32 = 6;
+
+/// The number NAME holds on PATH (an xattr of ASCII digits); 0 when it is not set or cannot be read.
+fn xattr_count(_b: &saman::Blocking, path: &Path, name: &str) -> u64 {
+    let mut buf = [0u8; 32];
+    rustix::fs::getxattr(path, name, &mut buf)
+        .ok()
+        .and_then(|n| std::str::from_utf8(&buf[..n.min(buf.len())]).ok())
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Whether DIR (the job's cgroup) or a cgroup under it, down to DEPTH levels, holds one of oomd's xattrs as READ says
+/// ([`xattr_count`]): oomd marks the cgroup it kills, and a kill that no limit counted and no line says is oomd's by
+/// this mark. One look after the kill: no timer, no journal.
+fn oomd_marked(
+    b: &saman::Blocking,
+    dir: &Path,
+    depth: u32,
+    read: &dyn Fn(&Path, &str) -> u64,
+) -> bool {
+    if OOMD_XATTRS.iter().any(|n| read(dir, n) > 0) {
+        return true;
+    }
+    depth > 0
+        && eitri::fs::read_dir(b, dir).is_ok_and(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .any(|e| oomd_marked(b, &e.path(), depth - 1, read))
+        })
+}
+
+/// How long `podman events` may take to say what it has.
+const EVENTS_LIMIT: Duration = Duration::from_secs(10);
+
+/// Whether PODMAN's `kill` events for container NAME, as `--format '{{.Status}} {{.Name}}'` prints them, hold one:
+/// somebody ran `podman kill` (or its API) on the container. The event does not say which process; the reason says what
+/// is known.
+fn kill_event(events: &str, name: &str) -> Option<String> {
+    events
+        .lines()
+        .any(|l| l.split_whitespace().next() == Some("kill"))
+        .then(|| format!("podman kill of {name}"))
+}
+
+/// Who killed the job's container NAME while it ran (for the last SINCE of it), from PROGRAM's (`podman`) own events:
+/// none when there is no container, no `kill` event, or the events could not be read.
+fn who_killed(
+    b: &saman::Blocking,
+    program: &Path,
+    container: Option<&str>,
+    since: Duration,
+) -> Option<String> {
+    let name = container?;
+    let since = format!("{}s", since.as_secs() + 5);
+    let out = match super::run::limited(
+        b,
+        program,
+        &[
+            "events",
+            "--stream=false",
+            "--since",
+            &since,
+            "--filter",
+            &format!("container={name}"),
+            "--filter",
+            "event=kill",
+            "--format",
+            "{{.Status}} {{.Name}}",
+        ],
+        &[],
+        EVENTS_LIMIT,
+    ) {
+        Ok(o) if o.status.success() => o,
+        Ok(o) => {
+            annall::eline!(
+                "sleipnir job-exec: podman events: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            );
+            return None;
+        }
+        Err(e) => {
+            annall::eline!("sleipnir job-exec: podman events: {e}");
+            return None;
+        }
+    };
+    kill_event(&String::from_utf8_lossy(&out.stdout), name)
+}
+
 /// What the run saw, for the verdict.
 #[derive(Default)]
 struct Seen {
+    /// Who sent the SIGKILL that ended the command, when none of ours did ([`who_killed`]).
+    killer: Option<String>,
+    /// systemd-oomd's xattrs were on the job's cgroup after a SIGKILL ([`oomd_marked`]).
+    oomd_marked: bool,
     oom: bool,
     timed_out: bool,
     /// A kill reason appeared while the command ran (the scheduler, the disk watch): the job is stopped whole.
@@ -522,6 +619,27 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
         .and_then(|d| CgroupStat::read(b, d).ok())
         .unwrap_or_default();
     seen.oom |= killed(&after) || at_its_cap(&seen, &after);
+    // a SIGKILL that no limit counted and nothing of ours sent: ask podman whether somebody killed the container
+    let sigkilled = seen.exit_code == Some(128 + 9) || seen.signal == Some(9);
+    if sigkilled
+        && !seen.oom
+        && !seen.stopped
+        && !seen.timed_out
+        && seen.setup.is_none()
+        && read_kill_reason(b, dir).is_none()
+    {
+        // oomd marks the cgroup it kills: its mark first, and the sender is asked for only when it is not oomd's
+        seen.oomd_marked =
+            slice_dir.is_some_and(|d| oomd_marked(b, d, OOMD_DEPTH, &|p, n| xattr_count(b, p, n)));
+        if !seen.oomd_marked {
+            seen.killer = who_killed(
+                b,
+                Path::new("podman"),
+                spec.helper.as_ref().and_then(|h| h.container.as_deref()),
+                t0.elapsed(),
+            );
+        }
+    }
     let stop_slice = seen.oom || seen.timed_out || seen.stopped;
     let mut result = judge_run(b, dir, spec, &seen, &before, &after, t0.elapsed());
     result.peaks = end_peaks(b, peaks);
@@ -700,6 +818,8 @@ fn judge_run(
         },
         oom_kill_grew: oom,
         oomd_line: None,
+        oomd_marked: seen.oomd_marked,
+        killer: seen.killer.clone(),
         signal: seen.signal,
         exit_code: seen.exit_code,
         timed_out: seen.timed_out,
@@ -905,13 +1025,17 @@ mod tests {
             let r = judge(&at_cap);
             assert_eq!(r.verdict, Verdict::Oom);
             assert_eq!(r.mem_peak_mib, 4167);
-            // the slice never reached its limit: the kill is not the limit's
+            // the slice never reached its limit: the kill is not the limit's, and with no oomd line it is not oomd's
+            // either: it came from outside
             let below = CgroupStat {
                 peak: 3000 * mib,
                 ..at_cap
             };
             let r = judge(&below);
-            assert_eq!(r.verdict, Verdict::Infra(infra::OOMD_KILLED.into()));
+            assert_eq!(
+                r.verdict,
+                Verdict::Infra("killed from outside (sender unknown)".into())
+            );
             assert_eq!(r.mem_peak_mib, 2052);
             // a kill the slice counted (`memory.events`) is the cap too, with no limit read
             let counted = Seen {
@@ -930,6 +1054,165 @@ mod tests {
             assert_eq!((r.verdict, r.mem_peak_mib), (Verdict::Oom, 4167));
         })
         .unwrap();
+    }
+
+    /// A `podman` that prints OUT for any call and exits CODE, as a file in DIR.
+    fn fake_podman(b: &saman::Blocking, dir: &Path, out: &str, code: i32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("podman");
+        let body = format!("#!/bin/sh\nprintf '%s' '{out}'\nexit {code}\n");
+        eitri::replace_file(b, std::path::Path::new(&p), body.as_bytes()).unwrap();
+        eitri::fs::set_permissions(b, &p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    /// [D] (proof run 10j: the slot guard's `podman kill` of the job's container read as `infra: oomd/killed`) A command
+    /// that ended 137 with no limit counted and no reason of ours is a kill from outside. When `podman events` has a
+    /// `kill` event for the job's container, the reason names it; with no event, no container or events that cannot be
+    /// read, the sender is unknown. It is never oomd's.
+    #[test]
+    fn a_kill_from_outside_names_podmans_kill_event_or_says_the_sender_is_unknown() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let name = Some("bld-run-4f2a");
+            let any = Duration::from_secs(3);
+            let killed = fake_podman(b, d.path(), "kill bld-run-4f2a", 0);
+            assert_eq!(
+                who_killed(b, &killed, name, any).as_deref(),
+                Some("podman kill of bld-run-4f2a")
+            );
+            // no container, no event, a failed call: nobody is named
+            assert_eq!(who_killed(b, &killed, None, any), None);
+            let quiet = fake_podman(b, d.path(), "", 0);
+            assert_eq!(who_killed(b, &quiet, name, any), None);
+            let other = fake_podman(b, d.path(), "died bld-run-4f2a", 0);
+            assert_eq!(who_killed(b, &other, name, any), None);
+            let broken = fake_podman(b, d.path(), "kill bld-run-4f2a", 125);
+            assert_eq!(who_killed(b, &broken, name, any), None);
+            assert_eq!(
+                who_killed(b, &d.path().join("none"), name, any),
+                None,
+                "no podman at all"
+            );
+            // the verdict names what was found
+            let log = d.path().join("a3f.1.log");
+            eitri::replace_file(b, std::path::Path::new(&log), "Checking foo\n".as_bytes())
+                .unwrap();
+            let s = spec(&log);
+            let judge = |killer: Option<&str>| {
+                let seen = Seen {
+                    exit_code: Some(137),
+                    killer: killer.map(str::to_string),
+                    ..Default::default()
+                };
+                judge_run(
+                    b,
+                    d.path(),
+                    &s,
+                    &seen,
+                    &CgroupStat::default(),
+                    &CgroupStat::default(),
+                    Duration::from_secs(1),
+                )
+            };
+            assert_eq!(
+                judge(Some("podman kill of bld-run-4f2a")).infra.as_deref(),
+                Some("infra: killed from outside: podman kill of bld-run-4f2a")
+            );
+            assert_eq!(
+                judge(None).infra.as_deref(),
+                Some("infra: killed from outside (sender unknown)")
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] (the manager's review of item 23: oomd is detected, not left unnamed) systemd-oomd marks the cgroup it kills
+    /// with the xattrs `user.oomd_ooms` and `user.oomd_kill`. A mark on the job's cgroup or on one under it, to the depth
+    /// looked at, makes the kill oomd's, and its absence does not; the kernel's xattr is read as a count; the verdict of a
+    /// SIGKILL with the mark is `infra: oomd/killed`, whoever else is named.
+    #[test]
+    fn oomds_xattr_on_the_jobs_cgroup_makes_a_kill_oomds() {
+        use std::cell::RefCell;
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let deep = d.path().join("job.service/libpod-x.scope/payload");
+            eitri::fs::create_dir_all(b, &deep).unwrap();
+            let marked = RefCell::new(Vec::<(PathBuf, &str)>::new());
+            let read = |p: &Path, n: &str| -> u64 {
+                u64::from(marked.borrow().iter().any(|(m, name)| m == p && *name == n))
+            };
+            assert!(!oomd_marked(b, d.path(), OOMD_DEPTH, &read), "no mark");
+            // the mark is on the cgroup three levels down, by either name
+            for name in OOMD_XATTRS {
+                marked.borrow_mut().clear();
+                marked.borrow_mut().push((deep.clone(), name));
+                assert!(oomd_marked(b, d.path(), OOMD_DEPTH, &read), "{name}");
+                // too deep for the look
+                assert!(
+                    !oomd_marked(b, d.path(), 2, &read),
+                    "{name} below the depth"
+                );
+            }
+            // on the slice itself
+            marked.borrow_mut().clear();
+            marked
+                .borrow_mut()
+                .push((d.path().to_path_buf(), "user.oomd_kill"));
+            assert!(oomd_marked(b, d.path(), 0, &read));
+            // another xattr is nothing
+            marked
+                .borrow_mut()
+                .push((d.path().to_path_buf(), "user.other"));
+            marked.borrow_mut().remove(0);
+            assert!(!oomd_marked(b, d.path(), OOMD_DEPTH, &read));
+
+            // the file system's own xattr, read as a count (set here as oomd sets it)
+            let cg = d.path().join("job.service");
+            assert_eq!(xattr_count(b, &cg, "user.oomd_kill"), 0, "not set");
+            rustix::fs::setxattr(&cg, "user.oomd_kill", b"3", rustix::fs::XattrFlags::empty())
+                .expect("the temp folder's file system holds user xattrs");
+            assert_eq!(xattr_count(b, &cg, "user.oomd_kill"), 3);
+            assert!(oomd_marked(b, d.path(), OOMD_DEPTH, &|p, n| xattr_count(
+                b, p, n
+            )));
+
+            // the verdict: oomd's, with or without a sender found
+            let log = d.path().join("a3f.1.log");
+            eitri::replace_file(b, std::path::Path::new(&log), "Checking foo\n".as_bytes())
+                .unwrap();
+            let s = spec(&log);
+            for killer in [None, Some("podman kill of x".to_string())] {
+                let seen = Seen {
+                    exit_code: Some(137),
+                    oomd_marked: true,
+                    killer,
+                    ..Default::default()
+                };
+                let r = judge_run(
+                    b,
+                    d.path(),
+                    &s,
+                    &seen,
+                    &CgroupStat::default(),
+                    &CgroupStat::default(),
+                    Duration::from_secs(1),
+                );
+                assert_eq!(r.verdict, Verdict::Infra(infra::OOMD_KILLED.into()));
+            }
+        })
+        .unwrap();
+    }
+
+    /// [D] pure: only a `kill` status line is a kill event.
+    #[test]
+    fn only_a_kill_status_line_is_a_kill_event() {
+        assert_eq!(
+            kill_event("kill bld-run-1\n", "bld-run-1").as_deref(),
+            Some("podman kill of bld-run-1")
+        );
+        assert_eq!(kill_event("died bld-run-1\nkilled x\n", "bld-run-1"), None);
+        assert_eq!(kill_event("", "bld-run-1"), None);
     }
 
     /// [D] The helper's record of a key request that timed out makes the attempt `infra: key not delivered`, whatever

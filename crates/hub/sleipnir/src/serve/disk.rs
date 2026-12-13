@@ -274,7 +274,7 @@ fn plan_pins(b: &saman::Blocking, root: &Path, pins: &Pins, live: BTreeSet<Strin
     PlanPins {
         active,
         queued: p.pinned,
-        user: BTreeSet::new(),
+        ..Default::default()
     }
 }
 
@@ -1002,16 +1002,13 @@ impl Ctx {
         pins.queued.extend(uncollected);
         // the newest pool folder of each stage is what a queued job of the stage borrows: kept until the stop floor
         // (the quota and the budgets take every other folder first)
-        // (only a folder of a toolchain that a running or queued job names: the folders of an image that no job names any
-        // more are dead, and a dead folder held as a stage's newest keeps the quota out of reach)
+        // (only a folder of a live toolchain, which a running or queued job names or its output's pool used last: the
+        // folders of an image that was superseded are dead, no job borrows them again, and every step takes them before
+        // any other item)
         let items = reg.items();
-        let live_toolchains = outputs::toolchains_named(&pins);
-        pins.queued.extend(outputs::best_per_stage(
-            b2,
-            root,
-            items.iter().map(|i| i.id.as_str()),
-            &live_toolchains,
-        ));
+        let pool = outputs::pool_folders(b2, root, items.iter().map(|i| i.id.as_str()), &pins);
+        pins.queued.extend(pool.kept);
+        pins.dead.extend(pool.dead);
         // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one, the
         // newest older one) is never taken, not even at the stop floor
         pins.active.extend(
@@ -1573,7 +1570,7 @@ fn run_pass(
         PlanPins {
             active: now.active.difference(&planned.active).cloned().collect(),
             queued: now.queued.difference(&planned.queued).cloned().collect(),
-            user: BTreeSet::new(),
+            ..Default::default()
         }
     };
     let mut told = sg::Told {
@@ -1787,7 +1784,7 @@ mod tests {
         let pins = PlanPins {
             active: ["build:busy".to_string()].into(),
             queued: ["build:queued".to_string()].into(),
-            user: BTreeSet::new(),
+            ..Default::default()
         };
         let plan = reclaim_plan(&items, &pins, &builtin(500 * GB), NOW);
         assert_eq!(

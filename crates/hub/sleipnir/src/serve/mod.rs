@@ -517,6 +517,8 @@ enum Event {
     Changed(Vec<calls::AttemptKey>),
     /// The OS says these attempts' units' `cgroup.events` changed: the pump reads them and asks whether the unit is up.
     UnitChanged(Vec<calls::AttemptKey>),
+    /// The link's writer took the queue back down to its mark ([`outbox::Backlog`]): the pump may make frames again.
+    Drained,
 }
 
 /// What the loop does after a frame.
@@ -612,6 +614,10 @@ pub struct Serve<W: Write + 'static> {
     /// Where a call or a thread of this `serve` tells the loop it ended; none (a `serve` driven by hand): such work runs
     /// where it is asked for.
     events: Option<mpsc::Sender<Event>>,
+    /// The link's queue ([`outbox::Backlog`]): a pump pass makes frames only while it is under its mark, and takes the
+    /// attempts it left in `dirty` when the writer tells the loop ([`Event::Drained`]) that it fell back. None (a `serve`
+    /// driven by hand, or over a writer that is no outbox): no wait.
+    backlog: Option<std::sync::Arc<outbox::Backlog>>,
     /// The images the attempts it started ran in (so present here), for `ready`.
     images: BTreeSet<String>,
     /// With `--watchdog`: the heartbeat as last written, and when.
@@ -744,6 +750,7 @@ impl<W: Write + 'static> Serve<W> {
             cleaning: false,
             clean_again: false,
             events: None,
+            backlog: None,
             images: BTreeSet::new(),
             heartbeat: Default::default(),
             heartbeat_written: None,
@@ -1221,9 +1228,14 @@ impl<W: Write + 'static> Serve<W> {
         }
         // the headroom reached what a refused offer needs (no job of ours ended: a machine short for another reason
         // says so here): told once, after the `ready` that carries the same read
-        match self.room.crossed(b.mem_mib) {
-            Some(free_mib) => self.send(&Frame::Room { free_mib }),
-            None => Next::Go,
+        // (and the ladder's stop ended, after offers it refused: the hub holds those off until it hears so)
+        let lifted = self.room.stop_lifted(self.stop_admitting);
+        match (self.room.crossed(b.mem_mib), lifted) {
+            (Some(free_mib), _) => self.send(&Frame::Room { free_mib }),
+            (None, true) => self.send(&Frame::Room {
+                free_mib: b.mem_mib,
+            }),
+            (None, false) => Next::Go,
         }
     }
 

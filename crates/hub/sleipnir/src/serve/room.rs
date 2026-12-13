@@ -10,6 +10,8 @@
 pub(super) struct Room {
     /// The headroom, MiB, at which the largest refused offer fits (none: nothing is waiting for room).
     target: Option<i64>,
+    /// An offer was refused for the memory ladder's stop ([`forseti::WaitReason::LadderStop`]) and its end is not told yet.
+    stopped: bool,
 }
 
 impl Room {
@@ -22,6 +24,20 @@ impl Room {
             .saturating_sub(refused_free_mib);
         let target = free_now_mib.saturating_add(shortfall);
         self.target = Some(self.target.map_or(target, |t| t.max(target)));
+    }
+
+    /// An offer was refused for the ladder's stop: the end of the stop is told once.
+    pub(super) fn stop_refused(&mut self) {
+        self.stopped = true;
+    }
+
+    /// The ladder's stop is STOPPED now: whether it has just ended with a refusal waiting for it (told once).
+    pub(super) fn stop_lifted(&mut self, stopped: bool) -> bool {
+        if self.stopped && !stopped {
+            self.stopped = false;
+            return true;
+        }
+        false
     }
 
     /// The machine read says the headroom is FREE_MIB: the headroom to tell when it has reached what the refusals wait
@@ -60,6 +76,22 @@ mod tests {
         room.refused(30_000, 30_000, 31_000);
         assert_eq!(room.crossed(30_500), None);
         assert_eq!(room.crossed(31_000), Some(31_000));
+    }
+
+    // [D] pure (proof run 10j2: every offer refused for the ladder's stop, many a second) The end of the ladder's stop is
+    // told once after a refusal for it: not while it lasts, not without a refusal, and a new refusal arms it again.
+    #[test]
+    fn the_end_of_the_ladders_stop_is_told_once_after_a_refusal() {
+        let mut room = Room::default();
+        // no refusal: nothing to tell
+        assert!(!room.stop_lifted(true));
+        assert!(!room.stop_lifted(false));
+        room.stop_refused();
+        assert!(!room.stop_lifted(true), "the stop lasts");
+        assert!(room.stop_lifted(false), "the stop ended");
+        assert!(!room.stop_lifted(false), "once");
+        room.stop_refused();
+        assert!(room.stop_lifted(false), "a new refusal arms it again");
     }
 
     // [D] pure: the largest refusal sets the headroom that is waited for

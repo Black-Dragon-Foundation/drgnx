@@ -13,6 +13,9 @@
 //! 5. `total` over: the classes over their share first, until under, never under the reserve;
 //! 6. `max-age` and `keep` items that are due, at any free space.
 //!
+//! In every step the dead items ([`PlanPins::dead`]: nothing can use them again) come before the others, whatever
+//! their value; the others keep the value order.
+//!
 //! Steps 4 to 6 wait for an idle machine. Steps 2 to 6 skip an item used within its `min-age`. The newest `keep-newest`
 //! items per name wait last in step 3 and are never taken by steps 4 to 6. Names the old plan of `sleipnir`'s guard
 //! also has (`Df`, `Ratios`, `Evict`, `Why`) are separate types here; the old ones go when the guard moves onto this.
@@ -65,6 +68,9 @@ pub struct PlanPins {
     pub active: BTreeSet<String>,
     pub queued: BTreeSet<String>,
     pub user: BTreeSet<String>,
+    /// Items that nothing can use again (a pool folder of a toolchain that was superseded): every step takes them before
+    /// any other item, whatever their value. A pin still holds them.
+    pub dead: BTreeSet<String>,
 }
 
 /// Why an item goes.
@@ -235,6 +241,8 @@ struct Cand<'a> {
     expected: u64,
     user: bool,
     queued: bool,
+    /// Nothing can use it again ([`PlanPins::dead`]): taken before any other item.
+    dead: bool,
     /// Used within its `min-age`.
     young: bool,
     /// Held by `keep-newest`.
@@ -269,6 +277,7 @@ impl<'a> Cand<'a> {
             expected: ratios.expected(e.item.kind, e.item.bytes),
             user: names(&pins.user, &e.item.id),
             queued: names(&pins.queued, &e.item.id),
+            dead: names(&pins.dead, &e.item.id),
             young: age < k.min_age_s,
             newest: newest.contains(e.item.id.as_str()),
             age,
@@ -311,10 +320,12 @@ fn rebuild_class(c: &Cand) -> u8 {
     }
 }
 
-/// The order of lists of candidates: by value (lowest first), `never` items last, then by id.
+/// The order of lists of candidates: `never` items last, the dead before the rest whatever their value, by value (lowest
+/// first), then by id.
 fn by_value(a: &Cand, b: &Cand) -> Ordering {
     a.never()
         .cmp(&b.never())
+        .then_with(|| b.dead.cmp(&a.dead))
         .then_with(|| a.per_gb.total_cmp(&b.per_gb))
         .then_with(|| a.id().cmp(b.id()))
 }
@@ -322,8 +333,11 @@ fn by_value(a: &Cand, b: &Cand) -> Ordering {
 /// LIST in each kind's style's order, the kinds merged by the value of their next item. The items that
 /// `keep-newest` holds come after the others.
 fn ordered<'c, 'a>(list: Vec<&'c Cand<'a>>) -> Vec<&'c Cand<'a>> {
+    // the dead first, held or not: nothing can use them again
+    let (dead, list): (Vec<_>, Vec<_>) = list.into_iter().partition(|c| c.dead);
     let (held, rest): (Vec<_>, Vec<_>) = list.into_iter().partition(|c| c.newest);
-    let mut out = merge(rest);
+    let mut out = merge(dead);
+    out.extend(merge(rest));
     out.extend(merge(held));
     out
 }
@@ -549,6 +563,7 @@ impl<'p> Run<'p> {
         list.sort_by(|a, b| {
             a.never()
                 .cmp(&b.never())
+                .then_with(|| b.dead.cmp(&a.dead))
                 .then_with(|| rebuild_class(a).cmp(&rebuild_class(b)))
                 .then_with(|| by_value(a, b))
         });

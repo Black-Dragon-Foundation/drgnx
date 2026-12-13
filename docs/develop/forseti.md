@@ -348,8 +348,9 @@ and reads the PSI files every second.
 - **The ladder** is `ladder::step(&LadderIn) -> StepOut` (pure; `serve` and `LocalRunner` both call it, each keeping its
   own `Ladder` state). The levels are normal, tight, pressure and danger. Each signal (`trigger::Signal`: `mem-available`,
   `mem-fall`, `psi-full`, `psi-some`, `app-psi`) has a trigger (bar, window, `for`, highest level, own `settle`) that is a
-  setting per machine; a fact must hold for `FACT_FOR_S` before it counts. At tight and above the machine stops admitting;
-  at pressure and above its pool shrinks to its floor (`StepOut::stop_admitting`, `shrink_pool`). The ladder then does
+  setting per machine; a fact must hold for `FACT_FOR_S` before it counts. At tight and above the machine stops admitting,
+  but only while `MemAvailable` is under the floor plus `TIGHT_HEADROOM_MIB`: pressure alone, with memory to spare, never
+  stops an offer (it may still order a victim); at pressure and above its pool shrinks to its floor (`StepOut::stop_admitting`, `shrink_pool`). The ladder then does
   *one* step and waits: a dedicated machine first pauses one unpaused long build, then evicts one job (`ladder::victim`: a
   job must free `free-share` of the deficit; then the job above its reservation, the lowest priority, the most growth,
   the fewest earlier evictions, the least wall time, the newest start); a workstation kills one. The wait is `settle`
@@ -377,14 +378,18 @@ never passes it, `MemoryMax` never by more than 512 MiB, and `MemoryMax` never c
    delivered): `Infra(reason)`;
 3. the job slice's `oom_kill` grew: `Oom` (re-run once at × 1.5);
 4. an oomd line that killed or marked it (`oomd_line_matches`: systemd 259 logs "Killed …", 262 "Marked … for
-   killing" and may leave the job frozen until its timeout), or a SIGKILL (exit 137) with no `oom_kill`:
-   `Infra("oomd/killed")`;
+   killing" and may leave the job frozen until its timeout), or the xattrs `user.oomd_kill` and `user.oomd_ooms` that
+   oomd sets on a cgroup it kills (`ExitEvidence::oomd_marked`: job-exec looks once, after a SIGKILL, at the job's slice
+   and the cgroups under it): `Infra("oomd/killed")`. Only that makes a kill oomd's. A SIGKILL (exit 137) with no `oom_kill` and no such line came from another process:
+   `Infra("killed from outside: WHO")` when the runner found who (`ExitEvidence::killer`: for a container job, a
+   `kill` event of `podman events` for its container, read by job-exec, so WHO is `podman kill of NAME`), else
+   `Infra("killed from outside (sender unknown)")`. Neither is a strike: the runner did not fail;
 5. SIGSEGV or SIGABRT (exit 139 or 134): `Crash`, the only verdict the crash splitter takes;
 6. the timeout: `Timeout`;
 7. the row parser's verdict, else the exit code; a parser's pass without exit 0 is `Red`.
 
 The named reasons are in `classify::infra`: `runner lost`, `preempted`, `disk`, `key not delivered`, `setup`,
-`killed` and `oomd/killed`. The hub records `runner lost` and `preempted` itself; they leave no exit evidence.
+`killed`, `oomd/killed` and `killed from outside` (with its sender). The hub records `runner lost` and `preempted` itself; they leave no exit evidence.
 
 ## History (`history`)
 

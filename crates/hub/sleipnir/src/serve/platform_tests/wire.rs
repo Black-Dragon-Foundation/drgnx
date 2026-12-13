@@ -110,6 +110,82 @@ fn the_runner_says_room_once_when_its_memory_reaches_a_refused_offers_need() {
     .unwrap();
 }
 
+/// [D] (hub isolation, item 25; proof run 10j2: one job at its limit stopped the ladder's admissions, every offer was
+/// refused many times a second and the health canary with them) An offer refused for the ladder's stop says so with its
+/// typed reason, so the hub holds it off the runner; the hub's health canary is never refused for it; and the end of the
+/// stop is told once, in a `room` after the `ready` of the read where the stop is over. Driven by hand: no clock.
+#[test]
+fn the_ladders_stop_refuses_with_its_reason_never_the_canary_and_its_end_is_told_once() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        s.handle(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        );
+        out.take();
+        let offer = |job: &str, canary: bool| {
+            let mut spec = crate::serve::tests_spec();
+            if canary {
+                spec.kind = forseti::Kind::Canary;
+            }
+            let mut r = jr();
+            r.job = job.into();
+            Frame::Offer {
+                r,
+                spec: Box::new(spec),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                grant_hint: None,
+                sizing: None,
+            }
+        };
+        let stopped = |f: &Frame| {
+            matches!(
+                f,
+                Frame::Refuse {
+                    reason: Some(forseti::WaitReason::LadderStop),
+                    ..
+                }
+            )
+        };
+        let rooms = |frames: &[Frame]| {
+            frames
+                .iter()
+                .filter(|f| matches!(f, Frame::Room { .. }))
+                .count()
+        };
+        s.stop_admitting = true;
+        s.handle(b, offer("j1", false));
+        let sent = out.take();
+        assert!(sent.iter().any(stopped), "{sent:?}");
+        // the canary is no job of the runner's work: it is admitted while the ladder stops the rest
+        s.handle(b, offer("c1", true));
+        let sent = out.take();
+        assert!(!sent.iter().any(stopped), "{sent:?}");
+        assert!(
+            sent.iter().any(|f| matches!(f, Frame::Admit { .. })),
+            "{sent:?}"
+        );
+        // the machine read finds the ladder calm (the fake machine has room): the stop is over, one room after its
+        // ready, and none after
+        assert!(s.ready(b) == Next::Go);
+        let sent = out.take();
+        assert_eq!(rooms(&sent), 1, "{sent:?}");
+        assert!(
+            matches!(sent.last(), Some(Frame::Room { .. })),
+            "the room follows the ready: {sent:?}"
+        );
+        assert!(s.ready(b) == Next::Go);
+        assert_eq!(rooms(&out.take()), 0);
+    })
+    .unwrap();
+}
+
 /// [D] (hub isolation, item 19) A `serve` that has no file watches says why in each `pong`, and one that has them says
 /// nothing: the hub shows the runner as one that looks every `TICK`.
 #[test]

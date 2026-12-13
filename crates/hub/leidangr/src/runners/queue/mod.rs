@@ -1263,6 +1263,9 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::NoRoom { need_mib, free_mib } => {
             format!("needs {need_mib} MiB of memory; {free_mib} MiB is free for jobs")
         }
+        WaitReason::LadderStop => {
+            "its runner's memory ladder stops admissions until memory pressure eases".into()
+        }
         WaitReason::HeadProtection(j) => format!("room is kept for job {j}"),
         WaitReason::State { dir, holder } => {
             format!("{} is held by job {holder}", dir.display())

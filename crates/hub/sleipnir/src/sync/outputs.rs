@@ -849,6 +849,78 @@ pub fn best_per_stage<'a>(
     best.into_values().map(|(_, id)| id.to_string()).collect()
 }
 
+/// The toolchain each output's pool used last, as the bare hex ([`toolchain_of_id`]): for every `<project>/<trust>/<role>/
+/// <output>` the toolchain of the folder borrowed most recently (equal times keep every one of them), read from the
+/// folders' own records. A runner that has no job names no toolchain at all ([`toolchains_named`]), yet what it built last
+/// is the warm start of the next run: that toolchain is live until another is used.
+pub fn newest_toolchains<'a>(
+    b: &saman::Blocking,
+    root: &Path,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> BTreeSet<String> {
+    let mut newest: BTreeMap<String, (u64, BTreeSet<String>)> = BTreeMap::new();
+    for id in ids {
+        let Some(rel) = id.strip_prefix(ID_PREFIX) else {
+            continue;
+        };
+        let parts: Vec<&str> = rel.split('/').collect();
+        // `<project>/<trust>/<role>/<toolchain>/<output>/oK`
+        let (Some(toolchain), [project, trust, role, _, output, _]) =
+            (toolchain_of_id(id), parts.as_slice())
+        else {
+            continue;
+        };
+        let at = read_meta(b, &root.join(POOL).join(rel)).last_used;
+        let slot = newest
+            .entry(format!("{project}/{trust}/{role}/{output}"))
+            .or_insert_with(|| (at, BTreeSet::new()));
+        if at > slot.0 {
+            *slot = (at, BTreeSet::new());
+        }
+        if at == slot.0 {
+            slot.1.insert(toolchain);
+        }
+    }
+    newest.into_values().flat_map(|(_, t)| t).collect()
+}
+
+/// What the plan does with the pool folders of IDS ([`pool_folders`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PoolFolders {
+    /// The newest folder of each stage of a live toolchain: held until the stop floor ([`best_per_stage`]).
+    pub kept: BTreeSet<String>,
+    /// The folders of a toolchain that is not live: no job can borrow them again, so the plan takes them before any other
+    /// item (`PlanPins::dead`).
+    pub dead: BTreeSet<String>,
+}
+
+/// The pool folders of IDS, sorted for the plan. A toolchain is live when a running or queued job names it (PINS) or its
+/// output's pool used it last ([`newest_toolchains`]); a folder of any other is dead: a superseded image has a new key
+/// and its folders are never borrowed again.
+pub fn pool_folders<'a, I>(
+    b: &saman::Blocking,
+    root: &Path,
+    ids: I,
+    pins: &forseti::disk::plan::PlanPins,
+) -> PoolFolders
+where
+    I: IntoIterator<Item = &'a str> + Clone,
+{
+    let mut live = toolchains_named(pins);
+    live.extend(newest_toolchains(b, root, ids.clone()));
+    let dead = ids
+        .clone()
+        .into_iter()
+        .filter(|id| id.starts_with(ID_PREFIX))
+        .filter(|id| toolchain_of_id(id).is_some_and(|t| !live.contains(&t)))
+        .map(str::to_string)
+        .collect();
+    PoolFolders {
+        kept: best_per_stage(b, root, ids, &live),
+        dead,
+    }
+}
+
 /// Which rule of the guard's order took pool folder ID (a register id): it holds nothing, no stage borrowed it, or it is
 /// a stage's older folder. None: ID is no pool folder. The plan's `Why::Folder` carries it.
 pub fn removal_class(
@@ -1459,6 +1531,85 @@ mod tests {
             let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
             assert!(!planned.contains(&alive_id.as_str()), "{plan:?}");
             assert_eq!(short.and_then(|s| s.holder).map(|h| h.0), Some(alive_id));
+        })
+        .unwrap();
+    }
+
+    // [D] (proof run 10j: a new image key; the old image's folders were still planned by value with the live ones) The
+    // toolchain each output's pool used last is live whoever names it, so an idle runner keeps its newest folders; the
+    // folders of every other toolchain are dead, and a quota that needs one removal takes a dead folder before a live
+    // one, though the dead one cost more to make; the next run of the stage borrows its warm folder.
+    #[test]
+    fn a_superseded_toolchains_folders_are_dead_and_the_quota_takes_them_first() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 4);
+            let (old_hex, new_hex) = ("6a".repeat(32), "c3".repeat(32));
+            let on = |hex: &str| PoolSlot {
+                toolchain: format!("sha256:{hex}"),
+                ..key(Role::Author, None)
+            };
+            let dead = staged(b, &mut p, &on(&old_hex), "w", "build");
+            let alive = staged(b, &mut p, &on(&new_hex), "w", "build");
+            let spare = staged(b, &mut p, &on(&new_hex), "w", "nextest");
+            let (dead_id, alive_id, spare_id) =
+                (dead.id.clone(), alive.id.clone(), spare.id.clone());
+            // the superseded toolchain's folder was last borrowed a day earlier
+            let dead_dir = dead.dir.clone();
+            for l in [dead, alive, spare] {
+                done(b, &mut p, l, "w");
+            }
+            let mut old = read_meta(b, &dead_dir);
+            old.last_used -= DAY;
+            write_meta(b, &dead_dir, &old).unwrap();
+            let mut reg = Register::open(b, root.path()).unwrap();
+            reg.measure(b, std::time::Duration::from_secs(5));
+            let items = reg.items();
+            let ids = || items.iter().map(|i| i.id.as_str());
+            assert_eq!(
+                newest_toolchains(b, root.path(), ids()),
+                BTreeSet::from([new_hex.clone()])
+            );
+            // nothing runs or waits: no pin names a toolchain
+            let idle = forseti::disk::plan::PlanPins::default();
+            let folders = pool_folders(b, root.path(), ids(), &idle);
+            assert_eq!(
+                folders.dead,
+                BTreeSet::from([dead_id.clone()]),
+                "{folders:?}"
+            );
+            assert!(folders.kept.contains(&alive_id), "{folders:?}");
+            assert!(!folders.kept.contains(&dead_id), "{folders:?}");
+            // a quota that one removal meets: the dead folder goes, the live ones stay, though the dead one was worth more
+            let mut pol = policy();
+            pol.quota = Some(items.iter().map(|i| i.bytes).sum::<u64>() - 1);
+            let pass = forseti::disk::plan::Pass {
+                df: forseti::disk::plan::Df {
+                    total: 1000 * GB,
+                    avail: 900 * GB,
+                },
+                trash_pending: 0,
+                idle: true,
+                now: epoch_s() + 400 * DAY,
+            };
+            let pins = forseti::disk::plan::PlanPins {
+                queued: folders.kept.clone(),
+                dead: folders.dead.clone(),
+                ..Default::default()
+            };
+            let (plan, short) = crate::sync::guard::plan_pass_noted(&reg, &pol, &pass, &pins);
+            let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(planned, [dead_id.as_str()], "{plan:?}");
+            assert_eq!(short, None);
+            assert!(!planned.contains(&spare_id.as_str()));
+            // the guard's pass done, the stage's next run borrows its own folder, and it holds what was built
+            for e in &plan {
+                let rel = e.id.strip_prefix(ID_PREFIX).unwrap();
+                remove_beneath(b, root.path(), &Path::new(POOL).join(rel)).unwrap();
+            }
+            let again = staged(b, &mut p, &on(&new_hex), "w", "build");
+            assert_eq!((again.pick, again.borrow), (Pick::Stage, Borrow::Warm));
+            assert_eq!(again.id, alive_id);
         })
         .unwrap();
     }

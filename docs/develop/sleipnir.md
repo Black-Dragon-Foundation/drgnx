@@ -387,10 +387,12 @@ The moves on a running job that never throttle it (the job scheduler's "grow and
   the machine where the backfill head has its reserved start, what the head still needs then (`Head::of` takes the
   reservation and `forseti::budget_at` at its start; the grow is taken from that budget). `grow(job, budget, head)`
   decides; `apply` carries it out.
-- **Through the unit, never behind systemd.** `apply` sets the container's systemd scope (`set-property --runtime …
-  MemoryMax=`) and the container (`podman update --memory M --memory-swap M`, so still no swap), in the order that
-  keeps the scope at or above its container: scope first for a grow, container first for a shrink. No cgroup file is
-  written by sleipnir.
+- **Through the unit, never behind systemd.** `apply` sets the job's slice and the container's systemd scope
+  (`set-property --runtime … MemoryMax=`) and the container (`podman update --memory M --memory-swap M`, so still no
+  swap), in the order that keeps each at or above the one inside it (`resize::caps`): slice, scope, container for a
+  grow; container, scope, slice for a shrink. The slice has `MemoryMax` at the grant's cap from the launch
+  (`slices::job_props`), so a grow that left it would hold the grown job at its old cap. No cgroup file is written by
+  sleipnir.
 - **A shrink below use is refused.** `shrink(job, to)` refuses a cap under the container's use, and `apply` reads the
   use again just before a shrink and refuses it then too, never forcing the kernel to reclaim or kill.
 - **CPU weight.** `weights(running, waiting_p12)`: while P1–P2 jobs wait for CPU, the running P4–P5 job slices get
@@ -1146,8 +1148,12 @@ after 45 s without a frame (the hub pings every 10 s, and so does `serve`). Noth
 connections the runner has its folder and, with linger, the attempts still running in their own units. It is blocking
 and threaded (`serve::frame_loop`): one thread reads frames, the main loop handles them and ticks every 100 ms, and one
 writer thread (`serve::outbox`) writes the loop's frames from a bounded queue (1024 frames, a start value). The loop never
-waits on the link: a full queue (a hub that does not read) ends the link at once, and the attempts run on in their units.
-No async runtime. The platform is `Send + Sync` (its shared state behind a lock, each call's inputs owned), so a call can
+waits on the link: a full queue ends the link at once, and the attempts run on in their units. The fault names what
+filled the queue (frames by kind) and whether the writer was inside a write; it does not claim that the hub did not read
+(proof run 10j2: the hub's reader was current, and the logs of five builds filled the queue). The log pump is the one
+producer of many frames, so it keeps to a mark: while more than half the queue is held (`Backlog::above_mark`) it makes
+no pass, and the writer tells the loop (`Event::Drained`) when the queue is back at the mark. The attempts stay `dirty`
+meanwhile, so the next pass sends all that grew in one chunk for each, never one frame for each change. No async runtime. The platform is `Send + Sync` (its shared state behind a lock, each call's inputs owned), so a call can
 run on a worker thread. `serve` keeps its own log, `<root>/log/serve-<day>.jsonl` (the newest 7), with every line it
 says; its stderr (the hub's ssh session) gets only warnings, through the log's own worker. Each `ready` says when the
 machine was read for it (`sampled_ms`, the runner's clock); the hub keeps it on its own clock (less the skew), and
@@ -1276,8 +1282,12 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   folder is gone and adds unknown folders).
 - **Warm pool folders follow the toolchain.** The hub's pins carry `toolchain:sha256:<hex>` for each running or queued
   job (the key its pool folders are partitioned by: an image artifact's key, or a pulled image's platform digest). The
-  plan keeps the newest folder of a stage only for such a toolchain (`best_per_stage`); the folders of an image that no
-  job names any more are not pinned, and the quota takes them first.
+  plan keeps the newest folder of a stage only for such a toolchain, and for the toolchain each output's pool used last
+  (`pool_folders`: `best_per_stage` over both, the second read from the folders' own `last_used`, so an idle runner,
+  which names none, keeps what it built last). The folders of any other toolchain are dead: a new image has a new key and
+  no job borrows them again. They are `PlanPins::dead`, and every step of the plan takes them before any other item,
+  whatever their value; the live items keep the value order. A new image (a change of any file the image's artifact
+  lists, `test/container/*`) starts a cold pool by design.
 - **At the check interval** (`disk.check`, `check_interval`): `auto` checks every 60 s at or below `clean_below`,
   else in a quarter of the time the fill rate needs to reach it (60 s to 30 min); `every = S` every S seconds;
   `events` never on a timer. A timer pass runs `reconcile` (an unknown folder is reported, kept), `measure` for at most
@@ -1429,8 +1439,9 @@ the slot's update lock: the mirror's commit, then the overlay from the blob stor
 inputs ends the attempt `infra: setup`) and runs the job on the slot, or on `slot::private_copy` in
 `tree/` when it writes the tree; it records the slot's id in `attempt.json`. Then it writes `job.json` (the shared
 podman argv, `RunnerArgs::runner(prefix, hub id, slice)`, in the job's
-slice `drgnx-runner-work-<id>.slice`, which gets `MemoryHigh` at the grant's reservation plus a fifth (at most the cap)
-and `MemoryMax` at its cap, `slices::job_props`; job-exec reverts them at the job's end; no build tool's
+slice `drgnx-runner-work-<id>.slice`, which gets `MemoryMax` at its cap and no `MemoryHigh` (`infinity`),
+`slices::job_props`: a job is never throttled below its cap, where a job with anon memory only and no swap would stay for
+good (proof run 10j2); at its cap it ends by the kernel's OOM kill (`oom`, a larger requeue); job-exec reverts them at the job's end; no build tool's
 variable is set: a job's parallelism is `{jobs}` = `forseti::admit::jobs_for(cores, cap, unit_mib)` in its command, and
 the jobserver's tokens) and starts the unit `<prefix>-<id>-<attempt>` running `sleipnir job-exec` with
 `RuntimeMaxSec` = the timeout + 60 s (job-exec's own timeout writes the verdict first). The reservation passes to the
@@ -1461,7 +1472,12 @@ over its limit (16 MiB for the patch, 256 MiB for the outputs) is sent `kept`, w
 result is written as `infra: killed`. `cancel` writes `cancelled` and the kill reason, then kills the container, so
 job-exec writes the verdict, which `serve` reports as `Cancelled`.
 
-**The ladder** runs at every `ready` on the runner's slice tree: `tight` stops admissions; at `pressure` and
+**The ladder** runs at every `ready` on the runner's slice tree: `tight` stops admissions (an offer is refused with the
+typed reason `WaitReason::LadderStop`, which the hub holds off the runner like `NoRoom`; the runner's `room` frame, sent
+once after the `ready` where the stop is over, releases it; the hub's health canary is never refused for it). The
+stop needs the pressure AND a short memory (`MemAvailable` under the floor plus `TIGHT_HEADROOM_MIB`): a high pressure
+with plenty of memory leaves the level at `tight` or above but does not stop admissions, so one job of ours that stalls
+on its own cap no longer stops a machine with 25 GB available (proof run 10j2). At `pressure` and
 `danger` the scheduler holding the most memory (`forseti::ladder_acts`: every scheduler, ours included, counted by
 Σ `max(reserve, current)`) evicts (dedicated) or kills our newest (workstation), writing `evicted` or `infra: killed` before it kills the container. On a dedicated
 runner it pauses the lowest-priority long builds at `pressure` and lets them go on below it; a paused or evicted job

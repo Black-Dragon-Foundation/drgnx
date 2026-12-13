@@ -1085,7 +1085,7 @@ fn fleet_a_thrashing_job_ends_as_infra_thrash() {
     let j = job_dir(b);
     slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
     let slice = slices::job_slice(ROOT, "k1").unwrap();
-    slices::set(b, &slice, &slices::job_props(128, 128)).unwrap();
+    slices::set(b, &slice, &slices::job_props(128)).unwrap();
     // the cache file is on the runner's disk (its `/tmp` is a tmpfs, whose pages cannot be reclaimed): the job rewrites
     // a 512 MiB file 16 MiB at a time, so its page cache climbs to the 128 MiB cap and the kernel reclaims to keep it
     // there; two seconds between writes keep the forks, and so the CPU, well under 2 % of a core

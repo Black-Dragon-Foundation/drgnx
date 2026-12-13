@@ -681,7 +681,8 @@ impl Queue {
                 }
                 // it has no room for this job now: the job waits for memory to be freed there (a job's end, a new link),
                 // never for a tick or a loop of offers (proof run 10i: 90 offers in a minute, up to 10 a second)
-                if let Some(held @ WaitReason::NoRoom { .. }) = &reason
+                // (its memory ladder stops admissions: the same, until its `room` frame says the stop is over)
+                if let Some(held @ (WaitReason::NoRoom { .. } | WaitReason::LadderStop)) = &reason
                     && current
                     && !is_canary(&job)
                     && let Some(rr) = st.runners.get_mut(runner)

@@ -202,6 +202,7 @@ fn a_ready_says_when_its_values_were_read() {
     .unwrap();
 }
 
+mod backlog;
 mod wire;
 
 /// A link the hub does not read: each write waits until the test lets the link go (drops its end of GATE), and says

@@ -262,6 +262,7 @@ impl World {
             active: self.active.clone(),
             queued: self.queued.clone(),
             user: self.user.clone(),
+            ..Default::default()
         }
     }
 
