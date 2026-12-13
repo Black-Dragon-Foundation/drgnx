@@ -36,37 +36,6 @@ fn sandbox_home_is_not_real_home() {
     .unwrap();
 }
 
-/// A test never sees the outer repository: a `GIT_*` variable of the process that runs the tests (a job's `GIT_DIR`, a
-/// hook's `GIT_INDEX_FILE`) reaches every child a test starts, so the sandbox takes them out for its length and gives them
-/// back (the proof run of 2026-12-13: 375 tests' own `git init` wrote into the job's read-only `GIT_DIR`).
-#[test]
-fn the_sandbox_hides_the_outer_repository_from_children() {
-    // SAFETY: the test's first lines, before it starts a thread; nextest runs each test in its own process
-    unsafe {
-        std::env::set_var("GIT_DIR", "/outer/gitdir");
-        std::env::set_var("GIT_WORK_TREE", "/outer/work");
-        std::env::set_var("GIT_NO_LAZY_FETCH", "1");
-    }
-    {
-        let _sb = raun::Sandbox::new();
-        // the environment a child of the test inherits
-        let git: Vec<String> = std::env::vars_os()
-            .map(|(k, _)| k.to_string_lossy().into_owned())
-            .filter(|k| k.starts_with("GIT_"))
-            .collect();
-        assert!(git.is_empty(), "children would inherit {git:?}");
-    }
-    assert_eq!(
-        std::env::var_os("GIT_DIR").as_deref(),
-        Some(std::ffi::OsStr::new("/outer/gitdir")),
-        "given back at the sandbox's end"
-    );
-    assert_eq!(
-        std::env::var_os("GIT_NO_LAZY_FETCH").as_deref(),
-        Some(std::ffi::OsStr::new("1"))
-    );
-}
-
 #[test]
 fn virtual_clock_advances_timers() {
     let sb = raun::Sandbox::new();
@@ -108,7 +77,9 @@ fn a_test_child_talks_on_stdout_and_goes_with_its_group() {
         std::path::Path::new("/bin/sh"),
         &[
             OsStr::new("-c"),
-            OsStr::new("echo READY; echo $MARK; echo ${HOME-unset}; sleep 60 & wait"),
+            OsStr::new(
+                "echo READY; echo $MARK; echo ${HOME-unset}; echo ${GIT_DIR-unset}; sleep 60 & wait",
+            ),
         ],
         &[("MARK", OsStr::new("given"))],
     )
@@ -120,6 +91,13 @@ fn a_test_child_talks_on_stdout_and_goes_with_its_group() {
         child.read_line().unwrap(),
         "unset\n",
         "HOME is not passed on"
+    );
+    // nor is a repository variable of the process that runs the tests (a job's `GIT_DIR`): a child through draugr gets
+    // only the environment it is given, so it never sees the outer repository
+    assert_eq!(
+        child.read_line().unwrap(),
+        "unset\n",
+        "GIT_DIR is not passed on"
     );
     let pid = child.pid();
     assert!(draugr::alive(pid));

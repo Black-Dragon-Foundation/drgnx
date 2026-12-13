@@ -16,9 +16,6 @@ fn saves_the_session() {
 
 - `Sandbox::new` makes a temp HOME, points every `stig` directory under it with the `test` profile, and installs a
   virtual clock (`sb.clock()`, `sb.advance(d)`). Dropping it removes the HOME and puts things back.
-- `Sandbox::new` also takes every `GIT_*` variable out of the process's environment until the sandbox drops: git reads
-  `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the rest from the environment, a test's child inherits them, and a
-  test must never see (or write into) the repository of whoever runs it.
 - A test's child process (a compositor to talk to) is started with `raun::proc::TestChild::start(program, args, env)`:
   through `draugr`, with exactly the environment the test gives, its stdout read by `read_line()` (or handed on with `take_stdout()` to a reader of the test's own), and its whole group
   ended and reaped when the value drops.
