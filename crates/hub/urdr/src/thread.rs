@@ -135,8 +135,8 @@ enum ReadMsg {
     Stop,
 }
 
-/// The store's read lane: threads that each own a read-only connection of the file, so a read never waits for a request or
-/// a commit of the owner thread (WAL readers and the writer do not block each other). The owner thread ends them.
+/// The store's read lane: threads that each own a connection of the file that only reads, so a read never waits for a
+/// request or a commit of the owner thread (WAL readers and the writer do not block each other). The owner thread ends them.
 struct Readers {
     tx: std::sync::mpsc::Sender<ReadMsg>,
     threads: Vec<std::thread::JoinHandle<()>>,
@@ -149,7 +149,9 @@ impl Readers {
         let rx = Arc::new(Mutex::new(rx));
         let mut threads = Vec::new();
         for _ in 0..READERS {
-            let conn = crate::open::open_readonly(path)?;
+            // not `mode=ro`: a caller of `read` that writes (none is known) still works, as it did on the owner connection;
+            // [`Handle::submit_read`] logs it
+            let conn = crate::open::open_maintenance(path)?;
             let rx = rx.clone();
             let thread = saman::spawn_thread("urdr-read", move |b| {
                 loop {
@@ -595,7 +597,7 @@ impl Handle {
         let at = std::panic::Location::caller();
         async move {
             match (&self.reads, self.pooled) {
-                (Some(reads), true) => self.submit_read(reads, f).await,
+                (Some(reads), true) => self.submit_read(at, reads, f).await,
                 _ => self.submit(at, f, false, None, None).await,
             }
         }
@@ -604,6 +606,7 @@ impl Handle {
     /// [`read`](Self::read) on the read lane READS.
     async fn submit_read<R: Send + 'static>(
         &self,
+        at: &'static std::panic::Location<'static>,
         reads: &std::sync::mpsc::Sender<ReadMsg>,
         f: impl FnOnce(&Connection) -> Result<R> + Send + 'static,
     ) -> Result<R> {
@@ -622,7 +625,15 @@ impl Handle {
         let (reply, answer) = oneshot::channel();
         let run = Box::new(move |conn: &Connection| {
             let _room = room;
+            let changes = conn.total_changes();
             let out = catch_unwind(AssertUnwindSafe(|| f(conn)));
+            if conn.total_changes() != changes {
+                // such a request is a write: it takes the write lock beside the owner thread's, unordered with its writes
+                tracing::warn!(
+                    at = %format!("{}:{}", at.file(), at.line()),
+                    "a read wrote: it belongs on `write`"
+                );
+            }
             saman::delivered(
                 reply.send(out.unwrap_or(Err(Error::Panicked))),
                 "urdr read reply",
