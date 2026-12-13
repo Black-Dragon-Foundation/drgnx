@@ -9,6 +9,7 @@ pub mod clean;
 pub mod editor;
 pub mod host;
 pub mod last;
+pub mod links;
 pub mod manifest;
 pub mod plan;
 pub mod stage;
@@ -863,6 +864,29 @@ fn finish(
             host.say(&format!(
                 "WARNING: the editor's desktop entry and icons were not written: {e}"
             ));
+        }
+    }
+    // the user's commands (`ratatoskr`, `drgnx`) are links in their bin folder to the install's stable paths
+    match links::ensure(b, env, layout) {
+        Ok(report) => {
+            if !report.made.is_empty() {
+                host.say(&format!(
+                    "  your commands: {} link(s) made in {}",
+                    report.made.len(),
+                    report
+                        .dir
+                        .as_deref()
+                        .map_or_else(String::new, |d| d.display().to_string())
+                ));
+            }
+            for line in report.warnings() {
+                warnings += 1;
+                host.say(&line);
+            }
+        }
+        Err(e) => {
+            warnings += 1;
+            host.say(&format!("WARNING: your command links were not made: {e}"));
         }
     }
     if args.runners == RunnersMode::Now {

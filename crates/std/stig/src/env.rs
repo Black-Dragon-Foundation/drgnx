@@ -90,6 +90,24 @@ impl Env {
         self.absolute(which.var())
     }
 
+    /// The user's own command folder: `XDG_BIN_HOME` when it is absolute, else `<home>/.local/bin` (the XDG base-directory
+    /// text names no variable for it; this is the folder every user-level installer shares). None with no home.
+    pub fn bin_home(&self) -> Option<std::path::PathBuf> {
+        match self.absolute("XDG_BIN_HOME") {
+            Some(d) => Some(std::path::PathBuf::from(d)),
+            None => self
+                .home()
+                .filter(|h| h.starts_with('/'))
+                .map(|h| std::path::Path::new(h).join(".local").join("bin")),
+        }
+    }
+
+    /// Whether DIR is one of the folders of this environment's `PATH`.
+    pub fn on_path(&self, dir: &std::path::Path) -> bool {
+        self.get("PATH")
+            .is_some_and(|p| std::env::split_paths(p).any(|d| d == dir))
+    }
+
     /// What a child that talks to the user's systemd (`systemctl --user`, rootless podman) needs and this environment
     /// lacks: systemd's runtime folder `/run/user/UID` as `XDG_RUNTIME_DIR`, and its bus as `DBUS_SESSION_BUS_ADDRESS`,
     /// each only where EXISTS finds it. A login without a PAM session (Tailscale's SSH) gives neither. What is set stays.
