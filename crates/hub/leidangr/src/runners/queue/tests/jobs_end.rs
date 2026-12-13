@@ -276,6 +276,45 @@ fn a_stage_end_keeps_its_cache_hits() {
     .unwrap();
 }
 
+// [D] pure (the proof run of 2026-12-13: `jobs why` showed no `outputs:` line for any proof job, though each runner's
+// result named one): the lend fact of a runner's `finished` frame is the job's own record, kept in the transaction of the
+// attempt's end, so `jobs why` of an ended job names the folders its attempt got after the attempts' map forgot it
+#[test]
+fn jobs_why_of_an_ended_job_names_the_folders_its_runner_lent_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = fetch_on_r1(&q);
+            frame(
+                &q,
+                "r1",
+                Frame::Finished {
+                    r,
+                    result: json!({
+                        "verdict": "Pass",
+                        "lend": {"outcome": "lent", "folders": [
+                            {"output": "target", "folder": "o5", "warm": false, "pick": "new"}]},
+                    }),
+                },
+                102,
+            );
+            let job = stored(&q, &fetch_id()).await;
+            assert!(job.phase.ended().is_some(), "it ended");
+            assert!(
+                q.core(|st| st.attempts.of(&fetch_id()).is_empty()),
+                "its attempt is forgotten"
+            );
+            let lines = q.wait_lines_on_owner(&fetch_id(), 200);
+            assert!(
+                lines.contains(&"attempt 1 outputs: target o5 (cold; a new folder)".to_string()),
+                "{lines:?}"
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (D1): a runner's red with no step in its result (an older runner) still has a failure, from the verdict; a
 // red whose rows name failing tests says tests
 #[test]

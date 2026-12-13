@@ -417,6 +417,10 @@ pub struct Job {
     /// count, so a job never runs on after it.
     #[serde(default)]
     pub evictions: u32,
+    /// What each attempt's runner said it did for the job's outputs, by attempt number ([`Event::Lent`]): the fact `jobs why`
+    /// shows. Kept with the job, in the transaction of the attempt's end, so it outlives the attempt's own record.
+    #[serde(default)]
+    pub lends: Vec<(u32, serde_json::Value)>,
     pub attempt: u32,
     pub phase: Phase,
 }
