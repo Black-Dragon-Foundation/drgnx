@@ -1296,7 +1296,8 @@ async fn hold_store(db: &urdr::Handle) {
     };
     let (held, holding) = tokio::sync::oneshot::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
-    let h = db.clone();
+    // the hold is the owner thread's own job (a read on a reader thread would hold none)
+    let h = db.on_owner();
     crate::clock::spawn("server:hold-store", async move {
         annall::done(
             h.read(move |_| {

@@ -1371,8 +1371,12 @@ mod lane_tests {
                         .await
                 }
                 // the WAL passes its soft size: a checkpoint is asked of the held sync thread
+                // each warm-up write is bounded too: a write held by the flush fails the test here
                 for _ in 0..6 {
-                    big(&h).await.unwrap();
+                    stund::real::timeout(ANSWER, big(&h))
+                        .await
+                        .expect("a write waited for the held flush")
+                        .unwrap();
                 }
                 let more = stund::real::timeout(ANSWER, big(&h)).await;
                 let read = stund::real::timeout(
@@ -1442,6 +1446,8 @@ mod pressure_tests {
                 ..Limits::DEFAULT
             };
             let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            // the owner thread's own queue is what these tests judge: a read on a reader thread never queues there
+            let h = h.on_owner();
             saman::block_on_current(async {
                 let rx = h.pressure_watch();
                 h.read(|_| Ok(())).await.unwrap();
@@ -1483,6 +1489,7 @@ mod pressure_tests {
                 ..Limits::DEFAULT
             };
             let (store, h) = Store::spawn_with(b, spec(dir.path()), slow).unwrap();
+            let h = h.on_owner();
             saman::block_on_current(async {
                 h.observe(Event::JudgeBy(Limits::never_moved()))
                     .await
@@ -1523,6 +1530,7 @@ mod pressure_tests {
                 .to_string_lossy()
                 .into_owned();
             let id = straumr::StoreId::from(format!("store-pressure/{folder}/p.db").as_str());
+            let h = h.on_owner();
             saman::block_on_current(async {
                 h.publish_pressure(&bus);
                 h.publish_pressure(&bus);
@@ -1565,6 +1573,7 @@ mod pressure_tests {
                 ..Limits::DEFAULT
             };
             let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            let h = h.on_owner();
             saman::block_on_current(async {
                 h.read(|_| Ok(())).await.unwrap();
                 assert_eq!(h.pressure().pressure, Pressure::Normal);
@@ -1591,6 +1600,7 @@ mod pressure_tests {
                 ..Limits::DEFAULT
             };
             let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            let h = h.on_owner();
             saman::block_on_current(async {
                 let bg = h.background();
                 // one request holds the thread; two more wait behind it on the background lane

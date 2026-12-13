@@ -315,13 +315,14 @@ fn a_store_thread_past_its_budget_makes_one_dump() {
             let (held, holding) = std::sync::mpsc::channel::<()>();
             let (release, released) = std::sync::mpsc::channel::<()>();
             let job = saman::spawn("control-test", async move {
-                h.read(move |_| {
-                    saman::delivered(held.send(()), "test: the request started");
-                    // a held request is the stall under test: the wait takes no token
-                    saman::recv_held(&released).expect("the test releases the request");
-                    Ok(())
-                })
-                .await
+                h.on_owner()
+                    .read(move |_| {
+                        saman::delivered(held.send(()), "test: the request started");
+                        // a held request is the stall under test: the wait takes no token
+                        saman::recv_held(&released).expect("the test releases the request");
+                        Ok(())
+                    })
+                    .await
             });
             saman::spawn_blocking("control-test", move |b| saman::recv(b, &holding).unwrap())
                 .await
