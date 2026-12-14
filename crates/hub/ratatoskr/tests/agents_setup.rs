@@ -604,6 +604,68 @@ fn the_doctor_says_whether_the_kit_is_current() {
     .unwrap();
 }
 
+/// The tier the user set on drgnx's entry (`--tier full` shows every tool, the default `process` fewer) is theirs: a
+/// rewrite for another reason (a moved binary) keeps it, a kit with the tier is current, and an entry with none gets none.
+#[test]
+fn a_rewrite_keeps_the_tier_the_user_set_on_the_entry() {
+    saman::entry(|b| {
+        for (kind, file, key) in [
+            (Kind::Claude, ".mcp.json", "mcpServers"),
+            (Kind::Opencode, "opencode.json", "mcp"),
+            (Kind::Zed, ".zed/settings.json", "context_servers"),
+        ] {
+            let p = place(b);
+            let s = project(&p, kind, BIN);
+            // the entry as the setup writes it, from the old binary, with the user's tier added
+            let args = |tier: Option<&str>| {
+                let mut a = vec!["mcp-bridge", "--outside", "--kind", kind.name()];
+                a.extend(tier.into_iter().flat_map(|t| ["--tier", t]));
+                a
+            };
+            let entry = |bin: &str, tier: Option<&str>| match kind {
+                Kind::Claude => json!({"command": bin, "args": args(tier)}),
+                Kind::Opencode => {
+                    let mut c = vec![bin];
+                    c.extend(args(tier));
+                    json!({"type": "local", "command": c, "enabled": true})
+                }
+                Kind::Zed => json!({"source": "custom", "command": bin, "args": args(tier)}),
+            };
+            let path = p.proj.join(file);
+            for tier in [Some("full"), Some("core"), None] {
+                write(
+                    b,
+                    &path,
+                    &json!({key: {"drgnx": entry("/old/bin/ratatoskr", tier)}}).to_string(),
+                );
+                let shown = setup::render(&setup::plan(b, &s).unwrap());
+                assert!(
+                    shown.contains("update the MCP server drgnx"),
+                    "{kind:?}: the moved binary is out of date: {shown}"
+                );
+                run(b, &s);
+                assert_eq!(
+                    json_of(b, &path)[key]["drgnx"],
+                    entry(BIN, tier),
+                    "{kind:?} keeps tier {tier:?}"
+                );
+            }
+            // an entry with the tier and the right binary is current
+            write(
+                b,
+                &path,
+                &json!({key: {"drgnx": entry(BIN, Some("full"))}}).to_string(),
+            );
+            let shown = setup::render(&setup::plan(b, &s).unwrap());
+            assert!(
+                !shown.contains("MCP server"),
+                "{kind:?}: a tier is not drift: {shown}"
+            );
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_file_that_does_not_read_stops_the_setup_before_anything_is_written() {
     saman::entry(|b| {

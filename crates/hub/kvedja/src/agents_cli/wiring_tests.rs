@@ -230,3 +230,53 @@ fn a_session_start_gets_the_brief_and_a_prompt_gets_a_recall() {
     })
     .unwrap();
 }
+
+// [D] files in a temp dir: the setup writes the install's stable path, never the path of the version that runs it
+// (`ratatoskr update` deletes old versions), and `--check` calls an entry with a version's path out of date.
+#[test]
+fn setup_writes_the_stable_path_and_check_calls_a_versioned_one_out_of_date() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let data = dir.path().join("data");
+        eitri::fs::create_dir_all(b, &home).unwrap();
+        let env = Env::new(
+            &[
+                (stig::HOME_VAR, home.to_str().unwrap()),
+                ("DRGNX_DATA_DIR", data.to_str().unwrap()),
+            ],
+            1000,
+        );
+        let stable = crate::update::links::layout_of(&env).stable();
+        let versioned = data.join("versions/abc-1/bin/ratatoskr");
+        let servers = home.join(".claude.json");
+        let old = json!({"mcpServers": {"drgnx": {"command": versioned,
+            "args": ["mcp-bridge", "--outside", "--kind", "claude"]}}});
+        eitri::fs::write(b, &servers, old.to_string()).unwrap();
+        assert_eq!(
+            run_setup(b, &env, Kind::Claude, None, true, false, false),
+            1,
+            "an entry with a version's path is out of date"
+        );
+        assert_eq!(
+            run_setup(b, &env, Kind::Claude, None, false, false, true),
+            0
+        );
+        let written: Value =
+            serde_json::from_str(&eitri::fs::read_to_string(b, &servers).unwrap()).unwrap();
+        assert_eq!(written["mcpServers"]["drgnx"]["command"], json!(stable));
+        let settings = eitri::fs::read_to_string(b, home.join(".claude/settings.json")).unwrap();
+        let versions = data.join("versions").display().to_string();
+        assert!(!settings.contains(&versions), "{settings}");
+        assert!(
+            settings.contains(&format!("{} agents hook", stable.display())),
+            "{settings}"
+        );
+        assert_eq!(
+            run_setup(b, &env, Kind::Claude, None, true, false, false),
+            0,
+            "the written kit is current"
+        );
+    })
+    .unwrap();
+}
