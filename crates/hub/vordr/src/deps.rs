@@ -34,6 +34,11 @@ pub(crate) fn artifact_name(preset: &str) -> String {
     format!("deps-{preset}")
 }
 
+/// Whether NAME is the resolving fetch artifact of PRESET (it writes the lock, so no list made from the lock can be its).
+pub fn is_resolving_fetch(name: &str, preset: &str) -> bool {
+    name == resolve_name(preset)
+}
+
 /// The name of the resolving fetch artifact of PRESET: the one a stage that writes the preset's lock file uses.
 fn resolve_name(preset: &str) -> String {
     format!("deps-{preset}-resolve")

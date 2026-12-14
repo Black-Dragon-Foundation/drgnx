@@ -178,10 +178,12 @@ pub fn defaults_kind(k: ItemKind) -> KindPolicy {
 }
 
 /// The kind that stands for K's budget class: a job folder, a slot and a build dir share the `work` budget, held
-/// under `JobFolder`; every other kind is its own class.
+/// under `JobFolder`; the blob store shares the `artifact` budget (its bytes are the artifacts' files that two copies or
+/// more hold, so the class budget binds and the plan evicts the copies); every other kind is its own class.
 pub fn class_of(k: ItemKind) -> ItemKind {
     match k {
         ItemKind::Slot | ItemKind::BuildDir => ItemKind::JobFolder,
+        ItemKind::Blobs => ItemKind::Artifact,
         other => other,
     }
 }

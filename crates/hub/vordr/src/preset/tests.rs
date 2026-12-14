@@ -418,6 +418,65 @@ pinned = "integrity"
     }
 }
 
+/// [D] pure: `[fetch.list]` reads every key, refuses an unknown one and a missing word, and the cargo preset declares the
+/// crates.io list with its own `steps` after it (the unpack, with no network)
+#[test]
+fn a_fetch_list_parses_and_the_cargo_preset_has_one() {
+    let text = r#"
+[fetch]
+shape = "vendor"
+[fetch.list]
+files = ["Cargo.lock", "**/Cargo.lock"]
+array = "package"
+name = "name"
+version = "version"
+source = "source"
+registry = "registry+https://example.org/index"
+checksum = "checksum"
+line = "https://dl/{name}-{version} {checksum} {name}-{version}.crate"
+"#;
+    let l = parse(text, "p.toml", "p")
+        .unwrap()
+        .fetch
+        .and_then(|f| f.list)
+        .expect("a list");
+    assert_eq!(l.files, ["Cargo.lock", "**/Cargo.lock"]);
+    assert_eq!((l.array.as_str(), l.name.as_str()), ("package", "name"));
+    assert_eq!(l.registry, "registry+https://example.org/index");
+    assert_eq!(l.checksum, "checksum");
+    assert!(l.line.contains("{checksum}"));
+    for (bad, word) in [
+        ("bogus = 1", "bogus"),
+        (
+            "files = [\"a\"]\narray = \"p\"\nname = \"n\"\nversion = \"v\"\nsource = \"s\"\nregistry = \"r\"\nchecksum = \"c\"",
+            "line",
+        ),
+    ] {
+        let e = parse(
+            &format!("[fetch]\nshape = \"vendor\"\n[fetch.list]\n{bad}\n"),
+            "p.toml",
+            "p",
+        )
+        .unwrap_err();
+        assert!(e.iter().any(|e| e.msg.contains(word)), "{bad}: {e:?}");
+    }
+    let c = builtin("cargo").unwrap().fetch.unwrap();
+    let l = c.list.expect("the cargo preset has a [fetch.list]");
+    assert!(l.line.contains("static.crates.io"), "{}", l.line);
+    assert!(
+        l.registry
+            .starts_with("registry+https://github.com/rust-lang/crates.io-index")
+    );
+    // the unpack runs after the download and needs no network: its steps do not call cargo's resolver
+    assert!(
+        c.steps
+            .iter()
+            .all(|s| !s.join(" ").contains("cargo vendor")),
+        "{:?}",
+        c.steps
+    );
+}
+
 /// [D] pure: every built-in preset that fetches has its `[fetch]` table, with a shape, hosts (but `files`, whose list
 /// names them) and steps (but `files`), and no preset without one is among them
 #[test]
@@ -451,8 +510,9 @@ fn the_builtin_presets_that_fetch_say_how() {
     }
 }
 
-/// [D] pure: the cargo preset's fetch is the vendor shape, `cargo vendor --locked --versioned-dirs`, with the two crates.io
-/// hosts, and its stages set `CARGO_NET_OFFLINE`; go's vendors with `GOFLAGS=-mod=vendor` and no proxy
+/// [D] pure: the cargo preset's fetch is the vendor shape with the two crates.io hosts: the runner downloads the crates of
+/// the lock (`[fetch.list]`), the `steps` unpack them offline (`tar`, and the checksum files), and only the resolving
+/// fetch runs `cargo vendor`; its stages set `CARGO_NET_OFFLINE`; go's vendors with `GOFLAGS=-mod=vendor` and no proxy
 #[test]
 fn cargo_and_go_fetch_as_the_spec_says() {
     let c = builtin("cargo").unwrap().fetch.unwrap();
@@ -465,9 +525,26 @@ fn cargo_and_go_fetch_as_the_spec_says() {
         .collect::<Vec<_>>()
         .join(" ; ");
     assert!(
-        line.contains("cargo vendor --locked --versioned-dirs"),
+        line.contains("tar")
+            && line.contains(".cargo-checksum.json")
+            && line.contains("vendor-config.toml"),
         "{line}"
     );
+    assert!(
+        !line.contains("cargo vendor"),
+        "the unpack needs no resolver and no network: {line}"
+    );
+    let resolve = c
+        .resolve_steps
+        .iter()
+        .map(|s| s.join(" "))
+        .collect::<Vec<_>>()
+        .join(" ; ");
+    assert!(
+        resolve.contains("cargo vendor --versioned-dirs"),
+        "{resolve}"
+    );
+    assert!(!resolve.contains("--locked"), "{resolve}");
     assert!(
         c.use_env
             .iter()

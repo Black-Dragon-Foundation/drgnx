@@ -864,9 +864,18 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   artifact stays whole, not shared. The store is one `Blobs` item of the register (id `blobs`): sized by its walk,
   pinned, `Style::Never`, never removed by age or budget. A blob goes only by the removal event: `guard::empty` of an
   `Artifact` item, and the guard's restart, call `sweep`, which removes each store entry with link count 1 (a part
-  that an artifact file holds has count 2, so a sweep never breaks a commit in progress). The size walk of an
-  `Artifact` item (`eitri::tree_blocks_unshared`) leaves out a file with another name, so a shared file is counted
-  once, under the store.
+  that an artifact file holds has count 2, so a sweep never breaks a commit in progress). Each byte is sized once, at the
+  holder that its removal frees (`eitri::tree_blocks_links`): an `Artifact` item counts the files with link count 1 or
+  2 (a copy alone, or a copy and its blob), the `Blobs` item counts the others (link count 3 and up: two copies or more;
+  and a blob no copy holds). So a copy's size is what its eviction frees, and `class_of(Blobs)` is `Artifact`: the
+  store's bytes count in the artifact class budget, and the plan evicts the copies (it never names the store).
+- **The download asks the store first** (`artifact::files::fetch_with_store`, `blobs::find`): a line of the list whose
+  SHA-256 the store holds (a blob of that name whose bytes hash to it) is a hard link of the blob and makes no request;
+  the others are downloaded. A fetch whose preset has `[fetch.list]` has the hub's list in `derived.fetch.list` (made by
+  `vordr::list::list_text` from the frozen tree's lock files, a field of `FetchKeep`): the runner writes it to the
+  attempt's `download-list` file and runs `sleipnir files-fetch --list-file F --store ROOT … -- COMMAND`, where COMMAND
+  is the container's `podman run` of the fetch's `steps`. The download runs through a proxy of its own; when it has
+  passed, the process becomes COMMAND (`draugr::exec`), which has no network. The resolving fetch has no list.
 - **An image artifact is one item**: its folder holds `image.json`, and its podman image is a part of the item
   (`Register::image_of`), removed with it. Its digest is `sha256:<image id>`. Register version 3 made the change: a
   version 2 register is stepped forward at its first open (a `fetch`'s gate and author items fold into one `any` item,

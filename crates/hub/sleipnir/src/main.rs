@@ -7,7 +7,9 @@
 //! sleipnir job-exec <attempt folder>          runs the folder's job.json, writes its result.json
 //! sleipnir job-helper --dir D [--hub-allow F] the attempt's keys, proxy and disk watch, until stdin ends
 //! sleipnir files-fetch --src D --out D --pin GLOB... --host H... [--reached F] [--refused F]
-//!                                             a `files` fetch: the lists the pins name, downloaded through its own proxy
+//!                      [--list-file F] [--store DIR] [-- COMMAND...]
+//!                                             a `files` fetch: the lists the pins name (or the list file), downloaded
+//!                                             through its own proxy, the store first; then COMMAND in its place
 //! sleipnir bench --root DIR --image DIGEST    this runner's speed, as JSON on stdout
 //! sleipnir tools --root DIR PIN...            a Mac: the project's toolchains (`rust@1.95`) into DIR by `mise`
 //! sleipnir git-receive --root ROOT REPO       the hub's `git push --receive-pack`: receive-pack on a mirror, hardened
@@ -23,7 +25,8 @@ const USAGE: &str = "usage: sleipnir serve --root DIR --prefix P --hub-id H --pr
                      sleipnir job-exec <attempt folder>\n       \
                      sleipnir watchdog --provider aws|gcp --idle S --lifetime S --unattended S --root DIR --dir DIR\n       \
                      sleipnir job-helper --dir D [--hub-allow FILE]\n       \
-                     sleipnir files-fetch --src D --out D --pin GLOB... --host H... [--reached F] [--refused F]\n       \
+                     sleipnir files-fetch --src D --out D --pin GLOB... --host H... [--reached F] [--refused F] \
+                     [--list-file F] [--store DIR] [-- COMMAND...]\n       \
                      sleipnir bench --root DIR --image DIGEST\n       \
                      sleipnir tools --root DIR PIN...\n       \
                      sleipnir setup io --root DIR\n       \
@@ -107,7 +110,13 @@ fn run(b: &saman::Blocking, args: Vec<String>) -> ExitCode {
 #[cfg(feature = "runner")]
 fn files_fetch(b: &saman::Blocking, args: &[&str]) -> ExitCode {
     let (mut src, mut out, mut reached, mut refused) = (None, None, None, None);
+    let (mut list_file, mut store) = (None, None);
     let (mut pins, mut hosts) = (vec![], vec![]);
+    // what follows `--` runs in this process's place when the download ended well (the fetch's offline steps)
+    let (args, then) = match args.iter().position(|a| *a == "--") {
+        Some(i) => (&args[..i], &args[i + 1..]),
+        None => (args, &args[..0]),
+    };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let Some(value) = it.next() else {
@@ -119,6 +128,8 @@ fn files_fetch(b: &saman::Blocking, args: &[&str]) -> ExitCode {
             "--out" => out = Some(std::path::PathBuf::from(value)),
             "--reached" => reached = Some(std::path::PathBuf::from(value)),
             "--refused" => refused = Some(std::path::PathBuf::from(value)),
+            "--list-file" => list_file = Some(std::path::PathBuf::from(value)),
+            "--store" => store = Some(std::path::PathBuf::from(value)),
             "--pin" => pins.push(value.to_string()),
             "--host" => hosts.push(value.to_string()),
             other => {
@@ -131,9 +142,23 @@ fn files_fetch(b: &saman::Blocking, args: &[&str]) -> ExitCode {
         annall::eline!("sleipnir files-fetch: --src and --out are needed\n{USAGE}");
         return ExitCode::from(2);
     };
+    // the list the hub made, kept in a file of the attempt: it is the job's list and no pin is read
+    let list = match list_file
+        .as_deref()
+        .map(|p| eitri::read_string(b, p, 64 << 20))
+    {
+        Some(Ok(text)) => Some(text),
+        Some(Err(e)) => {
+            annall::eline!("sleipnir files-fetch: the list file: {e}");
+            return ExitCode::from(1);
+        }
+        None => None,
+    };
     let job = sleipnir::artifact::files::Job {
         src: &src,
         pins: &pins,
+        list: list.as_deref(),
+        store: store.as_deref(),
         out: &out,
         hosts: &hosts,
         reached: reached.as_deref(),
@@ -144,6 +169,25 @@ fn files_fetch(b: &saman::Blocking, args: &[&str]) -> ExitCode {
         Ok(r) => {
             for (name, size) in r.files {
                 annall::oline!("sleipnir files-fetch: {name} ({size} bytes)");
+            }
+            if let Some((program, rest)) = then.split_first() {
+                // the proxy of the download is gone; the steps run with no network, as this process's own command
+                let e = draugr::exec(&draugr::Spec {
+                    program: (*program).into(),
+                    args: rest.iter().map(|a| std::ffi::OsString::from(*a)).collect(),
+                    // this process's own environment, as stig reads it (the one reader): the job's, unchanged
+                    env: stig::Env::process()
+                        .vars
+                        .into_iter()
+                        .map(|(k, v)| (k.into(), v.into()))
+                        .collect(),
+                    cwd: None,
+                    stdin_null: false,
+                    pass_fds: vec![],
+                    new_session: false,
+                });
+                annall::eline!("sleipnir files-fetch: {program}: {e}");
+                return ExitCode::from(1);
             }
             ExitCode::SUCCESS
         }

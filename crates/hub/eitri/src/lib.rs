@@ -303,26 +303,24 @@ pub async fn tree_blocks_async(
     .await
 }
 
-/// [`tree_blocks`] that leaves out each regular file with more than one name (a hard link): its other owner counts it.
-/// The folders and the files with one name count as [`tree_blocks`] counts them.
-pub fn tree_blocks_unshared(
+/// Which regular files [`tree_blocks_links`] counts, by their link count (names). Folders and links always count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Links {
+    /// The files with at most this many names.
+    UpTo(u64),
+    /// The files with any number of names but this one.
+    Except(u64),
+}
+
+/// [`tree_blocks`] that counts a regular file only when its link count is in LINKS: the runner's content store sizes
+/// each shared file at the one holder that its removal frees.
+pub fn tree_blocks_links(
     _b: &Blocking,
     root: &Path,
     out_of_time: &dyn Fn() -> bool,
+    links: Links,
 ) -> io::Result<TreeSize> {
-    tree::tree_blocks_unshared(root, out_of_time)
-}
-
-/// [`tree_blocks_unshared`] for an async caller: OUT_OF_TIME goes to the blocking thread.
-pub async fn tree_blocks_unshared_async(
-    root: &Path,
-    out_of_time: impl Fn() -> bool + Send + 'static,
-) -> io::Result<TreeSize> {
-    let root = root.to_path_buf();
-    on_fs("eitri-tree-blocks-unshared", move |b| {
-        tree_blocks_unshared(b, &root, &out_of_time)
-    })
-    .await
+    tree::tree_blocks_links(root, out_of_time, links)
 }
 
 // ---- writes (the modules `write` and `tree`)

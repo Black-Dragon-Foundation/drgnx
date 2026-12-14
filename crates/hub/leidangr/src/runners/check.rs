@@ -647,6 +647,10 @@ fn artifact(
             pins: e.pins.clone(),
             tree: e.tree.clone(),
             config: e.config.clone(),
+            // the download list of the preset's `[fetch.list]`, made from the frozen tree's locks
+            list: jobpack::list_for(cx.found, name, cx.facts.listing, &|p| {
+                cx.facts.tree.text(b, p)
+            })?,
         });
     }
     spec.artifacts = tc
@@ -1254,11 +1258,17 @@ full = ["after", "unit", "perf"]
         stamp: &str,
         w: &[&str],
     ) -> villa::Result<Vec<Planned>> {
-        let tree = MapTree(BTreeMap::from([(
-            "src/a.c".to_string(),
-            b"int main(){}".to_vec(),
-        )]));
-        let listing = vec![("src/a.c".to_string(), "b1".to_string())];
+        // a lock with one registry package: a fetch of the cargo preset reads it for its download list
+        let lock = "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\n\
+                    source = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"abcd\"\n";
+        let tree = MapTree(BTreeMap::from([
+            ("src/a.c".to_string(), b"int main(){}".to_vec()),
+            ("Cargo.lock".to_string(), lock.as_bytes().to_vec()),
+        ]));
+        let listing = vec![
+            ("src/a.c".to_string(), "b1".to_string()),
+            ("Cargo.lock".to_string(), "b2".to_string()),
+        ];
         let facts = TreeFacts {
             tree_key: "tree-1",
             listing: &listing,
@@ -1295,11 +1305,17 @@ full = ["after", "unit", "perf"]
         image: &str,
         w: &[&str],
     ) -> villa::Result<Vec<Planned>> {
-        let tree = MapTree(BTreeMap::from([(
-            "src/a.c".to_string(),
-            b"int main(){}".to_vec(),
-        )]));
-        let listing = vec![("src/a.c".to_string(), "b1".to_string())];
+        // a lock with one registry package: a fetch of the cargo preset reads it for its download list
+        let lock = "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\n\
+                    source = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"abcd\"\n";
+        let tree = MapTree(BTreeMap::from([
+            ("src/a.c".to_string(), b"int main(){}".to_vec()),
+            ("Cargo.lock".to_string(), lock.as_bytes().to_vec()),
+        ]));
+        let listing = vec![
+            ("src/a.c".to_string(), "b1".to_string()),
+            ("Cargo.lock".to_string(), "b2".to_string()),
+        ];
         let facts = TreeFacts {
             tree_key: "tree-1",
             listing: &listing,

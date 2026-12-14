@@ -671,12 +671,19 @@ impl Register {
                 break;
             }
             let at = self.root.join(rel);
-            // a file of an artifact that the blob store links too is counted under the store, once, whichever item is
-            // walked first
-            let bytes = if kind == ItemKind::Artifact {
-                eitri::tree_blocks_unshared(b, &at, &|| false).map_or(0, |s| s.bytes)
-            } else {
-                blocks_bytes(b, &at)
+            // each byte is counted once, at the holder that its removal frees (disk budget, option B): a file that a copy
+            // and its blob alone hold (link count 2, or 1) is the copy's; a file of two copies or more (link count 3 and up)
+            // and a blob that no copy holds (link count 1) are the store's. A copy's size is what its removal frees.
+            let bytes = match kind {
+                ItemKind::Artifact => {
+                    eitri::tree_blocks_links(b, &at, &|| false, eitri::Links::UpTo(2))
+                        .map_or(0, |s| s.bytes)
+                }
+                ItemKind::Blobs => {
+                    eitri::tree_blocks_links(b, &at, &|| false, eitri::Links::Except(2))
+                        .map_or(0, |s| s.bytes)
+                }
+                _ => blocks_bytes(b, &at),
             };
             sized.push((id, bytes));
         }

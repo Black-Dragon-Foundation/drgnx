@@ -969,6 +969,7 @@ mod keep_tests {
                 pins: vec!["Cargo.lock".into(), "Cargo.toml".into()],
                 tree: vec!["src/lib.rs".into()],
                 config: vec![],
+                list: None,
             };
             let kept = keep_fetches_of(
                 frozen,

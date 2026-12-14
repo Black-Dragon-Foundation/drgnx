@@ -428,6 +428,27 @@ fn total_over_takes_kinds_over_their_share() {
     assert_eq!(got[0].rule, "disk.total");
 }
 
+/// [D] pure (disk budget, option B): the blob store's bytes count in the artifact class, so with `total` over the artifact
+/// copies go first, the cheapest first, although the store itself is never planned; before, the class held only the
+/// copies' own bytes and sat at its share, so the cheap cache went in the artifact's place.
+#[test]
+fn total_over_takes_artifact_copies_for_the_blob_bytes() {
+    let items = [
+        e("blobs", ItemKind::Blobs, 42_000, OLD, 0.1),
+        e("a1", ItemKind::Artifact, 5000, OLD, 1.0),
+        e("a2", ItemKind::Artifact, 5000, OLD, 500.0),
+        e("c1", ItemKind::Cache, 2000, OLD, 10.0),
+        e("o1", ItemKind::Output, 2000, OLD, 1000.0),
+    ];
+    let got = run(&pass(90, true), &items, &PlanPins::default(), &pol());
+    assert_eq!(
+        ids(&got),
+        ["a1", "a2"],
+        "56 GB against 50: the artifact class (52 GB with the store) is the one over its 10 GB share"
+    );
+    assert!(got.iter().all(|x| x.why == Why::Total));
+}
+
 /// [D] pure (spec §5.3 step 6): an item unused past its `max-age`, or past its `keep` once its owner ended it, goes at
 /// any free space; a `never` kind, an active item, a pinned item and a younger one stay.
 #[test]
