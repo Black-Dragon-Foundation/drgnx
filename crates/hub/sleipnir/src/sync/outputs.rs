@@ -1407,10 +1407,10 @@ mod tests {
     /// A folder for the job of STAGE on worktree WT, with a file built in it.
     fn staged(b: &saman::Blocking, p: &mut Pool, k: &PoolSlot, wt: &str, stage: &str) -> Lease {
         let (src, tree) = source(b, &[("a.rs", "1")]);
-        // `clippy` writes metadata; `build`, `nextest` and `doctest` build code alike; any other stage names no share
+        // `lint` writes metadata; `compile`, `suite` and `docs` write objects alike; any other stage names no share
         let share = match stage {
-            "clippy" => "metadata",
-            "build" | "nextest" | "doctest" => "code",
+            "lint" => "meta",
+            "compile" | "suite" | "docs" => "objects",
             _ => "",
         };
         let l = p
@@ -1427,10 +1427,9 @@ mod tests {
         l
     }
 
-    // [D] (the user, 2026-12-14: the jobs of the last day took another stage's folder in 60 of 140 borrows, and built cold
-    // in it: `build` 7 of 16, `conformance` 7 of 8) A stage with no folder of its own gets a new folder that starts as a
-    // copy of the closest free one (the one of its share first), and never the folder of another stage: that stage keeps
-    // its warm folder.
+    // [D] (the user, 2026-12-14: jobs took another stage's folder and built cold in it) A stage with no folder of its own
+    // gets a new folder that starts as a copy of the closest free one (the one of its share first), and never the folder
+    // of another stage: that stage keeps its warm folder.
     #[test]
     fn a_stage_without_a_folder_gets_a_copy_of_the_closest_one_never_the_folder_of_another_stage() {
         saman::entry(|b| {
@@ -1438,15 +1437,15 @@ mod tests {
             let mut p = pool(b, root.path(), 4);
             p.plain_seed = true;
             let k = key(Role::Author, None);
-            let clippy = staged(b, &mut p, &k, "w", "clippy");
-            let build = staged(b, &mut p, &k, "w", "build");
+            let clippy = staged(b, &mut p, &k, "w", "lint");
+            let build = staged(b, &mut p, &k, "w", "compile");
             let (cn, bn) = (clippy.n, build.n);
             done(b, &mut p, clippy, "w");
             done(b, &mut p, build, "w");
-            let nextest = staged(b, &mut p, &k, "w", "nextest");
+            let nextest = staged(b, &mut p, &k, "w", "suite");
             assert_eq!(nextest.pick, Pick::New);
-            assert_ne!(nextest.n, bn, "not build's folder");
-            assert_ne!(nextest.n, cn, "not clippy's");
+            assert_ne!(nextest.n, bn, "not compile's folder");
+            assert_ne!(nextest.n, cn, "not lint's");
             assert_eq!(
                 nextest.seeded_from,
                 Some(format!("o{bn}")),
@@ -1458,7 +1457,7 @@ mod tests {
                 "what build built is in the copy"
             );
             // build's folder is still build's
-            let again = staged(b, &mut p, &k, "w", "build");
+            let again = staged(b, &mut p, &k, "w", "compile");
             assert_eq!(again.n, bn);
             assert_eq!(again.pick, Pick::Stage);
         })
@@ -1473,22 +1472,22 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(b, root.path(), 2);
             let k = key(Role::Author, None);
-            let a = staged(b, &mut p, &k, "w1", "build");
-            let c = staged(b, &mut p, &k, "w2", "build");
-            assert!(p.busy(b, &k, "build"), "build holds two of two");
-            assert!(!p.busy(b, &k, "xtask"), "xtask holds none");
+            let a = staged(b, &mut p, &k, "w1", "compile");
+            let c = staged(b, &mut p, &k, "w2", "compile");
+            assert!(p.busy(b, &k, "compile"), "compile holds two of two");
+            assert!(!p.busy(b, &k, "tool"), "tool holds none");
             let (src, tree) = source(b, &[("a.rs", "1")]);
             let third = p
                 .borrow_all(
                     b,
                     &[(k.clone(), target())],
                     src.path(),
-                    ("w3", "build", ""),
+                    ("w3", "compile", ""),
                     &tree,
                 )
                 .unwrap_err();
             assert_eq!(Private::of(&third), Private::Busy);
-            let x = staged(b, &mut p, &k, "w3", "xtask");
+            let x = staged(b, &mut p, &k, "w3", "tool");
             assert_eq!(x.pick, Pick::New, "past two folders in the partition");
             assert!(x.n > 2);
             drop((a, c));
@@ -1513,7 +1512,7 @@ mod tests {
                 files("1", "1", "1"),
             );
             let borrow = |p: &mut Pool, wt: &str, src: &Path, tree: &[(String, String)]| {
-                p.borrow_all(b, &[(k.clone(), target())], src, (wt, "build", ""), tree)
+                p.borrow_all(b, &[(k.clone(), target())], src, (wt, "compile", ""), tree)
                     .unwrap()
                     .remove(0)
             };
@@ -1543,7 +1542,7 @@ mod tests {
             let mut p = pool(b, root.path(), 4);
             p.plain_seed = true;
             let k = key(Role::Author, None);
-            let build = staged(b, &mut p, &k, "w", "build");
+            let build = staged(b, &mut p, &k, "w", "compile");
             let (bn, built) = (build.n, build.path.join("built"));
             set_times(&built, 5000);
             done(b, &mut p, build, "w");
@@ -1554,7 +1553,7 @@ mod tests {
                     b,
                     &[(k.clone(), target())],
                     src.path(),
-                    ("w", "clippy", ""),
+                    ("w", "lint", ""),
                     &tree,
                 )
                 .unwrap()
@@ -1573,7 +1572,7 @@ mod tests {
                     b,
                     &[(k.clone(), target())],
                     src2.path(),
-                    ("w", "xtask", ""),
+                    ("w", "tool", ""),
                     &tree2,
                 )
                 .unwrap()
@@ -1602,19 +1601,19 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(b, root.path(), 3);
             let k = key(Role::Author, None);
-            let clippy = staged(b, &mut p, &k, "w", "clippy");
-            let build = staged(b, &mut p, &k, "w", "build");
+            let clippy = staged(b, &mut p, &k, "w", "lint");
+            let build = staged(b, &mut p, &k, "w", "compile");
             let (cn, bn) = (clippy.n, build.n);
             assert_ne!(cn, bn);
             // clippy is released first: it is the least recently used
             done(b, &mut p, clippy, "w");
             done(b, &mut p, build, "w");
-            let again = staged(b, &mut p, &k, "w", "build");
+            let again = staged(b, &mut p, &k, "w", "compile");
             assert_eq!(again.n, bn, "build's own folder, not the oldest");
             assert_eq!(again.pick, Pick::Stage);
             assert_eq!(again.borrow, Borrow::Warm);
             done(b, &mut p, again, "w");
-            let again = staged(b, &mut p, &k, "w", "clippy");
+            let again = staged(b, &mut p, &k, "w", "lint");
             assert_eq!(again.n, cn);
             assert_eq!(again.pick, Pick::Stage);
         })
@@ -1629,10 +1628,10 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(b, root.path(), 3);
             let k = key(Role::Author, None);
-            let clippy = staged(b, &mut p, &k, "w", "clippy");
+            let clippy = staged(b, &mut p, &k, "w", "lint");
             let cn = clippy.n;
             done(b, &mut p, clippy, "w");
-            let build = staged(b, &mut p, &k, "w", "build");
+            let build = staged(b, &mut p, &k, "w", "compile");
             assert_ne!(build.n, cn, "clippy's folder is clippy's");
             assert_eq!(build.pick, Pick::New);
         })
@@ -1647,17 +1646,17 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(b, root.path(), 2);
             let k = key(Role::Author, None);
-            let clippy = staged(b, &mut p, &k, "w", "clippy");
-            let build = staged(b, &mut p, &k, "w", "build");
+            let clippy = staged(b, &mut p, &k, "w", "lint");
+            let build = staged(b, &mut p, &k, "w", "compile");
             let (cn, bn) = (clippy.n, build.n);
             done(b, &mut p, clippy, "w");
             done(b, &mut p, build, "w");
-            let xtask = staged(b, &mut p, &k, "w", "xtask");
+            let xtask = staged(b, &mut p, &k, "w", "tool");
             assert_eq!(xtask.pick, Pick::New);
             assert!(xtask.n != cn && xtask.n != bn);
             done(b, &mut p, xtask, "w");
-            assert_eq!(staged(b, &mut p, &k, "w", "clippy").n, cn);
-            assert_eq!(staged(b, &mut p, &k, "w", "build").n, bn);
+            assert_eq!(staged(b, &mut p, &k, "w", "lint").n, cn);
+            assert_eq!(staged(b, &mut p, &k, "w", "compile").n, bn);
         })
         .unwrap();
     }
@@ -1693,7 +1692,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(b, root.path(), 1);
             let k = key(Role::Author, None);
-            let first = staged(b, &mut p, &k, "w", "build");
+            let first = staged(b, &mut p, &k, "w", "compile");
             let Lend::Lent { folders } = Lend::of(std::slice::from_ref(&first)) else {
                 panic!("a lease is a Lent fact");
             };
@@ -1714,7 +1713,7 @@ mod tests {
                     b,
                     &[(k.clone(), target())],
                     src.path(),
-                    ("w", "build", ""),
+                    ("w", "compile", ""),
                     &tree,
                 )
                 .unwrap_err();
@@ -1742,10 +1741,10 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(b, root.path(), 4);
             let k = key(Role::Author, None);
-            let clippy = staged(b, &mut p, &k, "w", "clippy");
-            let build_a = staged(b, &mut p, &k, "w", "build");
+            let clippy = staged(b, &mut p, &k, "w", "lint");
+            let build_a = staged(b, &mut p, &k, "w", "compile");
             // build twice at once: a second folder of the stage
-            let build_b = staged(b, &mut p, &k, "w", "build");
+            let build_b = staged(b, &mut p, &k, "w", "compile");
             let nobody = staged(b, &mut p, &k, "w", "");
             let (a, bb) = (build_a.id.clone(), build_b.id.clone());
             let (c, n) = (clippy.id.clone(), nobody.id.clone());
@@ -1784,8 +1783,8 @@ mod tests {
                 toolchain: format!("sha256:{hex}"),
                 ..key(Role::Author, None)
             };
-            let dead = staged(b, &mut p, &on(&old_hex), "w", "build");
-            let alive = staged(b, &mut p, &on(&new_hex), "w", "build");
+            let dead = staged(b, &mut p, &on(&old_hex), "w", "compile");
+            let alive = staged(b, &mut p, &on(&new_hex), "w", "compile");
             let (dead_id, alive_id) = (dead.id.clone(), alive.id.clone());
             done(b, &mut p, dead, "w");
             done(b, &mut p, alive, "w");
@@ -1853,9 +1852,9 @@ mod tests {
                 toolchain: format!("sha256:{hex}"),
                 ..key(Role::Author, None)
             };
-            let dead = staged(b, &mut p, &on(&old_hex), "w", "build");
-            let alive = staged(b, &mut p, &on(&new_hex), "w", "build");
-            let spare = staged(b, &mut p, &on(&new_hex), "w", "nextest");
+            let dead = staged(b, &mut p, &on(&old_hex), "w", "compile");
+            let alive = staged(b, &mut p, &on(&new_hex), "w", "compile");
+            let spare = staged(b, &mut p, &on(&new_hex), "w", "suite");
             let (dead_id, alive_id, spare_id) =
                 (dead.id.clone(), alive.id.clone(), spare.id.clone());
             // the superseded toolchain's folder was last borrowed a day earlier
@@ -1911,7 +1910,7 @@ mod tests {
                 let rel = e.id.strip_prefix(ID_PREFIX).unwrap();
                 remove_beneath(b, root.path(), &Path::new(POOL).join(rel)).unwrap();
             }
-            let again = staged(b, &mut p, &on(&new_hex), "w", "build");
+            let again = staged(b, &mut p, &on(&new_hex), "w", "compile");
             assert_eq!((again.pick, again.borrow), (Pick::Stage, Borrow::Warm));
             assert_eq!(again.id, alive_id);
         })
