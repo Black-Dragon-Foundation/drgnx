@@ -66,10 +66,17 @@ struct PumpOut {
     cgroup: Option<PathBuf>,
 }
 
-/// What an attempt's end made ([`Ctx::finish`]): its result, its `committed` frame and what it gives back.
-struct Finished {
+/// What the first half of an attempt's end made ([`Ctx::commit`]): its result so far, its `committed` frame (sent at
+/// once) and what the removal of unused pool units freed.
+struct Committed {
     result: serde_json::Value,
     committed: Option<Frame>,
+    pruned: Vec<(String, u64)>,
+}
+
+/// What an attempt's end made ([`Ctx::finish`]): its result and what it gives back.
+struct Finished {
+    result: serde_json::Value,
     returned: Vec<Returned>,
 }
 
@@ -229,82 +236,31 @@ impl Ctx {
     /// The end of the attempt in DIR (META's), its pool folders POOL: its result made whole (the hub's own cancel, an
     /// artifact's commit, a proxy's refusal, the disk it took, its sizing facts), its private caches dropped, what it
     /// gives back written, its reservation gone.
+    ///
+    /// Two calls, so the hub hears the artifact as soon as it is in the store: [`Ctx::commit`] makes the result whole and
+    /// commits (its `committed` frame goes at once), then this settles the books (sizes, the register, what it gives
+    /// back), which no consumer waits for.
     fn finish(
         &self,
         b2: &saman::Blocking,
         dir: &Path,
         meta: &Meta,
-        pool: Option<PoolLent>,
+        mut result: serde_json::Value,
+        pruned: Vec<(String, u64)>,
     ) -> Finished {
-        let mut result: serde_json::Value = eitri::fs::read(b2, dir.join(RESULT))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or(serde_json::Value::Null);
-        if eitri::fs::present(b2, dir.join(CANCELLED))
-            && let Some(o) = result.as_object_mut()
-        {
-            // the hub's own cancel: whatever the kill made of it
-            o.insert("verdict".into(), serde_json::json!("Cancelled"));
-            o.insert("infra".into(), serde_json::Value::Null);
+        let who = format!("{}.{}", meta.r.job, meta.r.attempt);
+        // a private cache's removal and what the attempt gives back
+        timed(&who, "private caches", || {
             note(
-                "cancelled result",
-                eitri::replace_file(
-                    b2,
-                    std::path::Path::new(&dir.join(RESULT)),
-                    AsRef::<[u8]>::as_ref(&serde_json::to_vec_pretty(&result).unwrap_or_default()),
-                ),
+                "private caches",
+                self.platform.attempt_ended(b2, dir, &meta.spec, &who),
             );
-        }
-        let pruned = pool.map_or_else(Vec::new, |p| self.release_pool(b2, p, &result));
-        let mut committed = None;
-        if meta.spec.derived.build.is_some() {
-            // an artifact build's output is committed only when the job passed (a failure leaves nothing); a key the
-            // store held already is the same artifact, so the pass stands, with its reason
-            let passed = result["verdict"].as_str() == Some("Pass");
-            match (
-                self.platform.artifact_done(b2, dir, &meta.spec, passed),
-                result.as_object_mut(),
-            ) {
-                (Err(e), Some(o)) => {
-                    note("artifact commit", Err::<(), _>(&e));
-                    if passed {
-                        o.insert("verdict".into(), serde_json::json!({ "Infra": "artifact" }));
-                        o.insert("infra".into(), serde_json::json!("infra: artifact"));
-                    }
-                }
-                (Ok(platform::ArtifactEnd::AlreadyPresent), Some(o)) if passed => {
-                    o.insert("reason".into(), serde_json::json!("already-present"));
-                }
-                _ => {}
-            }
-            // the runner's own word that it holds the artifact now (the passed build's, or the one it held already)
-            if result["verdict"].as_str() == Some("Pass") {
-                committed = self.committed_of(b2, &meta.spec, &result);
-            }
-        }
-        // a job that failed after its proxy refused a target names it, and the command that allows it
-        if result["verdict"].as_str() != Some("Pass")
-            && let Ok(text) = eitri::fs::read_to_string(b2, dir.join(crate::net::REFUSED_FILE))
-        {
-            let why = crate::net::refusal_why(meta.spec.project.as_str(), &text);
-            if !why.is_empty()
-                && let Some(o) = result.as_object_mut()
-            {
-                o.insert("net_refused".into(), serde_json::json!(why));
-            }
-        }
-        note(
-            "private caches",
-            self.platform.attempt_ended(
-                b2,
-                dir,
-                &meta.spec,
-                &format!("{}.{}", meta.r.job, meta.r.attempt),
-            ),
-        );
-        let returned = self.give_back(b2, dir, &meta.spec);
+        });
+        let returned = timed(&who, "give back", || self.give_back(b2, dir, &meta.spec));
         // what it took on the disk, for the hub's history (§4.8: the job's disk need learned)
-        let disk_gib = self.measured_gib(b2, dir, meta.slot.as_deref());
+        let disk_gib = timed(&who, "measure", || {
+            self.measured_gib(b2, dir, meta.slot.as_deref())
+        });
         // what the runner did for its outputs (the folders it lent, warm or cold, or why it built in its own): the
         // attempt's fact, so a cold build has its reason
         let lend: Option<serde_json::Value> =
@@ -325,13 +281,105 @@ impl Ctx {
             o.insert("jobs".into(), serde_json::json!(meta.jobs));
             o.insert("probe".into(), serde_json::json!(meta.probe));
         }
-        self.unreserve(b2, &meta.r);
-        Finished {
+        timed(&who, "unreserve", || self.unreserve(b2, &meta.r));
+        Finished { result, returned }
+    }
+
+    /// The first half of an attempt's end: its result made whole (the hub's own cancel, an artifact's commit, a proxy's
+    /// refusal), its pool folders released, and the `committed` frame of what it built. Nothing here sizes anything the
+    /// hub waits for beyond the artifact itself.
+    fn commit(
+        &self,
+        b2: &saman::Blocking,
+        dir: &Path,
+        meta: &Meta,
+        pool: Option<PoolLent>,
+    ) -> Committed {
+        let who = format!("{}.{}", meta.r.job, meta.r.attempt);
+        let mut result: serde_json::Value = eitri::fs::read(b2, dir.join(RESULT))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or(serde_json::Value::Null);
+        if eitri::fs::present(b2, dir.join(CANCELLED))
+            && let Some(o) = result.as_object_mut()
+        {
+            // the hub's own cancel: whatever the kill made of it
+            o.insert("verdict".into(), serde_json::json!("Cancelled"));
+            o.insert("infra".into(), serde_json::Value::Null);
+            note(
+                "cancelled result",
+                eitri::replace_file(
+                    b2,
+                    std::path::Path::new(&dir.join(RESULT)),
+                    AsRef::<[u8]>::as_ref(&serde_json::to_vec_pretty(&result).unwrap_or_default()),
+                ),
+            );
+        }
+        let pruned = timed(&who, "release pool", || {
+            pool.map_or_else(Vec::new, |p| self.release_pool(b2, p, &result))
+        });
+        let mut committed = None;
+        if meta.spec.derived.build.is_some() {
+            // an artifact build's output is committed only when the job passed (a failure leaves nothing); a key the
+            // store held already is the same artifact, so the pass stands, with its reason
+            let passed = result["verdict"].as_str() == Some("Pass");
+            let end = timed(&who, "artifact commit", || {
+                self.platform.artifact_done(b2, dir, &meta.spec, passed)
+            });
+            match (end, result.as_object_mut()) {
+                (Err(e), Some(o)) => {
+                    note("artifact commit", Err::<(), _>(&e));
+                    if passed {
+                        o.insert("verdict".into(), serde_json::json!({ "Infra": "artifact" }));
+                        o.insert("infra".into(), serde_json::json!("infra: artifact"));
+                    }
+                }
+                (Ok(platform::ArtifactEnd::AlreadyPresent), Some(o)) if passed => {
+                    o.insert("reason".into(), serde_json::json!("already-present"));
+                }
+                _ => {}
+            }
+            // the runner's own word that it holds the artifact now (the passed build's, or the one it held already)
+            if result["verdict"].as_str() == Some("Pass") {
+                committed = timed(&who, "committed frame", || {
+                    self.committed_of(b2, &meta.spec, &result)
+                });
+            }
+        }
+        // a job that failed after its proxy refused a target names it, and the command that allows it
+        if result["verdict"].as_str() != Some("Pass")
+            && let Ok(text) = eitri::fs::read_to_string(b2, dir.join(crate::net::REFUSED_FILE))
+        {
+            let why = crate::net::refusal_why(meta.spec.project.as_str(), &text);
+            if !why.is_empty()
+                && let Some(o) = result.as_object_mut()
+            {
+                o.insert("net_refused".into(), serde_json::json!(why));
+            }
+        }
+        Committed {
             result,
             committed,
-            returned,
+            pruned,
         }
     }
+}
+
+/// How long a step of an attempt's end may take before it names itself in `serve`'s log.
+const SLOW_STEP: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Runs STEP of attempt WHO's end and says its name and time when it took longer than [`SLOW_STEP`].
+fn timed<T>(who: &str, step: &str, f: impl FnOnce() -> T) -> T {
+    let begun = stund::Pace::sent_at(stund::Instant::now());
+    let out = f();
+    let took = begun.since(stund::Instant::now());
+    if took > SLOW_STEP {
+        annall::eline!(
+            "sleipnir serve: the end of {who}: `{step}` took {} ms",
+            took.as_millis()
+        );
+    }
+    out
 }
 
 impl<W: Write + 'static> Serve<W> {
@@ -579,35 +627,59 @@ impl<W: Write + 'static> Serve<W> {
         let k = key.clone();
         self.call(
             &calls::ATTEMPT,
-            "finish",
+            "commit",
             Some(key),
-            move |b| ctx.finish(b, &dir, &meta, pool),
+            move |b| ctx.commit(b, &dir, &meta, pool),
             move |s, b, done| match done {
-                Ok(f) => s.finished(b, &k, f),
-                Err(e) => {
-                    // the next pump finds it at its end again and tries once more: in a second (a pass of its own at once
-                    // would try again for as long as it fails)
-                    annall::eline!("sleipnir serve: {}'s end: {e}", k.0);
-                    s.retest.entry(k.clone()).or_insert_with(|| {
-                        stund::Deadline::after(super::Instant::now(), testfeed::EVERY)
-                    });
-                    Next::Go
-                }
+                Ok(c) => s.committed(b, k, c),
+                Err(e) => s.end_failed(&k, &e),
             },
         )
     }
 
-    /// Attempt KEY's end F: the hub hears its artifact, what it gives back, its rows and `finished`.
+    /// The attempt's artifact is in the store: the hub hears it now (its consumers leave `Held` on it), then the books
+    /// are settled on the class ([`Ctx::finish`]), which the hub does not wait for.
+    fn committed(&mut self, _b: &saman::Blocking, key: AttemptKey, c: Committed) -> Next {
+        let Some(l) = self.live.get(&key) else {
+            return Next::Go;
+        };
+        let (dir, meta) = (l.dir.clone(), l.meta.clone());
+        if let Some(f) = &c.committed
+            && self.send(f) == Next::Stop
+        {
+            return Next::Stop;
+        }
+        let ctx = self.ctx();
+        let k = key.clone();
+        let Committed { result, pruned, .. } = c;
+        self.call(
+            &calls::ATTEMPT,
+            "finish",
+            Some(key),
+            move |b| ctx.finish(b, &dir, &meta, result, pruned),
+            move |s, b, done| match done {
+                Ok(f) => s.finished(b, &k, f),
+                Err(e) => s.end_failed(&k, &e),
+            },
+        )
+    }
+
+    /// An end that failed: the next pump finds it at its end again and tries once more, in a second (a pass of its own
+    /// at once would try again for as long as it fails).
+    fn end_failed(&mut self, k: &AttemptKey, e: &villa::Error) -> Next {
+        annall::eline!("sleipnir serve: {}'s end: {e}", k.0);
+        self.retest
+            .entry(k.clone())
+            .or_insert_with(|| stund::Deadline::after(super::Instant::now(), testfeed::EVERY));
+        Next::Go
+    }
+
+    /// Attempt KEY's end F: the hub hears what it gives back, its rows and `finished`.
     fn finished(&mut self, b: &saman::Blocking, key: &AttemptKey, f: Finished) -> Next {
         let Some(l) = self.live.get(key) else {
             return Next::Go;
         };
         let r = l.meta.r.clone();
-        if let Some(c) = &f.committed
-            && self.send(c) == Next::Stop
-        {
-            return Next::Stop;
-        }
         if self.send_returned(&r, f.returned) == Next::Stop {
             return Next::Stop;
         }

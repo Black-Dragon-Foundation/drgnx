@@ -71,7 +71,7 @@ pub struct Calls {
 /// The units the fake says are up, shared with the test.
 pub type Up = Shared<BTreeSet<String>>;
 
-/// A gate on some of the fake's calls (`contract`, `reservations`, `launch`, `kill`, `cleanup-pass`): each says its name as it begins,
+/// A gate on some of the fake's calls (`contract`, `reservations`, `launch`, `kill`, `cleanup-pass`, `attempt-ended`): each says its name as it begins,
 /// and the one the gate holds waits until the test lets it through, so a test sees what `serve` does while a call of
 /// the machine is slow.
 pub struct Gate {
@@ -314,6 +314,16 @@ impl Platform for Fake {
         }
         saman::lock(&self.up).insert(unit.clone());
         Ok((unit, 4242))
+    }
+    fn attempt_ended(
+        &self,
+        b: &saman::Blocking,
+        _dir: &Path,
+        _spec: &forseti::JobSpec,
+        _attempt: &str,
+    ) -> villa::Result<()> {
+        self.at(b, "attempt-ended");
+        Ok(())
     }
     fn active(&self, _b: &saman::Blocking, unit: &str) -> bool {
         saman::lock(&self.up).contains(unit)
