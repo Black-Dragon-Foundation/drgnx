@@ -1822,6 +1822,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `jobs/checks` | user, agent | `{limit?: natnum}` | `{at: Cursor, checks?: [CheckLine]}` | no |
 | `jobs/green` | user, agent | `{commit?: string, role?: "author" \| "gate", run?: boolean, tag?: string, worktree?: AbsPath}` | `{missing?: [GreenMissing], ran?: [string]}` | no |
 | `jobs/history` | user, agent | `{job: string}` | `{lines?: [HistoryLine]}` | no |
+| `jobs/output` | user, agent | `{role?: "author" \| "gate", stage: string, worktree: AbsPath}` | `{job: string, path: string}` | no |
 | `jobs/peaks` | user, agent | `{job?: string, over_mib?: natnum, top?: natnum}` | `{lines?: [PeakLine]}` | no |
 | `jobs/pin` | user, agent | `{id?: string, on?: boolean}` | `{pins?: [string]}` | no |
 | `jobs/project-add` | user | `{name?: string, path: AbsPath}` | `{id: string, name: string, origin: string, roots?: [string]}` | yes |

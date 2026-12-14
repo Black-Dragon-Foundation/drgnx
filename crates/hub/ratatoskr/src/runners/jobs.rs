@@ -300,6 +300,16 @@ pub async fn green(
     crate::exec::check::green(f, c, p).await
 }
 
+/// `jobs/output`: the files a stage returned in the job whose pass answers it at a tree's key ([`crate::exec::check::output`]).
+pub async fn output(
+    f: &Front,
+    _: &Caller,
+    p: runstav::methods::runners::OutputParams,
+) -> Result<runstav::methods::runners::OutputAnswer, Error> {
+    crate::exec::queue(f)?;
+    crate::exec::check::output(f, p).await
+}
+
 /// `jobs/records-prune`: the pass records unused for 14 days go now.
 pub async fn records_prune(
     f: &Front,

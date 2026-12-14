@@ -21,6 +21,10 @@ const START: Duration = Duration::from_secs(60);
 /// How long `runner upgrade NAME` may take: the drain, the copy and the canary.
 const UPGRADE: Duration = Duration::from_secs(3600);
 
+/// How long the build of a commit may take on the runners (a cold build of the hub and both bundles): the check waits on
+/// the hub's events, so this only bounds a check that never ends.
+const BUILD: Duration = Duration::from_secs(7200);
+
 /// The descriptor number the hub's lock has in the `store apply` child ([`Host::hold_lock`]).
 const LOCK_FD: i32 = 3;
 
@@ -147,10 +151,33 @@ impl Host for RealHost<'_> {
         self.ask_green(b, &top.to_string_lossy())
     }
 
-    fn build(&self, commit: &str) -> villa::Result<PathBuf> {
-        Err(villa::Error::invalid(format!(
-            "a build of {commit} comes from the runners' pack job, which is not ready: name a finished build with --from DIR"
-        )))
+    /// The build of COMMIT: the runners' `install-bundle` stage, run as the `jobs check` the user would type in the worktree
+    /// that holds exactly COMMIT (the same one `green` asks about). The check waits on the hub's events and writes the
+    /// stage's output folder into the product's own state folder; `stage` then checks every file against its manifest.
+    fn build(&self, b: &saman::Blocking, commit: &str) -> villa::Result<PathBuf> {
+        let top = std::env::current_dir()
+            .ok()
+            .and_then(|cwd| clean_worktree_at(b, &cwd, commit))
+            .ok_or_else(|| {
+                villa::Error::invalid(format!(
+                    "a build of {commit} needs a clean worktree at that commit: run the update in one, or name a finished build with --from DIR"
+                ))
+            })?;
+        let plan = build_check(&top, commit, &paths::state_dir(self.env));
+        let args: Vec<&str> = plan.args.iter().map(String::as_str).collect();
+        let out = self.output(b, &self.me(b, None), &args, BUILD)?;
+        if !out.status.success() {
+            return Err(villa::Error::invalid(format!(
+                "the build of {commit} did not pass (`ratatoskr {}`, exit {}): see {}\n{}",
+                plan.args.join(" "),
+                out.status
+                    .code()
+                    .map_or("none".to_string(), |c| c.to_string()),
+                plan.out.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        Ok(plan.built)
     }
 
     fn version_of(&self, b: &saman::Blocking, bin: &Path) -> villa::Result<Value> {
@@ -449,11 +476,22 @@ pub struct BuildCheck {
 }
 
 /// [`BuildCheck`] of COMMIT in TOP, with the product's state folder STATE.
-pub fn build_check(_top: &Path, _commit: &str, state: &Path) -> BuildCheck {
+pub fn build_check(top: &Path, commit: &str, state: &Path) -> BuildCheck {
+    let out = state.join("build").join(commit);
+    let tag: String = commit.chars().take(12).collect();
     BuildCheck {
-        args: vec![],
-        out: state.to_path_buf(),
-        built: state.to_path_buf(),
+        args: [
+            "jobs".to_string(),
+            "check".into(),
+            top.to_string_lossy().into_owned(),
+            format!("tag=install-{tag}"),
+            "--out".into(),
+            out.to_string_lossy().into_owned(),
+            BUILD_STAGE.into(),
+        ]
+        .to_vec(),
+        built: out.join(BUILD_STAGE).join(BUILD_OUTPUT),
+        out,
     }
 }
 

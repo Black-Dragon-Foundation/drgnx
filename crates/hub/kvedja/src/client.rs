@@ -436,6 +436,12 @@ impl<'a> Patient<'a> {
     pub fn event(&mut self, within: Duration) -> villa::Result<Option<(String, Value)>> {
         self.client.event(within)
     }
+
+    /// CLIENT is the connection from now on: a hub that was restarted is a new connection, and what the old one held (a
+    /// subscription) is made again by the caller.
+    pub fn replace(&mut self, client: Client) {
+        self.client = client;
+    }
 }
 
 #[cfg(test)]

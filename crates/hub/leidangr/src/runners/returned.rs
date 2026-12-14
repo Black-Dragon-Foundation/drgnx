@@ -274,11 +274,14 @@ fn entries(tar: &[u8]) -> Result<Vec<(Entry, std::ops::Range<usize>)>, Refusal> 
                 if let Some(what) = never_returned(&path) {
                     return Err(bad(format!("{}: {what}, never returned", path.display())));
                 }
+                // only the owner's execute bit is carried: no setuid, no group or world write
+                let exec = octal(&h[100..108]).is_some_and(|m| m & 0o100 != 0);
                 out.push((
                     Entry {
                         path,
                         size,
                         dir: typ == b'5',
+                        exec,
                     },
                     start..end,
                 ));
@@ -309,6 +312,8 @@ pub struct Entry {
     pub path: PathBuf,
     pub size: u64,
     pub dir: bool,
+    /// The archive's header has the owner's execute bit: the file comes back as 0755, else as 0644.
+    pub exec: bool,
 }
 
 /// One file a patch changes: its path before (none: created) and after (none: deleted), its modes, and the blob id
@@ -690,11 +695,12 @@ fn unpack(b: &saman::Blocking, out: &Path, tar: &[u8]) -> Result<usize, Refusal>
     let fd = open_dir(b, out).map_err(fail)?;
     let mut n = 0;
     for (e, at) in found.iter().filter(|(e, _)| !e.dir) {
-        write(
+        write_mode(
             b,
             fd.as_fd(),
             e.path.as_os_str().as_bytes(),
             &tar[at.clone()],
+            if e.exec { 0o755 } else { 0o644 },
         )?;
         n += 1;
     }

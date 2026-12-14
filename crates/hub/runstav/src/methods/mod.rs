@@ -511,6 +511,7 @@ params! {
     JobsArtifacts(runners::ArtifactsParams),
     JobsRetire(runners::RetireParams),
     JobsGreen(runners::GreenParams),
+    JobsOutput(runners::OutputParams),
     JobsRecordsPrune(Empty),
     // the resource graph and this machine's switches (runners lane C2: Tasks 33 and 39)
     RunnersGraph(runners::GraphParams),

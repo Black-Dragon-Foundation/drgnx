@@ -1486,6 +1486,26 @@ pub struct GreenAnswer {
     pub ran: Vec<String>,
 }
 
+/// `jobs/output`'s params: the worktree, the stage, and whose pass answers (the author's own by default, as the check of
+/// the tip would run it).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OutputParams {
+    pub worktree: AbsPath,
+    pub stage: Bounded<String, 64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<CheckRole>,
+}
+
+/// `jobs/output`'s answer: the job whose pass answers the stage at the tree, and the folder of the files it returned
+/// (the stage's `outputs`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OutputAnswer {
+    pub job: String,
+    pub path: String,
+}
+
 /// `jobs/records-prune`'s answer: how many pass records went.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1838,6 +1858,11 @@ pub(crate) fn methods() -> Vec<Method> {
             "jobs/green", JobsGreen(GreenParams) -> GreenAnswer,
             classes: [User, Agent], writes: false,
             doc: "whether every unit of the project file's gate stages has a pass record at a tree (a worktree, or a commit frozen from the repository): the missing units, and with run the stages submitted for them",
+        ),
+        method!(
+            "jobs/output", JobsOutput(OutputParams) -> OutputAnswer,
+            classes: [User, Agent], writes: false,
+            doc: "the files a stage returned (its `outputs`) in the job whose pass answers the stage at a tree's key: the folder that holds them, or an error that says which command makes a pass",
         ),
         method!(
             "jobs/records-prune", JobsRecordsPrune(Empty) -> RecordsPruned,

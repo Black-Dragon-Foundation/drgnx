@@ -83,19 +83,26 @@ pub fn run_stages(g: &Green) -> Vec<String> {
 }
 
 /// What `jobs output` says of stage STAGE at WORKTREE's tree when no pass answers it: what to run.
-pub fn no_pass_text(_stage: &str, _worktree: &str) -> String {
-    String::new()
+pub fn no_pass_text(stage: &str, worktree: &str) -> String {
+    format!(
+        "no passed run of the stage `{stage}` at this tree (or its job is gone): run `ratatoskr jobs check {worktree} {stage}`"
+    )
 }
 
 /// The folder of the files the pass's job JOB_DIR (the job's folder) returned for STAGE at WORKTREE, or what to run when
 /// the job's outputs are not there (the job went at its prune, or the stage names none).
 pub fn output_dir(
-    _b: &saman::Blocking,
-    _job_dir: &std::path::Path,
+    b: &saman::Blocking,
+    job_dir: &std::path::Path,
     stage: &str,
     worktree: &str,
 ) -> villa::Result<std::path::PathBuf> {
-    Err(villa::Error::not_found(no_pass_text(stage, worktree)))
+    let outputs = job_dir.join("outputs");
+    if eitri::fs::present(b, &outputs) {
+        Ok(outputs)
+    } else {
+        Err(villa::Error::not_found(no_pass_text(stage, worktree)))
+    }
 }
 
 /// 0 green, 1 something missing, 2 no answer.

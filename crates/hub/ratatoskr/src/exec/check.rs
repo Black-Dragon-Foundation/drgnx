@@ -146,13 +146,91 @@ pub(crate) async fn green(
             "a commit is not frozen here: give the worktree".into(),
         ));
     };
+    let Asked {
+        q,
+        files,
+        now,
+        gate,
+        planned,
+    } = ask_tree(f, worktree.as_str(), p.role, None).await?;
+    let mut answers = vec![];
+    for (stage, max_age) in &gate {
+        let pl = planned
+            .iter()
+            .find(|pl| &pl.stage == stage)
+            .ok_or_else(|| no_answer(format!("the stage `{stage}` is not planned")))?;
+        // the job store's passes, by the stage's one identity: no unit list kept at this tree (no gate run listed it)
+        // is the stage missing whole, so `--run` submits it
+        let missing = q
+            .green_missing(
+                &pl.job.stage_id,
+                &pl.job.tree_key,
+                files.listing(),
+                now,
+                *max_age,
+            )
+            .await
+            .map_err(villa_err)?;
+        answers.push((stage.clone(), missing));
+    }
+    let g = crate::runners::green::missing_of(answers);
+    let mut ran = vec![];
+    if p.run && !g.missing.is_empty() {
+        let names = crate::runners::green::run_stages(&g);
+        // on the heap: `start`'s future (48 KB) inline would more than double green's (agent_core::ARM_MAX)
+        let started = Box::pin(start(
+            f,
+            c,
+            CheckParams {
+                worktree,
+                stages: names
+                    .iter()
+                    .filter_map(|s| serde_json::from_value(json!(s)).ok())
+                    .collect(),
+                tag: p.tag.clone(),
+                fresh: false,
+                image: None,
+                role: p.role.or(Some(CheckRole::Gate)),
+            },
+        ))
+        .await?;
+        ran = started.stages.iter().map(|s| s.stage.clone()).collect();
+    }
+    Ok(GreenAnswer {
+        missing: g
+            .missing
+            .into_iter()
+            .map(|(stage, unit)| GreenMissing { stage, unit })
+            .collect(),
+        ran,
+    })
+}
+
+/// A tree frozen and its stages planned, as `jobs/green` and `jobs/output` ask the pass index about them.
+struct Asked {
+    q: std::sync::Arc<leidangr::runners::queue::Queue>,
+    files: std::sync::Arc<FrozenFiles>,
+    now: u64,
+    /// The stages asked, each with its `max-age`: the project file's gate, or the one stage named.
+    gate: Vec<(String, Option<u64>)>,
+    planned: Vec<graph::Planned>,
+}
+
+/// The tree of WORKTREE frozen and planned for the gate's stages, or for the one stage ONLY names (`jobs/output`).
+async fn ask_tree(
+    f: &Front,
+    worktree: &str,
+    role: Option<CheckRole>,
+    only: Option<&str>,
+) -> Result<Asked, Error> {
+    let no_answer = |why: String| error(ErrorCode::Internal, format!("no answer: {why}"));
     let r = runner(f)?;
     let inner = r
         .inner()
         .map_err(|e| error(ErrorCode::Internal, e.message))?
         .clone();
     let q = inner.queue.clone();
-    let cwd = PathBuf::from(worktree.as_str());
+    let cwd = PathBuf::from(worktree);
     let at = cwd.clone();
     let top = saman::blocking::FS
         .run("exec-git-top", move |b| {
@@ -211,7 +289,7 @@ pub(crate) async fn green(
         .next()
         .flatten();
     // every read of the base commit is git: blocking work, on a blocking thread
-    let role = match p.role {
+    let role = match role {
         Some(CheckRole::Author) => forseti::Role::Author,
         _ => forseti::Role::Gate,
     };
@@ -254,12 +332,16 @@ pub(crate) async fn green(
     // the pack and the graph read the frozen tree (git): one blocking hop, no await while they do
     let (gate, planned) = {
         let (files, frozen, project) = (files.clone(), frozen.clone(), project.clone());
+        let only = only.map(str::to_string);
         crate::clock::blocking(move |b| -> Result<_, Error> {
             let found = jobpack::discover(b, role, &texts)
                 .map_err(villa_err)?
                 .ok_or_else(|| no_answer("no project file at the base: there is no gate".into()))?;
-            let gate = crate::runners::green::gate_stages(&found.pack)
-                .map_err(|e| no_answer(e.to_string()))?;
+            let gate = match &only {
+                Some(stage) => vec![(stage.clone(), None)],
+                None => crate::runners::green::gate_stages(&found.pack)
+                    .map_err(|e| no_answer(e.to_string()))?,
+            };
             let words: Vec<Word> = gate
                 .iter()
                 .map(|(s, _)| graph::parse_word(s.as_str()))
@@ -299,56 +381,64 @@ pub(crate) async fn green(
         .await
         .map_err(|e| error(ErrorCode::Internal, e.to_string()))??
     };
-    let mut answers = vec![];
-    for (stage, max_age) in &gate {
-        let pl = planned
-            .iter()
-            .find(|pl| &pl.stage == stage)
-            .ok_or_else(|| no_answer(format!("the stage `{stage}` is not planned")))?;
-        // the job store's passes, by the stage's one identity: no unit list kept at this tree (no gate run listed it)
-        // is the stage missing whole, so `--run` submits it
-        let missing = q
-            .green_missing(
-                &pl.job.stage_id,
-                &pl.job.tree_key,
-                files.listing(),
-                now,
-                *max_age,
-            )
-            .await
-            .map_err(villa_err)?;
-        answers.push((stage.clone(), missing));
-    }
-    let g = crate::runners::green::missing_of(answers);
-    let mut ran = vec![];
-    if p.run && !g.missing.is_empty() {
-        let names = crate::runners::green::run_stages(&g);
-        // on the heap: `start`'s future (48 KB) inline would more than double green's (agent_core::ARM_MAX)
-        let started = Box::pin(start(
-            f,
-            c,
-            CheckParams {
-                worktree,
-                stages: names
-                    .iter()
-                    .filter_map(|s| serde_json::from_value(json!(s)).ok())
-                    .collect(),
-                tag: p.tag.clone(),
-                fresh: false,
-                image: None,
-                role: p.role.or(Some(CheckRole::Gate)),
-            },
-        ))
-        .await?;
-        ran = started.stages.iter().map(|s| s.stage.clone()).collect();
-    }
-    Ok(GreenAnswer {
-        missing: g
-            .missing
-            .into_iter()
-            .map(|(stage, unit)| GreenMissing { stage, unit })
-            .collect(),
-        ran,
+    Ok(Asked {
+        q,
+        files,
+        now,
+        gate,
+        planned,
+    })
+}
+
+/// `jobs/output`: the folder of the files STAGE returned in the job whose pass answers it at the worktree's tree key (the
+/// author's own pass unless the role says gate). The pass index decides ([`leidangr::runners::queue::Queue::reusable`]:
+/// the same answer a check reuses); a tree with no pass, or a pass whose job folder is gone, answers with the command that
+/// makes one.
+pub(crate) async fn output(
+    f: &Front,
+    p: runstav::methods::runners::OutputParams,
+) -> Result<runstav::methods::runners::OutputAnswer, Error> {
+    use runstav::methods::runners::OutputAnswer;
+    let stage = p.stage.as_str();
+    let wt = p.worktree.as_str();
+    let none = |e: villa::Error| error(ErrorCode::Internal, e.message());
+    let asked = ask_tree(f, wt, p.role.or(Some(CheckRole::Author)), Some(stage)).await?;
+    let pl = asked
+        .planned
+        .iter()
+        .find(|pl| pl.stage == stage)
+        .ok_or_else(|| invalid(format!("the stage `{stage}` is not in the project file")))?;
+    let Some((job, _at)) = asked
+        .q
+        .reusable(
+            &pl.job.stage_id,
+            &pl.job.tree_key,
+            asked.files.listing(),
+            false,
+            false,
+        )
+        .await
+        .map_err(villa_err)?
+    else {
+        return Err(none(villa::Error::not_found(
+            crate::runners::green::no_pass_text(stage, wt),
+        )));
+    };
+    let inner = runner(f)?
+        .inner()
+        .map_err(|e| error(ErrorCode::Internal, e.message))?
+        .clone();
+    let dir = inner.root.join(&job);
+    let (stage_s, wt_s) = (stage.to_string(), wt.to_string());
+    let path = crate::clock::blocking(move |b| {
+        crate::runners::green::output_dir(b, &dir, &stage_s, &wt_s)
+    })
+    .await
+    .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
+    .map_err(none)?;
+    Ok(OutputAnswer {
+        job,
+        path: path.display().to_string(),
     })
 }
 

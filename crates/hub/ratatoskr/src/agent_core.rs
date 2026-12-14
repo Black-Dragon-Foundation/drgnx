@@ -364,6 +364,7 @@ pub async fn serve(
         Params::JobsArtifacts(p) => arm!(answer(runners::jobs::artifacts(f, c, p).await)),
         Params::JobsRetire(p) => arm!(answer(runners::jobs::retire(f, c, p).await)),
         Params::JobsGreen(p) => arm!(answer(runners::jobs::green(f, c, p).await)),
+        Params::JobsOutput(p) => arm!(answer(runners::jobs::output(f, c, p).await)),
         Params::JobsRecordsPrune(p) => arm!(answer(runners::jobs::records_prune(f, c, p).await)),
         Params::RunnersGraph(p) => arm!(answer(runners::jobs::graph(f, c, p).await)),
         Params::RunnersWhy(p) => arm!(answer(runners::jobs::runner_why(f, c, p).await)),

@@ -12,6 +12,8 @@
 //! - `jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T]`: whether every unit of the project's `[gate]` has a pass
 //!   record at that tree (`MISSING stage unit` lines); exit 0 green, 1 something missing, 2 no answer. `--wait`
 //!   follows the missing stages' check to its end and asks again.
+//! - `jobs output WORKTREE STAGE [--path]`: the folder of the files STAGE returned in the pass that answers it at that
+//!   tree; exit 1 with the command that makes a pass when there is none.
 //! - `jobs records prune`: the pass records unused for 14 days go now.
 //! - `jobs project add PATH [--name N]`, `jobs project list`, `jobs project remove ID`: register a repository (prints
 //!   its id), list them, forget one.
@@ -130,6 +132,12 @@ pub enum Sub {
         tag: Option<String>,
         /// Whose passes answer: the gate's (the default) or the author's own.
         role: CheckRole,
+    },
+    /// `output WORKTREE STAGE [--path]`: the folder of the files STAGE returned in the pass that answers it at the
+    /// worktree's tree (what `outputs` of the stage names); prints that folder, or what to run when there is no pass.
+    Output {
+        worktree: PathBuf,
+        stage: String,
     },
     /// `records prune`: the pass records unused for 14 days go now.
     RecordsPrune,
@@ -486,6 +494,17 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 role,
             }
         }
+        Some("output") => {
+            allowed(&["path"])?;
+            match rest.as_slice() {
+                [wt, stage] => Sub::Output {
+                    worktree: wt.into(),
+                    stage: stage.clone(),
+                },
+                [] | [_] => return Err(bad("output is `WORKTREE STAGE [--path]`")),
+                [_, _, extra, ..] => return Err(bad(format!("unexpected argument {extra:?}"))),
+            }
+        }
         Some("project") => match rest.split_first() {
             Some((v, r)) if v == "add" => {
                 allowed(&["name"])?;
@@ -652,6 +671,10 @@ impl JobsCommand {
                 }
                 ("jobs/green", p)
             }
+            Sub::Output { worktree, stage } => (
+                "jobs/output",
+                json!({"worktree": absolute(cwd, worktree), "stage": stage}),
+            ),
             Sub::RecordsPrune => ("jobs/records-prune", json!({})),
             Sub::ProjectAdd { path, name } => {
                 let mut p = json!({"path": absolute(cwd, path)});
@@ -1186,9 +1209,10 @@ fn project_line(p: &Value) -> String {
     )
 }
 
-/// The folder every check's own folder (`TAG/`) is made in when `--out` is not given.
-fn default_out_base(_env: &Env) -> PathBuf {
-    PathBuf::from(".claude/tmp/check")
+/// The folder every check's own folder (`TAG/`) is made in when `--out` is not given: `check/` in the product's state
+/// folder, the same whatever folder the command runs in.
+fn default_out_base(env: &Env) -> PathBuf {
+    runstav::paths::state_dir(env).join("check")
 }
 
 /// Where a check's summary and logs go: OUT (`--out`, relative to CWD) when given, else TAG under [`default_out_base`].
@@ -1242,20 +1266,53 @@ trait CheckHub {
     fn reconnect(&mut self) -> villa::Result<()>;
 }
 
-impl CheckHub for Patient<'_> {
-    fn reconnect(&mut self) -> villa::Result<()> {
-        Err(villa::Error::unavailable("the hub is gone"))
-    }
+/// The running hub for a command that follows something: the patient connection, and the way to make it again when the
+/// hub is restarted (an install does it) while the command waits.
+struct Hub<'p, 'a> {
+    patient: &'p mut Patient<'a>,
+    b: &'p saman::Blocking,
+    env: &'p Env,
+    socket: &'p Path,
+}
 
+impl CheckHub for Hub<'_, '_> {
     fn call(&mut self, method: &str, params: Value) -> villa::Result<Value> {
-        Patient::call(self, method, params)
+        self.patient.call(method, params)
     }
 
     /// The wait is the hub's event, and POLL only bounds it for what time alone changes (a wait that has gone on for ten
     /// minutes).
     fn changed(&mut self) -> villa::Result<()> {
-        self.event(POLL).map(drop)
+        self.patient.event(POLL).map(drop)
     }
+
+    /// `ensure` brings the hub up (a start that is under way is waited for), then the connection is made once the hub
+    /// listens.
+    fn reconnect(&mut self) -> villa::Result<()> {
+        if crate::supervise::ensure_quiet(self.b, self.env, ENSURE_TIMEOUT) != 0 {
+            return Err(villa::Error::unavailable("the hub did not come back"));
+        }
+        let ctl = crate::control::client::ctl_of(self.socket);
+        let b = self.b;
+        let mut alive = || hub_listens(b, &ctl);
+        let mut wait = Wait::While {
+            slice: SLICE,
+            alive: &mut alive,
+        };
+        let client = Client::user_waiting(self.b, self.socket, Duration::from_secs(5), &mut wait)?;
+        self.patient.replace(client);
+        Ok(())
+    }
+}
+
+/// A call or a wait that ended because the hub went away: the hub is brought back, the connection made again and the job
+/// store followed again, so the loop goes on with the same check. Any other error is the caller's.
+fn resume(hub: &mut dyn CheckHub, e: villa::Error) -> villa::Result<()> {
+    if e.kind() != villa::Kind::Unavailable {
+        return Err(e);
+    }
+    hub.reconnect().map_err(|_| e)?;
+    follow_jobs(hub)
 }
 
 /// This connection follows the job store on the hub's change bus: from now on every commit to a job is an event on it
@@ -1334,7 +1391,14 @@ fn follow_check(
     let mut logs_written: Vec<String> = vec![];
     follow_jobs(hub)?;
     let state: CheckState = loop {
-        let s: CheckState = decode(hub.call("jobs/check-state", json!({"check": started.check}))?)?;
+        let answer = match hub.call("jobs/check-state", json!({"check": started.check})) {
+            Ok(a) => a,
+            Err(e) => {
+                resume(hub, e)?;
+                continue;
+            }
+        };
+        let s: CheckState = decode(answer)?;
         let now = eykt::clock::wall_secs() as u64;
         for st in &s.stages {
             if st.state.starts_with("queued") {
@@ -1401,7 +1465,9 @@ fn follow_check(
         if s.done {
             break s;
         }
-        hub.changed()?;
+        if let Err(e) = hub.changed() {
+            resume(hub, e)?;
+        }
     };
     eitri::fs::create_dir_all(b, out)?;
     for st in &state.stages {
@@ -1483,13 +1549,19 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
         };
         Client::user_waiting(b, &socket, Duration::from_secs(5), &mut wait)
     };
-    let mut hub = match connected {
+    let mut patient = match connected {
         Ok(c) => Patient::new(c, SLICE, &mut alive),
         Err(e) => return fail("the hub", e),
     };
     if let Sub::Retire { names } = &cmd.sub {
-        return retire(b, names, &cwd, &mut hub);
+        return retire(b, names, &cwd, &mut patient);
     }
+    let mut hub = Hub {
+        patient: &mut patient,
+        b,
+        env,
+        socket: &socket,
+    };
     let Some((method, params)) = cmd.request(b, &cwd) else {
         return 2;
     };
@@ -1573,6 +1645,13 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             say(&answer.to_string());
             0
         }
+        Sub::Output { .. } => match decode::<runstav::methods::runners::OutputAnswer>(answer) {
+            Ok(o) => {
+                say(&o.path);
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
         Sub::Status { .. } => match decode::<JobsStatus>(answer) {
             Ok(s) => {
                 annall::out_text(&render_status(&s));
@@ -1737,7 +1816,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             }
             Err(e) => fail("the hub", e),
         },
-        Sub::Log { id, follow } => log_flow(&mut hub, id, *follow, &answer),
+        Sub::Log { id, follow } => log_flow(hub.patient, id, *follow, &answer),
         Sub::Stop { id } => {
             say(&format!("stopped {id}"));
             0

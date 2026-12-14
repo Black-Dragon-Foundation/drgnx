@@ -1284,6 +1284,7 @@ impl Front {
             | Params::JobsArtifacts(_)
             | Params::JobsRetire(_)
             | Params::JobsGreen(_)
+            | Params::JobsOutput(_)
             | Params::JobsRecordsPrune(_)
             | Params::RunnersGraph(_)
             | Params::RunnersWhy(_)

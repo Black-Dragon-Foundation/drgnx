@@ -255,7 +255,7 @@ impl Host for Fake {
         Ok(self.green.get())
     }
 
-    fn build(&self, _: &str) -> villa::Result<PathBuf> {
+    fn build(&self, _: &saman::Blocking, _: &str) -> villa::Result<PathBuf> {
         Err(villa::Error::invalid("no build"))
     }
 

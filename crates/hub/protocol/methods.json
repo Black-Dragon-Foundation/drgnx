@@ -18391,6 +18391,33 @@
                 "type": "object"
               },
               {
+                "description": "An artifact it uses (INPUT) could not be made: its download or build, job JOB, failed. LAST is the last line of\nthat job's output, when it left one.",
+                "properties": {
+                  "input": {
+                    "type": "string"
+                  },
+                  "job": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "input-failed",
+                    "type": "string"
+                  },
+                  "last": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "input",
+                  "job"
+                ],
+                "type": "object"
+              },
+              {
                 "description": "It waited past its limit of LIMIT_S seconds.",
                 "properties": {
                   "kind": {
@@ -19096,6 +19123,33 @@
                 },
                 "required": [
                   "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "An artifact it uses (INPUT) could not be made: its download or build, job JOB, failed. LAST is the last line of\nthat job's output, when it left one.",
+                "properties": {
+                  "input": {
+                    "type": "string"
+                  },
+                  "job": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "input-failed",
+                    "type": "string"
+                  },
+                  "last": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "input",
+                  "job"
                 ],
                 "type": "object"
               },
@@ -19817,6 +19871,33 @@
                 },
                 "required": [
                   "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "An artifact it uses (INPUT) could not be made: its download or build, job JOB, failed. LAST is the last line of\nthat job's output, when it left one.",
+                "properties": {
+                  "input": {
+                    "type": "string"
+                  },
+                  "job": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "input-failed",
+                    "type": "string"
+                  },
+                  "last": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "input",
+                  "job"
                 ],
                 "type": "object"
               },
@@ -21215,6 +21296,33 @@
                 },
                 "required": [
                   "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "An artifact it uses (INPUT) could not be made: its download or build, job JOB, failed. LAST is the last line of\nthat job's output, when it left one.",
+                "properties": {
+                  "input": {
+                    "type": "string"
+                  },
+                  "job": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "input-failed",
+                    "type": "string"
+                  },
+                  "last": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "input",
+                  "job"
                 ],
                 "type": "object"
               },
@@ -33907,6 +34015,80 @@
         "user",
         "agent"
       ],
+      "doc": "the files a stage returned (its `outputs`) in the job whose pass answers the stage at a tree's key: the folder that holds them, or an error that says which command makes a pass",
+      "name": "jobs/output",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          },
+          "CheckRole": {
+            "description": "Whose check it is: an author's (an agent's or the user's tip, the default) or a merge gate's (`jobs check --role\ngate`: the user's or the manager's only; its pack is the base commit's and it shares no warm state with authors).",
+            "enum": [
+              "author",
+              "gate"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/output`'s params: the worktree, the stage, and whose pass answers (the author's own by default, as the check of\nthe tip would run it).",
+        "properties": {
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CheckRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stage": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "worktree": {
+            "$ref": "#/$defs/AbsPath"
+          }
+        },
+        "required": [
+          "worktree",
+          "stage"
+        ],
+        "title": "OutputParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/output`'s answer: the job whose pass answers the stage at the tree, and the folder of the files it returned\n(the stage's `outputs`).",
+        "properties": {
+          "job": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "job",
+          "path"
+        ],
+        "title": "OutputAnswer",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
       "doc": "the biggest processes by memory peak, by command and the unit they work on (a crate, a source file), of one job or of every job a runner ran; the top n, and only those over over_mib",
       "name": "jobs/peaks",
       "params": {
@@ -34581,6 +34763,33 @@
                 },
                 "required": [
                   "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "An artifact it uses (INPUT) could not be made: its download or build, job JOB, failed. LAST is the last line of\nthat job's output, when it left one.",
+                "properties": {
+                  "input": {
+                    "type": "string"
+                  },
+                  "job": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "input-failed",
+                    "type": "string"
+                  },
+                  "last": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "input",
+                  "job"
                 ],
                 "type": "object"
               },
@@ -35677,6 +35886,33 @@
                 },
                 "required": [
                   "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "An artifact it uses (INPUT) could not be made: its download or build, job JOB, failed. LAST is the last line of\nthat job's output, when it left one.",
+                "properties": {
+                  "input": {
+                    "type": "string"
+                  },
+                  "job": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "input-failed",
+                    "type": "string"
+                  },
+                  "last": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "input",
+                  "job"
                 ],
                 "type": "object"
               },

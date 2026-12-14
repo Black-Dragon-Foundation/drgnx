@@ -671,12 +671,12 @@ fn drgnx_xtask_bin_is_keyed_by_its_whole_dependency_closure() {
         for dir in &closure {
             let glob = format!("{dir}/**");
             assert!(
-                e.inputs.iter().any(|i| *i == glob),
+                e.inputs.contains(&glob),
                 "xtask depends on {dir}: `inputs` has no {glob:?}: {:?}",
                 e.inputs
             );
         }
-        for f in ["Cargo.toml", "Cargo.lock", "test/container/rust-version"] {
+        for f in ["Cargo.toml", "Cargo.lock", ".cargo/**"] {
             assert!(e.inputs.iter().any(|i| i == f), "no {f} in {:?}", e.inputs);
         }
     })
