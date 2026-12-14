@@ -257,7 +257,11 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   row) and releases them after it (`ratatoskr records release PATH… --agent ID`, `records/release`). A change seen
   while a claim is open, or at its release, is the agent's and is held with its bytes. A claim ends by its release, by
   the agent's session end (`records/release` with no paths, `ratatoskr records release --agent ID`: every claim it
-  holds) or by a hub restart, never by time. Both answer `{mirrors: natnum}`, the mirrors among the paths.
+  holds) or by a hub restart, never by time. Both answer `{mirrors: natnum}`, the mirrors among the paths. An agent
+  that is killed runs no session-end hook: the hub ends the claims of its hook ids (`KIND:SESSION`, the key a claim
+  keeps) when it sees the agent process end (`workbench::watch`, a `pidfd` event) and when it starts and finds the
+  process gone (`workbench::restore`), as `ClaimEnd::ProcessEnded`; a change the agent made under a claim is seen as
+  its own, as at a release.
 - **Edit provenance.** The org's edit hook (PostToolUse on Edit, Write and Bash) reports each edit with the tool that
   made it: `ratatoskr records edited PATH… --tool edit|write|shell|script|formatter|generator [--agent ID] [--note
   TEXT]` (`records/edited`, user class). The hub writes an `edit` event with the tool, `touched` links from the lane

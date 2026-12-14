@@ -988,6 +988,12 @@ impl Sessions {
             .ok_or_else(|| internal("runtime.db is not open: no session sockets"))
     }
 
+    /// The front once it is bound ([`Sessions::bind_search`]), held weakly: what a task of the hub's start or of a watch
+    /// reaches the records through.
+    pub(crate) fn front_handle(&self) -> Option<std::sync::Weak<Front>> {
+        self.front.get().cloned()
+    }
+
     /// `runtime.db`'s handle, once the store is open (the agent workbench's sessions are in it).
     pub(crate) fn runtime_db(&self) -> Option<urdr::Handle> {
         self.store.get().map(|s| s.db.clone())

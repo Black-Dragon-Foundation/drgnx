@@ -80,6 +80,17 @@ pub enum SessionState {
     Gone { why: GoneWhy },
 }
 
+impl SessionState {
+    /// The hook session ids (`KIND:SESSION`) the state holds, the ids the agent's claims on mirrors are kept under; none
+    /// for a `Gone` one.
+    pub fn hooks(&self) -> &[String] {
+        match self {
+            SessionState::Live { hooks, .. } => hooks,
+            SessionState::Gone { .. } => &[],
+        }
+    }
+}
+
 /// What an agent CLI's hook says of its session start (`SessionStart`'s `source`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -258,6 +269,15 @@ pub fn live_keys(c: &urdr::Connection) -> urdr::Result<Vec<AgentId>> {
     Ok(rows(c)?
         .into_iter()
         .filter_map(|(key, state)| matches!(state, SessionState::Live { .. }).then_some(key))
+        .collect())
+}
+
+/// The live sessions with their hook session ids (read before a restart ends some: a `Gone` session holds none).
+pub fn live_hooks(c: &urdr::Connection) -> urdr::Result<Vec<(AgentId, Vec<String>)>> {
+    Ok(rows(c)?
+        .into_iter()
+        .filter(|(_, state)| matches!(state, SessionState::Live { .. }))
+        .map(|(key, state)| (key, state.hooks().to_vec()))
         .collect())
 }
 
