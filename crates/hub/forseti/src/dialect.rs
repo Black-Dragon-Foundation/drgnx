@@ -104,6 +104,37 @@ pub fn by_name_for(s: &str, classes: &BTreeMap<String, String>) -> villa::Result
     }
 }
 
+/// The part opening and closing a template's class-only text: `{?class:TEXT:?}`.
+const CLASS_OPEN: &str = "{?class:";
+const CLASS_CLOSE: &str = ":?}";
+
+/// TEMPLATE with each `{?class:TEXT:?}` part replaced by TEXT when the row's class is KNOWN, and by nothing when it is
+/// not. A row no report has listed has no class, and a selector with an empty class term (`binary_id(=)`) is one the tool
+/// refuses; the template says what to leave out, so the dialect knows no tool.
+fn optional_class(template: &str, known: bool) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find(CLASS_OPEN) {
+        out.push_str(&rest[..at]);
+        let body = &rest[at + CLASS_OPEN.len()..];
+        match body.find(CLASS_CLOSE) {
+            Some(end) => {
+                if known {
+                    out.push_str(&body[..end]);
+                }
+                rest = &body[end + CLASS_CLOSE.len()..];
+            }
+            // an open part with no end is the template's own text
+            None => {
+                out.push_str(&rest[at..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// One argv item per unit or row, from a template with `{name}` and `{dir}` (a unit's), or `{name}`, `{class}` and
 /// `{test}` (a row's: see [`by_name_for`]).
 pub struct Args {
@@ -150,8 +181,7 @@ impl Args {
                         .and_then(|t| t.strip_prefix("::"))
                         .unwrap_or(row)
                 };
-                Ok(self
-                    .template
+                Ok(optional_class(&self.template, !class.is_empty())
                     .replace("{name}", row)
                     .replace("{dir}", row)
                     .replace("{class}", class)

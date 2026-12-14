@@ -256,7 +256,8 @@ run = [
 ]
 parser = "junit"
 progress = "nextest"
-select = "args:--filterset=binary_id(={class}) & test(={test})"
+# a row a report listed keeps its binary; a test no report has seen (`nextest=NAME`) has no class, so its selector is the name alone
+select = "args:--filterset={?class:binary_id(={class}) & :?}test(={test})"
 class = "io-heavy"
 caches = ["sccache"]
 # `jobs history nextest` (proof 10e, one cold run: 11335 MiB) times the `cap-margin` 1.2, rounded up

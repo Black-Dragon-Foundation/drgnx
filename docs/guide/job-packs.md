@@ -42,7 +42,12 @@ one, or have a reporter for it) or by a `regex:PATTERN` over its lines; the old 
 refused with this advice. To run only some rows (a requeue after a lost machine), the stage names `select = "args:TEMPLATE"`
 (one argv item per row: `{name}` is the row's whole name; with the `junit` parser a row is `classname::name`, and `{class}`
 is the `classname` the report gave it (nextest's binary id) and `{test}` the testcase name, never a split of the row's name;
-a row with no reported class has an empty `{class}` and the whole name as `{test}`;
+a row with no reported class (a test no earlier report listed, named as `STAGE=NAME`) has an empty `{class}` and the
+whole name as `{test}`; the template drops the text it wants left out for such a row with `{?class:TEXT:?}`, which stays
+only when the class is known (`--filterset={?class:binary_id(={class}) & :?}test(={test})` selects `test(=NAME)` alone
+for an unseen test, and `binary_id(=B) & test(=NAME)` for a listed one; a row's name is never split to find a class, so
+name an unseen test by its path inside its binary, as nextest lists it (`dialect::tests::a_row`), never with the binary
+in front);
 the tool's own exact-match flag goes in the stage's `run` before the argv item `{rows}`). An `args:` select only fills
 `{rows}` in the command, so it works with any parser, `exit` too (`STAGE=A,B` runs the command with `A` and `B` as its
 rows); a stage with the `exit` parser and no `select` takes no rows. The old `libtest-exact` and `nextest` dialects are refused the same way.
@@ -260,7 +265,7 @@ reserved: a pack that uses one is refused with "not built yet (after launch)" an
 drgnx builds and tests itself with this file: `.drgnx/jobs.toml` in this repository. Its toolchain is an `image` artifact
 (the container `test/container/Containerfile.rust` builds, keyed by the files its tag hashes), `CARGO_HOME` and sccache
 are named caches, and the stages are `fmt`, `clippy`, `build`, `nextest` (the `junit` parser, its report from nextest's
-`ci` profile in `.config/nextest.toml`, and `select = "args:--filterset=binary_id(={class}) & test(={test})"`),
+`ci` profile in `.config/nextest.toml`, and `select = "args:--filterset={?class:binary_id(={class}) & :?}test(={test})"`),
 `doctest`, `deny`, `xtask`, `bundle` (the runner bundle for the musl target, `xtask/runner-bundle.sh --arch x86_64`: a
 change that breaks that build is red; it is in `full`, not in the gate), `ship` (clippy `-D warnings` over the shipped packages for both musl targets), `registry` (the wire registry's test), `workflows` (the workflow files' check, with its tools from the `workflows-tools` fetch) and `measure` (the timing lane). `full` has every stage but `measure`. Every stage that runs cargo names the `cargo` preset, so its
 `target` folder is a pooled output that stays warm between runs. No stage but `fmt` has a network: the stages that build
