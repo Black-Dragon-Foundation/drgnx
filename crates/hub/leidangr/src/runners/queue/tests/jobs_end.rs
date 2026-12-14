@@ -120,9 +120,11 @@ fn a_live_job_is_busy_and_an_ended_one_is_not() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
+            // the test queue's own `xbusy` holds its local slot, so the list is not empty: the fetch is what is not in it
+            let before = q.unended_jobs().await.unwrap();
             assert!(
-                q.unended_jobs().await.unwrap().is_empty(),
-                "no job, nothing busy"
+                !before.contains(&format!("job:{}", fetch_id())),
+                "the fetch is not started yet: {before:?}"
             );
             let r = fetch_on_r1(&q);
             let live = q.unended_jobs().await.unwrap();

@@ -1963,9 +1963,18 @@ fn a_hub_started_by_ensure_runs_the_stable_path() {
             ratatoskr::supervise::unit_exe(b, &env, &exe),
             layout.stable()
         );
-        // a binary outside the install keeps its own path
+        // a binary outside the install gets the stable path too, whatever binary asked; only a data folder with no install
+        // keeps the path of the binary that runs (a development tree)
         let dev = d.path().join("target/ratatoskr");
-        assert_eq!(ratatoskr::supervise::unit_exe(b, &env, &dev), dev);
+        assert_eq!(
+            ratatoskr::supervise::unit_exe(b, &env, &dev),
+            layout.stable()
+        );
+        let bare = tempfile::tempdir().unwrap();
+        assert_eq!(
+            ratatoskr::supervise::unit_exe(b, &env_in(bare.path()), &dev),
+            dev
+        );
     })
     .unwrap();
 }
