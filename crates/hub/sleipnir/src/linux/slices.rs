@@ -76,11 +76,21 @@ pub fn stop(b: &saman::Blocking, slice: &str) -> villa::Result<()> {
 /// reservation, with anon memory only and no swap, so the kernel throttled it for good: it never reached `memory.max`, never
 /// ended, and its pressure stopped the whole runner). A job that needs more than its cap gets the kernel's own end, which
 /// the job's verdict reads as `oom` (a larger requeue); one that uses more than it reserved is the ladder's to weigh.
-pub fn job_props(cap_mib: u64) -> [(&'static str, String); 2] {
+/// `MemoryLow` is the job's reservation (RESERVE_MIB): the kernel takes memory from other programs' cgroups, and from
+/// our jobs' above their reservations, before it takes any from a job within its reservation.
+pub fn job_props(cap_mib: u64, _reserve_mib: u64) -> [(&'static str, String); 3] {
     [
         ("MemoryHigh", "infinity".to_string()),
         ("MemoryMax", format!("{cap_mib}M")),
+        ("MemoryLow", "0M".to_string()),
     ]
+}
+
+/// Sets `memory.oom.group` to 1 on SLICE (under the user manager's cgroup MANAGER): when the kernel's OOM killer acts in
+/// the job's slice, it ends the whole job, the unit's processes and its containers, never one process of it, and the job
+/// ends `oom` with its reason. The container scopes set it on their own; a host-exec unit does not.
+pub fn oom_group(_b: &saman::Blocking, _manager: &Path, _slice: &str) -> villa::Result<()> {
+    Ok(())
 }
 
 /// A job's SLICE once the job ended: stopped, and the properties [`set`] gave it dropped (`revert` removes the
@@ -300,12 +310,33 @@ mod tests {
     #[test]
     fn a_job_slice_has_max_at_cap_and_no_high_below_it() {
         assert_eq!(
-            job_props(6144),
+            job_props(6144, 4096),
             [
                 ("MemoryHigh", "infinity".to_string()),
-                ("MemoryMax", "6144M".to_string())
+                ("MemoryMax", "6144M".to_string()),
+                ("MemoryLow", "4096M".to_string())
             ]
         );
+    }
+
+    /// [D] The job slice's OOM group is written to its own cgroup file, on a fixture tree.
+    #[test]
+    fn a_job_slice_ends_whole_when_the_kernels_oom_acts() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let m = d.path();
+            let work = m.join("t.slice/t-work.slice");
+            eitri::fs::create_dir_all(b, &work).unwrap();
+            let file = work.join("memory.oom.group");
+            // a cgroup's control files are there from the start: the write only changes one in place
+            eitri::replace_file(b, std::path::Path::new(&file), "0\n".as_bytes()).unwrap();
+            oom_group(b, m, "t-work.slice").unwrap();
+            assert_eq!(
+                eitri::read_string(b, std::path::Path::new(&file), eitri::SMALL_FILE).unwrap(),
+                "1\n"
+            );
+        })
+        .unwrap();
     }
 
     /// [D] pure (design §5.6, a fixture sysfs of a 7900X: CCD0 is CPUs 0-5 and 12-17): an island is whole L3 groups,

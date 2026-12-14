@@ -1676,6 +1676,7 @@ impl Registry {
         let checked = passed.map(|t| t as f64);
         let jobs = self.cfg.queue.runner_jobs(&r.name).await.map_err(owner)?;
         let available = self.cfg.queue.available_mib(&r.name).await.map_err(owner)?;
+        let load = self.cfg.queue.load(&r.name).await.map_err(owner)?;
         Ok(wire::Runner {
             name: r.name.clone(),
             host: r.host.clone(),
@@ -1709,6 +1710,11 @@ impl Registry {
             stale_bundle: self.stale_bundle(&r.name),
             // the queue knows the link, not the registry: the `runners/list` handler fills it in
             link: None,
+            load: load.map(|(ours_mib, others_mib, frozen)| wire::MemLoad {
+                ours_mib,
+                others_mib,
+                frozen,
+            }),
         })
     }
 

@@ -368,6 +368,15 @@ pub enum Frame {
         /// read old; the hub shows its age when it is older than one `ready` period (2 s).
         #[serde(default)]
         sampled_ms: u64,
+        /// What our jobs use now (their used memory, never their page cache), MiB.
+        #[serde(default)]
+        ours_mib: u64,
+        /// What the rest of the machine uses now: the machine's total less what is available less `ours_mib`, MiB.
+        #[serde(default)]
+        others_mib: u64,
+        /// The attempts the ladder froze for other programs' memory load. The hub may move one to a runner that has room.
+        #[serde(default)]
+        frozen: Vec<JobRef>,
     },
 
     /// runner → hub, once: the headroom of its machine read has reached what its largest refused offer needed

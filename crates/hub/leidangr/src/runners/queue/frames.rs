@@ -856,6 +856,9 @@ impl Queue {
                         slots,
                         images,
                         on_battery,
+                        ours_mib: 0,
+                        others_mib: 0,
+                        frozen: vec![],
                     });
                 }
                 // the machine's sample only: an attempt ends by an event of its own (`finished`, `refuse`, the link's end, a

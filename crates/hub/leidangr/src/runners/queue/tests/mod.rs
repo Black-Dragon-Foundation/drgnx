@@ -6,6 +6,7 @@ mod cross_path;
 mod disk_hold;
 mod disk_pins;
 mod disk_policy;
+mod frozen_move;
 mod health_relink;
 mod health_unknown;
 mod jobs_end;
@@ -237,6 +238,9 @@ fn ready_listing(
         images: images.iter().map(|i| i.to_string()).collect(),
         on_battery: false,
         sampled_ms: 0,
+        ours_mib: 0,
+        others_mib: 0,
+        frozen: vec![],
     };
     frame(q, runner, f, now);
 }
@@ -731,6 +735,9 @@ fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, 
         images: vec![],
         on_battery,
         sampled_ms: 0,
+        ours_mib: 0,
+        others_mib: 0,
+        frozen: vec![],
     };
     frame(&q, "m1", f, 100);
     let mut s = job("x1", Priority::P3, 64);

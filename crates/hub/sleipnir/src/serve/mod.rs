@@ -1195,6 +1195,9 @@ impl<W: Write + 'static> Serve<W> {
                     images: vec![],
                     on_battery: false,
                     sampled_ms,
+                    ours_mib: 0,
+                    others_mib: 0,
+                    frozen: vec![],
                 });
             }
         };
@@ -1224,6 +1227,9 @@ impl<W: Write + 'static> Serve<W> {
             images,
             on_battery: !m.on_ac,
             sampled_ms,
+            ours_mib: 0,
+            others_mib: 0,
+            frozen: vec![],
         }) == Next::Stop
         {
             return Next::Stop;

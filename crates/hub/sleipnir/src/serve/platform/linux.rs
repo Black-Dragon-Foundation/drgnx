@@ -399,7 +399,11 @@ impl Platform for LinuxPlatform {
             slices::job_slice(SLICE_ROOT, id)?
         };
         // the job's slice is killed at its cap, whatever runs in it, and never throttled below it (§3 #3)
-        slices::set(b, &slice, &slices::job_props(meta.grant.mem_cap_mib))?;
+        slices::set(
+            b,
+            &slice,
+            &slices::job_props(meta.grant.mem_cap_mib, meta.grant.reserve_mib),
+        )?;
         let mut ra = RunnerArgs::runner(&self.prefix, &self.hub_id, &slice);
         // the opt-ins the user gave this job's project here (D2)
         ra.allowed = podman::allowed_for(

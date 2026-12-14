@@ -157,6 +157,15 @@ pub fn kill_reason(b: &saman::Blocking, dir: &Path, reason: &str) -> io::Result<
     write_atomic(b, dir, KILL_REASON, reason.as_bytes())
 }
 
+/// The mark the ladder leaves in the attempt's folder when it freezes the job for other programs' memory load. The job's
+/// time box keeps running while it is frozen; if the box ends it, the verdict is `infra: external-load`, not `timeout`.
+pub const FROZEN_FOR_LOAD: &str = "frozen-for-load";
+
+/// Marks the attempt in DIR frozen for other programs' load ([`FROZEN_FOR_LOAD`]).
+pub fn frozen_for_load(_b: &saman::Blocking, _dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// The mark the scheduler leaves in the attempt's folder before it pauses or evicts the job.
 pub const DISTURBED: &str = "disturbed";
 
@@ -1459,6 +1468,38 @@ mod tests {
             // the spec round-trips through its file
             s.write(b, d.path()).unwrap();
             assert_eq!(JobExec::read(b, d.path()).unwrap(), s);
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (design §5.5, "Other programs' load"): a job the ladder froze for another program's memory load, whose
+    /// time box then ran out, ends `infra: external-load`: the machine's, never a `timeout` of the job's own, and never red.
+    /// A job that was not frozen keeps its `timeout`.
+    #[test]
+    fn a_frozen_jobs_time_box_ends_external_load_not_timeout() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let log = d.path().join("a3f.1.log");
+            eitri::replace_file(b, std::path::Path::new(&log), "ok 1 a\n".as_bytes()).unwrap();
+            let s = spec(&log);
+            let st = CgroupStat::default();
+            let boxed = Seen {
+                timed_out: true,
+                ..Default::default()
+            };
+            let run = |b: &saman::Blocking| {
+                judge_run(b, d.path(), &s, &boxed, &st, &st, Duration::from_secs(9))
+            };
+            assert_eq!(run(b).verdict, Verdict::Timeout);
+            frozen_for_load(b, d.path()).unwrap();
+            let r = run(b);
+            assert_eq!(
+                (r.verdict, r.infra.as_deref()),
+                (
+                    Verdict::Infra("external-load".into()),
+                    Some("infra: external-load")
+                )
+            );
         })
         .unwrap();
     }

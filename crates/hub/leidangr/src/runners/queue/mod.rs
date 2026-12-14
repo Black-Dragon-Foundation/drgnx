@@ -760,6 +760,11 @@ struct ReadyNow {
     /// When the runner read its machine for it, the hub's clock in ms (the runner's time less its skew); none: it did
     /// not say.
     sampled_ms: Option<u64>,
+    /// What our jobs use there and what the rest of the machine uses, MiB (its ladder's reading).
+    ours_mib: u64,
+    others_mib: u64,
+    /// The attempts its ladder froze for other programs' memory load.
+    frozen: Vec<JobRef>,
 }
 
 /// A job offered to, or running on, a runner, as backfill counts it: since when (its offer, then its start), how long
@@ -2393,6 +2398,17 @@ impl Queue {
     /// The memory runner NAME had available at its last ready, MiB: what the runner list counts its room for jobs from.
     pub(super) fn available_mib_in(&self, st: &mut Core, name: &str) -> Option<u64> {
         Some(st.runners.get(name)?.ready.as_ref()?.available_mib)
+    }
+
+    /// What runner NAME's ladder read at its last ready: what our jobs use there and what the rest of the machine uses
+    /// (MiB), and the jobs it froze.
+    pub(super) fn load_in(&self, st: &mut Core, name: &str) -> Option<(u64, u64, Vec<String>)> {
+        let r = st.runners.get(name)?.ready.as_ref()?;
+        Some((
+            r.ours_mib,
+            r.others_mib,
+            r.frozen.iter().map(|j| j.job.clone()).collect(),
+        ))
     }
 
     /// Runner NAME forgotten (its session ends). Refused, with the reason, while a job is on it.

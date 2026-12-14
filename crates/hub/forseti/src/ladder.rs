@@ -87,6 +87,58 @@ pub enum LadderWhy {
     AboveReserve { over_mib: u64 },
     /// An eviction by priority, growth or age; it frees `frees_mib`.
     Order { frees_mib: u64 },
+    /// Another program's memory is short, and no job of ours is above its reservation: the job is frozen, never evicted.
+    /// The numbers are the machine's now: what it has available, the floor it keeps, what our jobs use and what the rest
+    /// of the machine uses.
+    ExternalLoad {
+        available_mib: u64,
+        floor_mib: u64,
+        ours_mib: u64,
+        others_mib: u64,
+    },
+}
+
+/// The signal that set a step's level, with the numbers it read, so the log, `jobs why` and the `evicted` event name
+/// the cause and never the level alone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CauseDetail {
+    pub signal: Signal,
+    /// `MemAvailable`, MiB.
+    pub available_mib: u64,
+    /// The memory the machine keeps (the floor, and a workstation's reserve for the user), MiB.
+    pub floor_mib: u64,
+    /// How fast `MemAvailable` fell over the last 3 s, MiB per second.
+    pub fall_mib_s: f64,
+    /// The wait after a step for this signal, seconds.
+    pub settle_s: u64,
+    /// The memory PSI reading the signal read, percent (`some` for the system, `full` for our slice).
+    pub psi: f64,
+}
+
+impl CauseDetail {
+    /// The cause as one line: the signal and its numbers.
+    pub fn text(&self) -> String {
+        String::new()
+    }
+}
+
+/// What our jobs use, and what the rest of the machine uses, MiB: `(ours, others)`. Ours is the sum of the running
+/// jobs' used memory (never the page cache); the others' is the machine's total less what is available less ours.
+pub fn split_load(_m: &MachineState) -> (u64, u64) {
+    (0, 0)
+}
+
+/// A job a ladder froze for another program's load, and the memory it needs to run: its reservation, MiB.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frozen {
+    pub job: JobId,
+    pub reserve_mib: u64,
+}
+
+/// Where each frozen job may go on: the first of RUNNERS (name, memory free for jobs, MiB) that has room for its
+/// reservation, in the order given; a runner's room is taken by the jobs sent to it. A job no runner has room for stays.
+pub fn moves(_frozen: &[Frozen], _runners: &[(String, u64)]) -> Vec<(JobId, String)> {
+    vec![]
 }
 
 /// What one tick decides.
@@ -100,6 +152,8 @@ pub struct StepOut {
     pub shrink_pool: bool,
     /// At most one step: the action and its reason.
     pub act: Option<(Action, LadderWhy)>,
+    /// The signal that set the level, with the numbers it read; none at normal.
+    pub detail: Option<CauseDetail>,
 }
 
 /// The inputs of a tick.
@@ -276,6 +330,7 @@ pub fn step(state: &Ladder, i: &LadderIn) -> (Ladder, StepOut) {
         stop_admitting: level >= Level::Tight && short,
         shrink_pool: level >= Level::Pressure,
         act: None,
+        detail: None,
     };
     if !acts {
         return (next, out);
@@ -366,6 +421,9 @@ pub fn victim(jobs: &[LadderJob], deficit_mib: u64, s: &SizingSettings, now: u64
         })
         .map(|j| j.job.id.clone())
 }
+
+#[cfg(test)]
+mod load_tests;
 
 #[cfg(test)]
 mod tests {

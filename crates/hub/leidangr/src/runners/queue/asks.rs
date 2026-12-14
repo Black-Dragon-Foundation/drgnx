@@ -576,6 +576,13 @@ impl Queue {
             .await
     }
 
+    /// What runner NAME's ladder read at its last ready: what our jobs use and what the rest of the machine uses (MiB),
+    /// and the jobs it froze.
+    pub async fn load(&self, name: &str) -> villa::Result<Option<(u64, u64, Vec<String>)>> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.load_in(st, &name)).await
+    }
+
     /// Runner NAME forgotten. Refused, with the reason, while a job is on it.
     pub async fn remove_runner(&self, name: &str) -> villa::Result<()> {
         let name = name.to_string();

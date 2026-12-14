@@ -826,7 +826,8 @@ fn an_attempt_the_ladder_evicted_goes_back_to_the_queue_and_holds_no_end() {
             1,
             "the count survives a restart"
         );
-        // the `evict-max`th eviction (2) ends it `evicted`, naming the count and what the machine had; it never loops
+        // the `evict-max`th eviction (2) goes back too: its next attempt is the probe, which reserves its whole cap
+        // (design §5.5); the eviction of the probe itself ends it `evicted`, naming the count and what the machine had
         s.apply(
             "xa",
             super::testkit::placed(Site::Runner("r1".into()), 2, 120),
@@ -835,6 +836,26 @@ fn an_attempt_the_ladder_evicted_goes_back_to_the_queue_and_holds_no_end() {
         .unwrap();
         s.apply("xa", Event::Accepted, &ctx(121)).unwrap();
         s.apply("xa", evicted(), &ctx(130)).unwrap();
+        assert!(
+            matches!(
+                phase(&s, "xa"),
+                Phase::Ready {
+                    why: Why::New(Some(super::phase::Requeue::Ladder)),
+                    ..
+                }
+            ),
+            "{:?}",
+            phase(&s, "xa")
+        );
+        assert_eq!(s.get("xa").unwrap().evictions, 2);
+        s.apply(
+            "xa",
+            super::testkit::placed(Site::Runner("r1".into()), 3, 140),
+            &ctx(140),
+        )
+        .unwrap();
+        s.apply("xa", Event::Accepted, &ctx(141)).unwrap();
+        s.apply("xa", evicted(), &ctx(150)).unwrap();
         match phase(&s, "xa") {
             Phase::Ended(End {
                 verdict: Verdict::Evicted,
@@ -842,13 +863,13 @@ fn an_attempt_the_ladder_evicted_goes_back_to_the_queue_and_holds_no_end() {
                 ..
             }) => {
                 assert_eq!(class, "evicted");
-                assert!(detail.contains("2 times"), "{detail}");
+                assert!(detail.contains("3 times"), "{detail}");
                 assert!(detail.contains("evict-max 2"), "{detail}");
                 assert!(detail.contains("900 MiB of memory available"), "{detail}");
             }
             other => panic!("{other:?}"),
         }
-        assert_eq!(s.get("xa").unwrap().evictions, 2);
+        assert_eq!(s.get("xa").unwrap().evictions, 3);
         // a job that may not run again ends at the first: nothing puts it back
         s.submit(job("xc", &[]), &ctx(100)).unwrap();
         s.edit("xc", |j| j.spec.restartable = false).unwrap();

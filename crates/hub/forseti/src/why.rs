@@ -390,6 +390,7 @@ mod tests {
             stop_admitting: true,
             shrink_pool: true,
             act: None,
+            detail: None,
         };
         let idle = Ladder::default();
         assert_eq!(ladder_line(&out(Level::Normal, None), &idle, 100), None);

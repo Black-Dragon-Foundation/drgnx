@@ -249,6 +249,9 @@ mod tests {
                 images: vec!["fedora@sha256:00".into()],
                 on_battery: true,
                 sampled_ms: 1_700_000_000_123,
+                ours_mib: 4000,
+                others_mib: 9000,
+                frozen: vec![r()],
             },
             Frame::Offer {
                 r: r(),
