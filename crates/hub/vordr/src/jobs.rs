@@ -2297,6 +2297,58 @@ max-age = { everything = "24h" }
         }
     }
 
+    /// [D] pure (the flip's write-back proof: `lock` could not start, as the locked fetch fails on the stale lock the stage
+    /// exists to write): a stage that `writes` a lock file of its preset gets the resolving fetch `deps-<preset>-resolve`,
+    /// whose command takes no `--locked`; a stage that does not keeps the locked one, with `--locked`
+    #[test]
+    fn a_stage_that_writes_a_lock_file_gets_the_resolving_fetch() {
+        let text = with_stages(
+            "\n[[stage]]\nname = \"ta\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = true\nrun = [\"cargo\", \"test\"]\n\
+             \n[[stage]]\nname = \"tl\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = true\nwrites = [\"Cargo.lock\", \"**/Cargo.lock\"]\nrun = [\"cargo\", \"build\"]\n\
+             \n[[stage]]\nname = \"tw\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = true\nwrites = [\"**/*.rs\"]\nrun = [\"cargo\", \"fix\"]\n",
+        );
+        let p = load(&text, FILE).unwrap();
+        let steps = |name: &str| format!("{:?}", field(&p.entry(name).unwrap().raw, "steps"));
+        assert!(
+            steps("deps-cargo").contains("--locked"),
+            "{}",
+            steps("deps-cargo")
+        );
+        let resolve = steps("deps-cargo-resolve");
+        assert!(resolve.contains("cargo vendor"), "{resolve}");
+        assert!(!resolve.contains("--locked"), "{resolve}");
+        let uses = |s: &str| {
+            p.entry(s)
+                .unwrap()
+                .uses
+                .iter()
+                .map(|u| u.artifact.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(uses("ta"), ["deps-cargo"]);
+        assert_eq!(uses("tl"), ["deps-cargo-resolve"]);
+        // a write of other files keeps the locked fetch
+        assert_eq!(uses("tw"), ["deps-cargo"]);
+        // the stage's environment and its prepare name the artifact it uses
+        let env = field(&p.entry("tl").unwrap().raw, "env").unwrap();
+        assert_eq!(
+            field(env, "CARGO_HOME"),
+            Some(&Canon::Str("{art:deps-cargo-resolve}".into()))
+        );
+        // both fetches see the manifests and the locks: a change of either is a new artifact
+        for name in ["deps-cargo", "deps-cargo-resolve"] {
+            let pins = &p.entry(name).unwrap().pins;
+            assert!(
+                pins.contains(&"**/Cargo.toml".to_string()),
+                "{name}: {pins:?}"
+            );
+            assert!(
+                pins.contains(&"**/Cargo.lock".to_string()),
+                "{name}: {pins:?}"
+            );
+        }
+    }
+
     fn name_cmd(stage: &str) -> &'static str {
         if stage == "ta" { "test" } else { "build" }
     }

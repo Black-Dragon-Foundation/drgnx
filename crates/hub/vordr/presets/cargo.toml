@@ -53,6 +53,12 @@ config = [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-to
 tree = ["**/src/lib.rs", "**/src/main.rs", "**/build.rs", "**/src/bin/*.rs"]
 hosts = ["index.crates.io:443", "static.crates.io:443"]
 steps = [["sh", "-c", 'syncs=""; for l in $(find . -mindepth 2 -name Cargo.lock -not -path "./target/*"); do syncs="$syncs --sync $(dirname "$l")/Cargo.toml"; done; CARGO_HOME="$0/.home" cargo vendor --locked --versioned-dirs $syncs "$0/vendor" > "$0/vendor-config.toml" && rm -r "$0/.home"', "{out}"]]
+# A stage that writes a `Cargo.lock` (`writes`) runs because its lock is stale: it gets `deps-cargo-resolve`, the same
+# vendoring without `--locked`, which resolves on the fetch's own copy of the tree what the manifests need (cargo keeps
+# the locked versions and takes a new one only for a new member or dependency, as `cargo update --workspace` does). Every
+# other stage keeps the locked fetch, where a stale lock stays red.
+lock-files = ["Cargo.lock"]
+resolve-steps = [["sh", "-c", 'syncs=""; for l in $(find . -mindepth 2 -name Cargo.lock -not -path "./target/*"); do syncs="$syncs --sync $(dirname "$l")/Cargo.toml"; done; CARGO_HOME="$0/.home" cargo vendor --versioned-dirs $syncs "$0/vendor" > "$0/vendor-config.toml" && rm -r "$0/.home"', "{out}"]]
 use = { mode = "cow" }
 use-env = { CARGO_HOME = "{art}", CARGO_NET_OFFLINE = "true" }
 prepare = [["sh", "-c", 'sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml"', "{art}"]]

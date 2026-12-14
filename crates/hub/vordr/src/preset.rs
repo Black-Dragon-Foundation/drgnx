@@ -110,6 +110,12 @@ pub struct FetchDecl {
     pub prepare: Vec<Vec<String>>,
     /// Who checks the pins (a word for the docs and `jobs pack show`), or `none`.
     pub pinned: Option<String>,
+    /// The names of the files this ecosystem keeps what it resolved in (cargo: `Cargo.lock`), and the fetch's commands
+    /// that may resolve them on the fetch's own copy of the tree (`steps` insist that they are current). A stage whose
+    /// `writes` name such a file gets the artifact of these `resolve-steps`, `deps-<preset>-resolve`, not the locked one
+    /// (its lock is stale: that is why it runs). Empty: the preset has no such stage.
+    pub lock_files: Vec<String>,
+    pub resolve_steps: Vec<Vec<String>>,
 }
 
 /// A bind mount of a borrowed folder.
@@ -145,6 +151,8 @@ const FETCH: &[&str] = &[
     "use-env",
     "prepare",
     "pinned",
+    "lock-files",
+    "resolve-steps",
 ];
 const FETCH_USE: &[&str] = &["mode", "at"];
 const OUTPUT: &[&str] = &["path", "point", "mtime", "reuse", "trim"];
@@ -378,6 +386,11 @@ fn fetch_decl(cx: &mut Cx, item: &Item) -> Option<FetchDecl> {
             .map(|i| argvs(cx, i, "prepare"))
             .unwrap_or_default(),
         pinned: t.get("pinned").and_then(|p| p.as_str()).map(String::from),
+        lock_files: list(cx, "lock-files"),
+        resolve_steps: t
+            .get("resolve-steps")
+            .map(|i| argvs(cx, i, "resolve-steps"))
+            .unwrap_or_default(),
     })
 }
 
