@@ -134,6 +134,24 @@ fn a_scan_finds_the_three_clis_under_their_roots() {
     .unwrap();
 }
 
+/// Gemini CLI is no provider (the user, 2026-11-30: Antigravity only): its session folder is not scanned, and no past
+/// session is of it.
+#[test]
+fn the_past_session_sources_have_no_gemini() {
+    saman::entry(|b2| {
+        let h = Home::new(b2);
+        h.write(
+            b2,
+            ".gemini/tmp/ab12/chats/session-2026-11-02T09-00-9a1b2c3d.jsonl",
+            &gemini_text(),
+        );
+        assert_eq!(h.history.scan(b2).unwrap(), 0);
+        assert!(h.list().is_empty());
+        assert!(serde_json::from_str::<PastProvider>("\"gemini\"").is_err());
+    })
+    .unwrap();
+}
+
 #[test]
 fn the_index_is_the_users_alone() {
     saman::entry(|b| {

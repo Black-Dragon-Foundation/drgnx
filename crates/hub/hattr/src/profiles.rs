@@ -174,3 +174,30 @@ pub(crate) fn slug(s: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gemini CLI is no provider (the user, 2026-11-30: Antigravity only): `gemini` is no `:provider` word, and a
+    /// command named for it guesses none.
+    #[test]
+    fn gemini_is_no_provider_kind() {
+        assert!(serde_json::from_str::<Provider>("\"gemini\"").is_err());
+        let p = AgentProfile {
+            name: "g".into(),
+            command: vec!["/usr/bin/gemini".into(), "--acp".into()],
+            env: Vec::new(),
+            mode: None,
+            ai: None,
+            model: None,
+            tracker_tools: None,
+            doc: None,
+            provider: None,
+            job_safe: false,
+            acp_v2: None,
+            login: None,
+        };
+        assert_eq!(p.provider(), None);
+    }
+}

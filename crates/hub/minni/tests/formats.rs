@@ -16,6 +16,16 @@ fn text(e: &Value) -> &str {
     e["text"].as_str().unwrap_or("")
 }
 
+/// Gemini CLI is no provider (the user, 2026-11-30: Antigravity only): its name reads as no session file's CLI.
+#[test]
+fn gemini_is_no_session_provider() {
+    assert!(Provider::from_name("gemini").is_none());
+    assert_eq!(
+        ["claude", "codex"].map(|n| Provider::from_name(n).map(Provider::name)),
+        [Some("claude"), Some("codex")]
+    );
+}
+
 const CLAUDE: &str = concat!(
     r#"{"type":"summary","summary":"Counting apples","leafUuid":"u0"}"#,
     "\n",

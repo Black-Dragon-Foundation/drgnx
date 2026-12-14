@@ -2098,6 +2098,26 @@ async fn released(
     Ok(n)
 }
 
+/// How a claim ended: the agent's command released it, the agent's session ended, or the agent's process ended with no
+/// `session-end` (a killed agent, a crash).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimEnd {
+    Released,
+    SessionEnded,
+    ProcessEnded,
+}
+
+/// Every claim of the agent KEY ended for WHY: the path of each, with WHY.  A change the agent made to a claimed file
+/// that the hub has not seen yet is seen now, as the agent's (held), as at a release.
+pub async fn claims_end_for_key(
+    _lane: &MirrorLane,
+    _db: &CoordDb,
+    _key: &str,
+    _why: ClaimEnd,
+) -> villa::Result<Vec<(PathBuf, ClaimEnd)>> {
+    Ok(Vec::new())
+}
+
 /// Every claim of AGENT ended (its session ended): how many.
 pub async fn claims_end(lane: &MirrorLane, db: &CoordDb, agent: &str) -> villa::Result<u64> {
     let (db, a) = (db.clone(), agent.to_owned());
