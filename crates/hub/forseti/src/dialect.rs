@@ -271,6 +271,28 @@ mod tests {
     }
 
     #[test]
+    fn a_row_with_no_known_class_selects_by_its_test_name_alone() {
+        // [D] pure: the part `{?class:TEXT:?}` stays only when the row's class is known; a test no report has listed has
+        // none, so its selector holds no class term (a selector with an empty class is one the tool refuses)
+        let t = "--filterset={?class:binary_id(={class}) & :?}test(={test})";
+        let classes: BTreeMap<String, String> = [("pkg::it::foo", "pkg::it")]
+            .into_iter()
+            .map(|(r, c)| (r.to_string(), c.to_string()))
+            .collect();
+        let d = by_name_for(&format!("args:{t}"), &classes).unwrap();
+        assert_eq!(
+            d.selector(&v(&["pkg::it::foo", "bare::x"])).unwrap(),
+            v(&[
+                "--filterset=binary_id(=pkg::it) & test(=foo)",
+                "--filterset=test(=bare::x)",
+            ])
+        );
+        // a template with no such part is unchanged
+        let plain = Args::new("--filter={test}").unwrap();
+        assert_eq!(plain.selector(&v(&["a"])).unwrap(), v(&["--filter=a"]));
+    }
+
+    #[test]
     fn args_dialect_renders_one_item_per_unit() {
         // [D] pure
         let go = Args::new("./{dir}/...").unwrap();
