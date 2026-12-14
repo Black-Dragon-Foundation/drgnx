@@ -132,6 +132,12 @@ pub fn stop(b: &saman::Blocking, unit: &str) -> villa::Result<()> {
     run::systemctl_ok(b, &["stop", "--no-block", unit]).map(|_| ())
 }
 
+/// Freezes UNIT (FROZEN) or lets it go on (the cgroup freezer: its processes stop, the unit and its memory stay). Asking
+/// for the state it is in is no error.
+pub fn freeze(b: &saman::Blocking, unit: &str, frozen: bool) -> villa::Result<()> {
+    run::systemctl_ok(b, &[if frozen { "freeze" } else { "thaw" }, unit]).map(|_| ())
+}
+
 /// Whether UNIT is running (`active` or still starting).
 pub fn active(b: &saman::Blocking, unit: &str) -> bool {
     run::systemctl(b, &["is-active", unit]).is_ok_and(|o| {

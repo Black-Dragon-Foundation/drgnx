@@ -71,6 +71,8 @@ fn kind_of(e: &Effect) -> &'static str {
     match e {
         Effect::Cancel { .. } => "cancel",
         Effect::Kill => "kill",
+        Effect::Freeze { .. } => "freeze",
+        Effect::Thaw { .. } => "thaw",
         Effect::Ended(_) => "ended",
         Effect::Forget { .. } => "forget",
     }

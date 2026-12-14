@@ -488,6 +488,9 @@ pub enum Outcome {
     },
     /// The job's runner is gone and the job isn't restartable.
     Lost { id: String },
+    /// The job store froze (FROZEN) or let go on (not) the job's unit here for other programs' memory load: the job layer
+    /// carries it out on the unit's cgroup (the store is the one truth; the freezer follows it).
+    Freeze { id: String, frozen: bool },
     /// A late attempt's result, kept as that attempt's, never applied.
     Late {
         id: String,
@@ -764,8 +767,6 @@ struct ReadyNow {
     /// What our jobs use there and what the rest of the machine uses, MiB (its ladder's reading).
     ours_mib: u64,
     others_mib: u64,
-    /// The attempts its ladder froze for other programs' memory load.
-    frozen: Vec<JobRef>,
 }
 
 /// A job offered to, or running on, a runner, as backfill counts it: since when (its offer, then its start), how long
@@ -2402,14 +2403,20 @@ impl Queue {
     }
 
     /// What runner NAME's ladder read at its last ready: what our jobs use there and what the rest of the machine uses
-    /// (MiB), and the jobs it froze.
+    /// (MiB), and the jobs the store holds frozen there (the job store's `Frozen` phase, the one truth).
     pub(super) fn load_in(&self, st: &mut Core, name: &str) -> Option<(u64, u64, Vec<String>)> {
         let r = st.runners.get(name)?.ready.as_ref()?;
-        Some((
-            r.ours_mib,
-            r.others_mib,
-            r.frozen.iter().map(|j| j.job.clone()).collect(),
-        ))
+        let (ours, others) = (r.ours_mib, r.others_mib);
+        let frozen = st
+            .store
+            .live()
+            .into_iter()
+            .filter(
+                |j| matches!(&j.phase, Phase::Frozen { site: Site::Runner(r), .. } if r == name),
+            )
+            .map(|j| j.id)
+            .collect();
+        Some((ours, others, frozen))
     }
 
     /// Runner NAME forgotten (its session ends). Refused, with the reason, while a job is on it.

@@ -22,6 +22,7 @@ pub mod disk;
 pub mod ends;
 pub mod feed;
 mod finish;
+mod freeze;
 pub mod keys;
 pub mod kind;
 pub mod logbytes;

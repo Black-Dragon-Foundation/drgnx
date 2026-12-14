@@ -112,12 +112,16 @@ impl Queue {
         Self::drains(st, &eff, now);
         t.evict = self.drain_evict(b, st, &eff, now, &mut t.outcomes);
         // this machine's ladder: in danger our newest job here stops and is requeued (the user's own load)
-        let running = st.local_running(&eff);
-        for id in self.local.ladder(b, &running, st.last_local_start, now) {
-            if !t.evict.contains(&id) {
-                t.evict.push(id);
-            }
-        }
+        // and a job within its reservation is frozen, never stopped, for other programs' load (the user's ruling,
+        // 2026-12-14: our jobs give way); the job store decides it, and a job it holds frozen is not weighed again
+        let frozen_here = Self::frozen_here(st);
+        let running: Vec<_> = st
+            .local_running(&eff)
+            .into_iter()
+            .filter(|r| !frozen_here.contains(&r.id.0))
+            .collect();
+        let looked = self.local.ladder(b, &running, st.last_local_start, now);
+        self.apply_local_ladder(b, st, looked, now, &mut t);
         // and its disk, every ten minutes: the runner's guard in process, its report into the register
         if now >= st.local_disk_next {
             st.local_disk_next = now + LOCAL_DISK_EVERY_S;

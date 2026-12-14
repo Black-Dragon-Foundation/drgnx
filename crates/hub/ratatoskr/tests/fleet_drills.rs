@@ -756,6 +756,7 @@ impl Drill {
                 Outcome::Done { id: x, .. }
                 | Outcome::Lost { id: x }
                 | Outcome::Late { id: x, .. } => x == id,
+                Outcome::Freeze { .. } => false,
             })
             .collect();
         assert_eq!(ended.len(), 1, "one ending for {id}: {ended:?}");

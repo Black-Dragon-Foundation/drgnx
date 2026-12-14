@@ -310,6 +310,15 @@ fn settle_for(cause: Option<Signal>, i: &LadderIn, workstation: bool) -> u64 {
     }
 }
 
+/// Whether a job frozen since SINCE may go on at NOW: the settle (SETTLE_S, `danger-settle`) has passed since it was frozen
+/// and the machine is calm, which is AVAILABLE_MIB above the floor FLOOR_MIB by [`TIGHT_HEADROOM_MIB`]. Pure: the job
+/// store's writer asks it on the runner's `ready`, the one wake source (a calm is no event, so a one-shot settle deadline
+/// is what bounds it; the next `ready` after it is the look).
+pub fn thaw_due(since: u64, now: u64, settle_s: u64, available_mib: u64, floor_mib: u64) -> bool {
+    now >= since.saturating_add(settle_s)
+        && available_mib >= floor_mib.saturating_add(TIGHT_HEADROOM_MIB)
+}
+
 /// One tick of the ladder: the new state and what to do.
 pub fn step(state: &Ladder, i: &LadderIn) -> (Ladder, StepOut) {
     let workstation = i.m.profile == Profile::Workstation;

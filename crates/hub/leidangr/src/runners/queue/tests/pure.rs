@@ -47,6 +47,39 @@ fn a_junit_row_reruns_by_its_reported_class_and_test() {
     );
 }
 
+// [D] pure (the runner switch, 2026-12-15: a filtered red or mutation run could not name its tests) a stage word
+// `nextest='test(/a|b/) & package(x)'` is one nextest filterset: the job's command holds it as ONE argv item, byte for
+// byte, in the place of `{rows}`, with no shell and no wrapper; the job's identity is a hash of the word
+#[test]
+fn a_nextest_filterset_reaches_the_jobs_argv_unchanged() {
+    let mut spec = blank_spec("x1");
+    spec.command = vec!["cargo".into(), "nextest".into(), "run".into(), ROWS.into()];
+    let template =
+        "args:--filterset={?expr:{expr}:?}{?class:binary_id(={class}) & :?}{?test:test(={test}):?}";
+    for filterset in [
+        "test(/a|b/) & package(x)",
+        "package(leidangr) & test(=a_b)",
+        "test(/frozen_move::|local_freeze::/)",
+    ] {
+        let suite = Suite {
+            parser: "junit".into(),
+            dialect: Some(template.into()),
+            listed: forseti::dialect::rows_of(filterset),
+            classes: Default::default(),
+        };
+        assert_eq!(
+            attempt_spec(&spec, Some(&suite), None).command,
+            [
+                "cargo",
+                "nextest",
+                "run",
+                &format!("--filterset={filterset}")
+            ],
+            "{filterset}"
+        );
+    }
+}
+
 // [D] pure (the flip's write-back proof, 2026-12-14: `fix=A,B` and `scenes=X` ended `infra: pack`, "the placeholder {rows}
 // is unknown") a stage whose parser reads no rows (`exit`) takes rows when it declares `select = "args:…"`: that only
 // fills `{rows}` in the command, whatever the parser. Its requeue runs the whole selection again (it has no results).

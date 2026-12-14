@@ -789,6 +789,10 @@ impl Inner {
                     (id, shared, split, back, peaks)
                 }
                 Outcome::Lost { id } => (id, None, None, None, None),
+                Outcome::Freeze { id, frozen } => {
+                    self.freeze_unit(b, &id, frozen);
+                    continue;
+                }
                 Outcome::Late { id, attempt, .. } => {
                     tracing::info!(
                         "job {id}: attempt {attempt} finished late; its result is kept, not applied"

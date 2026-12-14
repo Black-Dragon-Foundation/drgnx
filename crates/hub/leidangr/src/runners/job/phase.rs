@@ -89,6 +89,9 @@ pub enum Requeue {
     /// that stands still): an artifact build runs once more, as a peer that stalls once may not the second time
     /// ([`super::transition::stall_retry`]).
     Stalled,
+    /// The machine the job ran on started again (its freezer and its unit are gone) while the attempt was frozen: it runs
+    /// again as a new attempt, no strike ([`super::transition`]).
+    Rebooted,
 }
 
 /// Why a job is held before it may be placed.
@@ -265,6 +268,34 @@ pub struct End {
 /// What a job's compiler cache did for it ([`End::cache`]); the runner's own type, as its `result.json` carries it.
 pub use sleipnir::linux::cachestats::CacheStats;
 
+/// Why an attempt is frozen: a typed reason with the numbers it was read at (never free text that may be missing).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FrozenWhy {
+    /// The memory of the machine is short for other programs' sake: none of our jobs is above its reservation.
+    ExternalLoad {
+        available_mib: u64,
+        floor_mib: u64,
+        ours_mib: u64,
+        others_mib: u64,
+    },
+}
+
+impl FrozenWhy {
+    /// The reason as `jobs why` shows it.
+    pub fn text(&self) -> String {
+        match self {
+            FrozenWhy::ExternalLoad {
+                available_mib,
+                floor_mib,
+                ours_mib,
+                others_mib,
+            } => format!(
+                "other programs' load: {available_mib} MiB of memory available (the floor is {floor_mib} MiB); our jobs use {ours_mib} MiB and the rest of the machine {others_mib} MiB"
+            ),
+        }
+    }
+}
+
 /// A job's phase: the only state a job has.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Phase {
@@ -302,6 +333,16 @@ pub enum Phase {
         #[serde(default)]
         since: u64,
     },
+    /// Frozen on SITE for WHY (the freezer holds its processes; the unit and its room stay) since SINCE. Its time box keeps
+    /// running: at DEADLINE (seconds since the epoch, always set) it ends `infra: external-load`. It goes on when it
+    /// thaws, to another runner when it moves, and a stop ends it like a running one (job-sizing design §5.5).
+    Frozen {
+        site: Site,
+        attempt: u32,
+        since: u64,
+        deadline: u64,
+        why: FrozenWhy,
+    },
     /// Stopped on SITE; the attempt's end is awaited until SINCE + the stop wait.
     Stopping {
         stop: Stop,
@@ -322,6 +363,7 @@ impl Phase {
             Phase::Offered { .. } => "offered",
             Phase::Running { .. } => "running",
             Phase::Detached { .. } => "detached",
+            Phase::Frozen { .. } => "frozen",
             Phase::Stopping { .. } => "stopping",
             Phase::Ended(_) => "ended",
         }
@@ -342,6 +384,7 @@ impl Phase {
             }
             Phase::Starting { site, .. }
             | Phase::Running { site, .. }
+            | Phase::Frozen { site, .. }
             | Phase::Stopping { site, .. } => Some(site.clone()),
             Phase::Ended(End {
                 how: How::Ran(site),
@@ -479,6 +522,10 @@ impl Phase {
                 site: Site::Runner(r),
                 ..
             }
+            | Phase::Frozen {
+                site: Site::Runner(r),
+                ..
+            }
             | Phase::Stopping {
                 site: Site::Runner(r),
                 ..
@@ -495,6 +542,9 @@ impl Phase {
                 site: Site::Local,
                 ..
             } | Phase::Running {
+                site: Site::Local,
+                ..
+            } | Phase::Frozen {
                 site: Site::Local,
                 ..
             } | Phase::Stopping {

@@ -22,6 +22,10 @@
 //! 12. a process and an exit are kept only for a job that ran here: [`Event::Launched`] and [`Event::Exited`] are taken
 //!     while an attempt runs here and refused otherwise, and a restart reads them back.
 //! 13. a job that ran (`How::Ran`) and did not pass has a failure in its end, whoever ended it (D1).
+//! 14. a frozen attempt ([`Phase::Frozen`], job-sizing design §5.5): only a running attempt freezes (a server and a
+//!     canary never do), it keeps its site, attempt and deadline, a thaw puts it back to running, a stop takes it, and
+//!     past its deadline the job has ended `infra: external-load` (its time box counts while it is frozen); the final
+//!     settle gives it no verdict, so only its deadline can end it.
 //!
 //! And at the end of every sequence (8): with the clock past every bound and the jobs ahead ended, every job has
 //! ended or waits only on the user (a card, or the job it needs waits on one).
@@ -60,6 +64,10 @@ enum Op {
     Clock(u64),
     /// The hub starts again; true: the server's process still lives (adopted).
     Restart(bool),
+    /// Its running attempt is frozen for other programs' load, its time box ending in DT minutes (invariant 14).
+    Froze(usize, u8),
+    /// Its frozen attempt is let go on.
+    Thaw(usize),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -78,9 +86,11 @@ fn op() -> impl Strategy<Value = Op> {
         (i.clone(), 0u8..4).prop_map(|(i, w)| Op::Waits(i, w)),
         (i.clone(), any::<bool>()).prop_map(|(i, y)| Op::Card(i, y)),
         (i.clone(), any::<bool>()).prop_map(|(i, k)| Op::Launch(i, k)),
-        (i, 0i32..3).prop_map(|(i, c)| Op::Exit(i, c)),
+        (i.clone(), 0i32..3).prop_map(|(i, c)| Op::Exit(i, c)),
         (0u64..2 * LIMIT_S).prop_map(Op::Clock),
         any::<bool>().prop_map(Op::Restart),
+        (i.clone(), 1u8..90).prop_map(|(i, dt)| Op::Froze(i, dt)),
+        i.prop_map(Op::Thaw),
     ]
 }
 
@@ -296,6 +306,60 @@ impl Run {
                 }
             }
             Op::Exit(i, code) => self.apply(IDS[*i], Event::Exited(Some(*code))),
+            Op::Froze(i, dt) => {
+                let id = IDS[*i];
+                let was = self.store.get(id).map(|j| j.phase);
+                let deadline = self.now + u64::from(*dt) * 60;
+                self.apply(
+                    id,
+                    Event::Froze {
+                        why: super::phase::FrozenWhy::ExternalLoad {
+                            available_mib: 1500,
+                            floor_mib: 2048,
+                            ours_mib: 4000,
+                            others_mib: 20_000,
+                        },
+                        deadline,
+                    },
+                );
+                let now = self.store.get(id).map(|j| j.phase);
+                // invariant 14: only a running attempt freezes (never a server or a canary: neither has a time box to
+                // end it by), and the freeze keeps its site, its attempt and its deadline
+                if let Some(Phase::Frozen {
+                    site,
+                    attempt,
+                    deadline: d,
+                    ..
+                }) = &now
+                    && !matches!(&was, Some(Phase::Frozen { .. }))
+                {
+                    assert!(
+                        matches!(
+                            &was,
+                            Some(Phase::Running { site: s, attempt: a }) if s == site && a == attempt
+                        ),
+                        "invariant 14: {id} froze from {was:?}"
+                    );
+                    assert_eq!(*d, deadline, "invariant 14: the freeze keeps its deadline");
+                    assert!(
+                        !matches!(IDS[*i], "xs0" | "xc0"),
+                        "invariant 14: {id} has no time box to freeze under"
+                    );
+                }
+            }
+            Op::Thaw(i) => {
+                let id = IDS[*i];
+                let was = self.store.get(id).map(|j| j.phase);
+                self.apply(id, Event::Thawed);
+                let now = self.store.get(id).map(|j| j.phase);
+                if let Some(Phase::Frozen { site, attempt, .. }) = was {
+                    assert_eq!(
+                        now,
+                        Some(Phase::Running { site, attempt }),
+                        "invariant 14: a thaw puts the frozen attempt back to running"
+                    );
+                }
+            }
             Op::Clock(dt) => {
                 self.now += dt;
                 for id in IDS {
@@ -303,6 +367,21 @@ impl Run {
                         continue;
                     };
                     self.apply(id, Event::Clock);
+                    // invariant 14: the time box counts while it is frozen: past its deadline the job has ended
+                    // `infra: external-load`, never `timeout` and never still frozen
+                    if let Phase::Frozen { deadline, .. } = &was.phase
+                        && self.now >= *deadline
+                    {
+                        let after = self.store.get(id).map(|j| j.phase);
+                        assert!(
+                            matches!(
+                                &after,
+                                Some(Phase::Ended(e))
+                                    if e.verdict == Verdict::Infra(forseti::classify::infra::EXTERNAL_LOAD.into())
+                            ),
+                            "invariant 14: {id} frozen past its deadline ends external-load: {after:?}"
+                        );
+                    }
                     if matches!(
                         was.phase,
                         Phase::Stopping {
@@ -477,7 +556,10 @@ impl Run {
                 assert!(
                     !matches!(
                         j.phase,
-                        Phase::Ready { .. } | Phase::Held(_) | Phase::Offered { .. }
+                        Phase::Ready { .. }
+                            | Phase::Held(_)
+                            | Phase::Offered { .. }
+                            | Phase::Frozen { .. }
                     ),
                     "invariant 4: stopped {} is {:?}",
                     j.id,
@@ -727,6 +809,8 @@ impl Run {
                     | Phase::Running { .. }
                     | Phase::Detached { .. }
                     | Phase::Stopping { .. } => self.apply(&j.id, Event::verdict(Verdict::Pass)),
+                    // no verdict comes for it: its own time box ends it (invariant 14), the clock below proves it
+                    Phase::Frozen { .. } => {}
                     Phase::Ready {
                         why: Why::Card(_), ..
                     } => {}

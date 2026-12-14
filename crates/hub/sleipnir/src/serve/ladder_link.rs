@@ -113,7 +113,17 @@ impl<W: Write + 'static> Serve<W> {
         self.stop_admitting = out.stop_admitting || event.is_some_and(|e| e >= Level::Tight);
         // paused builds go on one per tick, the oldest first, after three calm ticks in a row
         let calm = forseti::calm(level, m, &self.limits);
-        if let Some(id) = self.resume.step(calm, &mut self.paused) {
+        // (a job frozen for other programs' load is not one of them: only the hub's `thaw` lets it go)
+        let mut builds: Vec<String> = self
+            .paused
+            .iter()
+            .filter(|p| !self.load_frozen.contains(p))
+            .cloned()
+            .collect();
+        let resumed = self.resume.step(calm, &mut builds);
+        self.paused
+            .retain(|p| self.load_frozen.contains(p) || builds.contains(p));
+        if let Some(id) = resumed {
             self.unpause_call(&id);
         }
         if !forseti::ladder_acts(&self.scheduler, &m.running, &m.others) {
@@ -135,7 +145,14 @@ impl<W: Write + 'static> Serve<W> {
                     if self.cfg.profile == Profile::Dedicated
                         || matches!(why, forseti::LadderWhy::ExternalLoad { .. }) =>
                 {
-                    if matches!(why, forseti::LadderWhy::ExternalLoad { .. }) {
+                    let mut load = None;
+                    if let forseti::LadderWhy::ExternalLoad {
+                        available_mib,
+                        floor_mib,
+                        ours_mib,
+                        others_mib,
+                    } = &why
+                    {
                         annall::eline!(
                             "sleipnir serve: the ladder at {level:?}: {why:?}, froze {} by {cause}",
                             id.0
@@ -143,8 +160,9 @@ impl<W: Write + 'static> Serve<W> {
                         if let Some(l) = self.live.values().find(|l| l.meta.r.job == id.0) {
                             note("frozen mark", jobexec::frozen_for_load(b, &l.dir));
                         }
+                        load = Some((*available_mib, *floor_mib, *ours_mib, *others_mib));
                     }
-                    self.pause(&id.0);
+                    self.pause(&id.0, load);
                     return;
                 }
                 Action::Pause(_) | Action::StopAdmitting => return,

@@ -349,7 +349,9 @@ evicted a build twice with 24 GB available:
   `split_load(m)` gives ours (the running jobs' used memory) and the others' (total less available less ours).
 - `StepOut.detail` is a `CauseDetail`: the signal with the numbers it read. `why::ladder_line` shows its `text()`.
 `moves(frozen, runners)` is the hub's rule for a job frozen for the load: the first runner with room for its reservation,
-each runner's room taken by the jobs sent to it. `grant::size_for` makes the attempt after `evict-max` evictions a probe.
+each runner's room taken by the jobs sent to it. `thaw_due(since, now, settle_s, available_mib, floor_mib)` is the hub's rule
+for letting a frozen job go on: the settle has passed and the memory available is at least the floor plus
+`TIGHT_HEADROOM_MIB`. `grant::size_for` makes the attempt after `evict-max` evictions a probe.
 
 ## Memory safety (`safety`)
 

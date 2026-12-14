@@ -5894,12 +5894,36 @@ of rotation, its reason on a line of its own. `runner remove` without `--yes` on
 
 ### Runners: other programs' load
 
-A runner's `ready` carries `ours_mib`, `others_mib` and `frozen` (sleipnir proto, `serde(default)`); the queue keeps them in
-the runner's `ReadyNow` and `runners/list` shows them as the row's `load {ours_mib, others_mib, frozen}` (absent until the
-runner has reported; conformance row `runners/list-carries-the-memory-load-and-the-frozen-jobs`). On a runner's `ready`,
-`queue::frozen::move_frozen` looks at every job a runner reported frozen: if another runner has room for its
-reservation (`forseti::ladder::moves`) and may take it (`refusal_on`), the attempt there is cancelled
-(`attempts::MOVED_FROZEN`) and the job goes back to the queue pinned to that runner. A job that stays ends `infra:
+A runner's `ready` carries `ours_mib` and `others_mib` (sleipnir proto, `serde(default)`); the queue keeps them in the
+runner's `ReadyNow` and `runners/list` shows them as the row's `load {ours_mib, others_mib, frozen}` (absent until the
+runner has reported; conformance row `runners/list-carries-the-memory-load-and-the-frozen-jobs`). `frozen` is read from
+the job store, never from the frame.
+
+**The frozen state is the job store's** (`Phase::Frozen {site, attempt, since, deadline, why: FrozenWhy::ExternalLoad
+{available_mib, floor_mib, ours_mib, others_mib}}`; `job::transition` is its one writer). The freezer follows the store as an
+effect:
+- A runner freezes the attempt at once when its ladder says so (a safety step: no round trip) and reports the fact with a
+  `froze` frame (the four numbers and `box_left_s`). The queue applies `Event::Froze` for the job's current attempt; a
+  frame for another attempt changes nothing. The deadline is the hub's now plus `box_left_s`.
+- A job on this machine: the ladder (`LocalRunner::ladder`) only proposes; `freeze_here` applies `Event::Froze`, and
+  `Effect::Freeze` freezes the unit (`exec::freeze`, `sleipnir::linux::unit::freeze`; the job layer carries it out as
+  `Outcome::Freeze`).
+- **Thaw.** The store decides it (`Event::Thawed`, effect `Thaw`: a `thaw` frame to a runner, the unit's thaw here). The
+  rule is `forseti::ladder::thaw_due`: the settle (`danger_settle_s`) has passed since `since`, and the memory available is at
+  least the floor plus `TIGHT_HEADROOM_MIB`. Its one wake source for a job on a runner is that runner's `ready` (the
+  Ready handler, `queue::frozen::thaw_frozen`; a fresh reading, never a stored one from before the freeze; a job end also
+  sends one), and for a job of this machine the ladder's own look at the queue's tick (`place.rs tick_in`, `thaw_here`).
+  No timer of its own. The runner never thaws a load freeze by itself (its calm ticks skip it).
+- **Link down.** The job stays frozen. Its deadline is its time box, copied from the runner: the runner's job-exec ends it
+  `infra: external-load` (`judge_run`) and the result waits for the link as a fact, like every result; a job of this
+  machine ends at the store's `Clock` deadline. This is not a second writer: only `transition` moves the state, and a result
+  for a job the store already moved is refused.
+- After a hub restart a frozen attempt on a runner is `Detached` like a running one; one on this machine whose unit
+  lives is frozen again, and one whose machine started again goes back to the queue as a new attempt (`Requeue::Rebooted`).
+
+On a runner's `ready`, `queue::frozen::move_frozen` looks at every job the store holds frozen on that runner: if another
+runner has room for its reservation (`forseti::ladder::moves`) and may take it (`refusal_on`), the attempt there is
+cancelled (`attempts::MOVED_FROZEN`) and the job goes back to the queue pinned to that runner. A job that stays ends `infra:
 external-load` at its time limit (never `timeout`, never a strike). The attempt after `evict-max` evictions is a probe
 (`size_for`), and the job ends `evicted` only if the probe is evicted too (`job::transition`).
 

@@ -1556,10 +1556,12 @@ it is above its reservation; with none above, the memory is short for another pr
 (`Action::Pause`, `podman pause`, the cgroup freezer) with the reason `LadderWhy::ExternalLoad`. The runner marks the
 attempt (`frozen-for-load`, `jobexec::frozen_for_load`): its time box keeps running, and if the box ends while it is
 frozen, `judge_run` ends it `infra: external-load`, never `timeout` (the mark goes when the job is let go on,
-`Serve::unfreeze_mark`). Each job slice has `MemoryLow` equal to its reservation (`slices::job_props`; the root and work
+`Serve::unfreeze_mark`). The runner freezes at once and tells the hub with a `froze` frame (`r`, `available_mib`,
+`floor_mib`, `ours_mib`, `others_mib`, `box_left_s`); it lets the job go only on the hub's `thaw {r}` frame (`Serve::load_frozen`:
+the calm-tick resume skips such a job). The job store decides the thaw (hub.md, "other programs' load"). Each job slice has `MemoryLow` equal to its reservation (`slices::job_props`; the root and work
 slices have `MemoryLow=infinity`, in `ensure_tree`). A fall of `MemAvailable` asks danger only when the memory is short
-or the system's memory `some` is over its bar. Every `ready` carries `ours_mib`, `others_mib` (`forseti::ladder::split_load`)
-and `frozen` (the attempts frozen for the load); the hub shows them as `load` in `runners/list`, and moves a frozen job
+or the system's memory `some` is over its bar. Every `ready` carries `ours_mib`, `others_mib` (`forseti::ladder::split_load`); the hub shows them with the jobs its store holds frozen as `load`
+in `runners/list`, and moves a frozen job
 to another runner that has room when that runner's `ready` arrives (`queue::frozen::move_frozen`, one
 cancel and a requeue pinned to it).
 

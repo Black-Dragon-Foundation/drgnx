@@ -18,20 +18,23 @@ pub const MAX_NAME: usize = 128;
 /// How a dialect names a selection, so selections of one shape share a history ([`Dialect::class`]).
 pub const CLASSES: &[&str] = &["all", "package", "test-set", "units", "other"];
 
-/// A row name a dialect may render: `[A-Za-z0-9._:/+-]`, at most [`MAX_NAME`] bytes, no leading `-`, no `..` segment.
+/// A row name a dialect may render: `[A-Za-z0-9._:/+*?-]`, at most [`MAX_NAME`] bytes, no leading `-`, no `..` segment.
+/// `*` and `?` make a glob (`conformance=GROUP/*`): a name is one argv item, never read by a shell, and an expression is
+/// a different row ([`rows_of`]), so they break nothing out.
 pub fn check_name(name: &str) -> villa::Result<()> {
     let ok = !name.is_empty()
         && name.len() <= MAX_NAME
         && !name.starts_with('-')
         && name.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'+' | b'-')
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'.' | b'_' | b':' | b'/' | b'+' | b'-' | b'*' | b'?')
         })
         && !name.split('/').any(|seg| seg == "..");
     if ok {
         Ok(())
     } else {
         Err(villa::Error::invalid(format!(
-            "the row name {name:?} cannot go into a selector (letters, digits and . _ : / + -, at most {MAX_NAME} bytes, \
+            "the row name {name:?} cannot go into a selector (letters, digits and . _ : / + - * ?, at most {MAX_NAME} bytes, \
              no leading -, no .. segment)"
         )))
     }
@@ -104,11 +107,17 @@ pub fn by_name_for(s: &str, classes: &BTreeMap<String, String>) -> villa::Result
     }
 }
 
-/// The rows a stage word's selector names (`STAGE=SELECTOR`): the names split at commas, or, when it starts with `expr:`,
-/// the one expression after it (an expression may hold commas, spaces, `|` and `(`).
+/// The rows a stage word's selector names (`STAGE=SELECTOR`): the names split at commas, or one expression whole (it may
+/// hold commas, spaces, `|` and `(`): a selector that starts with `expr:`, or that holds a predicate call, a `(`, which no
+/// test, unit or group name has (`nextest='test(/a|b/) & package(x)'` is a filterset as `cargo nextest run -E` reads it).
+/// The expression is one argv item, never shell text.
 pub fn rows_of(select: &str) -> Vec<String> {
-    if select.trim_start().starts_with(EXPR) {
-        return vec![select.trim().to_string()];
+    let s = select.trim();
+    if s.starts_with(EXPR) {
+        return vec![s.to_string()];
+    }
+    if s.contains('(') {
+        return vec![format!("{EXPR}{s}")];
     }
     select
         .split(',')
@@ -409,6 +418,47 @@ mod tests {
         assert!(d.selector(&v(&["expr:"])).is_err());
         // a plain name still refuses what could break out
         assert!(d.selector(&v(&["a)|test(=b"])).is_err());
+    }
+
+    #[test]
+    fn a_stage_word_with_a_predicate_is_one_filterset_without_a_prefix() {
+        // [D] pure: `nextest=FILTERSET` means what `cargo nextest run -E FILTERSET` means: a word that holds a predicate call
+        // (a `(`: no test or unit name has one) is one expression, whole, never split at a comma; the item the template
+        // makes of it is that text, one argv item. A list of names is split as before.
+        let t =
+            "--filterset={?expr:{expr}:?}{?class:binary_id(={class}) & :?}{?test:test(={test}):?}";
+        let d = by_name_for(&format!("args:{t}"), &BTreeMap::new()).unwrap();
+        for filterset in [
+            "test(/a|b/) & package(x)",
+            "package(leidangr) & test(=a_b)",
+            "test(/frozen_move::|local_freeze::/)",
+            "not test(~slow) | package(=a,b)",
+        ] {
+            let rows = rows_of(filterset);
+            assert_eq!(rows, v(&[&format!("expr:{filterset}")]), "{filterset}");
+            assert_eq!(
+                d.selector(&rows).unwrap(),
+                v(&[&format!("--filterset={filterset}")]),
+                "{filterset}"
+            );
+        }
+        assert_eq!(rows_of("a::b, c::d"), v(&["a::b", "c::d"]));
+        // the explicit prefix still works, and it is not doubled
+        assert_eq!(rows_of("expr:test(/a|b/)"), v(&["expr:test(/a|b/)"]));
+    }
+
+    #[test]
+    fn a_glob_is_one_name_and_nothing_else_breaks_out() {
+        // [D] pure: `conformance=GROUP/*` means the glob: `*` and `?` are no shell text here (one argv item, never read by a
+        // shell, and no expression takes a name), while a space, a `;`, a `(`, a leading `-` and `..` stay refused
+        let only = Args::new("--only={name}").unwrap();
+        assert_eq!(
+            only.selector(&v(&["runners/*", "work/a?b*"])).unwrap(),
+            v(&["--only=runners/*", "--only=work/a?b*"])
+        );
+        for bad in ["a b", "a;b", "a(b", "-x", "../*", "a/../*"] {
+            assert!(only.selector(&v(&[bad])).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -14,6 +14,7 @@ mod jobs_off;
 mod link_health;
 mod live_facts;
 mod local_child;
+mod local_freeze;
 mod local_runner;
 mod log_copy;
 mod machine_block;
@@ -240,7 +241,6 @@ fn ready_listing(
         sampled_ms: 0,
         ours_mib: 0,
         others_mib: 0,
-        frozen: vec![],
     };
     frame(q, runner, f, now);
 }
@@ -737,7 +737,6 @@ fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, 
         sampled_ms: 0,
         ours_mib: 0,
         others_mib: 0,
-        frozen: vec![],
     };
     frame(&q, "m1", f, 100);
     let mut s = job("x1", Priority::P3, 64);

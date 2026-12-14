@@ -90,6 +90,35 @@ impl Queue {
                 Self::put_attempts(st, id);
             }
             jb::Effect::Kill => {}
+            // the freezer follows the store: the job's unit here (the job layer freezes and thaws it), a `thaw` frame to a
+            // runner (a runner froze its attempt before it said so, and never thaws it by itself)
+            jb::Effect::Freeze { .. } => out.push(Outcome::Freeze {
+                id: id.to_string(),
+                frozen: true,
+            }),
+            jb::Effect::Thaw {
+                site: jb::Site::Local,
+                ..
+            } => out.push(Outcome::Freeze {
+                id: id.to_string(),
+                frozen: false,
+            }),
+            jb::Effect::Thaw {
+                site: jb::Site::Runner(runner),
+                attempt,
+            } => {
+                let Some(held) = st.attempts.attempt(id, attempt) else {
+                    return;
+                };
+                let r = JobRef {
+                    job: id.to_string(),
+                    attempt,
+                    nonce: held.nonce,
+                };
+                if let Some(rn) = st.runners.get(&runner) {
+                    rn.session.send(Frame::Thaw { r });
+                }
+            }
             jb::Effect::Forget { attempt } => self.forget(b, st, id, attempt),
         }
     }

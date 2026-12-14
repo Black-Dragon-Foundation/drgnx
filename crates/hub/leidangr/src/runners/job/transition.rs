@@ -2,8 +2,8 @@
 //! transaction; nothing else changes a job's phase.
 
 use super::phase::{
-    CacheStats, Class, End, Failure, Held, How, Job, Kind, Phase, Proc, Requeue, Room, Site, Stop,
-    Why,
+    CacheStats, Class, End, Failure, FrozenWhy, Held, How, Job, Kind, Phase, Proc, Requeue, Room,
+    Site, Stop, Why,
 };
 use forseti::Verdict;
 
@@ -100,6 +100,11 @@ pub enum Event {
     /// Its current attempt was evicted by its runner's memory ladder ([`EvictRun`]): the machine was short of memory, which
     /// says nothing of the job. It goes back to the queue, counted, until `evict-max` evictions end it `evicted`.
     Evicted(EvictRun),
+    /// Its running attempt is frozen for WHY: a fact (the runner froze it at once for safety and says so; on the hub's own
+    /// machine the ladder proposed it and the hub's freeze follows as an effect). DEADLINE: the end of its time box.
+    Froze { why: FrozenWhy, deadline: u64 },
+    /// Its frozen attempt is let go on (the machine is calm again): decided by the store's writer only.
+    Thawed,
     /// Its runner can't be heard: GRACE_UNTIL when its attempt keeps running there, none when it ends with the link.
     LinkLost { grace_until: Option<u64> },
     /// Its runner listed the detached attempt again.
@@ -161,6 +166,11 @@ pub enum Effect {
     Cancel { runner: String, attempt: u32 },
     /// Stop the job's unit here.
     Kill,
+    /// Freeze the job's unit here (the cgroup freezer): the hub's own machine only; a runner froze its attempt before it
+    /// said so.
+    Freeze { attempt: u32 },
+    /// Let the frozen attempt go on: on a runner by a `thaw` frame, here by thawing the unit.
+    Thaw { site: Site, attempt: u32 },
     /// The job ended: its end goes to the job layer and to its consumers.
     Ended(Verdict),
     /// Drop every map keyed by (job, ATTEMPT).
@@ -315,6 +325,11 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 site: Site::Runner(runner),
                 attempt,
             }
+            | Phase::Frozen {
+                site: Site::Runner(runner),
+                attempt,
+                ..
+            }
             | Phase::Starting {
                 site: Site::Runner(runner),
                 attempt,
@@ -337,6 +352,11 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             Phase::Running {
                 site: Site::Local,
                 attempt,
+            }
+            | Phase::Frozen {
+                site: Site::Local,
+                attempt,
+                ..
             }
             | Phase::Starting {
                 site: Site::Local,
@@ -530,6 +550,82 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             vec![],
         )),
         (Phase::Running { .. }, Event::Accepted) => same(),
+        // an attempt frozen for other programs' load (job-sizing design §5.5): the fact that it is (its runner froze it at
+        // once, or the hub's own ladder proposed it, and the unit's freeze then follows as an effect), the store's decision
+        // to let it go on, and the deadline of its time box, which counts while it is frozen. A server and a canary have
+        // no time box to end them by, so they never freeze.
+        (
+            Phase::Running {
+                site,
+                attempt: running,
+            },
+            Event::Froze { why, deadline },
+        ) if !matches!(job.kind, Kind::Server | Kind::Canary) => Ok((
+            Phase::Frozen {
+                site: site.clone(),
+                attempt: *running,
+                since: now,
+                deadline: *deadline,
+                why: why.clone(),
+            },
+            if *site == Site::Local {
+                vec![Effect::Freeze { attempt: *running }]
+            } else {
+                vec![]
+            },
+        )),
+        (
+            Phase::Frozen {
+                site,
+                attempt: frozen,
+                ..
+            },
+            Event::Thawed,
+        ) => Ok((
+            Phase::Running {
+                site: site.clone(),
+                attempt: *frozen,
+            },
+            vec![Effect::Thaw {
+                site: site.clone(),
+                attempt: *frozen,
+            }],
+        )),
+        (
+            Phase::Frozen {
+                site,
+                attempt: frozen,
+                deadline,
+                why,
+                ..
+            },
+            Event::Clock,
+        ) if now >= *deadline => {
+            let detail = format!(
+                "its time box ended while it was frozen for other programs' memory load ({})",
+                why.text()
+            );
+            let (ended, mut fx) = end_with(
+                Verdict::Infra(forseti::classify::infra::EXTERNAL_LOAD.into()),
+                How::Ran(site.clone()),
+                Some(Failure::Infra {
+                    class: forseti::classify::infra::EXTERNAL_LOAD.into(),
+                    detail,
+                }),
+                None,
+            );
+            fx.insert(
+                0,
+                match site {
+                    Site::Local => Effect::Kill,
+                    Site::Runner(runner) => Effect::Cancel {
+                        runner: runner.clone(),
+                        attempt: *frozen,
+                    },
+                },
+            );
+            Ok((ended, fx))
+        }
         // a server is never placed: nothing puts it back in the queue
         (_, Event::Requeued(_)) if job.kind == Kind::Server => Err(refused(format!(
             "job {} is the user's server: it never goes back to the queue",
@@ -549,6 +645,10 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 ..
             }
             | Phase::Starting {
+                site: Site::Runner(_),
+                ..
+            }
+            | Phase::Frozen {
                 site: Site::Runner(_),
                 ..
             }
@@ -632,7 +732,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             Event::Verdict { verdict, .. },
         ) if stall_retry(job, verdict) => Ok(requeue(Requeue::Stalled)),
         (
-            Phase::Running { site, .. } | Phase::Starting { site, .. },
+            Phase::Running { site, .. } | Phase::Starting { site, .. } | Phase::Frozen { site, .. },
             Event::Verdict {
                 verdict,
                 failure,
@@ -665,6 +765,11 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             | Phase::Running {
                 site: Site::Runner(runner),
                 attempt,
+            }
+            | Phase::Frozen {
+                site: Site::Runner(runner),
+                attempt,
+                ..
             }
             | Phase::Starting {
                 site: Site::Runner(runner),
@@ -781,6 +886,11 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 site: Site::Runner(runner),
                 attempt,
             }
+            | Phase::Frozen {
+                site: Site::Runner(runner),
+                attempt,
+                ..
+            }
             | Phase::Starting {
                 site: Site::Runner(runner),
                 attempt,
@@ -809,6 +919,27 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             }),
             How::HubRestarted,
         )),
+        // a frozen attempt here: its unit lives (it stays frozen, and the freeze is asked again: the effect is idempotent),
+        // or the machine started again and nothing of it lives: a job that may run again goes back to the queue as a new
+        // attempt, never straight to running; one that may not ends
+        (
+            Phase::Frozen {
+                site: Site::Local,
+                attempt: frozen,
+                ..
+            },
+            Event::HubRestarted { alive: true },
+        ) => Ok((job.phase.clone(), vec![Effect::Freeze { attempt: *frozen }])),
+        (
+            Phase::Frozen {
+                site: Site::Local, ..
+            },
+            Event::HubRestarted { alive: false },
+        ) => Ok(if job.spec.restartable {
+            requeue(Requeue::Rebooted)
+        } else {
+            end(Verdict::Infra("hub restarted".into()), How::HubRestarted)
+        }),
         (
             Phase::Stopping {
                 stop,

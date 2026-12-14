@@ -1,17 +1,18 @@
 //! test-pattern: pure (D): links fed by hand; the runners' frames are the test's. Job-sizing design §5.5, "Other programs'
-//! load": a runner's `ready` carries what its ladder read, and a job it froze for another program's load moves to a
-//! runner that reports room.
+//! load": a runner's `froze` is a fact the job store records as the phase `Frozen` (its one writer), the thaw is the
+//! store's decision on the runner's `ready`, and a job frozen on a runner that has no room goes to one that has.
 
+use super::disk_pins::frames_heard;
 use super::*;
+use crate::runners::job::phase::FrozenWhy;
 
-/// Runner RUNNER's `ready` as a ladder that froze FROZEN sends it: our jobs use 3000 MiB there, the rest of the machine
-/// 20000.
-fn ready_frozen(q: &Queue, runner: &str, free_mib: i64, frozen: Vec<JobRef>, now: u64) {
+/// Runner RUNNER's `ready` with AVAIL MiB available: our jobs use 3000 MiB there, the rest of the machine 20000.
+fn ready_avail(q: &Queue, runner: &str, free_mib: i64, avail: u64, now: u64) {
     let name = runner.to_string();
     let running = q.core(move |st| st.attempts.held(&name));
     let f = Frame::Ready {
         free_mib,
-        mem_available_mib: 7000,
+        mem_available_mib: avail,
         free_cpu: 8.0,
         psi: Default::default(),
         running,
@@ -21,9 +22,21 @@ fn ready_frozen(q: &Queue, runner: &str, free_mib: i64, frozen: Vec<JobRef>, now
         sampled_ms: 0,
         ours_mib: 3000,
         others_mib: 20_000,
-        frozen,
     };
     frame(q, runner, f, now);
+}
+
+/// Runner `r1` froze attempt R for the load, its time box having 3000 s left.
+fn froze(q: &Queue, r: &JobRef, now: u64) {
+    let f = Frame::Froze {
+        r: r.clone(),
+        available_mib: 1500,
+        floor_mib: 2048,
+        ours_mib: 3000,
+        others_mib: 20_000,
+        box_left_s: 3000,
+    };
+    frame(q, "r1", f, now);
 }
 
 /// Job `x1` placed on runner `r1`, admitted with 3000 MiB and started there; the local slot is busy, so `r1` takes it.
@@ -31,6 +44,11 @@ fn x1_on_r1(q: &Arc<Queue>) -> JobRef {
     add(q, "r1", 600);
     hello(q, "r1", true, 100);
     ready(q, "r1", 8000, &[], &[], 100);
+    started_x1(q)
+}
+
+/// The job and its start, on a queue whose `r1` is there already.
+fn started_x1(q: &Arc<Queue>) -> JobRef {
     q.submit_on_owner(job("x1", Priority::P3, 64), 100);
     q.tick(100);
     assert_eq!(q.row_on_owner("x1").unwrap().machine.as_deref(), Some("r1"));
@@ -40,16 +58,52 @@ fn x1_on_r1(q: &Arc<Queue>) -> JobRef {
     r
 }
 
-// [D] pure: the load and the frozen jobs a runner's `ready` carries are the queue's, for the runner list
+fn phase(q: &Queue, id: &str) -> Phase {
+    q.job_on_owner(id).unwrap().phase
+}
+
+// [D] pure: the load a runner's `ready` carries is the queue's, for the runner list; what is frozen there is the store's
 #[test]
-fn a_ready_carries_the_load_and_the_frozen_jobs_to_the_queue() {
+fn a_ready_carries_the_load_to_the_queue() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let _r = x1_on_r1(&q);
+            assert_eq!(q.load("r1").await.unwrap(), Some((0, 0, vec![])));
+            ready_avail(&q, "r1", 100, 7000, 105);
+            assert_eq!(q.load("r1").await.unwrap(), Some((3000, 20_000, vec![])));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a runner's `froze` for a running attempt is a fact: the job's phase is `Frozen` with the reason and the
+// deadline (the hub's clock plus the box the runner has left), and the runner list shows it frozen
+#[test]
+fn a_froze_frame_makes_the_job_frozen_in_the_store() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             let r = x1_on_r1(&q);
-            assert_eq!(q.load("r1").await.unwrap(), Some((0, 0, vec![])));
-            ready_frozen(&q, "r1", 100, vec![r], 105);
+            ready_avail(&q, "r1", 100, 1500, 104);
+            froze(&q, &r, 105);
+            assert_eq!(
+                phase(&q, "x1"),
+                Phase::Frozen {
+                    site: Site::Runner("r1".into()),
+                    attempt: 1,
+                    since: 105,
+                    deadline: 3105,
+                    why: FrozenWhy::ExternalLoad {
+                        available_mib: 1500,
+                        floor_mib: 2048,
+                        ours_mib: 3000,
+                        others_mib: 20_000
+                    }
+                }
+            );
             assert_eq!(
                 q.load("r1").await.unwrap(),
                 Some((3000, 20_000, vec!["x1".to_string()]))
@@ -59,8 +113,30 @@ fn a_ready_carries_the_load_and_the_frozen_jobs_to_the_queue() {
     .unwrap();
 }
 
-// [D] pure: a job frozen on r1 for another program's load goes to r2 when r2 reports room: it is stopped on r1 and placed
-// on r2
+// [D] pure: a `froze` for an attempt the hub does not hold as running (another attempt number, a job it does not know)
+// changes nothing
+#[test]
+fn a_froze_frame_for_another_attempt_changes_nothing() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let mut r = x1_on_r1(&q);
+            let was = phase(&q, "x1");
+            r.attempt = 9;
+            froze(&q, &r, 105);
+            assert_eq!(phase(&q, "x1"), was);
+            let mut other = r.clone();
+            other.job = "nobody".into();
+            froze(&q, &other, 106);
+            assert_eq!(phase(&q, "x1"), was);
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a job frozen on r1 goes to r2 when r2 reports room: the job's attempt on r1 ends as moved (no strike) and the
+// job is placed on r2
 #[test]
 fn a_frozen_job_moves_when_another_runner_reports_room() {
     saman::entry(|b| {
@@ -68,12 +144,11 @@ fn a_frozen_job_moves_when_another_runner_reports_room() {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             let r = x1_on_r1(&q);
-            ready_frozen(&q, "r1", 100, vec![r], 105);
-            // r2 joins with room, then says so
+            froze(&q, &r, 105);
+            // r2 joins with room, and says so in its `ready`
             add(&q, "r2", 600);
             hello(&q, "r2", true, 110);
             ready(&q, "r2", 8000, &[], &[], 110);
-            frame(&q, "r2", Frame::Room { free_mib: 8000 }, 111);
             q.tick(111);
             let row = q.row_on_owner("x1").unwrap();
             assert_eq!(row.machine.as_deref(), Some("r2"), "{row:?}");
@@ -81,6 +156,11 @@ fn a_frozen_job_moves_when_another_runner_reports_room() {
                 q.core(|st| st.attempts.held("r1")),
                 vec![],
                 "r1 holds nothing of it any more"
+            );
+            assert!(
+                !matches!(phase(&q, "x1"), Phase::Frozen { .. }),
+                "{:?}",
+                phase(&q, "x1")
             );
         })
     })
@@ -95,14 +175,56 @@ fn a_frozen_job_stays_while_no_runner_has_room() {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             let r = x1_on_r1(&q);
-            ready_frozen(&q, "r1", 100, vec![r], 105);
+            froze(&q, &r, 105);
             add(&q, "r2", 600);
             hello(&q, "r2", true, 110);
             // r2's room (1000 MiB) is under the job's reservation (3000)
             ready(&q, "r2", 1000, &[], &[], 110);
-            frame(&q, "r2", Frame::Room { free_mib: 1000 }, 111);
             q.tick(111);
             assert_eq!(q.row_on_owner("x1").unwrap().machine.as_deref(), Some("r1"));
+            assert!(matches!(phase(&q, "x1"), Phase::Frozen { .. }));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: the thaw is the store's decision and has one wake source: the runner's `ready` once the settle has passed and
+// the memory is calm. Before the settle, or while the memory is short, the job stays frozen; then it is running again and
+// the runner is told with a `thaw` frame (the runner never thaws a job it froze for the load by itself)
+#[test]
+fn a_frozen_job_thaws_on_a_calm_ready_after_the_settle_and_the_runner_is_told() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 0);
+            let r = started_x1(&q);
+            froze(&q, &r, 105);
+            let settle = forseti::SizingSettings::default().danger_settle_s;
+            ready_avail(&q, "r1", 100, 20_000, 106);
+            assert!(
+                matches!(phase(&q, "x1"), Phase::Frozen { .. }),
+                "before the settle it stays"
+            );
+            ready_avail(&q, "r1", 100, 1500, 105 + settle);
+            assert!(
+                matches!(phase(&q, "x1"), Phase::Frozen { .. }),
+                "while the memory is short it stays"
+            );
+            ready_avail(&q, "r1", 100, 20_000, 106 + settle);
+            q.settle(b);
+            assert_eq!(
+                phase(&q, "x1"),
+                Phase::Running {
+                    site: Site::Runner("r1".into()),
+                    attempt: 1
+                }
+            );
+            let told = frames_heard(&q, "r1", &mut heard, 7, "thaw").await;
+            assert_eq!(told.len(), 1, "one thaw frame: {told:?}");
         })
     })
     .unwrap();

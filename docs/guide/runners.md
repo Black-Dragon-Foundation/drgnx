@@ -12,8 +12,10 @@ A runner may have other programs on it: yours, or another agent's. drgnx counts 
 `runners/list` answer has a `load` for each runner (what drgnx jobs use, what the rest of the machine uses, and the jobs
 it froze). When the memory
 is short because of other programs, drgnx never ends a job that stays within the memory it reserved. It stops giving that
-runner new jobs and freezes the largest one. A frozen job counts against its own time limit; if the limit ends while it is
-frozen, it ends `infra: external-load`, which is not a failure of the job and not a strike for the runner. If another runner
+runner new jobs and freezes the largest one (on your own machine too). The job goes on when the memory is calm again, a
+short time after, and the hub decides that. A frozen job counts against its own time limit; if the limit ends while it is
+frozen (also when the link to its runner is down), it ends `infra: external-load`, which is not a failure of the job and
+not a strike for the runner. If another runner
 has room and may take the job, the job moves there at once. A job the machine evicted twice runs next with its whole memory
 cap reserved, and waits until that much is free.
 
