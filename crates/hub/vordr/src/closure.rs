@@ -4,7 +4,7 @@
 //! The declaration is data (`[fetch.closure]` of a preset): the file, the array of records, the fields that name a
 //! record, the field that lists its edges and the fields that fix an external package. No tool is named here.
 
-use villa::Result;
+use villa::{Error, Result};
 
 /// A preset's `[fetch.closure]`: how its lock file is a graph of records.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -28,11 +28,93 @@ pub struct ClosureDecl {
 /// for each external record that a walk of the edges from the records named ROOTS reaches, sorted. A member of the tree
 /// is walked, never listed: its code is the tree's, and a new external package that it uses is listed.
 pub fn key_pairs(
-    _text: &str,
-    _decl: &ClosureDecl,
-    _roots: &[String],
+    text: &str,
+    decl: &ClosureDecl,
+    roots: &[String],
 ) -> Result<Vec<(String, String)>> {
-    Ok(vec![])
+    let doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| Error::invalid(format!("{}: {e}", decl.file)))?;
+    let records: Vec<Rec> = doc
+        .get(&decl.array)
+        .and_then(|a| a.as_array_of_tables())
+        .map(|a| a.iter().map(|t| Rec::read(t, decl)).collect())
+        .unwrap_or_default();
+    let mut seen: Vec<bool> = vec![false; records.len()];
+    let mut todo: Vec<usize> = vec![];
+    for root in roots {
+        let hits: Vec<usize> = (0..records.len())
+            .filter(|&i| records[i].name == *root)
+            .collect();
+        if hits.is_empty() {
+            return Err(Error::not_found(format!(
+                "the closure names `{root}`, which `{}` has no record of",
+                decl.file
+            )));
+        }
+        todo.extend(hits);
+    }
+    while let Some(i) = todo.pop() {
+        if std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        for edge in &records[i].edges {
+            let mut words = edge.split_whitespace();
+            let Some(name) = words.next() else {
+                continue;
+            };
+            let version = words.next().filter(|w| !w.starts_with('('));
+            for (j, r) in records.iter().enumerate() {
+                if r.name == name && version.is_none_or(|v| r.version == v) {
+                    todo.push(j);
+                }
+            }
+        }
+    }
+    let mut out: Vec<(String, String)> = records
+        .iter()
+        .zip(&seen)
+        .filter(|(r, reached)| **reached && r.external)
+        .map(|(r, _)| {
+            (
+                format!("closure:{} {}", r.name, r.version),
+                r.identity.join(" "),
+            )
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// One record of the lock: its name, version, edges, whether it is external and the values that fix its content.
+struct Rec {
+    name: String,
+    version: String,
+    edges: Vec<String>,
+    external: bool,
+    identity: Vec<String>,
+}
+
+impl Rec {
+    fn read(t: &toml_edit::Table, d: &ClosureDecl) -> Rec {
+        let word = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        Rec {
+            name: word(&d.name),
+            version: word(&d.version),
+            edges: t
+                .get(&d.edges)
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|e| e.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            external: t.get(&d.external).is_some(),
+            identity: d.identity.iter().map(|k| word(k)).collect(),
+        }
+    }
 }
 
 #[cfg(test)]

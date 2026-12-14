@@ -575,7 +575,9 @@ fn artifact(
             },
         )
     } else {
-        let used: Vec<ArtifactKey> = uses.iter().map(|u| u.key.clone()).collect();
+        // a use with `key = false` is left out: the entry's `closure` keys it instead
+        let used =
+            jobpack::keyed_uses(cx.found, name, uses.iter().map(|u| u.key.clone()).collect())?;
         let mut ki = jobpack::key_inputs(
             cx.found,
             name,
@@ -585,6 +587,8 @@ fn artifact(
             used,
             cx.facts.overlay,
         )?;
+        let tree = cx.facts.tree;
+        jobpack::add_closure(&mut ki, cx.found, name, &|p| tree.text(b, p))?;
         if let Some(r) = &e.refresh {
             ki.period = forseti::period_index(r, cx.facts.now)?;
         }

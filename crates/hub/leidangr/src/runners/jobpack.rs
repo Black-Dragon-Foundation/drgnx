@@ -218,22 +218,57 @@ pub fn key_inputs(
 /// lock (read through TEXT_OF, the tree's file by path), one `(closure:NAME VERSION, source checksum)`. An entry with no
 /// `closure` keeps KI. A lock change outside the closure then keeps the key.
 pub fn add_closure(
-    _ki: &mut KeyInputs,
-    _found: &Found,
-    _name: &str,
-    _text_of: &dyn Fn(&str) -> Option<String>,
+    ki: &mut KeyInputs,
+    found: &Found,
+    name: &str,
+    text_of: &dyn Fn(&str) -> Option<String>,
 ) -> villa::Result<()> {
+    let entry = found.pack.entry(name).ok_or_else(|| {
+        villa::Error::not_found(format!("the pack has no stage or artifact `{name}`"))
+    })?;
+    if entry.closure.is_empty() {
+        return Ok(());
+    }
+    let decl = entry
+        .preset
+        .as_deref()
+        .and_then(vordr::preset::builtin)
+        .and_then(|p| p.fetch)
+        .and_then(|f| f.closure)
+        .ok_or_else(|| {
+            villa::Error::invalid(format!(
+                "`{name}` names a `closure`, and its preset has no `[fetch.closure]`"
+            ))
+        })?;
+    let lock = text_of(&decl.file).ok_or_else(|| {
+        villa::Error::not_found(format!(
+            "the closure of `{name}` reads `{}`, which the tree does not have",
+            decl.file
+        ))
+    })?;
+    ki.blobs
+        .extend(vordr::closure::key_pairs(&lock, &decl, &entry.closure)?);
+    ki.blobs.sort();
+    ki.blobs.dedup();
     Ok(())
 }
 
 /// The keys of the artifacts that the entry NAME used (KEYS, in the order of its `uses`) that its key holds: a use with
 /// `key = false` is left out (the artifact must be there to run, but its key is not an input).
 pub fn keyed_uses(
-    _found: &Found,
-    _name: &str,
+    found: &Found,
+    name: &str,
     keys: Vec<ArtifactKey>,
 ) -> villa::Result<Vec<ArtifactKey>> {
-    Ok(keys)
+    let entry = found.pack.entry(name).ok_or_else(|| {
+        villa::Error::not_found(format!("the pack has no stage or artifact `{name}`"))
+    })?;
+    Ok(keys
+        .into_iter()
+        .zip(&entry.uses)
+        .filter(|(_, u)| u.keyed)
+        .map(|(k, _)| k)
+        .collect())
 }
 
 #[cfg(test)]

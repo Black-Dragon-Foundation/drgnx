@@ -838,6 +838,7 @@ fn entry(
         line: cx.line(span),
     };
     networked_checks(cx, t, &e, artifact);
+    closure_checks(cx, t, &e);
     if e.host && e.toolchain.is_some() {
         cx.err(
             line_of("host", t),
@@ -861,6 +862,37 @@ fn entry(
         );
     }
     Some(e)
+}
+
+/// The rules of a `closure`: it names a package, and its preset (a built-in one, as for `deps`) says how its lock is a
+/// graph of records; a use with `key = false` needs a `closure` in the same entry.
+fn closure_checks(cx: &mut Cx, t: &dyn TableLike, e: &Entry) {
+    let line_of = |k: &str| t.get_key_value(k).and_then(|(key, _)| key.span());
+    if t.get("closure").is_some() && e.closure.is_empty() {
+        cx.err(
+            line_of("closure"),
+            "`closure` names no package: list the packages that the entry builds",
+        );
+    }
+    if !e.closure.is_empty() {
+        let graph = e
+            .preset
+            .as_deref()
+            .and_then(crate::preset::builtin)
+            .is_some_and(|p| p.fetch.is_some_and(|f| f.closure.is_some()));
+        if !graph {
+            cx.err(
+                line_of("closure"),
+                "`closure` needs a `preset` that is built in and has a `[fetch.closure]` table (how its lock is a graph of records)",
+            );
+        }
+    }
+    if e.closure.is_empty() && e.uses.iter().any(|u| !u.keyed) {
+        cx.err(
+            line_of("uses"),
+            "`key = false` on a use needs a `closure` in the same entry: it is what keys the entry then",
+        );
+    }
 }
 
 /// The rules of the network: `hosts` is for a stage and a fetch artifact; the fetch fields are for a fetch artifact; a
