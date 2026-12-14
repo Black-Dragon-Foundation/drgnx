@@ -429,6 +429,7 @@ fn run_code(
 ) -> ToolResult {
     let ctx = SearchCtx {
         root: PathBuf::from("/p"),
+        home: None,
         backend: b.clone(),
         handles,
         session: session.map(str::to_owned),
