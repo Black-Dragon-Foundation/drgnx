@@ -16,6 +16,14 @@ ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--
   terminal, setup needs it.
 - A second run changes nothing. `--check` only says whether the kit is current, and exits 1 when it is not (for
   example after the binary moved). `--remove` takes drgnx's entries out again.
+- The MCP server and every hook command run the install's stable path, `<data folder>/bin/ratatoskr` (by default
+  `~/.local/share/drgnx/bin/ratatoskr`), never the path of one version: `ratatoskr update` deletes old versions. An
+  entry that names a version's path is out of date, and `ratatoskr agents setup` rewrites it.
+- The server entry runs `mcp-bridge --outside --kind KIND`. The bridge serves the `process` tier of tools by default.
+  `agents setup --tier core|process|full` writes that tier into the entry (`full` serves every tool your role gets).
+  Without the flag, setup keeps the tier that is already on the entry (also one you added by hand) each time it
+  rewrites the entry, and `--check` does not count it as a difference. `--check --tier T` calls an entry with another
+  tier out of date.
 - Only drgnx's own entries are touched: the `drgnx-*` MCP servers, the hook whose command runs `ratatoskr agents hook`,
   the `drgnx-*` skills and the block between `<!-- drgnx:begin … -->` and `<!-- drgnx:end -->`. Your own servers,
   hooks, skills and text stay as they are. A file that held only drgnx's entries is removed.
