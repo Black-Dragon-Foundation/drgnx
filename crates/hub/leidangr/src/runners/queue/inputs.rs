@@ -500,15 +500,64 @@ impl Queue {
     /// What job Q waits for, in words: its phase's, and for a job held for inputs, the wait of each maker that waits too,
     /// from the maker's own phase (so a maker held for a missing `jobs allow` names the command in its consumer's text).
     pub(super) fn wait_words(st: &Core, q: &QJob) -> String {
-        drop(Self::makers_of(st, q));
-        waits(&q.phase)
+        let mut text = waits(&q.phase);
+        for m in Self::makers_of(st, q).iter().filter(|m| m.phase.queued()) {
+            text.push_str(&format!(
+                "; its build {} waits: {}",
+                m.id,
+                Self::wait_words(st, m)
+            ));
+        }
+        text
     }
 
     /// What job ID waits for that only the user ends (the check's follow stops on it): a ready job whose card is an allow
     /// list's refusal, or whose every machine refuses until the user acts, each with its command; a job held for inputs
     /// when each of its makers waits so. None for a job that waits for no one, and for an ended or unknown one.
-    pub(super) fn needs_user_in(&self, _st: &Core, _id: &str) -> Vec<NeedsUser> {
-        vec![]
+    pub(super) fn needs_user_in(&self, st: &Core, id: &str) -> Vec<NeedsUser> {
+        let Some(q) = st.job(id) else { return vec![] };
+        match &q.phase {
+            Phase::Ready {
+                why: Why::Card(WaitReason::NotAllowed(needs)),
+                ..
+            } => needs
+                .iter()
+                .map(|n| NeedsUser::Allow {
+                    entry: format!("{} {}", n.class, n.value),
+                    command: n.command(),
+                })
+                .collect(),
+            Phase::Ready {
+                why: Why::Machines(each),
+                ..
+            } if !each.is_empty()
+                && each.iter().all(|r| matches!(r.class, Class::NeedsUser(_))) =>
+            {
+                each.iter()
+                    .filter_map(|r| match &r.class {
+                        Class::NeedsUser(command) => Some(NeedsUser::Refused {
+                            machine: r.machine.clone(),
+                            command: command.clone(),
+                            text: jb::render::refusal(r),
+                        }),
+                        _ => None,
+                    })
+                    .collect()
+            }
+            // held for inputs: it waits on the user when each maker does
+            Phase::Held(Held::Inputs { .. }) => {
+                let each: Vec<Vec<NeedsUser>> = Self::makers_of(st, &q)
+                    .iter()
+                    .map(|m| self.needs_user_in(st, &m.id))
+                    .collect();
+                if !each.is_empty() && each.iter().all(|n| !n.is_empty()) {
+                    each.into_iter().flatten().collect()
+                } else {
+                    vec![]
+                }
+            }
+            _ => vec![],
+        }
     }
 
     /// Each input of consumer Q not present on M gets its way there (or keeps the one in flight): the names it waits
