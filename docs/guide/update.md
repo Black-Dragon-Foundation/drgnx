@@ -52,9 +52,11 @@ The steps, in order:
    (exit 2) and says to run the update in such a worktree, or to pass `--force`. A hub of this build answers by commit.
 3. Build it and put it in `versions/`, or take `--from DIR`, a folder made by `xtask/runner-bundle.sh --install`.
    The build is the `install-bundle` stage of the project file, run on the runners as
-   `ratatoskr jobs check WORKTREE tag=install-<12 hex of C> --out STATE/build/C install-bundle`, in the clean worktree
-   that holds C (the same one step 2 asks about). It makes the hub and the runner bundle for the x86_64 and aarch64
-   targets, with the manifest, in one folder; the update waits on the hub's events, and its log is in
+   `ratatoskr jobs check WORKTREE tag=install-<12 hex of C> --out STATE/build/C install-bundle=ARCH,ARCH`, in the clean
+   worktree that holds C (the same one step 2 asks about). It makes the hub and the runner bundle only for the targets in
+   use: the architecture of the hub's own machine, and of each Linux runner the hub keeps (`runner list`: `arm64` is
+   `aarch64`; a Mac runner needs no Linux bundle), each once. With no runner of another architecture, only the hub's own
+   is built. The manifest is in the same folder; the update waits on the hub's events, and its log is in
    `STATE/build/C/install-bundle/`. A build that did not pass stops the update before anything changes (exit 2).
    The files are checked against the manifest. A relative `DIR` is read from the folder you run the command in.
 4. Plan the stores, as `store plan` does. The plan shows a loss of data as a warning. Without `--accept-loss` (or a

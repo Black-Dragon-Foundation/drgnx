@@ -81,6 +81,26 @@ impl RealHost<'_> {
         })
     }
 
+    /// The `(os, arch)` of every runner the hub keeps (`runner list --json`): what its registry holds, not a guess.
+    fn runner_targets(&self, b: &saman::Blocking) -> villa::Result<Vec<(String, String)>> {
+        let v = self.json_of(
+            b,
+            &self.me(b, None),
+            &["runner", "list", "--json"],
+            Duration::from_secs(60),
+            &[0],
+        )?;
+        let text = |r: &Value, k: &str| r.get(k).and_then(Value::as_str).map(str::to_owned);
+        Ok(v.get("runners")
+            .and_then(Value::as_array)
+            .map(|rs| {
+                rs.iter()
+                    .filter_map(|r| Some((text(r, "os")?, text(r, "arch")?)))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     /// `ratatoskr jobs green TARGET` (a commit or a worktree folder): the answer, or why the hub could not say.
     fn ask_green(&self, b: &saman::Blocking, target: &str) -> villa::Result<bool> {
         let out = self.output(
@@ -163,7 +183,9 @@ impl Host for RealHost<'_> {
                     "a build of {commit} needs a clean worktree at that commit: run the update in one, or name a finished build with --from DIR"
                 ))
             })?;
-        let plan = build_check(&top, commit, &paths::state_dir(self.env));
+        // only the targets in use are built: this hub's own, and the architecture of each runner the hub keeps
+        let arches = bundle_arches(std::env::consts::ARCH, &self.runner_targets(b)?);
+        let plan = build_check(&top, commit, &paths::state_dir(self.env), &arches);
         let args: Vec<&str> = plan.args.iter().map(String::as_str).collect();
         let out = self.output(b, &self.me(b, None), &args, BUILD)?;
         if !out.status.success() {
@@ -475,8 +497,31 @@ pub struct BuildCheck {
     pub built: PathBuf,
 }
 
-/// [`BuildCheck`] of COMMIT in TOP, with the product's state folder STATE.
-pub fn build_check(top: &Path, commit: &str, state: &Path) -> BuildCheck {
+/// The architectures whose bundle an install needs: the hub's own (HOST) first, then the architecture of every runner of
+/// RUNNERS (`(os, arch)` as `runner list` says them) that takes the Linux bundle, each once, in the order they come. An
+/// architecture the bundle is not built for (a Mac runner has no musl bundle) names no build.
+pub fn bundle_arches(host: &str, runners: &[(String, String)]) -> Vec<String> {
+    let norm = |a: &str| match a {
+        "arm64" => "aarch64".to_string(),
+        other => other.to_string(),
+    };
+    let mut out: Vec<String> = vec![];
+    for arch in std::iter::once(norm(host)).chain(
+        runners
+            .iter()
+            .filter(|(os, _)| os == "linux")
+            .map(|(_, a)| norm(a)),
+    ) {
+        if matches!(arch.as_str(), "x86_64" | "aarch64") && !out.contains(&arch) {
+            out.push(arch);
+        }
+    }
+    out
+}
+
+/// [`BuildCheck`] of COMMIT in TOP, with the product's state folder STATE, building the bundles of ARCHES (the stage's
+/// rows: the stage builds no other architecture).
+pub fn build_check(top: &Path, commit: &str, state: &Path, arches: &[String]) -> BuildCheck {
     let out = state.join("build").join(commit);
     let tag: String = commit.chars().take(12).collect();
     BuildCheck {
@@ -487,7 +532,7 @@ pub fn build_check(top: &Path, commit: &str, state: &Path) -> BuildCheck {
             format!("tag=install-{tag}"),
             "--out".into(),
             out.to_string_lossy().into_owned(),
-            BUILD_STAGE.into(),
+            format!("{BUILD_STAGE}={}", arches.join(",")),
         ]
         .to_vec(),
         built: out.join(BUILD_STAGE).join(BUILD_OUTPUT),
