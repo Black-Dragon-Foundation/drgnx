@@ -131,20 +131,18 @@ pub enum Event {
     },
     /// Any other job frame from RUNNER (`log`, `row`, `key-use`, `admit`).
     FrameFrom { runner: String, r: JobRef },
-    /// RUNNER's `refuse` of an offer: the attempt ends before it started, and its job goes back to the queue.
-    Refused { runner: String, r: JobRef },
+    /// RUNNER's `refuse` of an offer: the attempt ends before it started, and its job goes back to the queue. WAITED:
+    /// the refusal names a wait (no room, a full probe slot, a disk pass), so it came before any admission: the offer was
+    /// no start and the job keeps its attempt number ([`WAITED`]).
+    Refused {
+        runner: String,
+        r: JobRef,
+        waited: bool,
+    },
     /// RUNNER's control link is down: no frame for 45 s, its master failed its check, or an EOF without `bye`.
     LinkLost { runner: String },
     /// RUNNER's `hello-ok` with the attempts it holds.
     Hello { runner: String, listed: Vec<Listed> },
-    /// RUNNER's `ready` with RUNNING, the attempts it holds started now. The runner reads that list when it sends the
-    /// frame, in the order of its `started` and `finished` frames on the one link, so a running attempt of RUNNER that
-    /// the runner said it holds ([`Attempt::held`]) and the list lacks is gone from there: its end is lost, with no
-    /// verdict to wait for.
-    Ready {
-        runner: String,
-        running: Vec<JobRef>,
-    },
     /// The grace of a detached attempt ended.
     GraceEnded { job: String, attempt: u32 },
     /// The cloud API says RUNNER's machine is gone.
@@ -207,8 +205,9 @@ pub struct Attempt {
     #[serde(default)]
     pub box_s: u64,
     /// Its runner said, on this link, that it holds the attempt started: a `started` frame, or a `hello-ok` that lists it
-    /// running. Its `ready` frames list it from then on until its `finished` ([`Event::Ready`]). Never kept: a new link
-    /// or a restarted hub learns it again from the runner's `hello-ok`.
+    /// running. Never kept: a new link or a restarted hub learns it again from the runner's `hello-ok`. An attempt ends
+    /// only by an event of its own (`finished`, `refuse`, the link's end, a `hello-ok` that does not name it), never by
+    /// what a `ready` frame lacks.
     #[serde(skip)]
     pub held: bool,
     /// Why the hub ended it without a verdict (none: it did not, or its runner said so).
@@ -242,6 +241,8 @@ pub const RUNNER_LOST: &str = "infra: runner lost";
 pub const PREEMPTED: &str = "infra: preempted";
 /// The reason a requeue for a refused offer carries.
 pub const REFUSED: &str = "refused";
+/// The reason a requeue for an offer refused with a wait (before any admission: no start, no attempt number) carries.
+pub const WAITED: &str = "refused: waits";
 /// The reason a requeue for the user's move carries.
 pub const MOVED: &str = "moved by you";
 /// Why a job a whole-machine run's drain evicted goes back to the queue (design §5.6).
@@ -312,7 +313,7 @@ impl Core {
                     a.asked = None;
                 }
             }
-            Event::Refused { runner, r } => match self.frame_ok(&runner, &r) {
+            Event::Refused { runner, r, waited } => match self.frame_ok(&runner, &r) {
                 None => out.push(ignore(&runner, &r, "refuse")),
                 // never ran, so never lost: back to the queue whatever the job is, unless it was stopped (then the
                 // refusal is its end)
@@ -334,7 +335,7 @@ impl Core {
                         if !late {
                             out.push(Effect::Requeue {
                                 job: r.job,
-                                reason: REFUSED.into(),
+                                reason: if waited { WAITED } else { REFUSED }.into(),
                             });
                         }
                     }
@@ -386,26 +387,6 @@ impl Core {
                 }
             }
             Event::Hello { runner, listed } => self.hello(now, &runner, &listed, &mut out),
-            Event::Ready { runner, running } => {
-                let gone: Vec<_> = self
-                    .attempts
-                    .iter()
-                    .filter(|((job, attempt), a)| {
-                        a.runner == runner
-                            && a.held
-                            && a.state == AttemptState::Running
-                            && !running.contains(&JobRef {
-                                job: job.clone(),
-                                attempt: *attempt,
-                                nonce: a.nonce,
-                            })
-                    })
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for key in gone {
-                    self.end(&key, RUNNER_LOST, &mut out);
-                }
-            }
             Event::GraceEnded { job, attempt } => {
                 let key = (job, attempt);
                 if self
@@ -1442,82 +1423,21 @@ mod tests {
         assert_eq!(c.named(A), [r1()]);
     }
 
-    fn ready(c: &mut Core, runner: &str, running: Vec<JobRef>) -> Vec<Effect> {
-        c.step(
-            300,
-            Event::Ready {
-                runner: runner.into(),
-                running,
-            },
-        )
-    }
-
-    // [D] pure (the artifact job of 2026-12-11: its runner held nothing for 40 minutes and the hub kept it running): a
-    // `ready` of the runner that does not list an attempt the runner said it holds ends that attempt as lost at once,
-    // whatever the clock says; one that lists it, or comes from another runner, changes nothing
+    // [D] pure: after a hello, a listed running attempt is held, a listed finished one is not (its `finished` follows its
+    // attach). No frame but the attempt's own ends it
     #[test]
-    fn a_ready_that_lacks_a_started_attempt_ends_it_lost() {
-        let mut c = running(600, true);
-        assert_eq!(ready(&mut c, A, vec![r1()]), []);
-        assert_eq!(ready(&mut c, "laptop", vec![]), []);
-        assert_eq!(state(&c), AttemptState::Running);
-        assert_eq!(ready(&mut c, A, vec![]), [requeue()]);
-        assert_eq!(state(&c), AttemptState::Requeued);
-        // a job that can't restart is lost, one that was stopped ends cancelled
-        let mut c = running(600, false);
-        assert_eq!(
-            ready(&mut c, A, vec![]),
-            [Effect::Lost { job: "j1".into() }]
-        );
-        assert_eq!(state(&c), AttemptState::Lost);
-        let mut c = running(600, true);
-        c.step(250, Event::Cancel { job: "j1".into() });
-        assert_eq!(
-            ready(&mut c, A, vec![]),
-            [Effect::Verdict {
-                job: "j1".into(),
-                attempt: 1,
-                result: cancelled(),
-            }]
-        );
-    }
-
-    // [D] pure: a listing with another nonce is another attempt: the hub's is gone
-    #[test]
-    fn a_ready_with_another_nonce_does_not_list_the_attempt() {
-        let mut c = running(600, true);
-        let other = JobRef {
-            nonce: Nonce([9; 16]),
-            ..r1()
-        };
-        assert_eq!(ready(&mut c, A, vec![other]), [requeue()]);
-    }
-
-    // [D] pure: only what the runner said it holds is judged. A detached attempt waits for its hello. After a hello, a
-    // listed running attempt is held; a listed finished one is not (its `finished` follows its attach, and its runner's
-    // `ready` before it lists nothing of it)
-    #[test]
-    fn a_ready_judges_only_what_the_runner_said_it_holds() {
+    fn a_hello_marks_a_listed_running_attempt_held_and_a_finished_one_not() {
         let mut c = running(600, true);
         c.step(150, Event::LinkLost { runner: A.into() });
-        assert_eq!(ready(&mut c, A, vec![]), []);
         assert!(matches!(state(&c), AttemptState::Detached { .. }));
         hello(&mut c, listed(ListedState::Running));
         assert_eq!(c.held(A), [r1()]);
-        assert_eq!(ready(&mut c, A, vec![]), [requeue()]);
 
         let mut c = running(600, true);
         c.step(150, Event::LinkLost { runner: A.into() });
         hello(&mut c, listed(ListedState::Finished));
         assert_eq!(state(&c), AttemptState::Running);
         assert_eq!(c.held(A), []);
-        assert_eq!(ready(&mut c, A, vec![]), []);
-        assert_eq!(state(&c), AttemptState::Running);
-
-        // a hub that started again knows nothing of what its runner holds until the hello
-        let mut c = running(600, true);
-        c.step(150, Event::HubRestarted);
-        assert_eq!(ready(&mut c, A, vec![]), []);
     }
 
     // [D] pure: the grace comes from the runner's config; without linger a lost link ends the attempt at once

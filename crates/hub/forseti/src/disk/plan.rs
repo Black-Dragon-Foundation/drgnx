@@ -6,12 +6,15 @@
 //! 1. below the stop floor `S`: everything not active or user-pinned, lowest value first, no `min-age`; a queued job's
 //!    pin goes after every unpinned item, and `never` items last of all;
 //! 2. over the owner's quota: everything not active or pinned, lowest value first (a queued job's pin and a user's pin
-//!    stay: placement spec §7.2);
+//!    stay: placement spec §7.2); a quota that these together cannot meet takes nothing and is reported ([`Shortfall`]);
 //! 3. below `F_low`: the classes over their share first, then every kind in its style's order, until `F_high`, never
 //!    under the reserve; `never` items are skipped;
 //! 4. a kind over its hard `max`: that kind, in its style's order, until under;
 //! 5. `total` over: the classes over their share first, until under, never under the reserve;
 //! 6. `max-age` and `keep` items that are due, at any free space.
+//!
+//! In every step the dead items ([`PlanPins::dead`]: nothing can use them again) come before the others, whatever
+//! their value; the others keep the value order.
 //!
 //! Steps 4 to 6 wait for an idle machine. Steps 2 to 6 skip an item used within its `min-age`. The newest `keep-newest`
 //! items per name wait last in step 3 and are never taken by steps 4 to 6. Names the old plan of `sleipnir`'s guard
@@ -65,6 +68,9 @@ pub struct PlanPins {
     pub active: BTreeSet<String>,
     pub queued: BTreeSet<String>,
     pub user: BTreeSet<String>,
+    /// Items that nothing can use again (a pool folder of a toolchain that was superseded): every step takes them before
+    /// any other item, whatever their value. A pin still holds them.
+    pub dead: BTreeSet<String>,
 }
 
 /// Why an item goes.
@@ -86,6 +92,8 @@ pub enum Why {
     /// Named outside the six steps: the user's `reclaim`, an older version ([`versions_to_drop`]), a build dir from
     /// before the output pool. The words say which.
     Ordered(String),
+    /// A pool folder that goes for the inner reason, and the rule of the folder order that chose it.
+    Folder(super::FolderRule, Box<Why>),
 }
 
 impl Why {
@@ -99,6 +107,7 @@ impl Why {
             Why::Age => "past max-age".into(),
             Why::Keep => "past keep".into(),
             Why::Ordered(why) => why.clone(),
+            Why::Folder(rule, why) => format!("{}; {}", why.text(), rule.text()),
         }
     }
 }
@@ -124,6 +133,16 @@ pub struct Pass {
     pub now: u64,
 }
 
+/// A quota that the plan cannot meet: what drgnx keeps stays OVER it by this many bytes although every item that may go
+/// has gone into the plan's count. The plan then takes nothing for the quota (step 2): items removed for a quota that
+/// stays unmet are lost for nothing, and what a job will need next is among them. HOLDER is the biggest item that stays
+/// (active, pinned or used within its `min-age`): the one the user may act on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shortfall {
+    pub over: u64,
+    pub holder: Option<(String, u64)>,
+}
+
 /// The plan of one pass over ITEMS: the removals in order, at most `max_removals` of them.
 pub fn plan(
     pass: &Pass,
@@ -132,6 +151,17 @@ pub fn plan(
     p: &DiskPolicy,
     ratios: &Ratios,
 ) -> Vec<Evict> {
+    plan_noted(pass, items, pins, p, ratios).0
+}
+
+/// [`plan`], and the [`Shortfall`] of the quota when step 2 could not meet it.
+pub fn plan_noted(
+    pass: &Pass,
+    items: &[Entry],
+    pins: &PlanPins,
+    p: &DiskPolicy,
+    ratios: &Ratios,
+) -> (Vec<Evict>, Option<Shortfall>) {
     let held = newest_held(items, p);
     let cands: Vec<Cand> = items
         .iter()
@@ -144,7 +174,7 @@ pub fn plan(
         run.step1(&cands);
     }
     if let Some(quota) = p.quota {
-        run.step2(&cands, quota);
+        run.step2(&cands, quota, items);
     }
     if starts_below_f_low {
         run.step3(&cands);
@@ -154,7 +184,7 @@ pub fn plan(
         run.step5(&cands);
         run.step6(&cands);
     }
-    run.out
+    (run.out, run.short)
 }
 
 /// What `keep-newest` counts together: the items of one name, of one project when it sets its own number.
@@ -211,6 +241,8 @@ struct Cand<'a> {
     expected: u64,
     user: bool,
     queued: bool,
+    /// Nothing can use it again ([`PlanPins::dead`]): taken before any other item.
+    dead: bool,
     /// Used within its `min-age`.
     young: bool,
     /// Held by `keep-newest`.
@@ -245,6 +277,7 @@ impl<'a> Cand<'a> {
             expected: ratios.expected(e.item.kind, e.item.bytes),
             user: names(&pins.user, &e.item.id),
             queued: names(&pins.queued, &e.item.id),
+            dead: names(&pins.dead, &e.item.id),
             young: age < k.min_age_s,
             newest: newest.contains(e.item.id.as_str()),
             age,
@@ -287,10 +320,12 @@ fn rebuild_class(c: &Cand) -> u8 {
     }
 }
 
-/// The order of lists of candidates: by value (lowest first), `never` items last, then by id.
+/// The order of lists of candidates: `never` items last, the dead before the rest whatever their value, by value (lowest
+/// first), then by id.
 fn by_value(a: &Cand, b: &Cand) -> Ordering {
     a.never()
         .cmp(&b.never())
+        .then_with(|| b.dead.cmp(&a.dead))
         .then_with(|| a.per_gb.total_cmp(&b.per_gb))
         .then_with(|| a.id().cmp(b.id()))
 }
@@ -298,8 +333,11 @@ fn by_value(a: &Cand, b: &Cand) -> Ordering {
 /// LIST in each kind's style's order, the kinds merged by the value of their next item. The items that
 /// `keep-newest` holds come after the others.
 fn ordered<'c, 'a>(list: Vec<&'c Cand<'a>>) -> Vec<&'c Cand<'a>> {
+    // the dead first, held or not: nothing can use them again
+    let (dead, list): (Vec<_>, Vec<_>) = list.into_iter().partition(|c| c.dead);
     let (held, rest): (Vec<_>, Vec<_>) = list.into_iter().partition(|c| c.newest);
-    let mut out = merge(rest);
+    let mut out = merge(dead);
+    out.extend(merge(rest));
     out.extend(merge(held));
     out
 }
@@ -350,6 +388,8 @@ struct Run<'p> {
     owner_kind_use: BTreeMap<(ItemKind, String), u64>,
     /// Each project's child budget of each class, by (class, owner): the projects that claim a share of it.
     child: BTreeMap<(ItemKind, String), u64>,
+    /// Step 2 could not meet the quota.
+    short: Option<Shortfall>,
 }
 
 impl<'p> Run<'p> {
@@ -365,6 +405,7 @@ impl<'p> Run<'p> {
             owner_use: BTreeMap::new(),
             owner_kind_use: BTreeMap::new(),
             child: BTreeMap::new(),
+            short: None,
         };
         for e in items.iter().filter(|e| e.item.kind != ItemKind::Unknown) {
             let (kind, owner) = (e.item.kind, &e.item.owner);
@@ -490,16 +531,39 @@ impl<'p> Run<'p> {
     }
 
     /// Step 2: over the owner's quota: everything not active or pinned, `never` last. A queued job's pin goes only at
-    /// step 1, a user's pin never.
-    fn step2(&mut self, cands: &[Cand], quota: u64) {
+    /// step 1, a user's pin never. A quota that all of these together cannot meet takes nothing (a [`Shortfall`] says
+    /// so): what a pass removes for a quota it cannot meet is lost for nothing, and the next job needs it.
+    fn step2(&mut self, cands: &[Cand], quota: u64, items: &[Entry]) {
         let mut list: Vec<&Cand> = cands
             .iter()
             .filter(|c| !c.young && !c.user && !c.queued && self.open(c))
             .collect();
+        let removable: u64 = list.iter().map(|c| c.e.item.bytes).sum();
+        let over = self.ours.saturating_sub(quota);
+        if over > removable {
+            let may: BTreeSet<&str> = list.iter().map(|c| c.id()).collect();
+            let holder = items
+                .iter()
+                .filter(|e| e.item.kind != ItemKind::Unknown)
+                .filter(|e| !may.contains(e.item.id.as_str()) && !self.gone.contains(&e.item.id))
+                .max_by(|a, b| {
+                    a.item
+                        .bytes
+                        .cmp(&b.item.bytes)
+                        .then_with(|| b.item.id.cmp(&a.item.id))
+                })
+                .map(|e| (e.item.id.clone(), e.item.bytes));
+            self.short = Some(Shortfall {
+                over: over - removable,
+                holder,
+            });
+            return;
+        }
         // what is cheap to make again goes first: an image artifact and the build caches only when nothing cheaper is left
         list.sort_by(|a, b| {
             a.never()
                 .cmp(&b.never())
+                .then_with(|| b.dead.cmp(&a.dead))
                 .then_with(|| rebuild_class(a).cmp(&rebuild_class(b)))
                 .then_with(|| by_value(a, b))
         });

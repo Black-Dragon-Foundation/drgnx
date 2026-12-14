@@ -342,9 +342,23 @@ impl Queue {
                 }
             }
             // read where the pong was received (the session), never against this event's handling
-            LinkEvent::Clock { runner, skew, slow } => {
+            LinkEvent::Clock {
+                runner,
+                skew,
+                slow,
+                watch,
+            } => {
                 if let Some(r) = st.runners.get_mut(&runner) {
                     r.skew = Some(skew);
+                    // the runner has no file watches: said once when it begins (it falls back to a look every tick),
+                    // and shown in the list for as long as it lasts
+                    if watch.is_some() && r.watch != watch {
+                        tracing::warn!(
+                            "runners: {runner}: file watches unavailable: {}",
+                            watch.as_deref().unwrap_or_default()
+                        );
+                    }
+                    r.watch = watch;
                     if let Some(s) = health::past_bound(slow.as_ref())
                         && let Some(line) = health::slow_warning(&runner, s, &mut r.slow_told)
                     {
@@ -436,6 +450,22 @@ impl Queue {
         }
     }
 
+    /// Runner NAME's disk guard pass ended (its `disk` frame), or its link is new, or an attempt finished there: the jobs
+    /// it refused while the pass freed space are offered to it again.
+    fn disk_may_end(st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
+            r.disk_held.clear();
+        }
+    }
+
+    /// Memory was freed on runner NAME (an attempt finished there) or its link is new: the jobs it refused for room are
+    /// offered to it again.
+    fn mem_may_end(st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
+            r.mem_held.clear();
+        }
+    }
+
     /// Runner NAME's state changed (a new link, its battery, its switches): what it refused for a reason that does not end
     /// by itself ([`Class::Never`]) is offered to it again.
     pub(super) fn never_may_end(st: &mut Core, name: &str) {
@@ -468,6 +498,8 @@ impl Queue {
     ) {
         st.telemetry.lost(runner);
         Self::probe_may_end(st, runner);
+        Self::disk_may_end(st, runner);
+        Self::mem_may_end(st, runner);
         Self::never_may_end(st, runner);
         // a copy from it ends; one to it waits for its next link
         self.relays_lost(b, st, runner, now);
@@ -553,6 +585,8 @@ impl Queue {
             } => {
                 let health = st.store.health(runner);
                 Self::probe_may_end(st, runner);
+                Self::disk_may_end(st, runner);
+                Self::mem_may_end(st, runner);
                 Self::never_may_end(st, runner);
                 if let Some(r) = st.runners.get_mut(runner) {
                     // a benched runner stays out of rotation until a check passes or the user unbenches it; an
@@ -637,6 +671,24 @@ impl Queue {
                 {
                     rr.probe_held.insert(job.clone(), held.clone());
                 }
+                // its disk guard is freeing space: this job waits for the pass's end (its `disk` frame), never for a tick
+                if let Some(held @ WaitReason::DiskLow { .. }) = &reason
+                    && current
+                    && !is_canary(&job)
+                    && let Some(rr) = st.runners.get_mut(runner)
+                {
+                    rr.disk_held.insert(job.clone(), held.clone());
+                }
+                // it has no room for this job now: the job waits for memory to be freed there (a job's end, a new link),
+                // never for a tick or a loop of offers (proof run 10i: 90 offers in a minute, up to 10 a second)
+                // (its memory ladder stops admissions: the same, until its `room` frame says the stop is over)
+                if let Some(held @ (WaitReason::NoRoom { .. } | WaitReason::LadderStop)) = &reason
+                    && current
+                    && !is_canary(&job)
+                    && let Some(rr) = st.runners.get_mut(runner)
+                {
+                    rr.mem_held.insert(job.clone(), held.clone());
+                }
                 // a refusal that does not end by itself (its light-only mode, a mode, an OS): this job is offered to that
                 // runner no more until its state changes, and `jobs why` says why
                 if let Some(why) = &reason
@@ -648,11 +700,15 @@ impl Queue {
                 {
                     rr.never_held.insert(job.clone(), why.clone());
                 }
+                // a refusal that names a wait (room, a probe slot, a disk pass, a gap) came before any admission: the offer
+                // was no start, and takes no attempt number
+                let waited = reason.is_some();
                 let effects = st.attempts.step(
                     now,
                     AEvent::Refused {
                         runner: runner.into(),
                         r,
+                        waited,
                     },
                 );
                 if current && !is_canary(&job) {
@@ -669,6 +725,12 @@ impl Queue {
                 return;
             }
             // how far the current attempt's tests are, and that it used CPU: live facts, never a job's state
+            // its headroom reached what a refused offer needed, with no attempt of ours ended there: what it refused
+            // for room is offered again
+            Frame::Room { .. } => {
+                Self::mem_may_end(st, runner);
+                return;
+            }
             Frame::Tests { r, progress } => {
                 st.attempts.heard_from(&r, now);
                 if st.attempts.frame_ok(runner, &r) == Some(false) {
@@ -767,7 +829,6 @@ impl Queue {
                 images,
                 on_battery,
                 sampled_ms,
-                running,
                 ..
             } => {
                 if st
@@ -795,11 +856,10 @@ impl Queue {
                         on_battery,
                     });
                 }
-                // what it holds started, as it says now: an attempt it said it holds and no more is gone from there
-                AEvent::Ready {
-                    runner: runner.into(),
-                    running,
-                }
+                // the machine's sample only: an attempt ends by an event of its own (`finished`, `refuse`, the link's end, a
+                // `hello-ok` that does not name it), never by what this frame lacks. Its `running` list is not read: a
+                // runner that could not read its machine sends it empty (the fault of 2026-12-13: held attempts ended lost)
+                return;
             }
             Frame::KeyUse { r, name, at } => {
                 // the runner's word: recorded as runner-reported, for an attempt the hub placed there only
@@ -821,8 +881,12 @@ impl Queue {
             }
             Frame::Finished { r, result } => {
                 let job = r.job.clone();
-                // a probe may have ended there: what it refused for full probe slots is offered again
+                // a probe may have ended there: what it refused for full probe slots is offered again; so is what it
+                // refused while its disk guard freed space (the job's end is an event that guard passes run on)
                 Self::probe_may_end(st, runner);
+                Self::disk_may_end(st, runner);
+                // and its memory is free: what it refused for room is offered again
+                Self::mem_may_end(st, runner);
                 self.end_redaction(st, runner, &r);
                 let late = st.attempts.frame_ok(runner, &r) == Some(true)
                     || st
@@ -930,8 +994,13 @@ impl Queue {
                 return;
             }
             // this machine's disk is the hub's own pass's (`tick_jobs`): the one writer of the register's `local`
-            Frame::Disk(_) if runner == LOCAL => return,
+            Frame::Disk(_) if runner == LOCAL => {
+                Self::disk_may_end(st, runner);
+                return;
+            }
             Frame::Disk(rep) => {
+                // a pass ended there: what it refused while it freed space is offered again
+                Self::disk_may_end(st, runner);
                 // what its own guard removed: those artifact copies are gone
                 let gone: Vec<(String, Option<String>, String)> = rep
                     .gone
@@ -1024,9 +1093,18 @@ impl Queue {
                     )
                 })
                 .collect();
+            // the toolchain its pool folders are keyed by (an image artifact's key or a pulled image's platform digest):
+            // the runner keeps the warm folders of a toolchain a live job names, and takes those of any other first
+            let toolchain = j
+                .spec
+                .derived
+                .toolchain
+                .as_ref()
+                .map(|t| format!("{}{t}", sleipnir::sync::outputs::TOOLCHAIN_PIN));
             match st.attempts.current(id) {
                 Some((n, a)) if a.runner == runner && a.state.open() => {
                     running.extend(arts);
+                    running.extend(toolchain);
                     // the caches it mounts are kept while it runs, whatever their budget says
                     let spec = &j.spec;
                     let caches: Vec<sleipnir::sync::cache::SuiteCache> = spec
@@ -1050,6 +1128,7 @@ impl Queue {
                 }
                 _ if j.phase.queued() => {
                     needed.extend(arts);
+                    needed.extend(toolchain);
                     needed.extend(sid.map(|s| format!("slot:{s}")))
                 }
                 _ => {}
@@ -1916,12 +1995,13 @@ impl Queue {
             .any(|(j, e)| j == id && matches!(e, jb::Effect::Ended(_)));
         self.carry(b, st, fx, Some(id), now, out);
         if !ended {
-            // an `oom` that goes back larger: the next attempt's log starts afresh, this one's is kept as its own
+            // an `oom` that goes back larger, or a build that stalled and runs once more: the next attempt's log starts
+            // afresh, this one's is kept as its own
             if let Some(j) = st.job(id)
                 && matches!(
                     j.phase,
                     Phase::Ready {
-                        why: jb::Why::New(Some(jb::Requeue::Oom)),
+                        why: jb::Why::New(Some(jb::Requeue::Oom | jb::Requeue::Stalled)),
                         ..
                     }
                 )
@@ -2101,6 +2181,11 @@ impl Queue {
                         let boxed = st.attempts.attempt(&job, attempt).map_or(0, |a| a.box_s);
                         evidence.failure =
                             super::failure::failure_of(&j.spec, &verdict, &result, boxed);
+                    }
+                    // what its runner did for its outputs is the job's, kept before the attempt's own record is forgotten
+                    // (the attempt ends, or goes back to the queue, and `jobs why` still names the folders it got)
+                    if let Some(fact) = result.get("lend").cloned() {
+                        drop(st.apply(&job, jb::Event::Lent { attempt, fact }, now));
                     }
                     let back = self.back_of(st, &job, attempt, runner.as_deref());
                     let oom = Self::oom_run(st, &job, &verdict, &result, runner.as_deref());

@@ -174,6 +174,19 @@ impl Shots {
         end
     }
 
+    /// Returns once every task asked for so far has ended on its own (none is aborted): the event that a caller who
+    /// needs its own write done waits on, instead of yielding and hoping the scheduler ran it. Tasks asked for after the
+    /// call began are not waited for. A caller that drops this future leaves the tasks it held to run on, detached.
+    pub async fn drained(&self) {
+        let tasks = saman::lock(&self.open.0)
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        for t in tasks {
+            drop(t.await);
+        }
+    }
+
     /// A set of tasks with no tree of its own: its holder (an owner that is itself an owner of a tree) calls
     /// [`Shots::stop`] as part of its own stop.
     pub fn unowned() -> Shots {

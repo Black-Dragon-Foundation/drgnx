@@ -33385,6 +33385,13 @@
                   "null"
                 ]
               },
+              "outputs": {
+                "description": "The folder on the hub that holds the files its declared `outputs` made (`outputs/` of its job's folder); none: the\nstage made none. `jobs check --out` copies it to `OUT/<stage>/`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "rc": {
                 "description": "The exit code once it ended; `no-result` for a stage that never reported (infra).",
                 "type": [
@@ -43425,6 +43432,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -44130,6 +44144,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -44702,6 +44723,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -45653,6 +45681,17 @@
                   "null"
                 ]
               },
+              "quota_short": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/QuotaShort"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The quota the runner's last disk pass could not meet: it removed nothing for it, and this names the biggest item\nthat stays (held by a running job, a pin or its `min-age`)."
+              },
               "stop_floor": {
                 "description": "The policy's stop floor `S`: below it running jobs stop (none: the hub has no policy for the machine).",
                 "format": "uint64",
@@ -45673,6 +45712,32 @@
               "free",
               "total",
               "ours"
+            ],
+            "type": "object"
+          },
+          "QuotaShort": {
+            "additionalProperties": false,
+            "description": "A quota that no removal can meet (bytes): OVER stay above it although everything that may go would go.",
+            "properties": {
+              "holder": {
+                "description": "The biggest item that stays (its disk register id), and its size.",
+                "type": "string"
+              },
+              "holder_bytes": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "over": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "over",
+              "holder",
+              "holder_bytes"
             ],
             "type": "object"
           }
@@ -45847,6 +45912,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -46623,6 +46695,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -47619,6 +47698,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -48539,6 +48625,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -49111,6 +49204,13 @@
                   }
                 ],
                 "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
+              },
+              "watch": {
+                "description": "Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every\n100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [

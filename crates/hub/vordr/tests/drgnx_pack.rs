@@ -53,14 +53,15 @@ fn drgnx_build_runs_in_two_steps() {
     assert_eq!(run.matches("cargo build").count(), 2, "{run}");
 }
 
-/// [D] pure (runners batch 2, the manager 2026-11-28): the heavy stages take the desktop's room: at most 22 GiB each
-/// (clippy, build, nextest), and nextest runs 16 test threads.
+/// [D] pure (runners batch 2, the manager 2026-11-28; the proof run 10e, 2026-12-13): the heavy stages' ceilings are
+/// their measured peaks times the `cap-margin` (never the whole 22 GiB: a probe reserves its ceiling until its peak is
+/// told), and nextest runs 16 test threads.
 #[test]
 fn drgnx_heavy_stages_take_the_desktops_limits() {
     let p = pack();
-    for name in ["clippy", "build", "nextest"] {
+    for (name, ceiling) in [("clippy", "4484"), ("build", "13370"), ("nextest", "13602")] {
         let mem = format!("{:?}", p.resolve(name).unwrap().get("mem"));
-        assert!(mem.contains("22528"), "{name}: mem {mem}");
+        assert!(mem.contains(ceiling), "{name}: mem {mem}");
     }
     let run = format!("{:?}", p.resolve("nextest").unwrap().get("run"));
     let at = run
@@ -96,13 +97,29 @@ fn the_public_project_file_names_no_machine() {
     assert!(TEXT.contains("{island}"));
 }
 
-/// [D] pure: what `tooling/drgnx-check.sh` offered each has its stage here (`conformance` and `wincheck` come with the
-/// gate's own tasks)
+/// [D] pure: what `tooling/drgnx-check.sh` offered each has its stage here; the stages that wrote into the worktree
+/// (`registry-write`, `fix`, `lock`, `schema`, `xtask-bin`, `scenes`) work in a private copy, and what they make comes
+/// back through the runner's returned data (the next test)
 #[test]
 fn every_drgnx_check_stage_has_a_stage() {
     let p = pack();
     for stage in [
-        "fmt", "clippy", "build", "nextest", "doctest", "deny", "xtask", "measure",
+        "fmt",
+        "clippy",
+        "build",
+        "check",
+        "nextest",
+        "doctest",
+        "deny",
+        "xtask",
+        "measure",
+        "workspaces",
+        "registry-write",
+        "fix",
+        "lock",
+        "schema",
+        "scenes",
+        "xtask-bin",
     ] {
         assert!(p.entry(stage).is_some(), "no stage `{stage}`");
     }
@@ -143,6 +160,63 @@ fn every_drgnx_check_stage_has_a_stage() {
         assert!(
             !inputs.iter().any(|i| i.ends_with(gone)),
             "ci-rust-image still names {gone}"
+        );
+    }
+}
+
+/// [D] pure (the flip has no shim: `ratatoskr jobs check` is the one way): each write-back stage says what comes back. The
+/// ones that rewrite files name the globs of those files in `writes`; the ones that make files name them in `outputs`
+/// (never under `target/`, which a runner never returns); `fix` and `scenes` take rows (`fix=RULE`, `scenes=NAME`); none
+/// of them is in the gate or in a pipeline (they change the tree, so a gate or a plain run never starts them).
+#[test]
+fn the_write_back_stages_say_what_comes_back() {
+    let p = pack();
+    let canon = |stage: &str, key: &str| format!("{:?}", p.resolve(stage).unwrap().get(key));
+    for (stage, writes) in [
+        ("registry-write", "crates/hub/protocol/methods.json"),
+        ("fix", "**/*.rs"),
+        ("lock", "Cargo.lock"),
+        ("schema", "crates/hub/vitni/schema/**"),
+    ] {
+        let w = canon(stage, "writes");
+        assert!(w.contains(writes), "{stage}: writes {w}");
+    }
+    assert!(canon("registry-write", "writes").contains("docs/develop/hub.md"));
+    assert!(canon("lock", "writes").contains("**/Cargo.lock"));
+    for (stage, outputs) in [
+        ("fix", "fix-report.json"),
+        ("scenes", "scene-out/"),
+        ("xtask-bin", "xtask-out/"),
+    ] {
+        let o = canon(stage, "outputs");
+        assert!(o.contains(outputs), "{stage}: outputs {o}");
+        assert!(!o.contains("target/"), "{stage}: outputs {o}");
+    }
+    for stage in ["fix", "scenes"] {
+        let e = p.entry(stage).unwrap();
+        assert!(
+            e.select.as_deref().is_some_and(|s| s.starts_with("args:")),
+            "{stage} takes rows"
+        );
+    }
+    let gate = p.gate.as_ref().unwrap();
+    for stage in [
+        "registry-write",
+        "fix",
+        "lock",
+        "schema",
+        "scenes",
+        "xtask-bin",
+    ] {
+        assert!(
+            !gate.stages.iter().any(|s| s == stage),
+            "{stage} is in the gate"
+        );
+        assert!(
+            !p.pipelines
+                .iter()
+                .any(|x| x.stages.iter().any(|s| s == stage)),
+            "{stage} is in a pipeline"
         );
     }
 }
@@ -439,16 +513,29 @@ fn gitlinks_equal_the_packs_grammar_pins() {
     assert_eq!(have, want);
 }
 
-/// [D] pure: drgnx's `[gate]` is `tooling/drgnx-green.sh`'s list: the shell asks for `fmt clippy build nextest conformance
-/// deny`, and `deny` counts for 24 hours. `conformance` is the one stage of the shell's list the file does not have yet
-/// (it comes with the stage words' task, which appends it to the gate: a `[gate]` cannot name a stage the file lacks).
+/// [D] pure: drgnx's `[gate]` is `tooling/drgnx-green.sh`'s list: the shell asks for `fmt clippy build nextest offline
+/// ship conformance deny workflows`, and `deny` counts for 24 hours. The shell's `offline` stage is one test
+/// (`ghostty-vt-sys` `builds_offline`) that its `nextest` left out; this file's `nextest` stage runs it, so the gate's
+/// `nextest` covers it.
 #[test]
 fn drgnx_gate_lists_drgnx_greens_stages() {
     let p = pack();
     let gate = p.gate.as_ref().expect("drgnx's file has a [gate]");
     let mut names: Vec<&str> = gate.stages.iter().map(String::as_str).collect();
     names.sort_unstable();
-    assert_eq!(names, ["build", "clippy", "deny", "fmt", "nextest"]);
+    assert_eq!(
+        names,
+        [
+            "build",
+            "clippy",
+            "conformance",
+            "deny",
+            "fmt",
+            "nextest",
+            "ship",
+            "workflows"
+        ]
+    );
     assert_eq!(gate.max_age, [("deny".to_string(), 24 * 3600)]);
 }
 

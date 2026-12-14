@@ -92,9 +92,11 @@ pub enum Class {
 }
 
 /// Whether a row says anything of memory: an eviction under the reservation stopped the run early at a peak that is no
-/// bound of anything.
+/// bound of anything, and a row of an older peak definition (it counted the page cache: [`crate::history::MEM_BASIS`])
+/// is a peak of something else.
 fn usable(r: &HistRow) -> bool {
-    !(r.verdict == Verdict::Evicted && !r.sz.censored_mem)
+    r.sz.mem_basis >= crate::history::MEM_BASIS
+        && !(r.verdict == Verdict::Evicted && !r.sz.censored_mem)
 }
 
 /// A row's sample: its peak, or `peak × oom-bump` when it is censored.

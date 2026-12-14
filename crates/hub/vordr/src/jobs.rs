@@ -72,6 +72,7 @@ const STAGE_ONLY: &[&str] = &[
     "split",
     "preset",
     "outputs-pool",
+    "outputs-share",
     "tmp",
     "split-select",
     "record-max-age",
@@ -196,6 +197,9 @@ pub struct Entry {
     pub preset: Option<String>,
     /// The stage's declared outputs are pooled and reused (`outputs-pool`, true unless it says `false`).
     pub outputs_pool: bool,
+    /// `outputs-share = "WORD"`: stages with the same word build alike, so a free pool folder of one is warm for another
+    /// (`build`, `nextest`; `clippy` names its own). Empty: none named.
+    pub outputs_share: String,
     /// `tmp = "disk"`: the job's `/tmp` is a folder of its job folder, not a tmpfs (no memory, no tmpfs quota).
     pub tmp_disk: bool,
     pub inputs: Vec<String>,
@@ -803,6 +807,11 @@ fn entry(
             .get("outputs-pool")
             .and_then(|h| h.as_bool())
             .unwrap_or(true),
+        outputs_share: t
+            .get("outputs-share")
+            .and_then(str_of)
+            .map(String::from)
+            .unwrap_or_default(),
         tmp_disk: t.get("tmp").and_then(str_of) == Some("disk"),
         inputs,
         key_ignore: list(cx, "key-ignore"),

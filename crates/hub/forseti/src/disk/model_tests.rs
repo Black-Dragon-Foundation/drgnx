@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 
 use super::plan::Pass;
-use super::plan::{Df, Evict, PlanPins, Ratios, Why, plan};
+use super::plan::{Df, Evict, PlanPins, Ratios, Shortfall, Why, plan_noted};
 use super::policy::{DiskPolicy, Style, defaults_kind};
 use super::state::{Event, ItemState, KeptWhy, RestartStep, on_restart, transition};
 use super::value::{Entry, used};
@@ -262,6 +262,7 @@ impl World {
             active: self.active.clone(),
             queued: self.queued.clone(),
             user: self.user.clone(),
+            ..Default::default()
         }
     }
 
@@ -275,6 +276,11 @@ impl World {
     }
 
     fn make_plan(&self) -> Vec<Evict> {
+        self.make_plan_noted().0
+    }
+
+    /// The plan and the quota it could not meet.
+    fn make_plan_noted(&self) -> (Vec<Evict>, Option<Shortfall>) {
         let pass = Pass {
             df: Df {
                 total: DISK,
@@ -284,7 +290,7 @@ impl World {
             idle: true,
             now: self.now,
         };
-        plan(
+        plan_noted(
             &pass,
             &self.planned_items(),
             &self.pins(),
@@ -529,8 +535,11 @@ impl World {
                 );
             }
         }
+        // over the quota every kept item has a reason to stay, or the plan said that the items that may go cannot meet it
+        // (it then removed nothing for the quota, and names the biggest holder)
         if let Some(q) = p.quota
             && ours > q
+            && self.make_plan_noted().1.is_none()
         {
             for e in &kept {
                 assert!(

@@ -110,6 +110,22 @@ commit's index, its tags, and the runner's mirror of the repository for the obje
 Cost: a few small files for each job; no objects are copied. drgnx's own pack sets it on every stage, as its
 `drgnx-check.sh` tree has the history.
 
+## Stages that change the tree or make files
+
+A job's tree is read-only. Two stage fields say what comes back from the job:
+
+- `writes = ["GLOB", …]` makes the job run in a private, writable copy of the tree. Its changes to the files these globs
+  name (`*` and `?` within a name, `**` any folders, `dir/` a folder) come back as a patch. The hub applies the patch when
+  the job ends, only if each file is unchanged since the job's tree; if one changed, the patch is kept with a review card.
+  A lock file, a `.git` entry and a changed file mode are never applied.
+- `outputs = ["GLOB", …]` names files the job makes. They come back whole into the job's folder, and
+  `ratatoskr jobs check --out OUT` copies them to `OUT/STAGE/`.
+
+A runner never returns a file under `target/`: a stage that wants one back copies it out first. Such a stage changes the
+tree, so it stays out of the gate and out of the pipelines. drgnx's own pack has six (the old shell's write-back stages):
+`registry-write` (the wire registry), `fix` (rows are rules), `lock`, `schema`, `scenes` (rows are scene names; the
+shots are `scene-out/`) and `xtask-bin` (`xtask-out/xtask`; its file mode does not come back).
+
 ## Where a stage runs
 
 A stage goes to any machine its project's send mode allows. `machine = "NAME"` pins it to the runner NAME (`machine =
@@ -174,6 +190,14 @@ The output folders a preset declares are **pooled** on a runner: a job borrows a
 the tool rebuilds only what changed (a gate never borrows an author's folder, and a folder tied to lock files is
 reused only for the same lock files). When every folder is in use the job waits, and `jobs why` says which output.
 A stage that must always build from scratch sets `outputs-pool = false`. A job with keys always gets fresh folders.
+
+A stage takes its own last folder first, then a folder no stage has claimed. Stages whose builds are alike can name one
+`outputs-share = "NAME"`: a free folder that a stage of the same NAME built in comes before a new, cold folder (`clippy`
+and `check` share `metadata`). `jobs why` names, for each attempt, the folder its runner lent and the rule that chose it.
+
+A job that is a **probe** (heavy, with no recorded peak) reserves its `mem` ceiling at first, and the reservation then
+follows its peak (peak times the hub's `probe-margin`, never under `probe-floor`). A ceiling is the stage's measured
+peak times `cap-margin`, rounded up; the pack's comment names the run it came from.
 
 A stage reaches its output folders through its preset (the `cargo` preset sets `CARGO_TARGET_DIR`), or by name with
 `{out:NAME}`. `{build}` and a bare `{out}` are an artifact build's own folders: a stage that names one is refused with

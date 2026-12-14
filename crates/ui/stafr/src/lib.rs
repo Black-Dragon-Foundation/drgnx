@@ -1,6 +1,9 @@
 //! stafr (*stafr*, a letter): the text stack.
 //!
 //! - fontconfig finds the fonts and orders the fallback list for a family, a weight, a slant and a language (`discover`);
+//!   It starts fontconfig with its own configuration: the system's, with drgnx's cache folder (`fontconfig/` in stig's
+//!   cache folder) first in the list of cache folders, made current before any font call. The editor never writes a
+//!   font cache outside its folders, whatever state the system's cache is in;
 //! - each grapheme cluster takes the first font of the list that has glyphs for it, and an emoji cluster the emoji
 //!   font first (`fallback`);
 //! - harfrust shapes each run of one font, with fractional advances (`shape`);

@@ -8,12 +8,12 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 
 use rustix::fs::{
-    AtFlags, Dir, FileType, Mode, OFlags, chmodat, fchmod, open, openat, statat, unlinkat,
+    AtFlags, Dir, FileType, Mode, OFlags, chmod, fchmod, open, openat, statat, unlinkat,
 };
 
 /// The size of a tree, bytes, and whether the walk saw all of it.
@@ -131,11 +131,18 @@ fn remove_at(dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
         let sub = match openat(dir, name, DIR_NOFOLLOW, Mode::empty()) {
             Ok(sub) => sub,
             Err(rustix::io::Errno::ACCESS) => {
-                chmodat(
+                // an `O_PATH` handle names the folder itself (a link there fails the open), and the mode is set through
+                // it: `fchmodat(AT_SYMLINK_NOFOLLOW)` needs the `fchmodat2` call, which a container's seccomp list may
+                // lack (the 2026-12-13 proof: `Unsupported`, os 95)
+                let held = openat(
                     dir,
                     name,
+                    OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )?;
+                chmod(
+                    format!("/proc/self/fd/{}", held.as_raw_fd()),
                     Mode::from_raw_mode((st.st_mode & 0o7777) | 0o700),
-                    AtFlags::SYMLINK_NOFOLLOW,
                 )?;
                 openat(dir, name, DIR_NOFOLLOW, Mode::empty())?
             }

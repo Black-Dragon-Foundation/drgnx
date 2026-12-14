@@ -54,10 +54,22 @@ pub enum Predicted {
     Warm,
 }
 
-/// What a row says about the sizing of its run (the design `2026-12-06-job-sizing`, §5.1). The default is a migrated
-/// row's: a warm run that was not censored.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// What `HistRow::mem_peak_mib` means, as a number the row carries. Basis 1 is the job's non-reclaimable memory (see
+/// [`HistRow::mem_peak_mib`]); a row without the field (basis 0) counted the job's page cache too (Linux's `memory.peak`),
+/// which a build's written files inflated to many GiB, so an estimate ignores it ([`crate::estimate`]).
+pub const MEM_BASIS: u32 = 1;
+
+fn old_mem_basis() -> u32 {
+    0
+}
+
+/// What a row says about the sizing of its run (the design `2026-12-06-job-sizing`, §5.1). A row made now (`default`)
+/// is a warm run that was not censored, with the current [`MEM_BASIS`]; a stored row that lacks the field has basis 0.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RowSizing {
+    /// What the row's `mem_peak_mib` counts ([`MEM_BASIS`]); a stored row of an older definition has 0.
+    #[serde(default = "old_mem_basis")]
+    pub mem_basis: u32,
     /// The true need is above `mem_peak_mib`: the run ended `oom` (the peak is its cap), or the ladder evicted it
     /// while it used more than its reservation (the peak is its use then).
     #[serde(default)]
@@ -82,6 +94,22 @@ pub struct RowSizing {
     pub units: Vec<(String, u64)>,
 }
 
+impl Default for RowSizing {
+    /// A row made now: the current peak definition, and the migrated row's other fields (warm, not censored).
+    fn default() -> RowSizing {
+        RowSizing {
+            mem_basis: MEM_BASIS,
+            censored_mem: false,
+            jobs: 0,
+            reuse: Reuse::default(),
+            predicted: None,
+            warm_figure_mib: 0,
+            censored_cpu: false,
+            units: vec![],
+        }
+    }
+}
+
 /// One finished run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HistRow {
@@ -90,7 +118,12 @@ pub struct HistRow {
     pub grant: Grant,
     pub wall_s: f64,
     pub cpu_s: f64,
-    /// The job slice's `memory.peak`.
+    /// The job's peak non-reclaimable memory, MiB, the one definition on every OS: what the job holds that the kernel
+    /// cannot take back without hurting it, never its page cache. Linux: the most of `anon + kernel + shmem` of the job's
+    /// cgroup (`memory.stat`) seen while it ran. macOS: the most of the sum of its processes' physical footprint, with
+    /// the largest child's `ru_maxrss` as a floor. A row of either OS is comparable with the other's, and with admission's
+    /// own reading (what `MemAvailable` or the OS's level counts as used). Rows of an older definition carry
+    /// `sz.mem_basis` 0 and are ignored by the estimate.
     pub mem_peak_mib: u64,
     pub verdict: Verdict,
     /// Paused, evicted or squeezed while it ran: its time says little.
@@ -246,13 +279,18 @@ fn from_rows(all: &[&HistRow], ratio: f64) -> Expected {
         })
         .sum::<f64>()
         / rows.len() as f64;
-    let mut peaks: Vec<u64> = all.iter().map(|r| r.mem_peak_mib).collect();
+    // a row of an older peak definition (page cache counted) says nothing of memory
+    let mut peaks: Vec<u64> = all
+        .iter()
+        .filter(|r| r.sz.mem_basis >= MEM_BASIS)
+        .map(|r| r.mem_peak_mib)
+        .collect();
     peaks.sort_unstable();
     let rank = (peaks.len() * 95).div_ceil(100).max(1);
     Expected {
         minutes,
         cpu,
-        mem_p95_mib: Some(peaks[rank - 1]),
+        mem_p95_mib: peaks.get(rank - 1).copied(),
         io_p95_mbps: io_p95_mbps(rows),
     }
 }

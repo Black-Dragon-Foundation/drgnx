@@ -76,7 +76,9 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
   3. The lock (below).
   4. Only while holding the lock: a stale socket is removed, the cap is written (0600, a temporary file and a
      rename), and the socket is bound and made 0600.
-  5. `<state>/hub/runtime.db` is opened through urdr (0600, WAL, `synchronous=FULL`; schema 2: the `proc` table the
+  5. `<state>/hub/runtime.db` is opened through urdr (0600, WAL, `synchronous=NORMAL`: a commit makes no flush, and the
+     store's sync thread checkpoints the WAL; reads run on read-only connections of reader threads, so no read waits for
+     a write, a commit or a flush of the owner thread; the same holds for `decisions.db` and `work.db`; schema 2: the `proc` table the
      orphan reaper fills, and `msession`, the session sockets of
      [Sessions and their sockets](#sessions-and-their-sockets)). The schema manager (`urdr::schema`, one door for every
      store file) opens it: runtime.db is a live store, so a file of another schema, older than the base or newer
@@ -5336,7 +5338,14 @@ runner (`Remote::probe_held`): the job is a machine kept off for that runner (`P
 probe count can change, which is a `finished` frame from that runner, its `hello-ok` or the loss of its link. Nothing
 else clears it: no timer and no tick. The queue ticks on every link event, so without the hold each `refuse` made a
 new tick that offered the same job again (one store write per offer). The frames of one link arrive in order, so a
-probe that ended before the `refuse` was read can't be missed: its `finished` is read after it, and clears the hold. `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
+probe that ended before the `refuse` was read can't be missed: its `finished` is read after it, and clears the hold. A
+`refuse` for want of memory (`WaitReason::NoRoom`) is held the same way (`Remote::mem_held`): the job is kept off that runner
+until a `finished` frame from it (memory freed), its `room` frame (its headroom reached what the refused offer needed with
+no job of ours ended: other processes freed it; `serve::room`, one for each crossing, from the machine read of `ready`),
+its `hello-ok` or the loss of its link (proof run 10i: 90 offers of one
+artifact in a minute, each taking an attempt number). An offer refused with any wait (`reason` set: before any
+admission) was no start: the attempt goes back as `Requeue::Waited` and the job keeps its attempt number, so the next
+offer is the same number (`runners::queue::tests::mem_hold::`). `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
 reads `offered` for a job that ran); `finished`, a lost link, a `hello` and a preemption go
 through the attempt state machine, whose verdicts, losses and late results become `Outcome`s: the job layer writes the
 verdict as the job's `exit` (or `why`) and ends it as a job here ends. The session's `Route` writes a runner's log
@@ -5411,15 +5420,14 @@ that the hub never gave it (with that nonce) is ignored, and once it no longer r
 folder goes; one that runs is left to end, and an attempt the hub knows is never told so
 (`runners::attempts::tests::a_listed_attempt_the_hub_never_gave_is_told_done`).
 
-**A runner that no longer holds an attempt ends it, at the next `ready`.** A runner's `ready` lists (`running`) the
-attempts it holds started. The runner reads that list when it sends the frame, in the order of its `started` and
-`finished` frames on the one link. An attempt that the runner said it holds (`Attempt::held`: its `started` frame, or a
-`hello-ok` that lists it running on this link; never kept over a link loss or a hub restart) and that its `ready` lacks
-is gone from that runner (its unit ended with no result the runner could read, or the runner lost the folder). The
-attempt ends `infra: runner lost` at once: the job goes back to the queue, or ends lost when it can't restart, or ends
-cancelled when the user stopped it. An attempt a `hello-ok` lists as finished is not held: its `finished` frame follows
-its attach. No clock decides it (`runners::attempts::tests::a_ready_that_lacks_a_started_attempt_ends_it_lost`,
-`runners::queue::tests::jobs_end::a_ready_that_lacks_a_running_job_ends_it_lost`). The user's stop of a job the queue made
+**An attempt ends only by an event of its own.** The events are its `finished` frame, a `refuse`, the link's end (a
+close or an error), and a `hello-ok` on a new link that does not name it (then it ends `infra: runner lost`, with the
+typed reason that the runner does not know it: the job goes back to the queue, or ends lost when it can't restart, or
+ends cancelled when the user stopped it). A runner's `ready` is the machine's sample only: the hub never reads its
+`running` list, so a `ready` that lacks a started attempt (a runner that could not read its machine sends it empty)
+ends nothing. An attempt a `hello-ok` lists as finished is held no more: its `finished` frame follows its attach. No
+clock and no snapshot decides it (`runners::queue::tests::jobs_end::a_ready_that_lacks_a_started_job_changes_nothing`,
+`a_reconnect_that_does_not_name_an_attempt_ends_it_lost`). The user's stop of a job the queue made
 itself (an artifact's build) is taken whenever the job store takes it; the store's own reason answers a refusal.
 
 **Git that does not answer is not "no project".** `Projects::resolve` gives `Resolved::GitUnanswered` when `norn`'s
@@ -5647,6 +5655,9 @@ only and `memory.swap.max` 0).
 returns is checked before it reaches anyone. The runner's side is docs/develop/sleipnir.md, "What comes back"; the
 hub's:
 
+- **Declaring.** A pack stage's `writes` and `outputs` go into its `PackJob`; `exec/check.rs` puts `writes` in the job's
+  placement (`place.writes`), `check::apply` puts `outputs` in the spec. `jobs/check-state` names, for an ended stage,
+  the job folder's `outputs/` (`StageState.outputs`), and `jobs check --out` copies it to `OUT/STAGE/`.
 - **Arriving.** The queue sets `spec.writes_tree` for a job that declares `writes` or `outputs`. A `returned` frame of
   the job's current attempt (`frame_ok` is `Some(false)`; a late attempt's is dropped) is written by
   `Queue::returned_piece` at its offset into the job folder's `returned.WHAT.part` (`queue::returned_file`); the first
@@ -5700,7 +5711,7 @@ the output unpacked).
 
 `runners/health.rs` (design §6.9). `is_strike(verdict, StrikeCtx {link_lost_today, link_stayed_up})` is the strike
 table: `infra: setup`, `sync`, `image`, `disk`, `killed` and `health check` always; `runner lost` the second time in a day
-(`Strikes::lost_link`); `key not delivered` only on a link that stayed up; nothing else (reds, crashes, `oom`, `oomd/killed`,
+(`Strikes::lost_link`); `key not delivered` only on a link that stayed up; nothing else (reds, crashes, `oom`, `oomd/killed`, `killed from outside`,
 timeouts, `preempted`, evictions, cancels). `Strikes` keeps a runner's strikes since its last passing check: `record(now,
 verdict, ctx)` (a job that ran ends a run of strikes, a non-strike infra end doesn't), `strike(now, reason)`; two in a row
 or two within 3600 s (`BENCH_WINDOW_S`) bench it; `clear` (a pass, the user's `unbench`), `text` for the runner list
@@ -5783,6 +5794,14 @@ ago` (minutes after 120 s). Tests: `runners::queue::tests::link_health::` [D], `
 `runner list` prints `serve's `LABEL` (JOB.ATTEMPT) runs for N s` under the link line. The conformance hub has no
 runner, so the slow call has no conformance case; the tests are in `runners::queue::tests::link_health::` and
 `runner_cli::tests::`.
+
+**A runner without file watches (`LinkHealth.watch`).** A `serve` whose OS gives no inotify watch (item 19 of the hub
+isolation plan) pumps every attempt each `TICK` (100 ms) instead of on the OS's word, and says why in each `pong`
+(`Pong.watch`). The clock reading keeps it (`Remote.watch`); the hub writes one WARN when it begins (`file watches
+unavailable: REASON`), `link_health` carries it as `watch`, and `runner list` prints `file watches unavailable: REASON;
+pump falls back to a 100 ms look`. Tests: `runners::queue::tests::link_health::missing_file_watches_are_one_warn_and_shown`
+and `runner_cli::tests::runner_list_shows_missing_file_watches`. `ratatoskr doctor` has no runners section; the list is
+where a runner's health shows.
 
 Tests: `runners::health::` [D] (the strike table, two in an hour, the check's parts); `runners::queue::tests::`
 `an_added_runner_gets_no_job_before_its_canary_passes`, `an_unproven_runner_that_fails_its_check_stays_out_across_a_restart`,

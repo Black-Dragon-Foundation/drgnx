@@ -13,8 +13,9 @@ use runstav::methods::jobs_q::{
 use runstav::methods::runners::{
     AddParams, Audit, AuditParams, ByName, DiskBtrfs, DiskClass, DiskEntry, DiskFs, DiskNote,
     DiskParams, DiskWhy, DiskWhyParams, Disks, FeatureParams, KeyNames, KeysParams, MachineDisk,
-    PinParams, ProbeParams, Probed, ReclaimParams, Reclaimed, RemoveParams, Removed, Runner,
-    Runners, SetParams, TelemetryHistory, TelemetryRange, TelemetrySubscribe, TelemetryWatching,
+    PinParams, ProbeParams, Probed, QuotaShort, ReclaimParams, Reclaimed, RemoveParams, Removed,
+    Runner, Runners, SetParams, TelemetryHistory, TelemetryRange, TelemetrySubscribe,
+    TelemetryWatching,
 };
 use runstav::wire::{Error, ErrorCode};
 #[cfg(all(unix, not(target_os = "android")))]
@@ -640,6 +641,11 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
             ours: v.ours,
             quota: v.quota,
             btrfs_unallocated: v.btrfs_unallocated,
+            quota_short: v.quota_short.as_ref().map(|q| QuotaShort {
+                over: q.over,
+                holder: q.holder.clone(),
+                holder_bytes: q.holder_bytes,
+            }),
             fs: v.fs.iter().map(|r| disk_fs(r, v.reclaim_still_s)).collect(),
             ephemeral: v.ephemeral,
             stop_floor: v.policy.as_ref().map(|p| p.stop_floor),

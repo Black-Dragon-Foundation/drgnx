@@ -112,6 +112,7 @@ async fn fake_serve(rx: tokio::io::DuplexStream, mut tx: tokio::io::DuplexStream
                 ms,
                 now_ms: ms,
                 slow: None,
+                watch: None,
             }],
             Frame::Probe => vec![Frame::ProbeResult {
                 facts: Some(sleipnir::proto::Facts {

@@ -171,7 +171,11 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
 parser = "exit"
 caches = ["sccache"]
-mem = [2048, 22528]
+# the ceiling is the peak that `jobs history clippy` measured (proof 10e, one cold run: 3736 MiB) times the
+# `cap-margin` 1.2, rounded up; a probe reserves it only until its peak is told (docs/develop/forseti.md)
+mem = [2048, 4484]
+# clippy writes metadata, not the code the stages below build: it names its own share of the pool's folders
+outputs-share = "metadata"
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -191,9 +195,42 @@ run = [
 ]
 parser = "exit"
 caches = ["sccache"]
-mem = [2048, 22528]
+# `jobs history build` (proof 10e, one cold run: 11141 MiB) times the `cap-margin` 1.2, rounded up
+mem = [2048, 13370]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# Every crate's errors in one fast round, for work in the middle of a move: `cargo check --keep-going`, as
+# `drgnx-check.sh`'s `check` stage runs it. Never a gate, and its pass says nothing the clippy stage does not.
+[[stage]]
+name = "check"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+run = ["cargo", "check", "--locked", "-j", "{jobs}", "--keep-going", "--workspace", "--all-targets", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--message-format", "short"]
+parser = "exit"
+caches = ["sccache"]
+mem = [2048, 4484]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# Clippy over each workspace of its own below crates/ (a Cargo.toml with a `[workspace]` table: hrista, the fuzz
+# targets), as `drgnx-check.sh`'s `workspaces` stage runs it. Their crates come from `deps-cargo` too, so the stage has
+# no network.
+[[stage]]
+name = "workspaces"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+run = ["bash", "-c", 'rc=0; for m in $(grep -l "^\[workspace\]$" $(find crates -name Cargo.toml -not -path "*/target/*") | sort); do echo "== $m"; cargo clippy -j {jobs} --offline --manifest-path "$m" --all-targets --keep-going -- -D warnings || rc=1; done; exit $rc']
+parser = "exit"
+caches = ["sccache"]
+mem = [2048, 4484]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never" }
 
 [[stage]]
 name = "nextest"
@@ -222,7 +259,8 @@ progress = "nextest"
 select = "args:--filterset=binary_id(={class}) & test(={test})"
 class = "io-heavy"
 caches = ["sccache"]
-mem = [2048, 22528]
+# `jobs history nextest` (proof 10e, one cold run: 11335 MiB) times the `cap-margin` 1.2, rounded up
+mem = [2048, 13602]
 # the tests are 16 threads wide and llvmpipe draws on the CPU: a job placed on one or two cores starves the frame tests
 # (the proof run of 2026-12-12: `first_frame` took 14 s), so the stage asks for cores, as conformance does
 cores = [8, 16]
@@ -379,15 +417,124 @@ mem = [2048, 12288]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# The stages below change the tree or make files, and none is in the gate or a pipeline. `writes` (globs) makes the job
+# run in a private copy of the tree: its changes to those files come back as a patch, which the hub applies at the verdict
+# when each file is unchanged since the job's tree, else keeps with a review card (docs/develop/hub.md, "Runners: returned
+# data"). `outputs` come back whole, into the job's folder, and `jobs check --out OUT` copies them to `OUT/<stage>/`. A
+# runner never returns a file under `target/`, so a stage copies what it wants back out of it first.
+
+# The wire's registry rewritten, after a wire change (`registry` above only checks): `methods.json` and the table in
+# `docs/develop/hub.md`. Run `ratatoskr jobs check WORKTREE registry-write`, then commit the result.
+[[stage]]
+name = "registry-write"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["env", "UPDATE_METHODS_JSON=1", "cargo", "test", "--locked", "-j", "{jobs}", "-p", "runstav", "registry"]
+parser = "exit"
+writes = ["crates/hub/protocol/methods.json", "docs/develop/hub.md"]
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+mem = [2048, 12288]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The automatic fixer (`cargo xtask fix RULE[,RULE]`, docs/develop/standards/README.md, "The fixer"). Rows are rules:
+# `jobs check WORKTREE fix=RULE,RULE`. The `.rs` files it rewrites come back as a patch, its report as `fix-report.json`.
+# It exits 1 when it leaves errors (the report lists each); the rewrites still come back.
+[[stage]]
+name = "fix"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["sh", "-c", 'IFS=,; rc=0; cargo xtask fix "$*" || rc=$?; [ -f target/fix-report.json ] && cp target/fix-report.json fix-report.json; exit $rc', "sh", "{rows}"]
+parser = "exit"
+select = "args:{name}"
+writes = ["**/*.rs"]
+outputs = ["fix-report.json"]
+caches = ["sccache"]
+mem = [2048, 12288]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# Cargo.lock for a new or changed workspace member, written by cargo (never by hand): `cargo update --workspace` takes no
+# new version of any dependency. The workspaces of their own below `crates/` that have a lock get the same, as their lock
+# lists each path package of the product it builds (the standards' `nested-lock` rule checks it).
+[[stage]]
+name = "lock"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["sh", "-c", 'rc=0; cargo update --workspace --offline || rc=1; for m in $(grep -l "^\[workspace\]$" $(find crates -name Cargo.toml -not -path "*/target/*") | sort); do [ -f "$(dirname "$m")/Cargo.lock" ] || continue; echo "== $m"; cargo update --workspace --offline --manifest-path "$m" || rc=1; done; exit $rc']
+parser = "exit"
+writes = ["Cargo.lock", "**/Cargo.lock"]
+class = "light"
+mem = [512, 2048]
+env = { CARGO_TERM_COLOR = "never" }
+
+# The committed schema dumps (`crates/hub/vitni/schema/`), rewritten after a store schema change.
+[[stage]]
+name = "schema"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["env", "UPDATE_SCHEMA_DUMPS=1", "cargo", "test", "--locked", "-j", "{jobs}", "-p", "vitni", "--test", "schema"]
+parser = "exit"
+writes = ["crates/hub/vitni/schema/**"]
+caches = ["sccache"]
+mem = [2048, 12288]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The look scenes (`drgnx scene NAME --out DIR --scale 1|2`, docs/develop/ui.md): builds the drgnx binary and draws each
+# named scene (none named: window-dark, window-light, window-hc) at scale 1 and 2. Rows are scene names. The PNGs and their
+# facts come back as `scene-out/NAME-sN.png` and `NAME-sN-facts.json`, the shots `tooling/look-side.sh` puts beside the
+# approved mockup.
+[[stage]]
+name = "scenes"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["sh", "-c", 'set -eu; [ "$#" -gt 0 ] || set -- window-dark window-light window-hc; cargo build --locked -j {jobs} -p drgnx --bin drgnx; t=${CARGO_TARGET_DIR:-target}; mkdir -p scene-out; for n in "$@"; do for s in 1 2; do mkdir -p "scene-tmp/$s"; "$t"/debug/drgnx scene "$n" --out "scene-tmp/$s" --scale "$s"; mv "scene-tmp/$s/$n.png" "scene-out/$n-s$s.png"; mv "scene-tmp/$s/$n-facts.json" "scene-out/$n-s$s-facts.json"; done; done', "sh", "{rows}"]
+parser = "exit"
+select = "args:{name}"
+outputs = ["scene-out/"]
+caches = ["sccache"]
+mem = [2048, 12288]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The release `xtask` binary (the standards scan parses every file it reads, slow in a debug build), as
+# `xtask-out/xtask`. Its file mode does not come back: the caller makes it executable.
+[[stage]]
+name = "xtask-bin"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["sh", "-c", 'cargo build --locked --release -j {jobs} -p xtask && mkdir -p xtask-out && cp "${CARGO_TARGET_DIR:-target}/release/xtask" xtask-out/xtask']
+parser = "exit"
+outputs = ["xtask-out/"]
+caches = ["sccache"]
+mem = [2048, 8192]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
 # The tools of the workflows check (actionlint, zizmor), installed by mise at the versions and checksums of `mise.lock`, and
-# the check that each `mise.lock` is what `mise lock` writes (that one needs the network, so it runs here and not in the stage).
+# nothing else: the artifact never re-resolves a lock (`mise lock` looks up provenance at a host this list does not hold).
+# The check that each `mise.lock` is what `mise lock` writes is `workflows-check.sh --lock-check`, which `drgnx-check.sh` runs.
 [[artifact]]
 name = "workflows-tools"
 kind = "fetch"
 toolchain = "ci-rust"
-pins = [".github/ci/mise.toml", ".github/ci/mise.lock", "test/container/mise.toml", "test/container/mise.lock", ".github/ci/workflows-check.sh", "test/container/mise.sh"]
+pins = [".github/ci/mise.toml", ".github/ci/mise.lock", ".github/ci/workflows-tools.sh"]
 hosts = ["github.com:443", "api.github.com:443", "objects.githubusercontent.com:443", "release-assets.githubusercontent.com:443"]
-steps = [["sh", "-c", 'set -eu; (cd .github/ci && MISE_TRUSTED_CONFIG_PATHS="$PWD" MISE_YES=1 MISE_DATA_DIR="$0/data" mise install --locked) && bash .github/ci/workflows-check.sh --lock-check', "{out}"]]
+steps = [["bash", ".github/ci/workflows-tools.sh", "{out}"]]
 
 # The workflows check, as `drgnx-check.sh`'s `workflows` stage runs it (the fixtures' own test, then the real workflows). The
 # tools are the `workflows-tools` fetch's, copied where the script reads them, so the stage has no network.
@@ -395,14 +542,16 @@ steps = [["sh", "-c", 'set -eu; (cd .github/ci && MISE_TRUSTED_CONFIG_PATHS="$PW
 name = "workflows"
 toolchain = "ci-rust"
 git = "ro"
-run = ["sh", "-c", 'cp -R --no-preserve=mode "$0/data" "$TMPDIR/mise-data" && export MISE_DATA_DIR="$TMPDIR/mise-data" && bash test/ci/workflows/run.sh && bash .github/ci/workflows-check.sh', "{art:workflows-tools}"]
+run = ["bash", ".github/ci/workflows-stage.sh", "{art:workflows-tools}"]
 parser = "exit"
 class = "light"
 mem = [256, 2048]
 uses = [{ artifact = "workflows-tools", use = "ro" }]
 
+# The gate is `tooling/drgnx-green.sh`'s list. Its `offline` stage is ghostty-vt-sys's `builds_offline`, which the shell's
+# nextest left out and this file's `nextest` runs.
 [gate]
-stages = ["fmt", "clippy", "build", "nextest", "deny"]
+stages = ["fmt", "clippy", "build", "nextest", "conformance", "deny", "ship", "workflows"]
 max-age = { deny = "24h" }
 
 [pipelines]

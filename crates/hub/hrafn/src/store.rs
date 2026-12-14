@@ -329,6 +329,9 @@ impl CodeStore {
             crate::snapshot::drop_building(&c)?;
         }
         let (store, handle) = Store::spawn(b, spec())?;
+        // this store keeps state on its owner connection (the attached vector cache, `query_only` for a read, the
+        // generation), and has its own read pool for queries ([`crate::reads`]): its reads stay on the owner
+        let handle = handle.on_owner();
         let shared = Arc::new(crate::reads::Shared::open(path)?);
         Ok(CodeStore {
             store: Mutex::new(Some(store)),

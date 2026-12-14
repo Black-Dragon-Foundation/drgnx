@@ -150,13 +150,30 @@ fn the_wait_text_names_the_step() {
     let idle = wait_text(&WaitReason::DiskLow {
         step: 0,
         freeing: 0,
+        quota_holder: None,
     });
     assert_eq!(idle, "the disk is below its floor");
     let busy = wait_text(&WaitReason::DiskLow {
         step: 1,
         freeing: 12_500_000_000,
+        quota_holder: None,
     });
     assert!(busy.contains("below its floor"), "{busy}");
     assert!(busy.contains("step 1"), "{busy}");
     assert!(busy.contains("12.5 GB"), "{busy}");
+    // a quota that nothing may be removed for names its biggest holder (the proof run 10g: 109 GB of a dead key)
+    let held = wait_text(&WaitReason::DiskLow {
+        step: 0,
+        freeing: 0,
+        quota_holder: Some((
+            "output:pool/p/private/author/x/target/o1".into(),
+            109_000_000_000,
+        )),
+    });
+    assert!(held.contains("quota is not met"), "{held}");
+    assert!(
+        held.contains("output:pool/p/private/author/x/target/o1"),
+        "{held}"
+    );
+    assert!(held.contains("109.0 GB"), "{held}");
 }

@@ -124,8 +124,14 @@ impl Ctx {
                 format!("every build folder of its `{output}` output is held by running jobs");
             return refuse(o.r, why, Some(forseti::WaitReason::OutputBusy { output }));
         }
-        if o.stop {
-            return refuse(o.r, "the runner's memory ladder stops admissions", None);
+        // the hub's health canary is never refused for it: its end is the runner's proof, and the runner frozen by one job
+        // could never prove itself (proof run 10j2)
+        if o.stop && o.spec.kind != forseti::Kind::Canary {
+            return refuse(
+                o.r,
+                "the runner's memory ladder stops admissions",
+                Some(forseti::WaitReason::LadderStop),
+            );
         }
         // below the evict floor the guard runs first
         if o.check_disk
@@ -137,7 +143,11 @@ impl Ctx {
             return OfferOut::Low(Box::new(o));
         }
         let metas: Vec<Meta> = o.started.iter().map(|(m, _)| m.clone()).collect();
-        let ours: Vec<RunningJob> = work::running_of(&metas, |id| self.platform.current_mib(b, id));
+        let ours: Vec<RunningJob> = work::running_of(
+            &metas,
+            |id| self.platform.current_mib(b, id),
+            |m| work::peak_told(b, &self.cfg.root, m),
+        );
         let disk_unused_gib = o
             .started
             .iter()
@@ -186,6 +196,11 @@ impl Ctx {
             }
             Ok(a) => a,
         };
+        // the hub's settings of the probe's reservation ride in the offer's basis
+        let follow = offer
+            .basis
+            .as_ref()
+            .map_or_else(Default::default, |b| b.settings.follow());
         let meta = Meta {
             hub_id: self.cfg.hub_id.clone(),
             r: o.r.clone(),
@@ -194,6 +209,7 @@ impl Ctx {
             grant: admitted.grant,
             jobs: admitted.jobs,
             probe: admitted.probe,
+            follow,
             expected: o.expected,
             bundle: self.bundle.clone(),
             unit: None,
@@ -345,12 +361,16 @@ impl<W: Write + 'static> Serve<W> {
     /// Offer O on the admission class; a guard pass that runs holds it ([`forseti::WaitReason::DiskLow`]).
     fn admit_call(&mut self, o: OfferIn) -> Next {
         if self.disk.guarding {
+            // the hub holds this job off the runner until the pass's `disk` frame (the pass's end), so it is sent at the
+            // end whatever the pass did
+            self.disk.refused_offer = true;
             return self.send(&Frame::Refuse {
                 r: o.r,
                 why: "the disk guard is freeing space".into(),
                 reason: Some(forseti::WaitReason::DiskLow {
                     step: self.disk.freeing.0,
                     freeing: self.disk.freeing.1,
+                    quota_holder: self.disk.short.as_ref().and_then(|s| s.holder.clone()),
                 }),
             });
         }
@@ -373,7 +393,19 @@ impl<W: Write + 'static> Serve<W> {
     /// What an offer's call came to: the hub's answer, and on an admission the attempt's record here.
     fn offered(&mut self, out: OfferOut) -> Next {
         match out {
-            OfferOut::Answer(f) => self.send(&f),
+            OfferOut::Answer(f) => {
+                // refused for the ladder's stop: its end is told (the hub holds the job off this runner until then)
+                if matches!(
+                    &f,
+                    Frame::Refuse {
+                        reason: Some(forseti::WaitReason::LadderStop),
+                        ..
+                    }
+                ) {
+                    self.room.stop_refused();
+                }
+                self.send(&f)
+            }
             OfferOut::Low(mut o) => {
                 self.guard_pass(None);
                 // a pass that runs holds the offer; one that ran here (no loop) or had nothing to do lets it on
@@ -392,6 +424,11 @@ impl<W: Write + 'static> Serve<W> {
                 {
                     self.p12_waiting = true;
                     self.p12_cores = self.p12_cores.max(cores_min);
+                }
+                // the hub holds the job off this runner until room comes back: the `room` frame says so when the headroom of
+                // the next machine reads reaches what it needs
+                if let Some(forseti::WaitReason::NoRoom { need_mib, free_mib }) = &no.reason {
+                    self.room.refused(self.free_seen, *free_mib, *need_mib);
                 }
                 // once per wait: the offer comes again until it is admitted
                 if self.waited.insert(r.job.clone()) {
@@ -451,6 +488,7 @@ mod tests {
                 },
                 jobs: 1,
                 probe: false,
+                follow: Default::default(),
                 expected: None,
                 bundle: "v1".into(),
                 unit: None,

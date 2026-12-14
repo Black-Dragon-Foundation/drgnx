@@ -7,7 +7,11 @@ COPY rust-packages.sh mise.sh mise-tools.sh mise.toml mise.lock /tmp/
 # A runner's build mounts its package cache at /var/cache/drgnx-build (dnf's and mise's downloads, kept between builds); the
 # steps run under its lock, so two builds on one cache wait for each other.  Without the folder (CI's own build) they run
 # unlocked, as before.
-RUN steps='sh /tmp/rust-packages.sh && bash /tmp/mise.sh && bash /tmp/mise-tools.sh' && \
+# `fc-cache -f` is the last step: the proof image of 2026-12-12 had its system font cache made at 17:05 (the package
+# trigger) and /usr/share/fonts changed at 17:14, after the tools were installed, so fontconfig distrusted the cache and
+# wrote a user cache under HOME (the editor's frame tests refuse that). The cache must be made against the folders as the
+# image ends.
+RUN steps='sh /tmp/rust-packages.sh && bash /tmp/mise.sh && bash /tmp/mise-tools.sh && fc-cache -f' && \
     if [ -d /var/cache/drgnx-build ]; then flock /var/cache/drgnx-build/lock sh -c "$steps"; else sh -c "$steps"; fi && \
     rm /tmp/rust-packages.sh /tmp/mise.sh /tmp/mise-tools.sh /tmp/mise.toml /tmp/mise.lock
 ENV RUSTUP_HOME=/usr/local/rustup

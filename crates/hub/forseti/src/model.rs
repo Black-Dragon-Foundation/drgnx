@@ -314,8 +314,9 @@ pub struct Derived {
     /// dialects' selections never share a history.
     #[serde(default)]
     pub dialect: Option<String>,
-    /// The job gets a read-only git dir made outside its slot (`GIT_DIR`, `GIT_WORK_TREE`): `git describe` and the like
-    /// work, and nothing it does can change the slot's history. The pack declares it (`git = "ro"`).
+    /// The job gets a read-only git dir made outside its slot, mounted as the source's own `.git` (no `GIT_*` variable
+    /// names it, so a git call in a temp folder never reaches it): `git describe` and the like work, and nothing it does can
+    /// change the slot's history. The pack declares it (`git = "ro"`).
     #[serde(default)]
     pub git_ro: bool,
     /// A `host = true` stage: it runs on the machine, not in a container, in its own transient cgroup scope under the
@@ -367,6 +368,10 @@ pub struct Derived {
     /// By default a stage's declared outputs are pooled ([`crate::outputs`]).
     #[serde(default)]
     pub unpooled: bool,
+    /// The stage's `outputs-share`: stages with the same word build alike, so a free folder of one is warm for another
+    /// (`build` and `nextest`; `clippy` writes other files and names another). Empty: the stages that name none.
+    #[serde(default)]
+    pub outputs_share: String,
     /// An artifact job: what it builds. The runner builds it itself and commits the result ([`ArtifactBuild`]).
     #[serde(default)]
     pub build: Option<crate::artifact::ArtifactBuild>,
@@ -590,6 +595,9 @@ pub enum WaitReason {
         need_mib: u64,
         free_mib: i64,
     },
+    /// Its runner's memory ladder stops admissions (it is at `tight` or above). Held off that runner like
+    /// [`WaitReason::NoRoom`] until its `room` frame says the stop is over; the health canary is never refused for it.
+    LadderStop,
     HeadProtection(JobId),
     State {
         dir: PathBuf,
@@ -612,6 +620,10 @@ pub enum WaitReason {
         step: u8,
         #[serde(default)]
         freeing: u64,
+        /// The runner's quota cannot be met by anything that may go: the biggest item that stays (an item id) and its
+        /// size in bytes; the pass removes nothing for the quota (none: met, or the runner has no quota).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quota_holder: Option<(String, u64)>,
     },
     OnBattery,
     Pressure {

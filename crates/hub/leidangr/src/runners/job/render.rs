@@ -38,10 +38,14 @@ fn requeue(r: Requeue) -> &'static str {
         Requeue::RunnerLost => "its runner was lost",
         Requeue::Preempted => "preempted",
         Requeue::Refused => "its runner refused it",
+        Requeue::Waited => "its runner could not take it now: it waits there",
         Requeue::Moved => "moved by you",
         Requeue::Evicted => "evicted for a whole-machine run",
         Requeue::Oom => "ended `oom`: it runs again with more memory or fewer jobs",
         Requeue::Ladder => "its runner's memory ladder evicted it; it runs again",
+        Requeue::Stalled => {
+            "its attempt stalled (no progress for its stall limit); it runs once more"
+        }
         Requeue::NotStarted => "the hub restarted before its start here, which never ran",
     }
 }

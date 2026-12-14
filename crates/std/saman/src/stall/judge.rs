@@ -6,7 +6,11 @@
 //! - [`Verdict::Quiet`]: not late, and nothing held.
 //! - [`Verdict::Held`]: the hub's own code held a worker. A named poll in progress past the threshold, a blocking job past
 //!   it, or (no named poll) a worker that ran on the CPU, or sat in a wait inside a file system, for half the lateness or
-//!   more while the machine shows no load. This is a stall and fails a test.
+//!   more while the machine shows no load. This is a stall and fails a test. A worker asleep in the disk's wait inside a
+//!   file call (`openat`, `read`, …: `/proc/<pid>/task/<tid>/syscall`) is the hub's own file call made on a worker: held
+//!   and named, whatever the load of the disk. The same sleep in no call at all is a page fault: the machine's
+//!   ([`Verdict::Late`]) only when the worker's program counter is in the hub's binary or a library and the process maps no
+//!   data file; a data file the hub maps (a store, an index) is read by the hub's own code, so it is held, naming the files.
 //! - [`Verdict::Late`]: the machine made the lateness: a worker waited on a run queue for half of it, the container was
 //!   throttled, or the pressure of the CPU or the disk is over its bound. Also the evidence that cannot be read
 //!   ([`Evidence::Unavailable`]): not proven, so it is a warning, never a fail. Recorded, never a stall.
@@ -87,6 +91,35 @@ pub struct HeldPoll {
     pub ms: u128,
     /// The kernel's state and wait channel of the thread; none for a blocking job, and off Linux.
     pub wait: Option<(String, String)>,
+    /// The system call the thread is in ([`super::Syscall`]); none for a blocking job, off Linux, or when the kernel does not
+    /// say.
+    pub call: Option<super::Syscall>,
+    /// The program counter of a thread blocked in no call; none otherwise.
+    pub pc: Option<u64>,
+}
+
+impl HeldPoll {
+    /// Whether the thread sleeps in the disk's wait.
+    fn in_disk_sleep(&self) -> bool {
+        self.wait
+            .as_ref()
+            .is_some_and(|(s, _)| s.trim_start().starts_with('D'))
+    }
+
+    /// The file call the thread sleeps in, when it sleeps in the disk's wait inside one: the hub's own call, made on a
+    /// thread that runs tasks.
+    fn file_call(&self) -> Option<&'static str> {
+        match self.call {
+            Some(super::Syscall::In(nr)) if self.in_disk_sleep() => super::file_call(nr),
+            _ => None,
+        }
+    }
+
+    /// Whether the thread sleeps in the disk's wait in no call at all: a page of a mapped file (the hub's own binary, a
+    /// map) is read from the disk, which no call of the hub's made.
+    fn in_page_wait(&self) -> bool {
+        self.in_disk_sleep() && self.call == Some(super::Syscall::Outside)
+    }
 }
 
 /// Everything one verdict reads.
@@ -99,6 +132,8 @@ pub struct Look<'a> {
     /// The polls and blocking jobs in progress past the threshold.
     pub held: &'a [HeldPoll],
     pub evidence: Evidence,
+    /// The process's mappings now; none when they cannot be read (a page wait is then never excused).
+    pub maps: Option<&'a [super::Mapping]>,
 }
 
 /// The judge's word.
@@ -295,8 +330,15 @@ fn busy_worker(late: Duration, e: &Evidence) -> Option<&Worker> {
 fn held_line(p: &HeldPoll) -> String {
     match &p.wait {
         Some((state, wchan)) => format!(
-            "{} in {} for {} ms (state {state}, wchan {wchan})",
-            p.thread, p.task, p.ms
+            "{} in {} for {} ms (state {state}, wchan {wchan}{})",
+            p.thread,
+            p.task,
+            p.ms,
+            match (p.file_call(), p.call) {
+                (Some(name), _) => format!(", in the file call {name}"),
+                (None, Some(super::Syscall::Outside)) => ", in no call".to_owned(),
+                (None, _) => String::new(),
+            }
         ),
         None => format!("{} in {} for {} ms", p.thread, p.task, p.ms),
     }
@@ -305,6 +347,62 @@ fn held_line(p: &HeldPoll) -> String {
 /// The verdict for one look. See the module for the four kinds.
 pub fn judge(look: &Look<'_>) -> Verdict {
     if !look.held.is_empty() {
+        // a worker asleep in the disk's wait inside a file call made that call itself, on a thread that runs tasks: the
+        // hub's own code, named, whatever the load of the disk (a loaded disk makes the call slow, never the call's)
+        let calls: Vec<String> = look
+            .held
+            .iter()
+            .filter(|p| p.file_call().is_some())
+            .map(held_line)
+            .collect();
+        if !calls.is_empty() {
+            return Verdict::Held(calls);
+        }
+        // every held worker asleep in the disk's wait in no call at all waits for a page of a mapped file. When its program
+        // counter is in the hub's own code (the binary or a library: a code path not run before, its page not in the
+        // machine's cache) and the process maps no data file, no code of the hub's made it and none can move it off the
+        // runtime: the machine's. A data file that the hub maps (a store, an index) is read by a fault in the hub's own
+        // code: that is a hold, and it names the files.
+        if look.held.iter().all(HeldPoll::in_page_wait) {
+            let lines = || {
+                look.held
+                    .iter()
+                    .map(held_line)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            };
+            match look.maps {
+                Some(maps)
+                    if look
+                        .held
+                        .iter()
+                        .all(|p| p.pc.is_some_and(|pc| super::pc_in_image(pc, maps)))
+                        && super::data_files(maps).is_empty() =>
+                {
+                    return Verdict::Late(format!(
+                        "late {} ms; held by the disk (every held worker waits for a page of the hub's own binary or a library, in no call; the process maps no data file): {}; {}",
+                        ms(look.late),
+                        lines(),
+                        evidence_line(&look.evidence)
+                    ));
+                }
+                Some(maps) => {
+                    let files = super::data_files(maps);
+                    let mut out: Vec<String> = look.held.iter().map(held_line).collect();
+                    out.push(if files.is_empty() {
+                        "the program counter is in no code of the binary or a library".to_owned()
+                    } else {
+                        format!("the process maps data files: {}", files.join(", "))
+                    });
+                    return Verdict::Held(out);
+                }
+                None => {
+                    let mut out: Vec<String> = look.held.iter().map(held_line).collect();
+                    out.push("the process's mappings could not be read".to_owned());
+                    return Verdict::Held(out);
+                }
+            }
+        }
         // every held worker sleeps uninterruptibly in the kernel (a file system, a page, a block, or the memory map that a
         // page read holds: `vm_mmap_pgoff`) while the disk is loaded: the disk's load, not the hub's call
         let disk = look.held.iter().all(|p| {

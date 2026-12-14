@@ -84,6 +84,8 @@ pub struct DiskView {
     pub ours: u64,
     pub quota: Option<u64>,
     pub btrfs_unallocated: Option<u64>,
+    /// The quota its last pass could not meet (nothing was removed for it), with the biggest item that stays.
+    pub quota_short: Option<forseti::disk::QuotaShort>,
     /// Each filesystem the runner's roots live on, as its adapters read them (the runner folder's first).
     pub fs: Vec<FsReading>,
     /// The storage may vanish: nothing is pinned there.
@@ -781,6 +783,7 @@ impl DiskRegister {
                     ours: rep.ours,
                     quota: rep.quota,
                     btrfs_unallocated: rep.btrfs_unallocated,
+                    quota_short: rep.quota_short.clone(),
                     fs: rep.fs.clone(),
                     ephemeral: rep.ephemeral,
                     reclaim_still_s: m.reclaim_still_s,

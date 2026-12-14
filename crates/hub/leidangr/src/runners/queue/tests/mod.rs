@@ -3,6 +3,7 @@ use super::*;
 mod artifact_copies;
 mod canary_hold;
 mod cross_path;
+mod disk_hold;
 mod disk_pins;
 mod disk_policy;
 mod health_relink;
@@ -15,6 +16,7 @@ mod local_child;
 mod local_runner;
 mod log_copy;
 mod machine_block;
+mod mem_hold;
 mod never_hold;
 mod old_protocol;
 mod owner_end;
@@ -22,6 +24,7 @@ mod owner_tests;
 mod probe_hold;
 mod pure;
 mod retention;
+mod sandbox_feature;
 mod sizing;
 mod writer;
 
@@ -361,6 +364,7 @@ fn check_answered_with(q: &Queue, name: &str, probe: Frame, verdict: &str, now: 
                 within_ms: 5,
             },
             slow: None,
+            watch: None,
         },
         now,
     );
@@ -580,6 +584,7 @@ fn a_link_lost_during_the_check_abandons_it_and_the_next_passes() {
                         within_ms: 5,
                     },
                     slow: None,
+                    watch: None,
                 },
                 111,
             );

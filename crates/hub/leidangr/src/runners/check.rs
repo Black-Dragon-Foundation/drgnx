@@ -54,6 +54,10 @@ pub struct PackJob {
     pub artifacts: Vec<ArtifactUse>,
     pub expect: Expect,
     pub outputs: Vec<String>,
+    /// The stage's `writes` (globs): the job runs in a private copy of the tree, and its changes to the files these name
+    /// come back as a patch ([`super::returned`]).
+    #[serde(default)]
+    pub writes: Vec<String>,
     /// `(min, max)` MiB and cores the pack asks for.
     pub mem_mib: Option<(u64, u64)>,
     pub cores: Option<(u32, u32)>,
@@ -895,6 +899,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             .map(|p| p.outputs.clone())
             .unwrap_or_default(),
         unpooled: !e.outputs_pool,
+        outputs_share: e.outputs_share.clone(),
         report,
         toolchain: tc.as_ref().map(|t| t.identity.clone()),
         caches,
@@ -967,6 +972,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         artifacts,
         expect,
         outputs: e.outputs.clone(),
+        writes: strs(&canon, "writes"),
         mem_mib: int_pair(&canon, "mem"),
         cores: int_pair(&canon, "cores").map(|(a, b)| (a as u32, b as u32)),
         timeout_s: seconds(&canon, "timebox").or_else(|| wall_min(&canon)),
@@ -1523,6 +1529,29 @@ run = ["true"]
         assert_eq!(outs("py"), [("venv".to_string(), ".venv".to_string())]);
         assert!(outs("lint").is_empty());
     }).unwrap();
+    }
+
+    /// [D] (the flip's write-back stages: `registry-write`, `fix`, `lock`, `schema`) a stage's `writes` and `outputs` reach
+    /// its job: the globs of the files whose changes come back as a patch, and the files that come back whole; a stage that
+    /// names none carries none
+    #[test]
+    fn a_stage_carries_its_declared_writes_and_outputs() {
+        saman::entry(|b| {
+            let text = pack_text(D).replace(
+                "[pipelines]",
+                "[[stage]]\nname = \"fixer\"\ntoolchain = \"gcc\"\nrun = [\"true\"]\n\
+                 writes = [\"Cargo.lock\", \"**/*.rs\"]\noutputs = [\"fix-report.json\"]\n\n[pipelines]",
+            );
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            let p = plan_with(b, &f, Role::Author, false, "stamp-a", &["fixer", "lint"]).unwrap();
+            let job = |s: &str| p.iter().find(|x| x.stage == s).unwrap().job.clone();
+            assert_eq!(job("fixer").writes, ["Cargo.lock", "**/*.rs"]);
+            assert_eq!(job("fixer").outputs, ["fix-report.json"]);
+            assert!(job("lint").writes.is_empty());
+        })
+        .unwrap();
     }
 
     /// [D] (runner disk spec §5.3) a stage's cache that its preset declares too takes the preset's `size-env` (the

@@ -34,17 +34,6 @@ if [ "${1:-}" = --lock-check ]; then lockcheck=1; shift; fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/workflows-check.XXXXXX") || exit 2
 trap 'rm -r "$work"' EXIT
 
-# the files the rules read: every .yml and .yaml under the paths
-files=()
-for p in "$@"; do
-  if [ -d "$p" ]; then
-    while IFS= read -r f; do files+=("$f"); done < <(find "$p" -type f \( -name '*.yml' -o -name '*.yaml' \) | sort)
-  elif [ -f "$p" ]; then files+=("$p")
-  else echo "workflows-check: no such path: $p" >&2; exit 2
-  fi
-done
-[ ${#files[@]} -gt 0 ] || { echo "workflows-check: no workflow file under: $*" >&2; exit 2; }
-
 # the tools, at the pinned version. mise reads only mise.toml here: its global, system and parent configs are replaced by
 # empty ones of this run, so a user's own tools (and their lookups) never start. Run it on the desktop through
 # tooling/drgnx-check.sh, never on a laptop.
@@ -81,6 +70,19 @@ if [ "$lockcheck" = 1 ]; then
   done
   exit $bad
 fi
+
+# the files the rules read: every .yml and .yaml under the paths (the lock check above reads none: the `workflows-tools`
+# artifact runs it in a tree that holds only its pins, with no workflow file)
+files=()
+for p in "$@"; do
+  if [ -d "$p" ]; then
+    while IFS= read -r f; do files+=("$f"); done < <(find "$p" -type f \( -name '*.yml' -o -name '*.yaml' \) | sort)
+  elif [ -f "$p" ]; then files+=("$p")
+  else echo "workflows-check: no such path: $p" >&2; exit 2
+  fi
+done
+[ ${#files[@]} -gt 0 ] || { echo "workflows-check: no workflow file under: $*" >&2; exit 2; }
+
 # mise finds its config from the folder it runs in: here, next to mise.toml and mise.lock (the ceiling stops it above the repository)
 ( cd "$here" && mise install --locked >&2 ) || { echo "workflows-check: mise could not install the pinned tools" >&2; exit 2; }
 actionlint=$(cd "$here" && mise which actionlint) && zizmor=$(cd "$here" && mise which zizmor) || { echo "workflows-check: the pinned tools are not found" >&2; exit 2; }

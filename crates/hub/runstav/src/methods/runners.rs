@@ -362,6 +362,10 @@ pub struct LinkHealth {
     /// answers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slow: Option<SlowCall>,
+    /// Why the runner's `serve` has no file watches (the OS refused them): it then looks at its attempts' folders every
+    /// 100 ms instead of on the OS's word, which costs CPU. Absent: it has the watches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<String>,
 }
 
 /// `runners/list`'s answer.
@@ -513,6 +517,10 @@ pub struct MachineDisk {
     /// btrfs's unallocated bytes, on a btrfs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub btrfs_unallocated: Option<u64>,
+    /// The quota the runner's last disk pass could not meet: it removed nothing for it, and this names the biggest item
+    /// that stays (held by a running job, a pin or its `min-age`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_short: Option<QuotaShort>,
     /// Each filesystem the runner's folders live on, as its adapters read them (the runner folder's first).
     #[serde(default, deserialize_with = "null_as_empty")]
     pub fs: Vec<DiskFs>,
@@ -535,6 +543,16 @@ pub struct MachineDisk {
     pub classes: Vec<DiskClass>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub items: Vec<DiskEntry>,
+}
+
+/// A quota that no removal can meet (bytes): OVER stay above it although everything that may go would go.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QuotaShort {
+    pub over: u64,
+    /// The biggest item that stays (its disk register id), and its size.
+    pub holder: String,
+    pub holder_bytes: u64,
 }
 
 /// One filesystem of a machine (bytes). `level` is `ok`, `warn` or `alarm`.
@@ -821,6 +839,10 @@ pub struct StageState {
     pub rc: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// The folder on the hub that holds the files its declared `outputs` made (`outputs/` of its job's folder); none: the
+    /// stage made none. `jobs check --out` copies it to `OUT/<stage>/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outputs: Option<String>,
 }
 
 /// `jobs/check-state`'s answer.

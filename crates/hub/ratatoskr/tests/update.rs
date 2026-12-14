@@ -97,6 +97,8 @@ fn env_in(dir: &Path) -> Env {
             (stig::Xdg::State.var(), &path(&dir.join("state"))),
             (stig::Xdg::Cache.var(), &path(&dir.join("cache"))),
             (stig::HOME_VAR, &path(&dir.join("home"))),
+            // the user's bin folder is on their PATH: an update that finds it so says nothing of it
+            ("PATH", &path(&dir.join("home/.local/bin"))),
             ("DRGNX_CONFIG_DIR", &path(&dir.join("config"))),
             (stig::Xdg::Runtime.var(), &path(&dir.join("run"))),
         ],
@@ -1805,6 +1807,164 @@ fn a_hub_started_by_ensure_runs_the_stable_path() {
         // a binary outside the install keeps its own path
         let dev = d.path().join("target/ratatoskr");
         assert_eq!(ratatoskr::supervise::unit_exe(b, &env, &dev), dev);
+    })
+    .unwrap();
+}
+
+// ---- the user's commands: links in the XDG bin folder to the install's stable paths
+
+fn user_bin(d: &Path) -> PathBuf {
+    d.join("home/.local/bin")
+}
+
+#[test]
+fn a_fresh_home_gets_a_link_for_every_command_the_build_ships() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let b1 = build_with_editor(b, d.path(), "c1", 0, "fine");
+        let end = fake.update(b, &fake.from(&b1));
+        assert!(matches!(end, UpdateEnd::Done { warnings: 0 }), "{end:?}");
+        for name in ["ratatoskr", "drgnx"] {
+            let link = user_bin(d.path()).join(name);
+            assert_eq!(
+                eitri::fs::read_link(b, &link).unwrap(),
+                layout_bin(&fake, name),
+                "{name} leads to the install's stable path"
+            );
+            // and that path leads through `current`
+            assert_eq!(
+                eitri::fs::read_link(b, layout_bin(&fake, name)).unwrap(),
+                Path::new(&format!("../current/bin/{name}"))
+            );
+        }
+        // a second update keeps them: nothing is made, nothing is said of them
+        let b2 = build_with_editor(b, d.path(), "c2", 0, "fine");
+        fake.update(b, &fake.from(&b2));
+        assert_eq!(
+            fake.said().matches("link(s) made").count(),
+            1,
+            "{}",
+            fake.said()
+        );
+    })
+    .unwrap();
+}
+
+fn layout_bin(fake: &Fake, name: &str) -> PathBuf {
+    fake.layout.root.join("bin").join(name)
+}
+
+#[test]
+fn a_file_that_is_not_ours_in_the_bin_folder_is_kept_and_named() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let mine = user_bin(d.path()).join("ratatoskr");
+        eitri::fs::create_dir_all(b, mine.parent().unwrap()).unwrap();
+        eitri::fs::write(b, &mine, "#!/bin/sh\necho mine\n").unwrap();
+        let b1 = build_with_editor(b, d.path(), "c1", 0, "fine");
+        let end = fake.update(b, &fake.from(&b1));
+        // the file stays as it was
+        assert_eq!(
+            eitri::fs::read_to_string(b, &mine).unwrap(),
+            "#!/bin/sh\necho mine\n"
+        );
+        // it is named with the one command that fixes it, and the update counts a warning
+        let said = fake.said();
+        let fix = format!(
+            "ln -sfn {} {}",
+            layout_bin(&fake, "ratatoskr").display(),
+            mine.display()
+        );
+        assert!(said.contains(&fix), "{said}");
+        assert!(matches!(end, UpdateEnd::Done { warnings: 1 }), "{end:?}");
+        // the other command is still linked
+        assert!(eitri::fs::read_link(b, user_bin(d.path()).join("drgnx")).is_ok());
+        // a link to another place is foreign too
+        let other = user_bin(d.path()).join("drgnx");
+        eitri::fs::remove_file(b, &other).unwrap();
+        eitri::fs::symlink(b, "/usr/bin/true", &other).unwrap();
+        let b2 = build_with_editor(b, d.path(), "c2", 0, "fine");
+        fake.update(b, &fake.from(&b2));
+        assert_eq!(
+            eitri::fs::read_link(b, &other).unwrap(),
+            Path::new("/usr/bin/true")
+        );
+        assert!(
+            fake.said().contains("a link to /usr/bin/true"),
+            "{}",
+            fake.said()
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_bin_folder_outside_path_is_said_with_the_line_that_adds_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut fake = Fake::new(d.path());
+        fake.env.vars.insert("PATH".into(), "/usr/bin".into());
+        let b1 = build_with_editor(b, d.path(), "c1", 0, "fine");
+        let end = fake.update(b, &fake.from(&b1));
+        let line = format!("export PATH=\"{}:$PATH\"", user_bin(d.path()).display());
+        assert!(fake.said().contains(&line), "{}", fake.said());
+        assert!(matches!(end, UpdateEnd::Done { warnings: 1 }), "{end:?}");
+        // the doctor says the same, and reads only
+        let report = ratatoskr::update::links::inspect(b, &fake.env, &fake.layout);
+        assert!(
+            report.warnings().iter().any(|w| w.contains(&line)),
+            "{report:?}"
+        );
+        // a shell profile is never edited
+        assert!(!eitri::fs::present(b, d.path().join("home/.profile")));
+        assert!(!eitri::fs::present(b, d.path().join("home/.bashrc")));
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_command_links_survive_update_back() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let (b1, b2) = (
+            build_with_editor(b, d.path(), "c1", 0, "fine"),
+            build_with_editor(b, d.path(), "c2", 0, "fine"),
+        );
+        fake.update(b, &fake.from(&b1));
+        fake.update(b, &fake.from(&b2));
+        assert_eq!(fake.current_commit(b), "c2");
+        let end = fake.update(
+            b,
+            &Args {
+                back: true,
+                accept_loss: true,
+                ..Args::default()
+            },
+        );
+        assert!(matches!(end, UpdateEnd::Done { .. }), "{end:?}");
+        assert_eq!(fake.current_commit(b), "c1");
+        for name in ["ratatoskr", "drgnx"] {
+            let link = user_bin(d.path()).join(name);
+            assert_eq!(
+                eitri::fs::read_link(b, &link).unwrap(),
+                layout_bin(&fake, name)
+            );
+            // the path they lead to runs the version `current` names now
+            let version = eitri::fs::canonicalize(b, &link).unwrap();
+            assert_eq!(
+                version,
+                eitri::fs::canonicalize(
+                    b,
+                    fake.layout.version(&fake.layout.current_id(b).unwrap())
+                )
+                .unwrap()
+                .join("bin")
+                .join(name)
+            );
+        }
     })
     .unwrap();
 }

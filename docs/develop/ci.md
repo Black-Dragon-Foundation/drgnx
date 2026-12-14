@@ -40,7 +40,11 @@ never on a developer laptop) judges every file under `.github/workflows` and `.g
   `archived-uses` findings for `cla.yml`, and only those, are dropped, because the rule is stricter.
 
 The tools are pinned by exact version in `.github/ci/mise.toml` and by URL and checksum in `.github/ci/mise.lock`;
-the script installs them with `mise install --locked` and reads no other mise config. `workflows-check.sh --lock-check`
+the script installs them with `mise install --locked` and reads no other mise config. The pack's `workflows-tools`
+artifact does only that install (`.github/ci/workflows-tools.sh`); it never runs `mise lock`, whose provenance lookups
+need a host the artifact's allow-list does not hold. The pack's `workflows` stage runs `.github/ci/workflows-stage.sh`,
+which copies the artifact's data into a folder of the job's own (`mktemp -d`), never to a fixed path: the job's root is
+read-only. `workflows-check.sh --lock-check`
 fails when `mise.lock` is not what `mise lock` writes for `mise.toml`; it checks the toolchain image's pair
 (`test/container/mise.toml` and `mise.lock`) the same way, because the image build (`mise install --locked`) refuses a
 lock that does not match its file, and a prebuilt image never shows that. A bump is an edit of `mise.toml` and a new

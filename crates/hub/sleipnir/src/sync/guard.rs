@@ -53,10 +53,21 @@ pub fn plan_pass(
     pass: &Pass,
     pins: &PlanPins,
 ) -> Vec<fplan::Evict> {
+    plan_pass_noted(reg, policy, pass, pins).0
+}
+
+/// [`plan_pass`], and the quota's [`fplan::Shortfall`] when the items that may go cannot meet it (the plan then takes
+/// nothing for the quota).
+pub fn plan_pass_noted(
+    reg: &Register,
+    policy: &DiskPolicy,
+    pass: &Pass,
+    pins: &PlanPins,
+) -> (Vec<fplan::Evict>, Option<fplan::Shortfall>) {
     let items = reg.kept();
-    let mut out = fplan::plan(pass, &items, pins, policy, &reg.ratios());
+    let (mut out, short) = fplan::plan_noted(pass, &items, pins, policy, &reg.ratios());
     if !pass.idle {
-        return out;
+        return (out, short);
     }
     for e in &items {
         if out.len() >= policy.max_removals as usize {
@@ -80,7 +91,7 @@ pub fn plan_pass(
             });
         }
     }
-    out
+    (out, short)
 }
 
 /// The wire's reason for W (the `evicted` frame still carries the old words: the hub's view moves in W3).
@@ -90,6 +101,10 @@ pub fn wire_why(w: &fplan::Why) -> Why {
         fplan::Why::Quota => Why::Quota,
         fplan::Why::Budget(ItemKind::Cache) => Why::CacheBudget,
         fplan::Why::Ordered(why) => Why::Ordered(why.clone()),
+        fplan::Why::Folder(rule, why) => Why::Folder {
+            rule: *rule,
+            why: Box::new(wire_why(why)),
+        },
         other => Why::Ordered(other.text()),
     }
 }
@@ -135,6 +150,20 @@ pub fn carry_out(
     // the last `df` reading: the next removal's "before", so each removal costs one `statvfs`
     let mut last: Option<Df> = None;
     for e in plan {
+        // the quota is read from the register again before each removal for it: an item whose folder was gone leaves the
+        // register ([`forget_if_gone`]), and what it held no longer counts, so a quota that is met by now takes nothing more
+        if e.step == 2
+            && let Some(quota) = policy.quota
+            && reg
+                .items()
+                .iter()
+                .filter(|i| i.kind != ItemKind::Unknown)
+                .map(|i| i.bytes)
+                .sum::<u64>()
+                <= quota
+        {
+            continue;
+        }
         if let Some(floor) = floor_of(e.step, policy) {
             if met.contains(&e.step) {
                 continue;
@@ -146,6 +175,7 @@ pub fn carry_out(
             }
         }
         let mut freed = None;
+        let mut gone = false;
         let (kind, bytes, refused) = match reg.get(&e.id) {
             None => (
                 ItemKind::Unknown,
@@ -164,6 +194,11 @@ pub fn carry_out(
                 let refused = if live(&e.id) {
                     refuse(b3, reg, &e.id, e, "in use");
                     Some("in use".to_string())
+                } else if forget_if_gone(b2, reg, &e.id) {
+                    // its folder is not there (removed by hand, or by another run): it is removed, with 0 bytes freed, and
+                    // no ratio learns from it
+                    gone = true;
+                    None
                 } else {
                     // what the filesystem gives back is the `df` delta around the removal, not the item's measured
                     // size (on btrfs `st_blocks` counts shared extents twice)
@@ -183,7 +218,7 @@ pub fn carry_out(
                         }
                     }
                 };
-                (item.kind, item.bytes, refused)
+                (item.kind, if gone { 0 } else { item.bytes }, refused)
             }
         };
         if let Some(f) = freed
@@ -204,6 +239,46 @@ pub fn carry_out(
         out.push(done);
     }
     out
+}
+
+/// Item ID at rest whose every path is gone from the runner folder (a folder removed by hand): it leaves the register, so
+/// its recorded bytes stop counting (the register is the one record of what drgnx holds; a copy of a folder that is not
+/// there is stale). True when it was forgotten; false for an image, an unknown item, an item not at rest, an item with a
+/// path left, or one that cannot be read.
+fn forget_if_gone(b: &saman::Blocking, reg: &mut Register, id: &str) -> bool {
+    let Some((item, rel)) = reg.get(id) else {
+        return false;
+    };
+    if matches!(item.kind, ItemKind::Image | ItemKind::Unknown) || rel.as_os_str().is_empty() {
+        return false;
+    }
+    if !matches!(
+        reg.state(id),
+        Some(ItemState::Kept { .. } | ItemState::Doomed { .. })
+    ) {
+        return false;
+    }
+    let Ok(paths) = paths_of(&item, &rel) else {
+        return false;
+    };
+    let absent = paths.iter().all(|p| {
+        plain(p).is_ok()
+            && matches!(
+                eitri::fs::symlink_metadata(b, reg.root().join(p)),
+                Err(ref e) if e.kind() == io::ErrorKind::NotFound
+            )
+    });
+    if !absent {
+        return false;
+    }
+    let mut forgotten = reg.remove(b, id).is_ok();
+    if forgotten
+        && item.kind == ItemKind::Slot
+        && let Some(sid) = id.strip_prefix("slot:")
+    {
+        forgotten = reg.remove(b, &format!("build:{sid}")).is_ok();
+    }
+    forgotten
 }
 
 /// An item the guard is about to remove, and why: one entry of the `evicting` frame.
@@ -858,6 +933,7 @@ mod tests {
             active: set(active),
             queued: set(queued),
             user: set(user),
+            ..Default::default()
         }
     }
 
@@ -1389,6 +1465,153 @@ mod tests {
                     why: forseti::disk::state::KeptWhy::Refused(_)
                 })
             ));
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (the proof run 10g of 2026-12-13: a 109 GB folder held over a 100 GB quota, and every pass removed
+    // the running proof's job folders, its cargo home, its artifacts and its git mirror) A quota that what may go cannot
+    // meet takes nothing: a running job's folder, its queued inputs and the biggest holder are never in the plan, and
+    // the holder is named.
+    #[test]
+    fn a_quota_the_removable_cannot_meet_removes_no_live_work() {
+        saman::entry(|b| {
+            let (_t, reg) = folder(
+                b,
+                &[
+                    sized(
+                        item(
+                            "output:pool/p/private/author/sha256%3Aold/target/o1",
+                            ItemKind::Output,
+                            4 * DAY,
+                        ),
+                        109 * GB,
+                    ),
+                    sized(item("jobs/x.29", ItemKind::JobFolder, 4 * DAY), 2 * GB),
+                    sized(item("cache:cargo-home", ItemKind::Cache, 4 * DAY), 5 * GB),
+                    sized(item("artifact:gate:p:k", ItemKind::Artifact, 4 * DAY), GB),
+                    sized(item("jobs/run.1", ItemKind::JobFolder, 4 * DAY), GB),
+                ],
+            );
+            let mut policy = pol();
+            policy.quota = Some(100 * GB);
+            // the pool folder is a queued pin (the newest of its stage); the rest is a running job's and its inputs
+            let pins = plan_pins(
+                &["jobs/run.1"],
+                &[
+                    "output:pool/p/private/author/sha256%3Aold/target/o1",
+                    "jobs/x.29",
+                    "cache:cargo-home",
+                    "artifact:gate:p:k",
+                ],
+                &[],
+            );
+            let (p, short) = plan_pass_noted(&reg, &policy, &pass_at(400 * GB, true), &pins);
+            assert!(p.is_empty(), "{p:?}");
+            let short = short.expect("the shortfall is told");
+            assert_eq!(
+                short.holder,
+                Some((
+                    "output:pool/p/private/author/sha256%3Aold/target/o1".to_string(),
+                    109 * GB
+                ))
+            );
+            // the pool folder not a pin (dead): it goes first and alone
+            let pins = plan_pins(
+                &["jobs/run.1"],
+                &["jobs/x.29", "cache:cargo-home", "artifact:gate:p:k"],
+                &[],
+            );
+            let (p, short) = plan_pass_noted(&reg, &policy, &pass_at(400 * GB, true), &pins);
+            assert_eq!(
+                plan_ids(&p),
+                ["output:pool/p/private/author/sha256%3Aold/target/o1"]
+            );
+            assert_eq!(short, None);
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (the proof run 10g, after the user removed a 109 GB pool folder by hand: every pass planned its
+    // recorded folders, got "No such file or directory", kept them, stayed over the quota and removed other items) An
+    // item whose folder is gone leaves the register at once, counts as removed with 0 bytes, teaches no ratio, and the
+    // quota read from the register again is met: no other item goes.
+    #[test]
+    fn an_item_whose_folder_is_gone_leaves_the_register_and_the_quota_is_met_without_another_item()
+    {
+        saman::entry(|b| {
+            let (t, mut reg) = folder(
+                b,
+                &[
+                    sized(item("jobs/big.1", ItemKind::JobFolder, 4 * DAY), 50 * GB),
+                    sized(item("jobs/other.1", ItemKind::JobFolder, 4 * DAY), 5 * GB),
+                ],
+            );
+            // removed by hand, behind the register's back
+            eitri::remove_tree(b, t.path(), &rel_of("jobs/big.1")).unwrap();
+            let mut policy = pol();
+            policy.quota = Some(10 * GB);
+            let plan = [evict("jobs/big.1", 2), evict("jobs/other.1", 2)];
+            let done = carry_out(
+                b,
+                &mut reg,
+                &plan,
+                &|_| false,
+                &mut Means {
+                    b,
+                    df: &mut || Ok(high()),
+                    io_full10: &mut calm,
+                    policy: &policy,
+                    log: &mut |_| {},
+                },
+            );
+            assert_eq!(done.len(), 1, "the second removal is not needed: {done:?}");
+            assert_eq!((done[0].refused.clone(), done[0].bytes), (None, 0));
+            assert_eq!(done[0].freed, None, "no ratio learns from it");
+            assert!(reg.get("jobs/big.1").is_none(), "it left the register");
+            assert!(reg.get("jobs/other.1").is_some());
+            assert!(eitri::fs::present(b, t.path().join(rel_of("jobs/other.1"))));
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (the proof run 10g: `podman image rm` of three images failed) An image that podman will not remove
+    // is kept with its reason, and the plan goes on with the items after it.
+    #[test]
+    fn a_failed_image_removal_does_not_stop_the_plan() {
+        saman::entry(|b| {
+            let (t, mut reg) = folder(b, &[item("jobs/a.1", ItemKind::JobFolder, 4 * DAY)]);
+            // an image id no podman has: its removal fails, whether or not podman is installed
+            let hex = "0f".repeat(32);
+            reg.add(
+                b,
+                image_item(&hex, "q.io/a@sha256:00", "p", NOW - 4 * DAY),
+                Path::new(""),
+            )
+            .unwrap();
+            let image = format!("image:{hex}");
+            let plan = [evict(&image, 3), evict("jobs/a.1", 3)];
+            let done = carry_out(
+                b,
+                &mut reg,
+                &plan,
+                &|_| false,
+                &mut Means {
+                    b,
+                    df: &mut || Ok(low()),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
+            );
+            assert_eq!(done.len(), 2, "{done:?}");
+            assert!(done[0].refused.is_some(), "the image stays: {:?}", done[0]);
+            assert_eq!(
+                done[1].refused, None,
+                "the folder after it goes: {:?}",
+                done[1]
+            );
+            assert!(!eitri::fs::present(b, t.path().join(rel_of("jobs/a.1"))));
         })
         .unwrap();
     }

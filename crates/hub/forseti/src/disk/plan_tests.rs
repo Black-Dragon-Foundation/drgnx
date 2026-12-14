@@ -75,6 +75,7 @@ fn pins(active: &[&str], queued: &[&str], user: &[&str]) -> PlanPins {
         active: set(active),
         queued: set(queued),
         user: set(user),
+        ..Default::default()
     }
 }
 
@@ -116,7 +117,7 @@ fn below_s_everything_but_active_and_user_pins_goes_never_last() {
 #[test]
 fn over_the_quota_user_and_queued_pins_stay() {
     let mut p = pol();
-    p.quota = Some(GB);
+    p.quota = Some(3 * GB);
     let items = [
         e("a", ItemKind::Cache, 1000, OLD, 0.1),
         e("u", ItemKind::Cache, 1000, OLD, 0.2),
@@ -130,6 +131,124 @@ fn over_the_quota_user_and_queued_pins_stay() {
         assert_eq!((x.step, &x.why), (2, &Why::Quota), "{x:?}");
         assert!(x.rule.contains("quota"), "{}", x.rule);
     }
+}
+
+/// [D] pure (the proof run 10g of 2026-12-13: a 109 GB folder a queued pin held sat over a 100 GB quota, and every five
+/// minutes the guard removed the job folders, the caches and the artifacts the running proof needed, for a quota it could
+/// never meet): a quota that the items that may go cannot meet takes nothing, and the plan says what holds the rest.
+#[test]
+fn a_quota_that_cannot_be_met_takes_nothing_and_names_its_biggest_holder() {
+    let mut p = pol();
+    p.quota = Some(10 * GB);
+    let items = [
+        e("big", ItemKind::Output, 109_000, OLD, 500.0),
+        e("jobs/x.1", ItemKind::JobFolder, 1000, OLD, 1.0),
+        e("cache:cargo-home", ItemKind::Cache, 2000, OLD, 30.0),
+        e("artifact:gate:p:k", ItemKind::Artifact, 500, OLD, 5.0),
+        e("running", ItemKind::JobFolder, 300, OLD, 1.0),
+    ];
+    let live = pins(&["running"], &["big"], &[]);
+    let (got, short) = plan_noted(&pass(90, false), &items, &live, &p, &Ratios::default());
+    assert!(
+        got.is_empty(),
+        "nothing goes for a quota it cannot meet: {:?}",
+        ids(&got)
+    );
+    let short = short.expect("the shortfall is told");
+    assert_eq!(short.holder, Some(("big".to_string(), 109_000 * MB)));
+    // 112.8 GB kept, 10 GB quota, 3.5 GB may go
+    assert_eq!(short.over, 112_800 * MB - 10 * GB - 3_500 * MB);
+    // the same pass at free space below F_low still acts by its own step: the quota's refusal is for the quota only
+    let (got, _) = plan_noted(&pass(5, true), &items, &live, &p, &Ratios::default());
+    assert!(got.iter().all(|x| x.step != 2), "{got:?}");
+}
+
+/// [D] pure: the same items with the big folder not held by a pin (a dead pool key): it goes first, and the quota is met
+/// by it alone, so no job folder, cache or artifact is named.
+#[test]
+fn a_dead_folder_over_the_quota_goes_first_and_alone() {
+    let mut p = pol();
+    p.quota = Some(100 * GB);
+    let items = [
+        e(
+            "output:pool/p/private/author/sha256:old/target/o1",
+            ItemKind::Output,
+            109_000,
+            OLD,
+            500.0,
+        ),
+        e("jobs/x.1", ItemKind::JobFolder, 1000, OLD, 1.0),
+        e("cache:cargo-home", ItemKind::Cache, 2000, OLD, 30.0),
+        e("artifact:gate:p:k", ItemKind::Artifact, 500, OLD, 5.0),
+    ];
+    let live = pins(
+        &[],
+        &["jobs/x.1", "cache:cargo-home", "artifact:gate:p:k"],
+        &[],
+    );
+    let (got, short) = plan_noted(&pass(90, true), &items, &live, &p, &Ratios::default());
+    assert_eq!(
+        ids(&got),
+        ["output:pool/p/private/author/sha256:old/target/o1"]
+    );
+    assert_eq!(short, None);
+}
+
+/// [D] pure (proof run 10j: a new image key made the old image's folders dead; the plan ordered them by value with the
+/// live ones): a dead item is taken before any live one, whatever its value. An old dead folder that cost a lot to make
+/// goes before a cheap live one; the live ones keep the value order. This holds at every step that names items (the quota,
+/// the stop floor, F_low) and for a dead item of any kind, and a pin still holds a dead item.
+#[test]
+fn a_dead_item_goes_before_any_live_one_whatever_its_value() {
+    let dead = "output:pool/p/private/author/sha256:old/target/o1";
+    let items = [
+        e(dead, ItemKind::Output, 1000, OLD, 900.0),
+        e(
+            "output:pool/p/private/author/sha256:new/target/o1",
+            ItemKind::Output,
+            1000,
+            OLD,
+            1.0,
+        ),
+        e(
+            "output:pool/p/private/author/sha256:new/target/o2",
+            ItemKind::Output,
+            1000,
+            OLD,
+            2.0,
+        ),
+    ];
+    let live = "output:pool/p/private/author/sha256:new/target/o1";
+    let with_dead = PlanPins {
+        dead: [dead.to_string()].into(),
+        ..pins(&[], &[], &[])
+    };
+    // 3 GB kept, the quota 2 GB: one removal. By value the cheap live folder goes; with the dead one named, it goes
+    let mut p2 = pol();
+    p2.quota = Some(2 * GB);
+    let got = run(&pass(90, true), &items, &pins(&[], &[], &[]), &p2);
+    assert_eq!(ids(&got).first().copied(), Some(live), "by value: {got:?}");
+    let got = run(&pass(90, true), &items, &with_dead, &p2);
+    assert_eq!(ids(&got), [dead], "{got:?}");
+    // two removals needed: the dead one, then the live ones by value
+    p2.quota = Some(GB);
+    let got = run(&pass(90, true), &items, &with_dead, &p2);
+    assert_eq!(
+        ids(&got),
+        [dead, live],
+        "the dead first, the live by value: {got:?}"
+    );
+    // below the stop floor too: the dead one first, whatever its value
+    let got = run(&pass(1, false), &items, &with_dead, &pol());
+    assert_eq!(ids(&got).first().copied(), Some(dead), "{got:?}");
+    // a pin holds a dead item as it holds any: the quota leaves it
+    let pinned = PlanPins {
+        queued: [dead.to_string()].into(),
+        ..with_dead.clone()
+    };
+    p2.quota = Some(2 * GB);
+    let got = run(&pass(90, true), &items, &pinned, &p2);
+    assert!(!ids(&got).contains(&dead), "{got:?}");
 }
 
 /// [D] pure (runner disk guard): over the quota the items go by what they cost to make again, the cheapest first: idle

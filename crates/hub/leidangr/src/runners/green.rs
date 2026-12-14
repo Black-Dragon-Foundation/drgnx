@@ -44,11 +44,18 @@ pub fn gate_of(b: &saman::Blocking, src: &dyn Source) -> villa::Result<Vec<(Stri
 
 /// The gate's missing units from the job store's answers: `(stage, units without a fresh pass)`, in the gate's order. The
 /// store ([`super::job::Store::green`]) keys each stage's units and reads the passes; this only lists what it found.
-pub fn missing_of(answers: Vec<(String, Vec<String>)>) -> Green {
+/// None: the store has no unit list for the stage at this tree (no gate run listed it), so the stage is missing whole
+/// (`(stage, "")`, the `MISSING stage` line) and `--run` submits it: a stage never recorded is never assumed green.
+pub fn missing_of(answers: Vec<(String, Option<Vec<String>>)>) -> Green {
     Green {
         missing: answers
             .into_iter()
-            .flat_map(|(stage, units)| units.into_iter().map(move |u| (stage.clone(), u)))
+            .flat_map(|(stage, units)| {
+                units
+                    .unwrap_or_else(|| vec![String::new()])
+                    .into_iter()
+                    .map(move |u| (stage.clone(), u))
+            })
             .collect(),
     }
 }
@@ -93,13 +100,16 @@ mod tests {
     // architecture) become the MISSING lines and the exit code
     #[test]
     fn green_is_0_only_when_nothing_is_missing() {
-        let g = missing_of(vec![("clippy".into(), vec![]), ("deny".into(), vec![])]);
+        let g = missing_of(vec![
+            ("clippy".into(), Some(vec![])),
+            ("deny".into(), Some(vec![])),
+        ]);
         assert_eq!(g, Green::default());
         assert_eq!(lines(&g), "");
         assert_eq!(exit_code(&Ok(g)), 0);
         let g = missing_of(vec![
-            ("clippy".into(), vec!["b".into()]),
-            ("nextest".into(), vec!["a".into(), "b".into()]),
+            ("clippy".into(), Some(vec!["b".into()])),
+            ("nextest".into(), Some(vec!["a".into(), "b".into()])),
         ]);
         assert_eq!(g.missing.len(), 3);
         assert_eq!(
@@ -121,6 +131,20 @@ mod tests {
         };
         assert_eq!(run_stages(&g), ["nextest", "deny"]);
         assert!(run_stages(&Green::default()).is_empty());
+    }
+
+    // [D] pure: a stage the store has no unit list for at this tree (no gate run listed it, as on a new tree) is never
+    // assumed green and is not "no answer": it is missing whole, so `--run` submits it
+    #[test]
+    fn a_stage_with_no_unit_list_is_missing_whole() {
+        let g = missing_of(vec![
+            ("fmt".into(), Some(vec![])),
+            ("clippy".into(), None),
+            ("nextest".into(), Some(vec!["a".into()])),
+        ]);
+        assert_eq!(lines(&g), "MISSING clippy\nMISSING nextest a\n");
+        assert_eq!(run_stages(&g), ["clippy", "nextest"]);
+        assert_eq!(exit_code(&Ok(g)), 1);
     }
 
     // [D] pure

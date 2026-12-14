@@ -122,6 +122,11 @@ impl Attempt {
         self.feed.take()
     }
 
+    /// A progress change waits for its one-a-second spacing: another pass is owed in [`EVERY`].
+    pub(super) fn pending(&self) -> bool {
+        self.feed.as_ref().is_some_and(|f| f.pending)
+    }
+
     /// The frames this pump owes the hub: the tests (FEED, given back here) when due, and `active` when job-exec's file
     /// says a time the hub was not told. FINISHED: the attempt's log is all sent and it has its result.
     pub(super) fn frames(

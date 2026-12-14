@@ -562,6 +562,16 @@ impl Queue {
                 off.push(refusal(name, why.clone(), Class::Transient, None));
                 continue;
             }
+            // its disk guard was freeing space when it refused this job: offered nothing before that pass ends
+            if let Some(why) = r.disk_held.get(&job.id.0) {
+                off.push(refusal(name, why.clone(), Class::Transient, None));
+                continue;
+            }
+            // it had no room for this job when it refused it: offered nothing before memory is freed there
+            if let Some(why) = r.mem_held.get(&job.id.0) {
+                off.push(refusal(name, why.clone(), Class::Transient, None));
+                continue;
+            }
             // it refused this job for a reason that does not end by itself: offered nothing until its state changes
             if let Some(why) = r.never_held.get(&job.id.0) {
                 off.push(refusal(name, why.clone(), Class::Never, None));

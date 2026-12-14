@@ -108,7 +108,9 @@ impl<W: Write + 'static> Serve<W> {
             Some(e) => e.max(out.level),
             None => out.level,
         };
-        self.stop_admitting = out.stop_admitting || level != Level::Normal;
+        // the ladder's own stop needs the pressure and a short memory ([`forseti::ladder::step`]); the platform's event
+        // (a Mac's memory-pressure level) is a memory fact, held for no time
+        self.stop_admitting = out.stop_admitting || event.is_some_and(|e| e >= Level::Tight);
         // paused builds go on one per tick, the oldest first, after three calm ticks in a row
         let calm = forseti::calm(level, m, &self.limits);
         if let Some(id) = self.resume.step(calm, &mut self.paused) {

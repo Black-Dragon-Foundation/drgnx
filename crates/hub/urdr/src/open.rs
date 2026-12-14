@@ -56,6 +56,16 @@ pub fn open_readonly(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// A connection to the made file at PATH that only maintains it: the store's sync thread checkpoints the WAL on it, so
+/// the disk's flush is that thread's wait and never the owner thread's. Nothing is created, migrated or written but by
+/// the checkpoint.
+pub(crate) fn open_maintenance(path: &Path) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(BUSY)?;
+    Ok(conn)
+}
+
 /// A connection to the file at PATH (made already, empty) for a database written once and shipped, never opened as a
 /// store: no rollback journal, no sync, no WAL, so the one file is the whole database (a vector pack). The caller makes
 /// its schema; dropping the connection closes it.

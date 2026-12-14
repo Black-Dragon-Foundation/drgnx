@@ -16,6 +16,50 @@ pub(super) struct ChecksRead {
     pub progress: BTreeMap<String, (u32, u32)>,
 }
 
+/// The `jobs why` line of attempt N's `lend` fact, as its runner's result carries it (the runner's `outputs::Lend`): the
+/// folders it lent with their warmth and the rule that chose each, or why it lent none. A shape it does not know is shown
+/// as it is, never dropped.
+pub(super) fn lend_line(n: u32, lend: &Value) -> String {
+    let word = |v: &Value| v.as_str().unwrap_or("?").to_string();
+    let pick = |p: &str| match p {
+        "stage" => "the folder its stage built in last",
+        "free" => "a folder no stage claimed",
+        "new" => "a new folder",
+        "taken" => "another stage's least recently used folder",
+        _ => "an unknown rule",
+    };
+    let text = match lend["outcome"].as_str() {
+        Some("lent") => lend["folders"]
+            .as_array()
+            .map(|fs| {
+                fs.iter()
+                    .map(|f| {
+                        format!(
+                            "{} {} ({}; {})",
+                            word(&f["output"]),
+                            word(&f["folder"]),
+                            if f["warm"].as_bool().unwrap_or(false) {
+                                "warm"
+                            } else {
+                                "cold"
+                            },
+                            pick(f["pick"].as_str().unwrap_or(""))
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default(),
+        Some("not-pooled") => format!("not pooled: {}", word(&lend["reason"])),
+        Some("private") => format!(
+            "built in folders of its own (it started cold): {}",
+            word(&lend["reason"])
+        ),
+        _ => lend.to_string(),
+    };
+    format!("attempt {n} outputs: {text}")
+}
+
 /// The checks and `jobs` views of the queue (docs/develop/hub.md, "Runners: checks").
 impl Queue {
     /// Calls CB with every check that ends, once, when its last stage's row is final.
@@ -100,6 +144,13 @@ impl Queue {
         eitri::fs::present(b, &log).then(|| log.display().to_string())
     }
 
+    /// Job JOB's returned files as the hub holds them (`outputs/` of its folder), when it has any: what a stage's end names
+    /// besides its log, read from the folder, never kept.
+    fn job_outputs(&self, b: &saman::Blocking, job: &str) -> Option<String> {
+        let dir = self.exec_root.join(job).join("outputs");
+        eitri::fs::present(b, &dir).then(|| dir.display().to_string())
+    }
+
     /// The job in flight with IDENTITY under ROLE: a job with that identity joins it.
     pub(super) fn find_live_in(
         &self,
@@ -176,6 +227,7 @@ impl Queue {
                     ),
                     rc: Some(super::check::rc_text(s.verdict, None)),
                     log: s.log.clone().or_else(|| self.job_log(b, &s.job)),
+                    outputs: self.job_outputs(b, &s.job),
                 })
                 .collect(),
             ended: Some(e.clone()),
@@ -198,6 +250,7 @@ impl Queue {
                         rc: Some(super::check::rc_text(row.verdict, None)),
                         // an ended stage's log is readable while the check goes on (`--out` copies it at once)
                         log: row.log,
+                        outputs: self.job_outputs(b, &s.job),
                     };
                 }
                 let state = match live(&s.job) {
@@ -218,6 +271,7 @@ impl Queue {
                     state,
                     rc: None,
                     log: None,
+                    outputs: None,
                 }
             })
             .collect();
@@ -666,6 +720,12 @@ impl Queue {
             lines.push("ran on battery (battery_ok is set)".to_string());
         }
         lines.extend(Self::sizing_lines(st, id));
+        // the job's own record of each attempt's outputs (the attempts' map forgets an attempt at its end)
+        if let Some(j) = st.store.get(id) {
+            let mut lends: Vec<_> = j.lends.iter().collect();
+            lends.sort_by_key(|(n, _)| *n);
+            lines.extend(lends.into_iter().map(|(n, v)| lend_line(*n, v)));
+        }
         lines
     }
 
@@ -819,6 +879,15 @@ impl Queue {
             // the output pool: each output folder with its size and idle time
             for d in disks.iter().filter(|d| d.machine == name) {
                 notes.extend(super::disk::pool_lines(d, now));
+                // a quota that nothing may be removed for: the pass took nothing, and what holds the rest
+                if let Some(q) = &d.quota_short {
+                    notes.push(format!(
+                        "the owner's quota is not met ({:.1} GB over) and nothing was removed for it: {} ({:.1} GB) is held by a job or a pin",
+                        q.over as f64 / 1e9,
+                        q.holder,
+                        q.holder_bytes as f64 / 1e9
+                    ));
+                }
             }
             notes
         };
@@ -1066,6 +1135,44 @@ impl Queue {
 pub(super) const P50_RUNS: usize = 10;
 /// The fewest runs that give a usual time.
 pub(super) const P50_MIN_RUNS: usize = 3;
+
+#[cfg(test)]
+mod lend_tests {
+    use super::*;
+
+    // [D] pure (the proof run of 2026-12-13): `jobs why` says, for each attempt, which folders its runner lent, warm or
+    // cold, by which rule, or why it built in folders of its own
+    #[test]
+    fn jobs_why_words_each_attempts_lend_fact() {
+        let lent = serde_json::json!({"outcome": "lent", "folders": [
+            {"output": "target", "folder": "o2", "warm": true, "pick": "stage"},
+            {"output": "deps", "folder": "o1", "warm": false, "pick": "new"},
+        ]});
+        assert_eq!(
+            lend_line(2, &lent),
+            "attempt 2 outputs: target o2 (warm; the folder its stage built in last), deps o1 (cold; a new folder)"
+        );
+        assert_eq!(
+            lend_line(
+                1,
+                &serde_json::json!({"outcome": "private", "reason": "busy"})
+            ),
+            "attempt 1 outputs: built in folders of its own (it started cold): busy"
+        );
+        assert_eq!(
+            lend_line(
+                3,
+                &serde_json::json!({"outcome": "not-pooled", "reason": "network"})
+            ),
+            "attempt 3 outputs: not pooled: network"
+        );
+        // a shape it does not know is shown as it is
+        assert_eq!(
+            lend_line(4, &serde_json::json!({"outcome": "later"})),
+            r#"attempt 4 outputs: {"outcome":"later"}"#
+        );
+    }
+}
 
 /// The usual time of a job in minutes: the median `wall_s` of the last [`P50_RUNS`] of RUNS (each `(at, wall_s)`, any
 /// order); none under [`P50_MIN_RUNS`] runs.

@@ -131,7 +131,7 @@ pub fn pass_on(
     let plan_pins = forseti::disk::plan::PlanPins {
         active: pins.active.clone(),
         queued: pins.pinned.clone(),
-        user: Default::default(),
+        ..Default::default()
     };
     let plan = guard::plan_pass(reg, &policy, &pass, &plan_pins);
     let mut log = |e: &guard::Evicted| match &e.refused {
@@ -721,13 +721,14 @@ impl LocalRunner {
     }
 }
 
-/// What a job here uses, in MiB: its SLICE's `memory.current` less its page cache, under the user manager's cgroup
-/// MANAGER; none when the slice can't be read (design §0.3 R2).
+/// What a job here uses, in MiB: its SLICE's non-reclaimable memory (`anon + kernel + shmem`, never the page cache: the
+/// one definition, [`sleipnir::linux::probe::CgroupStat::used_bytes`]), under the user manager's cgroup MANAGER; none
+/// when the slice can't be read (design §0.3 R2).
 #[cfg(target_os = "linux")]
 pub fn slice_used_mib(b: &saman::Blocking, manager: &Path, slice: &str) -> Option<u64> {
     let dir = manager.join(sleipnir::linux::probe::slice_path(slice));
     let s = sleipnir::linux::probe::CgroupStat::read(b, &dir).ok()?;
-    Some(s.current.saturating_sub(s.file) >> 20)
+    Some(s.used_mib())
 }
 
 /// The reader of the hub's own jobs' use the queue counts ([`crate::runners::queue::Queue::read_local_use`]): each
@@ -958,7 +959,8 @@ mod tests {
                 admit_on(&job(), Priority::P3, &unknown(), &disk, &limits),
                 Err(WaitReason::DiskLow {
                     step: 0,
-                    freeing: 0
+                    freeing: 0,
+                    quota_holder: None,
                 })
             );
         })

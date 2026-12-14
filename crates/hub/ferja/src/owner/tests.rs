@@ -243,6 +243,73 @@ fn a_relayed_connect_reaches_the_proxy() {
     })
 }
 
+/// [C] Forty tunnels at once through the owner and the proxy, each sending 200 KB that its echo upstream returns,
+/// the frames of all of them interleaved: every stream gets back exactly its own bytes, and all end within a bound
+/// that a healthy loopback path meets in a small part (a relay that moved 18 KB/s for `cargo vendor` would not).
+#[test]
+fn forty_parallel_tunnels_each_get_their_own_bytes_back_within_a_bound() {
+    const STREAMS: u32 = 40;
+    const EACH: usize = 200 * 1024;
+    fn byte(s: u32, i: usize) -> u8 {
+        ((s as usize * 31 + i) % 251) as u8
+    }
+    saman::block_on_current(async {
+        let up = echo().await;
+        let (mut stand, mut owner) = plain().await;
+        let streams = std::mem::replace(&mut owner.streams, mpsc::channel(1).1);
+        let (_proxy, _events) = proxy_on(streams, up);
+        // the sidecar's ids rise by two, from 1
+        let ids: Vec<u32> = (0..STREAMS).map(|k| 2 * k + 1).collect();
+        for &s in &ids {
+            stand.send(Frame::empty(s, Kind::Open)).await;
+            stand
+                .send(Frame::data(s, connect(&format!("up.test:{}", up.port()))))
+                .await;
+        }
+        for &s in &ids {
+            let head = stand.head(s).await;
+            assert!(head.starts_with("HTTP/1.1 200"), "{s}: {head:?}");
+        }
+        let mut sent = vec![0usize; 2 * STREAMS as usize + 1];
+        let mut back: Vec<Vec<u8>> = vec![Vec::new(); 2 * STREAMS as usize + 1];
+        let moved = async {
+            loop {
+                for &s in &ids {
+                    let at = sent[s as usize];
+                    let credit = stand.credit.get(&s).copied().unwrap_or(0);
+                    if at < EACH && credit > 0 {
+                        let n = (EACH - at).min(credit).min(MAX_DATA);
+                        let chunk: Vec<u8> = (at..at + n).map(|i| byte(s, i)).collect();
+                        stand.send(Frame::data(s, chunk)).await;
+                        *stand.credit.get_mut(&s).expect("credit") -= n;
+                        sent[s as usize] += n;
+                    }
+                }
+                while let Some(f) = stand.got.pop_front() {
+                    if f.kind == Kind::Data {
+                        let n = f.payload.len() as u32;
+                        back[f.stream as usize].extend(f.payload);
+                        stand.send(Frame::credit(f.stream, n)).await;
+                    }
+                }
+                if ids.iter().all(|&s| back[s as usize].len() >= EACH) {
+                    return back;
+                }
+                stand.fill().await;
+            }
+        };
+        let back = timeout(Duration::from_secs(5), moved)
+            .await
+            .expect("the tunnels moved their bytes within 5 s");
+        for &s in &ids {
+            let want: Vec<u8> = (0..EACH).map(|i| byte(s, i)).collect();
+            assert!(back[s as usize] == want, "stream {s} got other bytes");
+        }
+        stand.close();
+        owner.end().await;
+    })
+}
+
 /// [C] A frame of an unknown kind ends the channel with `Violation`.
 #[test]
 fn a_violation_from_the_sidecar_returns_violation() {

@@ -305,7 +305,8 @@ pub(crate) async fn green(
             .iter()
             .find(|pl| &pl.stage == stage)
             .ok_or_else(|| no_answer(format!("the stage `{stage}` is not planned")))?;
-        // the job store's passes, by the stage's one identity: no unit list kept at this tree is no answer
+        // the job store's passes, by the stage's one identity: no unit list kept at this tree (no gate run listed it)
+        // is the stage missing whole, so `--run` submits it
         let missing = q
             .green_missing(
                 &pl.job.stage_id,
@@ -315,12 +316,7 @@ pub(crate) async fn green(
                 *max_age,
             )
             .await
-            .map_err(villa_err)?
-            .ok_or_else(|| {
-                no_answer(format!(
-                    "the units of `{stage}` at this tree are not known: run the check"
-                ))
-            })?;
+            .map_err(villa_err)?;
         answers.push((stage.clone(), missing));
     }
     let g = crate::runners::green::missing_of(answers);
@@ -717,6 +713,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         place.pack_overlay = jobpack::overlay_entry(&found, &pl.stage);
         place.needs = needs;
         place.pack = Some(job.clone());
+        place.writes.extend(job.writes.iter().cloned());
         // the plan's architecture is a constraint: placement takes a machine of it and no other
         place.arch = Some(job.stage_id.arch.clone()).filter(|a| !a.is_empty());
         let caps = || crate::settings::containers::caps(&f.settings.current().loaded.values);

@@ -175,8 +175,8 @@ pub struct RunnerMounts {
     /// The build-output folders the job's stage declares, each `rw,Z` at its own fixed path inside.
     pub outputs: Vec<OutputMount>,
     pub caches: Vec<CacheMount>,
-    /// A `git = "ro"` job's read-only git dir, outside the slot: mounted `ro` at [`GIT_DIR_INSIDE`], with `GIT_DIR` and
-    /// `GIT_WORK_TREE` naming it; the mirror's objects it borrows are mounted `ro` at `GIT_OBJECTS_INSIDE`.
+    /// A `git = "ro"` job's read-only git dir, outside the slot: mounted `ro` at [`GIT_DIR_INSIDE`] (the source's `.git`:
+    /// no `GIT_*` variable names it); the mirror's objects it borrows are mounted `ro` at `GIT_OBJECTS_INSIDE`.
     pub git_ro: Option<crate::gitro::GitRo>,
     /// The machine's jobserver fifo, for a job that takes part: bind-mounted at [`JOBSERVER_INSIDE`], with `MAKEFLAGS`
     /// naming it.
@@ -240,8 +240,10 @@ pub enum UseMount {
     },
 }
 
-/// Where a `git = "ro"` job sees its git dir.
-pub const GIT_DIR_INSIDE: &str = "/gitdir";
+/// Where a `git = "ro"` job sees its git dir: the source's own `.git`, where git finds it by itself. The job's environment
+/// carries no `GIT_DIR` or `GIT_WORK_TREE`: they reach every child, and a test's own `git init` in a temp folder wrote
+/// into the job's read-only repository (`cannot copy ... to '/gitdir/description'`, the proof run of 2026-12-13).
+pub const GIT_DIR_INSIDE: &str = "/work/.git";
 
 /// Where a job that takes part in the jobserver sees its fifo (`crate::linux::jobserver::INSIDE`).
 pub const JOBSERVER_INSIDE: &str = "/jobserver";
@@ -616,7 +618,7 @@ fn ok_memory(m: &str) -> bool {
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum Feature {
-    /// `--security-opt=unmask=ALL`: bwrap and other namespace sandboxes run inside the job.
+    /// [`SANDBOX_ARGS`]: bwrap and other namespace sandboxes run inside the job.
     Sandbox,
     /// `--device=/dev/udmabuf`.
     Udmabuf,
@@ -712,6 +714,12 @@ pub fn kvm_projects(text: &str) -> Vec<String> {
     vec![]
 }
 
+/// What the `sandbox` feature gives the container, so that bwrap and other namespace sandboxes run inside the job:
+/// `/proc` and `/sys` unmasked, and no SELinux confinement of the container's process (on a Fedora runner the confined
+/// `container_t` may not mount a `devpts` in a new namespace: bwrap's "Can't mount devpts on /dev/pts: Permission
+/// denied"). The capabilities stay dropped and `no-new-privileges` stays on. The one owner of these arguments.
+pub const SANDBOX_ARGS: [&str; 2] = ["--security-opt=unmask=ALL", "--security-opt=label=disable"];
+
 /// The `podman run` arguments for the features REQ asks for: each only when RA allows it, else a refusal.
 fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusal> {
     let mut a: Vec<OsString> = vec![];
@@ -723,7 +731,10 @@ fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Re
             )));
         }
         a.push(match f {
-            Feature::Sandbox => "--security-opt=unmask=ALL".into(),
+            Feature::Sandbox => {
+                a.extend(SANDBOX_ARGS.iter().map(OsString::from));
+                continue;
+            }
             Feature::Udmabuf => "--device=/dev/udmabuf".into(),
             Feature::Kvm => "--device=/dev/kvm".into(),
             Feature::Ptrace => "--cap-add=SYS_PTRACE".into(),
@@ -888,6 +899,12 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                 a.push(format!("{}:{}:rw,Z", mount_source(&o.host)?, o.inside).into());
             }
             if let Some(g) = &m.git_ro {
+                // the mountpoint `.git` is made in the attempt's own layer: a source mounted read-only has none to make it in
+                if m.overlay.is_none() && !m.writes_tree {
+                    return Err(refuse_job(
+                        "a git = \"ro\" job needs the attempt's own layer over its source, for the `.git` mountpoint",
+                    ));
+                }
                 a.push("-v".into());
                 a.push(format!("{}:{GIT_DIR_INSIDE}:ro,z", mount_source(&g.dir)?).into());
                 // the objects its alternates name: the host path of the mirror is not in the container
@@ -900,10 +917,6 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                     )
                     .into(),
                 );
-                a.push("-e".into());
-                a.push(format!("GIT_DIR={GIT_DIR_INSIDE}").into());
-                a.push("-e".into());
-                a.push(format!("GIT_WORK_TREE={WORK}").into());
             }
             if let Some(j) = &m.jobserver {
                 a.push("-v".into());
@@ -1707,6 +1720,32 @@ mod tests {
         }
     }
 
+    /// [D] pure (the hub-grammars build of 2026-12-13: "bwrap: Can't mount devpts on /dev/pts: Permission denied" on the
+    /// desktop runner): the `sandbox` feature gives the container what a namespace sandbox needs, the unmasked paths and
+    /// no SELinux confinement, and still drops every capability and keeps `no-new-privileges`
+    #[test]
+    fn the_sandbox_feature_gives_a_namespace_sandbox_what_it_needs() {
+        let a = with_feature(Feature::Sandbox, &[Feature::Sandbox]).unwrap();
+        for arg in [
+            "--security-opt=unmask=ALL",
+            "--security-opt=label=disable",
+            "--cap-drop=all",
+            "--security-opt=no-new-privileges",
+        ] {
+            assert!(a.iter().any(|s| s == arg), "{arg}: {a:?}");
+        }
+        // a job without the feature has neither of the two the feature adds
+        let plain = with_feature_none();
+        for arg in ["--security-opt=unmask=ALL", "--security-opt=label=disable"] {
+            assert!(!plain.iter().any(|s| s == arg), "{arg}: {plain:?}");
+        }
+    }
+
+    fn with_feature_none() -> Vec<String> {
+        let r = req(&["ls"]);
+        strs(argv(&r, &caps(), &RunnerArgs::local(TAG)).unwrap())
+    }
+
     /// [D] pure: the hub's rows allow a project its own features and every project's `*` rows; `kvm` for one project
     /// also needs the runner's own list naming it.
     #[test]
@@ -1782,6 +1821,8 @@ mod tests {
         let mut served = runner_req(&["make"]);
         let m = served.runner.as_mut().unwrap();
         m.git_ro = Some(git_ro_at("/r/jobs/x1a.1/git"));
+        // the `.git` mountpoint needs the attempt's own layer
+        m.writes_tree = true;
         m.jobserver = Some("/r/jobserver/pool".into());
         for a in [
             on_runner(&served, &rcaps()).unwrap(),
@@ -1818,17 +1859,22 @@ mod tests {
         }
     }
 
-    /// [D] (Task 9) A `git = "ro"` job gets its git dir read-only and `GIT_DIR`, `GIT_WORK_TREE` naming it and the
-    /// source, and the mirror's objects its alternates name, read-only at the inside path (a host path is not in the
-    /// container: `git log` failed with "unable to normalize alternate object path"); no other mount changes.
+    /// [D] (Task 9; the proof run of 2026-12-13) A `git = "ro"` job gets its git dir read-only as the source's own `.git`
+    /// (`/work/.git`, where git finds it by itself), and the mirror's objects its alternates name, read-only at the inside
+    /// path (a host path is not in the container: `git log` failed with "unable to normalize alternate object path"); no
+    /// other mount changes. No variable of the job's environment names a repository: a `GIT_DIR` reached every child, and a
+    /// test's own `git init` wrote into the read-only dir (`cannot copy ... to '/gitdir/description'`, 375 tests).
     #[test]
-    fn a_git_ro_dir_is_mounted_read_only() {
+    fn a_git_ro_dir_is_mounted_read_only_as_the_sources_dot_git() {
         let mut r = runner_req(&["git", "describe"]);
         r.runner.as_mut().unwrap().git_ro = Some(git_ro_at("/r/jobs/x1a.1/git"));
+        // the mountpoint is made in the attempt's own layer: a source mounted read-only has none
+        assert!(on_runner(&r, &rcaps()).is_err(), "no layer, no mountpoint");
+        r.runner.as_mut().unwrap().writes_tree = true;
         let a = on_runner(&r, &rcaps()).unwrap();
         assert!(
             a.windows(2)
-                .any(|w| w == ["-v", "/r/jobs/x1a.1/git:/gitdir:ro,z"]),
+                .any(|w| w == ["-v", "/r/jobs/x1a.1/git:/work/.git:ro,z"]),
             "{a:?}"
         );
         let objects = format!(
@@ -1836,14 +1882,14 @@ mod tests {
             crate::gitro::GIT_OBJECTS_INSIDE
         );
         assert!(a.windows(2).any(|w| w == ["-v", objects.as_str()]), "{a:?}");
-        assert!(
-            a.windows(2).any(|w| w == ["-e", "GIT_DIR=/gitdir"]),
-            "{a:?}"
-        );
-        assert!(
-            a.windows(2).any(|w| w == ["-e", "GIT_WORK_TREE=/work"]),
-            "{a:?}"
-        );
+        // no `GIT_DIR`, `GIT_WORK_TREE` or any other variable that names a repository (`GIT_NO_LAZY_FETCH` is a switch)
+        let named: Vec<&String> = a
+            .windows(2)
+            .filter(|w| w[0] == "-e")
+            .map(|w| &w[1])
+            .filter(|v| v.starts_with("GIT_") && !v.starts_with("GIT_NO_LAZY_FETCH="))
+            .collect();
+        assert!(named.is_empty(), "{named:?}");
         // a path podman would read as more than one value is refused
         r.runner.as_mut().unwrap().git_ro = Some(git_ro_at("/r/jobs/x1a.1/git:rw"));
         assert!(on_runner(&r, &rcaps()).is_err());

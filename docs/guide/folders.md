@@ -17,5 +17,8 @@ home folder.
 - **The GPU driver's cache.** When drgnx draws on the GPU, the driver (Mesa) keeps the shaders it compiled. drgnx sets
   `MESA_SHADER_CACHE_DIR` to `driver/` in its cache folder when it starts, so nothing goes to
   `~/.cache/mesa_shader_cache`. When you set `MESA_SHADER_CACHE_DIR` yourself, your value wins.
+- **The font cache.** fontconfig keeps a cache of the fonts it scanned. drgnx starts fontconfig with the system's
+  configuration and its own cache folder first, so a cache that fontconfig must write goes to `fontconfig/` in the cache
+  folder, never to `~/.cache/fontconfig`. The system's own cache folders are still read.
 - The `render.gpu` setting (`auto`, `never`, `always`) says when drgnx draws on the GPU; a change applies from the next
   frame.

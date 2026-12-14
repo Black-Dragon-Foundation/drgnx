@@ -13,7 +13,7 @@ use crate::serve::attempts::LOG;
 use crate::serve::cleanup;
 use crate::sync::guard::{Df, GB};
 use forseti::safety::Level;
-use forseti::{Limits, Profile, Verdict};
+use forseti::{Grant, Limits, Profile, Verdict};
 use std::collections::{BTreeSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -58,6 +58,8 @@ pub struct Calls {
     pub commands: Vec<Vec<String>>,
     /// How many times the image store's `df` was asked for.
     pub podman_dfs: usize,
+    /// The folder of each launched attempt, in order.
+    pub dirs: Vec<PathBuf>,
 }
 
 /// The units the fake says are up, shared with the test.
@@ -116,6 +118,11 @@ pub struct Fake {
     pub missing: Vec<Missing>,
     /// The gate on its calls, when a test holds one ([`Gate`]).
     pub gate: Option<Arc<Gate>>,
+    /// Whether a launched attempt ends at once (its result is written at the launch, as job-exec would at a command's
+    /// end); false: it runs on, and the test writes its result ([`Fake::passing`]).
+    pub ends: bool,
+    /// The memory the fake machine says is available, MiB: a test changes it while `serve` runs.
+    pub avail_mib: Shared<u64>,
 }
 
 impl Fake {
@@ -151,6 +158,42 @@ impl Fake {
                 late: false,
             }],
             gate: None,
+            ends: true,
+            avail_mib: Arc::new(Mutex::new(16_384)),
+        }
+    }
+
+    /// The result of a passing run of attempt ATTEMPT under GRANT, as the fake writes it at a launch.
+    pub fn passing(&self, attempt: u32, grant: Grant) -> ResultJson {
+        ResultJson {
+            verdict: Verdict::Pass,
+            step: None,
+            infra: None,
+            counts: Default::default(),
+            rows: self
+                .rows
+                .iter()
+                .map(|name| RowResult {
+                    name: name.clone(),
+                    verdict: RowVerdict::Pass,
+                    attempt,
+                    machine: "fake".into(),
+                    excerpt: None,
+                })
+                .collect(),
+            failing: vec![],
+            machine: "fake".into(),
+            grant,
+            wall_s: 0.0,
+            cpu_s: 0.0,
+            mem_peak_mib: 0,
+            peak_with_cache_mib: 0,
+            io_mib: 0,
+            mem_overshoot_mib: None,
+            peaks: vec![],
+            cache: None,
+            disturbed: false,
+            log: String::new(),
         }
     }
 }
@@ -168,7 +211,7 @@ impl Platform for Fake {
             now,
             boot_id: self.boot_id.clone(),
             mem_total_mib: 32_768,
-            mem_available_mib: 16_384,
+            mem_available_mib: *saman::lock(&self.avail_mib),
             psi: Default::default(),
             disk_free_gb: 500,
             disk_total_gb: 1000,
@@ -249,6 +292,7 @@ impl Platform for Fake {
             c.launched
                 .push((req.meta.r.job.clone(), req.src.to_path_buf()));
             c.envs.push(req.env.clone());
+            c.dirs.push(req.dir.to_path_buf());
         }
         // what job-exec would leave: its log and its result
         eitri::replace_file(
@@ -257,37 +301,11 @@ impl Platform for Fake {
             b"hello from the fake\n",
         )
         .map_err(|e| villa::Error::io(e.to_string()).with_source(e))?;
-        ResultJson {
-            verdict: Verdict::Pass,
-            step: None,
-            infra: None,
-            counts: Default::default(),
-            rows: self
-                .rows
-                .iter()
-                .map(|name| RowResult {
-                    name: name.clone(),
-                    verdict: RowVerdict::Pass,
-                    attempt: req.meta.r.attempt,
-                    machine: "fake".into(),
-                    excerpt: None,
-                })
-                .collect(),
-            failing: vec![],
-            machine: "fake".into(),
-            grant: req.meta.grant,
-            wall_s: 0.0,
-            cpu_s: 0.0,
-            mem_peak_mib: 0,
-            io_mib: 0,
-            mem_overshoot_mib: None,
-            peaks: vec![],
-            cache: None,
-            disturbed: false,
-            log: String::new(),
+        if self.ends {
+            self.passing(req.meta.r.attempt, req.meta.grant)
+                .write(b, &req.dir)
+                .map_err(|e| villa::Error::io(e.to_string()))?;
         }
-        .write(b, &req.dir)
-        .map_err(|e| villa::Error::io(e.to_string()))?;
         saman::lock(&self.up).insert(unit.clone());
         Ok((unit, 4242))
     }

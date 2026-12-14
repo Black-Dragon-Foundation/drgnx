@@ -238,6 +238,13 @@ a timer or a count of runs.
   that job off that runner until a `finished` frame, a `hello-ok` or a lost link of the runner (the queue's
   `Remote::probe_held`, docs/develop/hub.md). `grant::size_for(basis, key, spec, m, limits, budget, probes)` builds the
   context from a runner's own machine and the hub's `Basis` (the offer frame's `sizing`).
+- **A probe's reservation follows its peak** (`grant::probe_reserve`): a probe starts at its ceiling, and the budget
+  counts `peak × probe-margin` (default 1.25), never under `probe-floor` (2048 MiB), never under the peak, never over
+  the ceiling. The peak is a fact of the attempt's job-exec: it writes `mem-peak` (MiB) in the attempt's folder each time
+  its peak grew by 64 MiB (an event on growth, no clock), and `serve` reads it at every machine read (`work::running_of`),
+  so a restart restores the reservation from the folder. `probes` is the upper bound of probes at once; how many run is
+  what the budget lets in. The ceiling of a stage (`mem = [min, max]` in `.drgnx/jobs.toml`) is the measured peak of its
+  basis-1 rows times the pack's margin, rounded up; the comment at each line names the source.
 - **The warm mode** (`warm::mode`, `predict`): a key earns the warm figure when its last `warm-hits` warm predictions were
   all hits; the mode is a function of the rows. `warm-reserve` is `cold`, `typical` or `auto`.
 - **The `oom` re-run** (`rerun::next(mode, max, prior, want_mib, ceiling_mib)`, pure): each re-run is strictly larger than
@@ -341,8 +348,9 @@ and reads the PSI files every second.
 - **The ladder** is `ladder::step(&LadderIn) -> StepOut` (pure; `serve` and `LocalRunner` both call it, each keeping its
   own `Ladder` state). The levels are normal, tight, pressure and danger. Each signal (`trigger::Signal`: `mem-available`,
   `mem-fall`, `psi-full`, `psi-some`, `app-psi`) has a trigger (bar, window, `for`, highest level, own `settle`) that is a
-  setting per machine; a fact must hold for `FACT_FOR_S` before it counts. At tight and above the machine stops admitting;
-  at pressure and above its pool shrinks to its floor (`StepOut::stop_admitting`, `shrink_pool`). The ladder then does
+  setting per machine; a fact must hold for `FACT_FOR_S` before it counts. At tight and above the machine stops admitting,
+  but only while `MemAvailable` is under the floor plus `TIGHT_HEADROOM_MIB`: pressure alone, with memory to spare, never
+  stops an offer (it may still order a victim); at pressure and above its pool shrinks to its floor (`StepOut::stop_admitting`, `shrink_pool`). The ladder then does
   *one* step and waits: a dedicated machine first pauses one unpaused long build, then evicts one job (`ladder::victim`: a
   job must free `free-share` of the deficit; then the job above its reservation, the lowest priority, the most growth,
   the fewest earlier evictions, the least wall time, the newest start); a workstation kills one. The wait is `settle`
@@ -370,19 +378,29 @@ never passes it, `MemoryMax` never by more than 512 MiB, and `MemoryMax` never c
    delivered): `Infra(reason)`;
 3. the job slice's `oom_kill` grew: `Oom` (re-run once at × 1.5);
 4. an oomd line that killed or marked it (`oomd_line_matches`: systemd 259 logs "Killed …", 262 "Marked … for
-   killing" and may leave the job frozen until its timeout), or a SIGKILL (exit 137) with no `oom_kill`:
-   `Infra("oomd/killed")`;
+   killing" and may leave the job frozen until its timeout), or the xattrs `user.oomd_kill` and `user.oomd_ooms` that
+   oomd sets on a cgroup it kills (`ExitEvidence::oomd_marked`: job-exec looks once, after a SIGKILL, at the job's slice
+   and the cgroups under it): `Infra("oomd/killed")`. Only that makes a kill oomd's. A SIGKILL (exit 137) with no `oom_kill` and no such line came from another process:
+   `Infra("killed from outside: WHO")` when the runner found who (`ExitEvidence::killer`: for a container job, a
+   `kill` event of `podman events` for its container, read by job-exec, so WHO is `podman kill of NAME`), else
+   `Infra("killed from outside (sender unknown)")`. Neither is a strike: the runner did not fail;
 5. SIGSEGV or SIGABRT (exit 139 or 134): `Crash`, the only verdict the crash splitter takes;
 6. the timeout: `Timeout`;
 7. the row parser's verdict, else the exit code; a parser's pass without exit 0 is `Red`.
 
 The named reasons are in `classify::infra`: `runner lost`, `preempted`, `disk`, `key not delivered`, `setup`,
-`killed` and `oomd/killed`. The hub records `runner lost` and `preempted` itself; they leave no exit evidence.
+`killed`, `oomd/killed` and `killed from outside` (with its sender). The hub records `runner lost` and `preempted` itself; they leave no exit evidence.
 
 ## History (`history`)
 
 Every finished run leaves a `HistRow { key, machine, grant, wall_s, cpu_s, mem_peak_mib, verdict, disturbed, at,
 warm, disk_gib }` (`disk_gib`: its build dir plus outputs, measured by the runner at its end).
+
+`mem_peak_mib` is the job's peak **non-reclaimable** memory, never its page cache: on Linux the most of `anon + kernel +
+shmem` of its cgroup, on a Mac the most of its processes' physical footprint (`HistRow::mem_peak_mib`, and
+`docs/develop/sleipnir.md`, "`result.json`"). `RowSizing::mem_basis` (`history::MEM_BASIS`, `rq_history.mem_basis`, jobs.db
+step 3) names that definition; a row of an older one (basis 0: Linux's `memory.peak`, which counted the cache and made a
+build's need 22 GiB) is ignored by the estimate, by the expected-memory p95 and by the warm record.
 
 - **`disk_need_gib(rows, declared)`**: the p95 of `disk_gib` over the last 5 undisturbed runs that measured it, else
   the declared need: history replaces the pack's value once it has a measurement.

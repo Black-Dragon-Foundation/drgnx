@@ -37,6 +37,8 @@ snapshot, whatever you edit meanwhile.
   never reported) and one log per stage into `--out` (default `.claude/tmp/check/TAG/`). A stage's log is there as soon
   as the stage ends, so a red stage's log can be read while the others still run, or after you stop the check. It
   exits 0 when every stage passed, 1 when one failed and 75 when one had no result. `--detach` starts and returns.
+  The files a stage's `outputs` made (job-packs.md, "Stages that change the tree or make files") are copied to
+  `OUT/STAGE/` as soon as the stage ends, with its log.
 - `--wait` ends only with the check's own result. It never gives up on a clock: a hub that is busy (it makes an
   artifact, it freezes a tree) answers late, and the command waits for as long as the hub's watchdog holds the hub
   alive. If the hub goes away, the command ends with exit 75 (no result) and says so; the check is in the hub's store.
@@ -204,16 +206,18 @@ ratatoskr runner graph [--around NODE] [--depth N] [--at SECONDS]   # JSON: node
 ## Green
 
 ```
-ratatoskr jobs green WORKTREE|COMMIT [--run] [--tag T]
+ratatoskr jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T]
 ratatoskr jobs records prune
 ```
 
 `green` asks whether every unit of every stage in the project file's `[gate]` has a [pass record](job-packs.md#pass-records)
 at that tree, each within its `max-age`. It prints `MISSING stage unit` for each that does not and exits 0 (green), 1
 (something is missing) or 2 (it could not ask: no hub, no project file, no `[gate]`, or the tree's keys could not be
-built, for instance because no check of the gate has run at this tree yet: run the check). A stage that was never
-recorded is never assumed green. Give a worktree. `--run` runs only the stages with a missing record (a cached
-check). Green reads the same overlay as a check does (the `runners.jobs-overlay` setting), so it asks for the keys the
+built). A stage that was never recorded is never assumed green: if no gate check listed its units at this tree yet (a
+new tree), green prints `MISSING stage` for the whole stage and exits 1. Give a worktree. `--run` runs only the stages
+with a missing record (a cached check), the stages missing whole too, and returns at once. `--run --wait` follows that
+check to its end (its summary in `.claude/tmp/check/TAG/`), asks again and exits with that answer: 0 when the run made
+the tree green. `--wait` needs a worktree. Green reads the same overlay as a check does (the `runners.jobs-overlay` setting), so it asks for the keys the
 check wrote; a gate's check keeps its records to the gate's `max-age` as well, so a stage green finds too old runs again
 instead of being skipped on the record green will not take. A stage with `key-paths` (conformance's groups) is asked for
 its whole-tree record, which a green full run writes along with every unit's; an edit to one group's scenarios leaves

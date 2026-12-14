@@ -31,6 +31,7 @@ fn runners_list_shows_ping_skew_and_last_heard() {
                         within_ms: 12,
                     },
                     slow: None,
+                    watch: None,
                 },
                 100,
             );
@@ -45,6 +46,7 @@ fn runners_list_shows_ping_skew_and_last_heard() {
                     heard_at: 250,
                     ready_at_ms: None,
                     slow: None,
+                    watch: None,
                 })
             );
             // a log position is a frame of the runner too: it was heard
@@ -83,6 +85,7 @@ fn a_ready_carries_its_sample_time_to_the_list() {
                         within_ms: 12,
                     },
                     slow: None,
+                    watch: None,
                 },
                 100,
             );
@@ -133,6 +136,7 @@ fn a_slow_call_past_the_bound_is_one_warn_and_shown() {
                     age_ms,
                     call: 7,
                 }),
+                watch: None,
             };
             hello(&q, "r1", true, 100);
             q.on_link(clock(Some(5_000)), 100);
@@ -159,6 +163,51 @@ fn a_slow_call_past_the_bound_is_one_warn_and_shown() {
             );
             q.on_link(clock(None), 190);
             assert_eq!(link_of(&q, "r1").and_then(|l| l.slow), None);
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (hub isolation, item 19): a runner whose `serve` has no file watches says why in its pongs; the hub warns
+// once when it begins (two such pongs, one WARN), the link shows the reason, and shows none once a pong says none
+#[test]
+fn missing_file_watches_are_one_warn_and_shown() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            let log = q.core(|_| annall::daily::capture());
+            let clock = |watch: Option<&str>| LinkEvent::Clock {
+                runner: "r1".into(),
+                skew: health::Skew {
+                    ms: 0,
+                    within_ms: 5,
+                },
+                slow: None,
+                watch: watch.map(String::from),
+            };
+            hello(&q, "r1", true, 100);
+            q.on_link(clock(None), 100);
+            assert_eq!(link_of(&q, "r1").and_then(|l| l.watch), None);
+            q.on_link(clock(Some("inotify_init1: Too many open files")), 110);
+            q.on_link(clock(Some("inotify_init1: Too many open files")), 120);
+            let text = String::from_utf8_lossy(&saman::lock(&log)).to_string();
+            assert_eq!(
+                text.matches("file watches unavailable").count(),
+                1,
+                "{text}"
+            );
+            assert!(
+                text.contains("r1") && text.contains("Too many open files"),
+                "{text}"
+            );
+            assert_eq!(
+                link_of(&q, "r1").and_then(|l| l.watch).as_deref(),
+                Some("inotify_init1: Too many open files")
+            );
+            q.on_link(clock(None), 130);
+            assert_eq!(link_of(&q, "r1").and_then(|l| l.watch), None);
         })
     })
     .unwrap();

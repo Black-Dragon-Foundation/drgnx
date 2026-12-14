@@ -370,6 +370,14 @@ pub enum Frame {
         sampled_ms: u64,
     },
 
+    /// runner → hub, once: the headroom of its machine read has reached what its largest refused offer needed
+    /// (`refuse` with `no-room`), though no attempt of ours ended there (another process freed the memory). The hub then
+    /// offers the jobs it held off this runner for room again. Edge-triggered: one for each crossing.
+    Room {
+        #[serde(default)]
+        free_mib: i64,
+    },
+
     // ---- placement
     /// hub → runner: the job spec, its frozen input key and the hub's grant hint.
     Offer {
@@ -835,6 +843,8 @@ pub enum Frame {
     /// The answer to a `ping`: its AT and MS echoed, and NOW_MS the answerer's clock (ms) as it answered. The hub reads
     /// the runner's clock from it NTP-style: the runner's NOW_MS against the midpoint of its own send (MS) and receipt.
     /// SLOW: a runner's oldest blocking call in flight (serve frame loop design, item 5); none: no call runs.
+    /// WATCH: why the runner has no file watches (it looks at its attempts' folders every `TICK` instead of on the
+    /// OS's word); none: it has them. Never silent: `runner list` shows it.
     Pong {
         #[serde(default)]
         at: u64,
@@ -844,6 +854,8 @@ pub enum Frame {
         now_ms: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slow: Option<SlowCall>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        watch: Option<String>,
     },
     /// A clean end; an EOF without it is `link-lost`.
     Bye {

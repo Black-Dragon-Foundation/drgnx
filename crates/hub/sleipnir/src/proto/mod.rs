@@ -181,6 +181,11 @@ mod tests {
                 what: "podman images".into(),
                 bytes: 3 << 30,
             }],
+            quota_short: Some(forseti::disk::QuotaShort {
+                over: 9 << 30,
+                holder: "output:pool/p/private/author/sha256%3Aaa/target/o1".into(),
+                holder_bytes: 109 << 30,
+            }),
         }
     }
 
@@ -589,12 +594,14 @@ mod tests {
                 heavy_until: None,
                 max_job_mib: None,
             },
+            Frame::Room { free_mib: 22_060 },
             Frame::Ping { at: 7, ms: 7_001 },
             Frame::Pong {
                 at: 8,
                 ms: 8_001,
                 now_ms: 8_050,
                 slow: None,
+                watch: None,
             },
             Frame::Pong {
                 at: 9,
@@ -606,6 +613,7 @@ mod tests {
                     age_ms: 75_000,
                     call: 12,
                 }),
+                watch: Some("inotify_init1: Too many open files".into()),
             },
             Frame::Bye { why: "done".into() },
         ]

@@ -1184,22 +1184,43 @@ impl Store {
         while let Some((mut j, ev)) = todo.pop_front() {
             let (phase, fx) = transition::transition(&j, &ev, ctx)?;
             // the process facts are the job's data beside its phase, written by this one transition
-            let process = matches!(ev, Event::Launched(_) | Event::Exited(_));
+            let process = matches!(
+                ev,
+                Event::Launched(_) | Event::Exited(_) | Event::Lent { .. }
+            );
             if phase == j.phase && fx.is_empty() && !process {
                 continue;
             }
             match &ev {
                 Event::Launched(p) => j.proc = Some(p.clone()),
                 Event::Exited(code) => j.exit = *code,
+                // one fact of each attempt: a word of the same attempt again replaces it
+                Event::Lent { attempt, fact } => {
+                    j.lends.retain(|(n, _)| n != attempt);
+                    j.lends.push((*attempt, fact.clone()));
+                }
                 // the attempt's grant stays with the job, in the transaction that decides its next one
                 Event::Oom(run) if j.phase.ended().is_none() => j.oom_grants.push(run.grant),
                 // each eviction of its attempts is counted in the transaction that sends it back, or ends it
                 Event::Evicted(_) if j.phase.ended().is_none() => j.evictions += 1,
+                // a stalled attempt of an artifact's build that goes back to the queue is counted in the same
+                // transaction: a build runs once more for a stall, never again
+                Event::Verdict { verdict, .. }
+                    if phase.queued() && transition::stall_retry(&j, verdict) =>
+                {
+                    j.stalls += 1
+                }
                 _ => {}
             }
             let ended = phase.ended().cloned().filter(|_| j.phase.ended().is_none());
             if let Some(n) = attempt_of(&phase) {
                 j.attempt = n;
+            }
+            // an offer its runner refused with a wait was no start: the next placing takes the same number again
+            if matches!(ev, Event::Requeued(super::Requeue::Waited))
+                && let Some(n) = attempt_of(&j.phase)
+            {
+                j.attempt = j.attempt.min(n.saturating_sub(1));
             }
             // what a job placed here holds is the placing's, kept with its phase
             if let Event::Placed { room, .. } = &ev {

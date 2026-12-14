@@ -121,6 +121,8 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "keep-warm" => s.keep_warm = whole(v).map_err(at)? as usize,
             "keep-for" => s.keep_for_s = span_s(v).map_err(at)?,
             "probes" => s.probes = whole(v).map_err(at)? as u32,
+            "probe-margin" => s.probe_margin = number(v).map_err(at)?,
+            "probe-floor" => s.probe_floor_mib = whole(v).map_err(at)?,
             "heavy-share" => s.heavy_share_pct = percent(v).map_err(at)? as u64,
             "unit-mib" => s.unit_mib = whole(v).map_err(at)?.max(1),
             "settle" => s.settle_s = span_s(v).map_err(at)?,
@@ -195,7 +197,10 @@ mod tests {
         assert_eq!(user.keep_for_s, 7 * 86_400);
         assert_eq!(user.heavy_share_pct, 30);
         assert_eq!(user.oom_rerun, RerunMode::Once);
-        assert_eq!(user.probes, 1);
+        assert_eq!(
+            user.probes, 4,
+            "the default: an upper bound of the probes that fit"
+        );
         assert_eq!(user.triggers.psi_full.for_s, 20);
         let desk = for_machine(&v, "desktop").unwrap();
         assert_eq!(desk.probes, 2);

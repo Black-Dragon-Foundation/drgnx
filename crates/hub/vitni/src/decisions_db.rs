@@ -42,15 +42,15 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
 
 inventory::submit!(urdr::schema::Registered(&SCHEMA));
 
-/// Open (or make) `decisions.db` in HUB_DIR on its own store thread (0600, WAL, every commit synced: a user's decision),
-/// made or moved forward by its schema.
+/// Open (or make) `decisions.db` in HUB_DIR on its own store thread (0600, WAL, `synchronous=NORMAL`: a commit makes no
+/// flush, the store's sync thread does), made or moved forward by its schema.
 pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
     let path = hub_dir.join("decisions.db");
     let spec = urdr::StoreSpec {
         path: path.clone(),
         mode: urdr::Mode::ReadWrite {
             file_mode: 0o600,
-            synchronous_full: true,
+            synchronous_full: false,
         },
         schema: Some(&SCHEMA),
     };

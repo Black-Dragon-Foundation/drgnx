@@ -54,6 +54,7 @@ impl Refusal {
             && matches!(
                 self.reason,
                 WaitReason::NoRoom { .. }
+                    | WaitReason::LadderStop
                     | WaitReason::HeadProtection(_)
                     | WaitReason::IslandBusy
                     | WaitReason::DrainWaits
@@ -71,6 +72,9 @@ pub enum Requeue {
     RunnerLost,
     Preempted,
     Refused,
+    /// Its runner refused the offer with a wait (no room, a full probe slot, a disk pass): before any admission, so the
+    /// offer was no start and the job keeps its attempt number ([`super::store::Store::apply`]).
+    Waited,
     Moved,
     Evicted,
     /// The hub restarted while its launch here was starting, and no process of it lived: it never ran.
@@ -81,6 +85,10 @@ pub enum Requeue {
     /// Its runner's memory ladder evicted it ([`forseti::Verdict::Evicted`]): the machine was short of memory, not the job
     /// at fault. It runs again when the machine takes it; the jobs that need it go on waiting.
     Ladder,
+    /// The progress guard stopped its attempt as `stuck (stall)` (no new output, CPU or IO for the stall limit: a download
+    /// that stands still): an artifact build runs once more, as a peer that stalls once may not the second time
+    /// ([`super::transition::stall_retry`]).
+    Stalled,
 }
 
 /// Why a job is held before it may be placed.
@@ -417,6 +425,14 @@ pub struct Job {
     /// count, so a job never runs on after it.
     #[serde(default)]
     pub evictions: u32,
+    /// How many attempts the progress guard stopped as `stuck (stall)` and the job ran again for
+    /// ([`super::transition::stall_retry`]): a restart keeps the count, so the job is run once more at most.
+    #[serde(default)]
+    pub stalls: u32,
+    /// What each attempt's runner said it did for the job's outputs, by attempt number ([`Event::Lent`]): the fact `jobs why`
+    /// shows. Kept with the job, in the transaction of the attempt's end, so it outlives the attempt's own record.
+    #[serde(default)]
+    pub lends: Vec<(u32, serde_json::Value)>,
     pub attempt: u32,
     pub phase: Phase,
 }

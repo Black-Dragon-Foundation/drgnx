@@ -39,12 +39,15 @@ pub mod platform;
 #[cfg(test)]
 mod platform_tests;
 mod pump;
+mod room;
 mod sync_in;
 pub mod telemetry;
 mod telemetry_link;
 pub mod telemetry_nvml;
 pub mod telemetry_store;
 mod testfeed;
+#[cfg_attr(not(target_os = "linux"), path = "watch_none.rs")]
+mod watch;
 mod work;
 
 use crate::linux::jobexec;
@@ -78,6 +81,26 @@ pub const PING_EVERY: Duration = Duration::from_secs(10);
 pub const LINK_LOST_AFTER: Duration = Duration::from_secs(45);
 /// How often the loop looks at its attempts' logs and results between frames.
 const TICK: Duration = Duration::from_millis(100);
+/// The pump passes each test's `serve` started, by its runner folder: what a test of the loop counts (a pass that
+/// nothing asked for is a wake that no event paid for).
+#[cfg(test)]
+static PUMP_PASSES: std::sync::Mutex<BTreeMap<PathBuf, u64>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// One pump pass started for the `serve` of runner folder ROOT.
+#[cfg(test)]
+fn count_pass(root: &Path) {
+    *saman::lock(&PUMP_PASSES)
+        .entry(root.to_path_buf())
+        .or_default() += 1;
+}
+
+/// The pump passes of the `serve` of runner folder ROOT so far.
+#[cfg(test)]
+fn passes_of(root: &Path) -> u64 {
+    saman::lock(&PUMP_PASSES).get(root).copied().unwrap_or(0)
+}
+
 /// The slice root of every runner's jobs: `drgnx-runner.slice`, `drgnx-runner-work-<id>.slice`.
 pub const SLICE_ROOT: &str = "drgnx-runner";
 /// A unit's `RuntimeMaxSec` past the job's timeout: job-exec's own timeout writes the verdict first.
@@ -345,6 +368,9 @@ struct Live {
     tests: testfeed::Attempt,
     /// It has its result (a pump saw it, or `serve` wrote it): the owner reads this, never the folder.
     ended: bool,
+    /// What the pump reads of this attempt's memory when the folder says nothing: the offset sent, the offset the hub
+    /// holds, whether it started and how many keys wait ([`Serve::watch_sync`]). A change is a pass.
+    seen: (Option<u64>, u64, bool, usize),
 }
 
 /// The output-pool folders an attempt holds, and what they are released with.
@@ -406,6 +432,7 @@ impl Live {
             pool: None,
             tests: Default::default(),
             ended: false,
+            seen: (None, 0, false, 0),
         }
     }
 }
@@ -486,6 +513,12 @@ enum Event {
         step: u8,
         bytes: u64,
     },
+    /// The OS says these attempts' folders changed ([`watch`]): the pump reads exactly them.
+    Changed(Vec<calls::AttemptKey>),
+    /// The OS says these attempts' units' `cgroup.events` changed: the pump reads them and asks whether the unit is up.
+    UnitChanged(Vec<calls::AttemptKey>),
+    /// The link's writer took the queue back down to its mark ([`outbox::Backlog`]): the pump may make frames again.
+    Drained,
 }
 
 /// What the loop does after a frame.
@@ -553,6 +586,26 @@ pub struct Serve<W: Write + 'static> {
     last_ping: Instant,
     last_frame: Instant,
     last_units: Instant,
+    /// When the last pump pass started: where the OS reports no changes, a pass starts once a `TICK` at most ([`pump`]).
+    last_pump: Option<Instant>,
+    /// The watches of the live attempts' folders ([`watch`]); none until the loop has events, and none where the OS has
+    /// no file watch (`watch_off`).
+    watch: Option<watch::Watch>,
+    /// Why the OS gave no watch (the pump then looks every `TICK`): told to the hub in each `pong`, so a runner in this
+    /// state is shown, never silent. None: the watches work.
+    watch_off: Option<String>,
+    /// What the refused offers wait for ([`room`]), and the headroom (MiB) of the last machine read.
+    room: room::Room,
+    free_seen: i64,
+    /// The attempts the next pump pass takes: their folder changed ([`Event::Changed`]), or something the pass reads
+    /// changed, or the last pass left more to read.
+    dirty: BTreeSet<calls::AttemptKey>,
+    /// Of those, the attempts whose unit may have ended: the pass asks the platform whether it is up, and an attempt whose
+    /// unit is gone with no result gets one (`infra: killed`).
+    unit_dirty: BTreeSet<calls::AttemptKey>,
+    /// An attempt whose last pass left a test frame waiting for its one-a-second spacing, and when that pass ended: it is
+    /// taken again then (no event can say that a second has passed).
+    retest: BTreeMap<calls::AttemptKey, stund::Deadline>,
     /// The last cleanup (at start, at a job's end, or by the timer: [`CLEANUP_EVERY`]).
     last_cleanup: Instant,
     /// A cleanup pass runs on its thread now; and another was asked for meanwhile (it runs when this one ends).
@@ -561,6 +614,10 @@ pub struct Serve<W: Write + 'static> {
     /// Where a call or a thread of this `serve` tells the loop it ended; none (a `serve` driven by hand): such work runs
     /// where it is asked for.
     events: Option<mpsc::Sender<Event>>,
+    /// The link's queue ([`outbox::Backlog`]): a pump pass makes frames only while it is under its mark, and takes the
+    /// attempts it left in `dirty` when the writer tells the loop ([`Event::Drained`]) that it fell back. None (a `serve`
+    /// driven by hand, or over a writer that is no outbox): no wait.
+    backlog: Option<std::sync::Arc<outbox::Backlog>>,
     /// The images the attempts it started ran in (so present here), for `ready`.
     images: BTreeSet<String>,
     /// With `--watchdog`: the heartbeat as last written, and when.
@@ -681,10 +738,19 @@ impl<W: Write + 'static> Serve<W> {
             last_ping: now,
             last_frame: now,
             last_units: now,
+            last_pump: None,
+            watch: None,
+            watch_off: None,
+            room: Default::default(),
+            free_seen: 0,
+            dirty: BTreeSet::new(),
+            unit_dirty: BTreeSet::new(),
+            retest: BTreeMap::new(),
             last_cleanup: now,
             cleaning: false,
             clean_again: false,
             events: None,
+            backlog: None,
             images: BTreeSet::new(),
             heartbeat: Default::default(),
             heartbeat_written: None,
@@ -853,6 +919,7 @@ impl<W: Write + 'static> Serve<W> {
                     ms,
                     now_ms: now_ms(),
                     slow,
+                    watch: self.watch_off.clone(),
                 })
             }
             Frame::Bye { .. } => {
@@ -1144,7 +1211,8 @@ impl<W: Write + 'static> Serve<W> {
         self.io_tick(b2, &m, &s.units);
         // what makes a start warm here: the job's slot, and its image
         let images = self.images.iter().cloned().collect();
-        self.send(&Frame::Ready {
+        self.free_seen = b.mem_mib;
+        if self.send(&Frame::Ready {
             free_mib: b.mem_mib,
             mem_available_mib: m.mem_available_mib,
             free_cpu: b.cpu,
@@ -1154,7 +1222,21 @@ impl<W: Write + 'static> Serve<W> {
             images,
             on_battery: !m.on_ac,
             sampled_ms,
-        })
+        }) == Next::Stop
+        {
+            return Next::Stop;
+        }
+        // the headroom reached what a refused offer needs (no job of ours ended: a machine short for another reason
+        // says so here): told once, after the `ready` that carries the same read
+        // (and the ladder's stop ended, after offers it refused: the hub holds those off until it hears so)
+        let lifted = self.room.stop_lifted(self.stop_admitting);
+        match (self.room.crossed(b.mem_mib), lifted) {
+            (Some(free_mib), _) => self.send(&Frame::Room { free_mib }),
+            (None, true) => self.send(&Frame::Room {
+                free_mib: b.mem_mib,
+            }),
+            (None, false) => Next::Go,
+        }
     }
 
     /// Lets job ID go on after a pause.
@@ -2065,7 +2147,9 @@ impl<W: Write + 'static> Serve<W> {
                 return Next::Stop;
             }
         }
-        // the logs and ends ([`pump`]): an end sets off a cleanup, a disk event and a `ready`
+        self.watch_sync();
+        // the logs and ends ([`pump`]): an end sets off a cleanup, a disk event and a `ready`. CHECK_UNITS (the 2 s look)
+        // counts only where no watch can say a unit ended: a watched unit's `cgroup.events` is that word.
         if self.pump(b, check_units) == Next::Stop {
             return Next::Stop;
         }

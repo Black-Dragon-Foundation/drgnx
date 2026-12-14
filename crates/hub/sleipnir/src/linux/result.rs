@@ -71,7 +71,12 @@ pub struct ResultJson {
     pub grant: Grant,
     pub wall_s: f64,
     pub cpu_s: f64,
+    /// The job's peak non-reclaimable memory, MiB (`forseti::HistRow::mem_peak_mib` says what that is, on every OS).
     pub mem_peak_mib: u64,
+    /// The job slice's `memory.peak`, which counts the page cache too, MiB (0: none). For diagnosis only: sizing never
+    /// reads it.
+    #[serde(default)]
+    pub peak_with_cache_mib: u64,
     /// What the job read and wrote on disk, MiB (its cgroup's `io.stat`, over every device; rounded up); 0: not
     /// measured. The hub's history turns it into the job's expected MiB/s.
     #[serde(default)]
@@ -148,6 +153,7 @@ mod tests {
                 wall_s: 1.5,
                 cpu_s: 0.25,
                 mem_peak_mib: 300,
+                peak_with_cache_mib: 900,
                 io_mib: 12,
                 mem_overshoot_mib: None,
                 peaks: vec![],
@@ -171,6 +177,7 @@ mod tests {
                     "log",
                     "machine",
                     "mem_peak_mib",
+                    "peak_with_cache_mib",
                     "rows",
                     "verdict",
                     "wall_s"

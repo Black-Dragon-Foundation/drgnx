@@ -26,6 +26,8 @@
 //! can be set, `proxy_refusals` are the web policy's hard refusals judged in-process (a `refused: false` is a failure),
 //! `last_check` is the cached `browser/check` result (`browser::check`) and `age_warning` a downloaded browser more
 //! than 28 days old.
+//! `commands` is the user's command links (`{dir, on_path, path_line, links: [{name, link, state, what?, fix?}], warnings}`;
+//! docs/guide/update.md, "Your commands").
 //! `socket_dir.ok` is true when the directory is the user's own with mode 0700, and also while it does not exist yet
 //! (the hub makes it private at its first start); `mode` is then null.
 
@@ -241,6 +243,7 @@ pub fn report(
             &crate::search::engine_pick::nvidia_compute_caps(b),
         ),
         "packs": packs_section(b, env),
+        "commands": commands_section(b, env),
         "debug_adapters": debug_adapters_section(b, env),
         // the agent kit in your user files and in the folder doctor runs in (`ratatoskr agents setup`)
         "agents": crate::agents_kit::setup::report(
@@ -1084,12 +1087,51 @@ fn text(v: &Value, sandbox: &Check) -> String {
         out.push_str(&crate::search::tei_support::section_lines(&v["tei"]));
     }
     out.push_str(&watch_lines(&v["watch"]));
+    for l in v["commands"]["warnings"].as_array().into_iter().flatten() {
+        out.push_str(&format!("\n{}", t(l)));
+    }
     out.push_str(&pack_lines(&v["packs"]));
     out.push_str(&debug_adapter_lines(&v["debug_adapters"]));
     for l in v["agents"].as_array().into_iter().flatten() {
         out.push_str(&format!("\n{}", t(l)));
     }
     out
+}
+
+/// `commands`: the user's command links (`ratatoskr update` makes them, `crate::update::links`): `{dir, on_path,
+/// links: [{name, link, state: "ours"|"missing"|"foreign", what?, fix?}], warnings: [line]}`. `warnings` are the lines
+/// that need the user: a place that is not ours (with the one command that fixes it) and a folder that is not in `PATH`
+/// (with the line that adds it). Read only.
+fn commands_section(b: &saman::Blocking, env: &Env) -> Value {
+    use crate::update::links::{self, Place};
+    let r = links::inspect(b, env, &links::layout_of(env));
+    let rows: Vec<Value> = r
+        .commands
+        .iter()
+        .map(|c| {
+            let mut row = json!({"name": c.name, "link": c.link});
+            match &c.place {
+                Place::Ours => row["state"] = json!("ours"),
+                Place::Free => {
+                    row["state"] = json!("missing");
+                    row["fix"] = json!(c.fix());
+                }
+                Place::Foreign(what) => {
+                    row["state"] = json!("foreign");
+                    row["what"] = json!(what);
+                    row["fix"] = json!(c.fix());
+                }
+            }
+            row
+        })
+        .collect();
+    json!({
+        "dir": r.dir,
+        "on_path": r.dir.is_some() && r.path_line.is_none(),
+        "path_line": r.path_line,
+        "links": rows,
+        "warnings": r.warnings(),
+    })
 }
 
 /// `watch`: the inotify budget and the open projects' watches; a project that runs unwatched is named with why.
@@ -1472,6 +1514,68 @@ mod tests {
             let v = report(b, &env, Path::new("/b"), None, &working());
             assert_eq!(v["socket_dir"]["ok"], true);
             assert!(v["socket_dir"]["mode"].is_null());
+        })
+        .unwrap();
+    }
+
+    /// `commands` names a missing link, a foreign file and a bin folder that is not in `PATH`, each with its fix; it
+    /// reads only (the doctor makes no link).
+    #[test]
+    fn doctor_names_the_command_links_and_a_missing_path_entry() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let p = |s: &str| d.path().join(s).to_string_lossy().into_owned();
+            let env = Env::new(
+                &[
+                    ("DRGNX_DATA_DIR", &p("data")),
+                    (stig::HOME_VAR, &p("home")),
+                    ("PATH", "/usr/bin"),
+                ],
+                1000,
+            );
+            let layout = crate::update::links::layout_of(&env);
+            eitri::fs::create_dir_all(b, layout.version("v1").join("bin")).unwrap();
+            eitri::fs::write(b, layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
+            crate::update::swap::swap(b, &layout, "v1").unwrap();
+            let bin = d.path().join("home/.local/bin");
+            let c = commands_section(b, &env);
+            assert_eq!(c["links"][0]["state"], "missing", "{c}");
+            assert_eq!(c["on_path"], false);
+            let line = format!("export PATH=\"{}:$PATH\"", bin.display());
+            let said: Vec<&str> = c["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            assert!(said.iter().any(|w| w.contains(&line)), "{said:?}");
+            assert!(said.iter().any(|w| w.contains("ln -sfn")), "{said:?}");
+            assert!(!eitri::fs::present(b, bin.join("ratatoskr")), "read only");
+            // a file that is not ours is named foreign, with the fix
+            eitri::fs::create_dir_all(b, &bin).unwrap();
+            eitri::fs::write(b, bin.join("ratatoskr"), "mine").unwrap();
+            let c = commands_section(b, &env);
+            assert_eq!(c["links"][0]["state"], "foreign", "{c}");
+            assert!(
+                c["links"][0]["fix"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("ln -sfn")
+            );
+            // our link, and the folder in PATH: nothing to say
+            eitri::fs::remove_file(b, bin.join("ratatoskr")).unwrap();
+            crate::update::links::ensure(b, &env, &layout).unwrap();
+            let on = Env::new(
+                &[
+                    ("DRGNX_DATA_DIR", &p("data")),
+                    (stig::HOME_VAR, &p("home")),
+                    ("PATH", &bin.to_string_lossy()),
+                ],
+                1000,
+            );
+            let c = commands_section(b, &on);
+            assert_eq!(c["links"][0]["state"], "ours", "{c}");
+            assert_eq!(c["warnings"].as_array().unwrap().len(), 0, "{c}");
         })
         .unwrap();
     }

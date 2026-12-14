@@ -314,8 +314,14 @@ pub type Connect = Arc<dyn Fn(SocketAddr) -> Connecting + Send + Sync>;
 /// An upstream connection being opened.
 pub type Connecting = Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send>>;
 
+/// Connects with no Nagle delay: a multiplexed download's small writes (HTTP/2 and TLS records) must not wait for the
+/// peer's delayed ACK.
 fn tcp_connect(a: SocketAddr) -> Connecting {
-    Box::pin(TcpStream::connect(a))
+    Box::pin(async move {
+        let s = TcpStream::connect(a).await?;
+        s.set_nodelay(true)?;
+        Ok(s)
+    })
 }
 
 /// What every listener of one proxy shares.
@@ -1087,6 +1093,7 @@ mod tests {
     use tokio::net::UnixStream;
     use tokio::sync::oneshot;
 
+    mod socket;
     mod suffix;
 
     /// Stands for a public answer: the test connector sends it to a fixture on loopback, so nothing leaves the host.

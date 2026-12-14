@@ -159,7 +159,10 @@ after two minutes). A runner the hub has not heard since it started has no such 
 its free memory and CPU was read more than 2 s ago (a busy machine answers late), a second line says how old it is:
 `ready 7 s old`. When one of the runner's own calls (an admission, a start, a sync, a read of the machine) has run for
 60 s or more, a line names it: `serve's `start` (j1.1) runs for 75 s`. The hub's log gets one warning for each such
-call.
+call. When the runner's machine gives it no file watches (the limit of watches or of open files is used up), the
+runner looks at its jobs' folders every 100 ms, which costs CPU. A line says so: `file watches unavailable: REASON;
+pump falls back to a 100 ms look`, and the hub's log gets one warning. Raise `fs.inotify.max_user_watches` or
+`fs.inotify.max_user_instances` on that machine.
 
 ## Memory peaks
 

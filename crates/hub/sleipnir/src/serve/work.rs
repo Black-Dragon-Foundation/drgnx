@@ -34,17 +34,44 @@ pub(super) struct Ctx {
     pub bundle: String,
 }
 
-/// Our running attempts METAS (each started) as `forseti` counts them, with CURRENT their memory in use.
-pub(super) fn running_of(metas: &[Meta], current: impl Fn(&str) -> Option<u64>) -> Vec<RunningJob> {
+/// The peak a running attempt's job-exec told, MiB ([`jobexec::MEM_PEAK`] in the attempt's folder under ROOT); none: it told
+/// none yet (a job under its first step), or it is no Linux job.
+pub(super) fn peak_told(b: &saman::Blocking, root: &Path, m: &Meta) -> Option<u64> {
+    let dir = attempts::dir(root, &m.r.job, m.r.attempt);
+    eitri::read_string(
+        b,
+        Path::new(&dir.join(crate::linux::jobexec::MEM_PEAK)),
+        eitri::SMALL_FILE,
+    )
+    .ok()?
+    .trim()
+    .parse()
+    .ok()
+}
+
+/// Our running attempts METAS (each started) as `forseti` counts them, with CURRENT their memory in use and PEAK the
+/// peak of each so far. A probe reserved its whole ceiling at its start; its reservation then follows its peak
+/// ([`forseti::grant::probe_reserve`]): the memory it does not need frees the budget at every look, and the offer that
+/// waited on it is judged again.
+pub(super) fn running_of(
+    metas: &[Meta],
+    current: impl Fn(&str) -> Option<u64>,
+    peak: impl Fn(&Meta) -> Option<u64>,
+) -> Vec<RunningJob> {
     metas
         .iter()
         .filter_map(|m| {
             let started = m.started?;
+            let reserve_mib = if m.probe {
+                forseti::grant::probe_reserve(m.grant.reserve_mib, peak(m).unwrap_or(0), &m.follow)
+            } else {
+                m.grant.reserve_mib
+            };
             Some(RunningJob {
                 id: JobId(m.r.job.clone()),
                 priority: m.priority,
                 started,
-                reserve_mib: m.grant.reserve_mib,
+                reserve_mib,
                 current_mib: current(&m.r.job).unwrap_or(0),
                 cores: m.grant.cores,
                 expected: m.expected.unwrap_or_else(|| admit::unknown(&m.spec)),
@@ -104,7 +131,11 @@ impl Ctx {
             .platform
             .machine(b, now_s(), &self.limits)
             .map_err(|e| e.to_string());
-        let running = running_of(started, |id| self.platform.current_mib(b, id));
+        let running = running_of(
+            started,
+            |id| self.platform.current_mib(b, id),
+            |m| peak_told(b, &self.cfg.root, m),
+        );
         let candidates = near
             .into_iter()
             .filter_map(|(k, id, cap, max)| {
@@ -273,10 +304,17 @@ impl Ctx {
                 );
             }
         }
-        if !outputs::pooled(&meta.spec.derived, meta.spec.trust) {
+        if let Some(reason) = outputs::not_pooled(&meta.spec.derived, meta.spec.trust) {
+            self.record_lend(b, dir, meta, &outputs::Lend::NotPooled { reason });
             return None;
         }
-        let mut pool = self.pool(b)?;
+        let Some(mut pool) = self.pool(b) else {
+            let fact = outputs::Lend::Private {
+                reason: outputs::Private::PoolOpen,
+            };
+            self.record_lend(b, dir, meta, &fact);
+            return None;
+        };
         let wants: Vec<_> = meta
             .spec
             .derived
@@ -285,9 +323,11 @@ impl Ctx {
             .map(|d| (outputs::key_of(&meta.spec, d, &tree), d.clone()))
             .collect();
         let worktree = meta.spec.tree.display().to_string();
-        match pool.borrow_all(b, &wants, src, &worktree, &tree) {
+        let share = &meta.spec.derived.outputs_share;
+        match pool.borrow_all(b, &wants, src, (&worktree, &meta.spec.name, share), &tree) {
             Ok(leases) => {
                 note("the pool's hold file", outputs::write_hold(b, dir, &leases));
+                self.record_lend(b, dir, meta, &outputs::Lend::of(&leases));
                 Some(PoolLent {
                     leases,
                     worktree,
@@ -295,13 +335,34 @@ impl Ctx {
                 })
             }
             Err(e) => {
+                let reason = outputs::Private::of(&e);
                 annall::eline!(
-                    "sleipnir serve: {}: no pool folder ({e:?}): its outputs are folders of its own",
+                    "sleipnir serve: {}: no pool folder ({reason:?}: {e:?}): its outputs are folders of its own",
                     meta.r.job
                 );
+                self.record_lend(b, dir, meta, &outputs::Lend::Private { reason });
                 None
             }
         }
+    }
+
+    /// What the runner did for the attempt's outputs, kept in its folder (its restart story: the folder is the memory)
+    /// and logged with the attempt's folders, so a cold build always has its reason ([`outputs::Lend`]).
+    fn record_lend(&self, b: &saman::Blocking, dir: &Path, meta: &Meta, fact: &outputs::Lend) {
+        annall::eline!(
+            "sleipnir serve: {}.{}: outputs: {}",
+            meta.r.job,
+            meta.r.attempt,
+            serde_json::to_string(fact).unwrap_or_default()
+        );
+        note(
+            "the attempt's lend fact",
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&dir.join(outputs::LEND_FILE)),
+                AsRef::<[u8]>::as_ref(&serde_json::to_vec(fact).unwrap_or_default()),
+            ),
+        );
     }
 
     /// The attempt ended with RESULT: a pass or a red leaves its folders' manifests as built; any other end leaves them
@@ -312,10 +373,17 @@ impl Ctx {
         p: PoolLent,
         result: &serde_json::Value,
     ) {
+        let Some(mut pool) = self.pool(b) else { return };
+        // any other end keeps the folder as the job left it, its manifest unknown, and counts it used by its stage
         if !matches!(result["verdict"].as_str(), Some("Pass" | "Red")) {
+            for l in p.leases {
+                note(
+                    "the output pool",
+                    pool.release_unfinished(b, l, &p.worktree),
+                );
+            }
             return;
         }
-        let Some(mut pool) = self.pool(b) else { return };
         let cost = super::disk::job_cost(result);
         for l in p.leases {
             note(
@@ -411,6 +479,7 @@ impl Ctx {
             wall_s: 0.0,
             cpu_s: 0.0,
             mem_peak_mib: 0,
+            peak_with_cache_mib: 0,
             io_mib: 0,
             mem_overshoot_mib: None,
             peaks: vec![],

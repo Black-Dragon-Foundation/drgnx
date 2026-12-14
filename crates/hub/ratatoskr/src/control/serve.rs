@@ -563,7 +563,7 @@ impl Server {
                 .stall(format!("stall at unix {}\n{record}\n", wall_secs()));
             forced::end(b, &self.drains, restart, &self.log);
         }
-        if now.saturating_duration_since(begun) >= forced::STOP_WITHIN {
+        if self.stop.clock_forces() && now.saturating_duration_since(begun) >= forced::STOP_WITHIN {
             forced::end(b, &self.drains, restart, &self.log);
         }
     }

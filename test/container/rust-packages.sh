@@ -29,4 +29,8 @@ dnf "$@" --setopt=max_parallel_downloads=20 --setopt=fastestmirror=1 -y install 
   zsh fish mesa-vulkan-drivers vttest wayland-devel libxkbcommon-devel pixman-devel pkgconf-pkg-config \
   freetype-devel fontconfig-devel dejavu-sans-fonts dejavu-sans-mono-fonts dejavu-serif-fonts \
   google-noto-sans-cjk-fonts google-noto-color-emoji-fonts jetbrains-mono-fonts-all adwaita-sans-fonts adwaita-mono-fonts
+# The system font cache is made against the font folders as they are now: a folder that changed after the package's own
+# trigger ran (a later layer, a font file touched) makes fontconfig distrust the cache and write a user cache under HOME,
+# which the editor's tests (a gpu run, the dev profile) refuse as a write outside their folders.
+fc-cache -f
 if [ ! -d /var/cache/drgnx-build ]; then dnf clean all; fi

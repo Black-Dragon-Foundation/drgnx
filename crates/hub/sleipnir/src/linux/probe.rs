@@ -617,6 +617,13 @@ pub struct CgroupStat {
     pub current: u64,
     /// `memory.stat`'s `file`: page cache, which a job's "used" leaves out.
     pub file: u64,
+    /// `memory.stat`'s `anon`.
+    pub anon: u64,
+    /// `memory.stat`'s `kernel` (stacks, page tables, slab, …); where the kernel has no such line, what `memory.current`
+    /// holds beyond `file` and `anon`.
+    pub kernel: u64,
+    /// `memory.stat`'s `shmem` (tmpfs and shared memory: counted in `file`, but nothing reclaims it without swap).
+    pub shmem: u64,
     /// `memory.peak` (0 on a kernel without it).
     pub peak: u64,
     /// `memory.events`' `oom_kill`: processes the kernel killed for this cgroup's limit, here or below.
@@ -649,9 +656,19 @@ impl CgroupStat {
         };
         let events = read("memory.events").unwrap_or_default();
         let stat = read("memory.stat").unwrap_or_default();
+        let current = num(&read("memory.current")?);
+        let (file, anon) = (key(&stat, "file"), key(&stat, "anon"));
+        let kernel = if stat.lines().any(|l| l.starts_with("kernel ")) {
+            key(&stat, "kernel")
+        } else {
+            current.saturating_sub(file).saturating_sub(anon)
+        };
         Ok(CgroupStat {
-            current: num(&read("memory.current")?),
-            file: key(&stat, "file"),
+            current,
+            file,
+            anon,
+            kernel,
+            shmem: key(&stat, "shmem"),
             peak: read("memory.peak").map(|s| num(&s)).unwrap_or(0),
             oom_kill: key(&events, "oom_kill"),
             oom_group_kill: key(&events, "oom_group_kill"),
@@ -666,9 +683,16 @@ impl CgroupStat {
         })
     }
 
-    /// What the jobs use: `memory.current` without the page cache, in MiB.
+    /// What the job holds that the kernel cannot take back without hurting it: `anon + kernel + shmem`, bytes, never
+    /// the page cache. The one definition of a job's "used" memory (its history row's peak, the ladder's current use,
+    /// admission's held-beyond-use); `memory.current − file` would leave out `shmem`, which `file` holds.
+    pub fn used_bytes(&self) -> u64 {
+        self.anon + self.kernel + self.shmem
+    }
+
+    /// [`Self::used_bytes`] in MiB.
     pub fn used_mib(&self) -> u64 {
-        self.current.saturating_sub(self.file) / (1024 * 1024)
+        self.used_bytes() / (1024 * 1024)
     }
 }
 

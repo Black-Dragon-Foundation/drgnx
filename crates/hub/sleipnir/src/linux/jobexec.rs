@@ -225,9 +225,114 @@ fn read_log(b: &saman::Blocking, p: &Path) -> Vec<u8> {
     out
 }
 
+/// Whether the command was killed (exit 137 or SIGKILL) in a slice that had reached its `memory.max`: the kernel killed
+/// it for the slice's limit, whatever `memory.events` counted (a victim in a sub-cgroup that is not counted up, or a count
+/// that was not read). A slice that never reached its limit was killed by something else (systemd-oomd).
+fn at_its_cap(seen: &Seen, after: &CgroupStat) -> bool {
+    let killed = seen.exit_code == Some(128 + 9) || seen.signal == Some(9);
+    killed && after.limit > 0 && after.peak >= after.limit
+}
+
+/// The xattrs `systemd-oomd` sets on a cgroup it kills (its `oomd-util.c`): `user.oomd_ooms` counts the kills of that
+/// cgroup, `user.oomd_kill` the processes killed.
+const OOMD_XATTRS: [&str; 2] = ["user.oomd_ooms", "user.oomd_kill"];
+/// How deep under the job's slice [`oomd_marked`] looks (the slice, its service, the containers' scopes, theirs).
+const OOMD_DEPTH: u32 = 6;
+
+/// The number NAME holds on PATH (an xattr of ASCII digits); 0 when it is not set or cannot be read.
+fn xattr_count(_b: &saman::Blocking, path: &Path, name: &str) -> u64 {
+    let mut buf = [0u8; 32];
+    rustix::fs::getxattr(path, name, &mut buf)
+        .ok()
+        .and_then(|n| std::str::from_utf8(&buf[..n.min(buf.len())]).ok())
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Whether DIR (the job's cgroup) or a cgroup under it, down to DEPTH levels, holds one of oomd's xattrs as READ says
+/// ([`xattr_count`]): oomd marks the cgroup it kills, and a kill that no limit counted and no line says is oomd's by
+/// this mark. One look after the kill: no timer, no journal.
+fn oomd_marked(
+    b: &saman::Blocking,
+    dir: &Path,
+    depth: u32,
+    read: &dyn Fn(&Path, &str) -> u64,
+) -> bool {
+    if OOMD_XATTRS.iter().any(|n| read(dir, n) > 0) {
+        return true;
+    }
+    depth > 0
+        && eitri::fs::read_dir(b, dir).is_ok_and(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .any(|e| oomd_marked(b, &e.path(), depth - 1, read))
+        })
+}
+
+/// How long `podman events` may take to say what it has.
+const EVENTS_LIMIT: Duration = Duration::from_secs(10);
+
+/// Whether PODMAN's `kill` events for container NAME, as `--format '{{.Status}} {{.Name}}'` prints them, hold one:
+/// somebody ran `podman kill` (or its API) on the container. The event does not say which process; the reason says what
+/// is known.
+fn kill_event(events: &str, name: &str) -> Option<String> {
+    events
+        .lines()
+        .any(|l| l.split_whitespace().next() == Some("kill"))
+        .then(|| format!("podman kill of {name}"))
+}
+
+/// Who killed the job's container NAME while it ran (for the last SINCE of it), from PROGRAM's (`podman`) own events:
+/// none when there is no container, no `kill` event, or the events could not be read.
+fn who_killed(
+    b: &saman::Blocking,
+    program: &Path,
+    container: Option<&str>,
+    since: Duration,
+) -> Option<String> {
+    let name = container?;
+    let since = format!("{}s", since.as_secs() + 5);
+    let out = match super::run::limited(
+        b,
+        program,
+        &[
+            "events",
+            "--stream=false",
+            "--since",
+            &since,
+            "--filter",
+            &format!("container={name}"),
+            "--filter",
+            "event=kill",
+            "--format",
+            "{{.Status}} {{.Name}}",
+        ],
+        &[],
+        EVENTS_LIMIT,
+    ) {
+        Ok(o) if o.status.success() => o,
+        Ok(o) => {
+            annall::eline!(
+                "sleipnir job-exec: podman events: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            );
+            return None;
+        }
+        Err(e) => {
+            annall::eline!("sleipnir job-exec: podman events: {e}");
+            return None;
+        }
+    };
+    kill_event(&String::from_utf8_lossy(&out.stdout), name)
+}
+
 /// What the run saw, for the verdict.
 #[derive(Default)]
 struct Seen {
+    /// Who sent the SIGKILL that ended the command, when none of ours did ([`who_killed`]).
+    killer: Option<String>,
+    /// systemd-oomd's xattrs were on the job's cgroup after a SIGKILL ([`oomd_marked`]).
+    oomd_marked: bool,
     oom: bool,
     timed_out: bool,
     /// A kill reason appeared while the command ran (the scheduler, the disk watch): the job is stopped whole.
@@ -235,7 +340,20 @@ struct Seen {
     signal: Option<i32>,
     exit_code: Option<i32>,
     setup: Option<String>,
+    /// The most of the job's non-reclaimable memory ([`CgroupStat::used_bytes`]) any look at its slice found, bytes. The
+    /// one source of the row's peak: no cgroup file holds the peak of memory without the page cache (`memory.peak` counts
+    /// it, and a build's written files make it many GiB).
+    mem_peak: u64,
+    /// The peak the attempt's [`MEM_PEAK`] file says, bytes.
+    peak_told: u64,
 }
+
+/// The file in the attempt's folder that holds the job's peak so far, MiB (written when it grew by [`PEAK_STEP_BYTES`]):
+/// what `serve` reads for a probe's reservation, which follows the probe's peak.
+pub const MEM_PEAK: &str = "mem-peak";
+
+/// The growth of a job's peak that is told in [`MEM_PEAK`]: 64 MiB.
+const PEAK_STEP_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The job helper, running: dropping its stdin ends it.
 struct Helper {
@@ -434,12 +552,24 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                         break;
                     }
                 }
-                if slice
+                // this look at the slice (the loop's own, every TICK: no timer of its own) also feeds the job's peak
+                let looked = slice
                     .as_ref()
                     .ok()
-                    .and_then(|d| CgroupStat::read(b, d).ok())
-                    .is_some_and(|s| killed(&s))
-                {
+                    .and_then(|d| CgroupStat::read(b, d).ok());
+                if let Some(s) = &looked {
+                    seen.mem_peak = seen.mem_peak.max(s.used_bytes());
+                    // a peak that grew by a step is a fact `serve` reads: a probe's reservation follows it. A write on
+                    // a growth, never on a clock: a job that holds its memory writes nothing.
+                    if seen.mem_peak >= seen.peak_told.saturating_add(PEAK_STEP_BYTES) {
+                        seen.peak_told = seen.mem_peak;
+                        let mib = (seen.mem_peak / (1024 * 1024)).to_string();
+                        if let Err(e) = write_atomic(b, dir, MEM_PEAK, mib.as_bytes()) {
+                            annall::eline!("sleipnir job-exec: {MEM_PEAK}: {e}");
+                        }
+                    }
+                }
+                if looked.is_some_and(|s| killed(&s)) {
                     seen.oom = true;
                     break;
                 }
@@ -488,10 +618,34 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
         .ok()
         .and_then(|d| CgroupStat::read(b, d).ok())
         .unwrap_or_default();
-    seen.oom |= killed(&after);
+    seen.oom |= killed(&after) || at_its_cap(&seen, &after);
+    // a SIGKILL that no limit counted and nothing of ours sent: ask podman whether somebody killed the container
+    let sigkilled = seen.exit_code == Some(128 + 9) || seen.signal == Some(9);
+    if sigkilled
+        && !seen.oom
+        && !seen.stopped
+        && !seen.timed_out
+        && seen.setup.is_none()
+        && read_kill_reason(b, dir).is_none()
+    {
+        // oomd marks the cgroup it kills: its mark first, and the sender is asked for only when it is not oomd's
+        seen.oomd_marked =
+            slice_dir.is_some_and(|d| oomd_marked(b, d, OOMD_DEPTH, &|p, n| xattr_count(b, p, n)));
+        if !seen.oomd_marked {
+            seen.killer = who_killed(
+                b,
+                Path::new("podman"),
+                spec.helper.as_ref().and_then(|h| h.container.as_deref()),
+                t0.elapsed(),
+            );
+        }
+    }
     let stop_slice = seen.oom || seen.timed_out || seen.stopped;
     let mut result = judge_run(b, dir, spec, &seen, &before, &after, t0.elapsed());
     result.peaks = end_peaks(b, peaks);
+    // the per-process peaks are a lower bound that a short spike between two looks cannot escape
+    let biggest = result.peaks.iter().map(|p| p.peak_mib).max().unwrap_or(0);
+    result.mem_peak_mib = result.mem_peak_mib.max(biggest);
     // the stats command ran in the job's container after the job's own command; they never change the verdict
     result.cache = spec
         .cache_stats
@@ -651,6 +805,7 @@ fn judge_run(
         &text.unwrap_or_else(|| read_log(b, &spec.log)),
     );
     let reason = read_kill_reason(b, dir);
+    let oom = seen.oom || at_its_cap(seen, after);
     // a key that never came is the runner's failure, known from the helper's record, never from the exit code alone
     let key_missed = eitri::fs::present(b, dir.join(KEY_TIMEOUT));
     let ev = ExitEvidence {
@@ -661,8 +816,10 @@ fn judge_run(
             (None, None) if key_missed => Some(format!("infra: {}", infra::KEY_NOT_DELIVERED)),
             _ => None,
         },
-        oom_kill_grew: seen.oom,
+        oom_kill_grew: oom,
         oomd_line: None,
+        oomd_marked: seen.oomd_marked,
+        killer: seen.killer.clone(),
         signal: seen.signal,
         exit_code: seen.exit_code,
         timed_out: seen.timed_out,
@@ -711,7 +868,14 @@ fn judge_run(
         grant: spec.grant,
         wall_s: wall.as_secs_f64(),
         cpu_s: after.cpu_usec.saturating_sub(before.cpu_usec) as f64 / 1e6,
-        mem_peak_mib: after.peak / (1024 * 1024),
+        // a job the kernel killed at its limit held at least the limit: the looks every TICK miss a spike that reaches it
+        // between two of them, and a row that learned less would size the next run under the cap that killed this one
+        mem_peak_mib: seen.mem_peak.max(after.used_bytes()).max(if oom {
+            spec.grant.mem_cap_mib * 1024 * 1024
+        } else {
+            0
+        }) / (1024 * 1024),
+        peak_with_cache_mib: after.peak / (1024 * 1024),
         io_mib: after
             .io_bytes
             .saturating_sub(before.io_bytes)
@@ -821,6 +985,234 @@ mod tests {
             assert_eq!(r.step, None);
         })
         .unwrap();
+    }
+
+    /// [D] (proof run 10i: `cargo clippy` killed by its own slice at 4167 MiB, recorded `infra: oomd/killed` at 2052 MiB)
+    /// A command that ended 137 in a slice that had reached its `memory.max` was killed for that limit, whatever
+    /// `memory.events` counted: the verdict is `oom`, and its peak is the cap, not the lower figure the looks saw between
+    /// two ticks. A 137 in a slice that never reached its limit is still systemd-oomd's, and its peak is what was seen.
+    #[test]
+    fn a_kill_at_the_slices_limit_is_oom_with_the_cap_as_its_peak() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let log = d.path().join("a3f.1.log");
+            eitri::replace_file(b, std::path::Path::new(&log), "Checking foo\n".as_bytes())
+                .unwrap();
+            let mut s = spec(&log);
+            s.grant.mem_cap_mib = 4167;
+            let mib = 1024 * 1024;
+            let seen = Seen {
+                exit_code: Some(137),
+                mem_peak: 2052 * mib,
+                ..Default::default()
+            };
+            let at_cap = CgroupStat {
+                limit: 4167 * mib,
+                peak: 4167 * mib,
+                ..CgroupStat::default()
+            };
+            let judge = |after: &CgroupStat| {
+                judge_run(
+                    b,
+                    d.path(),
+                    &s,
+                    &seen,
+                    &CgroupStat::default(),
+                    after,
+                    Duration::from_secs(1),
+                )
+            };
+            let r = judge(&at_cap);
+            assert_eq!(r.verdict, Verdict::Oom);
+            assert_eq!(r.mem_peak_mib, 4167);
+            // the slice never reached its limit: the kill is not the limit's, and with no oomd line it is not oomd's
+            // either: it came from outside
+            let below = CgroupStat {
+                peak: 3000 * mib,
+                ..at_cap
+            };
+            let r = judge(&below);
+            assert_eq!(
+                r.verdict,
+                Verdict::Infra("killed from outside (sender unknown)".into())
+            );
+            assert_eq!(r.mem_peak_mib, 2052);
+            // a kill the slice counted (`memory.events`) is the cap too, with no limit read
+            let counted = Seen {
+                oom: true,
+                ..Default::default()
+            };
+            let r = judge_run(
+                b,
+                d.path(),
+                &s,
+                &counted,
+                &CgroupStat::default(),
+                &CgroupStat::default(),
+                Duration::from_secs(1),
+            );
+            assert_eq!((r.verdict, r.mem_peak_mib), (Verdict::Oom, 4167));
+        })
+        .unwrap();
+    }
+
+    /// A `podman` that prints OUT for any call and exits CODE, as a file in DIR.
+    fn fake_podman(b: &saman::Blocking, dir: &Path, out: &str, code: i32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("podman");
+        let body = format!("#!/bin/sh\nprintf '%s' '{out}'\nexit {code}\n");
+        eitri::replace_file(b, std::path::Path::new(&p), body.as_bytes()).unwrap();
+        eitri::fs::set_permissions(b, &p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    /// [D] (proof run 10j: the slot guard's `podman kill` of the job's container read as `infra: oomd/killed`) A command
+    /// that ended 137 with no limit counted and no reason of ours is a kill from outside. When `podman events` has a
+    /// `kill` event for the job's container, the reason names it; with no event, no container or events that cannot be
+    /// read, the sender is unknown. It is never oomd's.
+    #[test]
+    fn a_kill_from_outside_names_podmans_kill_event_or_says_the_sender_is_unknown() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let name = Some("bld-run-4f2a");
+            let any = Duration::from_secs(3);
+            let killed = fake_podman(b, d.path(), "kill bld-run-4f2a", 0);
+            assert_eq!(
+                who_killed(b, &killed, name, any).as_deref(),
+                Some("podman kill of bld-run-4f2a")
+            );
+            // no container, no event, a failed call: nobody is named
+            assert_eq!(who_killed(b, &killed, None, any), None);
+            let quiet = fake_podman(b, d.path(), "", 0);
+            assert_eq!(who_killed(b, &quiet, name, any), None);
+            let other = fake_podman(b, d.path(), "died bld-run-4f2a", 0);
+            assert_eq!(who_killed(b, &other, name, any), None);
+            let broken = fake_podman(b, d.path(), "kill bld-run-4f2a", 125);
+            assert_eq!(who_killed(b, &broken, name, any), None);
+            assert_eq!(
+                who_killed(b, &d.path().join("none"), name, any),
+                None,
+                "no podman at all"
+            );
+            // the verdict names what was found
+            let log = d.path().join("a3f.1.log");
+            eitri::replace_file(b, std::path::Path::new(&log), "Checking foo\n".as_bytes())
+                .unwrap();
+            let s = spec(&log);
+            let judge = |killer: Option<&str>| {
+                let seen = Seen {
+                    exit_code: Some(137),
+                    killer: killer.map(str::to_string),
+                    ..Default::default()
+                };
+                judge_run(
+                    b,
+                    d.path(),
+                    &s,
+                    &seen,
+                    &CgroupStat::default(),
+                    &CgroupStat::default(),
+                    Duration::from_secs(1),
+                )
+            };
+            assert_eq!(
+                judge(Some("podman kill of bld-run-4f2a")).infra.as_deref(),
+                Some("infra: killed from outside: podman kill of bld-run-4f2a")
+            );
+            assert_eq!(
+                judge(None).infra.as_deref(),
+                Some("infra: killed from outside (sender unknown)")
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] (the manager's review of item 23: oomd is detected, not left unnamed) systemd-oomd marks the cgroup it kills
+    /// with the xattrs `user.oomd_ooms` and `user.oomd_kill`. A mark on the job's cgroup or on one under it, to the depth
+    /// looked at, makes the kill oomd's, and its absence does not; the kernel's xattr is read as a count; the verdict of a
+    /// SIGKILL with the mark is `infra: oomd/killed`, whoever else is named.
+    #[test]
+    fn oomds_xattr_on_the_jobs_cgroup_makes_a_kill_oomds() {
+        use std::cell::RefCell;
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let deep = d.path().join("job.service/libpod-x.scope/payload");
+            eitri::fs::create_dir_all(b, &deep).unwrap();
+            let marked = RefCell::new(Vec::<(PathBuf, &str)>::new());
+            let read = |p: &Path, n: &str| -> u64 {
+                u64::from(marked.borrow().iter().any(|(m, name)| m == p && *name == n))
+            };
+            assert!(!oomd_marked(b, d.path(), OOMD_DEPTH, &read), "no mark");
+            // the mark is on the cgroup three levels down, by either name
+            for name in OOMD_XATTRS {
+                marked.borrow_mut().clear();
+                marked.borrow_mut().push((deep.clone(), name));
+                assert!(oomd_marked(b, d.path(), OOMD_DEPTH, &read), "{name}");
+                // too deep for the look
+                assert!(
+                    !oomd_marked(b, d.path(), 2, &read),
+                    "{name} below the depth"
+                );
+            }
+            // on the slice itself
+            marked.borrow_mut().clear();
+            marked
+                .borrow_mut()
+                .push((d.path().to_path_buf(), "user.oomd_kill"));
+            assert!(oomd_marked(b, d.path(), 0, &read));
+            // another xattr is nothing
+            marked
+                .borrow_mut()
+                .push((d.path().to_path_buf(), "user.other"));
+            marked.borrow_mut().remove(0);
+            assert!(!oomd_marked(b, d.path(), OOMD_DEPTH, &read));
+
+            // the file system's own xattr, read as a count (set here as oomd sets it)
+            let cg = d.path().join("job.service");
+            assert_eq!(xattr_count(b, &cg, "user.oomd_kill"), 0, "not set");
+            rustix::fs::setxattr(&cg, "user.oomd_kill", b"3", rustix::fs::XattrFlags::empty())
+                .expect("the temp folder's file system holds user xattrs");
+            assert_eq!(xattr_count(b, &cg, "user.oomd_kill"), 3);
+            assert!(oomd_marked(b, d.path(), OOMD_DEPTH, &|p, n| xattr_count(
+                b, p, n
+            )));
+
+            // the verdict: oomd's, with or without a sender found
+            let log = d.path().join("a3f.1.log");
+            eitri::replace_file(b, std::path::Path::new(&log), "Checking foo\n".as_bytes())
+                .unwrap();
+            let s = spec(&log);
+            for killer in [None, Some("podman kill of x".to_string())] {
+                let seen = Seen {
+                    exit_code: Some(137),
+                    oomd_marked: true,
+                    killer,
+                    ..Default::default()
+                };
+                let r = judge_run(
+                    b,
+                    d.path(),
+                    &s,
+                    &seen,
+                    &CgroupStat::default(),
+                    &CgroupStat::default(),
+                    Duration::from_secs(1),
+                );
+                assert_eq!(r.verdict, Verdict::Infra(infra::OOMD_KILLED.into()));
+            }
+        })
+        .unwrap();
+    }
+
+    /// [D] pure: only a `kill` status line is a kill event.
+    #[test]
+    fn only_a_kill_status_line_is_a_kill_event() {
+        assert_eq!(
+            kill_event("kill bld-run-1\n", "bld-run-1").as_deref(),
+            Some("podman kill of bld-run-1")
+        );
+        assert_eq!(kill_event("died bld-run-1\nkilled x\n", "bld-run-1"), None);
+        assert_eq!(kill_event("", "bld-run-1"), None);
     }
 
     /// [D] The helper's record of a key request that timed out makes the attempt `infra: key not delivered`, whatever
@@ -1032,6 +1424,89 @@ mod tests {
             // the spec round-trips through its file
             s.write(b, d.path()).unwrap();
             assert_eq!(JobExec::read(b, d.path()).unwrap(), s);
+        })
+        .unwrap();
+    }
+
+    const MIB: u64 = 1024 * 1024;
+
+    /// [D] pure (the runners' memory sizing of 2026-12-13: a build's written files made `memory.peak` 22 GiB): a job
+    /// whose cgroup shows a large page cache and a small anon peak is sized by the anon peak; `memory.peak` is kept as the
+    /// diagnosis figure and never sizes.
+    #[test]
+    fn a_builds_page_cache_is_not_its_peak() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let s = spec(&d.path().join("a3f.1.log"));
+            // the look in the middle of the job: 3 GiB of its own, 18 GiB of written files
+            let mid = CgroupStat {
+                anon: 2800 * MIB,
+                kernel: 200 * MIB,
+                file: 18 * 1024 * MIB,
+                current: 21 * 1024 * MIB,
+                peak: 22 * 1024 * MIB,
+                ..Default::default()
+            };
+            // the look at the end: the job's own memory is gone, its files are still cached
+            let after = CgroupStat {
+                anon: 10 * MIB,
+                file: 19 * 1024 * MIB,
+                current: 19 * 1024 * MIB + 10 * MIB,
+                peak: 22 * 1024 * MIB,
+                ..Default::default()
+            };
+            let seen = Seen {
+                exit_code: Some(0),
+                mem_peak: mid.used_bytes(),
+                ..Default::default()
+            };
+            let r = judge_run(
+                b,
+                d.path(),
+                &s,
+                &seen,
+                &CgroupStat::default(),
+                &after,
+                Duration::from_secs(1),
+            );
+            assert_eq!(r.mem_peak_mib, 3000, "the job's own peak");
+            assert_eq!(r.peak_with_cache_mib, 22 * 1024, "diagnosis only");
+        })
+        .unwrap();
+    }
+
+    /// [D] pure: what a job holds is `anon + kernel + shmem` of its cgroup, never its page cache; shared memory counts
+    /// although `memory.stat` puts it in `file`; a kernel that has no `kernel` line gives what `memory.current` holds
+    /// beyond `file` and `anon`.
+    #[test]
+    fn a_jobs_used_memory_is_anon_kernel_and_shmem() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let cg = d.path().join("cg");
+            eitri::fs::create_dir_all(b, &cg).unwrap();
+            let put = |f: &str, s: &str| {
+                eitri::replace_file(b, std::path::Path::new(&cg.join(f)), s.as_bytes()).unwrap()
+            };
+            put("memory.current", &format!("{}\n", 5000 * MIB));
+            put(
+                "memory.stat",
+                &format!(
+                    "anon {}\nfile {}\nshmem {}\nkernel {}\n",
+                    1000 * MIB,
+                    3500 * MIB,
+                    300 * MIB,
+                    400 * MIB
+                ),
+            );
+            let s = CgroupStat::read(b, &cg).unwrap();
+            assert_eq!(s.used_mib(), 1700, "{s:?}");
+            // no `kernel` line: current − file − anon
+            put(
+                "memory.stat",
+                &format!("anon {}\nfile {}\nshmem 0\n", 1000 * MIB, 3500 * MIB),
+            );
+            let s = CgroupStat::read(b, &cg).unwrap();
+            assert_eq!(s.used_mib(), 1500, "{s:?}");
         })
         .unwrap();
     }

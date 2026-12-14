@@ -30,7 +30,7 @@ pub struct Prediction {
 /// ROW as a warm prediction: a row predicted warm that ran to a pass, a red, a timeout or an `oom`, or was censored.
 /// A hit has a peak at or under the warm figure and is not censored. An eviction under the reservation is none.
 pub(crate) fn prediction_of(r: &HistRow) -> Option<Prediction> {
-    if r.sz.predicted != Some(Predicted::Warm) {
+    if r.sz.predicted != Some(Predicted::Warm) || r.sz.mem_basis < crate::history::MEM_BASIS {
         return None;
     }
     let ran = matches!(

@@ -392,9 +392,11 @@ pub fn listen(addr: SocketAddr) -> io::Result<TcpListener> {
     sock.listen(BACKLOG)
 }
 
-/// Accepts one connection and gives it [`SOCKET_BUFFER`] send and receive buffers.
+/// Accepts one connection and gives it [`SOCKET_BUFFER`] send and receive buffers, and no Nagle delay: the channel's
+/// frames are the batching, and a small write held for the job's delayed ACK stalls a multiplexed download.
 pub async fn accept(listener: &TcpListener) -> io::Result<(TcpStream, SocketAddr)> {
     let (sock, peer) = listener.accept().await?;
+    sock.set_nodelay(true)?;
     for opt in [libc::SO_RCVBUF, libc::SO_SNDBUF] {
         setsockopt(sock.as_raw_fd(), libc::SOL_SOCKET, opt, &SOCKET_BUFFER)?;
     }
