@@ -1239,7 +1239,7 @@ fn a_rebuild_under_the_same_id_has_no_old_end() {
                 let c = crate::runners::artifact::CopyId {
                     project: "p".into(),
                     key: k,
-                    variant: forseti::artifact::Variant::Author,
+                    variant: forseti::artifact::Variant::Any,
                     machine: LOCAL.into(),
                 };
                 astore::copy(&st.store, &c).map(|c| c.name())
