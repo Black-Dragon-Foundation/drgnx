@@ -450,10 +450,21 @@ fn state(stages: &[(&str, &str, Option<&str>)]) -> CheckState {
                 rc: rc.map(String::from),
                 log: None,
                 outputs: None,
+                needs_user: vec![],
             })
             .collect(),
         ended: None,
     }
+}
+
+/// A stage of STATE that waits for the user: its allow command is COMMAND.
+fn needing(mut s: CheckState, stage: &str, command: &str) -> CheckState {
+    let st = s.stages.iter_mut().find(|x| x.stage == stage).unwrap();
+    st.needs_user = vec![runstav::methods::runners::NeedsUser::Allow {
+        entry: "net crates.io:443".into(),
+        command: command.into(),
+    }];
+    s
 }
 
 /// [D] (the flip: a stage that makes files reaches the caller's OUT; the write-back stages `scenes` and `xtask-bin` are
@@ -785,6 +796,57 @@ fn a_followed_check_follows_the_same_check_across_a_hub_restart() {
         // the check is the same one: its state is asked again by its id, after a new subscription
         let subs = hub.log.iter().filter(|m| *m == "bus/subscribe").count();
         assert_eq!(subs, 2, "{:?}", hub.log);
+    })
+    .unwrap();
+}
+
+/// [D] (the install proof, 2026-12-14: `jobs check --wait` waited 55 minutes for a `jobs allow` nobody was told of) a
+/// followed check ends, exit 1, once every stage left waits only on the user: the summary names each stage and its command
+#[test]
+fn a_followed_check_ends_when_every_stage_left_waits_only_on_the_user() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let command = "drgnx jobs allow p net crates.io:443";
+        let mut waiting = state(&[
+            ("fmt", "pass", Some("0")),
+            ("nextest", "queued: held", None),
+        ]);
+        waiting.stages[0].rc = Some("0".into());
+        waiting.done = false;
+        let waiting = needing(waiting, "nextest", command);
+        // the same state for good: only a follow that ends by itself comes back (the hub goes away after 6 calls)
+        let mut hub = FakeHub::new([waiting].into(), 6);
+        let out = d.path().join("out");
+        let got = follow_check(b, &mut hub, &started(), "t", &out);
+        assert_eq!(got.unwrap(), 1);
+        let summary =
+            String::from_utf8(eitri::fs::read(b, out.join("summary.txt")).unwrap()).unwrap();
+        assert!(summary.contains("nextest"), "{summary}");
+        assert!(summary.contains(command), "{summary}");
+    })
+    .unwrap();
+}
+
+/// [D] a check with one stage that waits on the user and another that runs goes on: the running one may end it
+#[test]
+fn a_followed_check_goes_on_while_a_stage_runs_though_another_needs_the_user() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut both = state(&[
+            ("fmt", "running on desktop", None),
+            ("nextest", "queued: held", None),
+        ]);
+        both.done = false;
+        let both = needing(both, "nextest", "drgnx jobs allow p net crates.io:443");
+        let mut states: std::collections::VecDeque<CheckState> =
+            std::iter::repeat_n(both, 3).collect();
+        states.push_back(state(&[
+            ("fmt", "pass", Some("0")),
+            ("nextest", "pass", Some("0")),
+        ]));
+        let mut hub = FakeHub::new(states, usize::MAX);
+        let got = follow_check(b, &mut hub, &started(), "t", &d.path().join("out"));
+        assert_eq!(got.unwrap(), 0);
     })
     .unwrap();
 }

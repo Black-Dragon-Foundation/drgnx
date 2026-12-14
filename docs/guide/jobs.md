@@ -39,7 +39,10 @@ snapshot, whatever you edit meanwhile.
   exits 0 when every stage passed, 1 when one failed and 75 when one had no result. `--detach` starts and returns.
   The files a stage's `outputs` made (job-packs.md, "Stages that change the tree or make files") are copied to
   `OUT/STAGE/` as soon as the stage ends, with its log.
-- `--wait` ends only with the check's own result. It never gives up on a clock: a hub that is busy (it makes an
+- `--wait` ends with the check's own result, or with exit 1 when every stage left waits for you alone (a `jobs allow` the
+  project lacks, or a machine that refuses until you act): it prints each stage with the command that ends the wait, and
+  writes the same lines to `summary.txt`. A stage held for an input whose build waits for you counts too, and its wait
+  text (`jobs why`) names the build and the command. Run the command, then run `jobs check` again. It never gives up on a clock: a hub that is busy (it makes an
   artifact, it freezes a tree) answers late, and the command waits for as long as the hub's watchdog holds the hub
   alive. If the hub goes away, the command ends with exit 75 (no result) and says so; the check is in the hub's store.
   `ratatoskr jobs checks` shows where it stands. Run the same `jobs check` command again, without `--fresh`, to wait for

@@ -1802,7 +1802,7 @@ mod tests {
             let (plan, short) = crate::sync::guard::plan_pass_noted(&reg, &pol, &pass, &pins);
             let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
             assert!(!planned.contains(&alive_id.as_str()), "{plan:?}");
-            assert_eq!(short.and_then(|s| s.holder).map(|h| h.0), Some(alive_id));
+            assert_eq!(short.and_then(|s| s.holder).map(|h| h.id), Some(alive_id));
         })
         .unwrap();
     }

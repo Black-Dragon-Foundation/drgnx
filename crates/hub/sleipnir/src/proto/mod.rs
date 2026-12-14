@@ -185,6 +185,7 @@ mod tests {
                 over: 9 << 30,
                 holder: "output:pool/p/private/author/sha256%3Aaa/target/o1".into(),
                 holder_bytes: 109 << 30,
+                held_by: forseti::disk::plan::HeldBy::NewestOfStage,
             }),
         }
     }

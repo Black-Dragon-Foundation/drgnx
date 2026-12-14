@@ -123,7 +123,12 @@ fn why(w: u8) -> Why {
             ),
             refusal("local", WaitReason::Pinned("local".into()), Class::Never),
         ]),
-        _ => Why::Card(WaitReason::NotAllowed("drgnx jobs allow p image x".into())),
+        _ => Why::Card(WaitReason::NotAllowed(vec![forseti::AllowNeed {
+            project: "p".into(),
+            class: "image".into(),
+            value: "x".into(),
+            text: "drgnx jobs allow p image x".into(),
+        }])),
     }
 }
 

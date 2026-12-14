@@ -294,7 +294,7 @@ pub fn reclaim_plan(
             e.item.kind != ItemKind::Unknown
                 && k.style != forseti::disk::policy::Style::Never
                 && now.saturating_sub(e.item.last_used) >= k.min_age_s
-                && ![&pins.active, &pins.queued, &pins.user]
+                && ![&pins.active, &pins.queued, &pins.newest, &pins.user]
                     .iter()
                     .any(|set| forseti::disk::names(set, &e.item.id))
         })
@@ -1016,7 +1016,7 @@ impl Ctx {
         // any other item)
         let items = reg.items();
         let pool = outputs::pool_folders(b2, root, items.iter().map(|i| i.id.as_str()), &pins);
-        pins.queued.extend(pool.kept);
+        pins.newest.extend(pool.kept);
         pins.dead.extend(pool.dead);
         // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one, the
         // newest older one) is never taken, not even at the stop floor
@@ -1336,16 +1336,21 @@ impl<W: Write + 'static> Serve<W> {
         let holder = |s: &Option<fplan::Shortfall>| {
             s.as_ref()
                 .and_then(|s| s.holder.as_ref())
-                .map(|(id, _)| id.clone())
+                .map(|h| h.id.clone())
         };
         let told = holder(&self.disk.short) == holder(&short) && self.disk.short.is_some();
         if let Some(s) = &short
             && !told
         {
-            let (name, bytes) = s.holder.clone().unwrap_or_default();
+            let (name, bytes, why) = s
+                .holder
+                .as_ref()
+                .map_or((String::new(), 0, "nothing holds one"), |h| {
+                    (h.id.clone(), h.bytes, h.by.words())
+                });
             annall::eline!(
                 "sleipnir serve: the disk guard cannot get under the quota: {:.1} GB stay over it although everything that may \
-                 go would go; it removed nothing for it. The biggest item that stays is {name} ({:.1} GB, held by a job or a pin)",
+                 go would go; it removed nothing for it. The biggest item that stays is {name} ({:.1} GB; {why})",
                 s.over as f64 / 1e9,
                 bytes as f64 / 1e9
             );
@@ -1502,8 +1507,9 @@ impl<W: Write + 'static> Serve<W> {
             foreign,
             quota_short: self.disk.short.as_ref().map(|s| forseti::disk::QuotaShort {
                 over: s.over,
-                holder: s.holder.as_ref().map(|h| h.0.clone()).unwrap_or_default(),
-                holder_bytes: s.holder.as_ref().map_or(0, |h| h.1),
+                holder: s.holder.as_ref().map(|h| h.id.clone()).unwrap_or_default(),
+                holder_bytes: s.holder.as_ref().map_or(0, |h| h.bytes),
+                held_by: s.holder.as_ref().map(|h| h.by).unwrap_or_default(),
             }),
         };
         self.disk.reported = now;

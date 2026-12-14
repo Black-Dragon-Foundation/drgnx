@@ -488,7 +488,12 @@ fn full() -> super::phase::Refusal {
 #[test]
 fn a_card_waits_without_a_deadline() {
     let j = job("xn", &[]);
-    let card = WaitReason::NotAllowed("drgnx jobs allow p image sha256:aa".into());
+    let card = WaitReason::NotAllowed(vec![forseti::AllowNeed {
+        project: "p".into(),
+        class: "image".into(),
+        value: "sha256:aa".into(),
+        text: "drgnx jobs allow p image sha256:aa".into(),
+    }]);
     let (p, _) = transition(&j, &Event::Waits(Why::Card(card)), &ctx(101)).unwrap();
     assert!(matches!(p, Phase::Ready { deadline: None, .. }), "{p:?}");
     let waiting = super::phase::Job { phase: p, ..j };

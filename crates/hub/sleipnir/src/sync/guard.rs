@@ -78,7 +78,7 @@ pub fn plan_pass_noted(
             && i.budget_bytes
                 .is_some_and(|b| i.bytes > b.saturating_mul(2));
         let young = pass.now.saturating_sub(i.last_used) < policy.kind(i.kind).min_age_s;
-        let pinned = [&pins.active, &pins.queued, &pins.user]
+        let pinned = [&pins.active, &pins.queued, &pins.newest, &pins.user]
             .iter()
             .any(|set| names(set, &i.id));
         if twice_over && !young && !pinned && !out.iter().any(|x| x.id == i.id) {
@@ -1525,10 +1525,11 @@ mod tests {
             let short = short.expect("the shortfall is told");
             assert_eq!(
                 short.holder,
-                Some((
-                    "output:pool/p/private/author/sha256%3Aold/target/o1".to_string(),
-                    109 * GB
-                ))
+                Some(forseti::disk::plan::Holder {
+                    id: "output:pool/p/private/author/sha256%3Aold/target/o1".to_string(),
+                    bytes: 109 * GB,
+                    by: forseti::disk::plan::HeldBy::QueuedJob,
+                })
             );
             // the pool folder not a pin (dead): it goes first and alone
             let pins = plan_pins(

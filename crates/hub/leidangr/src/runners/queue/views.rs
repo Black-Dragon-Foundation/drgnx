@@ -203,6 +203,7 @@ impl Queue {
     pub(super) fn check_state_from(
         &self,
         b: &saman::Blocking,
+        st: &Core,
         jobs: &BTreeMap<String, jb::store::Entry>,
         check: &str,
         found: Option<jb::check::CheckView>,
@@ -238,6 +239,7 @@ impl Queue {
                     rc: Some(super::check::rc_text(s.verdict, None)),
                     log: s.log.clone().or_else(|| self.job_log(b, &s.job)),
                     outputs: self.job_outputs(b, &s.job),
+                    needs_user: vec![],
                 })
                 .collect(),
             ended: Some(e.clone()),
@@ -261,6 +263,7 @@ impl Queue {
                         // an ended stage's log is readable while the check goes on (`--out` copies it at once)
                         log: row.log,
                         outputs: self.job_outputs(b, &s.job),
+                        needs_user: vec![],
                     };
                 }
                 let state = match live(&s.job) {
@@ -282,6 +285,7 @@ impl Queue {
                     rc: None,
                     log: None,
                     outputs: None,
+                    needs_user: self.needs_user_in(st, &s.job),
                 }
             })
             .collect();
@@ -896,10 +900,11 @@ impl Queue {
                 // a quota that nothing may be removed for: the pass took nothing, and what holds the rest
                 if let Some(q) = &d.quota_short {
                     notes.push(format!(
-                        "the owner's quota is not met ({:.1} GB over) and nothing was removed for it: {} ({:.1} GB) is held by a job or a pin",
+                        "the owner's quota is not met ({:.1} GB over) and nothing was removed for it: {} ({:.1} GB) stays: {}",
                         q.over as f64 / 1e9,
                         q.holder,
-                        q.holder_bytes as f64 / 1e9
+                        q.holder_bytes as f64 / 1e9,
+                        q.held_by.words()
                     ));
                 }
             }

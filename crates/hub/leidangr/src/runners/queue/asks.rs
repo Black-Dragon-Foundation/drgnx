@@ -42,7 +42,7 @@ impl Queue {
         let found = jb::answered(later).await?;
         // the stages' log files are looked for on the owner thread, which holds the token
         let name = check.to_string();
-        self.ask_owner(move |b, q, _| q.check_state_from(b, &jobs, &name, found))
+        self.ask_owner(move |b, q, st| q.check_state_from(b, st, &jobs, &name, found))
             .await
     }
 

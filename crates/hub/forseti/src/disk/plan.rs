@@ -71,6 +71,52 @@ pub struct PlanPins {
     /// Items that nothing can use again (a pool folder of a toolchain that was superseded): every step takes them before
     /// any other item, whatever their value. A pin still holds them.
     pub dead: BTreeSet<String>,
+    /// The newest pool folder of each stage: what the next queued job of the stage borrows. It yields as a queued job's pin
+    /// does (only to the stop floor), and a [`Shortfall`] names it as such.
+    pub newest: BTreeSet<String>,
+}
+
+/// Why an item stays when the quota can't be met: what holds it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HeldBy {
+    /// A running job uses it.
+    #[default]
+    Running,
+    /// A queued job will need it.
+    QueuedJob,
+    /// It is the newest pool folder of its stage: the next job of the stage borrows it.
+    NewestOfStage,
+    /// The user pinned it.
+    UserPin,
+    /// It was used within its kind's `min-age`.
+    Young,
+    /// It is the blob store, which goes by its sweep only.
+    BlobStore,
+}
+
+impl HeldBy {
+    /// The reason in words.
+    pub fn words(self) -> &'static str {
+        match self {
+            HeldBy::Running => "a running job uses it",
+            HeldBy::QueuedJob => "a queued job needs it",
+            HeldBy::NewestOfStage => {
+                "it is the newest folder of its stage, kept for the stage's next job"
+            }
+            HeldBy::UserPin => "you pinned it",
+            HeldBy::Young => "it was used within its min-age",
+            HeldBy::BlobStore => "the blob store goes by its sweep only",
+        }
+    }
+}
+
+/// The biggest item that stays over an unmet quota: its id, its size and what holds it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holder {
+    pub id: String,
+    pub bytes: u64,
+    pub by: HeldBy,
 }
 
 /// Why an item goes.
@@ -140,7 +186,7 @@ pub struct Pass {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shortfall {
     pub over: u64,
-    pub holder: Option<(String, u64)>,
+    pub holder: Option<Holder>,
 }
 
 /// The plan of one pass over ITEMS: the removals in order, at most `max_removals` of them.
@@ -178,7 +224,7 @@ pub fn plan_noted(
         run.step1(&cands);
     }
     if let Some(quota) = p.quota {
-        run.step2(&cands, quota, items);
+        run.step2(&cands, quota, items, pins);
     }
     if starts_below_f_low {
         run.step3(&cands);
@@ -280,7 +326,8 @@ impl<'a> Cand<'a> {
             per_gb: value(e, now, &k, ratio).per_gb,
             expected: ratios.expected(e.item.kind, e.item.bytes),
             user: names(&pins.user, &e.item.id),
-            queued: names(&pins.queued, &e.item.id),
+            // the newest pool folder of a stage yields as a queued job's pin does
+            queued: names(&pins.queued, &e.item.id) || names(&pins.newest, &e.item.id),
             dead: names(&pins.dead, &e.item.id),
             young: age < k.min_age_s,
             newest: newest.contains(e.item.id.as_str()),
@@ -305,6 +352,28 @@ impl<'a> Cand<'a> {
     /// May go by steps 3 to 6: no pin, not `never`, not used within its `min-age`.
     fn steady(&self) -> bool {
         !self.user && !self.queued && !self.never() && !self.young
+    }
+}
+
+/// What holds item E out of step 2, from the pins and the candidates: the order is the plan's own (a running job's use
+/// first, then the user's pin, the newest folder of its stage, a queued job's pin, the blob store, its `min-age`). An item
+/// that none of these holds is not in the plan's way: it never reaches here.
+fn held_by(e: &Entry, pins: &PlanPins, cands: &[Cand]) -> HeldBy {
+    let id = &e.item.id;
+    if names(&pins.active, id) {
+        HeldBy::Running
+    } else if names(&pins.user, id) {
+        HeldBy::UserPin
+    } else if names(&pins.newest, id) {
+        HeldBy::NewestOfStage
+    } else if names(&pins.queued, id) {
+        HeldBy::QueuedJob
+    } else if e.item.kind == ItemKind::Blobs {
+        HeldBy::BlobStore
+    } else if cands.iter().any(|c| c.id() == id && c.young) {
+        HeldBy::Young
+    } else {
+        HeldBy::Running
     }
 }
 
@@ -538,7 +607,7 @@ impl<'p> Run<'p> {
     /// Step 2: over the owner's quota: everything not active or pinned, `never` last. A queued job's pin goes only at
     /// step 1, a user's pin never. A quota that all of these together cannot meet takes nothing (a [`Shortfall`] says
     /// so): what a pass removes for a quota it cannot meet is lost for nothing, and the next job needs it.
-    fn step2(&mut self, cands: &[Cand], quota: u64, items: &[Entry]) {
+    fn step2(&mut self, cands: &[Cand], quota: u64, items: &[Entry], pins: &PlanPins) {
         let mut list: Vec<&Cand> = cands
             .iter()
             .filter(|c| !c.young && !c.user && !c.queued && self.open(c))
@@ -557,7 +626,11 @@ impl<'p> Run<'p> {
                         .cmp(&b.item.bytes)
                         .then_with(|| b.item.id.cmp(&a.item.id))
                 })
-                .map(|e| (e.item.id.clone(), e.item.bytes));
+                .map(|e| Holder {
+                    id: e.item.id.clone(),
+                    bytes: e.item.bytes,
+                    by: held_by(e, pins, cands),
+                });
             self.short = Some(Shortfall {
                 over: over - removable,
                 holder,

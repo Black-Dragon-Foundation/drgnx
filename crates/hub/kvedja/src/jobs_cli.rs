@@ -1391,6 +1391,8 @@ fn follow_check(
     // the stages whose logs are in OUT already
     let mut logs_written: Vec<String> = vec![];
     follow_jobs(hub)?;
+    // the lines of a follow that ended because what is left waits for the user
+    let mut user_lines: Vec<String> = vec![];
     let state: CheckState = loop {
         let answer = match hub.call("jobs/check-state", json!({"check": started.check})) {
             Ok(a) => a,
@@ -1466,6 +1468,14 @@ fn follow_check(
         if s.done {
             break s;
         }
+        // what is left waits for the user alone: no event of the hub ends it, so the follow ends here, saying what ends it
+        if let Some(lines) = waits_on_user(&s) {
+            for l in &lines {
+                say(l);
+            }
+            user_lines = lines;
+            break s;
+        }
         if let Err(e) = hub.changed() {
             resume(hub, e)?;
         }
@@ -1478,11 +1488,47 @@ fn follow_check(
             eitri::fs::write(b, out.join(format!("{}.log", st.stage)), bytes)?;
         }
     }
-    let (summary, code) = summary_of(&state);
+    let (mut summary, mut code) = summary_of(&state);
+    if !user_lines.is_empty() {
+        for l in &user_lines {
+            summary.push_str(&format!("{l}\n"));
+        }
+        code = 1;
+    }
     eitri::fs::write(b, out.join("summary.txt"), &summary)?;
     annall::out_text(&summary);
     say(&format!("check {tag}: {}", out.display()));
     Ok(code)
+}
+
+/// What a check that is not done waits for, when it waits for the user alone: each stage not ended has one thing or more
+/// that only the user ends (the hub's `needs_user`), with the command. None while a stage runs or waits for anything else:
+/// it may still end the wait.
+fn waits_on_user(s: &CheckState) -> Option<Vec<String>> {
+    use runstav::methods::runners::{NeedsUser, StageState};
+    let open: Vec<&StageState> = s.stages.iter().filter(|st| st.rc.is_none()).collect();
+    if open.is_empty() || open.iter().any(|st| st.needs_user.is_empty()) {
+        return None;
+    }
+    Some(
+        open.iter()
+            .flat_map(|st| {
+                st.needs_user.iter().map(move |n| match n {
+                    NeedsUser::Allow { entry, command } => {
+                        format!(
+                            "{}: waits for you ({entry} is not allowed): {command}",
+                            st.stage
+                        )
+                    }
+                    NeedsUser::Refused {
+                        machine,
+                        command,
+                        text,
+                    } => format!("{}: waits for you ({machine}: {text}): {command}", st.stage),
+                })
+            })
+            .collect(),
+    )
 }
 
 fn retire(b: &saman::Blocking, names: &[String], cwd: &Path, hub: &mut Patient<'_>) -> i32 {
