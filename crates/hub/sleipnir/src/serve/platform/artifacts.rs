@@ -998,8 +998,8 @@ mod tests {
             let id = forseti::artifact::item_id(forseti::artifact::Variant::Gate, "p", &key);
             assert_eq!(
                 items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
-                [id.as_str()],
-                "one item"
+                [id.as_str(), "blobs"],
+                "one item of the artifact (the podman image is part of it), and the blob store its record file is linked to"
             );
             assert_eq!(reg.image_of(&id), Some(rec.id.clone()));
             let dir = store

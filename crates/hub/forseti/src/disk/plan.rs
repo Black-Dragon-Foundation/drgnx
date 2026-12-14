@@ -165,7 +165,11 @@ pub fn plan_noted(
     let held = newest_held(items, p);
     let cands: Vec<Cand> = items
         .iter()
-        .filter(|e| e.item.kind != ItemKind::Unknown && !names(&pins.active, &e.item.id))
+        // the blob store goes by its sweep only (the removal event of the copies that hold its files), never by a plan
+        .filter(|e| {
+            !matches!(e.item.kind, ItemKind::Unknown | ItemKind::Blobs)
+                && !names(&pins.active, &e.item.id)
+        })
         .map(|e| Cand::new(e, pins, p, ratios, &held, pass.now))
         .collect();
     let mut run = Run::new(pass, items, p);
