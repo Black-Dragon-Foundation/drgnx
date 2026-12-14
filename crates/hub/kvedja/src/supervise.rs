@@ -8,6 +8,10 @@
 //! | macOS with a `gui/UID` domain | `launchctl bootstrap` of `<state>/hub/launchd.plist` (`kickstart` when loaded) | yes; `serve --supervisor launchd` maps 1 2 3 to 0 |
 //! | otherwise (`RATATOSKR_SUPERVISOR=none`, containers) | the binary starts itself detached (`setsid`), `serve --supervisor self` | no; a restart re-executes it |
 //!
+//! A hub is started at the install's stable path whichever binary asks ([`unit_exe`]), and never while an update runs: the
+//! update lock is looked at first, and `ensure` waits for its release (`wait_update`); the update's own `ensure` says its
+//! pid in [`UPDATE_PID_VAR`].
+//!
 //! Only variable *names* go in an argv (`--setenv=NAME`), so no value, and no key, is ever in a command line.
 //! Programs are the root-owned ones at fixed paths, never found through `PATH`.
 //!
@@ -446,7 +450,10 @@ fn detached<const N: usize>(exe: &Path, args: [&str; N]) -> draugr::Spec {
     draugr::Spec {
         program: exe.to_path_buf(),
         args: args.iter().map(OsString::from).collect(),
-        env: std::env::vars_os().collect(),
+        // the update's pid is for the `ensure` it runs, not for the hub that `ensure` starts
+        env: std::env::vars_os()
+            .filter(|(k, _)| k != UPDATE_PID_VAR)
+            .collect(),
         cwd: None,
         stdin_null: true,
         pass_fds: Vec::new(),
@@ -563,11 +570,18 @@ fn log_reason(b: &saman::Blocking, env: &Env) -> Option<(String, PathBuf)> {
     reason.map(|r| (r, file))
 }
 
-/// The path a supervisor starts the hub at: a hub of the install runs at its stable path (`bin/ratatoskr`, through
-/// `current`), so a supervisor that restarts it after a swap of `current` starts the new build, not the folder of the old
-/// one. EXE is the running binary as resolved; any other binary (a development build) keeps its own path.
+/// The path a supervisor starts the hub at: when the data folder has an install, always its stable path (`bin/ratatoskr`,
+/// through `current`), whichever binary asked for the start. A client that runs from a version folder (a bridge, a `jobs
+/// check` started before an update) holds an old build: its own path would start that build after a swap of `current`. A
+/// supervisor that restarts the hub after a swap also starts the new build. EXE, the binary that runs, is the answer only
+/// where there is no install (a development tree).
 pub fn unit_exe(b: &saman::Blocking, env: &Env, exe: &Path) -> PathBuf {
-    crate::idle::watch_target(b, exe, &paths::data_dir(env))
+    let stable = crate::update::links::layout_of(env).stable();
+    if eitri::fs::present(b, &stable) {
+        stable
+    } else {
+        exe.to_path_buf()
+    }
 }
 
 /// `ensure`: the exit code (0 running, 1 not started, 3 a Lisp hub serves).
@@ -607,6 +621,36 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         return 0;
     }
     let deadline = clock::real_now() + timeout;
+    // an update owns the hub's start and stop while it runs: no client starts a hub under it (it would start the build the
+    // update is replacing). The update's own `ensure` says its pid and goes on. The lock is the update's own file, so the
+    // wait ends when the update ends; the looks are the only way to see that (the lock raises no event for a reader).
+    let update_lock = crate::update::links::layout_of(env).lock();
+    let own = env
+        .vars
+        .get(UPDATE_PID_VAR)
+        .and_then(|p| p.parse::<u32>().ok());
+    if let Err(pid) = wait_update(
+        &mut || lock::holder(b, &update_lock, &lock::System),
+        own,
+        deadline,
+        || stund::real::sleep_blocking(Duration::from_millis(50)),
+    ) {
+        annall::err_line(&format!(
+            "ratatoskr ensure: an update runs (pid {}) and owns the hub until it ends: try again then",
+            pid.map_or_else(|| "unknown".to_string(), |p| p.to_string())
+        ));
+        return 1;
+    }
+    // the update's last step started the hub
+    if client::ping(b, &socket, Duration::from_secs(1))
+        .pid()
+        .is_some()
+    {
+        if say {
+            annall::out_line(&(socket.display()).to_string());
+        }
+        return 0;
+    }
     // a hub that has stopped serving still writes its store's queue under the lock: no second hub starts on that store
     // until it has ended (a killed one releases the lock at once)
     let pid_text = |pid: Option<u32>| pid.map_or_else(|| "unknown".to_string(), |p| p.to_string());
@@ -813,12 +857,24 @@ pub const UPDATE_PID_VAR: &str = "RATATOSKR_UPDATE_PID";
 /// OWN is the pid of the update this `ensure` belongs to (none: a client's own `ensure`). `Err` holds the pid of the update
 /// that still ran at the deadline.
 fn wait_update(
-    _look: &mut dyn FnMut() -> io::Result<Holder>,
-    _own: Option<u32>,
-    _deadline: stund::real::Instant,
-    _pause: impl FnMut(),
+    look: &mut dyn FnMut() -> io::Result<Holder>,
+    own: Option<u32>,
+    deadline: stund::real::Instant,
+    mut pause: impl FnMut(),
 ) -> Result<(), Option<u32>> {
-    Ok(())
+    loop {
+        // a lock that nobody holds, or that does not read, is no update that is known to run
+        let Ok(Holder::Ratatoskr { pid, .. }) = look() else {
+            return Ok(());
+        };
+        if own.is_some() && own == pid {
+            return Ok(());
+        }
+        if clock::real_now() >= deadline {
+            return Err(pid);
+        }
+        pause();
+    }
 }
 
 /// Wait up to WITHIN for the Lisp lock directory at PATH to be gone: `Elapsed` when the time came first.

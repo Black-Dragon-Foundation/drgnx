@@ -16,6 +16,8 @@ pub struct Staged {
     pub dir: PathBuf,
     /// What its files take, bytes.
     pub bytes: u64,
+    /// The commit its manifest names, in full: the object id, whatever the user typed to choose it.
+    pub commit: String,
 }
 
 /// The size of the files MANIFEST lists in DIR.
@@ -51,6 +53,7 @@ pub fn stage(
     if eitri::fs::is_dir(b, &dest) && judged(b, &manifest, &dest, ask).is_ok() {
         return Ok(Staged {
             bytes: size_of(b, &manifest, &dest),
+            commit: manifest.commit.clone(),
             id,
             dir: dest,
         });
@@ -75,6 +78,7 @@ pub fn stage(
     eitri::rename_dir(b, &new, &dest)?;
     Ok(Staged {
         bytes: size_of(b, &manifest, &dest),
+        commit: manifest.commit.clone(),
         id,
         dir: dest,
     })

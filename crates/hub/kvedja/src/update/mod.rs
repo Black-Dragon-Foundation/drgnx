@@ -560,10 +560,25 @@ fn forward(
     if let Some(end) = early(host, Step::Stage) {
         return end;
     }
+    // the commit as the user typed it only names the build; the build's manifest holds the object id in full, and that is
+    // what the hub must say once it runs. A typed commit that is not the start of that id is another build.
+    match manifest::Manifest::read(b, &from) {
+        Ok(m) if !names_commit(&commit, &m.commit) => {
+            return refused(
+                Step::Stage,
+                2,
+                format!("the build is of {}, not of {commit}", m.commit),
+            );
+        }
+        Ok(_) => {}
+        Err(e) => return refused(Step::Stage, 1, e.to_string()),
+    }
     let staged = match stage::stage(b, layout, &from, &|bin| host.version_of(b, bin)) {
         Ok(s) => s,
         Err(e) => return refused(Step::Stage, 1, e.to_string()),
     };
+    // from here the commit is the build's own, in full: the check below, the backups' folder and `--back` read the same
+    let commit = staged.commit.clone();
     let old_id = layout.current_id(b);
     if old_id.as_deref() == Some(staged.id.as_str()) {
         host.say(&format!("update: already at {commit}"));
@@ -694,6 +709,16 @@ fn forward(
         return after.roll_back(b, old_id.as_deref(), &e.to_string());
     }
     finish(b, host, env, layout, args, warnings)
+}
+
+/// Does TYPED, a commit as the user typed it, name the build whose manifest holds FULL? A hex text of four or more
+/// characters names the object ids it starts (a short sha, or the whole one, in any case); any other text is a ref or a
+/// tag, which the build step has already resolved: the manifest is then the only truth, and nothing here can say more.
+fn names_commit(typed: &str, full: &str) -> bool {
+    let hex = typed.len() >= 4 && typed.bytes().all(|c| c.is_ascii_hexdigit());
+    !hex || full
+        .to_ascii_lowercase()
+        .starts_with(&typed.to_ascii_lowercase())
 }
 
 /// What the check says of the new hub: the line for the user, or why it is not the build that was installed.

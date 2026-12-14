@@ -301,12 +301,18 @@ impl Host for RealHost<'_> {
     fn start(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
         // the files are final: the lock goes, so the hub that starts can take it
         saman::lock(&self.held).take();
-        let out = self.output(
-            b,
-            &self.me(b, Some(layout)),
-            &["ensure", "--timeout", &START.as_secs().to_string()],
-            START + Duration::from_secs(10),
-        )?;
+        // the update holds its lock through this `ensure`: it says whose it is, so that it does not wait for itself, while
+        // every other `ensure` waits for the update to end (`supervise::wait_update`)
+        let bin = self.me(b, Some(layout));
+        let out = stofn::proc::Command::new(&bin)
+            .args(["ensure", "--timeout", &START.as_secs().to_string()])
+            .env(
+                crate::supervise::UPDATE_PID_VAR,
+                std::process::id().to_string(),
+            )
+            .deadline(START + Duration::from_secs(10))
+            .output(b)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", bin.display())))?;
         if out.status.success() {
             Ok(())
         } else {
