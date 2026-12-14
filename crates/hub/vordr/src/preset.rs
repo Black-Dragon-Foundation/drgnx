@@ -425,7 +425,29 @@ fn fetch_decl(cx: &mut Cx, item: &Item) -> Option<FetchDecl> {
 fn list_decl(cx: &mut Cx, item: &Item) -> Option<crate::list::ListDecl> {
     let t = item.as_table_like()?;
     cx.keys(t, &[FETCH_LIST], "`[fetch.list]`");
-    None
+    let word = |cx: &mut Cx, k: &str| match t.get(k).and_then(|v| v.as_str()) {
+        Some(w) if !w.is_empty() => w.to_string(),
+        _ => {
+            cx.err(
+                t.get(k).and_then(|v| v.span()).or(item.span()),
+                format!("`[fetch.list]` needs `{k}`, a word"),
+            );
+            String::new()
+        }
+    };
+    Some(crate::list::ListDecl {
+        files: t
+            .get("files")
+            .map(|i| strings(cx, i, "files"))
+            .unwrap_or_default(),
+        array: word(cx, "array"),
+        name: word(cx, "name"),
+        version: word(cx, "version"),
+        source: word(cx, "source"),
+        registry: word(cx, "registry"),
+        checksum: word(cx, "checksum"),
+        line: word(cx, "line"),
+    })
 }
 
 /// A preset's `[fetch.closure]`: every key but `identity` is one word, `identity` is a list of words.

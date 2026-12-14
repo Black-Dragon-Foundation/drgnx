@@ -239,9 +239,10 @@ user file alone.
   them under `agents.checkpoint-cap` and `search.cache-cap`.
 - **The runner's blob store.** A runner keeps each file of its committed artifacts once, in `blobs/` under its folder
   (`blobs`): an artifact's file is a hard link of its blob, so two artifacts that hold one file hold its bytes once.
-  The one `blobs` item holds the store's size, and a file that is a link of a blob counts under it, not under the
-  artifacts. The engine never removes the store by age or budget: a blob goes when the last artifact copy that holds it
-  goes.
+  Each byte is counted once, where its removal frees it: a file that one artifact holds (with its blob) counts under
+  that artifact, a file that two artifacts or more hold counts under the `blobs` item. The store's bytes count in the
+  `artifact` budget, so that budget binds, and the engine frees them by removing the artifact copies by value; it never
+  removes the store itself: a blob goes when the last artifact copy that holds it goes.
 - **One machine.** `disk.machine` is a table by machine name; its keys are the ones above without `disk.`, and its
   `kinds` table is `kinds.<kind>.<field>`. It wins over the global keys, for that machine only.
 - **A project's share.** In your project-local file, `disk.share` (every kind) or `disk.kinds.<kind>.share` gives the

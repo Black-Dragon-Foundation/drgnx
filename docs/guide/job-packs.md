@@ -369,6 +369,22 @@ uses = [{ artifact = "deps-cargo", use = "cow", key = false }]
   `[fetch.closure]` table (a preset of the project's own cannot name a closure, as it cannot name `deps`). A stage has no
   `closure`: a stage's key holds its tree files, which change with every commit.
 
+### The download list: `[fetch.list]`
+
+A preset's `[fetch.list]` says how its lock files are a list of downloads (`cargo` has one). The hub reads the lock
+files of the frozen tree (`files`, globs: `Cargo.lock` and the nested ones) and makes one `URL SHA256 NAME` line for each
+external package: `array` is the array of records, `name` and `version` name a record, `source` is the field that a
+fetched record has (a record without it is a member of the tree: no line), `registry` is the one value of `source` that
+`line` can download, `checksum` is the field with the SHA-256, and `line` is the template with `{name}`, `{version}` and
+`{checksum}`. Several locks give one union; a package with two sums, a package of another source (git, another
+registry) and a registry package with no checksum are refused, by the package's name.
+
+The fetch is then two steps in one job: the runner downloads the list itself, through a proxy of its own (the hosts of
+the fetch; a package that the runner's store of files holds already is linked, not downloaded: a lock change fetches
+only the new packages), and then the preset's `steps` run in the container with **no network** (for `cargo`: unpack the
+crates into the vendored folder). The resolving fetch (`deps-cargo-resolve`) has no list: it needs the network for the
+resolver, and runs its own `resolve-steps`.
+
 A stage with `deps` has no `hosts`: the network belongs to the fetch. `deps` needs a `preset` and a `toolchain`. A preset
 of your own under `.drgnx/presets/` has no `[fetch]` use: the pack is read before the project's presets are known, so
 a `deps` is refused unless the preset is built-in. (It is stricter on purpose: the set of hosts a stage may reach then
@@ -376,7 +392,7 @@ never comes from a file of the branch.)
 
 | Preset | Shape | Pins | Hosts |
 |---|---|---|---|
-| `cargo` | `vendor` (`cargo vendor`, a `cow` CARGO_HOME; a workspace of its own below the tree is vendored too, `--sync`) | `**/Cargo.lock`, `**/Cargo.toml` | `index.crates.io`, `static.crates.io` |
+| `cargo` | `vendor` (the crates of every `Cargo.lock` downloaded from the list and unpacked offline, a `cow` CARGO_HOME; the resolving fetch runs `cargo vendor`) | `**/Cargo.lock`, `**/Cargo.toml` | `index.crates.io`, `static.crates.io` |
 | `go` | `vendor` (`go mod vendor`, `-mod=vendor`) | `**/go.mod`, `**/go.sum` | `proxy.golang.org`, `sum.golang.org` |
 | `python` | `vendor` (wheels with `pip download --require-hashes`, `PIP_FIND_LINKS`) | `requirements*.txt` | `pypi.org`, `files.pythonhosted.org` |
 | `npm`, `pnpm`, `yarn` | `cache` of the package manager (`npm ci`, `pnpm fetch`, `yarn install`) | `package.json` files and the lock file | `registry.npmjs.org` (`yarn`: and `registry.yarnpkg.com`) |

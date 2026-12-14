@@ -296,6 +296,24 @@ impl Platform for LinuxPlatform {
                 &ra0,
             )?,
         };
+        // a fetch that has the hub's list downloads first, then runs its steps in the container with no network: the
+        // attempt's one command is the runner's own `files-fetch` (a proxy of its own, the store first), which puts the
+        // container's command in its place when the download has passed
+        let download = match (&plan, meta.spec.derived.fetch.as_ref()) {
+            (super::artifacts::Plan::Run(r), Some(f)) if f.list.is_some() => {
+                r.out.as_ref().map(|out| {
+                    let at = super::artifacts::DownloadAt {
+                        root: &self.root,
+                        exe: &self.exe,
+                        dir,
+                        src: &req.src,
+                    };
+                    super::artifacts::download_argv(b, &at, &meta.spec, &req.net_hosts, out)
+                })
+            }
+            _ => None,
+        }
+        .transpose()?;
         // a stage that uses a cache with `stats` runs the stats command after its own, in the same container (the tool keeps
         // its counts in its server process): the output goes to a folder of the attempt's own, which job-exec reads at the
         // end. An artifact's build has none. (`list_units` plans too, and runs no job: it does not come here.)
@@ -354,7 +372,7 @@ impl Platform for LinuxPlatform {
                 },
             })
         };
-        let hub_allow = if req.net_hosts.is_empty() || files.is_some() {
+        let hub_allow = if req.net_hosts.is_empty() || files.is_some() || download.is_some() {
             None
         } else {
             let text = req.net_hosts.join("\n") + "\n";
@@ -494,6 +512,12 @@ impl Platform for LinuxPlatform {
                         .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
                 );
             }
+        }
+        // the download phase first: its command, then `--` and the container's command
+        if let Some(mut first) = download {
+            first.push("--".to_string());
+            first.append(&mut argv);
+            argv = first;
         }
         let log = dir.join(LOG);
         JobExec {

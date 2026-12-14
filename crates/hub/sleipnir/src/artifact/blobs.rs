@@ -176,10 +176,20 @@ pub fn sweep(b: &saman::Blocking, root: &Path) -> villa::Result<Swept> {
 /// `sha256` is SHA (a use is verified by hash, so a damaged or planted file is never returned). None: the store has no
 /// such content. A reader only: [`share`] and [`sweep`] stay the store's writers.
 pub fn find(
-    _b: &saman::Blocking,
-    _root: &Path,
-    _sha: &str,
+    b: &saman::Blocking,
+    root: &Path,
+    sha: &str,
 ) -> villa::Result<Option<std::path::PathBuf>> {
+    let prefix = format!("{sha}-");
+    for (path, _) in store_files(b, root)? {
+        let named = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(&prefix) && !n.ends_with(".part"));
+        if named && sha_of_file(b, &path)? == sha {
+            return Ok(Some(path));
+        }
+    }
     Ok(None)
 }
 

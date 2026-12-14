@@ -261,12 +261,54 @@ pub fn add_closure(
 /// (LISTING: `(path, blob id)` of its files; TEXT_OF reads one by path), the lines of `vordr::list::list_text`. None: the
 /// entry's preset has no `[fetch.list]`, so the fetch is its pins and its steps as before.
 pub fn list_for(
-    _found: &Found,
-    _name: &str,
-    _listing: &[(String, String)],
-    _text_of: &dyn Fn(&str) -> Option<String>,
+    found: &Found,
+    name: &str,
+    listing: &[(String, String)],
+    text_of: &dyn Fn(&str) -> Option<String>,
 ) -> villa::Result<Option<String>> {
-    Ok(None)
+    let Some(entry) = found.pack.entry(name) else {
+        return Ok(None);
+    };
+    let Some(preset) = entry.preset.as_deref() else {
+        return Ok(None);
+    };
+    // the resolving fetch writes the lock: no list made from the lock is its
+    if vordr::is_resolving_fetch(name, preset) {
+        return Ok(None);
+    }
+    let Some(decl) = vordr::preset::builtin(preset)
+        .and_then(|p| p.fetch)
+        .and_then(|f| f.list)
+    else {
+        return Ok(None);
+    };
+    let mut paths: Vec<&str> = listing
+        .iter()
+        .map(|(p, _)| p.as_str())
+        .filter(|p| {
+            decl.files
+                .iter()
+                .any(|g| forseti::artifact::glob_match(g, p))
+        })
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    let mut locks = Vec::with_capacity(paths.len());
+    for p in paths {
+        let text = text_of(p).ok_or_else(|| {
+            villa::Error::not_found(format!(
+                "the download list of `{name}` reads `{p}`, which the tree does not have"
+            ))
+        })?;
+        locks.push((p.to_string(), text));
+    }
+    if locks.is_empty() {
+        return Err(villa::Error::not_found(format!(
+            "the download list of `{name}` reads {:?}, and the tree has none of them",
+            decl.files
+        )));
+    }
+    vordr::list::list_text(&locks, &decl).map(Some)
 }
 
 /// The keys of the artifacts that the entry NAME used (KEYS, in the order of its `uses`) that its key holds: a use with
@@ -783,6 +825,66 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
                 grammars_key(b, &tool_only),
                 "`libb` is not in the closure of `app`"
             );
+        })
+        .unwrap();
+    }
+
+    // [D] pure (real path: the pack, the preset's `[fetch.list]`, the frozen tree's locks): the cargo fetch gets the list of
+    // every lock of the tree (the nested one too, a package once), the resolving fetch and an entry with no preset get none,
+    // and a tree with no lock is refused
+    #[test]
+    fn the_cargo_fetch_gets_the_list_of_the_locks_and_the_resolving_fetch_none() {
+        saman::entry(|b| {
+            let fetch = |name: &str| {
+                format!(
+                    "[[artifact]]\nname = \"{name}\"\nkind = \"fetch\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\n\
+                     hosts = [\"static.crates.io:443\"]\npins = [\"**/Cargo.lock\"]\nsteps = [[\"true\"]]\n\n"
+                )
+            };
+            let text = format!(
+                "jobs = 1\nproject = \"p\"\n\n[toolchains.gcc]\nimage = \"registry.example/fedora:45@sha256:{D}\"\n\n{}{}",
+                fetch("deps-cargo"),
+                fetch("deps-cargo-resolve")
+            );
+            let src = Fixed {
+                tree: Some(text),
+                base: None,
+                overlay: None,
+            };
+            let found = discover(b, Role::Author, &src).unwrap().unwrap();
+            let listing: Vec<(String, String)> = ["Cargo.lock", "sub/Cargo.lock", "src/lib.rs"]
+                .iter()
+                .map(|p| (p.to_string(), "blob".to_string()))
+                .collect();
+            let nested = lock(
+                "aaaa",
+                &format!(
+                    "\n[[package]]\nname = \"extra\"\nversion = \"2.0.0\"\nsource = \"{SRC}\"\nchecksum = \"eeee\"\n"
+                ),
+            );
+            let text_of = |p: &str| match p {
+                "Cargo.lock" => Some(lock("aaaa", "")),
+                "sub/Cargo.lock" => Some(nested.clone()),
+                _ => None,
+            };
+            let list = list_for(&found, "deps-cargo", &listing, &text_of)
+                .unwrap()
+                .expect("a list");
+            assert_eq!(
+                list.lines().count(),
+                3,
+                "liba, libb and extra, once each: {list}"
+            );
+            assert!(
+                list.contains("static.crates.io/crates/extra/extra-2.0.0.crate eeee crates/extra-2.0.0.crate"),
+                "{list}"
+            );
+            assert_eq!(
+                list_for(&found, "deps-cargo-resolve", &listing, &text_of).unwrap(),
+                None
+            );
+            assert_eq!(list_for(&found, "nope", &listing, &text_of).unwrap(), None);
+            assert!(list_for(&found, "deps-cargo", &[], &text_of).is_err());
         })
         .unwrap();
     }

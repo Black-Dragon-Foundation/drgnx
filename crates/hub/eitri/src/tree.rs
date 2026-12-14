@@ -12,6 +12,8 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 
+use crate::Links;
+
 use rustix::fs::{
     AtFlags, Dir, FileType, Mode, OFlags, chmod, fchmod, open, openat, statat, unlinkat,
 };
@@ -27,17 +29,25 @@ pub struct TreeSize {
 /// The blocks the tree at ROOT holds, in bytes (`st_blocks × 512`). No link is followed: a link counts its own blocks.
 /// OUT_OF_TIME is asked between entries; once it says so the walk stops, incomplete. A ROOT that is gone is 0, complete.
 pub fn tree_blocks(root: &Path, out_of_time: &dyn Fn() -> bool) -> io::Result<TreeSize> {
-    walk_root(root, out_of_time, false)
+    walk_root(root, out_of_time, None)
 }
 
-/// [`tree_blocks`] without the regular files that have more than one name: another owner of the file counts it (the
-/// runner's content store counts a blob once, however many artifacts link it).
-pub fn tree_blocks_unshared(root: &Path, out_of_time: &dyn Fn() -> bool) -> io::Result<TreeSize> {
-    walk_root(root, out_of_time, true)
+/// [`tree_blocks`] that counts a regular file only when its link count is in LINKS: another owner of the file counts it
+/// (the runner's content store counts each byte once, at the holder that its removal frees).
+pub fn tree_blocks_links(
+    root: &Path,
+    out_of_time: &dyn Fn() -> bool,
+    links: Links,
+) -> io::Result<TreeSize> {
+    walk_root(root, out_of_time, Some(links))
 }
 
-/// The walk of both forms: UNSHARED leaves out each regular file with a link count above 1.
-fn walk_root(root: &Path, out_of_time: &dyn Fn() -> bool, unshared: bool) -> io::Result<TreeSize> {
+/// The walk of both forms: LINKS, when set, leaves out each regular file whose link count it does not name.
+fn walk_root(
+    root: &Path,
+    out_of_time: &dyn Fn() -> bool,
+    links: Option<Links>,
+) -> io::Result<TreeSize> {
     let st = match rustix::fs::lstat(root) {
         Ok(st) => st,
         Err(e) if e == rustix::io::Errno::NOENT => {
@@ -49,12 +59,12 @@ fn walk_root(root: &Path, out_of_time: &dyn Fn() -> bool, unshared: bool) -> io:
         Err(e) => return Err(e.into()),
     };
     let mut size = TreeSize {
-        bytes: counted(&st, unshared),
+        bytes: counted(&st, links),
         complete: true,
     };
     if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory {
         let dir = open(root, DIR_NOFOLLOW, Mode::empty())?;
-        walk(&dir, out_of_time, unshared, &mut size)?;
+        walk(&dir, out_of_time, links, &mut size)?;
     }
     Ok(size)
 }
@@ -64,14 +74,16 @@ fn blocks(st: &rustix::fs::Stat) -> u64 {
     (st.st_blocks as u64).saturating_mul(512)
 }
 
-/// The bytes ST adds to a walk: none for a regular file with another name when UNSHARED.
-fn counted(st: &rustix::fs::Stat, unshared: bool) -> u64 {
+/// The bytes ST adds to a walk: none for a regular file whose link count LINKS does not name.
+fn counted(st: &rustix::fs::Stat, links: Option<Links>) -> u64 {
     let regular = FileType::from_raw_mode(st.st_mode as _) == FileType::RegularFile;
-    if unshared && regular && st.st_nlink > 1 {
-        0
-    } else {
-        blocks(st)
-    }
+    let n = st.st_nlink as u64;
+    let named = match links {
+        None => true,
+        Some(Links::UpTo(max)) => n <= max,
+        Some(Links::Except(not)) => n != not,
+    };
+    if regular && !named { 0 } else { blocks(st) }
 }
 
 /// Adds the blocks of everything under DIR to SIZE, until OUT_OF_TIME says stop. An entry that went meanwhile counts
@@ -79,7 +91,7 @@ fn counted(st: &rustix::fs::Stat, unshared: bool) -> u64 {
 fn walk(
     dir: &OwnedFd,
     out_of_time: &dyn Fn() -> bool,
-    unshared: bool,
+    links: Option<Links>,
     size: &mut TreeSize,
 ) -> io::Result<()> {
     for n in entries(dir)? {
@@ -90,11 +102,11 @@ fn walk(
         let Ok(st) = statat(dir, &n, AtFlags::SYMLINK_NOFOLLOW) else {
             continue;
         };
-        size.bytes = size.bytes.saturating_add(counted(&st, unshared));
+        size.bytes = size.bytes.saturating_add(counted(&st, links));
         if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory
             && let Ok(sub) = openat(dir, &n, DIR_NOFOLLOW, Mode::empty())
         {
-            walk(&sub, out_of_time, unshared, size)?;
+            walk(&sub, out_of_time, links, size)?;
             if !size.complete {
                 return Ok(());
             }

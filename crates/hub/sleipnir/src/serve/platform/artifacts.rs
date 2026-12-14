@@ -239,9 +239,26 @@ pub(super) fn files_job(
             spare
         }
     };
-    Ok(Some(download_argv(
-        b2, exe, dir, src, spec, net_hosts, &part,
-    )?))
+    let at = DownloadAt {
+        root,
+        exe,
+        dir,
+        src,
+    };
+    Ok(Some(download_argv(b2, &at, spec, net_hosts, &part)?))
+}
+
+/// The attempt's file of the hub's download list (`derived.fetch.list`).
+const LIST_FILE: &str = "download-list";
+
+/// Where a download phase runs: the runner's folder ROOT (the blob store is under it), its binary EXE, the attempt's
+/// folder DIR and the source SRC.
+#[derive(Clone, Copy)]
+pub(super) struct DownloadAt<'a> {
+    pub root: &'a Path,
+    pub exe: &'a Path,
+    pub dir: &'a Path,
+    pub src: &'a Path,
 }
 
 /// The command line of the download phase of a fetch (`EXE files-fetch`): it reads the lists the pins name in SRC, or the
@@ -249,14 +266,18 @@ pub(super) fn files_job(
 /// file the command names with `--list-file`, and then the pins are not read), and writes the files into OUT, the
 /// artifact's part, through a proxy of its own. It runs with the hosts NET_HOSTS and records what it reached in DIR.
 pub(super) fn download_argv(
-    _b2: &saman::Blocking,
-    exe: &Path,
-    dir: &Path,
-    src: &Path,
+    b2: &saman::Blocking,
+    at: &DownloadAt,
     spec: &JobSpec,
     net_hosts: &[String],
     out: &Path,
 ) -> villa::Result<Vec<String>> {
+    let DownloadAt {
+        root,
+        exe,
+        dir,
+        src,
+    } = *at;
     let text = |p: &Path| p.display().to_string();
     let mut argv = vec![
         text(exe),
@@ -269,9 +290,20 @@ pub(super) fn download_argv(
         text(&dir.join(crate::net::REACHED_FILE)),
         "--refused".into(),
         text(&dir.join(crate::net::REFUSED_FILE)),
+        "--store".into(),
+        text(root),
     ];
-    for p in spec.derived.fetch.iter().flat_map(|f| &f.pins) {
-        argv.extend(["--pin".to_string(), p.clone()]);
+    let fetch = spec.derived.fetch.as_ref();
+    if let Some(list) = fetch.and_then(|f| f.list.as_deref()) {
+        // the hub's list, in a file of the attempt: the download reads it and no pin
+        let file = dir.join(LIST_FILE);
+        eitri::replace_file(b2, &file, list.as_bytes())
+            .map_err(|e| villa::Error::io(format!("{}: {e}", file.display())))?;
+        argv.extend(["--list-file".to_string(), text(&file)]);
+    } else {
+        for p in fetch.iter().flat_map(|f| &f.pins) {
+            argv.extend(["--pin".to_string(), p.clone()]);
+        }
     }
     for h in net_hosts {
         argv.extend(["--host".to_string(), h.clone()]);
@@ -1142,7 +1174,13 @@ mod tests {
                 list: Some("https://static.example.test/a.crate abc crates/a.crate\n".into()),
                 ..Default::default()
             });
-            let argv = download_argv(b2, &exe, &dir, &src, &spec, &hosts, &out).unwrap();
+            let at = DownloadAt {
+                root: &root,
+                exe: &exe,
+                dir: &dir,
+                src: &src,
+            };
+            let argv = download_argv(b2, &at, &spec, &hosts, &out).unwrap();
             assert!(!argv.contains(&"--pin".to_string()), "{argv:?}");
             let i = argv
                 .iter()
@@ -1157,7 +1195,7 @@ mod tests {
                 pins: vec!["Cargo.lock".into()],
                 ..Default::default()
             });
-            let argv = download_argv(b2, &exe, &dir, &src, &spec, &hosts, &out).unwrap();
+            let argv = download_argv(b2, &at, &spec, &hosts, &out).unwrap();
             assert!(
                 argv.contains(&"--pin".to_string()) && !argv.contains(&"--list-file".to_string())
             );

@@ -22,6 +22,7 @@
 pub mod batch;
 pub mod closure;
 mod deps;
+pub use deps::is_resolving_fetch;
 pub mod evidence;
 pub mod facts;
 pub mod gates;

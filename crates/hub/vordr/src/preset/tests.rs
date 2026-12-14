@@ -510,8 +510,9 @@ fn the_builtin_presets_that_fetch_say_how() {
     }
 }
 
-/// [D] pure: the cargo preset's fetch is the vendor shape, `cargo vendor --locked --versioned-dirs`, with the two crates.io
-/// hosts, and its stages set `CARGO_NET_OFFLINE`; go's vendors with `GOFLAGS=-mod=vendor` and no proxy
+/// [D] pure: the cargo preset's fetch is the vendor shape with the two crates.io hosts: the runner downloads the crates of
+/// the lock (`[fetch.list]`), the `steps` unpack them offline (`tar`, and the checksum files), and only the resolving
+/// fetch runs `cargo vendor`; its stages set `CARGO_NET_OFFLINE`; go's vendors with `GOFLAGS=-mod=vendor` and no proxy
 #[test]
 fn cargo_and_go_fetch_as_the_spec_says() {
     let c = builtin("cargo").unwrap().fetch.unwrap();
@@ -524,9 +525,26 @@ fn cargo_and_go_fetch_as_the_spec_says() {
         .collect::<Vec<_>>()
         .join(" ; ");
     assert!(
-        line.contains("cargo vendor --locked --versioned-dirs"),
+        line.contains("tar")
+            && line.contains(".cargo-checksum.json")
+            && line.contains("vendor-config.toml"),
         "{line}"
     );
+    assert!(
+        !line.contains("cargo vendor"),
+        "the unpack needs no resolver and no network: {line}"
+    );
+    let resolve = c
+        .resolve_steps
+        .iter()
+        .map(|s| s.join(" "))
+        .collect::<Vec<_>>()
+        .join(" ; ");
+    assert!(
+        resolve.contains("cargo vendor --versioned-dirs"),
+        "{resolve}"
+    );
+    assert!(!resolve.contains("--locked"), "{resolve}");
     assert!(
         c.use_env
             .iter()

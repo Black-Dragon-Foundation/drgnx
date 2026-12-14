@@ -9,7 +9,10 @@
 //! This code is the hub's, not the runner's (the runner holds no project code): the hub reads the frozen tree's locks at
 //! submit, writes the list into the fetch job's `derived.fetch.list`, and the runner's `files` download reads that list.
 
-use villa::Result;
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
+use villa::{Error, Result};
 
 /// A preset's `[fetch.list]`: how its lock files are a list of downloads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -34,8 +37,63 @@ pub struct ListDecl {
 /// The list of every external record of LOCKS (`(path, text)` of each lock file) under DECL: one line each, sorted, with
 /// one line for a package that two locks hold (the same checksum under the same name and version). A record that has a
 /// `source` other than the declared one, or no checksum, is refused and named.
-pub fn list_text(_locks: &[(String, String)], _decl: &ListDecl) -> Result<String> {
-    Ok(String::new())
+pub fn list_text(locks: &[(String, String)], decl: &ListDecl) -> Result<String> {
+    // (name, version) to its sum: a package that two locks hold with one sum is one line, with two sums it is refused
+    let mut found: BTreeMap<(String, String), String> = BTreeMap::new();
+    for (path, text) in locks {
+        let doc = text
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|e| Error::invalid(format!("{path}: {e}")))?;
+        let Some(records) = doc.get(&decl.array).and_then(|a| a.as_array_of_tables()) else {
+            continue;
+        };
+        for t in records.iter() {
+            let word = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            let (name, version) = (word(&decl.name), word(&decl.version));
+            let source = word(&decl.source);
+            // no source: a member of the tree, which has nothing to download
+            if t.get(&decl.source).is_none() {
+                continue;
+            }
+            if source != decl.registry {
+                return Err(Error::refused(format!(
+                    "{path}: the package {name} {version} comes from `{source}`, which the preset's download list cannot fetch \
+                     (only `{}`)",
+                    decl.registry
+                )));
+            }
+            let sum = word(&decl.checksum);
+            if sum.is_empty() {
+                return Err(Error::invalid(format!(
+                    "{path}: the package {name} {version} has no `{}`, and a download line needs its sum",
+                    decl.checksum
+                )));
+            }
+            match found.entry((name.to_string(), version.to_string())) {
+                Entry::Vacant(v) => {
+                    v.insert(sum.to_string());
+                }
+                Entry::Occupied(o) if o.get() != sum => {
+                    return Err(Error::invalid(format!(
+                        "{path}: the package {name} {version} has the sum {sum}, and another lock has {}",
+                        o.get()
+                    )));
+                }
+                Entry::Occupied(_) => {}
+            }
+        }
+    }
+    let mut lines: Vec<String> = found
+        .into_iter()
+        .map(|((name, version), sum)| {
+            decl.line
+                .replace("{name}", &name)
+                .replace("{version}", &version)
+                .replace("{checksum}", &sum)
+        })
+        .collect();
+    lines.sort();
+    Ok(lines.iter().map(|l| format!("{l}\n")).collect())
 }
 
 #[cfg(test)]
