@@ -600,6 +600,10 @@ impl Pool {
             if has_files {
                 make_writable(b2, &data);
             }
+            if let Some(rule) = &d.trim.prune {
+                // a list an earlier job left is no word of this one: only a list this job writes may remove a unit
+                self.remove_rel(b2, &data.join(&rule.used))?;
+            }
             let touched = if d.mtime {
                 sync_mtimes(b2, src, tree, p.meta.manifest.as_ref(), has_files)
             } else {
@@ -690,9 +694,67 @@ impl Pool {
     /// L's job passed and built in its folder: the units under the preset's `prune` folders whose key the job's list
     /// (the file the preset names, which the job wrote in the folder) does not name are removed, and the bytes they
     /// took are returned. Nothing is removed when the output has no `prune` rule, the job wrote no list or an empty one,
-    /// or a job still holds the folder. The list is deleted either way.
-    pub fn prune_unused(&mut self, _b: &saman::Blocking, _l: &Lease) -> villa::Result<u64> {
-        Ok(0)
+    /// or a job still holds the folder (its list stays). A list that was read is deleted.
+    pub fn prune_unused(&mut self, b: &saman::Blocking, l: &Lease) -> villa::Result<u64> {
+        let Some(rule) = read_meta(b, &l.dir).trim.prune else {
+            return Ok(0);
+        };
+        let part = l.dir.parent().unwrap_or(&l.dir).to_path_buf();
+        let gate = eitri::open_lock(b, std::path::Path::new(&part.join("lock")), 0o600)
+            .map_err(|e| io_err("its lock", e))?;
+        flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
+        // a job that still holds the folder keeps it as it is, and its list for the pass that can
+        if !try_lock(b, &l.hold, FlockOperation::NonBlockingLockExclusive)
+            .map_err(|e| io_err("a folder's lock", e))?
+        {
+            return Ok(0);
+        }
+        drop(gate);
+        let list = l.path.join(&rule.used);
+        let Ok(text) = eitri::fs::read_to_string(b, &list) else {
+            return Ok(0);
+        };
+        self.remove_rel(b, &list)?;
+        let used: BTreeSet<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if used.is_empty() {
+            return Ok(0);
+        }
+        let key = regex::Regex::new(&rule.key)
+            .map_err(|e| villa::Error::invalid(format!("a prune key: {e}")))?;
+        let mut freed = 0;
+        for d in &rule.dirs {
+            let Ok(rd) = eitri::fs::read_dir(b, l.path.join(d)) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let name = e.file_name();
+                let unit = name
+                    .to_str()
+                    .and_then(|n| key.find_iter(n).last())
+                    .map(|m| m.as_str().to_string());
+                if unit.is_some_and(|u| !used.contains(u.as_str())) {
+                    let path = e.path();
+                    freed += blocks_bytes(b, &path);
+                    self.remove_rel(b, &path)?;
+                }
+            }
+        }
+        Ok(freed)
+    }
+
+    /// Removes PATH (a file or a folder under the pool); one that is gone is fine.
+    fn remove_rel(&self, b: &saman::Blocking, path: &Path) -> villa::Result<()> {
+        let Ok(rel) = path.strip_prefix(&self.root) else {
+            return Err(villa::Error::refused("a path outside the runner folder"));
+        };
+        match remove_beneath(b, &self.root, rel) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_err("an entry to remove", e)),
+            _ => Ok(()),
+        }
     }
 
     /// [`Pool::release_with`] with no cost measured.
@@ -1129,7 +1191,20 @@ pub const LEND_FILE: &str = "lend.json";
 
 /// Adds to LEND (the attempt's fact as JSON, as `lend.json` holds it) the bytes the removal of unused units freed in each
 /// output's folder: `pruned_bytes` on that output's entry of `folders`, only where bytes went.
-pub fn note_pruned(_lend: &mut serde_json::Value, _pruned: &[(String, u64)]) {}
+pub fn note_pruned(lend: &mut serde_json::Value, pruned: &[(String, u64)]) {
+    let Some(folders) = lend["folders"].as_array_mut() else {
+        return;
+    };
+    for f in folders {
+        let bytes = pruned
+            .iter()
+            .find(|(o, _)| f["output"].as_str() == Some(o.as_str()))
+            .map(|(_, n)| *n);
+        if let (Some(n), Some(o)) = (bytes, f.as_object_mut()) {
+            o.insert("pruned_bytes".into(), serde_json::json!(n));
+        }
+    }
+}
 
 /// The key of output D of SPEC's job: its project, trust, role, toolchain, and, for an output reused only with the same
 /// lock files, the hash of those files' blob ids in TREE ([`lock_hash`]).

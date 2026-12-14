@@ -168,7 +168,14 @@ units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
+# cargo's report of every unit it used goes to `used-units` (see the `build` stage)
+run = [
+  "bash", "-c",
+  '''set -o pipefail; u="${CARGO_TARGET_DIR:-target}/used-units"; : > "$u"
+x='[0-9a-f]'; re="-$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x"
+k='select(.reason == "compiler-artifact" or .reason == "build-script-executed") | ((.filenames // [])[], (.out_dir // empty)) | scan($re)'
+cargo clippy --locked --workspace --all-targets -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks --message-format json-render-diagnostics -- -D warnings | jq -r --arg re "$re" "$k" >> "$u"''',
+]
 parser = "exit"
 caches = ["sccache"]
 # the ceiling is the peak that `jobs history clippy` measured (proof 10e, one cold run: 3736 MiB) times the
@@ -189,9 +196,15 @@ units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+# cargo's report of every unit the two builds used (a fresh one too) goes to `used-units` in the output folder: the runner
+# removes the other units from the folder when the job passes (the cargo preset's `trim.prune`). `pipefail` keeps cargo's exit.
 run = [
   "bash", "-c",
-  'cargo build --locked --workspace --lib --bins -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks',
+  '''set -o pipefail; u="${CARGO_TARGET_DIR:-target}/used-units"; : > "$u"
+x='[0-9a-f]'; re="-$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x"
+k='select(.reason == "compiler-artifact" or .reason == "build-script-executed") | ((.filenames // [])[], (.out_dir // empty)) | scan($re)'
+cargo build --locked --workspace --lib --bins -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks --message-format json-render-diagnostics | jq -r --arg re "$re" "$k" >> "$u" &&
+cargo build --locked --workspace --all-targets -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks --message-format json-render-diagnostics | jq -r --arg re "$re" "$k" >> "$u"''',
 ]
 parser = "exit"
 caches = ["sccache"]

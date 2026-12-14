@@ -983,6 +983,17 @@ attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its r
   `lent` (each folder `oK`, warm or cold, and its `pick`), `not-pooled`
   (`no-outputs`, `opted-out`, `network`, `keys`) or `private` (`busy`, `pool-open`, `io`: the job builds in folders of its
   own, which are gone with it). A cold build always has its reason.
+- **Units a pass did not use.** A preset's `trim.prune = { used, key, dirs }` (`forseti::PruneDecl`) lets a pass clean its
+  folder: the job writes to the file `used` (in the folder) the keys of every unit its tool used, fresh ones too, one a
+  line; at a pass, `Pool::prune_unused` (from `release_pool`) removes every entry under `dirs` whose name holds a match of
+  the regular expression `key` that the list does not name, and counts the bytes (`blocks_bytes`). It runs at the job's own
+  end and reads no age, size or access time. Nothing goes when the job failed or was cancelled, wrote no list or an empty
+  one, or another job still holds the folder; an entry with no key stays; the borrow deletes a list an earlier job left.
+  The cargo preset names `used-units`, `-[0-9a-f]{16}` (cargo's unit hash) and `debug/deps`, `debug/build`,
+  `debug/.fingerprint`; the pack's `build` and `clippy` stages write the list from cargo's own report
+  (`--message-format json-render-diagnostics`: `compiler-artifact` and `build-script-executed` lines). The bytes freed
+  are `pruned_bytes` on the folder's entry of the `lend` fact, and `jobs why` says them (`freed 412 MiB of units it did
+  not use`). A folder that a new stage copied keeps only its own stage's units after its first pass.
 - **Ends that are not a pass or a red.** An evicted, cancelled or infra-ended attempt keeps its folder as the job left
   it (`Pool::release_unfinished`): the manifest stays unknown, the folder counts as used by its stage and worktree. Nothing
   resets a folder.
