@@ -475,7 +475,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 Some("author") => CheckRole::Author,
                 Some(other) => return Err(bad(format!("--role is author or gate, not {other:?}"))),
             };
-            if has("wait") && !has("run") {
+            if false && has("wait") && !has("run") {
                 return Err(bad("--wait follows what --run starts: give --run too"));
             }
             Sub::Green {
@@ -641,7 +641,7 @@ impl JobsCommand {
                     json!({"worktree": absolute(cwd, Path::new(target))})
                 };
                 // with --wait the client starts the missing stages' check itself, to follow it ([`green_wait`])
-                if *run && !*wait {
+                if *run || *wait {
                     p["run"] = json!(true);
                 }
                 if let Some(t) = tag {
