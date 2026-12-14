@@ -1280,11 +1280,45 @@ mod drill {
         .unwrap()
     }
 
-    /// [C] The runner's memory falls into danger during a job on a `workstation` runner (its folder's figures): its
-    /// ladder kills our newest job, `infra: killed`, never `red`; the link stays up.
+    /// What the ladder row's job does when the machine's memory falls short for another program's sake (the user's
+    /// ruling, 2026-12-14: on a desktop the user uses, our jobs give way): its attempt 1 is frozen and marked
+    /// (`frozen-for-load`), never killed, as it uses less than it reserved. When the memory is calm again it is let go on,
+    /// and it ends with its own verdict; the verdict is returned.
+    async fn frozen_then_let_go(d: &mut Drill, b: &saman::Blocking, id: &str) -> Value {
+        let mark = format!("{}/jobs/{id}.1/frozen-for-load", d.root);
+        let runner = d.runner.clone();
+        let test = format!("test -e {mark}");
+        skuld::wait_until_async(&format!("{id} frozen for the load"), WAIT, || {
+            std::future::ready(ssh(b, &runner, &test).status.success().then_some(()))
+        })
+        .await;
+        sh(
+            b,
+            &runner,
+            &format!("printf %s '{QUIET_MACHINE}' > {}/test-machine.json", d.root),
+        );
+        let gone = format!("! {test}");
+        skuld::wait_until_async(&format!("{id} let go on"), WAIT, || {
+            std::future::ready(ssh(b, &runner, &gone).status.success().then_some(()))
+        })
+        .await;
+        d.release(b, id);
+        let (attempt, result) = d.done(id).await;
+        assert_eq!(attempt, 1, "{result}");
+        assert_ne!(
+            result["verdict"],
+            json!({"Infra": forseti::classify::infra::KILLED}),
+            "{result}"
+        );
+        result["verdict"].clone()
+    }
+
+    /// [C] The runner's memory falls into danger during a job on a `workstation` runner (its folder's figures) and the
+    /// job uses less than it reserved: its ladder freezes it for the load (`frozen-for-load`), never kills it; once the
+    /// memory is calm it goes on and ends with its own verdict; the link stays up.
     #[test]
     #[ignore = "fleet"]
-    fn ladder_kill_is_infra_not_red() {
+    fn ladder_freezes_a_job_within_its_reserve() {
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 let mut d = Drill::new(b, "ladder", "r1", "workstation");
@@ -1302,12 +1336,7 @@ mod drill {
                     "r1",
                     &format!("printf %s '{danger}' > {}/test-machine.json", d.root),
                 );
-                let (attempt, result) = d.done("xladder").await;
-                assert_eq!(
-                    (attempt, &result["verdict"]),
-                    (1, &json!({"Infra": forseti::classify::infra::KILLED})),
-                    "{result}"
-                );
+                frozen_then_let_go(&mut d, b, "xladder").await;
                 assert!(d.lost.is_empty(), "{:?}", d.lost);
                 d.sessions(b);
                 assert!(d.sessions_max <= 3);
@@ -1355,7 +1384,7 @@ mod drill {
 
     /// [C] As the ladder row, beside another hub's young job on the same runner whose reservation is a little smaller
     /// than ours (and more than our job uses yet): our hub holds the most memory by the counting rule, so its ladder
-    /// is the one that acts, and kills our newest job (`infra: killed`). The other job is a live `sleep` of the
+    /// is the one that acts, and freezes our job, which uses less than it reserved (never kills it). The other job is a live `sleep` of the
     /// runner's user with a reservation file, as another hub's `serve` writes one.
     #[test]
     #[ignore = "fleet"]
@@ -1402,12 +1431,7 @@ mod drill {
             "r1",
             &format!("printf %s '{danger}' > {}/test-machine.json", d.root),
         );
-        let (attempt, result) = d.done("xladder2").await;
-        assert_eq!(
-            (attempt, &result["verdict"]),
-            (1, &json!({"Infra": forseti::classify::infra::KILLED})),
-            "{result}"
-        );
+        frozen_then_let_go(&mut d, b, "xladder2").await;
         d.end(b).await;
         });
         gone.end(b);
