@@ -313,6 +313,38 @@ fn an_agent_write_to_a_mirror_is_refused_with_the_tools() {
     })
 }
 
+/// Pattern D. A plan reached through a link is not adopted ("links are never followed"), so a mirror's path is always a
+/// real one: the hub's `resolve_async` of an agent's path (before `mirror_refusal`) meets it.
+#[test]
+fn a_plan_reached_through_a_symlinked_root_is_not_adopted() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let real = put(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        let link = f._dir.path().join("link");
+        eitri::fs::symlink_async(&f.root, &link).await.unwrap();
+        let via = link.join("docs/plans/drgnx/w.md");
+        let r = adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &link,
+            std::slice::from_ref(&via),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(r.adopted.is_empty(), "{r:?}");
+        assert!(
+            r.problems
+                .iter()
+                .any(|p| p.message.contains("a link in the path")),
+            "{r:?}"
+        );
+        assert_eq!(mirror_refusal(&f.db, &real).await.unwrap(), None);
+        assert_eq!(mirror_refusal(&f.db, &via).await.unwrap(), None);
+    })
+}
+
 /// Pattern D. The `node` view gives an adopted plan its view file and its status.
 #[test]
 fn node_view_has_path_and_plan_status() {

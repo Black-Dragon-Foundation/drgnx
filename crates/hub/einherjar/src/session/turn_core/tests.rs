@@ -734,6 +734,70 @@ fn every_order_a_queued_send_runs_after_the_turn() {
     .unwrap();
 }
 
+// ---- a hub steer is never left waiting ----
+
+/// The user sends two prompts and pauses after the first; a hook's steer arrives at any point (while a turn runs, or
+/// after it ended: the after-edit hook's task ends on its own time); the agent answers what it works on.
+#[derive(Clone, Debug)]
+enum SteerEv {
+    Send(&'static str),
+    Steer,
+    Done,
+    Pause,
+}
+skuld::events!(SteerEv {
+    Send,
+    Steer,
+    Done,
+    Pause
+});
+
+struct SteerShell(Shell);
+
+impl Core for SteerShell {
+    type Event = SteerEv;
+
+    fn step(&mut self, _b: &saman::Blocking, ev: SteerEv) -> Vec<SteerEv> {
+        let s = &mut self.0;
+        match ev {
+            SteerEv::Send(t) => s.send(t),
+            SteerEv::Steer => {
+                s.feed(TurnEvent::QueueEdited(QueueEdit::SteerIn("s1".into())));
+            }
+            SteerEv::Done => s.done(),
+            SteerEv::Pause => s.pause(),
+        }
+        Vec::new()
+    }
+}
+
+fn check_steer(q: &SteerShell, _: &[SteerEv]) -> Result<(), String> {
+    q.0.settled()?;
+    q.0.no_stall()
+}
+
+#[test]
+fn every_order_a_hub_steer_is_never_left_waiting() {
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let user = p.source("user", vec![SteerEv::Send("u1"), SteerEv::Send("u2")]);
+        p.source("hook", vec![SteerEv::Steer]);
+        p.source("agent", vec![SteerEv::Done, SteerEv::Done, SteerEv::Done]);
+        let pauser = p.source("pauser", vec![SteerEv::Pause]);
+        p.before((user, 0), (pauser, 0));
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || SteerShell(Shell::new()),
+            check_steer,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert!(r.orders >= 100, "{} orders", r.orders);
+    })
+    .unwrap();
+}
+
 // ---- a send during a kill is refused or kept ----
 
 /// The user sends two prompts; the hub's delivery finds the session free and marks a peer's message `sending`, then
@@ -2456,4 +2520,41 @@ fn a_send_while_the_hub_ends_waits_in_the_queue() {
         "{fx:?}"
     );
     assert_eq!(c.queue().texts(), ["a"]);
+}
+
+/// Whether EFFECTS start a turn whose prompt is TEXT.
+fn starts(fx: &[TurnEffect], text: &str) -> bool {
+    fx.iter()
+        .any(|e| matches!(e, TurnEffect::StartTurn { item, .. } if item.text == text))
+}
+
+/// Pure (D). Hypothesis 3 of the own-edit mirror row: a steer the hub queues while a turn runs is the prompt of the
+/// turn that follows it (the agent is told when its turn ends).
+#[test]
+fn a_steer_queued_during_a_turn_runs_when_the_turn_ends() {
+    let mut c = TurnCore::new();
+    c.ready();
+    c.step(send("a"));
+    let fx = c.step(TurnEvent::QueueEdited(QueueEdit::SteerIn("notice".into())));
+    assert!(!starts(&fx, "notice"), "the turn runs: {fx:?}");
+    let fx = c.step(TurnEvent::PromptDone {
+        turn: 1,
+        cancelled: false,
+        jobs: true,
+    });
+    assert!(starts(&fx, "notice"), "{fx:?}");
+}
+
+/// Pure (D). Hypothesis 3, the late case: a steer the hub queues when no turn runs (the after-edit hook task ends after
+/// the turn did) reaches the agent too; a queue that waits on an idle, unheld session is a stall.
+#[test]
+fn a_steer_queued_while_idle_is_not_left_waiting() {
+    let mut c = TurnCore::new();
+    c.ready();
+    let fx = c.step(TurnEvent::QueueEdited(QueueEdit::SteerIn("notice".into())));
+    assert!(
+        starts(&fx, "notice"),
+        "idle and not held, but {:?} waits: {fx:?}",
+        c.queue().texts()
+    );
 }
