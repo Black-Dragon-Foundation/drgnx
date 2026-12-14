@@ -1038,6 +1038,7 @@ pub(super) fn status_of(end: &crate::runners::job::End) -> ExecStatus {
         },
         How::Need { .. }
         | How::NoMachine(_)
+        | How::InputFailed { .. }
         | How::WaitedPast { .. }
         | How::Denied(_)
         | How::Oom(_)

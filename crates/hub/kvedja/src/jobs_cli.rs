@@ -826,6 +826,13 @@ fn end_text(r: &runstav::methods::runners::EndReason) -> (&'static str, String) 
             ("infra", format!("the job it needs, {job}, ended {verdict}"))
         }
         R::NoMachine => ("infra", "no machine can take it".into()),
+        R::InputFailed { input, job, last } => (
+            "infra",
+            match last {
+                Some(l) => format!("its input {input} failed (job {job}): {l}"),
+                None => format!("its input {input} failed (job {job})"),
+            },
+        ),
         R::WaitedPast { limit_s } => ("infra", format!("it waited past its limit of {limit_s} s")),
         R::Denied => ("infra", "you denied its card".into()),
         R::RunnerLost { runner } => ("infra", format!("runner {runner} was lost")),
@@ -1179,6 +1186,19 @@ fn project_line(p: &Value) -> String {
     )
 }
 
+/// The folder every check's own folder (`TAG/`) is made in when `--out` is not given.
+fn default_out_base(_env: &Env) -> PathBuf {
+    PathBuf::from(".claude/tmp/check")
+}
+
+/// Where a check's summary and logs go: OUT (`--out`, relative to CWD) when given, else TAG under [`default_out_base`].
+fn check_out(env: &Env, cwd: &Path, out: Option<&Path>, tag: &str) -> PathBuf {
+    match out {
+        Some(o) => cwd.join(o),
+        None => default_out_base(env).join(tag),
+    }
+}
+
 /// A followed check that ended without its result: the hub went away (or answered an error). The check is in the hub's
 /// store, so what to run next is said: the same command, without `--fresh`, joins the stages that still run. The exit is
 /// 75 (no result), never a verdict on the check.
@@ -1217,9 +1237,16 @@ trait CheckHub {
     fn call(&mut self, method: &str, params: Value) -> villa::Result<Value>;
     /// The next change of the job store (or its resync), or POLL passing without one.
     fn changed(&mut self) -> villa::Result<()>;
+    /// The connection again, after the hub went away (an install restarts it): once a hub serves, the same calls work;
+    /// the subscription is made again by the caller. Unavailable when no hub comes back.
+    fn reconnect(&mut self) -> villa::Result<()>;
 }
 
 impl CheckHub for Patient<'_> {
+    fn reconnect(&mut self) -> villa::Result<()> {
+        Err(villa::Error::unavailable("the hub is gone"))
+    }
+
     fn call(&mut self, method: &str, params: Value) -> villa::Result<Value> {
         Patient::call(self, method, params)
     }
@@ -1497,7 +1524,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
         ..
     } = &cmd.sub
     {
-        let out = cwd.join(".claude/tmp/check");
+        let out = default_out_base(env);
         return match green_wait(b, &mut hub, &params, tag.as_deref(), *role, &out) {
             Ok(code) => code,
             // could not ask, or the check had no result: never read as green or as missing
@@ -1536,10 +1563,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
                 return 0;
             }
             let tag = tag.clone().unwrap_or_else(|| started.check.clone());
-            let out = out
-                .clone()
-                .map(|o| cwd.join(o))
-                .unwrap_or_else(|| cwd.join(".claude/tmp/check").join(&tag));
+            let out = check_out(env, &cwd, out.as_deref(), &tag);
             match follow_check(b, &mut hub, &started, &tag, &out) {
                 Ok(code) => code,
                 Err(e) => fail_following(&started.check, e),

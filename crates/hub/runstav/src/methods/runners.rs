@@ -1162,6 +1162,14 @@ pub enum EndReason {
     NeedFailed { job: String, verdict: String },
     /// No machine can take it.
     NoMachine,
+    /// An artifact it uses (INPUT) could not be made: its download or build, job JOB, failed. LAST is the last line of
+    /// that job's output, when it left one.
+    InputFailed {
+        input: String,
+        job: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last: Option<String>,
+    },
     /// It waited past its limit of LIMIT_S seconds.
     WaitedPast { limit_s: u64 },
     /// The user denied its card.

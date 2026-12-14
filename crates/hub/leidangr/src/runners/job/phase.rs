@@ -171,6 +171,13 @@ pub enum How {
     Need { job: String, verdict: Verdict },
     /// Every machine refuses it until the user acts, or for good: each with its command.
     NoMachine(Vec<Refusal>),
+    /// An artifact it uses could not be made: INPUT's download or build, job JOB, failed; LAST is the last line of that
+    /// job's output.
+    InputFailed {
+        input: String,
+        job: String,
+        last: Option<String>,
+    },
     /// It waited past its limit (`jobs.wait-limit`, or its own time box): each machine with its last-seen time.
     WaitedPast {
         limit_s: u64,
