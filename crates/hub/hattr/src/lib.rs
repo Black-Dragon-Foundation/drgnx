@@ -173,6 +173,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "How many relaunches after-exit relaunch makes in ten minutes.",
     ),
     setting(
+        "agents.outside-manager",
+        S,
+        "Whether an outside agent bound as a manager starts and steers hub-run workers with the manager tools; off: those tools refuse it.",
+    ),
+    setting(
         "agents.ended-days",
         S,
         "Days an ended session's row is kept.",
@@ -669,6 +674,8 @@ pub struct RuntimeValues {
     /// `wait`, `end` or `relaunch`.
     pub agents_after_exit: String,
     pub agents_relaunch_limit: u32,
+    /// `agents.outside-manager`: whether a bound outside manager starts hub-run workers (on by default).
+    pub agents_outside_manager: bool,
     pub agents_ended_days: u32,
     pub agents_checkpoint_cap: u64,
     pub agents_job_memory: String,

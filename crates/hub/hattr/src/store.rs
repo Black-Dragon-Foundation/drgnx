@@ -908,6 +908,12 @@ impl Settings {
         self.values_for(None).work_loop_records_need_manager
     }
 
+    /// Whether a bound outside manager starts hub-run workers (`agents.outside-manager`): the user's own value, read from
+    /// the settings in memory at each call.
+    pub fn outside_manager(&self) -> bool {
+        self.values_for(None).agents_outside_manager
+    }
+
     /// The calls after which an agent's seen range is sent in full again (`workbench.seen-max-calls`), read from the
     /// settings in memory at each call.
     pub fn workbench_seen_max_calls(&self) -> u64 {

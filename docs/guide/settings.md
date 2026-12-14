@@ -58,6 +58,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `agents.away-after`, `agents.wait-refusals`, `agents.close-idle-after`, `agents.checkpoint-cap`, `agents.silent-after` | yes | pacing of the project's own agents |
 | `agents.after-exit` | no | a spend guard: relaunch starts agents unasked |
 | `agents.relaunch-limit` | no | a spend guard: a repository may not raise it |
+| `agents.outside-manager` | no | decides whether an outside manager starts hub-run workers |
 | `agents.ended-days` | yes | how long ended sessions are kept |
 | `agents.net-hosts` | no | the hosts a granted network reaches |
 | `agents.container-images` | no | the images a job runs in |
@@ -150,7 +151,11 @@ from project <repo>/.drgnx/settings.toml:4
 Without `--project` only your levels (user, machine, default) count. A key a repository may not set is never listed at
 `project`: the hub skips it.
 
-## Two settings worth knowing
+## Settings worth knowing
+
+- **`agents.outside-manager`** (default `true`): when it is on, an outside agent that you bound as a `manager` starts and
+  steers hub-run workers with the manager tools (`agent_start` and the others; see [outside agents](outside-agents.md)).
+  When it is off, those tools refuse it and say that this setting is off. It is yours only: a repository cannot set it.
 
 - **`work.loop-records-need-manager`** (default `false`): when it is on, only a manager writes the loop's records
   (`dispatch`, `work op=ruling`); a worker's call is refused. It is yours only: a repository cannot set it.

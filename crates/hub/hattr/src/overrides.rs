@@ -177,6 +177,7 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             values.agents_after_exit = s;
         }
         "agents.relaunch-limit" => values.agents_relaunch_limit = de(v)?,
+        "agents.outside-manager" => values.agents_outside_manager = de(v)?,
         "agents.ended-days" => values.agents_ended_days = de(v)?,
         "agents.checkpoint-cap" => values.agents_checkpoint_cap = de(v)?,
         "agents.job-memory" => values.agents_job_memory = de(v)?,
@@ -450,6 +451,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "agents.close-idle-after" => json!(values.agents_close_idle_after),
         "agents.after-exit" => json!(values.agents_after_exit),
         "agents.relaunch-limit" => json!(values.agents_relaunch_limit),
+        "agents.outside-manager" => json!(values.agents_outside_manager),
         "agents.ended-days" => json!(values.agents_ended_days),
         "agents.checkpoint-cap" => json!(values.agents_checkpoint_cap),
         "agents.job-memory" => json!(values.agents_job_memory),

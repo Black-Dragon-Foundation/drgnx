@@ -225,6 +225,7 @@ pub mod deny {
         "agents.net-hosts",
         "agents.no-progress-tokens",
         "agents.openrouter",
+        "agents.outside-manager",
         "agents.plugins",
         "agents.profiles",
         "agents.relaunch-limit",

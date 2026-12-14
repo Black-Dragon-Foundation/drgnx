@@ -869,6 +869,9 @@ pub async fn gate_in(
 
 /// The hub's side of a manager tool OP called as session SID.
 pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> villa::Result<String> {
+    if crate::outside::is_ext(sid) {
+        return outside_tool(f, sid, op, args).await;
+    }
     let me = f
         .agents()
         .find(sid)
@@ -992,6 +995,70 @@ pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> vil
 /// The branch a manager's workers merge into: its own, never main.
 fn integration(sid: &str) -> String {
     format!("job/{sid}")
+}
+
+/// Why an outside manager's manager tool is refused (Task 32; `docs/guide/outside-agents.md`, "An outside manager"): the
+/// reason is this value, and its `Display` is the one text the agent reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutsideRefusal {
+    /// The user's setting `agents.outside-manager` is off.
+    Off,
+    /// The caller's binding is not a manager's.
+    NotManager,
+}
+
+impl std::fmt::Display for OutsideRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            OutsideRefusal::Off => {
+                "an outside manager may not start or steer workers: the setting agents.outside-manager is off"
+            }
+            OutsideRefusal::NotManager => {
+                "the manager tools are a manager's: this agent is not bound as a manager"
+            }
+        })
+    }
+}
+
+/// An outside manager as the parent of its workers (Task 32): its binding, not its `ext:` id (which names a process and
+/// holds a colon that a git ref refuses).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutsideParent {
+    /// The binding's id: the workers' parent, and the budget owner's key.
+    pub id: String,
+    /// The binding's project: the budget owner.
+    pub project: Option<String>,
+    /// The project's root: the repository the workers' trees come from.
+    pub root: PathBuf,
+    /// The integration branch of the workers' merges: `job/` and a ref-safe form of the binding id.
+    pub branch: String,
+}
+
+/// The parent that the attached outside agent SID is, its binding read now.
+pub async fn outside_parent(f: &dyn Host, sid: &str) -> villa::Result<OutsideParent> {
+    // stub (Task 32, red): the process id, which is no binding and no ref
+    let (a, _) = crate::outside::actor_for(f, sid)
+        .await
+        .map_err(|e| villa::Error::refused(e.message))?;
+    Ok(OutsideParent {
+        id: sid.to_owned(),
+        project: a.project,
+        root: a.root,
+        branch: integration(sid),
+    })
+}
+
+/// The manager tool OP called by the outside agent SID (a bound manager, the setting on).
+async fn outside_tool(
+    _f: &dyn Host,
+    _sid: &str,
+    _op: &'static str,
+    _args: Value,
+) -> villa::Result<String> {
+    // stub (Task 32, red)
+    Err(villa::Error::unavailable(
+        "an outside manager's tools are not built",
+    ))
 }
 
 /// The unit's amount in LIMITS.

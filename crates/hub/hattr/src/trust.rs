@@ -82,6 +82,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         D,
         "a spend guard: a repository may not raise it",
     ),
+    (
+        "agents.outside-manager",
+        D,
+        "decides whether an outside agent starts hub-run workers",
+    ),
     ("agents.ended-days", A, "how long ended sessions are kept"),
     (
         "agents.checkpoint-cap",
