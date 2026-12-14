@@ -199,6 +199,35 @@ fn the_write_back_stages_say_what_comes_back() {
             "{stage} takes rows"
         );
     }
+    // `lock` writes a stale lock: its crates come from the resolving fetch; every other stage reads the locked one
+    let uses = |s: &str| {
+        p.entry(s)
+            .unwrap()
+            .uses
+            .iter()
+            .map(|u| u.artifact.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        uses("lock").contains(&"deps-cargo-resolve".to_string())
+            && !uses("lock").contains(&"deps-cargo".to_string()),
+        "{:?}",
+        uses("lock")
+    );
+    for stage in [
+        "registry-write",
+        "fix",
+        "schema",
+        "scenes",
+        "xtask-bin",
+        "nextest",
+    ] {
+        assert!(
+            uses(stage).contains(&"deps-cargo".to_string()),
+            "{stage}: {:?}",
+            uses(stage)
+        );
+    }
     let gate = p.gate.as_ref().unwrap();
     for stage in [
         "registry-write",

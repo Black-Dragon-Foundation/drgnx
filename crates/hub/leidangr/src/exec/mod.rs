@@ -529,6 +529,8 @@ pub struct Inner {
     /// The jobs a watch of this hub waits for or records the end of ([`Inner::watch`]): such a job whose process is gone
     /// is ending, not lost ([`Runner::process_gone`]).
     watching: Mutex<HashSet<String>>,
+    /// A watch returned and left [`Inner::watching`]: told by the watch's own end (an event, for a caller that waits for it).
+    watch_ended: tokio::sync::Notify,
     events: tokio::sync::broadcast::Sender<JobEvent>,
     /// Every machine's queue (`runners::queue`): this machine's admission and the runners'.
     pub queue: Arc<Queue>,
@@ -1146,6 +1148,7 @@ impl Runner {
                 queue,
                 finishing: Mutex::new(HashSet::new()),
                 watching: Mutex::new(HashSet::new()),
+                watch_ended: tokio::sync::Notify::new(),
                 nets: Mutex::default(),
                 progress: Mutex::default(),
                 log_watches: Mutex::default(),
@@ -1168,6 +1171,22 @@ impl Runner {
                 }
                 if let Some(ed) = &editors {
                     ed.broadcast("runners/check-ended", json!(e));
+                }
+            }));
+            // what a runner returned is put back before its job's end is decided (the queue's file thread runs this): a
+            // reader that sees the job ended sees its patch applied and its outputs unpacked
+            let weak = Arc::downgrade(&inner);
+            inner.queue.on_returned(Arc::new(move |b, job, back| {
+                if let Some(i) = weak.upgrade() {
+                    let session = Inner::meta_from(job).and_then(|m| m.session);
+                    Inner::put_back(
+                        b,
+                        &i.dir(&job.id),
+                        i.hooks.history.as_deref(),
+                        &job.id,
+                        session,
+                        &back,
+                    );
                 }
             }));
             annall::done(

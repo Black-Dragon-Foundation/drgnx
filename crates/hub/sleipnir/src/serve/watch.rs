@@ -31,6 +31,48 @@ pub(super) fn takes_pass(watched: bool, dirty: bool) -> bool {
     !watched || dirty
 }
 
+/// The file names the reader thread of each `Watch` (by its door) has passed on to the loop, and the wake of a test that
+/// waits for one: a test cannot otherwise know that the thread has told the loop everything the folder said before.
+#[cfg(test)]
+static HEARD: Mutex<BTreeMap<std::path::PathBuf, BTreeSet<String>>> = Mutex::new(BTreeMap::new());
+#[cfg(test)]
+static HEARD_NEW: std::sync::Condvar = std::sync::Condvar::new();
+
+/// The names BUF's events (a batch of `inotify_event`s) carry, noted as heard for DOOR.
+#[cfg(test)]
+fn note_heard(door: &Path, buf: &[u8]) {
+    let mut at = 0;
+    let mut names = BTreeSet::new();
+    while at + HEADER <= buf.len() {
+        let len =
+            u32::from_ne_bytes([buf[at + 12], buf[at + 13], buf[at + 14], buf[at + 15]]) as usize;
+        let name = &buf[(at + HEADER).min(buf.len())..(at + HEADER + len).min(buf.len())];
+        let name = name.split(|c| *c == 0).next().unwrap_or_default();
+        if !name.is_empty() {
+            names.insert(String::from_utf8_lossy(name).into_owned());
+        }
+        at += HEADER + len;
+    }
+    saman::lock(&HEARD)
+        .entry(door.to_path_buf())
+        .or_default()
+        .extend(names);
+    HEARD_NEW.notify_all();
+}
+
+/// Waits, at most WITHIN (a bound that fails the test), until the watch of DOOR has told the loop of a file NAME (made or
+/// moved in or written): then every event before it has been told too, as the kernel gives them in the order they happened.
+#[cfg(test)]
+pub(super) fn heard(door: &Path, name: &str, within: std::time::Duration) -> bool {
+    let guard = saman::lock(&HEARD);
+    let (guard, _) = HEARD_NEW
+        .wait_timeout_while(guard, within, |m| {
+            !m.get(door).is_some_and(|names| names.contains(name))
+        })
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.get(door).is_some_and(|names| names.contains(name))
+}
+
 /// What a unit's `cgroup.events` says: the file is written when `populated` changes (the job's last process left, or
 /// the first came).
 const UNIT_MASK: u32 = libc::IN_MODIFY;
@@ -87,6 +129,8 @@ impl Watch {
         let stop = Arc::new(AtomicBool::new(false));
         let mut reader = std::fs::File::from(fd.try_clone()?);
         let (seen, halt) = (keys.clone(), stop.clone());
+        #[cfg(test)]
+        let door_path = door.to_path_buf();
         saman::spawn_thread("serve-watch", move |_b| {
             let mut buf = vec![0u8; 16 * 1024];
             loop {
@@ -109,6 +153,9 @@ impl Watch {
                 if !units.is_empty() && events.send(Event::UnitChanged(units)).is_err() {
                     break;
                 }
+                // told to the loop: a test that waits for a name may go on
+                #[cfg(test)]
+                note_heard(&door_path, &buf[..n]);
             }
         })
         .map_err(|e| io::Error::other(e.to_string()))?;

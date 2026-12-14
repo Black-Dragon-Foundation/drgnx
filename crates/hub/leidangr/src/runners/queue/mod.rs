@@ -840,11 +840,14 @@ pub fn attempt_spec(spec: &JobSpec, suite: Option<&Suite>, rows: Option<&Rows>) 
     out
 }
 
-/// Whether a job's suite supports row selection: a parser that reads rows, a dialect that renders the selection, listed
-/// rows, and a command with [`ROWS`] as one item.
+/// Whether a job's suite supports row selection: a dialect that renders the selection, listed rows, and a command with
+/// [`ROWS`] as one item; and either a parser that reads rows, or an `args:` dialect, which only fills [`ROWS`] in the
+/// command whatever the parser (a stage with the `exit` parser and no `select` takes no rows).
 pub fn selects_rows(spec: &JobSpec, suite: Option<&Suite>) -> bool {
     suite.is_some_and(|s| {
-        !matches!(s.parser.as_str(), "" | "exit")
+        let reads_rows = !matches!(s.parser.as_str(), "" | "exit");
+        let fills_args = s.dialect.as_deref().is_some_and(|d| d.starts_with("args:"));
+        (reads_rows || fills_args)
             && s.dialect.is_some()
             && !s.listed.is_empty()
             && spec.command.iter().any(|a| a == ROWS)
@@ -1118,6 +1121,9 @@ pub struct Queue {
     keep_machine: Mutex<Option<MachineSink>>,
     /// Told of every check that ends ([`Queue::on_check_ended`]).
     check_cb: Mutex<Vec<CheckEndedCb>>,
+    /// What puts a runner's returned data back, for the job layer ([`Queue::on_returned`]); none: the job layer does it
+    /// after the end ([`Outcome::Done`]'s `back`).
+    returner: Mutex<Option<files::Returner>>,
     /// The last frames, for `debug stacks` ([`Queue::recent_frames`]).
     watch: watch::Watch,
     /// The owner thread `runners-queue`'s mailbox (`owner.rs`).
@@ -1646,6 +1652,7 @@ impl Queue {
             local_use: Mutex::default(),
             keep_machine: Mutex::default(),
             check_cb: Mutex::default(),
+            returner: Mutex::default(),
             watch: watch::Watch::default(),
             mail,
             files: files::Files::start().map_err(|e| {

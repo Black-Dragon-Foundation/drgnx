@@ -31,10 +31,26 @@ impl Watching {
 impl Drop for Watching {
     fn drop(&mut self) {
         saman::lock(&self.inner.watching).remove(&self.id);
+        self.inner.watch_ended.notify_waiters();
     }
 }
 
 impl Inner {
+    /// Returns once no watch of job ID lives (at once when none does). The watch's own end tells it: no clock.
+    #[cfg(test)]
+    pub(super) async fn watch_returned(&self, id: &str) {
+        loop {
+            let ended = self.watch_ended.notified();
+            tokio::pin!(ended);
+            // told of an end from here on, then the look: an end between the look and the wait is not lost
+            ended.as_mut().enable();
+            if !saman::lock(&self.watching).contains(id) {
+                return;
+            }
+            ended.await;
+        }
+    }
+
     /// The graph entity of a job that starts (best effort: a store that is not ready loses the record, not the job).
     pub(super) async fn record_start(&self, m: &Meta) -> Option<String> {
         let w = self.hooks.writer.as_ref()?;

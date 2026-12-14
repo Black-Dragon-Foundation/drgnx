@@ -47,6 +47,44 @@ fn a_junit_row_reruns_by_its_reported_class_and_test() {
     );
 }
 
+// [D] pure (the flip's write-back proof, 2026-12-14: `fix=A,B` and `scenes=X` ended `infra: pack`, "the placeholder {rows}
+// is unknown") a stage whose parser reads no rows (`exit`) takes rows when it declares `select = "args:…"`: that only
+// fills `{rows}` in the command, whatever the parser. Its requeue runs the whole selection again (it has no results).
+// An `exit` stage with no `select` takes none.
+#[test]
+fn an_exit_stage_with_an_args_select_takes_rows() {
+    let mut spec = blank_spec("x1");
+    spec.command = vec![
+        "sh".into(),
+        "-c".into(),
+        "go".into(),
+        "sh".into(),
+        ROWS.into(),
+    ];
+    let exit = Suite {
+        parser: "exit".into(),
+        dialect: Some("args:{name}".into()),
+        listed: vec!["A".into(), "B".into()],
+        classes: Default::default(),
+    };
+    assert!(selects_rows(&spec, Some(&exit)));
+    let a = attempt_spec(&spec, Some(&exit), None);
+    assert_eq!(a.command, ["sh", "-c", "go", "sh", "A", "B"]);
+    assert_eq!(a.select.as_deref(), Some("A B"));
+    // a requeue: no row has a result, so the whole selection runs again
+    assert_eq!(
+        attempt_spec(&spec, Some(&exit), Some(&Rows::default())).command,
+        a.command
+    );
+    // no `select`: no dialect, no rows
+    let bare = Suite {
+        dialect: None,
+        ..exit
+    };
+    assert!(!selects_rows(&spec, Some(&bare)));
+    assert_eq!(attempt_spec(&spec, Some(&bare), None), spec);
+}
+
 // [D] pure: a first attempt runs every listed row; a requeue only those without a result
 #[test]
 fn a_requeue_runs_only_the_rows_without_a_result() {
@@ -68,23 +106,16 @@ fn a_requeue_runs_only_the_rows_without_a_result() {
     let second = attempt_spec(&spec, Some(&suite), Some(&rows));
     assert_eq!(second.command, ["run", "t2", "t4", "t5"]);
     assert_eq!(second.select.as_deref(), Some("t2 t4 t5"));
-    // the whole job again, as it is: no place for the selector (a placeholder inside an item is no place), a parser
-    // that reads no rows, no dialect, or no suite
+    // the whole job again, as it is: no place for the selector (a placeholder inside an item is no place), no dialect,
+    // or no suite
     let mut no_place = spec.clone();
     no_place.command[1] = format!("all-{ROWS}");
-    let exit = Suite {
-        parser: "exit".into(),
-        dialect: Some("args:{name}".into()),
-        listed: listed.clone(),
-        classes: Default::default(),
-    };
     let no_dialect = Suite {
         dialect: None,
         ..suite.clone()
     };
     for (s, su) in [
         (&no_place, Some(&suite)),
-        (&spec, Some(&exit)),
         (&spec, Some(&no_dialect)),
         (&spec, None),
     ] {

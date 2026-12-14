@@ -198,6 +198,11 @@ fn a_job_whose_end_is_being_recorded_is_not_a_dead_wait() {
                 !r.process_gone(&id).await,
                 "its end is being recorded: the process is gone, the job is not lost"
             );
+            // the job's own watch sees the process end and returns (its record is held off by the mark): the order is the
+            // watch's end, never a guess at when it comes (a watch still alive reads as "not lost")
+            stund::real::timeout(Duration::from_secs(30), inner.watch_returned(&id))
+                .await
+                .expect("the watch returned");
             // nothing records it and nothing watches it: lost
             saman::lock(&inner.finishing).remove(&id);
             assert!(r.process_gone(&id).await, "nothing records its end");

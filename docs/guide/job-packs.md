@@ -43,7 +43,9 @@ refused with this advice. To run only some rows (a requeue after a lost machine)
 (one argv item per row: `{name}` is the row's whole name; with the `junit` parser a row is `classname::name`, and `{class}`
 is the `classname` the report gave it (nextest's binary id) and `{test}` the testcase name, never a split of the row's name;
 a row with no reported class has an empty `{class}` and the whole name as `{test}`;
-the tool's own exact-match flag goes in the stage's `run` before the argv item `{rows}`). The old `libtest-exact` and `nextest` dialects are refused the same way.
+the tool's own exact-match flag goes in the stage's `run` before the argv item `{rows}`). An `args:` select only fills
+`{rows}` in the command, so it works with any parser, `exit` too (`STAGE=A,B` runs the command with `A` and `B` as its
+rows); a stage with the `exit` parser and no `select` takes no rows. The old `libtest-exact` and `nextest` dialects are refused the same way.
 
 A stage may also say `progress = "nextest"`. While the stage runs, the runner reads its output as cargo-nextest prints it,
 and the hub shows how far the tests are (`jobs` shows `120/400 tests`; `jobs why` lists the tests that run slow, and the
@@ -308,6 +310,14 @@ tree = [...] }` to replace those lists, or `deps = false` to turn it off) gets, 
   own `env` value wins;
 - when the preset has a `prepare`, the stage's `run` is wrapped so that the preparation runs before it, and the stage
   needs a `run`.
+
+**A stage that writes the preset's lock file** gets a resolving fetch instead. A preset's `[fetch]` table may name
+`lock-files` (cargo: `Cargo.lock`) and `resolve-steps`. A stage whose `writes` has a glob that ends in one of those file
+names (`Cargo.lock`, `**/Cargo.lock`) uses the artifact `deps-PRESET-resolve`, not `deps-PRESET`. For cargo, the plain
+fetch runs `cargo vendor --locked` and fails on a lock that is stale; the resolving fetch runs the same `cargo vendor`
+with no `--locked`, on its own copy of the tree, for the root workspace and each workspace below it, so the stage that
+makes the lock can start. Its key holds the manifests (`**/Cargo.toml`) as well as the locks, so a changed manifest
+makes a new fetch. Every other stage keeps `deps-PRESET` with `--locked`.
 
 A stage with `deps` has no `hosts`: the network belongs to the fetch. `deps` needs a `preset` and a `toolchain`. A preset
 of your own under `.drgnx/presets/` has no `[fetch]` use: the pack is read before the project's presets are known, so

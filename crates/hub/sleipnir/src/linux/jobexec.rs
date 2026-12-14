@@ -9,6 +9,7 @@
 //! killed the job (written before the kill; `evicted` for an eviction), `disturbed` when the scheduler paused or
 //! evicted it (its red is then `Suspect`), and `result.json`.
 
+use super::jobwait;
 use super::parse::{self, Parser};
 use super::podman::DEADLINE_ENV;
 use super::probe::CgroupStat;
@@ -37,8 +38,6 @@ pub const EVICTED: &str = "evicted";
 pub const ACTIVE: &str = "active";
 /// The most of the attempt's log the parser reads (the live log's cap).
 pub const LOG_CAP: u64 = 64 << 20;
-/// How often job-exec looks at the job slice while the command runs.
-const TICK: Duration = Duration::from_millis(100);
 
 /// What job-exec runs, and how it judges it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -539,75 +538,111 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
         };
         match draugr::spawn_std(b, &job, &opts) {
             Err(e) => seen.setup = Some(format!("{}: {e}", spec.argv[0])),
-            Ok(mut child) => loop {
-                match child.try_wait() {
-                    Ok(Some(st)) => {
-                        seen.exit_code = st.code();
-                        seen.signal = st.signal();
-                        break;
+            Ok(mut child) => {
+                // the loop waits for a word, not a tick: the command's end (a pidfd), a file made in the attempt's folder
+                // (the scheduler's kill reason) and a write of the slice's `memory.events` (a limit counted); the three
+                // bounds that have no event are in `jobwait`
+                let wait = jobwait::Wait::new(child.id())
+                  .map_err(|e| {
+                      annall::eline!("sleipnir job-exec: no pidfd for the job ({e}): its end is looked for every {:?}", jobwait::NO_PIDFD_EVERY);
+                  })
+                  .ok();
+                if let Some(w) = &wait {
+                    if let Err(e) = w.watch_made(dir) {
+                        annall::eline!(
+                            "sleipnir job-exec: no watch of the attempt's folder ({e}): a kill reason is read at the next bound"
+                        );
                     }
-                    Ok(None) => {}
-                    Err(e) => {
-                        seen.setup = Some(format!("waiting for the job: {e}"));
-                        break;
+                    if let Some(d) = slice_dir
+                        && let Err(e) = w.watch_written(&d.join("memory.events"))
+                    {
+                        annall::eline!(
+                            "sleipnir job-exec: no watch of memory.events ({e}): a limit counted is read at the next bound"
+                        );
                     }
                 }
-                // this look at the slice (the loop's own, every TICK: no timer of its own) also feeds the job's peak
-                let looked = slice
-                    .as_ref()
-                    .ok()
-                    .and_then(|d| CgroupStat::read(b, d).ok());
-                if let Some(s) = &looked {
-                    seen.mem_peak = seen.mem_peak.max(s.used_bytes());
-                    // a peak that grew by a step is a fact `serve` reads: a probe's reservation follows it. A write on
-                    // a growth, never on a clock: a job that holds its memory writes nothing.
-                    if seen.mem_peak >= seen.peak_told.saturating_add(PEAK_STEP_BYTES) {
-                        seen.peak_told = seen.mem_peak;
-                        let mib = (seen.mem_peak / (1024 * 1024)).to_string();
-                        if let Err(e) = write_atomic(b, dir, MEM_PEAK, mib.as_bytes()) {
-                            annall::eline!("sleipnir job-exec: {MEM_PEAK}: {e}");
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(st)) => {
+                            seen.exit_code = st.code();
+                            seen.signal = st.signal();
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            seen.setup = Some(format!("waiting for the job: {e}"));
+                            break;
                         }
                     }
-                }
-                if looked.is_some_and(|s| killed(&s)) {
-                    seen.oom = true;
-                    break;
-                }
-                if t0.elapsed() >= Duration::from_secs(spec.timeout_s.max(1)) {
-                    seen.timed_out = true;
-                    break;
-                }
-                let at = t0.elapsed();
-                if at >= next {
-                    next = at + period;
-                    last = progress::read(b, at, slice_dir, &logs, &last);
-                    let stopped = tracker.see(last, &limits);
-                    // the job used CPU above the guard's floor in this window: `serve` tells the hub (it is life)
-                    if tracker.busy(&limits) {
-                        let ms = stund::wall()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map_or(0, |d| d.as_millis());
-                        if let Err(e) = write_atomic(b, dir, ACTIVE, ms.to_string().as_bytes()) {
-                            annall::eline!("sleipnir job-exec: {ACTIVE}: {e}");
+                    // this look at the slice (at each word, and at most every `PEAK_EVERY`) also feeds the job's peak
+                    let looked = slice
+                        .as_ref()
+                        .ok()
+                        .and_then(|d| CgroupStat::read(b, d).ok());
+                    if let Some(s) = &looked {
+                        seen.mem_peak = seen.mem_peak.max(s.used_bytes());
+                        // a peak that grew by a step is a fact `serve` reads: a probe's reservation follows it. A write on
+                        // a growth, never on a clock: a job that holds its memory writes nothing.
+                        if seen.mem_peak >= seen.peak_told.saturating_add(PEAK_STEP_BYTES) {
+                            seen.peak_told = seen.mem_peak;
+                            let mib = (seen.mem_peak / (1024 * 1024)).to_string();
+                            if let Err(e) = write_atomic(b, dir, MEM_PEAK, mib.as_bytes()) {
+                                annall::eline!("sleipnir job-exec: {MEM_PEAK}: {e}");
+                            }
                         }
                     }
-                    if let Some(stop) = stopped {
-                        // the report and the log line first, then the reason: the kill below names it
-                        stuck(b, dir, spec, &stop, slice_dir);
+                    if looked.is_some_and(|s| killed(&s)) {
+                        seen.oom = true;
+                        break;
+                    }
+                    if t0.elapsed() >= Duration::from_secs(spec.timeout_s.max(1)) {
+                        seen.timed_out = true;
+                        break;
+                    }
+                    let at = t0.elapsed();
+                    if at >= next {
+                        next = at + period;
+                        last = progress::read(b, at, slice_dir, &logs, &last);
+                        let stopped = tracker.see(last, &limits);
+                        // the job used CPU above the guard's floor in this window: `serve` tells the hub (it is life)
+                        if tracker.busy(&limits) {
+                            let ms = stund::wall()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_millis());
+                            if let Err(e) = write_atomic(b, dir, ACTIVE, ms.to_string().as_bytes())
+                            {
+                                annall::eline!("sleipnir job-exec: {ACTIVE}: {e}");
+                            }
+                        }
+                        if let Some(stop) = stopped {
+                            // the report and the log line first, then the reason: the kill below names it
+                            stuck(b, dir, spec, &stop, slice_dir);
+                        }
+                    }
+                    if eitri::fs::present(b, dir.join(KILL_REASON)) {
+                        // the scheduler or the disk watch stops the job: its reason is written, the verdict names it
+                        seen.stopped = true;
+                        drop(child.kill());
+                        if let Ok(st) = child.wait() {
+                            seen.exit_code = st.code();
+                            seen.signal = st.signal();
+                        }
+                        break;
+                    }
+                    // wait for the next word; the bounds with no event are the guard's next reading, the time box and the
+                    // look at the job's memory ([`jobwait::PEAK_EVERY`])
+                    let at = t0.elapsed();
+                    let within = jobwait::PEAK_EVERY
+                        .min(next.saturating_sub(at))
+                        .min(Duration::from_secs(spec.timeout_s.max(1)).saturating_sub(at));
+                    match &wait {
+                        Some(w) => {
+                            w.until(b, within);
+                        }
+                        None => stund::sleep_blocking(within.min(jobwait::NO_PIDFD_EVERY)),
                     }
                 }
-                if eitri::fs::present(b, dir.join(KILL_REASON)) {
-                    // the scheduler or the disk watch stops the job: its reason is written, the verdict names it
-                    seen.stopped = true;
-                    drop(child.kill());
-                    if let Ok(st) = child.wait() {
-                        seen.exit_code = st.code();
-                        seen.signal = st.signal();
-                    }
-                    break;
-                }
-                stund::sleep_blocking(TICK);
-            },
+            }
         }
     }
     if let Some(h) = helper {

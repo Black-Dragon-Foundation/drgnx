@@ -5664,6 +5664,12 @@ hub's:
   piece starts afresh, makes the folder (a job that printed nothing has no log there yet) and writes what was left out
   to `returned.WHAT.left` (or the size to `returned.WHAT.kept`); the last is checked against its total and sha256 and
   renamed `returned.WHAT`. A piece that doesn't follow on, or a whole that doesn't check, is refused and logged.
+- **Before the end.** A job on a runner that declared `writes` or `outputs` is not ended in the store until what it
+  returned is put back: `Queue::ended_there` hands the `Back` to the job layer's hook (`Queue::on_returned`, which runs
+  `Inner::put_back`) on the queue's file thread, and decides the end on the owner after it (`Queue::end_there`). So a
+  reader that sees the stage ended (`jobs/check-state`, the check's `ended`) sees its patch applied or kept with its card
+  and its outputs unpacked; `jobs check --wait` returns after them. Without the hook (a test) `Outcome::Done` carries the
+  `Back`, as below.
 - **At the verdict.** `Queue::apply` gives `Outcome::Done` a `Back` (the job's `writes`, the frozen inputs' worktree,
   the attempt's `JobRef` with its nonce, the runner and its trust) when the job declared `writes` or `outputs`. The
   job layer (`exec::Inner::take_back`, off the runtime's threads) asks `history::revert::patch_returned` first (a

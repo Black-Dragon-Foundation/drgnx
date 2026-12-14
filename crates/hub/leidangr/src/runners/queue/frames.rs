@@ -1978,7 +1978,42 @@ impl Queue {
 
     /// Job ID's attempt on a runner ended as RAN says (its rows merged into the result): the store's end (a job the user
     /// stopped ends cancelled, whatever its runner said), and the job layer is told with that result, the runner named.
+    ///
+    /// What the runner returned (a patch, outputs) is put back first, by the job layer's hook on the file thread
+    /// ([`Queue::on_returned`]); the end is decided on the owner after it. So a reader that sees the job ended (a check's
+    /// stage, `check-state`, `ended`) sees its patch applied or kept with its card, and its outputs unpacked. A job with
+    /// nothing returned ends at once.
     fn ended_there(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        id: &str,
+        mut ran: Ran,
+        now: u64,
+        out: &mut Vec<Outcome>,
+    ) {
+        let returner = saman::lock(&self.returner).clone();
+        if let (Some(back), Some(put_back), Some(job)) = (ran.back.take(), returner, st.job(id)) {
+            let id = id.to_string();
+            Self::file_effect(
+                st,
+                "a runner's returned data put back",
+                move |b| put_back(b, &job, back),
+                Some(Box::new(
+                    move |b: &saman::Blocking, q: &Queue, st: &mut Core, ()| {
+                        let mut out = vec![];
+                        q.end_there(b, st, &id, ran, crate::clock::wall_secs() as u64, &mut out);
+                        out
+                    },
+                )),
+            );
+            return;
+        }
+        self.end_there(b, st, id, ran, now, out);
+    }
+
+    /// The end of job ID's attempt on a runner ([`Queue::ended_there`], after what it returned is put back).
+    fn end_there(
         &self,
         b: &saman::Blocking,
         st: &mut Core,

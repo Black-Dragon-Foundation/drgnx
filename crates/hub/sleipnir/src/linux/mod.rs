@@ -31,6 +31,8 @@ pub mod jobexec;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod jobserver;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod jobwait;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod peaks;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod probe;
