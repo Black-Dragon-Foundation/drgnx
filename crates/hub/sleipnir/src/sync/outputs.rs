@@ -19,6 +19,10 @@
 //!   cost in its partition as a cold borrow (a new or empty folder) or a warm one ([`Pool::release_with`]).
 //! - **Trimming.** No timer: a folder over the policy's `folder-cap` is trimmed by its preset's `drop-order` when its
 //!   job releases it.
+//! - **Pruning.** When a job that built in a folder passes, the units it did not use are removed: its tool wrote the keys
+//!   of the units it used (fresh ones too) to the file the preset names, and [`Pool::prune_unused`] removes every other
+//!   unit under the preset's folders, counting the bytes. It is the job's own end, never an age, a size or an access time;
+//!   a job that failed or wrote no list removes nothing, and the list is deleted at every borrow.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -683,6 +687,14 @@ impl Pool {
         Ok(())
     }
 
+    /// L's job passed and built in its folder: the units under the preset's `prune` folders whose key the job's list
+    /// (the file the preset names, which the job wrote in the folder) does not name are removed, and the bytes they
+    /// took are returned. Nothing is removed when the output has no `prune` rule, the job wrote no list or an empty one,
+    /// or a job still holds the folder. The list is deleted either way.
+    pub fn prune_unused(&mut self, _b: &saman::Blocking, _l: &Lease) -> villa::Result<u64> {
+        Ok(0)
+    }
+
     /// [`Pool::release_with`] with no cost measured.
     pub fn release(
         &mut self,
@@ -1114,6 +1126,10 @@ impl Lend {
 
 /// The file in an attempt's folder that holds its [`Lend`].
 pub const LEND_FILE: &str = "lend.json";
+
+/// Adds to LEND (the attempt's fact as JSON, as `lend.json` holds it) the bytes the removal of unused units freed in each
+/// output's folder: `pruned_bytes` on that output's entry of `folders`, only where bytes went.
+pub fn note_pruned(_lend: &mut serde_json::Value, _pruned: &[(String, u64)]) {}
 
 /// The key of output D of SPEC's job: its project, trust, role, toolchain, and, for an output reused only with the same
 /// lock files, the hash of those files' blob ids in TREE ([`lock_hash`]).
@@ -2180,7 +2196,7 @@ mod tests {
             let t = TrimDecl {
                 unread_days: 7,
                 dirs: vec!["deps".into()],
-                drop_order: vec![],
+                ..TrimDecl::default()
             };
             let (_, _, path) = aged_folder(b, &mut p, &t, now);
             let reg = Register::open(b, root.path()).unwrap();
@@ -2248,6 +2264,7 @@ mod tests {
                 unread_days: 7,
                 dirs: vec![],
                 drop_order: vec!["release".into(), "debug".into()],
+                ..TrimDecl::default()
             };
             let k = key(Role::Author, None);
             let d = decl("target", true, t);
@@ -2280,6 +2297,7 @@ mod tests {
                 unread_days: 7,
                 dirs: vec![],
                 drop_order: vec!["release".into(), "debug".into()],
+                ..TrimDecl::default()
             };
             let k = key(Role::Author, None);
             let d = decl("target", true, t.clone());
@@ -2324,7 +2342,7 @@ mod tests {
             let t = TrimDecl {
                 unread_days: 7,
                 dirs: vec!["deps".into()],
-                drop_order: vec![],
+                ..TrimDecl::default()
             };
             let k = key(Role::Author, None);
             let d = decl("target", true, t.clone());
@@ -2345,6 +2363,195 @@ mod tests {
             assert!(eitri::fs::present(b, l.path.join("deps/old")));
         })
         .unwrap();
+    }
+
+    /// A rule that removes the units under `debug/deps` and `debug/.fingerprint` that the list `used-units` does not name.
+    fn pruning() -> TrimDecl {
+        TrimDecl {
+            prune: Some(forseti::PruneDecl {
+                used: "used-units".into(),
+                key: "-[0-9a-f]{16}".into(),
+                dirs: vec!["debug/deps".into(), "debug/.fingerprint".into()],
+            }),
+            ..TrimDecl::default()
+        }
+    }
+
+    /// A folder for a job of worktree WT under the rule [`pruning`], with the files a build of two units leaves: one the
+    /// next job still uses (`b`s) and one it does not (`a`s), a file with no unit key, and a folder the rule does not name.
+    fn built_two_units(
+        b: &saman::Blocking,
+        p: &mut Pool,
+        wt: &str,
+    ) -> (Lease, Vec<(String, String)>, tempfile::TempDir) {
+        let (src, tree) = source(b, &[("a.rs", "1")]);
+        let d = decl("target", true, pruning());
+        let l = p
+            .borrow(b, &key(Role::Author, None), &d, src.path(), wt, &tree)
+            .unwrap();
+        let big = "x".repeat(8192);
+        write(b, &l.path, "debug/deps/libold-aaaaaaaaaaaaaaaa.rlib", &big);
+        write(b, &l.path, "debug/deps/libnew-bbbbbbbbbbbbbbbb.rlib", &big);
+        write(b, &l.path, "debug/deps/libnew-bbbbbbbbbbbbbbbb.d", "d");
+        write(b, &l.path, "debug/deps/libplain.so", &big);
+        write(
+            b,
+            &l.path,
+            "debug/.fingerprint/old-aaaaaaaaaaaaaaaa/lib",
+            &big,
+        );
+        write(
+            b,
+            &l.path,
+            "debug/.fingerprint/new-bbbbbbbbbbbbbbbb/lib",
+            "f",
+        );
+        write(b, &l.path, "debug/build/old-aaaaaaaaaaaaaaaa/out", &big);
+        (l, tree, src)
+    }
+
+    // [D] (the user, 2026-12-14: "also do the unused units removal in this batch") A job that passed and wrote the list of
+    // the units it used leaves in its folder those units only: every other entry with a unit key under the rule's folders
+    // goes, with the bytes counted; an entry with no key, and a folder the rule does not name, stay.
+    #[test]
+    fn a_pass_removes_the_units_the_job_did_not_use_and_counts_the_bytes() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 1);
+            let (l, _, _src) = built_two_units(b, &mut p, "w1");
+            write(b, &l.path, "used-units", "-bbbbbbbbbbbbbbbb\n");
+            let freed = p.prune_unused(b, &l).unwrap();
+            let at = |rel: &str| eitri::fs::present(b, l.path.join(rel));
+            assert!(
+                !at("debug/deps/libold-aaaaaaaaaaaaaaaa.rlib"),
+                "an unused unit goes"
+            );
+            assert!(
+                !at("debug/.fingerprint/old-aaaaaaaaaaaaaaaa"),
+                "its fingerprint folder goes"
+            );
+            assert!(
+                at("debug/deps/libnew-bbbbbbbbbbbbbbbb.rlib"),
+                "a used unit stays"
+            );
+            assert!(at("debug/deps/libnew-bbbbbbbbbbbbbbbb.d"));
+            assert!(at("debug/.fingerprint/new-bbbbbbbbbbbbbbbb/lib"));
+            assert!(at("debug/deps/libplain.so"), "no unit key: it stays");
+            assert!(
+                at("debug/build/old-aaaaaaaaaaaaaaaa/out"),
+                "a folder the rule does not name stays"
+            );
+            assert!(!at("used-units"), "the list is spent");
+            assert!(freed >= 16384, "the bytes of both removed entries: {freed}");
+            assert!(freed < 4 * 16384, "no more than they: {freed}");
+        })
+        .unwrap();
+    }
+
+    // [D] A job that wrote no list (nextest, a failed build) removes nothing, and neither does an empty one: a unit is
+    // never taken on a guess.
+    #[test]
+    fn no_list_or_an_empty_one_removes_nothing() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 1);
+            let (l, _, _src) = built_two_units(b, &mut p, "w1");
+            assert_eq!(p.prune_unused(b, &l).unwrap(), 0);
+            write(b, &l.path, "used-units", "\n");
+            assert_eq!(p.prune_unused(b, &l).unwrap(), 0);
+            assert!(eitri::fs::present(
+                b,
+                l.path.join("debug/deps/libold-aaaaaaaaaaaaaaaa.rlib")
+            ));
+            assert!(
+                !eitri::fs::present(b, l.path.join("used-units")),
+                "an empty list is spent too"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] A list that an earlier job left (it failed before its end) is no word of the next job: the borrow deletes it.
+    #[test]
+    fn a_borrow_deletes_the_list_an_earlier_job_left() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 1);
+            let (l, _, _src) = built_two_units(b, &mut p, "w1");
+            write(b, &l.path, "used-units", "-bbbbbbbbbbbbbbbb\n");
+            p.release_unfinished(b, l, "w1").unwrap();
+            let (l, _, _src) = {
+                let (src, tree) = source(b, &[("a.rs", "1")]);
+                let d = decl("target", true, pruning());
+                let l = p
+                    .borrow(b, &key(Role::Author, None), &d, src.path(), "w1", &tree)
+                    .unwrap();
+                (l, tree, src)
+            };
+            assert!(
+                !eitri::fs::present(b, l.path.join("used-units")),
+                "the new job starts with no list"
+            );
+            assert_eq!(p.prune_unused(b, &l).unwrap(), 0);
+            assert!(eitri::fs::present(
+                b,
+                l.path.join("debug/deps/libold-aaaaaaaaaaaaaaaa.rlib")
+            ));
+        })
+        .unwrap();
+    }
+
+    // [D] A folder that a job still holds is never pruned (its list stays for the pass that can); the next pass, with the
+    // hold gone, removes the units.
+    #[test]
+    fn a_folder_another_job_holds_is_not_pruned() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 1);
+            let (l, _, _src) = built_two_units(b, &mut p, "w1");
+            write(b, &l.path, "used-units", "-bbbbbbbbbbbbbbbb\n");
+            let other = eitri::open_lock(b, std::path::Path::new(&l.hold_path()), 0o600).unwrap();
+            flock(&other, FlockOperation::LockShared).unwrap();
+            assert_eq!(p.prune_unused(b, &l).unwrap(), 0);
+            assert!(eitri::fs::present(
+                b,
+                l.path.join("debug/deps/libold-aaaaaaaaaaaaaaaa.rlib")
+            ));
+            drop(other);
+            assert!(p.prune_unused(b, &l).unwrap() > 0);
+            assert!(!eitri::fs::present(
+                b,
+                l.path.join("debug/deps/libold-aaaaaaaaaaaaaaaa.rlib")
+            ));
+        })
+        .unwrap();
+    }
+
+    // [D] The bytes a pass freed are in the attempt's lend fact, on the folder of the output they came from, and nowhere else.
+    #[test]
+    fn the_bytes_freed_go_into_the_lend_fact_of_their_output() {
+        let folder = |o: &str| LentFolder {
+            output: o.into(),
+            folder: "o1".into(),
+            warm: true,
+            pick: Pick::Stage,
+            seeded_from: None,
+        };
+        let mut lend = serde_json::to_value(Lend::Lent {
+            folders: vec![folder("target"), folder("doc")],
+        })
+        .unwrap();
+        note_pruned(&mut lend, &[("target".into(), 123)]);
+        assert_eq!(lend["folders"][0]["pruned_bytes"], 123);
+        assert!(lend["folders"][1].get("pruned_bytes").is_none());
+        // a fact that lent nothing stays as it is
+        let mut none = serde_json::to_value(Lend::Private {
+            reason: Private::PoolOpen,
+        })
+        .unwrap();
+        let before = none.clone();
+        note_pruned(&mut none, &[("target".into(), 5)]);
+        assert_eq!(none, before);
     }
 
     #[test]

@@ -59,7 +59,7 @@ pub use caches::{CacheSpec, Sharing, StatsSpec};
 pub use dialect::{Dialect, DialectSpec};
 pub use history::{Predicted, RowSizing};
 pub use ladder::{Ladder, LadderIn, LadderJob, LadderWhy, Psi3, Signals, StepOut};
-pub use outputs::{OutputDecl, Point, Reuse, TrimDecl};
+pub use outputs::{OutputDecl, Point, PruneDecl, Reuse, TrimDecl};
 pub use rerun::{OomEnd, OomGrant, Rerun};
 pub use row::{Row, RowClass, RowVerdict};
 pub use sizing::{RerunMode, SizingSettings, WarmReserve};

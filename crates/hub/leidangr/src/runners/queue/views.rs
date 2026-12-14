@@ -34,7 +34,7 @@ pub(super) fn lend_line(n: u32, lend: &Value) -> String {
                 fs.iter()
                     .map(|f| {
                         format!(
-                            "{} {} ({}; {})",
+                            "{} {} ({}; {}{})",
                             word(&f["output"]),
                             word(&f["folder"]),
                             if f["warm"].as_bool().unwrap_or(false) {
@@ -48,6 +48,11 @@ pub(super) fn lend_line(n: u32, lend: &Value) -> String {
                                     pick(f["pick"].as_str().unwrap_or(""))
                                 ),
                                 None => pick(f["pick"].as_str().unwrap_or("")).to_string(),
+                            },
+                            match f["pruned_bytes"].as_u64() {
+                                Some(n) if n > 0 =>
+                                    format!("; freed {} MiB of units it did not use", n >> 20),
+                                _ => String::new(),
                             }
                         )
                     })
@@ -1157,6 +1162,14 @@ mod lend_tests {
         assert_eq!(
             lend_line(2, &lent),
             "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source), deps o1 (cold; a new folder), doc o4 (warm; a new folder, a copy of o2)"
+        );
+        // a pass that removed the units it did not use says how much that freed
+        let pruned = serde_json::json!({"outcome": "lent", "folders": [
+            {"output": "target", "folder": "o2", "warm": true, "pick": "stage", "pruned_bytes": 5 * 1_048_576},
+        ]});
+        assert_eq!(
+            lend_line(2, &pruned),
+            "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source; freed 5 MiB of units it did not use)"
         );
         assert_eq!(
             lend_line(

@@ -19,7 +19,7 @@ use crate::jobs::{Cx, Entry, JobPack, LintError, env_pairs, env_values, strings}
 mod builtin_files;
 
 /// The output declarations are `forseti`'s: they ride in the job's `Derived` to the runner.
-pub use forseti::{OutputDecl, Point, Reuse, TrimDecl};
+pub use forseti::{OutputDecl, Point, PruneDecl, Reuse, TrimDecl};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheDecl {
@@ -157,7 +157,8 @@ const FETCH: &[&str] = &[
 const FETCH_USE: &[&str] = &["mode", "at"];
 const OUTPUT: &[&str] = &["path", "point", "mtime", "reuse", "trim"];
 const POINT: &[&str] = &["env", "flag", "mount"];
-const TRIM: &[&str] = &["unread-days", "dirs", "drop-order"];
+const TRIM: &[&str] = &["unread-days", "dirs", "drop-order", "prune"];
+const PRUNE: &[&str] = &["used", "key", "dirs"];
 const CACHE: &[&str] = &["kind", "env", "size-env"];
 const UNITS: &[&str] = &["command", "reader", "dialect", "name"];
 const RESULTS: &[&str] = &["parser", "report", "pass-exits", "unit"];
@@ -451,6 +452,9 @@ fn output(cx: &mut Cx, name: &str, item: &Item) -> Option<OutputDecl> {
             .get("drop-order")
             .map(|i| strings(cx, i, "trim.drop-order"))
             .unwrap_or_default();
+        if let Some(pr) = tr.get("prune") {
+            trim.prune = prune(cx, pr);
+        }
     }
     Some(OutputDecl {
         name: name.to_string(),
@@ -459,6 +463,32 @@ fn output(cx: &mut Cx, name: &str, item: &Item) -> Option<OutputDecl> {
         mtime: t.get("mtime").and_then(|m| m.as_bool()).unwrap_or(false),
         reuse,
         trim,
+    })
+}
+
+/// `trim.prune = { used = FILE, key = REGEX, dirs = [..] }`: all three are needed (the runner removes only what a list the
+/// job wrote does not name, so a half-named rule would remove by a guess).
+fn prune(cx: &mut Cx, item: &Item) -> Option<PruneDecl> {
+    let t = item.as_table_like()?;
+    cx.keys(t, &[PRUNE], "`trim.prune`");
+    let used = t.get("used").and_then(|v| v.as_str());
+    let key = t.get("key").and_then(|v| v.as_str());
+    let (Some(used), Some(key)) = (used, key) else {
+        cx.err(item.span(), "`trim.prune` needs `used`, `key` and `dirs`");
+        return None;
+    };
+    let dirs = t
+        .get("dirs")
+        .map(|i| strings(cx, i, "trim.prune.dirs"))
+        .unwrap_or_default();
+    if dirs.is_empty() {
+        cx.err(item.span(), "`trim.prune` needs `used`, `key` and `dirs`");
+        return None;
+    }
+    Some(PruneDecl {
+        used: used.to_string(),
+        key: key.to_string(),
+        dirs,
     })
 }
 

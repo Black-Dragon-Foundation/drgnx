@@ -746,6 +746,37 @@ fn drgnx_dev_stages_build_one_variant_of_each_crate() {
     assert!(run.contains("ferja/test-hooks"), "conformance: {run}");
 }
 
+/// [D] pure (the user, 2026-12-14: "also do the unused units removal in this batch"): the cargo preset names what a pass
+/// removes (the list the job writes, the unit key, the folders), and the two stages that build the whole workspace write
+/// that list from cargo's own report of every unit they used, fresh ones included, and fail with cargo (`pipefail`).
+#[test]
+fn drgnx_build_and_clippy_write_the_list_of_units_they_used() {
+    let cargo = vordr::preset::builtin("cargo").unwrap();
+    let prune = cargo.outputs[0].trim.prune.clone().expect("a prune rule");
+    assert_eq!(prune.used, "used-units");
+    assert_eq!(prune.key, "-[0-9a-f]{16}");
+    for d in ["debug/deps", "debug/build", "debug/.fingerprint"] {
+        assert!(
+            prune.dirs.iter().any(|x| x == d),
+            "no {d} in {:?}",
+            prune.dirs
+        );
+    }
+    let p = pack();
+    for name in ["build", "clippy"] {
+        let run = format!("{:?}", p.resolve(name).unwrap().get("run"));
+        for want in [
+            "pipefail",
+            "json-render-diagnostics",
+            "compiler-artifact",
+            "build-script-executed",
+            "used-units",
+        ] {
+            assert!(run.contains(want), "{name}: no {want} in {run}");
+        }
+    }
+}
+
 /// [D] pure: the stages the shell's result cache split per package split per unit here: clippy, build and nextest, with
 /// clippy and build run whole (feature unification) and the shell's ignore list as `key-ignore`
 #[test]

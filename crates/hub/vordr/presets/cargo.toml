@@ -12,7 +12,7 @@ path = "target"
 point = { env = "CARGO_TARGET_DIR" }
 mtime = true
 reuse = "always"
-trim = { unread-days = 14, dirs = ["deps", "build", ".fingerprint", "examples", "incremental"], drop-order = ["release", "debug"] }
+trim = { unread-days = 14, dirs = ["deps", "build", ".fingerprint", "examples", "incremental"], drop-order = ["release", "debug"], prune = { used = "used-units", key = "-[0-9a-f]{16}", dirs = ["debug/deps", "debug/build", "debug/.fingerprint"] } }
 
 [caches.cargo-home]
 kind = "packages"
