@@ -506,12 +506,12 @@ mod tests {
                 bytes(&reg, ITEM_ID),
             );
             assert!(
-                one >= 1 << 20 && one < (1 << 20) + (1 << 16),
+                ((1 << 20)..(1 << 20) + (1 << 16)).contains(&one),
                 "copy 1 holds its own file alone: {one}"
             );
             assert!(two < 1 << 16, "copy 2 holds only the shared file: {two}");
             assert!(
-                store >= 1 << 20 && store < (1 << 20) + (1 << 16),
+                ((1 << 20)..(1 << 20) + (1 << 16)).contains(&store),
                 "the store holds the shared file: {store}"
             );
             // copy 2 goes: the shared file is held by copy 1 and the blob only, so it is copy 1's now
@@ -519,7 +519,7 @@ mod tests {
             reg.measure(b, Duration::MAX);
             let (one, store) = (bytes(&reg, &id_of('1')), bytes(&reg, ITEM_ID));
             assert!(
-                one >= 2 << 20 && one < (2 << 20) + (1 << 16),
+                ((2 << 20)..(2 << 20) + (1 << 16)).contains(&one),
                 "copy 1 holds both files now: {one}"
             );
             assert!(

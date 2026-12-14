@@ -517,7 +517,7 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let (root, out) = (t.path().join("runner"), t.path().join("out"));
             let body = b"held crate";
-            eitri::fs::create_dir_all(b, &root.join("blobs")).unwrap();
+            eitri::fs::create_dir_all(b, root.join("blobs")).unwrap();
             eitri::fs::create_dir_all(b, &out).unwrap();
             eitri::replace_file(
                 b,
