@@ -1,4 +1,4 @@
-{"scenario": "runners/list-carries-the-memory-load-and-the-frozen-jobs", "requires": ["v1", "test-hooks"], "doc": "[B] A runner's `ready` says what its ladder read: what our jobs use there (`ours_mib`), what the rest of the machine uses (`others_mib`) and the attempts it froze for other programs' load (`frozen`). runners/list shows them as the row's `load` (absent until the runner has reported), with the frozen jobs by id."}
+{"scenario": "runners/list-carries-the-memory-load-and-the-frozen-jobs", "requires": ["v1", "test-hooks"], "doc": "[B] A runner's `ready` says what its ladder read: what our jobs use there (`ours_mib`) and what the rest of the machine uses (`others_mib`). runners/list shows them as the row's `load` (absent until the runner has reported). The jobs frozen there are the job store's: its `froze` fact for a job the store does not hold changes nothing, and the list shows no frozen job."}
 {"do": "root"}
 {"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "profile": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
@@ -6,6 +6,7 @@
 {"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
 {"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 5, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
 {"do": "expect", "conn": "r1", "json": {"t": "named", "attempts": []}, "within_ms": 10000}
-{"do": "send", "conn": "r1", "json": {"t": "ready", "free_mib": 5000, "mem_available_mib": 14000, "ours_mib": 4000, "others_mib": 9000, "frozen": [{"job": "x-1", "attempt": 1, "nonce": "00000000000000000000000000000001"}]}}
+{"do": "send", "conn": "r1", "json": {"t": "ready", "free_mib": 5000, "mem_available_mib": 14000, "ours_mib": 4000, "others_mib": 9000}}
+{"do": "send", "conn": "r1", "json": {"t": "froze", "r": {"job": "x-1", "attempt": 1, "nonce": "00000000000000000000000000000001"}, "available_mib": 1500, "floor_mib": 2048, "ours_mib": 4000, "others_mib": 9000, "box_left_s": 3000}}
 {"do": "connect", "conn": "c", "hub": "h"}
-{"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/list", "params": {}}, "expect": {"id": 1, "result": {"runners": {"$contains": [{"name": "r1", "load": {"ours_mib": 4000, "others_mib": 9000, "frozen": ["x-1"]}}]}, "at": {"store": "runners", "instance_id": "$string"}}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/list", "params": {}}, "expect": {"id": 1, "result": {"runners": {"$contains": [{"name": "r1", "load": {"ours_mib": 4000, "others_mib": 9000, "frozen": []}}]}, "at": {"store": "runners", "instance_id": "$string"}}}, "within_ms": 10000}

@@ -91,6 +91,13 @@ pub fn ladder_on(
     (next, ids, out)
 }
 
+/// The ids of our jobs the ladder step OUT proposes to freeze for other programs' memory load: the store's writer decides
+/// the freeze (`Event::Froze`), and its effect freezes the job's unit here.
+pub fn ladder_freezes(out: &forseti::StepOut) -> Vec<String> {
+    let _stub = out;
+    vec![]
+}
+
 /// The memory ladder's state as `jobs --once` shows it under the machine: its level and how many of our jobs run.
 pub fn ladder_text(level: forseti::Level, running: usize) -> String {
     let level = match level {
@@ -1293,6 +1300,28 @@ mod tests {
         apps.psi.app_mem_some10 = Some(6.0);
         let (st, _, _) = at(&none, &apps, 2000);
         assert_eq!(at(&st, &apps, 2001).1, vec!["new".to_string()]);
+    }
+
+    /// [D] pure (the user's ruling, 2026-12-14: our jobs give way): the memory is short and none of our jobs is above its
+    /// reservation: the ladder here stops none of them and proposes to freeze the one that uses most, which the job
+    /// store's writer decides and its effect carries out on the unit.
+    #[test]
+    fn the_local_ladder_proposes_a_freeze_for_a_job_within_its_reserve() {
+        let limits = local_limits(32768, 16);
+        let mut m = laptop(1000);
+        let mut a = running("a");
+        a.started = 10;
+        a.current_mib = 300;
+        let mut b = running("b");
+        b.started = 20;
+        b.current_mib = 100;
+        m.running = vec![a, b];
+        m.mem_available_mib = 2048 + 1536 - 1;
+        let s = forseti::SizingSettings::default();
+        let (st, _, _) = ladder_on(&forseti::Ladder::default(), &m, &limits, &s, 1000);
+        let (_, ids, out) = ladder_on(&st, &m, &limits, &s, 1001);
+        assert!(ids.is_empty(), "no job within its reservation is stopped");
+        assert_eq!(ladder_freezes(&out), vec!["a".to_string()], "{out:?}");
     }
 
     /// [D] deletion safety: the laptop's pass below `clean_below` removes an idle build dir past its age and never one in

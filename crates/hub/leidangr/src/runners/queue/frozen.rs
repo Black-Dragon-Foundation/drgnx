@@ -5,7 +5,7 @@
 use super::*;
 
 impl Queue {
-    /// Every job a runner reported frozen (its `ready`'s `frozen`) that another runner has room for: its attempt there is
+    /// Every job the store holds frozen on a runner that another runner has room for: its attempt there is
     /// cancelled and the job goes back to the queue pinned to the runner that has room (`forseti::ladder::moves`). A runner
     /// takes it only if it may (`refusal_on`: trust, accept, OS, features). What ended comes back as outcomes into OUT.
     pub(super) fn move_frozen(
@@ -26,13 +26,17 @@ impl Queue {
             })
             .collect();
         room.sort();
+        // the job store's `Frozen` phase is the one truth of what is frozen where
         let frozen: Vec<(String, String)> = st
-            .runners
-            .iter()
-            .flat_map(|(n, r)| {
-                r.ready
-                    .iter()
-                    .flat_map(|rd| rd.frozen.iter().map(|j| (n.clone(), j.job.clone())))
+            .store
+            .live()
+            .into_iter()
+            .filter_map(|j| match &j.phase {
+                Phase::Frozen {
+                    site: Site::Runner(from),
+                    ..
+                } => Some((from.clone(), j.id.clone())),
+                _ => None,
             })
             .collect();
         for (from, id) in frozen {

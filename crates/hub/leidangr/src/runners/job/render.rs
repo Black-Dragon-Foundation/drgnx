@@ -47,6 +47,7 @@ fn requeue(r: Requeue) -> &'static str {
             "its attempt stalled (no progress for its stall limit); it runs once more"
         }
         Requeue::NotStarted => "the hub restarted before its start here, which never ran",
+        Requeue::Rebooted => "its machine started again while it was frozen: it runs again",
     }
 }
 
@@ -103,6 +104,7 @@ pub fn phase(p: &Phase) -> String {
         Phase::Offered { runner, .. } => format!("offered to {runner}"),
         Phase::Running { site, .. } => format!("running on {}", site.name()),
         Phase::Detached { runner, .. } => format!("running on {runner}, which can't be heard"),
+        Phase::Frozen { site, why, .. } => format!("frozen on {}: {}", site.name(), why.text()),
         Phase::Stopping { site, .. } => format!("stopping on {}", site.name()),
         Phase::Ended(e) => match &e.how {
             How::Ran(_) => e.verdict.to_string(),

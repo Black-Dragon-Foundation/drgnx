@@ -90,6 +90,8 @@ impl Queue {
                 Self::put_attempts(st, id);
             }
             jb::Effect::Kill => {}
+            // the freezer follows the store: a unit here, a `thaw` frame to a runner (the code of the freeze batch)
+            jb::Effect::Freeze { .. } | jb::Effect::Thaw { .. } => {}
             jb::Effect::Forget { attempt } => self.forget(b, st, id, attempt),
         }
     }

@@ -102,7 +102,6 @@ fn a_ready_carries_its_sample_time_to_the_list() {
                 sampled_ms: 1_700_000_000_000,
                 ours_mib: 0,
                 others_mib: 0,
-                frozen: vec![],
             };
             frame(&q, "r1", f, 250);
             assert_eq!(

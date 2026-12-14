@@ -251,8 +251,16 @@ mod tests {
                 sampled_ms: 1_700_000_000_123,
                 ours_mib: 4000,
                 others_mib: 9000,
-                frozen: vec![r()],
             },
+            Frame::Froze {
+                r: r(),
+                available_mib: 1500,
+                floor_mib: 2048,
+                ours_mib: 4000,
+                others_mib: 20_000,
+                box_left_s: 3000,
+            },
+            Frame::Thaw { r: r() },
             Frame::Offer {
                 r: r(),
                 spec: Box::new(spec()),

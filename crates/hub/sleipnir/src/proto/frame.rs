@@ -374,9 +374,6 @@ pub enum Frame {
         /// What the rest of the machine uses now: the machine's total less what is available less `ours_mib`, MiB.
         #[serde(default)]
         others_mib: u64,
-        /// The attempts the ladder froze for other programs' memory load. The hub may move one to a runner that has room.
-        #[serde(default)]
-        frozen: Vec<JobRef>,
     },
 
     /// runner → hub, once: the headroom of its machine read has reached what its largest refused offer needed
@@ -630,6 +627,22 @@ pub enum Frame {
     },
     /// hub → runner: stop the attempt.
     Cancel {
+        r: JobRef,
+    },
+    /// runner → hub: the ladder froze the attempt for other programs' memory load (the cgroup freezer, at once, with no
+    /// round trip: a safety step) and these are the numbers it read. The hub's job store records it as a fact; BOX_LEFT_S
+    /// is what the attempt's time box has left (the hub's deadline is its clock plus this: the clocks need not agree).
+    Froze {
+        r: JobRef,
+        available_mib: u64,
+        floor_mib: u64,
+        ours_mib: u64,
+        others_mib: u64,
+        box_left_s: u64,
+    },
+    /// hub → runner: let the frozen attempt go on. Only the hub's job store decides it ([`Frame::Froze`] is a fact, the
+    /// thaw is a transition): the runner never thaws a job it froze for the load by itself.
+    Thaw {
         r: JobRef,
     },
     /// hub → runner: send back a file of the attempt.
@@ -911,6 +924,8 @@ impl Frame {
             | Frame::KeyUse { r, .. }
             | Frame::Finished { r, .. }
             | Frame::Cancel { r }
+            | Frame::Froze { r, .. }
+            | Frame::Thaw { r }
             | Frame::Fetch { r, .. }
             | Frame::Attach { r, .. }
             | Frame::Done { r } => Some(r),

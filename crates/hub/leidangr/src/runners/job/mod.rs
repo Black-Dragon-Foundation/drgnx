@@ -34,6 +34,8 @@ pub use transition::{
 pub use writer::{RowOp, WriterCall, WriterEnd, WriterState};
 
 #[cfg(test)]
+mod frozen_tests;
+#[cfg(test)]
 mod props;
 #[cfg(test)]
 pub(crate) mod testkit;

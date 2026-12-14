@@ -143,6 +143,18 @@ fn a_workstation_freezes_a_job_within_its_reserve_and_never_kills_it() {
     );
 }
 
+/// [D] pure (the thaw is the job store's decision; this is its rule): a job frozen at 100 goes on only when the settle
+/// (20 s) has passed and the memory is calm: available above the floor (2048) by the tight headroom.
+#[test]
+fn a_frozen_job_thaws_only_after_the_settle_and_with_the_memory_calm() {
+    let floor = 2048;
+    let calm = floor + TIGHT_HEADROOM_MIB;
+    assert!(!thaw_due(100, 119, 20, 20_000, floor), "before the settle");
+    assert!(!thaw_due(100, 130, 20, calm - 1, floor), "short of memory");
+    assert!(thaw_due(100, 120, 20, calm, floor), "settled and calm");
+    assert!(thaw_due(100, 500, 20, 20_000, floor), "a long time after");
+}
+
 /// [D] pure: every step names the signal that set the level and the numbers it read: the machine's available memory, the
 /// floor, the fall, the wait and the pressure. The text names them for the log, the event and `jobs why`.
 #[test]

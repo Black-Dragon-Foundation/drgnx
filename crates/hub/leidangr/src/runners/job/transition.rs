@@ -2,8 +2,8 @@
 //! transaction; nothing else changes a job's phase.
 
 use super::phase::{
-    CacheStats, Class, End, Failure, Held, How, Job, Kind, Phase, Proc, Requeue, Room, Site, Stop,
-    Why,
+    CacheStats, Class, End, Failure, FrozenWhy, Held, How, Job, Kind, Phase, Proc, Requeue, Room,
+    Site, Stop, Why,
 };
 use forseti::Verdict;
 
@@ -100,6 +100,11 @@ pub enum Event {
     /// Its current attempt was evicted by its runner's memory ladder ([`EvictRun`]): the machine was short of memory, which
     /// says nothing of the job. It goes back to the queue, counted, until `evict-max` evictions end it `evicted`.
     Evicted(EvictRun),
+    /// Its running attempt is frozen for WHY: a fact (the runner froze it at once for safety and says so; on the hub's own
+    /// machine the ladder proposed it and the hub's freeze follows as an effect). DEADLINE: the end of its time box.
+    Froze { why: FrozenWhy, deadline: u64 },
+    /// Its frozen attempt is let go on (the machine is calm again): decided by the store's writer only.
+    Thawed,
     /// Its runner can't be heard: GRACE_UNTIL when its attempt keeps running there, none when it ends with the link.
     LinkLost { grace_until: Option<u64> },
     /// Its runner listed the detached attempt again.
@@ -161,6 +166,11 @@ pub enum Effect {
     Cancel { runner: String, attempt: u32 },
     /// Stop the job's unit here.
     Kill,
+    /// Freeze the job's unit here (the cgroup freezer): the hub's own machine only; a runner froze its attempt before it
+    /// said so.
+    Freeze { attempt: u32 },
+    /// Let the frozen attempt go on: on a runner by a `thaw` frame, here by thawing the unit.
+    Thaw { site: Site, attempt: u32 },
     /// The job ended: its end goes to the job layer and to its consumers.
     Ended(Verdict),
     /// Drop every map keyed by (job, ATTEMPT).

@@ -833,7 +833,6 @@ impl Queue {
                 sampled_ms,
                 ours_mib,
                 others_mib,
-                frozen,
                 ..
             } => {
                 if st
@@ -861,7 +860,6 @@ impl Queue {
                         on_battery,
                         ours_mib,
                         others_mib,
-                        frozen,
                     });
                 }
                 // another runner that has room, and a job this one froze for other programs' load: it goes there

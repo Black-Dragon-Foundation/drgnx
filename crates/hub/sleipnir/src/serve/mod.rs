@@ -1197,7 +1197,6 @@ impl<W: Write + 'static> Serve<W> {
                     sampled_ms,
                     ours_mib: 0,
                     others_mib: 0,
-                    frozen: vec![],
                 });
             }
         };
@@ -1211,7 +1210,6 @@ impl<W: Write + 'static> Serve<W> {
             .collect();
         self.ladder(b2, &m, s.pressure);
         let (ours_mib, others_mib) = forseti::ladder::split_load(&m);
-        let frozen = self.frozen_for_load(b2);
         self.grow(s.candidates, &m.running);
         self.jobserver_tick(&m, &b);
         self.weigh(&m.running, &s.units);
@@ -1231,7 +1229,6 @@ impl<W: Write + 'static> Serve<W> {
             sampled_ms,
             ours_mib,
             others_mib,
-            frozen,
         }) == Next::Stop
         {
             return Next::Stop;
@@ -1295,18 +1292,6 @@ impl<W: Write + 'static> Serve<W> {
                 note("frozen mark", eitri::fs::remove_file(b, &mark));
             }
         }
-    }
-
-    /// The attempts the ladder froze for other programs' load and holds frozen now: paused, and marked so.
-    fn frozen_for_load(&self, b: &saman::Blocking) -> Vec<JobRef> {
-        self.live
-            .values()
-            .filter(|l| {
-                self.paused.contains(&l.meta.r.job)
-                    && eitri::fs::present(b, l.dir.join(jobexec::FROZEN_FOR_LOAD))
-            })
-            .map(|l| l.meta.r.clone())
-            .collect()
     }
 
     /// Lets job ID go on after a pause, on the control class (the ladder's resume).
