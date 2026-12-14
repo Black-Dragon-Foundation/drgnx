@@ -970,8 +970,8 @@ mod tests {
     }
 
     // [D] tmpfs root (runner disk spec §5.3 step 1): below the stop floor everything not active or user-pinned goes,
-    // lowest value (cost per gigabyte) first, a queued job's pin after every unpinned item; above the floors with no
-    // idle machine, nothing
+    // what is cheap to make again first (job folder, then cache, then artifact), lowest value (cost per gigabyte)
+    // inside a class, a queued job's pin after every unpinned item; above the floors with no idle machine, nothing
     #[test]
     fn below_the_floor_it_evicts_in_the_designs_order() {
         saman::entry(|b| {
@@ -998,7 +998,7 @@ mod tests {
             let p = plan_pass(&reg, &pol(), &pass_at(0, false), &pins);
             assert_eq!(
                 plan_ids(&p),
-                ["artifact:c", "jobs/a.1", "cache:b", "slot:d"],
+                ["jobs/a.1", "cache:b", "artifact:c", "slot:d"],
                 "{p:?}"
             );
             assert!(

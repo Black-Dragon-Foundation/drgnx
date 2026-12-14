@@ -177,7 +177,7 @@ const FETCH_LIST: &[&str] = &[
 const FETCH_USE: &[&str] = &["mode", "at"];
 const OUTPUT: &[&str] = &["path", "point", "mtime", "reuse", "trim"];
 const POINT: &[&str] = &["env", "flag", "mount"];
-const TRIM: &[&str] = &["unread-days", "dirs", "drop-order", "prune"];
+const TRIM: &[&str] = &["drop-order", "prune"];
 const PRUNE: &[&str] = &["used", "key", "dirs"];
 const CACHE: &[&str] = &["kind", "env", "size-env"];
 const UNITS: &[&str] = &["command", "reader", "dialect", "name"];
@@ -523,15 +523,6 @@ fn output(cx: &mut Cx, name: &str, item: &Item) -> Option<OutputDecl> {
     let mut trim = TrimDecl::default();
     if let Some(tr) = t.get("trim").and_then(|x| x.as_table_like()) {
         cx.keys(tr, &[TRIM], "`trim`");
-        trim.unread_days = tr
-            .get("unread-days")
-            .and_then(|d| d.as_integer())
-            .and_then(|d| u32::try_from(d).ok())
-            .unwrap_or(0);
-        trim.dirs = tr
-            .get("dirs")
-            .map(|i| strings(cx, i, "trim.dirs"))
-            .unwrap_or_default();
         trim.drop_order = tr
             .get("drop-order")
             .map(|i| strings(cx, i, "trim.drop-order"))

@@ -1042,9 +1042,9 @@ attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its r
   (`forseti::disk::FolderRule`: `empty`, `no-stage`, `not-newest`, from `removal_class`). It is a typed field of the
   `evicted` record and the plan, and the guard logs it.
 - **Trimming.** No timer. When a job releases a folder over the policy's `folder-cap`, the folder is trimmed at once,
-  under the partition's lock and only once no job-exec still holds it: files under the preset's `dirs` unread for
-  `unread_days` go, then the `drop_order` entries in order until it is under the cap (an output with no rule is
-  emptied).
+  under the partition's lock and only once no job-exec still holds it: the `drop_order` entries go in order until it
+  is under the cap (an output with no rule is emptied). No age or access time of a file decides; units that a passing
+  job did not use go by the preset's `prune` list.
 - **The old layout.** `slots-target/<id>` left from before is registered at a guard pass as an idle build dir (last used
   at the epoch) and removed at that pass unless a job holds it. A slot no longer has a build folder.
 
@@ -1363,7 +1363,8 @@ they have not used yet (`Offer.disk_unused_gib`).
 
 The owner caps what drgnx keeps on a machine in its `runner.conf`: `[disk] quota_gb = N`
 (`platform::disk_quota_gb`); the hub's quota for the machine, when it sets one, is capped by it
-(`forseti::disk::owners_quota`, the smaller). On a btrfs, `statvfs` can report room the file system cannot allocate,
+(`forseti::disk::owners_quota`, the smaller). A `quota_gb` line that is no number (`platform::disk_quota_reading`) is an
+unknown quota: none applies, and the policy carries the notice `disk.quota` with the raw value. On a btrfs, `statvfs` can report room the file system cannot allocate,
 so the report carries btrfs's unallocated bytes too: the device sizes under `/sys/fs/btrfs/<uuid>/devices/` less the
 `disk_total` of `allocation/{data,metadata,system}`, for the file system that holds the runner root
 (`/proc/self/mountinfo`, the longest mount point).

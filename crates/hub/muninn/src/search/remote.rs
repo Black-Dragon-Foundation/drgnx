@@ -6,7 +6,8 @@
 //! - **Its identity** is the first fingerprint its `/v1/info` serves.
 //! - **The certificate is pinned on first use** ([`Pins`]: the hub's `search.db`, a `pin` row for the provider): a
 //!   later handshake with another certificate fails with [`CHANGED_CERT`] until the user forgets the pin
-//!   (`search/forget-pin`). Plain `http://` URLs (a Tailscale address) have no certificate.
+//!   (`search/forget-pin`). Plain `http://` URLs have no certificate: the server serves them on loopback only, so
+//!   one reaches a remote machine through an SSH forward.
 //! - The token comes from the provider's `key_env` through the gateway's key hand-over, and is never logged.
 
 use super::sources::{Item, Source, SourceKind};

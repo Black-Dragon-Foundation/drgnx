@@ -19,8 +19,9 @@ prints the URL, the certificate's sha256 and the **token, once**; later starts p
 
 - **TLS by default.** A self-signed certificate (`rcgen`, for `localhost` and the address served) is made at the first
   TLS start and kept in `<state>/embed-serve/cert.der` and `key.der` (0600). The client pins its sha256 on first use.
-- **Plain HTTP** (`--plain`) only on loopback or a Tailscale address (100.64.0.0/10, fd7a:115c:a1e0::/48), where the
-  tunnel is the encryption; anything else is refused before the port is bound or a token made.
+- **Plain HTTP** (`--plain`) only on loopback. No address range counts as an encrypted link, whatever tool carries the
+  packets: any other address is refused before the port is bound or a token made, and the refusal says to serve HTTPS
+  (the client pins the certificate's sha256) or to reach a loopback listener through an SSH forward.
 - **The token.** Only its sha256 is kept (`<state>/embed-serve/token.sha256`, 0600, replaced whole). Every request
   carries `Authorization: Bearer TOKEN`; the server hashes it and compares in constant time.
 - **`--no-embed`**: lookups only; `/v1/embed` answers 403.

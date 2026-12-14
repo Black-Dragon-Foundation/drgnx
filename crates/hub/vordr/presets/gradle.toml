@@ -6,14 +6,12 @@ path = "build"
 point = { mount = true }
 mtime = false
 reuse = "always"
-trim = { unread-days = 7 }
 
 [outputs.dot-gradle]
 path = ".gradle"
 point = { mount = true }
 mtime = false
 reuse = "always"
-trim = { unread-days = 7 }
 
 [caches.gradle-home]
 kind = "packages"

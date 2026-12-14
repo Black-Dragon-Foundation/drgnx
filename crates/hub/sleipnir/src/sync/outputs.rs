@@ -28,7 +28,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use forseti::disk::value::Borrow;
@@ -54,7 +53,6 @@ pub const TOOLCHAIN_PIN: &str = "toolchain:";
 pub const POOL_HOLD: &str = "pool-hold";
 
 const POOL: &str = "pool";
-const DAY_S: u64 = 86_400;
 
 fn io_err(what: &str, e: impl Into<io::Error>) -> villa::Error {
     let e = e.into();
@@ -267,27 +265,6 @@ fn sync_mtimes(
         .count()
 }
 
-/// Removes the files under DIR that were neither read nor written since CUTOFF (epoch seconds); links are not followed.
-fn drop_unread(b: &saman::Blocking, root: &Path, dir: &Path, cutoff: u64) -> villa::Result<()> {
-    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
-        return Ok(());
-    };
-    for e in rd.flatten() {
-        let p = e.path();
-        let Ok(m) = eitri::fs::symlink_metadata(b, &p) else {
-            continue;
-        };
-        if m.is_dir() {
-            drop_unread(b, root, &p, cutoff)?;
-        } else if (m.atime().max(m.mtime()) as u64) < cutoff
-            && let Ok(rel) = p.strip_prefix(root)
-        {
-            remove_beneath(b, root, rel).map_err(|e| io_err("a file to trim", e))?;
-        }
-    }
-    Ok(())
-}
-
 /// The pool of runner folder ROOT: at most `max` folders a stage in a partition (`max-folders`; a job with no stage:
 /// the partition), each trimmed above `cap` bytes (`folder-cap`).
 pub struct Pool {
@@ -301,13 +278,11 @@ pub struct Pool {
 }
 
 /// One trim of a pool folder ([`Pool::trim`]): the caller's blocking token B (a trim removes files), the output's
-/// RULE, the CAP in bytes, the UNREAD_DAYS that override the rule's (none: the rule's), and NOW. A function at the
-/// argument limit carries the token in its context.
+/// RULE, the CAP in bytes, and NOW. A function at the argument limit carries the token in its context.
 pub struct TrimPass<'a> {
     pub b: &'a saman::Blocking,
     pub rule: &'a TrimDecl,
     pub cap: u64,
-    pub unread_days: Option<u32>,
     pub now: u64,
 }
 
@@ -830,15 +805,13 @@ impl Pool {
             b,
             rule: t,
             cap: self.cap,
-            unread_days: None,
             now,
         };
         self.trim_held(b, &l.dir, &how).map(|_| ())
     }
 
-    /// Trims folder N of K's partition as HOW says, unless a job holds it: files under the rule's `dirs` unread for
-    /// HOW's `unread_days` (the rule's when none) go; over HOW's cap the `drop_order` entries go in order, or everything
-    /// when the output has no rule. Returns the bytes freed; the folder stays.
+    /// Trims folder N of K's partition as HOW says, unless a job holds it: over HOW's cap the `drop_order` entries go in
+    /// order, or everything when the output has no rule. Returns the bytes freed; the folder stays.
     pub fn trim(
         &mut self,
         b: &saman::Blocking,
@@ -884,16 +857,10 @@ impl Pool {
             b,
             rule: t,
             cap,
-            unread_days,
             now,
         } = *how;
         let data = dir.join("data");
         let before = blocks_bytes(b2, &data);
-        let days = u64::from(unread_days.unwrap_or(t.unread_days));
-        let cutoff = now.saturating_sub(days * DAY_S);
-        for d in &t.dirs {
-            drop_unread(b, &self.root, &data.join(d), cutoff)?;
-        }
         let mut size = blocks_bytes(b2, &data);
         if size > cap {
             if *t == TrimDecl::default() {
@@ -2269,11 +2236,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(b, root.path(), 1);
             let now = epoch_s();
-            let t = TrimDecl {
-                unread_days: 7,
-                dirs: vec!["deps".into()],
-                ..TrimDecl::default()
-            };
+            let t = TrimDecl::default();
             let (_, _, path) = aged_folder(b, &mut p, &t, now);
             let reg = Register::open(b, root.path()).unwrap();
             let item = reg
@@ -2337,8 +2300,6 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let mut p = Pool::open(b, root.path(), 1, 100 * 1024).unwrap();
             let t = TrimDecl {
-                unread_days: 7,
-                dirs: vec![],
                 drop_order: vec!["release".into(), "debug".into()],
                 ..TrimDecl::default()
             };
@@ -2370,8 +2331,6 @@ mod tests {
             let mut p = pool(b, root.path(), 1);
             let now = epoch_s();
             let t = TrimDecl {
-                unread_days: 7,
-                dirs: vec![],
                 drop_order: vec!["release".into(), "debug".into()],
                 ..TrimDecl::default()
             };
@@ -2389,7 +2348,6 @@ mod tests {
                 b,
                 rule: &t,
                 cap,
-                unread_days: None,
                 now,
             };
             p.trim(b, &k, n, &how(100 * 1024)).unwrap();
@@ -2415,11 +2373,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(b, root.path(), 1);
             let now = epoch_s();
-            let t = TrimDecl {
-                unread_days: 7,
-                dirs: vec!["deps".into()],
-                ..TrimDecl::default()
-            };
+            let t = TrimDecl::default();
             let k = key(Role::Author, None);
             let d = decl("target", true, t.clone());
             let (src, tree) = source(b, &[("a.rs", "1")]);
@@ -2431,12 +2385,44 @@ mod tests {
                 b,
                 rule: &t,
                 cap: 0,
-                unread_days: Some(1),
                 now,
             };
             let freed = p.trim(b, &k, l.n, &how).unwrap();
             assert_eq!(freed, 0);
             assert!(eitri::fs::present(b, l.path.join("deps/old")));
+        })
+        .unwrap();
+    }
+
+    // [D] (item 7, 2026-12-14: the unread-days trim never matched cargo's `debug/` folders, and it read access times, which
+    // the user does not trust) A folder is trimmed by its cap and its drop order, and the units a pass did not use go by
+    // the used-units list. A file that nobody read for days stays: no age of a file decides.
+    #[test]
+    fn a_file_unread_for_days_is_not_trimmed_by_its_age() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 1);
+            let now = epoch_s();
+            let t = TrimDecl::default();
+            let k = key(Role::Author, None);
+            let d = decl("target", true, t.clone());
+            let (src, tree) = source(b, &[("a.rs", "1")]);
+            let l = p.borrow(b, &k, &d, src.path(), "w1", &tree).unwrap();
+            write(b, &l.path, "deps/old", "x");
+            set_times(&l.path.join("deps/old"), (now - 30 * DAY) as i64);
+            let (n, path) = (l.n, l.path.clone());
+            p.release(b, l, "w1", &tree).unwrap();
+            let how = TrimPass {
+                b,
+                rule: &t,
+                cap: u64::MAX,
+                now,
+            };
+            p.trim(b, &k, n, &how).unwrap();
+            assert!(
+                eitri::fs::present(b, path.join("deps/old")),
+                "a file's access time removed it"
+            );
         })
         .unwrap();
     }

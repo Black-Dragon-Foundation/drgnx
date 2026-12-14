@@ -9,7 +9,6 @@ path = "build"
 point = { flag = ["-B", "{dir}"] }
 mtime = true
 reuse = "always"
-trim = { unread-days = 14, dirs = ["CMakeFiles"] }
 
 [caches.ccache]
 kind = "compiler"

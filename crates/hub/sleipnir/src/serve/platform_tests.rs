@@ -2187,6 +2187,65 @@ fn the_runner_conf_quota_caps_the_hubs() {
     .unwrap();
 }
 
+/// [D] (C22, the user, 2026-12-12: "quota: Not supported" on btrfs, and the guard acted on a guess) The owner's cap is a
+/// number of GB, no line, or a line that is no number. A line that is no number leaves the cap unknown: the policy has
+/// no quota (step 2 takes nothing), and a notice says the quota is unknown and why. It is never read as "no quota"
+/// in silence, and never as a guess.
+#[test]
+fn a_quota_line_that_is_no_number_is_unknown_and_says_so() {
+    use super::platform::{QuotaReading, disk_quota_reading};
+    saman::entry(|b| {
+        assert_eq!(
+            disk_quota_reading("[disk]\nquota_gb = 200\n"),
+            QuotaReading::Gb(200)
+        );
+        assert_eq!(
+            disk_quota_reading("[features]\nkvm = [\"p\"]\n"),
+            QuotaReading::Unset
+        );
+        assert_eq!(
+            disk_quota_reading("[features]\nquota_gb = lots\n"),
+            QuotaReading::Unset,
+            "another table's key is none of its business"
+        );
+        assert_eq!(
+            disk_quota_reading("[disk]\nquota_gb = lots\n"),
+            QuotaReading::Unreadable("lots".into())
+        );
+        assert_eq!(
+            disk_quota_reading("[disk]\nquota_gb = -5\n"),
+            QuotaReading::Unreadable("-5".into())
+        );
+        // the policy of a runner whose cap is unknown: no quota, and one notice that names the line
+        let d = tempfile::tempdir().unwrap();
+        let (s, _, calls, _) = serve(b, d.path());
+        saman::lock(&calls).quota_unreadable = Some("lots".into());
+        let p = s.ctx().disk_policy(b);
+        assert_eq!(p.quota, None);
+        let n = p
+            .notices
+            .iter()
+            .find(|n| n.key == "disk.quota")
+            .unwrap_or_else(|| panic!("no notice for an unknown quota: {:?}", p.notices));
+        assert!(
+            n.text.contains("unknown") && n.text.contains("lots"),
+            "{}",
+            n.text
+        );
+        // a cap that reads fine has no notice
+        saman::lock(&calls).quota_unreadable = None;
+        saman::lock(&calls).quota_gb = Some(5);
+        assert!(
+            s.ctx()
+                .disk_policy(b)
+                .notices
+                .iter()
+                .all(|n| n.key != "disk.quota")
+        );
+    })
+    .unwrap();
+}
+
 /// [D] (Tasks 9, 10b) `runner.conf` sets the slot family's most instances (`[slots] max_slots`, 16 without) and what the
 /// disk moves (`[io] device_mbps`, none without): both read the same table subset as the quota, nothing else counts, and
 /// a runner that does not know its disk counts no IO.

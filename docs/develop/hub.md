@@ -3557,7 +3557,7 @@ The protocol, the token, TLS and pinning are in [vector-protocol.md](vector-prot
 
 - `embed/serve-start {listen, plain?, no_embed?}` → `{url, cert_sha256?, token?}`: serves this machine's caches and its
   local embedders (the engine, the built-in model); a server already running is replaced. `token` only at the first
-  start. `invalid_params` for an address that is not `ADDR:PORT`, plain HTTP off loopback and Tailscale, or a port that
+  start. `invalid_params` for an address that is not `ADDR:PORT`, plain HTTP off loopback, or a port that
   does not bind.
 - `embed/serve-stop {}` → whether one ran. `embed/serve-token {}` → `{token}`: a new token, the old refused from the
   next request.

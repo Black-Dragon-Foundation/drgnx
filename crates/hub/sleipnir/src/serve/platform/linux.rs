@@ -42,6 +42,8 @@ pub struct LinuxPlatform {
     build_net_off: bool,
     /// The owner's disk cap its own `runner.conf` sets, GB (`[disk] quota_gb`).
     disk_quota_gb: Option<u64>,
+    /// A `quota_gb` line of `runner.conf` that is no number (its value): the quota is unknown.
+    quota_unreadable: Option<String>,
     /// The most instances one slot family may have (`[slots] max_slots`).
     max_slots: u32,
     /// The kind of storage (`[disk] ephemeral`, `hosted`).
@@ -87,6 +89,10 @@ impl LinuxPlatform {
             kvm_projects: podman::kvm_projects(&conf),
             build_net_off: super::build_net_off(&conf),
             disk_quota_gb: super::disk_quota_gb(&conf),
+            quota_unreadable: match super::disk_quota_reading(&conf) {
+                super::QuotaReading::Unreadable(raw) => Some(raw),
+                _ => None,
+            },
             max_slots: super::max_slots(&conf),
             storage: super::storage(&conf),
             io_device_mbps: super::io_device_mbps(&conf),
@@ -109,6 +115,7 @@ impl LinuxPlatform {
             kvm_projects: vec![],
             build_net_off: false,
             disk_quota_gb: None,
+            quota_unreadable: None,
             max_slots: crate::sync::slot::DEFAULT_MAX_SLOTS,
             storage: super::Storage::default(),
             io_device_mbps: None,
@@ -930,6 +937,10 @@ impl Platform for LinuxPlatform {
 
     fn disk_quota_gb(&self) -> Option<u64> {
         self.disk_quota_gb
+    }
+
+    fn disk_quota_unreadable(&self) -> Option<String> {
+        self.quota_unreadable.clone()
     }
 
     fn artifact_done(

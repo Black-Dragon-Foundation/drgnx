@@ -46,6 +46,8 @@ pub struct Calls {
     pub disk_free: VecDeque<u64>,
     /// Its `runner.conf`'s disk cap, GB.
     pub quota_gb: Option<u64>,
+    /// A `quota_gb` line of its `runner.conf` that is no number (its value).
+    pub quota_unreadable: Option<String>,
     /// The filesystems the fake's adapters read, the runner folder's first.
     pub fs: Vec<forseti::disk::FsReading>,
     /// The kind of storage it says it works on.
@@ -399,6 +401,9 @@ impl Platform for Fake {
     }
     fn disk_quota_gb(&self) -> Option<u64> {
         saman::lock(&self.calls).quota_gb
+    }
+    fn disk_quota_unreadable(&self) -> Option<String> {
+        saman::lock(&self.calls).quota_unreadable.clone()
     }
     fn fs_readings(
         &self,

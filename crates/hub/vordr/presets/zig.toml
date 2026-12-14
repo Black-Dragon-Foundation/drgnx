@@ -6,14 +6,12 @@ path = ".zig-cache"
 point = { flag = ["--cache-dir", "{dir}"] }
 mtime = true
 reuse = "always"
-trim = { unread-days = 14 }
 
 [outputs.zig-out]
 path = "zig-out"
 point = { flag = ["--prefix", "{dir}"] }
 mtime = true
 reuse = "always"
-trim = { unread-days = 14 }
 
 [caches.zig-global]
 kind = "compiler"
