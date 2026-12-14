@@ -1,0 +1,1245 @@
+//! The tests of `ratatoskr jobs …` (`jobs_cli`): the parse, the requests, the frames and the followed checks.
+
+use super::*;
+use runstav::methods::exec::{ExecKind, ExecRow, ExecStatus};
+use runstav::methods::runners::{MachineLine, StageState, WhyStep};
+
+fn p(args: &[&str]) -> villa::Result<JobsCommand> {
+    parse(args.iter().map(OsString::from))
+}
+
+fn row(id: &str, status: ExecStatus, machine: Option<&str>, waiting: Option<&str>) -> ExecRow {
+    ExecRow {
+        id: id.into(),
+        session: None,
+        task: None,
+        kind: ExecKind::Container,
+        argv: vec!["true".into()],
+        cwd: "/w".into(),
+        image: None,
+        name: Some(format!("stage-{id}")),
+        status,
+        started: 0.0,
+        ended: None,
+        timebox_s: None,
+        unit: None,
+        summary: None,
+        machine: machine.map(String::from),
+        attempt: None,
+        waiting: waiting.map(String::from),
+        priority: Some(3),
+        placed_why: None,
+        end_reason: None,
+        artifact: None,
+        unreachable: None,
+        tests: None,
+        quiet_since: None,
+        cache: None,
+    }
+}
+
+fn machine(name: &str, island: Option<&str>) -> MachineLine {
+    MachineLine {
+        name: name.into(),
+        free_mib: 12288,
+        reserved_mib: 2048,
+        running: 1,
+        psi: Some((1.0, 12.0, 3.0)),
+        island: island.map(String::from),
+        disk: vec![("job-folder".into(), 3 << 30), ("cache".into(), 5 << 29)],
+        notes: vec![],
+        degraded: None,
+        jobs_off: false,
+    }
+}
+
+/// The jobs store's place, as `jobs/status` gives it.
+fn at() -> straumr::Cursor {
+    straumr::Cursor::start(straumr::StoreId::from("jobs"))
+}
+
+/// [D] pure
+#[test]
+fn the_empty_frame_says_no_jobs_and_shows_the_machines() {
+    let s = JobsStatus {
+        jobs: vec![],
+        machines: vec![machine("local", None)],
+        waiters: vec![],
+        at: at(),
+    };
+    assert_eq!(
+        render_status(&s),
+        "no jobs\n\
+             machines\n  \
+             local: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island free, \
+             disk job-folder 3.0 GiB, cache 2.5 GiB\n"
+    );
+}
+
+/// [D] pure
+#[test]
+fn a_machine_whose_jobs_are_switched_off_says_so() {
+    let mut m = machine("local", None);
+    m.jobs_off = true;
+    let s = JobsStatus {
+        jobs: vec![],
+        machines: vec![m],
+        waiters: vec![],
+        at: at(),
+    };
+    let text = render_status(&s);
+    assert!(
+            text.contains("1 running, pressure mem 1 cpu 12 io 3 %, island free, disk job-folder 3.0 GiB, cache 2.5 GiB, jobs off\n"),
+            "{text}"
+        );
+}
+
+/// [D] pure
+#[test]
+fn a_frame_shows_what_each_waiting_job_waits_for() {
+    let s = JobsStatus {
+        jobs: vec![
+            row("j1", ExecStatus::Running, Some("r1"), None),
+            row("j2", ExecStatus::Queued, None, Some("waits for job j1")),
+            row(
+                "j3",
+                ExecStatus::Queued,
+                None,
+                Some("r1: needs 4096 MiB of memory; 512 MiB is free for jobs"),
+            ),
+            row(
+                "j4",
+                ExecStatus::Queued,
+                None,
+                Some("the timing island is busy"),
+            ),
+        ],
+        machines: vec![machine("r1", Some("j9"))],
+        waiters: vec![],
+        at: at(),
+    };
+    assert_eq!(
+        render_status(&s),
+        "jobs\n  \
+             j1  running  stage-j1  on r1\n  \
+             j2  waiting  stage-j2  waits for job j1\n  \
+             j3  waiting  stage-j3  r1: needs 4096 MiB of memory; 512 MiB is free for jobs\n  \
+             j4  waiting  stage-j4  the timing island is busy\n\
+             machines\n  \
+             r1: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island held by j9, \
+             disk job-folder 3.0 GiB, cache 2.5 GiB\n"
+    );
+}
+
+/// [D] pure (Task 33, golden): a waiter's place line, and a machine's btrfs line with its alarm.
+#[test]
+fn a_frame_shows_each_waiters_place_and_the_btrfs_alarm() {
+    use runstav::methods::runners::WaiterLine;
+    let mut m = machine("desk", None);
+    m.notes = vec![
+        "btrfs: 2.5 GiB unallocated".into(),
+        "ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance".into(),
+    ];
+    let s = JobsStatus {
+        jobs: vec![
+            row("j2", ExecStatus::Queued, None, Some("needs 8000 MiB")),
+            row("j3", ExecStatus::Queued, None, Some("needs 4000 MiB")),
+        ],
+        machines: vec![m],
+        waiters: vec![
+            WaiterLine {
+                job: "j2".into(),
+                place: 1,
+                total: 2,
+                head_need_mib: Some(8000),
+            },
+            WaiterLine {
+                job: "j3".into(),
+                place: 2,
+                total: 2,
+                head_need_mib: Some(8000),
+            },
+        ],
+        at: at(),
+    };
+    assert_eq!(
+        render_status(&s),
+        "jobs\n  \
+             j2  waiting  stage-j2  needs 8000 MiB\n      \
+             1st of 2, oldest first\n  \
+             j3  waiting  stage-j3  needs 4000 MiB\n      \
+             2nd of 2, oldest first; the head needs 8000 MiB\n\
+             machines\n  \
+             desk: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island free, \
+             disk job-folder 3.0 GiB, cache 2.5 GiB\n    \
+             btrfs: 2.5 GiB unallocated\n    \
+             ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance\n"
+    );
+}
+
+/// [D] pure
+#[test]
+fn why_lines_indent_each_step_and_say_the_time() {
+    let w = Why {
+        steps: vec![
+            WhyStep {
+                job: "c".into(),
+                text: "waits for job b".into(),
+                eta_s: Some(90),
+            },
+            WhyStep {
+                job: "b".into(),
+                text: "joined job a (started by you at 13:46 UTC)".into(),
+                eta_s: None,
+            },
+        ],
+        end: None,
+        quiet_since: None,
+    };
+    assert_eq!(
+        render_why(&w),
+        "c: waits for job b (about 2 min)\n  b: joined job a (started by you at 13:46 UTC)\n"
+    );
+    assert_eq!(
+        render_why(&Why {
+            steps: vec![],
+            end: None,
+            quiet_since: None,
+        }),
+        "no such job, or it has ended\n"
+    );
+}
+
+/// [D] pure (D1): an ended job's reason and the last lines of its log, never "no such job".
+#[test]
+fn render_why_prints_an_ended_jobs_reason_and_tail() {
+    use runstav::methods::runners::{EndReason, JobEnd};
+    let w = Why {
+        steps: vec![],
+        end: Some(JobEnd {
+            reason: EndReason::FetchFailed {
+                hosts: vec!["github.com:443".into()],
+                step: 1,
+                steps: 1,
+                exit: Some(6),
+            },
+            at: 100,
+            log_tail: vec!["curl: (6) could not resolve host".into()],
+            cache: None,
+        }),
+        quiet_since: None,
+    };
+    let text = render_why(&w);
+    assert!(
+        text.contains("ended red: fetch failed (step 1 of 1, exit 6; hosts github.com:443)"),
+        "{text}"
+    );
+    assert!(text.contains("curl: (6) could not resolve host"), "{text}");
+    assert!(!text.contains("no such job"), "{text}");
+    assert!(!text.contains("compiler cache"), "{text}");
+}
+
+/// [D] pure (D7): `jobs why` of a stage that ended names what its compiler cache did, with the rate in percent.
+#[test]
+fn why_prints_the_cache_hits_of_an_ended_stage() {
+    use runstav::methods::runners::{CacheHits, EndReason, JobEnd};
+    let w = Why {
+        steps: vec![],
+        end: Some(JobEnd {
+            reason: EndReason::Passed,
+            at: 100,
+            log_tail: vec![],
+            cache: Some(CacheHits {
+                hits: 812,
+                misses: 40,
+                rate_pct: 95,
+            }),
+        }),
+        quiet_since: None,
+    };
+    let text = render_why(&w);
+    assert!(
+        text.contains("compiler cache: 812 hits, 40 misses (95%)"),
+        "{text}"
+    );
+}
+
+/// [D] pure (D8): `jobs checks` asks for the list (`--limit N` bounds the ended ones) and prints one row per check:
+/// who asked, its stages with their words, the percent of a running stage, and `*` on the critical path.
+#[test]
+fn jobs_checks_prints_one_row_per_check() {
+    saman::entry(|b| {
+        use runstav::methods::runners::{CheckLine, Checks, StageCell, StageWord};
+        let cwd = Path::new("/w");
+        assert_eq!(
+            p(&["checks"]).unwrap().request(b, cwd),
+            Some(("jobs/checks", json!({})))
+        );
+        assert_eq!(
+            p(&["checks", "--limit", "5"]).unwrap().request(b, cwd),
+            Some(("jobs/checks", json!({"limit": 5})))
+        );
+        assert!(p(&["checks", "--limit", "many"]).is_err());
+        assert!(p(&["checks", "extra"]).is_err());
+        let cell = |stage: &str, word, percent, secs, critical| StageCell {
+            stage: stage.into(),
+            job: Some(format!("j-{stage}")),
+            word,
+            percent,
+            secs,
+            critical,
+        };
+        let line = |check: &str, ended, stages| CheckLine {
+            check: check.into(),
+            submitter: "s7".into(),
+            project: "p".into(),
+            started: 100,
+            ended,
+            stages,
+        };
+        let c = Checks {
+            at: at(),
+            checks: vec![
+                line(
+                    "c2",
+                    None,
+                    vec![
+                        cell("build", StageWord::Pass, None, Some(60), true),
+                        cell("nextest", StageWord::Running, Some(25), Some(30), true),
+                        cell("fmt", StageWord::Cached, None, None, false),
+                    ],
+                ),
+                line(
+                    "c1",
+                    Some(160),
+                    vec![cell("fmt", StageWord::RedInfra, None, Some(3), false)],
+                ),
+            ],
+        };
+        let text = render_checks(&c);
+        assert_eq!(text.lines().count(), 2, "one row per check: {text}");
+        let first = text.lines().next().unwrap();
+        assert!(first.contains("c2") && first.contains("s7"), "{first}");
+        assert!(first.contains("nextest running 25% 30s *"), "{first}");
+        assert!(first.contains("build pass 60s *"), "{first}");
+        assert!(first.contains("fmt cached"), "{first}");
+        assert!(!first.contains("fmt cached *"), "{first}");
+        let second = text.lines().nth(1).unwrap();
+        assert!(second.contains("fmt red-infra 3s"), "{second}");
+        assert_eq!(
+            render_checks(&Checks {
+                at: at(),
+                checks: vec![]
+            }),
+            "no checks\n"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] pure (D2): a job whose runner is not heard is marked, with since when.
+#[test]
+fn the_frame_marks_an_unreachable_runners_job() {
+    use runstav::methods::exec::Unreachable;
+    let mut r = row("j1", ExecStatus::Running, Some("r1"), None);
+    r.unreachable = Some(Unreachable {
+        runner: "r1".into(),
+        since: 3600,
+    });
+    let s = JobsStatus {
+        jobs: vec![r],
+        machines: vec![],
+        waiters: vec![],
+        at: at(),
+    };
+    let text = render_status(&s);
+    assert!(text.contains("runner unreachable since"), "{text}");
+}
+
+/// [D] pure (D4): a running job with test counts shows them in its frame line.
+#[test]
+fn the_frame_shows_test_progress() {
+    use runstav::methods::runners::TestCounts;
+    let mut r = row("j1", ExecStatus::Running, Some("r1"), None);
+    r.tests = Some(TestCounts {
+        ran: 120,
+        total: Some(400),
+        failed: 2,
+        skipped: 1,
+    });
+    let s = JobsStatus {
+        jobs: vec![r],
+        machines: vec![],
+        waiters: vec![],
+        at: at(),
+    };
+    let text = render_status(&s);
+    assert!(text.contains("120/400 tests, 2 failed"), "{text}");
+}
+
+/// [D] pure (D4): `jobs why` lists the running tests, with `slow` and `retry N`.
+#[test]
+fn why_lists_the_running_tests_with_slow_and_retry() {
+    use runstav::methods::runners::{RunningTest, TestProgress};
+    let p = TestProgress {
+        ran: 5,
+        total: Some(9),
+        failed: 0,
+        skipped: 0,
+        running: vec![
+            RunningTest {
+                name: "b t::slow_one".into(),
+                since_ms: 75_000,
+                slow: true,
+                retry: None,
+            },
+            RunningTest {
+                name: "b t::flaky".into(),
+                since_ms: 2_000,
+                slow: false,
+                retry: Some(2),
+            },
+        ],
+    };
+    let text = render_tests(&p);
+    assert!(text.contains("5/9 tests"), "{text}");
+    assert!(text.contains("b t::slow_one"), "{text}");
+    let slow = text.lines().find(|l| l.contains("slow_one")).unwrap();
+    assert!(slow.contains("slow"), "{slow}");
+    let flaky = text.lines().find(|l| l.contains("flaky")).unwrap();
+    assert!(flaky.contains("retry 2"), "{flaky}");
+    assert!(!flaky.contains("slow"), "{flaky}");
+}
+
+/// [D] pure (D5): a quiet job's line says since when it was quiet, and `jobs why` says the same.
+#[test]
+fn the_frame_shows_quiet_minutes() {
+    let mut r = row("j1", ExecStatus::Running, Some("r1"), None);
+    r.quiet_since = Some(3600);
+    let s = JobsStatus {
+        jobs: vec![r],
+        machines: vec![],
+        waiters: vec![],
+        at: at(),
+    };
+    let text = render_status(&s);
+    assert!(text.contains("quiet since 01:00Z"), "{text}");
+    let w = Why {
+        steps: vec![WhyStep {
+            job: "j1".into(),
+            text: "runs on r1".into(),
+            eta_s: None,
+        }],
+        end: None,
+        quiet_since: Some(3600),
+    };
+    let text = render_why(&w);
+    assert!(text.contains("quiet since 01:00Z"), "{text}");
+}
+
+fn state(stages: &[(&str, &str, Option<&str>)]) -> CheckState {
+    CheckState {
+        check: "c1".into(),
+        done: true,
+        stages: stages
+            .iter()
+            .map(|(s, st, rc)| StageState {
+                stage: (*s).into(),
+                job: format!("j-{s}"),
+                state: (*st).into(),
+                rc: rc.map(String::from),
+                log: None,
+            })
+            .collect(),
+        ended: None,
+    }
+}
+
+/// [D] (the org hub's step 9: the rust build was red in 27 s while the lint waited, and `--out` stayed empty) a stage's
+/// log reaches OUT once the stage ends, before the check does; a stage still queued or running has none yet
+#[test]
+fn a_red_stages_log_is_in_out_while_the_check_goes_on() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("build-log");
+        eitri::fs::write(b, &log, "error: failed to write /work/Cargo.lock\n").unwrap();
+        let mut s = state(&[("build", "fail", Some("101")), ("lint", "queued", None)]);
+        s.done = false;
+        s.stages[0].log = Some(log.display().to_string());
+        s.stages[1].log = Some(log.display().to_string());
+        let out = d.path().join("out");
+        let mut written = vec![];
+        write_ended_logs(b, &s, &out, &mut written).unwrap();
+        let got = eitri::fs::read_to_string(b, out.join("build.log")).unwrap_or_default();
+        assert!(got.contains("Cargo.lock"), "the red stage's log: {got:?}");
+        assert!(
+            !eitri::fs::present(b, out.join("lint.log")),
+            "a queued stage has no log yet"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] pure
+#[test]
+fn the_summary_is_stage_rc_lines_and_the_exit_follows_the_worst() {
+    let (text, code) = summary_of(&state(&[
+        ("fmt", "pass", Some("0")),
+        ("clippy", "pass", Some("0")),
+    ]));
+    assert_eq!((text.as_str(), code), ("fmt rc=0\nclippy rc=0\n", 0));
+    let (text, code) = summary_of(&state(&[
+        ("fmt", "pass", Some("0")),
+        ("nextest", "fail", Some("100")),
+    ]));
+    assert_eq!((text.as_str(), code), ("fmt rc=0\nnextest rc=100\n", 1));
+    // a stage that never reported is no-result, and the check's exit is 75, not 1
+    let (text, code) = summary_of(&state(&[
+        ("build", "infra: disk", None),
+        ("nextest", "fail", Some("100")),
+    ]));
+    assert_eq!(
+        (text.as_str(), code),
+        ("build rc=no-result\nnextest rc=100\n", 75)
+    );
+}
+
+/// A hub that answers `jobs/check-state` with each of STATES in turn (the last one for good) and says a change
+/// after each; after GONE_AFTER calls every call ends as unavailable (the hub went away).
+struct FakeHub {
+    states: std::collections::VecDeque<CheckState>,
+    gone_after: usize,
+    calls: usize,
+}
+
+impl CheckHub for FakeHub {
+    fn call(&mut self, method: &str, _: Value) -> villa::Result<Value> {
+        self.calls += 1;
+        if self.calls > self.gone_after {
+            return Err(villa::Error::unavailable("the hub closed the connection"));
+        }
+        if method != "jobs/check-state" {
+            return Ok(json!({}));
+        }
+        let s = if self.states.len() > 1 {
+            self.states.pop_front().unwrap()
+        } else {
+            self.states[0].clone()
+        };
+        Ok(serde_json::to_value(s).unwrap())
+    }
+
+    fn changed(&mut self) -> villa::Result<()> {
+        Ok(())
+    }
+}
+
+fn started() -> CheckStarted {
+    CheckStarted {
+        check: "c1".into(),
+        project: "p".into(),
+        stages: vec![],
+    }
+}
+
+/// A hub for `green --run --wait`: `jobs/green` answers each of GREENS in turn, `jobs/check` starts check `c9` of
+/// the stages it is given and `jobs/check-state` says it ended with every stage passed. Every call is kept.
+struct GreenHub {
+    greens: std::collections::VecDeque<Value>,
+    calls: Vec<(String, Value)>,
+}
+
+impl CheckHub for GreenHub {
+    fn call(&mut self, method: &str, params: Value) -> villa::Result<Value> {
+        self.calls.push((method.to_string(), params.clone()));
+        Ok(match method {
+            "jobs/green" => self.greens.pop_front().expect("a jobs/green answer"),
+            "jobs/check" => {
+                let stages: Vec<Value> = params["stages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|s| json!({"stage": s, "job": format!("j-{}", s.as_str().unwrap())}))
+                    .collect();
+                json!({"check": "c9", "project": "p", "stages": stages})
+            }
+            "jobs/check-state" => {
+                let mut s = state(&[("clippy", "pass", Some("0"))]);
+                s.check = "c9".into();
+                serde_json::to_value(s).unwrap()
+            }
+            _ => json!({}),
+        })
+    }
+
+    fn changed(&mut self) -> villa::Result<()> {
+        Ok(())
+    }
+}
+
+/// [D] `--wait` needs `--run`; with both, the gate is asked without `run` (the client starts and follows the check)
+#[test]
+fn green_wait_needs_run_and_asks_without_run() {
+    saman::entry(|b| {
+        assert!(p(&["green", "wt", "--wait"]).is_err());
+        let c = p(&["green", "wt", "--run", "--wait", "--tag", "g1"]).unwrap();
+        assert_eq!(
+            c.request(b, Path::new("/w")),
+            Some(("jobs/green", json!({"worktree": "/w/wt", "tag": "g1"})))
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (the flip, 2026-12-14: `jobs green --run` started the stages and exited 1 at once) `--run --wait` starts a
+/// check of only the missing stages in the gate's role, follows it to its end and asks the gate again: the exit is
+/// that last answer's
+#[test]
+fn green_wait_runs_the_missing_stages_then_asks_again() {
+    saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let ask = json!({"worktree": "/w/wt", "tag": "g1"});
+            let missing = json!({"missing": [{"stage": "clippy", "unit": ""}, {"stage": "deny", "unit": "."}]});
+            let green = json!({"missing": []});
+            // something missing: one check of those stages, then green
+            let mut hub = GreenHub {
+                greens: [missing.clone(), green.clone()].into(),
+                calls: vec![],
+            };
+            let rc = green_wait(b, &mut hub, &ask, Some("g1"), CheckRole::Gate, d.path()).unwrap();
+            assert_eq!(rc, 0);
+            let checks: Vec<&Value> = hub
+                .calls
+                .iter()
+                .filter(|(m, _)| m == "jobs/check")
+                .map(|(_, p)| p)
+                .collect();
+            assert_eq!(
+                checks,
+                [&json!({"worktree": "/w/wt", "stages": ["clippy", "deny"], "tag": "g1", "role": "gate"})]
+            );
+            let greens: Vec<&Value> = hub
+                .calls
+                .iter()
+                .filter(|(m, _)| m == "jobs/green")
+                .map(|(_, p)| p)
+                .collect();
+            assert_eq!(greens, [&ask, &ask], "asked twice, never with run");
+            assert!(
+                eitri::fs::present(b, d.path().join("g1/summary.txt")),
+                "the check's summary is in OUT/TAG"
+            );
+            // still missing after the check: 1
+            let mut hub = GreenHub {
+                greens: [missing.clone(), missing.clone()].into(),
+                calls: vec![],
+            };
+            let rc = green_wait(b, &mut hub, &ask, Some("g1"), CheckRole::Gate, d.path()).unwrap();
+            assert_eq!(rc, 1);
+            // green at once: no check is started
+            let mut hub = GreenHub {
+                greens: [green].into(),
+                calls: vec![],
+            };
+            let rc = green_wait(b, &mut hub, &ask, None, CheckRole::Gate, d.path()).unwrap();
+            assert_eq!(rc, 0);
+            assert!(!hub.calls.iter().any(|(m, _)| m == "jobs/check"));
+        })
+        .unwrap();
+}
+
+/// [D] a check that takes many polls to end (longer than any deadline the old client had) ends with its own result:
+/// the exit is 0 when every stage passed and not 0 when one failed, however long it ran
+#[test]
+fn a_followed_check_ends_with_its_own_result_after_many_polls() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        for (last, code) in [
+            (state(&[("fmt", "pass", Some("0"))]), 0),
+            (
+                state(&[("fmt", "pass", Some("0")), ("nextest", "fail", Some("100"))]),
+                1,
+            ),
+        ] {
+            let mut running = state(&[("fmt", "queued: waits for artifact", None)]);
+            running.done = false;
+            let mut states: std::collections::VecDeque<CheckState> =
+                std::iter::repeat_n(running, 50).collect();
+            states.push_back(last);
+            let mut hub = FakeHub {
+                states,
+                gone_after: usize::MAX,
+                calls: 0,
+            };
+            let got = follow_check(b, &mut hub, &started(), "t", &d.path().join("out"));
+            assert_eq!(got.unwrap(), code);
+        }
+    })
+    .unwrap();
+}
+
+/// [D] a hub that goes away while the check runs ends the follow as unavailable (never as a result), and the exit is
+/// 75 with the command that follows
+#[test]
+fn a_followed_check_ends_as_unavailable_when_the_hub_goes_away() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut running = state(&[("fmt", "running on desktop", None)]);
+        running.done = false;
+        let mut hub = FakeHub {
+            states: [running].into(),
+            gone_after: 4,
+            calls: 0,
+        };
+        let e = follow_check(b, &mut hub, &started(), "t", &d.path().join("out")).unwrap_err();
+        assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
+        assert_eq!(fail_following("c1", e), 75);
+    })
+    .unwrap();
+}
+
+/// [D] pure
+#[test]
+fn an_infra_stage_is_never_printed_as_a_red_code() {
+    // even when the hub sent a code with it
+    let (text, _) = summary_of(&state(&[("build", "infra: stuck", Some("1"))]));
+    assert_eq!(text, "build rc=no-result\n");
+}
+
+/// [D] pure
+#[test]
+fn bad_args_exit_2() {
+    for bad in [
+        &["frobnicate"][..],
+        &["why"],
+        &["why", "a", "b"],
+        &["check"],
+        &["check", "/w", "--role", "root"],
+        &["check", "/w", "--wait", "--detach"],
+        &["run"],
+        &["run", "--mem", "x", "--", "true"],
+        &["run", "--image", "i"],
+        &["pin"],
+        &["pin", "add"],
+        &["pin", "frob", "x"],
+        &["pack"],
+        &["pack", "show", "a", "b"],
+        &["pack", "lint"],
+        &["retire"],
+        &["artifacts", "--kind"],
+    ] {
+        assert!(p(bad).is_err(), "{bad:?} should not parse");
+    }
+}
+
+/// [D] pure: a worktree folder and a commit are both asked of the hub; a commit is frozen from the repository
+/// directly, with no worktree made
+#[test]
+fn a_commit_is_asked_without_a_worktree() {
+    saman::entry(|b| {
+        let cwd = Path::new("/w");
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let m = |a: &[&str]| p(a).unwrap().request(b, cwd);
+        // a commit (hex, and no such folder under the working directory)
+        assert_eq!(
+            m(&["green", sha]),
+            Some(("jobs/green", json!({"commit": sha})))
+        );
+        // a folder, relative to the working directory
+        assert_eq!(
+            m(&["green", "wt"]),
+            Some(("jobs/green", json!({"worktree": "/w/wt"})))
+        );
+        // --run and --tag ride along
+        assert_eq!(
+            m(&["green", "wt", "--run", "--tag", "g1"]),
+            Some((
+                "jobs/green",
+                json!({"worktree": "/w/wt", "run": true, "tag": "g1"})
+            ))
+        );
+        // --role author asks the author's passes; the gate's is the default and is not sent
+        assert_eq!(
+            m(&["green", "wt", "--role", "author"]),
+            Some(("jobs/green", json!({"worktree": "/w/wt", "role": "author"})))
+        );
+        assert_eq!(
+            m(&["green", "wt", "--role", "gate"]),
+            Some(("jobs/green", json!({"worktree": "/w/wt"})))
+        );
+        assert!(p(&["green", "wt", "--role", "x"]).is_err());
+        assert!(p(&["green"]).is_err());
+        assert!(p(&["green", "a", "b"]).is_err());
+        assert!(p(&["green", "wt", "--wat"]).is_err());
+    })
+    .unwrap();
+}
+
+/// [D] pure
+#[test]
+fn check_takes_stage_words_tag_and_flags() {
+    saman::entry(|b| {
+        let c = p(&[
+            "check",
+            "wt",
+            "tag=ra2",
+            "fmt",
+            "nextest=a,b",
+            "--fresh",
+            "--out",
+            "o",
+            "--detach",
+        ])
+        .unwrap();
+        assert_eq!(
+            c.sub,
+            Sub::Check {
+                worktree: "wt".into(),
+                tag: Some("ra2".into()),
+                stages: vec!["fmt".into(), "nextest=a,b".into()],
+                wait: false,
+                out: Some("o".into()),
+                fresh: true,
+                role: CheckRole::Author,
+                image: None,
+            }
+        );
+        let (m, params) = c.request(b, Path::new("/w")).unwrap();
+        assert_eq!(m, "jobs/check");
+        assert_eq!(
+            params,
+            json!({"worktree": "/w/wt", "stages": ["fmt", "nextest=a,b"], "tag": "ra2", "fresh": true})
+        );
+        // waiting is the default; a gate is asked for by name
+        let g = p(&["check", "/abs", "quick", "--role", "gate"]).unwrap();
+        assert!(matches!(
+            &g.sub,
+            Sub::Check {
+                wait: true,
+                role: CheckRole::Gate,
+                ..
+            }
+        ));
+        assert_eq!(
+            g.request(b, Path::new("/w")).unwrap().1,
+            json!({"worktree": "/abs", "stages": ["quick"], "role": "gate"})
+        );
+    }).unwrap();
+}
+
+/// [D] pure
+#[test]
+fn run_is_a_container_job_capped_by_mem() {
+    saman::entry(|b| {
+        let c = p(&[
+            "run",
+            "--machine",
+            "r1",
+            "--mem",
+            "2048",
+            "--feature",
+            "ptrace",
+            "--feature",
+            "x",
+            "--image",
+            "ci",
+            "--",
+            "make",
+            "-j4",
+        ])
+        .unwrap();
+        let (m, params) = c.request(b, Path::new("/w")).unwrap();
+        assert_eq!(m, "exec/start");
+        assert_eq!(
+            params,
+            json!({
+                "argv": ["make", "-j4"], "cwd": "/w", "kind": "container", "image": "ci", "machine": "r1",
+                "mem_mib": 2048, "features": ["ptrace", "x"], "heavy": true
+            })
+        );
+        let light = p(&["run", "--light", "--image", "ci", "--", "true"]).unwrap();
+        let (_, params) = light.request(b, Path::new("/w")).unwrap();
+        assert_eq!(params["heavy"], json!(false));
+        assert!(
+            params.get("memory_max").is_none()
+                && params.get("mem_mib").is_none()
+                && params.get("machine").is_none()
+        );
+    }).unwrap();
+}
+
+/// [D] pure (Task 31): `--wall MIN` is the job's time box in seconds
+#[test]
+fn run_wall_is_the_time_box() {
+    saman::entry(|b| {
+        let c = p(&["run", "--image", "ci", "--wall", "90", "--", "true"]).unwrap();
+        let (_, params) = c.request(b, Path::new("/w")).unwrap();
+        assert_eq!(params["timebox_s"], json!(5400));
+        assert!(p(&["run", "--image", "ci", "--wall", "x", "--", "true"]).is_err());
+        assert!(p(&["run", "--image", "ci", "--wall", "0", "--", "true"]).is_err());
+        let none = p(&["run", "--image", "ci", "--", "true"]).unwrap();
+        assert!(
+            none.request(b, Path::new("/w"))
+                .unwrap()
+                .1
+                .get("timebox_s")
+                .is_none()
+        );
+    })
+    .unwrap();
+}
+
+/// [D] pure (Task 31): the shim's words are the CLI's: `full=1` is `--fresh`, `image=X` is `--image X`, `tag=T`
+/// stays, and the stage words ride along
+#[test]
+fn the_shims_words_map_to_flags() {
+    saman::entry(|b| {
+        let c = p(&[
+            "check",
+            "wt",
+            "tag=t1",
+            "full=1",
+            "image=ci-x",
+            "fmt",
+            "clippy",
+        ])
+        .unwrap();
+        let (m, params) = c.request(b, Path::new("/w")).unwrap();
+        assert_eq!(m, "jobs/check");
+        assert_eq!(
+            params,
+            json!({
+                "worktree": "/w/wt", "stages": ["fmt", "clippy"], "tag": "t1", "fresh": true, "image": "ci-x"
+            })
+        );
+        // the option form is the same
+        let o = p(&["check", "wt", "--image", "ci-x", "--fresh", "fmt"]).unwrap();
+        assert_eq!(
+            o.request(b, Path::new("/w")).unwrap().1,
+            json!({"worktree": "/w/wt", "stages": ["fmt"], "fresh": true, "image": "ci-x"})
+        );
+        // `full=0` is not a fresh run, and a word that is not 0 or 1 is refused
+        let z = p(&["check", "wt", "full=0", "fmt"]).unwrap();
+        assert!(z.request(b, Path::new("/w")).unwrap().1.get("fresh").is_none());
+        assert!(p(&["check", "wt", "full=2", "fmt"]).is_err());
+        assert!(p(&["check", "wt", "image=", "fmt"]).is_err());
+    }).unwrap();
+}
+
+/// [D] pure (Task 31): no stage word is the project's default pipeline, which the hub expands
+#[test]
+fn check_with_no_words_is_the_default_pipeline() {
+    saman::entry(|b| {
+        let c = p(&["check", "wt", "tag=t"]).unwrap();
+        let (_, params) = c.request(b, Path::new("/w")).unwrap();
+        assert_eq!(params["stages"], json!([]));
+        assert_eq!(params["tag"], json!("t"));
+        assert!(p(&["check"]).is_err(), "a worktree is still needed");
+    })
+    .unwrap();
+}
+
+/// [D] pure (Task 31): `prune` alone prunes the records, and `wincheck` runs alone
+#[test]
+fn prune_and_wincheck_run_alone() {
+    let prune = p(&["check", "wt", "prune"]).unwrap();
+    assert_eq!(prune.sub, Sub::RecordsPrune);
+    assert!(p(&["check", "wt", "prune", "fmt"]).is_err());
+    assert!(p(&["check", "wt", "wincheck", "fmt"]).is_err());
+    // wincheck alone is a stage like any other
+    let w = p(&["check", "wt", "wincheck"]).unwrap();
+    assert!(matches!(&w.sub, Sub::Check { stages, .. } if stages == &["wincheck".to_string()]));
+}
+
+/// [D] pure
+#[test]
+fn every_other_subcommand_maps_to_its_method() {
+    saman::entry(|b| {
+        let cwd = Path::new("/w");
+        let m = |a: &[&str]| p(a).unwrap().request(b, cwd);
+        assert_eq!(m(&[]), Some(("jobs/status", json!({}))));
+        assert_eq!(m(&["--once"]), Some(("jobs/status", json!({}))));
+        assert_eq!(m(&["why", "j1"]), Some(("jobs/why", json!({"id": "j1"}))));
+        assert_eq!(m(&["stop", "j1"]), Some(("exec/stop", json!({"id": "j1"}))));
+        assert_eq!(
+            m(&["log", "j1"]),
+            Some(("exec/log", json!({"id": "j1", "tail_bytes": 65536})))
+        );
+        assert_eq!(
+            m(&["history", "unit"]),
+            Some(("jobs/history", json!({"job": "unit"})))
+        );
+        assert_eq!(
+            m(&["--history", "unit"]),
+            Some(("jobs/history", json!({"job": "unit"})))
+        );
+        assert_eq!(
+            m(&["peaks", "j1", "--top", "5", "--over", "3G"]),
+            Some((
+                "jobs/peaks",
+                json!({"job": "j1", "top": 5, "over_mib": 3072})
+            ))
+        );
+        assert_eq!(m(&["peaks"]), Some(("jobs/peaks", json!({}))));
+        assert!(p(&["peaks", "--over", "lots"]).is_err());
+        assert_eq!(
+            m(&["pin", "add", "k1"]),
+            Some(("jobs/pin", json!({"id": "k1", "on": true})))
+        );
+        assert_eq!(
+            m(&["pin", "rm", "k1"]),
+            Some(("jobs/pin", json!({"id": "k1", "on": false})))
+        );
+        assert_eq!(m(&["pin", "list"]), Some(("jobs/pin", json!({}))));
+        assert_eq!(m(&["artifacts"]), Some(("jobs/artifacts", json!({}))));
+        assert_eq!(
+            m(&["artifacts", "--kind", "image"]),
+            Some(("jobs/artifacts", json!({"kind": "image"})))
+        );
+        // these work here, not by one hub call
+        assert_eq!(m(&["pack", "show"]), None);
+        assert_eq!(m(&["pack", "lint", "f.toml"]), None);
+    })
+    .unwrap();
+}
+
+/// [D] pure: `jobs allow` warns when it adds a `net` suffix of fewer than three labels, and for nothing else
+#[test]
+fn allow_warns_for_a_short_net_suffix_only() {
+    assert!(allow_warning("net", Some("*.hf.co:443"), true).is_some());
+    assert_eq!(allow_warning("net", Some("*.cdn.hf.co:443"), true), None);
+    assert_eq!(allow_warning("net", Some("hf.co:443"), true), None);
+    assert_eq!(allow_warning("net", Some("*.hf.co:443"), false), None);
+    assert_eq!(allow_warning("host", Some("*.hf.co:443"), true), None);
+    assert_eq!(allow_warning("net", None, true), None);
+}
+
+/// [D] pure (Task 23): the commands that register a project and allow what its jobs may pull or run, which the
+/// user must run by hand (the hub's methods `jobs/project-add`, `jobs/project-list` and `jobs/allow`)
+#[test]
+fn a_project_is_added_listed_and_its_allow_list_changed() {
+    saman::entry(|b| {
+        let cwd = Path::new("/w");
+        let m = |a: &[&str]| p(a).unwrap().request(b, cwd);
+        assert_eq!(
+            m(&["project", "add", "drgnx"]),
+            Some(("jobs/project-add", json!({"path": "/w/drgnx"})))
+        );
+        assert_eq!(
+            m(&["project", "add", "/r/x", "--name", "drgnx"]),
+            Some(("jobs/project-add", json!({"path": "/r/x", "name": "drgnx"})))
+        );
+        assert_eq!(
+            m(&["project", "list"]),
+            Some(("jobs/project-list", json!({})))
+        );
+        assert_eq!(
+            m(&["project", "remove", "p1"]),
+            Some(("jobs/project-remove", json!({"id": "p1"})))
+        );
+        assert_eq!(
+            m(&["allow", "p1", "image", "r/i@sha256:ab"]),
+            Some((
+                "jobs/allow",
+                json!({"project": "p1", "class": "image", "value": "r/i@sha256:ab", "on": true})
+            ))
+        );
+        assert_eq!(
+            m(&["allow", "p1", "image", "r/i@sha256:ab", "--rm"]),
+            Some((
+                "jobs/allow",
+                json!({"project": "p1", "class": "image", "value": "r/i@sha256:ab", "on": false})
+            ))
+        );
+        // no value: the list is read
+        assert_eq!(
+            m(&["allow", "p1", "host"]),
+            Some((
+                "jobs/allow",
+                json!({"project": "p1", "class": "host", "on": true})
+            ))
+        );
+        for bad in [
+            &["project"][..],
+            &["project", "add"],
+            &["project", "add", "a", "b"],
+            &["project", "list", "x"],
+            &["project", "drop"],
+            &["project", "remove"],
+            &["allow", "p1"],
+            &["allow", "p1", "image", "a", "b"],
+            &["allow", "p1", "image", "--rm"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+    })
+    .unwrap();
+}
+
+/// [D] pure
+#[test]
+fn follow_and_json_are_flags() {
+    assert!(matches!(
+        p(&["log", "j1", "-f"]).unwrap().sub,
+        Sub::Log { follow: true, .. }
+    ));
+    assert!(p(&["why", "j1", "--json"]).unwrap().json);
+}
+
+const PACK: &str = r#"jobs = 1
+project = "hello"
+
+[[stage]]
+name = "lint"
+run = ["true"]
+host = true
+"#;
+
+/// [D] pure
+#[test]
+fn pack_lint_prints_file_and_line() {
+    assert!(pack_lint(PACK, ".drgnx/jobs.toml").is_empty());
+    let bad = PACK.replace("run = [\"true\"]", "run = [\"true\"]\nbogus = 1");
+    let lines = pack_lint(&bad, ".drgnx/jobs.toml");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with(".drgnx/jobs.toml:") && lines[0].contains("bogus"),
+        "{}",
+        lines[0]
+    );
+    // the line is the key's own
+    assert!(lines[0].starts_with(".drgnx/jobs.toml:7:"), "{}", lines[0]);
+}
+
+/// [D] pure
+#[test]
+fn pack_show_marks_overlay_replacements() {
+    saman::entry(|b2| {
+        use forseti::Role;
+        use leidangr::runners::jobpack::{self, Source};
+        struct S(&'static str, &'static str);
+        impl Source for S {
+            fn tree(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
+                Ok(Some(self.0.into()))
+            }
+            fn base(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
+                Ok(Some(self.0.into()))
+            }
+            fn overlay(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
+                Ok(Some(self.1.into()))
+            }
+            fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
+                Ok(vec![])
+            }
+        }
+        let overlay = r#"jobs = 1
+project = "hello"
+
+[[stage]]
+name = "lint"
+run = ["true", "--strict"]
+host = true
+
+[[stage]]
+name = "island"
+run = ["true"]
+host = true
+lane = "timing"
+"#;
+        let found = jobpack::discover(b2, Role::Author, &S(PACK, overlay))
+            .unwrap()
+            .unwrap();
+        let text = pack_show(&found);
+        let line = |name: &str| {
+            text.lines()
+                .find(|l| l.contains(name))
+                .unwrap_or_default()
+                .to_string()
+        };
+        assert!(
+            line("stage lint").contains("replaced by the overlay"),
+            "{text}"
+        );
+        assert!(
+            line("stage island").contains("added by the overlay"),
+            "{text}"
+        );
+        assert!(text.contains("project hello"), "{text}");
+        // an entry nobody touched is unmarked
+        let plain = jobpack::discover(
+            b2,
+            Role::Author,
+            &S(PACK, "jobs = 1\nproject = \"hello\"\n"),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            !pack_show(&plain).contains("overlay"),
+            "{}",
+            pack_show(&plain)
+        );
+    })
+    .unwrap();
+}
+
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+    let out = stofn::proc::Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output(b)
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// [D] pure (a temp repository)
+#[test]
+fn retire_refuses_a_dirty_worktree() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        eitri::fs::create_dir_all(b, &repo).unwrap();
+        git(b, &repo, &["init", "-q", "-b", "main"]);
+        eitri::fs::write(b, repo.join("a.txt"), "a").unwrap();
+        git(b, &repo, &["add", "."]);
+        git(b, &repo, &["commit", "-q", "-m", "one"]);
+        let clean = dir.path().join("clean");
+        let dirty = dir.path().join("dirty");
+        git(
+            b,
+            &repo,
+            &["worktree", "add", "-q", "-b", "c", clean.to_str().unwrap()],
+        );
+        git(
+            b,
+            &repo,
+            &["worktree", "add", "-q", "-b", "d", dirty.to_str().unwrap()],
+        );
+        eitri::fs::write(b, dirty.join("new.txt"), "unsaved").unwrap();
+        let e = remove_worktree(b, &dirty).unwrap_err().to_string();
+        assert!(
+            eitri::fs::present(b, dirty.join("new.txt")),
+            "a dirty worktree is left alone: {e}"
+        );
+        assert!(
+            e.contains("untracked") || e.contains("modified") || e.contains("changes"),
+            "{e}"
+        );
+        remove_worktree(b, &clean).unwrap();
+        assert!(!eitri::fs::present(b, &clean));
+    })
+    .unwrap();
+}
