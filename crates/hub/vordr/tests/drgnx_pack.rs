@@ -570,9 +570,11 @@ fn drgnx_gate_lists_drgnx_greens_stages() {
     assert_eq!(gate.max_age, [("deny".to_string(), 24 * 3600)]);
 }
 
-/// [D] pure (R1, the user, 2026-12-14: no slot scripts): `ratatoskr update --commit C` builds the hub and the runner
-/// bundles of both Linux architectures with the runners' `install-bundle` stage, whose output folder is what `update
-/// --from` takes. It is no gate stage and no pipeline's: only an update runs it.
+/// [D] pure (R1, the user, 2026-12-14: no slot scripts; "build only needed targets"): `ratatoskr update --commit C` builds
+/// the hub and the runner bundles of the architectures in use with the runners' `install-bundle` stage, whose output
+/// folder is what `update --from` takes. The stage names no architecture: its rows are the ones the update asks for
+/// (`install-bundle=x86_64,aarch64`), each one `--arch=ARCH` for the script. It is no gate stage and no pipeline's: only an
+/// update runs it.
 #[test]
 fn drgnx_has_an_install_stage_for_the_update() {
     let p = pack();
@@ -583,11 +585,19 @@ fn drgnx_has_an_install_stage_for_the_update() {
     let run = format!("{:?}", p.resolve("install-bundle").unwrap().get("run"));
     for needle in [
         "xtask/runner-bundle.sh",
-        "--arch x86_64,aarch64",
         "--install install-build",
+        "{rows}",
     ] {
         assert!(run.contains(needle), "no {needle:?} in {run}");
     }
+    assert!(
+        !run.contains("x86_64") && !run.contains("aarch64"),
+        "the stage names an architecture: {run}"
+    );
+    assert_eq!(
+        format!("{:?}", p.resolve("install-bundle").unwrap().get("select")),
+        "Some(Str(\"args:--arch={name}\"))"
+    );
     assert!(
         !p.gate
             .as_ref()

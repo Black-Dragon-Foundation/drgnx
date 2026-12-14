@@ -102,7 +102,8 @@ fn a_held_lock_is_a_running_hub_whatever_its_status_says() {
 #[test]
 fn a_build_is_a_check_of_the_install_stage_into_the_products_folder() {
     let sha = "0123456789abcdef0123456789abcdef01234567";
-    let got = build_check(Path::new("/w/app"), sha, Path::new("/s/"));
+    let arches = ["x86_64", "aarch64"].map(String::from);
+    let got = build_check(Path::new("/w/app"), sha, Path::new("/s/"), &arches);
     let out = Path::new("/s/build").join(sha);
     assert_eq!(
         got,
@@ -114,13 +115,37 @@ fn a_build_is_a_check_of_the_install_stage_into_the_products_folder() {
                 "tag=install-0123456789ab",
                 "--out",
                 out.to_str().unwrap(),
-                "install-bundle",
+                "install-bundle=x86_64,aarch64",
             ]
             .map(String::from)
             .to_vec(),
             built: out.join("install-bundle").join("install-build"),
             out,
         }
+    );
+}
+
+/// [D] pure (the user, 2026-12-14: "build only needed targets"): an install builds the bundle of the hub's own architecture
+/// and of each registered Linux runner, each once, host first; `arm64` is `aarch64`; a Mac runner or an architecture the
+/// bundle is not built for names no build; no runner at all builds the host's only
+#[test]
+fn an_install_builds_the_bundles_in_use_and_no_other() {
+    let r = |os: &str, a: &str| (os.to_string(), a.to_string());
+    assert_eq!(bundle_arches("x86_64", &[]), ["x86_64"]);
+    assert_eq!(
+        bundle_arches("x86_64", &[r("linux", "x86_64"), r("linux", "x86_64")]),
+        ["x86_64"],
+        "each once"
+    );
+    assert_eq!(
+        bundle_arches("x86_64", &[r("linux", "arm64"), r("linux", "x86_64")]),
+        ["x86_64", "aarch64"],
+        "the host first, arm64 is aarch64"
+    );
+    assert_eq!(
+        bundle_arches("aarch64", &[r("macos", "arm64"), r("linux", "riscv64")]),
+        ["aarch64"],
+        "a Mac runner and an unbuilt architecture name no build"
     );
 }
 

@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
 # The runner bundle (sleipnir, drgnx-key, drgnx-px): static musl binaries, into target/bundle/<arch>/
 # (docs/develop/sleipnir.md). Run from the repository root:  bash xtask/runner-bundle.sh [--arch x86_64|aarch64[,…]]
-# [--install [DIR]]  (DIR: the whole build for `ratatoskr update --from DIR`; target/install without one; every --arch
-# listed is in it, and the hub is built once)
+# [--arch=ARCH …] [--install [DIR]]  (DIR: the whole build for `ratatoskr update --from DIR`; target/install without one;
+# every --arch listed is in it, and the hub is built once). --arch may repeat; none: this machine's own architecture.
 # [--check]  (clippy -D warnings on the same packages and targets, no build: the check script's `ship` stage)
 # Needs the Rust target <arch>-unknown-linux-musl (rustup target add …); another architecture links with rust-lld.
 set -euo pipefail
 manifest=Cargo.toml
 target=target
-arches=$(uname -m)
+arches=
 install=
 check=
 while (($#)); do
   case $1 in
     --check) check=1 ;;
-    --arch) arches=${2:?--arch needs x86_64 or aarch64 (a comma list is allowed)}; shift ;;
+    --arch) arches+=,${2:?--arch needs x86_64 or aarch64 (a comma list is allowed)}; shift ;;
+    --arch=*) arches+=,${1#--arch=} ;;
     --install)
       install=$target/install
       case ${2:-} in "" | --*) ;; *) install=$2; shift ;; esac ;;
@@ -74,6 +75,8 @@ bundle_one() {
   echo "runner-bundle: $arch in $dir"
 }
 
+arches=${arches#,}
+arches=${arches:-$(uname -m)}
 built=()
 for a in ${arches//,/ }; do
   bundle_one "$a"

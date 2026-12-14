@@ -1024,8 +1024,9 @@ fn write_ended_logs(
     Ok(())
 }
 
-/// The files and folders of FROM copied into TO (made as needed). What a runner returns holds only regular files and
-/// folders (`archive_ok`), so a link is never met; one found is left out.
+/// The files and folders of FROM copied into TO (made as needed), each file with its mode (an executable output stays
+/// executable: `hlaup::copy`, which never leaves the new file busy for the exec that may follow). What a runner returns
+/// holds only regular files and folders (`archive_ok`), so a link is never met; one found is left out.
 fn copy_tree(b: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<()> {
     eitri::fs::create_dir_all(b, to)?;
     for entry in eitri::fs::read_dir(b, from)? {
@@ -1035,7 +1036,7 @@ fn copy_tree(b: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<()> {
         if kind.is_dir() {
             copy_tree(b, &src, &dst)?;
         } else if kind.is_file() {
-            eitri::fs::write(b, &dst, eitri::fs::read(b, &src)?)?;
+            hlaup::copy(b, &src, &dst)?;
         }
     }
     Ok(())
