@@ -1375,3 +1375,33 @@ fn retire_refuses_a_dirty_worktree() {
     })
     .unwrap();
 }
+
+/// [D] (the commit hook runs `OUT/xtask-bin/xtask-out/xtask`: the `--out` copy wrote it 0644 and the hook could not run
+/// it) the files of a stage's outputs copied into `--out` keep their mode: an executable output stays executable, a plain
+/// file stays plain, in folders too
+#[test]
+fn the_outputs_copied_into_out_keep_their_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let from = tmp.path().join("from");
+        let to = tmp.path().join("to");
+        eitri::fs::create_dir_all(b, from.join("xtask-out")).unwrap();
+        for (name, mode) in [("xtask-out/xtask", 0o755), ("xtask-out/notes.txt", 0o644)] {
+            let at = from.join(name);
+            eitri::fs::write(b, &at, "x").unwrap();
+            eitri::fs::set_permissions(b, &at, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        copy_tree(b, &from, &to).unwrap();
+        let mode = |name: &str| {
+            eitri::fs::metadata(b, to.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode("xtask-out/xtask"), 0o755);
+        assert_eq!(mode("xtask-out/notes.txt"), 0o644);
+    })
+    .unwrap();
+}
