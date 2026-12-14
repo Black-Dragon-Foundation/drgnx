@@ -529,6 +529,8 @@ pub struct Inner {
     /// The jobs a watch of this hub waits for or records the end of ([`Inner::watch`]): such a job whose process is gone
     /// is ending, not lost ([`Runner::process_gone`]).
     watching: Mutex<HashSet<String>>,
+    /// A watch returned and left [`Inner::watching`]: told by the watch's own end (an event, for a caller that waits for it).
+    watch_ended: tokio::sync::Notify,
     events: tokio::sync::broadcast::Sender<JobEvent>,
     /// Every machine's queue (`runners::queue`): this machine's admission and the runners'.
     pub queue: Arc<Queue>,
@@ -1146,6 +1148,7 @@ impl Runner {
                 queue,
                 finishing: Mutex::new(HashSet::new()),
                 watching: Mutex::new(HashSet::new()),
+                watch_ended: tokio::sync::Notify::new(),
                 nets: Mutex::default(),
                 progress: Mutex::default(),
                 log_watches: Mutex::default(),
