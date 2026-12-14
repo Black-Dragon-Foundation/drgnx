@@ -932,8 +932,15 @@ fn a_busy_pool_at_the_start_is_a_private_outputs_fact_in_the_result() {
         );
         assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
         // ... and taken by another job before the start
+        // (another job of the same stage: a stage holds at most `max-folders` folders, and takes no other stage's)
         let held = pool
-            .borrow(b, &key_of(&spec, &decl, &[]), &decl, d.path(), "w2", &[])
+            .borrow_all(
+                b,
+                &[(key_of(&spec, &decl, &[]), decl.clone())],
+                d.path(),
+                ("w2", &spec.name, ""),
+                &[],
+            )
             .unwrap();
         s.handle(
             b,
@@ -2477,8 +2484,15 @@ fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
         }];
         let decl = spec.derived.outputs[0].clone();
         let mut pool = Pool::open(b, &root, 1, 80 * GB).unwrap();
+        // (a job of the same stage: a stage holds at most `max-folders` folders, and takes no other stage's)
         let held = pool
-            .borrow(b, &key_of(&spec, &decl, &[]), &decl, d.path(), "other", &[])
+            .borrow_all(
+                b,
+                &[(key_of(&spec, &decl, &[]), decl.clone())],
+                d.path(),
+                ("other", &spec.name, ""),
+                &[],
+            )
             .unwrap();
         let send = |s: &mut Serve<Out>, spec: &forseti::JobSpec| {
             s.handle(

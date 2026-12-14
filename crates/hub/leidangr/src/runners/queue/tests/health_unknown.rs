@@ -26,11 +26,14 @@ fn late_probe() -> Frame {
 
 /// Runner `r1`'s check started at NOW (its canary offered), answered with a late probe and a passing canary, and judged.
 fn late_check(q: &Queue, now: u64) {
+    // the event that makes a check due: the user's `check now` (a passed check leaves none due)
+    q.check_now_on_owner("r1");
     q.tick(now);
     check_answered_with(q, "r1", late_probe(), "Pass", now);
 }
 
-/// A proven runner `r1`, linked and ready, whose next check is due at 400.
+/// A proven runner `r1`, linked and ready, whose check (due at its link) passed at 100: none is due until an event, or
+/// until the retry after a check that did not pass.
 fn proven_runner(b: &saman::Blocking) -> (tempfile::TempDir, TestQueue) {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(b, dir.path(), None, true);
@@ -38,6 +41,7 @@ fn proven_runner(b: &saman::Blocking) -> (tempfile::TempDir, TestQueue) {
     hello(&q, "r1", true, 100);
     ready(&q, "r1", 8000, &[], &[], 100);
     q.tick(100);
+    check_answered(&q, "r1", "Pass", 100);
     (dir, q)
 }
 

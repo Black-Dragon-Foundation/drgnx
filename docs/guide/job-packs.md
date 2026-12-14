@@ -207,6 +207,15 @@ A stage takes its own last folder first, then a folder no stage has claimed. Sta
 `outputs-share = "NAME"`: a free folder that a stage of the same NAME built in comes before a new, cold folder (`clippy`
 and `check` share `metadata`). `jobs why` names, for each attempt, the folder its runner lent and the rule that chose it.
 
+**Removing what a pass did not use.** A stage that builds everything it ever builds in its folder sets `prune = true`
+(it needs a built-in `preset` that says how its tool reports the units it used, and a `run`). The stage then runs its own
+command through the preset's `used-report`, so no project pack carries the script. When the job passes, the runner
+removes from the folder the units the tool did not use, counts the bytes (`jobs why`: `freed 412 MiB of units it did not
+use`), and keeps the rest. A job that failed removes nothing. Do not set it on a stage that builds a part of the project
+each time (a row of a split): the next job would find its units gone. The cargo preset does this for `cargo build`,
+`check` and `clippy` (`used-units`, the 16-digit unit hash in `debug/deps`, `debug/build`, `debug/.fingerprint`); a
+command of any other `cargo` subcommand runs as it is.
+
 A job that is a **probe** (heavy, with no recorded peak) reserves its `mem` ceiling at first, and the reservation then
 follows its peak (peak times the hub's `probe-margin`, never under `probe-floor`). A ceiling is the stage's measured
 peak times `cap-margin`, rounded up; the pack's comment names the run it came from.
@@ -299,6 +308,10 @@ Other keys of a fetch artifact:
 
 - `refresh = "7d"`: the key includes the current period, so the tree is fetched again each period.
 - `pinned = "none"` needs `refresh`.
+- `key-toolchain = false`: the key leaves out the toolchain's image. Say it only when you know that the image cannot
+  change the data the fetch gets (advisory data, a file download); then a new image does not fetch the data again. The
+  default is `true`, because a package fetch that runs the image's own tool (its version) may get other files with
+  another image. Only a fetch artifact has it.
 - A use may say `at = "path"` (mount the tree read-only at that path) or `use = "cow"` (a copy-on-write layer, so a
   build may write into it).
 - The files of an artifact are read-only (their modes too). A step that needs a tool to write in a copy of them makes the

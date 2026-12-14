@@ -85,10 +85,21 @@ const STAGE_ONLY: &[&str] = &[
     "wall-min",
     "tools",
     "deps",
+    "prune",
     "progress",
 ];
 const ARTIFACT_ONLY: &[&str] = &[
-    "kind", "keep", "retain", "path", "pins", "config", "tree", "refresh", "pinned", "closure",
+    "kind",
+    "keep",
+    "retain",
+    "path",
+    "pins",
+    "config",
+    "tree",
+    "refresh",
+    "pinned",
+    "closure",
+    "key-toolchain",
 ];
 const TOOLCHAIN: &[&str] = &["image", "env"];
 const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib", "stats"];
@@ -907,10 +918,25 @@ fn networked_checks(cx: &mut Cx, t: &dyn TableLike, e: &Entry, artifact: bool) {
             "only a stage or a fetch artifact may declare `hosts`",
         );
     }
-    for k in ["pins", "config", "tree", "refresh", "pinned"] {
+    for k in [
+        "pins",
+        "config",
+        "tree",
+        "refresh",
+        "pinned",
+        "key-toolchain",
+    ] {
         if !fetch && t.get(k).is_some() {
             cx.err(line_of(k), format!("only a fetch artifact has `{k}`"));
         }
+    }
+    if let Some(v) = t.get("key-toolchain")
+        && v.as_bool().is_none()
+    {
+        cx.err(
+            line_of("key-toolchain"),
+            "`key-toolchain` is `true` or `false`",
+        );
     }
     if let Some(v) = &e.pinned
         && v != "none"
@@ -1145,6 +1171,7 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
         seen.push(&e.name);
     }
     crate::deps::expand(&mut cx, &mut stages, &mut artifacts);
+    crate::used::expand(&mut cx, &mut stages);
     let mut pipelines = vec![];
     if let Some(p) = root.get("pipelines").and_then(|t| t.as_table_like()) {
         for (n, it) in p.iter() {
@@ -2177,6 +2204,40 @@ max-age = { everything = "24h" }
                 keyed: true,
             }]
         );
+    }
+
+    /// [D] pure: `key-toolchain` is `true` or `false`, and only a fetch artifact has it: a command artifact and a stage
+    /// refuse it with its line
+    #[test]
+    fn key_toolchain_is_for_a_fetch_artifact_only() {
+        let ok = load(
+            &networked("hosts = [\"crates.io:443\"]\nkey-toolchain = false"),
+            FILE,
+        )
+        .unwrap();
+        assert_eq!(
+            ok.entry("pull").unwrap().raw.get("key-toolchain"),
+            Some(&Canon::Bool(false))
+        );
+        let e = refused(&networked(
+            "hosts = [\"crates.io:443\"]\nkey-toolchain = \"no\"",
+        ));
+        assert!(
+            e.iter().any(|e| e.msg.contains("`true` or `false`")),
+            "{e:?}"
+        );
+        let cmd = hello_c().replace(
+            "kind = \"command\"",
+            "kind = \"command\"\nkey-toolchain = false",
+        );
+        let e = refused(&cmd);
+        assert!(
+            e.iter()
+                .any(|e| e.msg.contains("only a fetch artifact has `key-toolchain`")),
+            "{e:?}"
+        );
+        let stage = hello_c().replace("[[stage]]", "[[stage]]\nkey-toolchain = false");
+        assert!(!refused(&stage).is_empty());
     }
 
     /// [D] pure: a fetch with no `hosts` is refused unless its preset is `files`

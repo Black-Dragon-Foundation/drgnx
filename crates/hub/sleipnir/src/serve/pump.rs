@@ -255,9 +255,7 @@ impl Ctx {
                 ),
             );
         }
-        if let Some(p) = pool {
-            self.release_pool(b2, p, &result);
-        }
+        let pruned = pool.map_or_else(Vec::new, |p| self.release_pool(b2, p, &result));
         let mut committed = None;
         if meta.spec.derived.build.is_some() {
             // an artifact build's output is committed only when the job passed (a failure leaves nothing); a key the
@@ -312,7 +310,12 @@ impl Ctx {
         let lend: Option<serde_json::Value> =
             eitri::fs::read(b2, dir.join(crate::sync::outputs::LEND_FILE))
                 .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok());
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .map(|mut l| {
+                    // what the removal of unused units freed at this end, so the job's record has its number
+                    crate::sync::outputs::note_pruned(&mut l, &pruned);
+                    l
+                });
         if let Some(o) = result.as_object_mut() {
             if let Some(l) = lend {
                 o.insert("lend".into(), l);

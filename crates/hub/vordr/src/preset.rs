@@ -19,7 +19,7 @@ use crate::jobs::{Cx, Entry, JobPack, LintError, env_pairs, env_values, strings}
 mod builtin_files;
 
 /// The output declarations are `forseti`'s: they ride in the job's `Derived` to the runner.
-pub use forseti::{OutputDecl, Point, Reuse, TrimDecl};
+pub use forseti::{OutputDecl, Point, PruneDecl, Reuse, TrimDecl};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheDecl {
@@ -80,6 +80,11 @@ pub struct Preset {
     /// The memory one unit of this toolchain's work takes, MiB, before a peak is measured (`unit-mib`); a stage's own
     /// `unit-mib` wins. Scheduling only: not in the key.
     pub unit_mib: Option<u64>,
+    /// `used-report`: the shell script that makes a stage with `prune = true` write the list its output's `trim.prune`
+    /// reads (`used`): it runs the stage's own command as its arguments (`bash -c SCRIPT bash RUN…`), and the tool's
+    /// report of every unit it used, fresh ones too, ends in that file ([`crate::used`]). Scheduling only: not in the key
+    /// of its own (the wrapped `run` is).
+    pub used_report: Option<String>,
     /// The `[fetch]` table: how a stage with `deps` gets this ecosystem's packages offline (none: no `deps`).
     pub fetch: Option<FetchDecl>,
 }
@@ -140,6 +145,7 @@ const TOP: &[&str] = &[
     "results",
     "unit-from-argv",
     "unit-mib",
+    "used-report",
     "fetch",
 ];
 const FETCH: &[&str] = &[
@@ -164,7 +170,8 @@ const FETCH_CLOSURE: &[&str] = &[
 const FETCH_USE: &[&str] = &["mode", "at"];
 const OUTPUT: &[&str] = &["path", "point", "mtime", "reuse", "trim"];
 const POINT: &[&str] = &["env", "flag", "mount"];
-const TRIM: &[&str] = &["unread-days", "dirs", "drop-order"];
+const TRIM: &[&str] = &["unread-days", "dirs", "drop-order", "prune"];
+const PRUNE: &[&str] = &["used", "key", "dirs"];
 const CACHE: &[&str] = &["kind", "env", "size-env"];
 const UNITS: &[&str] = &["command", "reader", "dialect", "name"];
 const RESULTS: &[&str] = &["parser", "report", "pass-exits", "unit"];
@@ -222,6 +229,10 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
             .get("unit-mib")
             .and_then(|i| i.as_integer())
             .and_then(|n| u64::try_from(n).ok()),
+        used_report: root
+            .get("used-report")
+            .and_then(|i| i.as_str())
+            .map(String::from),
         fetch: None,
     };
     if let Some(t) = root.get("outputs").and_then(|i| i.as_table_like()) {
@@ -488,6 +499,9 @@ fn output(cx: &mut Cx, name: &str, item: &Item) -> Option<OutputDecl> {
             .get("drop-order")
             .map(|i| strings(cx, i, "trim.drop-order"))
             .unwrap_or_default();
+        if let Some(pr) = tr.get("prune") {
+            trim.prune = prune(cx, pr);
+        }
     }
     Some(OutputDecl {
         name: name.to_string(),
@@ -496,6 +510,32 @@ fn output(cx: &mut Cx, name: &str, item: &Item) -> Option<OutputDecl> {
         mtime: t.get("mtime").and_then(|m| m.as_bool()).unwrap_or(false),
         reuse,
         trim,
+    })
+}
+
+/// `trim.prune = { used = FILE, key = REGEX, dirs = [..] }`: all three are needed (the runner removes only what a list the
+/// job wrote does not name, so a half-named rule would remove by a guess).
+fn prune(cx: &mut Cx, item: &Item) -> Option<PruneDecl> {
+    let t = item.as_table_like()?;
+    cx.keys(t, &[PRUNE], "`trim.prune`");
+    let used = t.get("used").and_then(|v| v.as_str());
+    let key = t.get("key").and_then(|v| v.as_str());
+    let (Some(used), Some(key)) = (used, key) else {
+        cx.err(item.span(), "`trim.prune` needs `used`, `key` and `dirs`");
+        return None;
+    };
+    let dirs = t
+        .get("dirs")
+        .map(|i| strings(cx, i, "trim.prune.dirs"))
+        .unwrap_or_default();
+    if dirs.is_empty() {
+        cx.err(item.span(), "`trim.prune` needs `used`, `key` and `dirs`");
+        return None;
+    }
+    Some(PruneDecl {
+        used: used.to_string(),
+        key: key.to_string(),
+        dirs,
     })
 }
 

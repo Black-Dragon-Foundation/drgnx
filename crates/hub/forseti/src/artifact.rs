@@ -118,6 +118,8 @@ pub const FIELDS: &[&str] = &[
     "pinned",
     "deps",
     "closure",
+    "prune",
+    "key-toolchain",
     "stats",
 ];
 

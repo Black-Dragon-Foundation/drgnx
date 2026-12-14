@@ -322,7 +322,10 @@ fn a_reconnect_closes_the_attempt_of_a_job_that_ended_at_its_stop_wait() {
                 q.core(|st| {
                     st.attempts
                         .attempts()
-                        .filter(|(_, a)| a.runner == "r1" && a.state.open())
+                        // the artifact job's attempts: the link's health check offers its own canary there too
+                        .filter(|((job, _), a)| {
+                            *job == fetch_id() && a.runner == "r1" && a.state.open()
+                        })
                         .count()
                 })
             };

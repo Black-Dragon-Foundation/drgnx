@@ -204,7 +204,11 @@ pub fn key_inputs(
     };
     Ok(KeyInputs {
         entry: found.pack.resolve(name)?,
-        toolchain: toolchain.to_string(),
+        // a fetch that says `key-toolchain = false`: its image cannot change the data it gets, so a new image keeps its key
+        toolchain: match entry.raw.get("key-toolchain") {
+            Some(forseti::Canon::Bool(false)) => String::new(),
+            _ => toolchain.to_string(),
+        },
         blobs,
         overlay: vec![],
         used,
@@ -519,6 +523,34 @@ steps = [["get"]]
             let mut no_lib = files("l1", "k1", "c1");
             no_lib.remove(0);
             assert_ne!(base, fetch_key(b, &no_lib, None), "the path is in the key");
+        })
+        .unwrap();
+    }
+
+    // [D] pure (the user, 2026-12-14: the advisory data was fetched 6 times in a day because its key held the image): a
+    // fetch with `key-toolchain = false` keeps its key when the toolchain's image changes; one without the field, and a
+    // command artifact, change theirs
+    #[test]
+    fn a_fetch_that_says_its_image_cannot_change_the_data_keeps_its_key_over_a_new_image() {
+        saman::entry(|b| {
+            let key = |pack: String, name: &str, image: &str| {
+                let src = Fixed {
+                    tree: Some(pack),
+                    base: None,
+                    overlay: None,
+                };
+                let found = discover(b, Role::Author, &src).unwrap().unwrap();
+                forseti::artifact_key(
+                    &key_inputs(&found, name, &[], None, image, vec![], &[]).unwrap(),
+                )
+            };
+            let with = fetch_pack().replace("steps =", "key-toolchain = false\nsteps =");
+            assert_eq!(key(with.clone(), "pull", "d1"), key(with, "pull", "d2"));
+            assert_ne!(
+                key(fetch_pack(), "pull", "d1"),
+                key(fetch_pack(), "pull", "d2")
+            );
+            assert_ne!(key(pack(""), "build", "d1"), key(pack(""), "build", "d2"));
         })
         .unwrap();
     }

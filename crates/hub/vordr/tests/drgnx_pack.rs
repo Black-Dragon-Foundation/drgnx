@@ -695,6 +695,108 @@ fn drgnx_xtask_bin_is_keyed_by_its_whole_dependency_closure() {
     .unwrap();
 }
 
+/// [D] pure (the user, 2026-12-14: "the job runs are taking too long just because of cache hit issues"): the stages that
+/// build the workspace in the dev profile build ONE variant of each crate: the same debug setting, the same incremental
+/// setting, the same cargo features and the fingerprint log that tells why a unit was dirty. Two variants of a crate in one
+/// folder are two builds, and two compiler-cache keys for one compile (conformance hit 49 % of its compiles, build 86 %).
+#[test]
+fn drgnx_dev_stages_build_one_variant_of_each_crate() {
+    let p = pack();
+    for name in [
+        "clippy",
+        "build",
+        "check",
+        "nextest",
+        "doctest",
+        "conformance",
+        "xtask",
+    ] {
+        let r = p.resolve(name).unwrap();
+        let env = format!("{:?}", r.get("env"));
+        let run = format!("{:?}", r.get("run"));
+        for want in [
+            "CARGO_PROFILE_DEV_DEBUG",
+            "line-tables-only",
+            "CARGO_INCREMENTAL",
+        ] {
+            assert!(env.contains(want), "{name}: no {want} in env {env}");
+        }
+        // the stages that compile say why a unit was dirty (the stages that run tests do not: a test that runs cargo reads
+        // its output)
+        if !["nextest", "xtask"].contains(&name) {
+            assert!(
+                env.contains("CARGO_LOG")
+                    && env.contains("cargo::core::compiler::fingerprint=debug"),
+                "{name}: no fingerprint log in env {env}"
+            );
+        }
+        // every `--features` of a stage that has one is the same
+        for (i, _) in run.match_indices("--features") {
+            let after = &run[i + "--features".len()..];
+            // (the next word, in the debug text of the list or of a shell line)
+            let next: String = after.chars().take(48).collect();
+            assert!(
+                next.contains("ratatoskr/test-hooks,ferja/test-hooks"),
+                "{name}: features differ: {run}"
+            );
+        }
+    }
+    // conformance builds with features: it names the same ones as the others
+    let run = format!("{:?}", p.resolve("conformance").unwrap().get("run"));
+    assert!(run.contains("ferja/test-hooks"), "conformance: {run}");
+}
+
+/// [D] pure (the user, 2026-12-14: "set debug false for dependencies"): the workspace's dev profile gives no debug
+/// information to the crates that are not its members (a package override wins over the stages' `CARGO_PROFILE_DEV_DEBUG`),
+/// and the one stage that builds the nested workspaces only runs clippy there (metadata, no debug information), so they
+/// need no setting.
+#[test]
+fn drgnx_dev_profile_has_no_debug_for_dependencies() {
+    let root = include_str!("../../../../Cargo.toml");
+    let at = root
+        .find("[profile.dev.package.\"*\"]")
+        .expect("the dependencies' profile table");
+    let table: String = root[at..].lines().take(2).collect::<Vec<_>>().join("\n");
+    assert!(table.contains("debug = false"), "{table}");
+    let run = format!("{:?}", pack().resolve("workspaces").unwrap().get("run"));
+    assert!(run.contains("cargo clippy"), "{run}");
+    assert!(
+        !run.contains("cargo build") && !run.contains("cargo test"),
+        "{run}"
+    );
+}
+
+/// [D] pure (the user, 2026-12-14: "also do the unused units removal in this batch"): the cargo preset names what a pass
+/// removes (the list the job writes, the unit key, the folders), and the two stages that build the whole workspace write
+/// that list from cargo's own report of every unit they used, fresh ones included, and fail with cargo (`pipefail`).
+#[test]
+fn drgnx_build_and_clippy_write_the_list_of_units_they_used() {
+    let cargo = vordr::preset::builtin("cargo").unwrap();
+    let prune = cargo.outputs[0].trim.prune.clone().expect("a prune rule");
+    assert_eq!(prune.used, "used-units");
+    assert_eq!(prune.key, "-[0-9a-f]{16}");
+    for d in ["debug/deps", "debug/build", "debug/.fingerprint"] {
+        assert!(
+            prune.dirs.iter().any(|x| x == d),
+            "no {d} in {:?}",
+            prune.dirs
+        );
+    }
+    let p = pack();
+    for name in ["build", "clippy"] {
+        let run = format!("{:?}", p.resolve(name).unwrap().get("run"));
+        for want in [
+            "pipefail",
+            "json-render-diagnostics",
+            "compiler-artifact",
+            "build-script-executed",
+            "used-units",
+        ] {
+            assert!(run.contains(want), "{name}: no {want} in {run}");
+        }
+    }
+}
+
 /// [D] pure: the stages the shell's result cache split per package split per unit here: clippy, build and nextest, with
 /// clippy and build run whole (feature unification) and the shell's ignore list as `key-ignore`
 #[test]

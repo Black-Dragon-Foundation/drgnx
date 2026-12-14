@@ -556,7 +556,7 @@ pub fn tree_blobs(b2: &saman::Blocking, p: &SlotPaths) -> Result<Vec<(String, St
 pub fn private_copy(b: &saman::Blocking, p: &SlotPaths, dest: &Path) -> Result<CopyKind> {
     eitri::fs::create_dir(b, dest)?;
     let mut plain = false;
-    copy_tree(b, &p.slot, dest, &mut plain)?;
+    copy_tree(b, &p.slot, dest, &mut plain, false)?;
     Ok(if plain {
         CopyKind::Plain
     } else {
@@ -564,14 +564,38 @@ pub fn private_copy(b: &saman::Blocking, p: &SlotPaths, dest: &Path) -> Result<C
     })
 }
 
-fn copy_tree(b: &saman::Blocking, src: &Path, dst: &Path, plain: &mut bool) -> Result<()> {
+/// The files of SRC (an existing folder) under DST (an existing, empty folder), file times and modes kept, links copied
+/// as links. With `reflink_only` a file that the file system cannot clone ends the copy with an error (the caller removes
+/// what was made): a copy of bytes would double the disk, and is never made. Returns how the files were copied.
+pub fn clone_tree(
+    b: &saman::Blocking,
+    src: &Path,
+    dst: &Path,
+    reflink_only: bool,
+) -> Result<CopyKind> {
+    let mut plain = false;
+    copy_tree(b, src, dst, &mut plain, reflink_only)?;
+    Ok(if plain {
+        CopyKind::Plain
+    } else {
+        CopyKind::Reflink
+    })
+}
+
+fn copy_tree(
+    b: &saman::Blocking,
+    src: &Path,
+    dst: &Path,
+    plain: &mut bool,
+    reflink_only: bool,
+) -> Result<()> {
     for e in eitri::fs::read_dir(b, src)? {
         let e = e?;
         let ft = e.file_type()?;
         let (from, to) = (e.path(), dst.join(e.file_name()));
         if ft.is_dir() {
             eitri::fs::create_dir(b, &to)?;
-            copy_tree(b, &from, &to, plain)?;
+            copy_tree(b, &from, &to, plain, reflink_only)?;
         } else if ft.is_symlink() {
             eitri::fs::symlink(b, eitri::fs::read_link(b, &from)?, &to)?;
         } else if ft.is_file() {
@@ -583,6 +607,12 @@ fn copy_tree(b: &saman::Blocking, src: &Path, dst: &Path, plain: &mut bool) -> R
             } else {
                 let mut w = eitri::create_exclusive(b, &to, 0o600)?;
                 if !clone(b, &w, &r) {
+                    if reflink_only {
+                        return Err(refused(
+                            from.as_os_str().as_bytes(),
+                            "the file system cannot clone it",
+                        ));
+                    }
                     *plain = true;
                     io::copy(&mut r, &mut w)?;
                 }

@@ -483,3 +483,49 @@ fn cargo_and_go_fetch_as_the_spec_says() {
     );
     assert!(g.use_env.iter().any(|(k, v)| k == "GOPROXY" && v == "off"));
 }
+
+/// [D] pure (the user, 2026-12-14: unused units removed at a job's end): `trim.prune` names the list, the key and the
+/// folders, all three; a rule that names fewer is refused with its line (the runner must never remove by a guess), and
+/// the rule is no part of the stage's key (it changes no build).
+#[test]
+fn trim_prune_names_the_list_the_key_and_the_folders() {
+    let text = |prune: &str| {
+        format!(
+            "[outputs.out]\npath = \"out\"\npoint = {{ env = \"OUT_DIR\" }}\ntrim = {{ unread-days = 3, prune = {prune} }}\n"
+        )
+    };
+    let ok = parse(
+        &text(r#"{ used = "u", key = "-[0-9a-f]{4}", dirs = ["a", "b"] }"#),
+        "p.toml",
+        "p",
+    )
+    .unwrap();
+    let rule = ok.outputs[0].trim.prune.clone().unwrap();
+    assert_eq!(
+        (rule.used.as_str(), rule.key.as_str()),
+        ("u", "-[0-9a-f]{4}")
+    );
+    assert_eq!(rule.dirs, ["a", "b"]);
+    for bad in [
+        r#"{ used = "u", key = "k" }"#,
+        r#"{ used = "u", dirs = ["a"] }"#,
+        r#"{ key = "k", dirs = ["a"] }"#,
+        r#"{ used = "u", key = "k", dirs = [] }"#,
+        r#"{ used = "u", key = "k", dirs = ["a"], also = 1 }"#,
+    ] {
+        assert!(parse(&text(bad), "p.toml", "p").is_err(), "{bad}");
+    }
+    let plain = parse(
+        &text(r#"{ used = "u", key = "k", dirs = ["a"] }"#),
+        "p.toml",
+        "p",
+    )
+    .unwrap();
+    let none = parse(
+        "[outputs.out]\npath = \"out\"\npoint = { env = \"OUT_DIR\" }\n",
+        "p.toml",
+        "p",
+    )
+    .unwrap();
+    assert_eq!(canon(&plain), canon(&none));
+}

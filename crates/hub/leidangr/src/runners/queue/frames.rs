@@ -7,12 +7,12 @@ impl Queue {
     /// which may bench it, and of an unproven one its [`Health::Failed`] (no strike: it was in no rotation).
     pub(super) fn health(&self, b: &saman::Blocking, st: &mut Core, name: &str, now: u64) {
         Self::drain_for_upgrade(st, name, now);
+        // this machine's own runner with its jobs off takes no job and refuses every canary: no check, and the one that
+        // is due waits for the switch (`Queue::switches_in` makes it due again)
+        let jobs_off = name == LOCAL && !self.local.jobs_on();
         let Some(r) = st.runners.get_mut(name) else {
             return;
         };
-        if r.next_check == 0 {
-            r.next_check = now + health::CHECK_EVERY_S;
-        }
         let up = matches!(
             r.state,
             RunnerState::Ready
@@ -20,7 +20,7 @@ impl Queue {
                 | RunnerState::Unproven { .. }
                 | RunnerState::Unanswered { .. }
         );
-        if r.check.is_none() && up && now >= r.next_check {
+        if r.check.is_none() && up && !jobs_off && r.next_check != 0 && now >= r.next_check {
             r.session.send(Frame::Probe);
             r.check = Some(Check {
                 started: now,
@@ -35,7 +35,7 @@ impl Queue {
             return;
         };
         c.facts.skew = r.skew;
-        let offer = c.may_offer(on_battery, now);
+        let offer = !jobs_off && c.may_offer(on_battery, now);
         let done = c.facts.complete() || now >= c.started + health::CHECK_WAIT_S;
         if offer && !done {
             let id = canary_id(name, now);
@@ -107,9 +107,13 @@ impl Queue {
         let Some(c) = r.check.take() else {
             return;
         };
-        r.next_check = now + health::CHECK_EVERY_S;
         let proven = matches!(st.store.health(name), Health::Healthy { .. });
         let judged = health::judge(&c.facts);
+        // a pass leaves no check due; anything else is tried again after `RETRY_S` (see there for why a timer)
+        r.next_check = match judged {
+            Judged::Pass => 0,
+            _ => now + health::RETRY_S,
+        };
         // a proven runner's failure is a strike, never a new health: its bundle passed once; a check that could not
         // tell (a part gave no answer) changes no health at all
         let now_health = match &judged {
@@ -241,13 +245,12 @@ impl Queue {
     }
 
     /// The canary of a check on RUNNER ended: VERDICT, or none when it never ran (refused for WHY: offered again when the
-    /// runner's battery changed, or after [`health::CANARY_HOLD_S`], by [`Check::may_offer`]).
+    /// runner's battery changed, by [`Check::may_offer`], and at no other time).
     fn canary_ended(
         st: &mut Core,
         job: &str,
         verdict: Option<forseti::Verdict>,
         why: Option<WaitReason>,
-        now: u64,
     ) {
         for r in st.runners.values_mut() {
             let on_battery = r.ready.as_ref().map(|n| n.on_battery);
@@ -264,15 +267,11 @@ impl Queue {
                         if let Some(why) = &why {
                             let words = turned_down_words(why);
                             tracing::info!(
-                                "runners: a health check's canary was turned down: {words}; the next waits for the battery to change, or {} s",
-                                health::CANARY_HOLD_S
+                                "runners: a health check's canary was turned down: {words}; the next waits for the battery to change"
                             );
                             c.facts.turned_down = Some(words);
                         }
-                        c.refused = Some(Refused {
-                            on_battery,
-                            at: now,
-                        });
+                        c.refused = Some(Refused { on_battery });
                     }
                 }
                 return;
@@ -281,7 +280,7 @@ impl Queue {
     }
 
     /// The strike a verdict of RUNNER's is, if any: counted, and the runner benched at its second.
-    fn strike_of(st: &mut Core, runner: &str, v: &forseti::Verdict, now: u64) {
+    pub(super) fn strike_of(st: &mut Core, runner: &str, v: &forseti::Verdict, now: u64) {
         let Some(r) = st.runners.get_mut(runner) else {
             return;
         };
@@ -289,6 +288,10 @@ impl Queue {
             link_lost_today: 0,
             link_stayed_up: !matches!(r.state, RunnerState::Unreachable { .. }),
         };
+        // a strike is an event of the runner's health: a check is due, which proves it still works or confirms the bench
+        if health::is_strike(v, &ctx) && r.next_check == 0 {
+            r.next_check = now.max(1);
+        }
         if r.strikes.record(now, v, &ctx) {
             r.state = RunnerState::Benched(v.to_string());
             tracing::warn!("runners: {runner} is benched: {v}");
@@ -590,11 +593,10 @@ impl Queue {
                 Self::never_may_end(st, runner);
                 if let Some(r) = st.runners.get_mut(runner) {
                     // a benched runner stays out of rotation until a check passes or the user unbenches it; an
-                    // unproven one until its check, due at once on every link, passes
+                    // unproven one until its check passes. A new link is an event of the runner's health: its check is
+                    // due at once, on every link
                     r.state = linked_state(&r.strikes, &health);
-                    if !matches!(health, Health::Healthy { .. }) {
-                        r.next_check = 1;
-                    }
+                    r.next_check = 1;
                     // another runner protocol: no job, no health check (its frames are not ours to read), until
                     // `runner upgrade` gives it a bundle of ours and the next link says hello again
                     if version != PROTO_VERSION {
@@ -720,7 +722,7 @@ impl Queue {
                     // a check's canary refused (the runner busy): offered again
                     st.attempts.forget(&job);
                     st.refresh_routes(&job);
-                    Self::canary_ended(st, &job, None, reason, now);
+                    Self::canary_ended(st, &job, None, reason);
                 }
                 return;
             }
@@ -2178,7 +2180,7 @@ impl Queue {
                         .unwrap_or_else(|| forseti::Verdict::Infra("no verdict".into()));
                     if is_canary(&job) {
                         self.canary_event(b2, st, &job, jb::Event::verdict(verdict.clone()), now);
-                        Self::canary_ended(st, &job, Some(verdict), None, now);
+                        Self::canary_ended(st, &job, Some(verdict), None);
                         continue;
                     }
                     if let Some(r) = &runner {
@@ -2296,7 +2298,7 @@ impl Queue {
                     let lost =
                         forseti::Verdict::Infra(forseti::classify::infra::RUNNER_LOST.into());
                     self.canary_event(b2, st, &job, jb::Event::LinkLost { grace_until: None }, now);
-                    Self::canary_ended(st, &job, Some(lost), None, now);
+                    Self::canary_ended(st, &job, Some(lost), None);
                 }
                 Effect::Lost { job } => {
                     let ev = match st.job(&job).map(|j| j.phase) {

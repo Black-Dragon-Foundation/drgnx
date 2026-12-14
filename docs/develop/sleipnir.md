@@ -951,32 +951,50 @@ that an earlier job built in, so the tool rebuilds only what differs. A stage op
 (`Derived::unpooled`); a `private+keys` job always gets fresh folders; a stage that declares no output holds none.
 
 The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/<output>/oK`, K up to the disk policy's
-`max-folders` (6 by default; `runner.conf` no longer sets it) a partition. Each holds `data/` (what the tool sees), `hold` (its lock) and
+`max-folders` (6 by default; `runner.conf` no longer sets it) a stage in a partition. Each holds `data/` (what the tool sees), `hold` (its lock) and
 `meta.json`. Partitions keep a gate away from an author's folders, a toolchain from another's, and a lock-keyed output
 (`reuse = lock`, a `node_modules`) to the same lock files (the hash of their blob ids, `lock_hash`).
 
-`select` takes, in order: the stage's own newest free folder (`Pick::Stage`), a free folder no stage claimed
-(`Free`), a free folder of another stage with the same `outputs-share` (`Share`, `Derived::outputs_share`; warm for
-this stage), a new folder if the partition has room (`New`), and the oldest free folder (`Taken`). The runner's
+`select` takes, in order: the stage's own closest free folder (`Pick::Stage`), a free folder no stage claimed
+(`Free`), and a new folder (`New`, started as a reflink copy of the closest free folder, the same
+`Derived::outputs_share` first; see "Borrow" below). The runner's
 result carries the `lend` fact; the hub keeps it as `Job::lends` (`job::Event::Lent`) so `jobs why` names it after the
 attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its reservation (`grant::probe_reserve`).
 
 - **Borrow.** `<partition>/lock` is taken, briefly, by every borrow and trim. A folder is held while anyone holds a
   shared lock on its `hold` file: `serve` from the borrow, and the job's `job-exec` for its whole life (`hold_for_job`,
   named in the attempt's `pool-hold` file), so a restarted `serve` frees nothing a running job uses. The choice
-  (`Pick`) is by **stage**: the folder the same stage (`JobSpec::name`) borrowed last (`Pick::Stage`; its newest, the
-  same worktree's first), else a folder no stage claimed (`Free`), else a new one while fewer than `max-folders` exist
-  (`New`), else the least recently used folder of another stage (`Taken`). A stage never takes another stage's folder
-  while a new one may be made, so concurrent stages (a `clippy` and a `build`) each keep their own warm folder instead of
-  a new `oK` every run. A job with no stage takes the same worktree's folder, else the least recently used. A new or
-  empty folder is a **cold** borrow, one with earlier work in it a **warm** one (`Lease::borrow`). Several outputs are
-  borrowed in name order, all or none.
+  (`Pick`) is by **stage** (`JobSpec::name`), in this order: the free folder the stage holds whose source is closest to
+  the job's (`Pick::Stage`: the fewest files whose blob differs from the folder's manifest, then the same worktree's,
+  then the newest), a free folder no stage claimed (`Free`), a new folder while the stage holds fewer than
+  `max-folders` (`New`), else the job waits (`OutputBusy`). A stage never takes the folder of another stage: that stage
+  would lose its warm folder, and the taker would build in the other's variants (before this rule, more than a third of
+  the borrows of one machine's day took a folder of another stage). So `max-folders` bounds the folders one stage holds (its jobs that
+  run together), not the partition; a job with no stage takes the same worktree's folder, else the least recently used,
+  and counts the partition. A new folder starts as a reflink copy of the closest free folder of the partition (the same
+  `outputs-share` first): its files keep their times and the copy takes the source's manifest, so the borrow touches only
+  the files that differ and cargo's fingerprints decide what builds. Only a reflink is made, never a copy of bytes, and
+  never of a held folder; where the file system cannot clone, the folder starts empty. A new or empty folder is a **cold**
+  borrow, one with earlier work in it a **warm** one (`Lease::borrow`). Several outputs are borrowed in name order, all
+  or none.
 - **The attempt's fact.** `lend` writes what it did to the attempt's folder (`lend.json`, `outputs::Lend`) and logs it;
   `finish` returns it in the result as `lend`, the hub keeps it on the attempt (`Attempt::lend`, in its row), and `jobs why`
-  prints one line for each attempt that named it (`attempt 2 outputs: target o2 (warm; the folder its stage built in last)`):
+  prints one line for each attempt that named it (`attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source)`, or `target o4 (warm; a new folder, a copy of o2)`):
   `lent` (each folder `oK`, warm or cold, and its `pick`), `not-pooled`
   (`no-outputs`, `opted-out`, `network`, `keys`) or `private` (`busy`, `pool-open`, `io`: the job builds in folders of its
   own, which are gone with it). A cold build always has its reason.
+- **Units a pass did not use.** A preset's `trim.prune = { used, key, dirs }` (`forseti::PruneDecl`) lets a pass clean its
+  folder: the job writes to the file `used` (in the folder) the keys of every unit its tool used, fresh ones too, one a
+  line; at a pass, `Pool::prune_unused` (from `release_pool`) removes every entry under `dirs` whose name holds a match of
+  the regular expression `key` that the list does not name, and counts the bytes (`blocks_bytes`). It runs at the job's own
+  end and reads no age, size or access time. Nothing goes when the job failed or was cancelled, wrote no list or an empty
+  one, or another job still holds the folder; an entry with no key stays; the borrow deletes a list an earlier job left.
+  The cargo preset names `used-units`, `-[0-9a-f]{16}` (cargo's unit hash) and `debug/deps`, `debug/build`,
+  `debug/.fingerprint`, and holds the script that writes the list (`used-report`, [job packs](../guide/job-packs.md)): a
+  stage with `prune = true` runs its own command through it, and a `cargo` in front on PATH reads cargo's own report
+  (`--message-format json-render-diagnostics`: `compiler-artifact` and `build-script-executed` lines). The bytes freed
+  are `pruned_bytes` on the folder's entry of the `lend` fact, and `jobs why` says them (`freed 412 MiB of units it did
+  not use`). A folder that a new stage copied keeps only its own stage's units after its first pass.
 - **Ends that are not a pass or a red.** An evicted, cancelled or infra-ended attempt keeps its folder as the job left
   it (`Pool::release_unfinished`): the manifest stays unknown, the folder counts as used by its stage and worktree. Nothing
   resets a folder.
@@ -998,7 +1016,7 @@ attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its r
   the folder's `hold` exclusively first, so a folder a job holds never goes. At release (`Pool::release_with`) the
   job's cost (`max(cpu_s, wall_s)` of its `result.json`; none for a disturbed job) is recorded in the register's
   `partitions` as a cold or a warm borrow: what a warm folder saves is the value the plan reads. A new folder starts
-  empty (no reflink clone yet). The plan keeps the newest folder of each stage in each partition (`best_per_stage`: a
+  as a reflink copy of a free folder when the file system can clone (see "Borrow"), else empty. The plan keeps the newest folder of each stage in each partition (`best_per_stage`: a
   queued pin, so it goes only at the stop floor); the quota and the budgets take the others first. Each planned folder's
   reason is `Why::Folder`: the kind of reason (the quota) and the rule of the folder order that chose it
   (`forseti::disk::FolderRule`: `empty`, `no-stage`, `not-newest`, from `removal_class`). It is a typed field of the
