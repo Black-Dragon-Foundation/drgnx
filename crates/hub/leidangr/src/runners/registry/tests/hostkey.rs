@@ -72,6 +72,26 @@ fn an_unknown_host_key_is_refused_at_add_until_its_fingerprint_is_confirmed() {
     .unwrap();
 }
 
+// [D] the pin is the runner record's: the config that links the runner holds the keys its record holds, and nothing else
+#[test]
+fn a_runners_links_are_pinned_to_the_keys_of_its_record() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            let a = host_key("ssh-ed25519", 1);
+            let mut rec = r.reg.record("r1").await.unwrap();
+            assert!(r.reg.record_cfg(&rec).pinned.is_empty());
+            rec.host_keys = vec![format!(
+                "{} {}",
+                a.algo,
+                crate::runners::cloud::b64(&a.blob)
+            )];
+            assert_eq!(r.reg.record_cfg(&rec).pinned, vec![a]);
+        })
+    })
+    .unwrap();
+}
+
 // [D] the probe of an unknown host answers its keys and goes no further (nothing is read from a host that is not
 // trusted yet); a confirmed fingerprint lets it go on
 #[test]
