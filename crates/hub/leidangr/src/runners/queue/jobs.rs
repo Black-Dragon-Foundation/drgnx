@@ -477,7 +477,7 @@ impl Queue {
             attempt: matches!(site, Some(Site::Runner(_))).then_some(j.attempt),
             waiting: match &j.phase {
                 Phase::Ready { why, .. } => Some(jb::render::why(why)),
-                p @ Phase::Held(_) => Some(jb::render::phase(p)),
+                Phase::Held(_) => Some(Self::wait_words(st, &j)),
                 // a server's running is a wait on the user: it ends when they stop it
                 Phase::Running { .. } if j.kind == jb::Kind::Server => {
                     Some("the user stops it".into())

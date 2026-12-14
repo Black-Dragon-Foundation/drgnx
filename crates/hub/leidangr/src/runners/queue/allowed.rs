@@ -1,0 +1,106 @@
+//! What a job needs that its project's allow-lists lack: the `host`, `net` and `image` entries, each typed
+//! ([`forseti::AllowNeed`]) with the command that adds it.
+
+use super::*;
+
+/// What a project's `host` allow-list holds for the stage SPEC runs: its name and a hash of its command, so a stage
+/// whose command changed (a pull request's) is not the one the user allowed.
+pub fn host_value(spec: &JobSpec) -> String {
+    let hash = forseti::passkey::entry_hash(&format!("{:?}|{:?}", spec.command, spec.derived.env));
+    format!("{}@{}", spec.name, &hash[..hash.len().min(12)])
+}
+
+/// What a project's `net` allow-list holds for the networked entry of SPEC when the entry is new or changed from the
+/// base's: `NAME@HASH`, the name of the stage (or of the artifact, for a fetch build) and the full SHA-256 (64 hex
+/// digits) of the entry as it is now ([`forseti::Derived::net_hash`]), so a changed entry is not the one the user
+/// allowed.
+pub fn net_value(spec: &JobSpec) -> String {
+    let name = spec
+        .derived
+        .build
+        .as_ref()
+        .map_or(spec.name.as_str(), |b| b.name.as_str());
+    super::super::allow::entry_value(name, &spec.derived.net_hash)
+}
+
+/// The entries (one each) for what a networked job's project has not allowed: each host of the job that no entry of
+/// the project's `net` list covers, and the job's own `NAME@HASH` when its entry is new or changed from the base's.
+fn net_wait(allow: &super::super::allow::Allow, spec: &JobSpec) -> Vec<forseti::AllowNeed> {
+    let d = &spec.derived;
+    if d.hosts.is_empty() {
+        return vec![];
+    }
+    let project = &spec.project;
+    let need = |value: &str, text: String| forseti::AllowNeed {
+        project: project.to_string(),
+        class: "net".into(),
+        value: value.into(),
+        text,
+    };
+    let mut needs = vec![];
+    for h in &d.hosts {
+        let covered = gleipnir::net::host::parse_allow(h)
+            .is_ok_and(|e| allow.net_entries(project).iter().any(|l| l.covers(&e)));
+        if !covered {
+            needs.push(need(
+                h,
+                format!(
+                    "it reaches {h}, which {project} does not allow: `drgnx jobs allow {project} net {h}`"
+                ),
+            ));
+        }
+    }
+    if !d.net_hash.is_empty() && d.net_base.as_deref() != Some(d.net_hash.as_str()) {
+        let value = net_value(spec);
+        if !allow.allowed(project, "net", &value) {
+            needs.push(need(
+                &value,
+                format!(
+                    "its entry `{}` is new or changed from the base's: `drgnx jobs allow {project} net {value}`",
+                    spec.derived.build.as_ref().map_or(spec.name.as_str(), |b| b.name.as_str())
+                ),
+            ));
+        }
+    }
+    needs
+}
+
+/// Why JOB may not be placed for its project's allow-lists, with the command that allows it: the digest it pulls is on
+/// no `image` list of its project (an index entry allows the platforms it lists). A job that pulls nothing is allowed.
+pub(super) fn not_allowed(allow: &super::super::allow::Allow, job: &Job) -> Option<WaitReason> {
+    // a `host` stage runs on the machine, not in a container: only where its project allows that stage
+    // the allowed value is the stage's name and a hash of its command, so a change of the command (a branch's) is not
+    // what the user allowed
+    if job.spec.derived.host {
+        let value = host_value(&job.spec);
+        if !allow.allowed(&job.spec.project, "host", &value) {
+            return Some(WaitReason::NotAllowed(vec![forseti::AllowNeed {
+                project: job.spec.project.to_string(),
+                class: "host".into(),
+                text: format!(
+                    "it runs on the host, which {} does not allow for the stage {} as it is now: `drgnx jobs allow {} host {value}`",
+                    job.spec.project, job.spec.name, job.spec.project
+                ),
+                value,
+            }]));
+        }
+    }
+    let net = net_wait(allow, &job.spec);
+    if !net.is_empty() {
+        return Some(WaitReason::NotAllowed(net));
+    }
+    let image = job.spec.derived.build.as_ref()?.image.as_ref()?;
+    let digest = image.digest.as_deref()?;
+    let project = &job.spec.project;
+    (!allow.image_allowed(project, digest, image.index.as_deref())).then(|| {
+        WaitReason::NotAllowed(vec![forseti::AllowNeed {
+            project: project.to_string(),
+            class: "image".into(),
+            value: digest.into(),
+            text: format!(
+                "it pulls {digest} from {}, which {project} does not allow: `drgnx jobs allow {project} image {digest}`",
+                image.repo
+            ),
+        }])
+    })
+}

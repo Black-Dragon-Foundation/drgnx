@@ -179,12 +179,58 @@ fn a_quota_that_cannot_be_met_takes_nothing_and_names_its_biggest_holder() {
         ids(&got)
     );
     let short = short.expect("the shortfall is told");
-    assert_eq!(short.holder, Some(("big".to_string(), 109_000 * MB)));
+    assert_eq!(
+        short.holder,
+        Some(Holder {
+            id: "big".to_string(),
+            bytes: 109_000 * MB,
+            by: HeldBy::QueuedJob,
+        })
+    );
     // 112.8 GB kept, 10 GB quota, 3.5 GB may go
     assert_eq!(short.over, 112_800 * MB - 10 * GB - 3_500 * MB);
     // the same pass at free space below F_low still acts by its own step: the quota's refusal is for the quota only
     let (got, _) = plan_noted(&pass(5, true), &items, &live, &p, &Ratios::default());
     assert!(got.iter().all(|x| x.step != 2), "{got:?}");
+}
+
+/// [D] pure (R-G open item 3: the message said "held by a job or a pin" for a pool folder that was only the newest of its
+/// stage): the holder of an unmet quota names what holds it, one reason per kind of hold.
+#[test]
+fn the_holder_of_an_unmet_quota_names_what_holds_it() {
+    let mut p = pol();
+    p.quota = Some(10 * GB);
+    let held_by = |pn: &PlanPins, last_used: u64| {
+        let items = [
+            e("big", ItemKind::Output, 109_000, last_used, 500.0),
+            e("jobs/x.1", ItemKind::JobFolder, 1000, OLD, 1.0),
+        ];
+        let (_, short) = plan_noted(&pass(90, false), &items, pn, &p, &Ratios::default());
+        short.expect("the shortfall is told").holder.map(|h| h.by)
+    };
+    let with = |f: fn(&mut PlanPins)| {
+        let mut pn = PlanPins::default();
+        f(&mut pn);
+        pn
+    };
+    let old = held_by(&with(|pn| _ = pn.active.insert("big".into())), OLD);
+    assert_eq!(old, Some(HeldBy::Running));
+    let queued = held_by(&with(|pn| _ = pn.queued.insert("big".into())), OLD);
+    assert_eq!(queued, Some(HeldBy::QueuedJob));
+    let newest = held_by(&with(|pn| _ = pn.newest.insert("big".into())), OLD);
+    assert_eq!(newest, Some(HeldBy::NewestOfStage));
+    let user = held_by(&with(|pn| _ = pn.user.insert("big".into())), OLD);
+    assert_eq!(user, Some(HeldBy::UserPin));
+    let young = held_by(&PlanPins::default(), NOW - 10);
+    assert_eq!(young, Some(HeldBy::Young));
+    // a newest folder yields as a queued job's pin does: below the stop floor it goes after every unpinned item
+    let items = [
+        e("big", ItemKind::Cache, 100, OLD, 0.1),
+        e("other", ItemKind::Cache, 100, OLD, 500.0),
+    ];
+    let pn = with(|pn| _ = pn.newest.insert("big".into()));
+    let got = run(&pass(0, true), &items, &pn, &pol());
+    assert_eq!(ids(&got), ["other", "big"]);
 }
 
 /// [D] pure: the same items with the big folder not held by a pin (a dead pool key): it goes first, and the quota is met

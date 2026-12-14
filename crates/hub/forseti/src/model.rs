@@ -626,9 +626,9 @@ pub enum WaitReason {
         #[serde(default)]
         freeing: u64,
         /// The runner's quota cannot be met by anything that may go: the biggest item that stays (an item id) and its
-        /// size in bytes; the pass removes nothing for the quota (none: met, or the runner has no quota).
+        /// size in bytes and what holds it; the pass removes nothing for the quota (none: met, or the runner has no quota).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        quota_holder: Option<(String, u64)>,
+        quota_holder: Option<crate::disk::plan::Holder>,
     },
     OnBattery,
     Pressure {
@@ -677,9 +677,9 @@ pub enum WaitReason {
     /// Its tree is in no registered project (or its clone is shallow, or matches two): no runner takes it. The text
     /// says why and what to do (`jobs/project-add`, `git fetch --unshallow`).
     NotRegistered(String),
-    /// A digest the job pulls is on no allow-list of its project; the text names it and the command that allows it
-    /// (`drgnx jobs allow PROJECT image DIGEST`).
-    NotAllowed(String),
+    /// What the job needs is on no allow-list of its project: each entry that is missing, with the words that name it and
+    /// the command that allows it (`drgnx jobs allow PROJECT CLASS VALUE`). Never empty.
+    NotAllowed(Vec<AllowNeed>),
     /// The running jobs' expected IO, with this one's, is more than the runner's disk can move.
     IoBandwidth {
         need_mbps: f64,
@@ -724,6 +724,26 @@ pub enum WaitReason {
         depth: u64,
         age_ms: u64,
     },
+}
+
+/// One entry a project's allow-list lacks for a job: CLASS (`net`, `host`, `image`) and VALUE as `drgnx jobs allow` takes
+/// them, and TEXT, the words that say why and name the command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllowNeed {
+    pub project: String,
+    pub class: String,
+    pub value: String,
+    pub text: String,
+}
+
+impl AllowNeed {
+    /// The command that adds the entry.
+    pub fn command(&self) -> String {
+        format!(
+            "drgnx jobs allow {} {} {}",
+            self.project, self.class, self.value
+        )
+    }
 }
 
 /// How one input of a held job is made present on its machine (artifact placement spec §8).

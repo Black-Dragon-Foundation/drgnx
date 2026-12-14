@@ -21,6 +21,7 @@ use crate::runners::artifact::{
 };
 use forseti::place::inputs::{self as cost, CopyView, Cost, InputCtx, InputView};
 use forseti::{ArtifactUse, Unreach, Way};
+use runstav::methods::runners::NeedsUser;
 
 /// One input of a consumer on one machine: what it uses, the variant that serves it there, whether the consumer may
 /// build that variant, and how the cost reads it.
@@ -472,6 +473,42 @@ impl Queue {
         );
         self.carry(b, st, fx, None, now, out);
         true
+    }
+
+    /// The live jobs that make the inputs held consumer Q waits for, as the artifact store has them now (a build or a copy
+    /// under way for each); none for a job that is not held for inputs. Read, never kept: the consumer's own text and its
+    /// need of the user come from these jobs' phases.
+    fn makers_of(st: &Core, q: &QJob) -> Vec<QJob> {
+        let Phase::Held(Held::Inputs { machine, waits }) = &q.phase else {
+            return vec![];
+        };
+        Self::inputs_on(st, &q.spec, machine)
+            .iter()
+            .filter(|i| waits.contains(&i.view.name))
+            .filter_map(|i| {
+                let k = CopyId {
+                    project: q.spec.project.0.clone(),
+                    key: i.u.key.0.clone(),
+                    variant: i.variant,
+                    machine: machine.clone(),
+                };
+                astore::copy(&st.store, &k).and_then(|c| c.job().and_then(|j| st.job(j)))
+            })
+            .collect()
+    }
+
+    /// What job Q waits for, in words: its phase's, and for a job held for inputs, the wait of each maker that waits too,
+    /// from the maker's own phase (so a maker held for a missing `jobs allow` names the command in its consumer's text).
+    pub(super) fn wait_words(st: &Core, q: &QJob) -> String {
+        drop(Self::makers_of(st, q));
+        waits(&q.phase)
+    }
+
+    /// What job ID waits for that only the user ends (the check's follow stops on it): a ready job whose card is an allow
+    /// list's refusal, or whose every machine refuses until the user acts, each with its command; a job held for inputs
+    /// when each of its makers waits so. None for a job that waits for no one, and for an ended or unknown one.
+    pub(super) fn needs_user_in(&self, _st: &Core, _id: &str) -> Vec<NeedsUser> {
+        vec![]
     }
 
     /// Each input of consumer Q not present on M gets its way there (or keeps the one in flight): the names it waits

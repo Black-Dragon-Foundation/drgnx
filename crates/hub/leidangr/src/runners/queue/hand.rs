@@ -315,7 +315,7 @@ impl Queue {
 
     pub fn check_state_on_owner(
         &self,
-        b: &saman::Blocking,
+        _b: &saman::Blocking,
         check: &str,
     ) -> Option<runstav::methods::runners::CheckState> {
         let name = check.to_string();
@@ -324,7 +324,8 @@ impl Queue {
             Ok(f) => f,
             Err(e) => panic!("the job store's writer did not answer: {}", e.message()),
         };
-        self.check_state_from(b, &jobs, check, found)
+        let name = check.to_string();
+        self.hand(move |b, q, st| q.check_state_from(b, st, &jobs, &name, found))
     }
 
     pub fn open_check_on_owner(

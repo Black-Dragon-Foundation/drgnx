@@ -553,6 +553,26 @@ pub struct QuotaShort {
     /// The biggest item that stays (its disk register id), and its size.
     pub holder: String,
     pub holder_bytes: u64,
+    /// What holds it.
+    pub held_by: HeldBy,
+}
+
+/// What holds the biggest item that stays over an unmet quota.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum HeldBy {
+    /// A running job uses it.
+    Running,
+    /// A queued job needs it.
+    QueuedJob,
+    /// It is the newest pool folder of its stage.
+    NewestOfStage,
+    /// The user pinned it.
+    UserPin,
+    /// It was used within its kind's `min-age`.
+    Young,
+    /// It is the blob store, which goes by its sweep only.
+    BlobStore,
 }
 
 /// One filesystem of a machine (bytes). `level` is `ok`, `warn` or `alarm`.
@@ -843,6 +863,24 @@ pub struct StageState {
     /// stage made none. `jobs check --out` copies it to `OUT/<stage>/`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outputs: Option<String>,
+    /// What an unfinished stage waits for that only the user ends, each with the command that ends it; empty: it waits for
+    /// no one, or it ended. `jobs check --wait` ends when every unfinished stage has one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs_user: Vec<NeedsUser>,
+}
+
+/// One thing a waiting stage needs from the user.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum NeedsUser {
+    /// An entry its project's CLASS allow-list lacks: `drgnx jobs allow` COMMAND adds it. ENTRY is `CLASS VALUE`.
+    Allow { entry: String, command: String },
+    /// A machine that refuses it until the user acts: COMMAND ends the refusal, TEXT says why.
+    Refused {
+        machine: String,
+        command: String,
+        text: String,
+    },
 }
 
 /// `jobs/check-state`'s answer.

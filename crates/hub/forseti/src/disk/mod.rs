@@ -512,12 +512,13 @@ pub struct DiskReport {
 
 /// A quota that no removal can meet ([`plan::Shortfall`] on the wire): OVER bytes stay above it although everything that
 /// may go would go; HOLDER (an item id) is the biggest item that stays, HOLDER_BYTES its size, held by a running job, a
-/// pin or its `min-age`.
+/// pin or its `min-age`, as HELD_BY says.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaShort {
     pub over: u64,
     pub holder: String,
     pub holder_bytes: u64,
+    pub held_by: plan::HeldBy,
 }
 
 /// Disk use that is not drgnx's, as a runner reads it: the container engine's total, a path of `disk.report-paths`.

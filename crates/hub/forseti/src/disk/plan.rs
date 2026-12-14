@@ -71,6 +71,52 @@ pub struct PlanPins {
     /// Items that nothing can use again (a pool folder of a toolchain that was superseded): every step takes them before
     /// any other item, whatever their value. A pin still holds them.
     pub dead: BTreeSet<String>,
+    /// The newest pool folder of each stage: what the next queued job of the stage borrows. It yields as a queued job's pin
+    /// does (only to the stop floor), and a [`Shortfall`] names it as such.
+    pub newest: BTreeSet<String>,
+}
+
+/// Why an item stays when the quota can't be met: what holds it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HeldBy {
+    /// A running job uses it.
+    #[default]
+    Running,
+    /// A queued job will need it.
+    QueuedJob,
+    /// It is the newest pool folder of its stage: the next job of the stage borrows it.
+    NewestOfStage,
+    /// The user pinned it.
+    UserPin,
+    /// It was used within its kind's `min-age`.
+    Young,
+    /// It is the blob store, which goes by its sweep only.
+    BlobStore,
+}
+
+impl HeldBy {
+    /// The reason in words.
+    pub fn words(self) -> &'static str {
+        match self {
+            HeldBy::Running => "a running job uses it",
+            HeldBy::QueuedJob => "a queued job needs it",
+            HeldBy::NewestOfStage => {
+                "it is the newest folder of its stage, kept for the stage's next job"
+            }
+            HeldBy::UserPin => "you pinned it",
+            HeldBy::Young => "it was used within its min-age",
+            HeldBy::BlobStore => "the blob store goes by its sweep only",
+        }
+    }
+}
+
+/// The biggest item that stays over an unmet quota: its id, its size and what holds it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holder {
+    pub id: String,
+    pub bytes: u64,
+    pub by: HeldBy,
 }
 
 /// Why an item goes.
@@ -140,7 +186,7 @@ pub struct Pass {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shortfall {
     pub over: u64,
-    pub holder: Option<(String, u64)>,
+    pub holder: Option<Holder>,
 }
 
 /// The plan of one pass over ITEMS: the removals in order, at most `max_removals` of them.
@@ -557,7 +603,11 @@ impl<'p> Run<'p> {
                         .cmp(&b.item.bytes)
                         .then_with(|| b.item.id.cmp(&a.item.id))
                 })
-                .map(|e| (e.item.id.clone(), e.item.bytes));
+                .map(|e| Holder {
+                    id: e.item.id.clone(),
+                    bytes: e.item.bytes,
+                    by: HeldBy::Running,
+                });
             self.short = Some(Shortfall {
                 over: over - removable,
                 holder,

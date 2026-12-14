@@ -12,10 +12,10 @@ use runstav::methods::jobs_q::{
 };
 use runstav::methods::runners::{
     AddParams, Audit, AuditParams, ByName, DiskBtrfs, DiskClass, DiskEntry, DiskFs, DiskNote,
-    DiskParams, DiskWhy, DiskWhyParams, Disks, FeatureParams, KeyNames, KeysParams, MachineDisk,
-    PinParams, ProbeParams, Probed, QuotaShort, ReclaimParams, Reclaimed, RemoveParams, Removed,
-    Runner, Runners, SetParams, TelemetryHistory, TelemetryRange, TelemetrySubscribe,
-    TelemetryWatching,
+    DiskParams, DiskWhy, DiskWhyParams, Disks, FeatureParams, HeldBy, KeyNames, KeysParams,
+    MachineDisk, PinParams, ProbeParams, Probed, QuotaShort, ReclaimParams, Reclaimed,
+    RemoveParams, Removed, Runner, Runners, SetParams, TelemetryHistory, TelemetryRange,
+    TelemetrySubscribe, TelemetryWatching,
 };
 use runstav::wire::{Error, ErrorCode};
 #[cfg(all(unix, not(target_os = "android")))]
@@ -625,6 +625,19 @@ fn disk_fs(r: &forseti::disk::FsReading, still_s: Option<u64>) -> DiskFs {
     }
 }
 
+/// What holds a quota's biggest item, as the wire says it.
+fn held_by(h: forseti::disk::plan::HeldBy) -> HeldBy {
+    use forseti::disk::plan::HeldBy as H;
+    match h {
+        H::Running => HeldBy::Running,
+        H::QueuedJob => HeldBy::QueuedJob,
+        H::NewestOfStage => HeldBy::NewestOfStage,
+        H::UserPin => HeldBy::UserPin,
+        H::Young => HeldBy::Young,
+        H::BlobStore => HeldBy::BlobStore,
+    }
+}
+
 /// `runners/disk`: each runner's disk as it last reported it (the disk register, editing-model design §4.8).
 pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> {
     let q = crate::exec::queue(f)?;
@@ -645,6 +658,7 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
                 over: q.over,
                 holder: q.holder.clone(),
                 holder_bytes: q.holder_bytes,
+                held_by: held_by(q.held_by),
             }),
             fs: v.fs.iter().map(|r| disk_fs(r, v.reclaim_still_s)).collect(),
             ephemeral: v.ephemeral,

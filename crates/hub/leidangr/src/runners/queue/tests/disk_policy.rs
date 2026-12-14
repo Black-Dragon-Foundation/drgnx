@@ -165,12 +165,16 @@ fn the_wait_text_names_the_step() {
     let held = wait_text(&WaitReason::DiskLow {
         step: 0,
         freeing: 0,
-        quota_holder: Some((
-            "output:pool/p/private/author/x/target/o1".into(),
-            109_000_000_000,
-        )),
+        quota_holder: Some(forseti::disk::plan::Holder {
+            id: "output:pool/p/private/author/x/target/o1".into(),
+            bytes: 109_000_000_000,
+            by: forseti::disk::plan::HeldBy::NewestOfStage,
+        }),
     });
     assert!(held.contains("quota is not met"), "{held}");
+    // the true reason, not a guess between a job and a pin
+    assert!(held.contains("newest folder of its stage"), "{held}");
+    assert!(!held.contains("held by a job or a pin"), "{held}");
     assert!(
         held.contains("output:pool/p/private/author/x/target/o1"),
         "{held}"

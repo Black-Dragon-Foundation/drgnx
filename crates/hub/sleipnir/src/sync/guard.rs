@@ -1525,10 +1525,11 @@ mod tests {
             let short = short.expect("the shortfall is told");
             assert_eq!(
                 short.holder,
-                Some((
-                    "output:pool/p/private/author/sha256%3Aold/target/o1".to_string(),
-                    109 * GB
-                ))
+                Some(forseti::disk::plan::Holder {
+                    id: "output:pool/p/private/author/sha256%3Aold/target/o1".to_string(),
+                    bytes: 109 * GB,
+                    by: forseti::disk::plan::HeldBy::QueuedJob,
+                })
             );
             // the pool folder not a pin (dead): it goes first and alone
             let pins = plan_pins(

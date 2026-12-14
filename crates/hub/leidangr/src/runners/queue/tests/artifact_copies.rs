@@ -1013,6 +1013,78 @@ fn a_base_not_allowed_names_the_allow_command() {
     .unwrap();
 }
 
+// [D] pure: the job that waits on an input shows why the input's build waits, from the build's own phase (no copy of the
+// text): a build whose network entry is new and not allowed names the `jobs allow` command in its consumer's wait too
+#[test]
+fn a_job_waiting_on_a_build_held_for_an_allow_names_the_allow_command() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            let mut s = consumer("x1", 'n', "fetch", Machine::Runner("r1".into()));
+            if let Some(build) = s.spec.artifacts[0].build.as_mut() {
+                build.derived.hosts = vec!["crates.io:443".into()];
+                build.derived.net_hash = "a".repeat(64);
+                build.derived.net_base = Some("b".repeat(64));
+            }
+            let v = variant_of(&s, "fetch");
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            q.tick(101);
+            let maker = building(&q, 'n', v, "r1");
+            let command = "drgnx jobs allow p net crates.io:443";
+            let own = q.row_on_owner(&maker).unwrap().waiting.unwrap_or_default();
+            assert!(own.contains(command), "the build's own wait: {own}");
+            let w = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+            assert!(w.contains(&maker), "names the build: {w}");
+            assert!(w.contains(command), "names the allow command: {w}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (the install proof: `jobs check --wait` waited 55 minutes): a check's follow stops when what is left waits only
+// on the user. A build held for a missing `jobs allow` needs the user, and so does the job held for its input: each has the
+// typed entry and the command
+#[test]
+fn a_job_held_for_a_build_that_needs_an_allow_needs_the_user_too() {
+    use runstav::methods::runners::NeedsUser;
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            let mut s = consumer("x1", 'n', "fetch", Machine::Runner("r1".into()));
+            if let Some(build) = s.spec.artifacts[0].build.as_mut() {
+                build.derived.hosts = vec!["crates.io:443".into()];
+            }
+            let v = variant_of(&s, "fetch");
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            q.tick(101);
+            let maker = building(&q, 'n', v, "r1");
+            let want = NeedsUser::Allow {
+                entry: "net crates.io:443".into(),
+                command: "drgnx jobs allow p net crates.io:443".into(),
+            };
+            for id in [maker.as_str(), "x1"] {
+                let (q2, id2) = (q.clone(), id.to_string());
+                let got = q.core(move |st| q2.needs_user_in(st, &id2));
+                assert_eq!(got, vec![want.clone()], "{id}");
+            }
+            // a job that waits for no one needs no one
+            q.set_allow_on_owner(&ProjectId::from("p"), "net", "crates.io:443", true)
+                .unwrap();
+            q.tick(102);
+            let (q2, id2) = (q.clone(), maker.clone());
+            let got = q.core(move |st| q2.needs_user_in(st, &id2));
+            assert!(got.is_empty(), "{got:?}");
+        })
+    })
+    .unwrap();
+}
+
 // ---- An input's build goes where it can start (the W3 row's fault 2)
 
 /// S with its input's build marked heavy: a light runner (this machine's) never starts it.
