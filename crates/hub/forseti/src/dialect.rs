@@ -104,6 +104,17 @@ pub fn by_name_for(s: &str, classes: &BTreeMap<String, String>) -> villa::Result
     }
 }
 
+/// The rows a stage word's selector names (`STAGE=SELECTOR`): the names split at commas, or, when it starts with `expr:`,
+/// the one expression after it (an expression may hold commas, spaces, `|` and `(`).
+pub fn rows_of(select: &str) -> Vec<String> {
+    select
+        .split(',')
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(String::from)
+        .collect()
+}
+
 /// The part opening and closing a template's class-only text: `{?class:TEXT:?}`.
 const CLASS_OPEN: &str = "{?class:";
 const CLASS_CLOSE: &str = ":?}";
@@ -320,6 +331,40 @@ mod tests {
         // a template with no such part is unchanged
         let plain = Args::new("--filter={test}").unwrap();
         assert_eq!(plain.selector(&v(&["a"])).unwrap(), v(&["--filter=a"]));
+    }
+
+    #[test]
+    fn a_row_may_be_one_expression_passed_as_one_item() {
+        // [D] pure: `expr:EXPRESSION` is one row, never split at a comma and never read by a shell; its item holds the
+        // expression whole; the template's `{?P:TEXT:?}` parts keep TEXT only when `{P}` is not empty, so one template
+        // serves listed rows, unseen names and expressions
+        let t =
+            "--filterset={?expr:{expr}:?}{?class:binary_id(={class}) & :?}{?test:test(={test}):?}";
+        let classes: BTreeMap<String, String> = [("pkg::it::foo", "pkg::it")]
+            .into_iter()
+            .map(|(r, c)| (r.to_string(), c.to_string()))
+            .collect();
+        let d = by_name_for(&format!("args:{t}"), &classes).unwrap();
+        let e = "expr:test(~sched) | (package(=a) & test(/x,y/))";
+        assert_eq!(
+            d.selector(&v(&[e, "pkg::it::foo", "bare::x"])).unwrap(),
+            v(&[
+                "--filterset=test(~sched) | (package(=a) & test(/x,y/))",
+                "--filterset=binary_id(=pkg::it) & test(=foo)",
+                "--filterset=test(=bare::x)",
+            ])
+        );
+        // one row, whole, whatever it holds
+        assert_eq!(rows_of(e), v(&[e]));
+        assert_eq!(rows_of("a, b,,c"), v(&["a", "b", "c"]));
+        // a template with no `{expr}` takes no expression; a newline or a leading `-` never goes into an item
+        let plain = by_name_for("args:--filterset=test(={test})", &classes).unwrap();
+        assert!(plain.selector(&v(&[e])).is_err());
+        assert!(d.selector(&v(&["expr:a\nb"])).is_err());
+        assert!(d.selector(&v(&["expr:-x"])).is_err());
+        assert!(d.selector(&v(&["expr:"])).is_err());
+        // a plain name still refuses what could break out
+        assert!(d.selector(&v(&["a)|test(=b"])).is_err());
     }
 
     #[test]

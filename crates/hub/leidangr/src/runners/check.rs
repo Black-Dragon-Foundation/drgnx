@@ -815,12 +815,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     let dialect = e.select.clone();
     let parser = e.parser.clone().unwrap_or_else(|| "exit".into());
     let listed: Vec<String> = match &w.select {
-        Some(s) => s
-            .split(',')
-            .map(str::trim)
-            .filter(|x| !x.is_empty())
-            .map(String::from)
-            .collect(),
+        Some(s) => forseti::dialect::rows_of(s),
         None => vec![],
     };
     match (&dialect, listed.is_empty()) {
