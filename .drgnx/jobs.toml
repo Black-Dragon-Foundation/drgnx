@@ -177,7 +177,7 @@ mem = [2048, 4484]
 # clippy writes metadata, not the code the stages below build: it names its own share of the pool's folders
 outputs-share = "metadata"
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=info", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [[stage]]
 name = "build"
@@ -198,7 +198,7 @@ caches = ["sccache"]
 # `jobs history build` (proof 10e, one cold run: 11141 MiB) times the `cap-margin` 1.2, rounded up
 mem = [2048, 13370]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=info", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # Every crate's errors in one fast round, for work in the middle of a move: `cargo check --keep-going`, as
 # `drgnx-check.sh`'s `check` stage runs it. Never a gate, and its pass says nothing the clippy stage does not.
@@ -214,7 +214,7 @@ parser = "exit"
 caches = ["sccache"]
 mem = [2048, 4484]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=info", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # Clippy over each workspace of its own below crates/ (a Cargo.toml with a `[workspace]` table: hrista, the fuzz
 # targets), as `drgnx-check.sh`'s `workspaces` stage runs it. Their crates come from `deps-cargo` too, so the stage has
@@ -282,7 +282,7 @@ caches = ["sccache"]
 mem = [6144, 8192]
 cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=info", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # `cargo deny` reads the crate graph from the vendored crates (`deps = true`, offline) and the advisory database from the
 # `deny-data` artifact, which it copies where cargo-deny looks for it (`cp -R --no-preserve=mode`: the artifact's files are
@@ -406,7 +406,7 @@ uses = [
   { artifact = "test-models", use = "ro" },
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=info", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # What the release build builds, as `drgnx-check.sh`'s `ship` stage runs it: clippy with `-D warnings` over the shipped
 # packages alone (their own feature set, so a path that compiles only there is seen), for both musl targets, no build.

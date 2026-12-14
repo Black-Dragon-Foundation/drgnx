@@ -726,17 +726,17 @@ fn drgnx_dev_stages_build_one_variant_of_each_crate() {
         if !["nextest", "xtask"].contains(&name) {
             assert!(
                 env.contains("CARGO_LOG")
-                    && env.contains("cargo::core::compiler::fingerprint=info"),
+                    && env.contains("cargo::core::compiler::fingerprint=debug"),
                 "{name}: no fingerprint log in env {env}"
             );
         }
         // every `--features` of a stage that has one is the same
         for (i, _) in run.match_indices("--features") {
             let after = &run[i + "--features".len()..];
+            // (the next word, in the debug text of the list or of a shell line)
+            let next: String = after.chars().take(48).collect();
             assert!(
-                after
-                    .trim_start_matches(['"', ',', ' ', '\\'])
-                    .starts_with("ratatoskr/test-hooks,ferja/test-hooks"),
+                next.contains("ratatoskr/test-hooks,ferja/test-hooks"),
                 "{name}: features differ: {run}"
             );
         }

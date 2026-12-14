@@ -1152,10 +1152,11 @@ mod lend_tests {
         let lent = serde_json::json!({"outcome": "lent", "folders": [
             {"output": "target", "folder": "o2", "warm": true, "pick": "stage"},
             {"output": "deps", "folder": "o1", "warm": false, "pick": "new"},
+            {"output": "doc", "folder": "o4", "warm": true, "pick": "new", "seeded_from": "o2"},
         ]});
         assert_eq!(
             lend_line(2, &lent),
-            "attempt 2 outputs: target o2 (warm; the folder its stage built in last), deps o1 (cold; a new folder)"
+            "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source), deps o1 (cold; a new folder), doc o4 (warm; a new folder, a copy of o2)"
         );
         assert_eq!(
             lend_line(
