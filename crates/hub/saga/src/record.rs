@@ -458,10 +458,19 @@ pub struct RulingLine {
 /// The plan's view with its rulings listed in a section at its end (none: the plan's text as it is).
 pub fn render_plan_with_rulings(p: &PlanFields, rulings: &[RulingLine]) -> String {
     let mut out = render_plan(p);
+    out.push_str(&rulings_section(rulings));
+    out
+}
+
+/// The heading line of the rulings section a plan's view ends with.
+const RULINGS_HEAD: &str = "\n## Rulings\n\n- **";
+
+/// The section a plan's view ends with for RULINGS (none: empty).
+pub fn rulings_section(rulings: &[RulingLine]) -> String {
     if rulings.is_empty() {
-        return out;
+        return String::new();
     }
-    out.push_str("\n## Rulings\n\n");
+    let mut out = String::from("\n## Rulings\n\n");
     for r in rulings {
         out.push_str(&format!(
             "- **{}** — {}. Cost if wrong: {}.\n",
@@ -469,6 +478,15 @@ pub fn render_plan_with_rulings(p: &PlanFields, rulings: &[RulingLine]) -> Strin
         ));
     }
     out
+}
+
+/// TEXT without the rulings section a plan's view ends with: the section is a view of records, never a part of the plan
+/// (the last `## Rulings` section whose first line is a ruling's).
+pub fn strip_rulings(text: &str) -> &str {
+    match text.rfind(RULINGS_HEAD) {
+        Some(i) => &text[..i],
+        None => text,
+    }
 }
 
 /// T's text with its status and reason written in: unchanged when its text says them already.
