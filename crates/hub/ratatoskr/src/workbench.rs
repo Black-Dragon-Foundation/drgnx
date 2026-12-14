@@ -17,6 +17,9 @@ use runstav::methods::agents::{HookSessionAnswer, HookSessionParams, HookSource}
 use runstav::methods::search::{NameMatch, ReadAnswer, ReadParams, SymbolHit, SymbolsParams};
 use runstav::wire::{Error, ErrorCode};
 
+use stjorn::host::Host as _;
+use stjorn::records::mirror::{self, ClaimEnd};
+
 use crate::dispatch::Caller;
 use crate::front::Front;
 use crate::sessions::Sessions;
@@ -318,7 +321,30 @@ async fn watch(s: &Sessions, db: urdr::Handle, key: AgentId) {
 
 /// The claims of the hook sessions HOOKS end, because their agent process ended (a killed agent, a crash, a hub that
 /// found it gone): a claim keeps its agent's hook id (`KIND:SESSION`) as its key, so each id ends its own, once.
-async fn end_claims(_front: Option<&std::sync::Weak<Front>>, _hooks: &[String]) {}
+async fn end_claims(front: Option<&std::sync::Weak<Front>>, hooks: &[String]) {
+    if hooks.is_empty() {
+        return;
+    }
+    let Some(front) = front.and_then(std::sync::Weak::upgrade) else {
+        tracing::warn!("the claims of an agent that ended stay: the hub's front is not there");
+        return;
+    };
+    for id in hooks {
+        if let Err(e) = mirror::claims_end_for_key(
+            front.records().lane(),
+            &front.writer().db,
+            id,
+            ClaimEnd::ProcessEnded,
+        )
+        .await
+        {
+            tracing::warn!(
+                hook = id,
+                "the claims of an agent that ended did not end: {e}"
+            );
+        }
+    }
+}
 
 /// Whether the agent process of KEY is still the process the identity names: its pid runs (a zombie has ended) and its
 /// start time hashes to the identity's hash.
