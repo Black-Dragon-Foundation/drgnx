@@ -24,6 +24,6 @@
 {"do": "send", "conn": "w", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "w", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
 {"do": "send", "conn": "w", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "agent_start", "arguments": {"profile": "mock-claude"}}}}
-{"do": "expect", "conn": "w", "json": {"jsonrpc": "2.0", "id": 2, "error": {"code": -32602, "message": "$string"}}}
+{"do": "expect", "conn": "w", "json": {"jsonrpc": "2.0", "id": 2, "result": {"isError": true, "content": [{"type": "text", "text": {"$text": ["agent_start", "not served"]}}], "_meta": {"dev.drgnx/error": {"code": "not-served-now"}}}}}
 {"do": "send", "conn": "c", "json": {"id": 62, "method": "agents/role", "params": {"id": "$wsid", "role": "manager"}}}
 {"do": "expect", "conn": "c", "json": {"id": 62, "error": {"code": "not-allowed", "message": "$string"}}}
