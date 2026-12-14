@@ -409,6 +409,11 @@ pub struct FetchKeep {
     pub tree: Vec<String>,
     /// The files that change how the tool behaves: a gate's come from the base commit.
     pub config: Vec<String>,
+    /// The download list (`URL SHA256 NAME` per line) that the hub made from the frozen tree's lock files by the
+    /// preset's `[fetch.list]`: the runner downloads it (the store first) before the fetch's `steps`, and reads no pin.
+    /// None: the fetch reads the lists its pins name, or has only steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<String>,
 }
 
 /// The history class of a tree of BYTES: `floor(log2(MiB))`, 0 below 2 MiB.

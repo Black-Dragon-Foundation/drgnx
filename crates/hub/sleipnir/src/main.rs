@@ -134,6 +134,7 @@ fn files_fetch(b: &saman::Blocking, args: &[&str]) -> ExitCode {
     let job = sleipnir::artifact::files::Job {
         src: &src,
         pins: &pins,
+        list: None,
         out: &out,
         hosts: &hosts,
         reached: reached.as_deref(),

@@ -27,6 +27,7 @@ pub mod facts;
 pub mod gates;
 pub mod groups;
 pub mod jobs;
+pub mod list;
 pub mod notes;
 pub mod pack;
 pub mod package;

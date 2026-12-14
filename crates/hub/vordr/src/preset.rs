@@ -124,6 +124,9 @@ pub struct FetchDecl {
     /// How the lock file is a graph of records: an entry's `closure` is a walk of it ([`crate::closure`]). None: the
     /// preset has no such lock, and no entry may name a `closure`.
     pub closure: Option<crate::closure::ClosureDecl>,
+    /// How the lock files are a list of downloads (`[fetch.list]`, [`crate::list`]): the hub makes the fetch's list from
+    /// them, and the runner downloads it before the `steps`. None: the fetch has only its `steps`.
+    pub list: Option<crate::list::ListDecl>,
 }
 
 /// A bind mount of a borrowed folder.
@@ -163,9 +166,13 @@ const FETCH: &[&str] = &[
     "lock-files",
     "resolve-steps",
     "closure",
+    "list",
 ];
 const FETCH_CLOSURE: &[&str] = &[
     "file", "array", "name", "version", "edges", "external", "identity",
+];
+const FETCH_LIST: &[&str] = &[
+    "files", "array", "name", "version", "source", "registry", "checksum", "line",
 ];
 const FETCH_USE: &[&str] = &["mode", "at"];
 const OUTPUT: &[&str] = &["path", "point", "mtime", "reuse", "trim"];
@@ -410,7 +417,15 @@ fn fetch_decl(cx: &mut Cx, item: &Item) -> Option<FetchDecl> {
             .map(|i| argvs(cx, i, "resolve-steps"))
             .unwrap_or_default(),
         closure: t.get("closure").and_then(|c| closure_decl(cx, c)),
+        list: t.get("list").and_then(|l| list_decl(cx, l)),
     })
+}
+
+/// A preset's `[fetch.list]`: every key is one word but `files`, a list of globs.
+fn list_decl(cx: &mut Cx, item: &Item) -> Option<crate::list::ListDecl> {
+    let t = item.as_table_like()?;
+    cx.keys(t, &[FETCH_LIST], "`[fetch.list]`");
+    None
 }
 
 /// A preset's `[fetch.closure]`: every key but `identity` is one word, `identity` is a list of words.

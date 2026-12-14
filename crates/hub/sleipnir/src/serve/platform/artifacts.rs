@@ -239,6 +239,24 @@ pub(super) fn files_job(
             spare
         }
     };
+    Ok(Some(download_argv(
+        b2, exe, dir, src, spec, net_hosts, &part,
+    )?))
+}
+
+/// The command line of the download phase of a fetch (`EXE files-fetch`): it reads the lists the pins name in SRC, or the
+/// list the hub made from the preset's `[fetch.list]` (`derived.fetch.list`, written to the attempt's folder DIR as a
+/// file the command names with `--list-file`, and then the pins are not read), and writes the files into OUT, the
+/// artifact's part, through a proxy of its own. It runs with the hosts NET_HOSTS and records what it reached in DIR.
+pub(super) fn download_argv(
+    _b2: &saman::Blocking,
+    exe: &Path,
+    dir: &Path,
+    src: &Path,
+    spec: &JobSpec,
+    net_hosts: &[String],
+    out: &Path,
+) -> villa::Result<Vec<String>> {
     let text = |p: &Path| p.display().to_string();
     let mut argv = vec![
         text(exe),
@@ -246,7 +264,7 @@ pub(super) fn files_job(
         "--src".into(),
         text(src),
         "--out".into(),
-        text(&part),
+        text(out),
         "--reached".into(),
         text(&dir.join(crate::net::REACHED_FILE)),
         "--refused".into(),
@@ -258,7 +276,7 @@ pub(super) fn files_job(
     for h in net_hosts {
         argv.extend(["--host".to_string(), h.clone()]);
     }
-    Ok(Some(argv))
+    Ok(argv)
 }
 
 /// The host plan of a health check's canary that the hub gave no image (this machine's own runner has none): the
@@ -1102,6 +1120,46 @@ mod tests {
                 .unwrap()
                 .is_none(),
                 "a stage"
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (two-phase fetch). The download phase of a fetch whose spec holds the hub's list names it as a file of
+    /// the attempt's folder (`--list-file`) that holds the list, and no pin: the fetch's own steps then run in a container
+    /// after it. A spec with no list keeps its pins and no list file.
+    #[test]
+    fn the_download_phase_reads_the_hubs_list_from_a_file_and_no_pin() {
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir, src) = folders(b2, t.path());
+            let exe = t.path().join("sleipnir");
+            let hosts = vec!["static.example.test:443".to_string()];
+            let out = root.join("part");
+            let mut spec = fetch_spec('l');
+            spec.derived.fetch = Some(forseti::FetchKeep {
+                pins: vec!["Cargo.lock".into()],
+                list: Some("https://static.example.test/a.crate abc crates/a.crate\n".into()),
+                ..Default::default()
+            });
+            let argv = download_argv(b2, &exe, &dir, &src, &spec, &hosts, &out).unwrap();
+            assert!(!argv.contains(&"--pin".to_string()), "{argv:?}");
+            let i = argv
+                .iter()
+                .position(|a| a == "--list-file")
+                .unwrap_or_else(|| panic!("--list-file: {argv:?}"));
+            assert_eq!(
+                eitri::read_string(b2, std::path::Path::new(&argv[i + 1]), 1 << 20).unwrap(),
+                "https://static.example.test/a.crate abc crates/a.crate\n"
+            );
+            assert!(std::path::Path::new(&argv[i + 1]).starts_with(&dir));
+            spec.derived.fetch = Some(forseti::FetchKeep {
+                pins: vec!["Cargo.lock".into()],
+                ..Default::default()
+            });
+            let argv = download_argv(b2, &exe, &dir, &src, &spec, &hosts, &out).unwrap();
+            assert!(
+                argv.contains(&"--pin".to_string()) && !argv.contains(&"--list-file".to_string())
             );
         })
         .unwrap();

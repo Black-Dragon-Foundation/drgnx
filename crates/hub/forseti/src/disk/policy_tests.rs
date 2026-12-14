@@ -332,6 +332,16 @@ fn the_backup_rotation_follows_the_store_backup_keys() {
     );
 }
 
+/// [D] pure (disk budget, option B, 2026-12-14): the blob store's bytes are in the artifact class, so the class budget
+/// sees the largest bytes of the runner; the store keeps no share of its own.
+#[test]
+fn the_blob_store_is_in_the_artifact_class() {
+    use super::policy::class_of;
+    assert_eq!(class_of(ItemKind::Blobs), ItemKind::Artifact);
+    assert_eq!(class_of(ItemKind::Artifact), ItemKind::Artifact);
+    assert_eq!(defaults_kind(ItemKind::Blobs).share, 0.0);
+}
+
 /// [D] pure (runner content store): the blob store is one item that the engine reports and never plans: its kind is a
 /// named kind of the report, never by age (any idle time), never by value or budget (`Style::Never`, no share).
 #[test]

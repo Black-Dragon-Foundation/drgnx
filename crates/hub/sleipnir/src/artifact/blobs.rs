@@ -172,6 +172,17 @@ pub fn sweep(b: &saman::Blocking, root: &Path) -> villa::Result<Swept> {
     Ok(out)
 }
 
+/// The blob of content SHA under ROOT, whatever its mode: its path, when a blob of that name holds bytes whose
+/// `sha256` is SHA (a use is verified by hash, so a damaged or planted file is never returned). None: the store has no
+/// such content. A reader only: [`share`] and [`sweep`] stay the store's writers.
+pub fn find(
+    _b: &saman::Blocking,
+    _root: &Path,
+    _sha: &str,
+) -> villa::Result<Option<std::path::PathBuf>> {
+    Ok(None)
+}
+
 /// What the store under ROOT holds.
 pub fn stats(b: &saman::Blocking, root: &Path) -> villa::Result<Stats> {
     let mut out = Stats::default();
@@ -449,6 +460,192 @@ mod tests {
             assert!(store >= 1 << 20, "the store holds the file: {store}");
             assert!(one < 1 << 16 && two < 1 << 16, "folders only: {one}, {two}");
             assert!(store + one + two < (1 << 20) + (1 << 17), "counted once");
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (disk budget, option B, 2026-12-14): each byte is counted once, at the holder that its eviction frees.
+    /// A file that a copy and the blob alone hold (link count 2) is the copy's; a file that two copies hold (link count 3)
+    /// is the store's; a blob that no copy holds is the store's. So an artifact's size is what its removal frees, and the
+    /// sizes add up to the disk's bytes.
+    #[test]
+    fn a_file_is_counted_at_the_one_holder_that_its_removal_frees() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let mut reg = Register::open(b, root).unwrap();
+            let (shared, own) = (vec![1u8; 1 << 20], vec![2u8; 1 << 20]);
+            commit(
+                b,
+                root,
+                &mut reg,
+                '1',
+                &[
+                    ("crates/shared.crate", &shared, 0o644),
+                    ("crates/own.crate", &own, 0o644),
+                ],
+            );
+            commit(
+                b,
+                root,
+                &mut reg,
+                '2',
+                &[("crates/shared.crate", &shared, 0o644)],
+            );
+            reg.measure(b, Duration::MAX);
+            let bytes = |reg: &Register, id: &str| {
+                reg.items()
+                    .into_iter()
+                    .find(|i| i.id == id)
+                    .unwrap_or_else(|| panic!("no item {id}"))
+                    .bytes
+            };
+            let (one, two, store) = (
+                bytes(&reg, &id_of('1')),
+                bytes(&reg, &id_of('2')),
+                bytes(&reg, ITEM_ID),
+            );
+            assert!(
+                one >= 1 << 20 && one < (1 << 20) + (1 << 16),
+                "copy 1 holds its own file alone: {one}"
+            );
+            assert!(two < 1 << 16, "copy 2 holds only the shared file: {two}");
+            assert!(
+                store >= 1 << 20 && store < (1 << 20) + (1 << 16),
+                "the store holds the shared file: {store}"
+            );
+            // copy 2 goes: the shared file is held by copy 1 and the blob only, so it is copy 1's now
+            remove(b, &mut reg, &id_of('2'));
+            reg.measure(b, Duration::MAX);
+            let (one, store) = (bytes(&reg, &id_of('1')), bytes(&reg, ITEM_ID));
+            assert!(
+                one >= 2 << 20 && one < (2 << 20) + (1 << 16),
+                "copy 1 holds both files now: {one}"
+            );
+            assert!(
+                store < 1 << 16,
+                "the store holds nothing that is shared: {store}"
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (disk budget, option B): a pass below the stop floor frees the blob bytes by evicting the copies
+    /// that hold them: the plan names the copies and never the store, and when the guard has removed them the store is
+    /// empty and its item has no bytes.
+    #[test]
+    fn a_pass_below_the_floor_frees_the_blob_bytes_by_evicting_the_copies() {
+        saman::entry(|b| {
+            use crate::sync::guard::{Df, GB, plan_pass};
+            use forseti::disk::plan::{Pass, PlanPins};
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let mut reg = Register::open(b, root).unwrap();
+            let (shared, own) = (vec![1u8; 1 << 20], vec![2u8; 1 << 20]);
+            commit(
+                b,
+                root,
+                &mut reg,
+                '1',
+                &[
+                    ("crates/shared.crate", &shared, 0o644),
+                    ("crates/own.crate", &own, 0o644),
+                ],
+            );
+            commit(
+                b,
+                root,
+                &mut reg,
+                '2',
+                &[("crates/shared.crate", &shared, 0o644)],
+            );
+            reg.measure(b, Duration::MAX);
+            let policy = forseti::disk::policy::resolve(
+                500 * GB,
+                forseti::Profile::Dedicated,
+                &Default::default(),
+                Default::default(),
+            )
+            .0;
+            let pass = Pass {
+                df: Df {
+                    total: 500 * GB,
+                    avail: GB,
+                },
+                trash_pending: 0,
+                idle: false,
+                now: 7 * 24 * 3600,
+            };
+            let plan = plan_pass(&reg, &policy, &pass, &PlanPins::default());
+            let named: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+            assert!(
+                !named.contains(&ITEM_ID),
+                "the store is never planned: {named:?}"
+            );
+            assert!(
+                named.contains(&id_of('1').as_str()) && named.contains(&id_of('2').as_str()),
+                "{named:?}"
+            );
+            for e in &plan {
+                remove(b, &mut reg, &e.id);
+            }
+            reg.measure(b, Duration::MAX);
+            assert!(held(b, root).is_empty(), "{:?}", held(b, root));
+            let store = reg
+                .items()
+                .into_iter()
+                .find(|i| i.id == ITEM_ID)
+                .map_or(0, |i| i.bytes);
+            assert!(store < 1 << 16, "{store}");
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (runner content store, the download asks it first): `find` answers the blob of a content in any
+    /// mode, and nothing for a content the store lacks, for a blob whose bytes are not its name's sha (damaged or
+    /// planted), and for a store that does not exist.
+    #[test]
+    fn find_answers_a_verified_blob_in_any_mode_and_nothing_else() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            assert_eq!(find(b, root, &sha_of(b"x")).unwrap(), None, "no store");
+            let (good, bad) = (b"crate bytes".as_slice(), b"other bytes".as_slice());
+            file(
+                b,
+                &root.join(DIR).join(name(&sha_of(good), 0o444)),
+                good,
+                0o444,
+            );
+            file(
+                b,
+                &root.join(DIR).join(name(&sha_of(bad), 0o755)),
+                good,
+                0o755,
+            );
+            file(
+                b,
+                &root
+                    .join(DIR)
+                    .join(format!("{}.part", name(&sha_of(b"p"), 0o444))),
+                b"p",
+                0o444,
+            );
+            assert_eq!(
+                find(b, root, &sha_of(good)).unwrap(),
+                Some(root.join(DIR).join(name(&sha_of(good), 0o444)))
+            );
+            assert_eq!(
+                find(b, root, &sha_of(bad)).unwrap(),
+                None,
+                "the bytes are not the sha"
+            );
+            assert_eq!(
+                find(b, root, &sha_of(b"p")).unwrap(),
+                None,
+                "a part is no blob"
+            );
+            assert_eq!(find(b, root, &sha_of(b"none")).unwrap(), None);
         })
         .unwrap();
     }

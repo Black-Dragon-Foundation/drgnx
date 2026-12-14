@@ -257,6 +257,18 @@ pub fn add_closure(
     Ok(())
 }
 
+/// The download list of the fetch entry NAME: its preset's `[fetch.list]` read over the lock files of the frozen tree
+/// (LISTING: `(path, blob id)` of its files; TEXT_OF reads one by path), the lines of `vordr::list::list_text`. None: the
+/// entry's preset has no `[fetch.list]`, so the fetch is its pins and its steps as before.
+pub fn list_for(
+    _found: &Found,
+    _name: &str,
+    _listing: &[(String, String)],
+    _text_of: &dyn Fn(&str) -> Option<String>,
+) -> villa::Result<Option<String>> {
+    Ok(None)
+}
+
 /// The keys of the artifacts that the entry NAME used (KEYS, in the order of its `uses`) that its key holds: a use with
 /// `key = false` is left out (the artifact must be there to run, but its key is not an input).
 pub fn keyed_uses(

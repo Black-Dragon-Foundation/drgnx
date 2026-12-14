@@ -647,6 +647,10 @@ fn artifact(
             pins: e.pins.clone(),
             tree: e.tree.clone(),
             config: e.config.clone(),
+            // the download list of the preset's `[fetch.list]`, made from the frozen tree's locks
+            list: jobpack::list_for(cx.found, name, cx.facts.listing, &|p| {
+                cx.facts.tree.text(b, p)
+            })?,
         });
     }
     spec.artifacts = tc
