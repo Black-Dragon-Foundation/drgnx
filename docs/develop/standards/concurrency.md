@@ -207,10 +207,13 @@ async task has none:
 - **What the stall judge says of a worker asleep in the disk's wait** (`saman::stall::judge`): it reads the thread's
   `/proc/self/task/TID/syscall`. A worker in a file call (`openat`, `read`, `statx`, … named by `stall::file_call`) is the
   hub's own file call made on a worker: held, the call named, whatever the disk's pressure, and a test fails. A worker
-  in no call at all (`-1 SP PC`) waits for a page of a mapped file. It is the machine's cache (`Late`) only when its PC is
-  in the hub's binary or a library and `/proc/self/maps` shows no data file that the process maps; a mapped store or index
-  is read by the hub's own code, so it is `Held` and names the files (and so is a PC in no code, or maps that cannot be
-  read). No call of the hub's makes the first kind, and the standards make the first kind hard to write: a crate marked `clean` has no
+  in no call at all (`-1 SP PC`) waits for a page of a mapped file. It is the machine's cache (`Late`) when the page of
+  its PC is not mapped (`/proc/self/pagemap`, bit 63 only, `stall::pc_present`): it waits to run code it has not run, a
+  page of the binary read from the disk, whatever else the hub maps (a hub always maps its stores). Else it is `Late` only
+  when its PC is in the hub's binary or a library and `/proc/self/maps` shows no data file that the process maps; a
+  mapped store or index is read by the hub's own code, so it is `Held` and names the files (and so is a PC in no code, or
+  maps that cannot be read). A pagemap that cannot be read gives no answer, never a guess. The stall file's line keeps the
+  judge's reason (`eykt::stall::stall_head`). No call of the hub's makes the first kind, and the standards make the first kind hard to write: a crate marked `clean` has no
   raw `std::fs`, and `eitri`'s calls take a `&Blocking` that a worker cannot get (`saman::entry` refuses on a runtime
   thread).
 - No hub task runs a tool, or writes or reads a file, on a worker. The machine's toolchain stamp

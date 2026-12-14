@@ -116,14 +116,10 @@ fn report(
 }
 
 /// The head of a stall's line: every poll in progress NOW (a task waiting on a lock names the one holding it), and the
-/// judge's reason JUDGED (what made the look a hold: the file call, the files the hub maps, the evidence). SAID: the line
-/// had no named poll to show it with.
-fn stall_head(now: String, judged: &str, said: bool) -> String {
-    if said {
-        format!("{now}; {judged}")
-    } else {
-        now
-    }
+/// judge's reason JUDGED (what made the look a hold: the file call, the files the hub maps, the evidence), so that the
+/// stall file says which rule of the judge held the hub.
+fn stall_head(now: String, judged: &str) -> String {
+    format!("{now}; {judged}")
 }
 
 /// The kernel's view of thread TID: its state, wait channel and syscall line (what a sync call waits in); Linux only.
@@ -371,11 +367,11 @@ fn start_to(
                         );
                         tell(b, line);
                     }
-                    Event::Stall { unexplained, line } => {
+                    Event::Stall { line, .. } => {
                         // every poll in progress, however short: a task waiting on a lock names the one holding it
                         let now = report(b, Duration::MAX, threshold, &holders(Duration::ZERO))
                             .unwrap_or_default();
-                        let mut line = stall_head(now, &line, unexplained || held.is_empty());
+                        let mut line = stall_head(now, &line);
                         // the time each worker ran and waited to run, the throttle and the pressure: what tells a hold of the
                         // hub's code from a machine that did not run it
                         if let Some(ev) = &evidence {

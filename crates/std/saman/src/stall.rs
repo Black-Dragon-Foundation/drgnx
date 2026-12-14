@@ -353,14 +353,25 @@ pub fn pc_of(tid: i64) -> Option<u64> {
 
 /// Whether a `/proc/self/pagemap` ENTRY (8 bytes for one page) says the page is present: bit 63. The other bits (the swap
 /// bit, the frame number) are never read.
-pub fn entry_present(_entry: u64) -> bool {
-    true
+pub fn entry_present(entry: u64) -> bool {
+    entry >> 63 == 1
 }
 
 /// Whether the page of PC is mapped in this process now (`/proc/self/pagemap`, bit 63 only); none off Linux or when the
 /// entry cannot be read, never a guess.
-pub fn pc_present(_pc: u64) -> Option<bool> {
-    None
+pub fn pc_present(pc: u64) -> Option<bool> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    use std::os::unix::fs::FileExt;
+    // procfs, not a disk (see `proc_read`): the entry of PC's page is 8 bytes at its index
+    let page = rustix::param::page_size() as u64;
+    let mut entry = [0u8; 8];
+    std::fs::File::open("/proc/self/pagemap")
+        .ok()?
+        .read_exact_at(&mut entry, pc / page * 8)
+        .ok()?;
+    Some(entry_present(u64::from_ne_bytes(entry)))
 }
 
 /// The held poll of THREAD (kernel thread TID) in TASK for MS: the one place that reads what the kernel says of a held

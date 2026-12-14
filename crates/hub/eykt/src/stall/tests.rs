@@ -20,11 +20,9 @@ fn the_threshold_is_the_variable_else_the_default_and_never_on_the_virtual_clock
 fn a_stall_line_keeps_the_judges_reason_for_a_named_hold() {
     let reason = "the process maps data files: /data/hub/runtime.db";
     let now = "w in conn for 341 ms (state D (disk sleep), wchan folio_wait_bit_common)";
-    for said in [false, true] {
-        let line = stall_head(now.to_owned(), reason, said);
-        assert!(line.starts_with(now), "{line}");
-        assert!(line.contains(reason), "said {said}: {line}");
-    }
+    let line = stall_head(now.to_owned(), reason);
+    assert!(line.starts_with(now), "{line}");
+    assert!(line.contains(reason), "{line}");
 }
 
 #[test]
