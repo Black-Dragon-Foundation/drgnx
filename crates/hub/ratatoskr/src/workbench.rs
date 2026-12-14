@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use hefill::seen::{ResetWhy, SeenEvent};
 use hefill::session::{AgentId, SessionEvent, StartSource};
 use runstav::methods::agents::{HookSessionAnswer, HookSessionParams, HookSource};
-use runstav::methods::search::{ReadAnswer, ReadParams};
+use runstav::methods::search::{NameMatch, ReadAnswer, ReadParams, SymbolHit, SymbolsParams};
 use runstav::wire::{Error, ErrorCode};
 
 use crate::dispatch::Caller;
@@ -97,8 +97,168 @@ pub async fn hook_session(
 }
 
 /// `search/read`: lines, a symbol or a handle, as the agent's seen ledger says they are to be told.
-pub async fn read(_f: &Front, _p: ReadParams) -> Result<ReadAnswer, Error> {
-    Err(internal("read is not made yet"))
+pub async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> {
+    let root = PathBuf::from(p.root.as_str());
+    let fresh = p.fresh.unwrap_or(false);
+    let (target, limit) = target_of(f, &p).await?;
+    let file = file_text(&root, &target.path)
+        .await
+        .map_err(|e| invalid("path", e))?;
+    let max_calls = f.settings.workbench_seen_max_calls();
+    let text = match p.session {
+        // an agent with a ledger: judged, answered and recorded in one transaction
+        Some(key) => {
+            let db = f
+                .mcp
+                .runtime_db()
+                .ok_or_else(|| internal("runtime.db is not open"))?;
+            let done = db
+                .write(move |c| {
+                    match hefill::read::through(c, &key, &target, &file, fresh, limit, max_calls) {
+                        Ok(text) => Ok(Ok(text)),
+                        Err(hefill::read::Failure::Refused(why)) => Ok(Err(why)),
+                        Err(hefill::read::Failure::Store(e)) => Err(e),
+                    }
+                })
+                .await
+                .map_err(internal)?;
+            done.map_err(|why| invalid("lines", why))?
+        }
+        // no agent, no ledger: every line
+        None => hefill::read::read(&[], &target, &file, true, limit, 1, max_calls)
+            .map(|o| o.text)
+            .map_err(|e| match e {
+                hefill::read::Failure::Refused(why) => invalid("lines", why),
+                hefill::read::Failure::Store(e) => internal(e),
+            })?,
+    };
+    Ok(ReadAnswer { text })
+}
+
+/// The lines a read of P is about, and the most it answers when P names no lines and no symbol.
+async fn target_of(
+    f: &Front,
+    p: &ReadParams,
+) -> Result<(hefill::read::Target, Option<u32>), Error> {
+    use hefill::read::Target;
+    if let Some(text) = &p.handle {
+        let h = hefill::handle::Handle::parse(text)
+            .ok_or_else(|| invalid("handle", "not a handle (H:path:A-B@hash)"))?;
+        return Ok((
+            Target {
+                path: h.path,
+                symbol: h.symbol,
+                start: h.start,
+                end: h.end,
+            },
+            None,
+        ));
+    }
+    if let Some(name) = &p.symbol {
+        let found = f
+            .search
+            .symbols(
+                f,
+                SymbolsParams {
+                    root: p.root.clone(),
+                    name: Some(name.clone()),
+                    names: None,
+                    mode: Some(NameMatch::Exact),
+                    kind: None,
+                    path: p.path.clone(),
+                    scope: None,
+                    k: Some(5),
+                    base: None,
+                },
+            )
+            .await?;
+        return match found.symbols.as_slice() {
+            [] => Err(invalid("symbol", format!("no definition named {name}"))),
+            [one] => Ok((target_of_hit(one), None)),
+            many => {
+                let files: Vec<&str> = many.iter().map(|s| s.path.as_str()).collect();
+                Err(invalid(
+                    "symbol",
+                    format!(
+                        "{name} is defined in {}: name the file with `path`",
+                        files.join(", ")
+                    ),
+                ))
+            }
+        };
+    }
+    let path = p
+        .path
+        .clone()
+        .ok_or_else(|| invalid("path", "give a path, a symbol or a handle"))?;
+    match &p.lines {
+        Some(l) => {
+            let range = l
+                .split_once('-')
+                .and_then(|(s, e)| Some((s.parse::<u32>().ok()?, e.parse::<u32>().ok()?)))
+                .filter(|(s, e)| *s >= 1 && e >= s)
+                .ok_or_else(|| invalid("lines", "A-B: line numbers from 1, A not after B"))?;
+            Ok((
+                Target {
+                    path,
+                    symbol: None,
+                    start: range.0,
+                    end: range.1,
+                },
+                None,
+            ))
+        }
+        // the file's first lines
+        None => Ok((
+            Target {
+                path,
+                symbol: None,
+                start: 1,
+                end: u32::MAX,
+            },
+            Some(DEFAULT_LINES),
+        )),
+    }
+}
+
+/// The range a definition holds, as a target.
+fn target_of_hit(s: &SymbolHit) -> hefill::read::Target {
+    hefill::read::Target {
+        path: s.path.clone(),
+        symbol: Some(s.name.clone()),
+        start: s.line_start,
+        end: s.line_end,
+    }
+}
+
+/// The most lines a read of a file with no lines named answers.
+const DEFAULT_LINES: u32 = 100;
+
+/// The largest file a read opens.
+const READ_MAX: u64 = 2_000_000;
+
+fn invalid(path: &str, message: impl ToString) -> Error {
+    Error {
+        code: ErrorCode::InvalidParams,
+        message: message.to_string(),
+        path: Some(path.to_owned()),
+    }
+}
+
+/// The text of the file REL under ROOT: no link in the path is followed, and a file that is large, not text or outside
+/// ROOT is not read.
+pub(crate) async fn file_text(root: &Path, rel: &str) -> Result<String, String> {
+    let r = Path::new(rel);
+    if rel.is_empty()
+        || r.is_absolute()
+        || r.components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err("a path relative to the root, inside it".to_owned());
+    }
+    eitri::read_string_async(&root.join(r), READ_MAX)
+        .await
+        .map_err(|e| format!("{rel}: {e}"))
 }
 
 /// The bridge of the agent KEY attached: its session lives (made when it is new), and the hub waits for the process.

@@ -7,8 +7,8 @@
 //! every part was unchanged: the lines say it); then `more: lines A-B` when the default cut the range.
 
 use crate::handle::Handle;
-use crate::ledger::Sent;
-use crate::seen::Put;
+use crate::ledger::{Kind, Sent, diff, judge, lines, unchanged_text};
+use crate::seen::{Put, SeenEvent, SeenState, ledger_of, state_of, transition};
 
 /// A range of a file that a read is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,33 +51,122 @@ impl From<urdr::Error> for Failure {
 /// default of a read that names no lines and no symbol); MAX_CALLS is the bound of `workbench.seen-max-calls`. FRESH
 /// answers every line, whatever the ledger says.
 pub fn read(
-    _ledger: &[Sent],
-    _t: &Target,
-    _file: &str,
-    _fresh: bool,
-    _limit: Option<u32>,
-    _now: u64,
-    _max_calls: u64,
+    ledger: &[Sent],
+    t: &Target,
+    file: &str,
+    fresh: bool,
+    limit: Option<u32>,
+    now: u64,
+    max_calls: u64,
 ) -> Result<Outcome, Failure> {
+    let total = file.split_inclusive('\n').count() as u32;
+    if t.start > total {
+        return Err(Failure::Refused(format!(
+            "{} has {total} lines; lines {}-{} are past its end",
+            t.path, t.start, t.end
+        )));
+    }
+    let wanted_end = t.end.min(total);
+    // the default cut: only the lines that are sent are judged, and the rest is named
+    let end = match limit {
+        Some(n) if n > 0 => wanted_end.min(t.start.saturating_add(n - 1)),
+        _ => wanted_end,
+    };
+    let sent = Target {
+        symbol: if end == wanted_end {
+            t.symbol.clone()
+        } else {
+            None
+        },
+        end,
+        ..t.clone()
+    };
+    let parts = judge(ledger, &t.path, t.start, end, file, now, max_calls);
+    let lost = if fresh {
+        parts
+            .iter()
+            .filter_map(|p| match &p.kind {
+                Kind::New => None,
+                Kind::Unchanged { call, .. } | Kind::Changed { call, .. } => Some(*call),
+            })
+            .max()
+    } else {
+        None
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut every_part_unchanged = !fresh;
+    for p in &parts {
+        match &p.kind {
+            Kind::Unchanged { call, handle } if !fresh => {
+                out.push(unchanged_text(p.start, p.end, *call, handle));
+            }
+            Kind::Changed { old_text, .. } if !fresh => {
+                every_part_unchanged = false;
+                let new = lines(file, p.start, p.end);
+                out.extend(diff(old_text, &new, p.start).lines().map(str::to_owned));
+            }
+            _ => {
+                every_part_unchanged = false;
+                push_numbered(&mut out, file, p.start, p.end);
+            }
+        }
+    }
+    let mut puts = Vec::new();
+    if !every_part_unchanged {
+        let handle = handle_of(&sent, file);
+        out.push(format!("handle: {}", handle.fmt()));
+        puts.push(Put {
+            text: lines(file, sent.start, sent.end),
+            handle,
+        });
+    }
+    if end < wanted_end {
+        out.push(format!("more: lines {}-{}", end + 1, wanted_end));
+    }
     Ok(Outcome {
-        text: String::new(),
-        puts: Vec::new(),
-        lost: None,
+        text: out.join("\n"),
+        puts,
+        lost,
     })
+}
+
+/// The lines START to END of FILE, each as `N: text`, onto OUT.
+fn push_numbered(out: &mut Vec<String>, file: &str, start: u32, end: u32) {
+    let text = lines(file, start, end);
+    for (n, line) in (start..).zip(text.split_inclusive('\n')) {
+        out.push(format!("{n}: {}", line.strip_suffix('\n').unwrap_or(line)));
+    }
 }
 
 /// [`read`] for the agent KEY, over its ledger in the store: the ledger is read, the read is judged, and what it sent is
 /// recorded (and, for a `fresh` read, what the client lost is dropped) in the caller's transaction.
 pub fn through(
-    _c: &urdr::Connection,
-    _key: &str,
-    _t: &Target,
-    _file: &str,
-    _fresh: bool,
-    _limit: Option<u32>,
-    _max_calls: u64,
+    c: &urdr::Connection,
+    key: &str,
+    t: &Target,
+    file: &str,
+    fresh: bool,
+    limit: Option<u32>,
+    max_calls: u64,
 ) -> Result<String, Failure> {
-    Ok(String::new())
+    let calls = match state_of(c, key)? {
+        Some(SeenState::Open { calls } | SeenState::Reset { calls, .. }) => calls,
+        None => 0,
+    };
+    let ledger = ledger_of(c, key)?;
+    let outcome = read(&ledger, t, file, fresh, limit, calls + 1, max_calls)?;
+    if let Some(call) = outcome.lost {
+        transition(c, key, SeenEvent::Lost { call })?;
+    }
+    transition(
+        c,
+        key,
+        SeenEvent::Sent {
+            entries: outcome.puts,
+            keep: max_calls,
+        },
+    )?;
+    Ok(outcome.text)
 }
 
 /// The handle of the whole range of T, as FILE holds it now.

@@ -104,6 +104,33 @@ impl Backend for HubBackend {
             front.search.query(&front, &p).await.map_err(|e| e.message)
         })
     }
+
+    /// The files are read as they are now: one read for each file, however many of its ranges are asked.
+    fn hashes<'a>(
+        &'a self,
+        root: &'a Path,
+        ranges: Vec<(String, u32, u32)>,
+    ) -> BoxFuture<'a, Hashes> {
+        Box::pin(async move {
+            let mut out = Hashes::new();
+            let mut files: std::collections::BTreeMap<String, String> =
+                std::collections::BTreeMap::new();
+            for (path, start, end) in ranges {
+                if !files.contains_key(&path) {
+                    let text = crate::workbench::file_text(root, &path).await.ok();
+                    // a file that cannot be read has no hash, so its range has no handle
+                    let Some(text) = text else { continue };
+                    files.insert(path.clone(), text);
+                }
+                let Some(text) = files.get(&path) else {
+                    continue;
+                };
+                let lines = hefill::ledger::lines(text, start, end);
+                out.insert((path, start, end), hefill::handle::hash_of(&lines));
+            }
+            out
+        })
+    }
 }
 
 #[cfg(test)]

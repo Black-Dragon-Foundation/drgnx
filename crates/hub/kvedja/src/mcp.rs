@@ -441,11 +441,46 @@ fn strip_nulls(mut v: Value) -> Value {
     v
 }
 
+/// The hashes of RANGES under ROOT when the tool's answers carry handles; none (and no question asked) otherwise.
+async fn hashes_for(ctx: &SearchCtx, root: &Path, mut ranges: Vec<(String, u32, u32)>) -> Hashes {
+    if !ctx.handles {
+        return Hashes::new();
+    }
+    ranges.sort();
+    ranges.dedup();
+    if ranges.is_empty() {
+        return Hashes::new();
+    }
+    ctx.backend.hashes(root, ranges).await
+}
+
 /// The exact lines a text answer shows at most; the rest are counted.
 const EXACT_SHOWN: usize = 200;
 
 /// The tool's text answer: the exact group first, as `path:line: text` in path and line order, then the ranked hits.
 pub fn render(a: &w::QueryAnswer) -> String {
+    render_at(a, &Hashes::new())
+}
+
+/// `  H:…`, the handle of the range START to END of PATH (a definition when SYMBOL is its name), when HASHES has the hash of
+/// its lines; else nothing.
+fn handle_tail(hashes: &Hashes, path: &str, symbol: Option<&str>, start: u32, end: u32) -> String {
+    hashes
+        .get(&(path.to_owned(), start, end))
+        .map_or_else(String::new, |hash| {
+            let h = hefill::handle::Handle {
+                path: path.to_owned(),
+                symbol: symbol.map(str::to_owned),
+                start,
+                end,
+                hash: hash.clone(),
+            };
+            format!("  {}", h.fmt())
+        })
+}
+
+/// [`render`] with each ranked hit ending in its handle, where HASHES has the hash of its lines.
+pub fn render_at(a: &w::QueryAnswer, hashes: &Hashes) -> String {
     let mut out = String::new();
     if a.hits.is_empty() && a.exact.is_empty() {
         out.push_str("no results\n");
@@ -470,7 +505,7 @@ pub fn render(a: &w::QueryAnswer) -> String {
     }
     for h in &a.hits {
         out.push_str(&format!(
-            "{}:{}-{}{}  [{}]{}\n",
+            "{}:{}-{}{}  [{}]{}{}\n",
             h.path,
             h.line_start,
             h.line_end,
@@ -478,7 +513,14 @@ pub fn render(a: &w::QueryAnswer) -> String {
                 .as_ref()
                 .map_or(String::new(), |s| format!("  {s}")),
             h.routes.join(", "),
-            if h.reanchored { "  (moved)" } else { "" }
+            if h.reanchored { "  (moved)" } else { "" },
+            handle_tail(
+                hashes,
+                &h.path,
+                h.symbol.as_deref(),
+                h.line_start,
+                h.line_end
+            )
         ));
         for line in h.preview.lines().take(4) {
             out.push_str("    ");
@@ -572,34 +614,22 @@ impl Tool<SearchCtx> for Search {
                 Err(e) => return ToolResult::Err(e.to_string()),
             };
             match ctx.backend.query(params).await {
-                Ok(answer) => ToolResult::Ok {
-                    text: render(&answer),
-                    structured: serde_json::to_value(&answer).ok(),
-                },
+                Ok(answer) => {
+                    let ranges = answer
+                        .hits
+                        .iter()
+                        .map(|h| (h.path.clone(), h.line_start, h.line_end))
+                        .collect();
+                    let hashes = hashes_for(ctx, &root, ranges).await;
+                    ToolResult::Ok {
+                        text: render_at(&answer, &hashes),
+                        structured: serde_json::to_value(&answer).ok(),
+                    }
+                }
                 Err(e) => ToolResult::Err(e),
             }
         })
     }
-}
-
-/// [`render`] with each ranked hit ending in its handle, where HASHES has the hash of its lines.
-pub fn render_at(a: &w::QueryAnswer, _hashes: &Hashes) -> String {
-    render(a)
-}
-
-/// [`render_symbols`] with each definition's first line ending in its handle.
-pub fn render_symbols_at(a: &w::SymbolsAnswer, _hashes: &Hashes) -> String {
-    render_symbols(a)
-}
-
-/// [`render_outline`] with each definition's line ending in its handle.
-pub fn render_outline_at(a: &w::OutlineAnswer, _hashes: &Hashes) -> String {
-    render_outline(a)
-}
-
-/// [`render_usages`] with each using file's line ending in the handle of that line.
-pub fn render_usages_at(name: &str, a: &w::UsagesAnswer, _hashes: &Hashes) -> String {
-    render_usages(name, a)
 }
 
 /// The last line of a structural answer: the view line (the commits, and `exact` or what lags), then the files tier 1
@@ -616,6 +646,11 @@ pub fn fresh_line(f: &w::Fresh) -> String {
 /// name, the definition around it and its doc line, with its signature below. With `names`, a group per name: `NAME:`
 /// and its definitions, or `NAME: not found`.
 pub fn render_symbols(a: &w::SymbolsAnswer) -> String {
+    render_symbols_at(a, &Hashes::new())
+}
+
+/// [`render_symbols`] with each definition's first line ending in its handle.
+pub fn render_symbols_at(a: &w::SymbolsAnswer, hashes: &Hashes) -> String {
     let mut out = String::new();
     if a.matched != w::NameMatch::Exact {
         let m = serde_json::to_value(a.matched)
@@ -631,7 +666,7 @@ pub fn render_symbols(a: &w::SymbolsAnswer) -> String {
                     out.push_str(&format!("{}: not found\n", g.name));
                 } else {
                     out.push_str(&format!("{}:\n", g.name));
-                    symbol_lines(&mut out, &g.symbols);
+                    symbol_lines(&mut out, &g.symbols, hashes);
                 }
             }
         }
@@ -639,7 +674,7 @@ pub fn render_symbols(a: &w::SymbolsAnswer) -> String {
             if a.symbols.is_empty() {
                 out.push_str("no definitions\n");
             }
-            symbol_lines(&mut out, &a.symbols);
+            symbol_lines(&mut out, &a.symbols, hashes);
         }
     }
     out.push('\n');
@@ -649,10 +684,10 @@ pub fn render_symbols(a: &w::SymbolsAnswer) -> String {
 }
 
 /// A line per definition, its signature below.
-fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit]) {
+fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit], hashes: &Hashes) {
     for s in symbols {
         out.push_str(&format!(
-            "{}:{}-{}  {}  {}{}{}\n",
+            "{}:{}-{}  {}  {}{}{}{}\n",
             s.path,
             s.line_start,
             s.line_end,
@@ -663,7 +698,8 @@ fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit]) {
                 .map_or(String::new(), |c| format!("  in {c}")),
             s.doc1
                 .as_ref()
-                .map_or(String::new(), |d| format!("  — {d}"))
+                .map_or(String::new(), |d| format!("  — {d}")),
+            handle_tail(hashes, &s.path, Some(&s.name), s.line_start, s.line_end)
         ));
         if !s.sig.is_empty() {
             out.push_str(&format!("    {}\n", s.sig));
@@ -673,13 +709,18 @@ fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit]) {
 
 /// `search/outline`'s text answer: the path and language, then a line per definition, indented by its depth.
 pub fn render_outline(a: &w::OutlineAnswer) -> String {
+    render_outline_at(a, &Hashes::new())
+}
+
+/// [`render_outline`] with each definition's line ending in its handle.
+pub fn render_outline_at(a: &w::OutlineAnswer, hashes: &Hashes) -> String {
     let mut out = format!("{} ({})\n", a.path, a.lang);
     if a.entries.is_empty() {
         out.push_str("no definitions\n");
     }
     for e in &a.entries {
         out.push_str(&format!(
-            "{}{}-{}  {}  {}{}\n",
+            "{}{}-{}  {}  {}{}{}\n",
             "  ".repeat(e.depth as usize),
             e.line_start,
             e.line_end,
@@ -687,7 +728,8 @@ pub fn render_outline(a: &w::OutlineAnswer) -> String {
             if e.sig.is_empty() { &e.name } else { &e.sig },
             e.doc1
                 .as_ref()
-                .map_or(String::new(), |d| format!("  — {d}"))
+                .map_or(String::new(), |d| format!("  — {d}")),
+            handle_tail(hashes, &a.path, Some(&e.name), e.line_start, e.line_end)
         ));
     }
     out.push('\n');
@@ -848,10 +890,19 @@ impl Tool<SearchCtx> for Symbols {
             }
             match ctx.backend.call("search/symbols", params).await {
                 Ok(v) => match serde_json::from_value::<w::SymbolsAnswer>(v.clone()) {
-                    Ok(answer) => ToolResult::Ok {
-                        text: render_symbols(&answer),
-                        structured: Some(v),
-                    },
+                    Ok(answer) => {
+                        let ranges = answer
+                            .symbols
+                            .iter()
+                            .chain(answer.by_name.iter().flatten().flat_map(|g| &g.symbols))
+                            .map(|s| (s.path.clone(), s.line_start, s.line_end))
+                            .collect();
+                        let hashes = hashes_for(ctx, &root, ranges).await;
+                        ToolResult::Ok {
+                            text: render_symbols_at(&answer, &hashes),
+                            structured: Some(v),
+                        }
+                    }
                     Err(e) => ToolResult::Err(e.to_string()),
                 },
                 Err(e) => ToolResult::Err(e),
@@ -931,10 +982,18 @@ impl Tool<SearchCtx> for OutlineTool {
             }
             match ctx.backend.call("search/outline", params).await {
                 Ok(v) => match serde_json::from_value::<w::OutlineAnswer>(v.clone()) {
-                    Ok(answer) => ToolResult::Ok {
-                        text: render_outline(&answer),
-                        structured: Some(v),
-                    },
+                    Ok(answer) => {
+                        let ranges = answer
+                            .entries
+                            .iter()
+                            .map(|e| (answer.path.clone(), e.line_start, e.line_end))
+                            .collect();
+                        let hashes = hashes_for(ctx, &root, ranges).await;
+                        ToolResult::Ok {
+                            text: render_outline_at(&answer, &hashes),
+                            structured: Some(v),
+                        }
+                    }
                     Err(e) => ToolResult::Err(e.to_string()),
                 },
                 Err(e) => ToolResult::Err(e),
@@ -952,14 +1011,19 @@ pub fn render_map(a: &w::MapAnswer) -> String {
 /// per using file: `path:line  in <definition>  ×n  [lines …]`. With `names`, that for each name in turn (NAME is
 /// then unused).
 pub fn render_usages(name: &str, a: &w::UsagesAnswer) -> String {
+    render_usages_at(name, a, &Hashes::new())
+}
+
+/// [`render_usages`] with each using file's line ending in the handle of that line.
+pub fn render_usages_at(name: &str, a: &w::UsagesAnswer, hashes: &Hashes) -> String {
     let mut out = String::new();
     match &a.by_name {
         Some(groups) => {
             for g in groups {
-                usage_lines(&mut out, &g.name, &g.defined, &g.usages);
+                usage_lines(&mut out, &g.name, &g.defined, &g.usages, hashes);
             }
         }
-        None => usage_lines(&mut out, name, &a.defined, &a.usages),
+        None => usage_lines(&mut out, name, &a.defined, &a.usages, hashes),
     }
     if let Some(next) = &a.next {
         out.push_str(&format!("more: cursor {next}\n"));
@@ -971,7 +1035,13 @@ pub fn render_usages(name: &str, a: &w::UsagesAnswer) -> String {
 }
 
 /// One name's head line and its using files.
-fn usage_lines(out: &mut String, name: &str, defined: &[w::SymbolHit], usages: &[w::Usage]) {
+fn usage_lines(
+    out: &mut String,
+    name: &str,
+    defined: &[w::SymbolHit],
+    usages: &[w::Usage],
+    hashes: &Hashes,
+) {
     let defined = if defined.is_empty() {
         "no definition in the index".to_string()
     } else {
@@ -988,12 +1058,13 @@ fn usage_lines(out: &mut String, name: &str, defined: &[w::SymbolHit], usages: &
     for u in usages {
         let lines: Vec<String> = u.lines.iter().map(u32::to_string).collect();
         out.push_str(&format!(
-            "{}:{}  in {}  ×{}  [lines {}]\n",
+            "{}:{}  in {}  ×{}  [lines {}]{}\n",
             u.path,
             u.line,
             u.enclosing.as_deref().unwrap_or("(top level)"),
             u.n,
-            lines.join(", ")
+            lines.join(", "),
+            handle_tail(hashes, &u.path, None, u.line, u.line)
         ));
     }
 }
@@ -1204,10 +1275,23 @@ impl Tool<SearchCtx> for FindUsages {
             }
             match ctx.backend.call("search/usages", params).await {
                 Ok(v) => match serde_json::from_value::<w::UsagesAnswer>(v.clone()) {
-                    Ok(answer) => ToolResult::Ok {
-                        text: render_usages(a.name.as_deref().unwrap_or(""), &answer),
-                        structured: Some(v),
-                    },
+                    Ok(answer) => {
+                        let ranges = answer
+                            .usages
+                            .iter()
+                            .chain(answer.by_name.iter().flatten().flat_map(|g| &g.usages))
+                            .map(|u| (u.path.clone(), u.line, u.line))
+                            .collect();
+                        let hashes = hashes_for(ctx, &root, ranges).await;
+                        ToolResult::Ok {
+                            text: render_usages_at(
+                                a.name.as_deref().unwrap_or(""),
+                                &answer,
+                                &hashes,
+                            ),
+                            structured: Some(v),
+                        }
+                    }
                     Err(e) => ToolResult::Err(e.to_string()),
                 },
                 Err(e) => ToolResult::Err(e),
@@ -2128,15 +2212,54 @@ struct ReadArgs {
     worktree: Option<String>,
 }
 
-fn decode_read(_args: &Value) -> Result<ReadArgs, ArgsError> {
-    Ok(ReadArgs {
-        path: None,
-        lines: None,
-        symbol: None,
-        handle: None,
-        fresh: None,
-        worktree: None,
-    })
+fn decode_read(args: &Value) -> Result<ReadArgs, ArgsError> {
+    let a: ReadArgs = decode_as(args)?;
+    worktree_ok(&a.worktree)?;
+    if let Some(h) = &a.handle {
+        if a.path.is_some() || a.symbol.is_some() || a.lines.is_some() {
+            return Err(arg_err(
+                "handle",
+                "a handle names its file and lines: give no path, symbol or lines",
+            ));
+        }
+        if hefill::handle::Handle::parse(h).is_none() {
+            return Err(arg_err(
+                "handle",
+                "a handle as an earlier answer gave it (H:path:A-B@hash)",
+            ));
+        }
+        return Ok(a);
+    }
+    if let Some(p) = &a.path
+        && !rel_ok(p)
+    {
+        return Err(arg_err(
+            "path",
+            "a file of this project, relative to its root (no leading /, no ..)",
+        ));
+    }
+    if let Some(s) = &a.symbol {
+        if a.lines.is_some() {
+            return Err(arg_err("lines", "a symbol names its lines: give no lines"));
+        }
+        if s.is_empty() || s.len() > 200 {
+            return Err(arg_err(
+                "symbol",
+                "a definition's name of 1 to 200 characters",
+            ));
+        }
+    } else if a.path.is_none() {
+        return Err(arg_err("path", "give a path, a symbol or a handle"));
+    }
+    if let Some(l) = &a.lines {
+        let range = l
+            .split_once('-')
+            .and_then(|(s, e)| Some((s.parse::<u32>().ok()?, e.parse::<u32>().ok()?)));
+        if !range.is_some_and(|(s, e)| s >= 1 && e >= s) {
+            return Err(arg_err("lines", "A-B: line numbers from 1, A not after B"));
+        }
+    }
+    Ok(a)
 }
 
 /// The `read` tool of `code`: a range of a file's text, with its handle, or what changed in it since the agent was sent it.
@@ -2171,14 +2294,34 @@ impl Tool<SearchCtx> for Read {
         decode_read(args).map(drop)
     }
 
-    fn call<'a>(&'a self, _ctx: &'a SearchCtx, args: Value) -> BoxFuture<'a, ToolResult> {
+    fn call<'a>(&'a self, ctx: &'a SearchCtx, args: Value) -> BoxFuture<'a, ToolResult> {
         Box::pin(async move {
-            match decode_read(&args) {
-                Ok(_) => ToolResult::Ok {
-                    text: String::new(),
-                    structured: None,
+            let a = match decode_read(&args) {
+                Ok(a) => a,
+                Err(e) => return ToolResult::Err(e.to_string()),
+            };
+            let root = match view_root(ctx, a.worktree.as_deref()).await {
+                Ok(r) => r,
+                Err(e) => return ToolResult::Err(e),
+            };
+            let params = strip_nulls(json!({
+                "root": root,
+                "session": ctx.session,
+                "path": a.path,
+                "lines": a.lines,
+                "symbol": a.symbol,
+                "handle": a.handle,
+                "fresh": a.fresh,
+            }));
+            match ctx.backend.call("search/read", params).await {
+                Ok(v) => match serde_json::from_value::<w::ReadAnswer>(v) {
+                    Ok(answer) => ToolResult::Ok {
+                        text: answer.text,
+                        structured: None,
+                    },
+                    Err(e) => ToolResult::Err(e.to_string()),
                 },
-                Err(e) => ToolResult::Err(e.to_string()),
+                Err(e) => ToolResult::Err(e),
             }
         })
     }
