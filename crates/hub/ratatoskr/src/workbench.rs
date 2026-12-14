@@ -304,7 +304,10 @@ async fn watch(s: &Sessions, db: urdr::Handle, key: AgentId) {
             })
             .await
         {
-            Ok(hooks) => end_claims(front.as_ref(), &hooks).await,
+            Ok(hooks) => {
+                end_claims(front.as_ref(), &hooks).await;
+                end_orphans(front.as_ref(), &db).await;
+            }
             Err(e) => tracing::warn!(key = key.0, "the agent session did not end: {e}"),
         }
         saman::lock(&watched).remove(&key.0);
@@ -335,6 +338,29 @@ async fn end_claims(front: Option<&std::sync::Weak<Front>>, hooks: &[String]) {
                 "the claims of an agent that ended did not end: {e}"
             );
         }
+    }
+}
+
+/// The workers of an outside manager that no live agent process serves any more stop (Task 32): read from the sessions'
+/// store (the kinds of the agents that are live now), through the one stop the manager's `agent_stop` is. A process that
+/// ended and a hub that starts and finds it gone come here alike.
+async fn end_orphans(front: Option<&std::sync::Weak<Front>>, db: &urdr::Handle) {
+    let Some(front) = front.and_then(std::sync::Weak::upgrade) else {
+        tracing::warn!("the workers of a manager that ended stay: the hub's front is not there");
+        return;
+    };
+    let kinds: std::collections::HashSet<String> = match db.read(hefill::session::live_keys).await {
+        Ok(keys) => keys
+            .into_iter()
+            .filter_map(|k| k.0.split(':').nth(1).map(str::to_owned))
+            .collect(),
+        Err(e) => {
+            tracing::warn!("the workers of a manager that ended stay: {e}");
+            return;
+        }
+    };
+    for (worker, why) in stjorn::manager::end_orphan_workers(&*front, &kinds).await {
+        tracing::info!(worker, ?why, "a worker ended with its manager's process");
     }
 }
 
@@ -398,6 +424,7 @@ pub(crate) async fn restore(s: &Sessions) {
         }
     };
     end_claims(s.front_handle().as_ref(), &gone_hooks).await;
+    end_orphans(s.front_handle().as_ref(), &db).await;
     for key in running {
         watch(s, db.clone(), key).await;
     }

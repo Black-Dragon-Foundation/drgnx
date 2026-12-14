@@ -164,6 +164,11 @@ const BUDGET_OUTSIDE_LIST: usize = 42_900;
 /// 47,500 since the stream tools joined the process tier (Task 14; measured 46,119 bytes, 3 % over; 46,000 before).
 const BUDGET_FULL: usize = 47_500;
 
+/// What the manager's nine tools weigh (`agent_start` and the others, Task 25), which the full tier's list holds since an
+/// outside manager may call them (Task 32): a first figure, set before its measurement; the gate prints it in the line
+/// `the full tier's list: N bytes, M of them the manager's nine`.
+const BUDGET_MANAGER: usize = 6_000;
+
 const PART1_TOOLS: [&str; 5] = [
     "report_submit",
     "plan_read",
@@ -218,10 +223,20 @@ fn the_tool_list_fits_the_budget() {
     let full = json!({"tools": listing(verk::outside_tools_for_tier(verk::ToolTier::Full))})
         .to_string()
         .len();
+    // the manager's nine are in the full tier's list (Task 32): their weight has a budget of its own, the rest keeps
+    // `BUDGET_FULL`
+    let manager = json!({"tools": listing(verk::manager_tools())})
+        .to_string()
+        .len();
     annall::cli_err(&format!(
-        "the full tier's list: {full} bytes (budget {BUDGET_FULL})"
+        "the full tier's list: {full} bytes, {manager} of them the manager's nine (budget {BUDGET_FULL} and {BUDGET_MANAGER})"
     ))
     .unwrap();
+    assert!(
+        manager <= BUDGET_MANAGER,
+        "the manager's tools are {manager} bytes, over {BUDGET_MANAGER}"
+    );
+    let full = full - manager;
     // both figures are printed before either assert, so one failing run shows every number
     assert!(
         bytes + outside <= BUDGET_OUTSIDE_LIST,

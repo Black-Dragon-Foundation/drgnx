@@ -249,9 +249,11 @@ An agent you bound as `manager` can start and steer hub-run workers with the man
 tools answers: "an outside manager may not start or steer workers: the setting agents.outside-manager is off". An agent
 bound as `worker` or `chat` is refused with the role's reason, whatever the setting.
 
-- The workers belong to the binding, not to the agent's process: a new session of the same agent steers the workers
-  that the old one started. Their merges go to the branch `job/` and the binding id with `:` changed to `-`, never to
-  `main`.
+- The workers' parent is the binding, not the agent's process. Their merges go to the branch `job/` and the binding id
+  with `:` changed to `-`, never to `main`.
+- When the manager's process ends (or is gone when the hub starts), its workers stop: the hub stops a worker whose
+  parent is a binding when no live agent process of that kind serves it. A worker of a hub manager session is not
+  stopped by this.
 - `agents.start` is an ask at most for an outside agent: the first `agent_start` makes a card, and the call that follows
   your answer starts the worker.
 - What the workers spend comes out of the project's budget, not out of a session's.

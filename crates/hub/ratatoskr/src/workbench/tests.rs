@@ -120,6 +120,93 @@ impl World {
     }
 }
 
+// ---- Task 32: the workers of an outside manager end with its process ----
+
+/// A hub with the mock agent profiles (`Fx`) and the agent sessions' store open, as a hub that starts has it.
+async fn fx_world() -> crate::agents::session::attach_tests::Fx {
+    let fx = crate::agents::session::attach_tests::Fx::open().await;
+    let dir = fx.dir.path().to_owned();
+    let env = Env::new(&[("TMPDIR", dir.to_str().unwrap())], fx.front.uid);
+    fx.front
+        .mcp
+        .open_store(env, dir.join("hub-x.sock"), fx.runtime.clone());
+    fx.front.mcp.bind_search(&fx.front);
+    fx
+}
+
+/// A worker session of the mock agent whose parent is PARENT: its id.
+async fn worker_of(fx: &crate::agents::session::attach_tests::Fx, parent: &str) -> String {
+    let p: runstav::methods::agents::StartParams =
+        serde_json::from_value(serde_json::json!({"profile": "mock-claude", "cwd": fx.work()}))
+            .unwrap();
+    let sid = crate::agents::session::new_sid().unwrap();
+    fx.front
+        .core
+        .agents
+        .start_child(&fx.front, p, parent, &sid)
+        .await
+        .unwrap()
+        .id
+}
+
+/// Whether the hub still holds the worker SID.
+fn worker_lives(fx: &crate::agents::session::attach_tests::Fx, sid: &str) -> bool {
+    fx.front.core.agents.find_process(sid).is_ok()
+}
+
+/// The process of an outside manager ends: the workers whose parent is its binding stop, and a hub manager's worker
+/// (a parent that is no binding) does not.
+#[test]
+fn the_workers_of_an_outside_manager_end_when_its_process_ends() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let fx = fx_world().await;
+            let (mut kid, key) = agent_process(b);
+            bridge_attached(&fx.front.mcp, &key.0).await;
+            let mine = worker_of(&fx, "binding:claude-0a1b2c3d4e5f").await;
+            let hub_managers = worker_of(&fx, "a-hub-manager-session").await;
+            assert!(worker_lives(&fx, &mine));
+            kid.kill().unwrap();
+            kid.wait().unwrap();
+            skuld::wait_until_async("the worker of the gone manager ends", 20, || async {
+                (!worker_lives(&fx, &mine)).then_some(())
+            })
+            .await;
+            assert!(
+                worker_lives(&fx, &hub_managers),
+                "a hub manager's worker stays"
+            );
+            fx.front.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// The hub starts and finds the outside manager gone: its workers end at once; the workers of a kind that a live process
+/// serves stay.
+#[test]
+fn at_start_the_workers_of_a_gone_outside_manager_end() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let fx = fx_world().await;
+            let (mut live, key) = agent_process(b);
+            bridge_attached(&fx.front.mcp, &key.0).await;
+            let served = worker_of(&fx, "binding:claude-0a1b2c3d4e5f").await;
+            let gone = worker_of(&fx, "binding:codex-0a1b2c3d4e5f").await;
+            restore(&fx.front.mcp).await;
+            assert!(!worker_lives(&fx, &gone), "the gone manager's worker ended");
+            assert!(
+                worker_lives(&fx, &served),
+                "a served manager's worker stays"
+            );
+            live.kill().unwrap();
+            live.wait().unwrap();
+            fx.front.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
 /// The hub sees the agent process end with no `session-end`: the claims that its hook ids name end, and only those. The
 /// wait is the process's end (a pidfd event) and the writes after it; the look repeats until they are there.
 #[test]

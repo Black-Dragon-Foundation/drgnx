@@ -1160,6 +1160,52 @@ async fn outside_tool(
     run_op(f, &owner, op, args).await
 }
 
+/// Why a worker ended without a stop of its manager's (the typed reason that goes to the log).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerEnd {
+    /// The agent process of the outside manager that started it ended (or was gone when the hub started).
+    OutsideManagerGone,
+}
+
+/// The kind of the outside agent that the binding id PARENT names (`binding:KIND-HASH`); none for a session id.
+fn binding_kind(parent: &str) -> Option<&str> {
+    parent
+        .strip_prefix("binding:")?
+        .rsplit_once('-')
+        .map(|(k, _)| k)
+}
+
+/// The workers whose parent is the binding of an outside manager are stopped when no live agent process of its kind
+/// (LIVE_KINDS, read from the sessions' store) serves it: the same stop as `agent_stop` ([`Agents::stop`]), the one path for
+/// a manager's process that ended and for a hub that starts and finds it gone. A worker of a hub manager session has
+/// no binding parent and stays. Each stopped worker with its typed reason.
+pub async fn end_orphan_workers(
+    f: &dyn Host,
+    live_kinds: &HashSet<String>,
+) -> Vec<(String, WorkerEnd)> {
+    let mut ended = Vec::new();
+    for w in f.agents().live_sessions() {
+        let Some(kind) = w.parent().and_then(binding_kind) else {
+            continue;
+        };
+        if live_kinds.contains(kind) {
+            continue;
+        }
+        let Ok(id) = runstav::types::Id::new(w.id()) else {
+            continue;
+        };
+        match f.agents().stop(&runner::user(), ById { id }).await {
+            Ok(_) => ended.push((w.id().to_owned(), WorkerEnd::OutsideManagerGone)),
+            Err(e) => tracing::warn!(
+                worker = w.id(),
+                "a worker of a gone manager did not stop: {}",
+                e.message
+            ),
+        }
+    }
+    ended
+}
+
 /// What changed since the last look of the outside manager SID, for its inbox (`read_inbox`): none when it may not use
 /// the manager tools, or when nothing changed. The digest is made now, when it asks: the hub cannot start its turn.
 pub async fn outside_digest(f: &dyn Host, sid: &str) -> Option<String> {

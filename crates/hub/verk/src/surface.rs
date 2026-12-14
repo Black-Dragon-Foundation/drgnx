@@ -340,7 +340,13 @@ impl Surface {
                     why: if self.kind == Kind::Hub {
                         Why::NotServedNow
                     } else {
-                        Why::Tier(None)
+                        // a tool of its own name has the tier its row says (the manager's tools: `full`), or none (hub only)
+                        Why::Tier(
+                            table::TOOL_TABLE
+                                .iter()
+                                .find(|r| r.tool == name && r.op.is_empty())
+                                .and_then(|r| r.tier),
+                        )
                     },
                     use_instead: None,
                     tier: self.tier,
