@@ -1594,6 +1594,19 @@ mod tests {
                 ],
                 &[],
             );
+            // a queued pin no longer holds a pool folder over the quota: it goes alone, the rest stays
+            let (p, short) = plan_pass_noted(&reg, &policy, &pass_at(400 * GB, true), &pins);
+            assert_eq!(
+                plan_ids(&p),
+                ["output:pool/p/private/author/sha256%3Aold/target/o1"]
+            );
+            assert_eq!(short, None);
+            // a user's pin on it holds: nothing goes, and the holder is named
+            let pins = plan_pins(
+                &["jobs/run.1"],
+                &["jobs/x.29", "cache:cargo-home", "artifact:gate:p:k"],
+                &["output:pool/p/private/author/sha256%3Aold/target/o1"],
+            );
             let (p, short) = plan_pass_noted(&reg, &policy, &pass_at(400 * GB, true), &pins);
             assert!(p.is_empty(), "{p:?}");
             let short = short.expect("the shortfall is told");
@@ -1602,7 +1615,7 @@ mod tests {
                 Some(forseti::disk::plan::Holder {
                     id: "output:pool/p/private/author/sha256%3Aold/target/o1".to_string(),
                     bytes: 109 * GB,
-                    by: forseti::disk::plan::HeldBy::QueuedJob,
+                    by: forseti::disk::plan::HeldBy::UserPin,
                 })
             );
             // the pool folder not a pin (dead): it goes first and alone
