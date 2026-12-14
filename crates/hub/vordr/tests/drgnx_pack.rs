@@ -568,6 +568,121 @@ fn drgnx_gate_lists_drgnx_greens_stages() {
     assert_eq!(gate.max_age, [("deny".to_string(), 24 * 3600)]);
 }
 
+/// [D] pure (R1, the user, 2026-12-14: no slot scripts): `ratatoskr update --commit C` builds the hub and the runner
+/// bundles of both Linux architectures with the runners' `install-bundle` stage, whose output folder is what `update
+/// --from` takes. It is no gate stage and no pipeline's: only an update runs it.
+#[test]
+fn drgnx_has_an_install_stage_for_the_update() {
+    let p = pack();
+    let e = p
+        .entry("install-bundle")
+        .expect("the pack has an `install-bundle` stage");
+    assert_eq!(e.outputs, ["install-build/"]);
+    let run = format!("{:?}", p.resolve("install-bundle").unwrap().get("run"));
+    for needle in [
+        "xtask/runner-bundle.sh",
+        "--arch x86_64,aarch64",
+        "--install install-build",
+    ] {
+        assert!(run.contains(needle), "no {needle:?} in {run}");
+    }
+    assert!(
+        !p.gate
+            .as_ref()
+            .is_some_and(|g| g.stages.iter().any(|s| s == "install-bundle"))
+    );
+    assert!(
+        !p.pipelines
+            .iter()
+            .any(|pl| pl.stages.iter().any(|s| s == "install-bundle"))
+    );
+}
+
+/// The path dependencies of the manifest at ROOT/DIR/Cargo.toml (normal and build dependencies, as `cargo build -p`
+/// compiles them), as folders relative to ROOT, and theirs in turn; the workspace's own table names the path of a
+/// `x.workspace = true` entry.
+fn path_closure(
+    b: &saman::Blocking,
+    root: &std::path::Path,
+    dir: &str,
+) -> std::collections::BTreeSet<String> {
+    let read = |d: &str| -> toml_edit::DocumentMut {
+        eitri::fs::read_to_string(b, root.join(d).join("Cargo.toml"))
+            .unwrap_or_else(|e| panic!("{d}/Cargo.toml: {e}"))
+            .parse()
+            .unwrap()
+    };
+    let top = read(".");
+    let mut seen = std::collections::BTreeSet::new();
+    let mut todo = vec![dir.to_string()];
+    while let Some(d) = todo.pop() {
+        if !seen.insert(d.clone()) {
+            continue;
+        }
+        let m = read(&d);
+        for table in ["dependencies", "build-dependencies"] {
+            let Some(t) = m.get(table).and_then(|t| t.as_table_like()) else {
+                continue;
+            };
+            for (name, v) in t.iter() {
+                let own = v.get("path").and_then(|p| p.as_str());
+                let via = v.get("workspace").and_then(|w| w.as_bool()) == Some(true);
+                let path = match (own, via) {
+                    (Some(p), _) => Some(p.to_string()),
+                    (None, true) => top["workspace"]["dependencies"]
+                        .get(name)
+                        .and_then(|w| w.get("path"))
+                        .and_then(|p| p.as_str())
+                        .map(str::to_string),
+                    _ => None,
+                };
+                if let Some(p) = path {
+                    let abs = std::path::Path::new(&d).join(p);
+                    let mut parts: Vec<String> = vec![];
+                    for c in abs.components() {
+                        match c.as_os_str().to_str().unwrap() {
+                            "." => {}
+                            ".." => {
+                                parts.pop();
+                            }
+                            s => parts.push(s.to_string()),
+                        }
+                    }
+                    todo.push(parts.join("/"));
+                }
+            }
+        }
+    }
+    seen
+}
+
+/// [D] pure (R2, the user, 2026-12-14): the `xtask-bin` stage is keyed by what its binary is built from: xtask and every
+/// path crate it depends on (the closure of its manifest), the workspace manifest and lock, and the Rust version. A pass
+/// at one key gives its output to `ratatoskr jobs output WORKTREE xtask-bin`, so an input that is missing here is a stale
+/// binary run by the commit hook.
+#[test]
+fn drgnx_xtask_bin_is_keyed_by_its_whole_dependency_closure() {
+    let p = pack();
+    let e = p.entry("xtask-bin").expect("xtask-bin");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    saman::entry(|b| {
+        let closure = path_closure(b, &root, "xtask");
+        assert!(closure.len() > 3, "the closure is read: {closure:?}");
+        for dir in &closure {
+            let glob = format!("{dir}/**");
+            assert!(
+                e.inputs.iter().any(|i| *i == glob),
+                "xtask depends on {dir}: `inputs` has no {glob:?}: {:?}",
+                e.inputs
+            );
+        }
+        for f in ["Cargo.toml", "Cargo.lock", "test/container/rust-version"] {
+            assert!(e.inputs.iter().any(|i| i == f), "no {f} in {:?}", e.inputs);
+        }
+    })
+    .unwrap();
+}
+
 /// [D] pure: the stages the shell's result cache split per package split per unit here: clippy, build and nextest, with
 /// clippy and build run whole (feature unification) and the shell's ignore list as `key-ignore`
 #[test]

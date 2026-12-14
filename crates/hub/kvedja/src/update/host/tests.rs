@@ -96,6 +96,34 @@ fn a_held_lock_is_a_running_hub_whatever_its_status_says() {
     );
 }
 
+/// [D] (R1, the user, 2026-12-14: no slot scripts) `update --commit C` builds C through the runners: one `jobs check` of the
+/// `install-bundle` stage in the worktree that holds C, written to a folder the product owns (under its state folder), and
+/// the build is the stage's output folder
+#[test]
+fn a_build_is_a_check_of_the_install_stage_into_the_products_folder() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let got = build_check(Path::new("/w/app"), sha, Path::new("/s/"));
+    let out = Path::new("/s/build").join(sha);
+    assert_eq!(
+        got,
+        BuildCheck {
+            args: [
+                "jobs",
+                "check",
+                "/w/app",
+                "tag=install-0123456789ab",
+                "--out",
+                out.to_str().unwrap(),
+                "install-bundle",
+            ]
+            .map(String::from)
+            .to_vec(),
+            built: out.join("install-bundle").join("install-build"),
+            out,
+        }
+    );
+}
+
 /// [D] A commit is asked by worktree when the folder the update runs in holds exactly that commit, unchanged.
 #[test]
 fn a_clean_worktree_at_the_commit_is_found_from_a_subfolder() {

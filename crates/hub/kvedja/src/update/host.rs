@@ -432,6 +432,31 @@ pub fn clean_worktree_at(b: &saman::Blocking, cwd: &Path, commit: &str) -> Optio
     (wanted == head && changed.is_empty()).then(|| PathBuf::from(top))
 }
 
+/// The name of the pack stage that builds the hub and the runner bundle into one folder (`xtask/runner-bundle.sh
+/// --install`): `update --commit C` runs it on the runners.
+pub const BUILD_STAGE: &str = "install-bundle";
+
+/// What the pack stage's check leaves: the folder the stage's `outputs` entry names, as `update --from` takes it.
+pub const BUILD_OUTPUT: &str = "install-build";
+
+/// The `jobs check` that builds COMMIT in the worktree TOP: its arguments, the folder it writes to (the product's own,
+/// under STATE, never the folder the command runs in) and the build folder inside it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BuildCheck {
+    pub args: Vec<String>,
+    pub out: PathBuf,
+    pub built: PathBuf,
+}
+
+/// [`BuildCheck`] of COMMIT in TOP, with the product's state folder STATE.
+pub fn build_check(_top: &Path, _commit: &str, state: &Path) -> BuildCheck {
+    BuildCheck {
+        args: vec![],
+        out: state.to_path_buf(),
+        built: state.to_path_buf(),
+    }
+}
+
 /// `update`: the exit code.
 pub fn run(b: &saman::Blocking, env: &Env, args: &Args) -> i32 {
     let layout = Layout::new(&paths::data_dir(env));

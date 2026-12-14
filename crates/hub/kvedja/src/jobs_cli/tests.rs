@@ -843,6 +843,27 @@ fn bad_args_exit_2() {
     }
 }
 
+/// [D] pure (R2): `jobs output WORKTREE STAGE [--path]` asks the hub for the output folder of the stage's pass at the
+/// tree's key; it takes a worktree and one stage, and nothing else
+#[test]
+fn output_asks_for_a_stages_output_folder() {
+    saman::entry(|b| {
+        let c = p(&["output", "wt", "xtask-bin", "--path"]);
+        assert!(c.is_ok(), "{c:?}");
+        assert_eq!(
+            c.unwrap().request(b, Path::new("/w")),
+            Some((
+                "jobs/output",
+                json!({"worktree": "/w/wt", "stage": "xtask-bin"})
+            ))
+        );
+        assert!(p(&["output", "wt"]).is_err(), "a stage is needed");
+        assert!(p(&["output"]).is_err());
+        assert!(p(&["output", "wt", "a", "b"]).is_err());
+    })
+    .unwrap();
+}
+
 /// [D] pure: a worktree folder and a commit are both asked of the hub; a commit is frozen from the repository
 /// directly, with no worktree made
 #[test]
