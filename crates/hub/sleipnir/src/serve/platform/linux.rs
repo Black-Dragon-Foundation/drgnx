@@ -735,6 +735,10 @@ impl Platform for LinuxPlatform {
         unit::active(b, unit)
     }
 
+    fn unit_state(&self, b: &saman::Blocking, unit: &str) -> super::UnitState {
+        unit::state(b, unit)
+    }
+
     fn kill(&self, b: &saman::Blocking, dir: &Path, id: &str) -> villa::Result<()> {
         if !has_container(b, dir) {
             return Ok(());

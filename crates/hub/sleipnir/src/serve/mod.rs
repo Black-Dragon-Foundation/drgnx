@@ -587,6 +587,8 @@ pub struct Serve<W: Write + 'static> {
     jobserver: JobPool,
     /// The jobs whose IO the runner capped under pressure, and the cap's device (`io.max`).
     io_capped: Vec<JobId>,
+    /// The last failure of a cap, as said: the same one is not said again until a cap succeeds.
+    io_cap_said: Option<String>,
     last_ready: Instant,
     last_ping: Instant,
     last_frame: Instant,
@@ -740,6 +742,7 @@ impl<W: Write + 'static> Serve<W> {
             p12_cores: 0,
             jobserver: JobPool::Closed,
             io_capped: Vec::new(),
+            io_cap_said: None,
             last_ready: now,
             last_ping: now,
             last_frame: now,
@@ -1654,11 +1657,19 @@ impl<W: Write + 'static> Serve<W> {
                         },
                         move |s, _b, done| {
                             match done.and_then(|c| c) {
-                                Ok(()) => annall::eline!(
-                                    "sleipnir serve: IO pressure caps {job} at {mbps:.0} MiB/s"
-                                ),
+                                Ok(()) => {
+                                    s.io_cap_said = None;
+                                    annall::eline!(
+                                        "sleipnir serve: IO pressure caps {job} at {mbps:.0} MiB/s"
+                                    );
+                                }
                                 Err(e) => {
-                                    annall::eline!("sleipnir serve: {e}");
+                                    // a failure that stands is said once, not at every sample
+                                    let text = e.to_string();
+                                    if s.io_cap_said.as_deref() != Some(text.as_str()) {
+                                        annall::eline!("sleipnir serve: {text}");
+                                        s.io_cap_said = Some(text);
+                                    }
                                     s.io_capped.retain(|j| *j != job);
                                 }
                             }

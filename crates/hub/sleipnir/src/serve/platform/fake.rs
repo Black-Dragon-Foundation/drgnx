@@ -71,7 +71,7 @@ pub struct Calls {
 /// The units the fake says are up, shared with the test.
 pub type Up = Shared<BTreeSet<String>>;
 
-/// A gate on some of the fake's calls (`contract`, `reservations`, `launch`, `kill`, `cleanup-pass`): each says its name as it begins,
+/// A gate on some of the fake's calls (`contract`, `reservations`, `launch`, `kill`, `cleanup-pass`, `attempt-ended`): each says its name as it begins,
 /// and the one the gate holds waits until the test lets it through, so a test sees what `serve` does while a call of
 /// the machine is slow.
 pub struct Gate {
@@ -129,6 +129,8 @@ pub struct Fake {
     pub ends: bool,
     /// The memory the fake machine says is available, MiB: a test changes it while `serve` runs.
     pub avail_mib: Shared<u64>,
+    /// Whether a look at an attempt's unit fails now (the tool does not answer): a test changes it while `serve` runs.
+    pub look_fails: Shared<bool>,
 }
 
 impl Fake {
@@ -166,6 +168,7 @@ impl Fake {
             gate: None,
             ends: true,
             avail_mib: Arc::new(Mutex::new(16_384)),
+            look_fails: Shared::default(),
         }
     }
 
@@ -315,8 +318,27 @@ impl Platform for Fake {
         saman::lock(&self.up).insert(unit.clone());
         Ok((unit, 4242))
     }
+    fn attempt_ended(
+        &self,
+        b: &saman::Blocking,
+        _dir: &Path,
+        _spec: &forseti::JobSpec,
+        _attempt: &str,
+    ) -> villa::Result<()> {
+        self.at(b, "attempt-ended");
+        Ok(())
+    }
     fn active(&self, _b: &saman::Blocking, unit: &str) -> bool {
         saman::lock(&self.up).contains(unit)
+    }
+    fn unit_state(&self, b: &saman::Blocking, unit: &str) -> super::UnitState {
+        if *saman::lock(&self.look_fails) {
+            super::UnitState::Unknown
+        } else if self.active(b, unit) {
+            super::UnitState::Up
+        } else {
+            super::UnitState::Down
+        }
     }
     fn kill(&self, b: &saman::Blocking, _dir: &Path, id: &str) -> villa::Result<()> {
         // recorded before the gate hears it: a test that heard the kill reads it in `killed` (said first, a loaded

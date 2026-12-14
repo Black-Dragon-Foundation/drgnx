@@ -83,7 +83,15 @@ impl OwnerBuf {
 /// The removals for OWNER over SEEN, in a fixed order: containers, units, folders, bundles.
 pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
     let ours = |f: &&Found| f.meta.hub_id == owner.hub_id;
-    let running = |f: &&Found| f.state == AttemptState::Running;
+    // An attempt owns its job's slice and containers in every state but an ended one: its result is written, or its unit
+    // is named in its record and gone. A starting attempt (its folder and slice exist, its record names no unit yet or its
+    // unit has just started) is not `Running` for the scan, and is not ended: a cleanup that another job's end runs must
+    // never stop it (install proof of 2026-12-15: two jobs lost their units 40 ms after their start).
+    let alive = |f: &&Found| match f.state {
+        AttemptState::Finished => false,
+        AttemptState::Lost => f.meta.unit.is_none(),
+        AttemptState::Running | AttemptState::Unknown => true,
+    };
     let pfx = format!("{}-", owner.prefix);
     let mut out = vec![];
     // a container (the job's, or its sidecar) is the attempt's while its unit runs: the shared sweep picks those of our
@@ -92,7 +100,7 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
         .folders
         .iter()
         .filter(ours)
-        .filter(running)
+        .filter(alive)
         .map(|f| f.meta.r.job.clone())
         // a job whose slice is gone has no unit left to own its containers: they are orphans (design §5.7)
         .filter(|job| seen.slices.as_ref().is_none_or(|s| s.contains(job)))
@@ -128,8 +136,15 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
         .map(String::as_str)
         .filter(|job| {
             let of_job = |f: &&Found| f.meta.r.job == *job;
+            // a slice that holds an active unit of its job is never stopped, whatever the folders say
+            let unit_prefix = format!("{pfx}{job}-");
+            let unit_up = seen
+                .units
+                .iter()
+                .any(|u| u.active && u.name.starts_with(&unit_prefix));
             seen.folders.iter().filter(of_job).any(|f| ours(&f))
-                && !seen.folders.iter().filter(of_job).any(|f| running(&f))
+                && !seen.folders.iter().filter(of_job).any(|f| alive(&f))
+                && !unit_up
         })
         .collect();
     ended.sort_unstable();
@@ -625,5 +640,77 @@ mod tests {
             live_slices("drgnx-runner", list),
             HashSet::from(["a1".to_string()])
         );
+    }
+
+    /// [D] (install proof of 2026-12-15: two jobs lost their units 40 ms after their start, `Stopping` and `Removed slice`
+    /// in the journal, while another job's end ran the cleanup) An attempt that is starting (its folder and slice exist, its
+    /// record names no unit yet) is not an ended one: its slice is not stopped and its containers are not removed.
+    #[test]
+    fn a_starting_attempt_keeps_its_slice_and_its_containers() {
+        let mut starting = folder("hubA", "s1", AttemptState::Lost, false, 1);
+        starting.meta.unit = None;
+        let seen = Seen {
+            containers: serde_json::json!([
+                ctr("run-s1", Some("hubA")),
+                ctr("run-px-s1", Some("hubA")),
+            ]),
+            folders: vec![
+                starting,
+                folder("hubA", "a2", AttemptState::Finished, true, 10),
+            ],
+            slices: Some(HashSet::from(["s1".to_string(), "a2".to_string()])),
+            ..Seen::default()
+        };
+        // the other job's slice goes; the starting one's slice and containers stay
+        assert_eq!(
+            plan(&A, &seen),
+            vec![Remove::Slice("drgnx-runner-work-a2.slice".into())]
+        );
+    }
+
+    /// [D] A job slice that holds an active unit of its job is never stopped, whatever its folders say.
+    #[test]
+    fn a_slice_with_an_active_unit_is_never_stopped() {
+        let seen = Seen {
+            folders: vec![folder("hubA", "a2", AttemptState::Finished, true, 10)],
+            units: vec![Unit {
+                name: "run-a2-2".into(),
+                active: true,
+            }],
+            slices: Some(HashSet::from(["a2".to_string()])),
+            ..Seen::default()
+        };
+        assert_eq!(plan(&A, &seen), vec![]);
+    }
+
+    /// [D] Over every state an attempt's record can show, with its unit named or not: only an ended attempt (its result
+    /// written, or its unit named and gone) frees its job's slice.
+    #[test]
+    fn only_an_ended_attempt_frees_its_slice() {
+        for state in [
+            AttemptState::Running,
+            AttemptState::Finished,
+            AttemptState::Lost,
+            AttemptState::Unknown,
+        ] {
+            for named in [true, false] {
+                let mut f = folder("hubA", "a1", state, false, 10);
+                if !named {
+                    f.meta.unit = None;
+                }
+                let seen = Seen {
+                    folders: vec![f],
+                    slices: Some(HashSet::from(["a1".to_string()])),
+                    ..Seen::default()
+                };
+                let ended =
+                    state == AttemptState::Finished || (state == AttemptState::Lost && named);
+                assert_eq!(
+                    plan(&A, &seen).contains(&Remove::Slice("drgnx-runner-work-a1.slice".into())),
+                    ended,
+                    "{state:?}, unit named: {named}"
+                );
+            }
+        }
     }
 }

@@ -1796,9 +1796,16 @@ mod tests {
             let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
             assert_eq!(planned, [dead_id.as_str()], "{plan:?}");
             assert_eq!(short, None);
-            // a quota below even the live folder: the live toolchain's warm folder (a pulled image's, while a job names
-            // it) still stays, and the shortfall names it
+            // a quota below even the live folder: over the quota a keep reason no longer holds it (it goes, the least
+            // recently used first); a user's pin on it still does, and the shortfall names it
             pol.quota = Some(1);
+            let (plan, _) = crate::sync::guard::plan_pass_noted(&reg, &pol, &pass, &pins);
+            let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+            assert!(planned.contains(&alive_id.as_str()), "{plan:?}");
+            let pins = forseti::disk::plan::PlanPins {
+                user: pins.queued.clone(),
+                ..Default::default()
+            };
             let (plan, short) = crate::sync::guard::plan_pass_noted(&reg, &pol, &pass, &pins);
             let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
             assert!(!planned.contains(&alive_id.as_str()), "{plan:?}");

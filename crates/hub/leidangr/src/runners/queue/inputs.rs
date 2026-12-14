@@ -944,12 +944,27 @@ impl Queue {
         now: u64,
         out: &mut Vec<Outcome>,
     ) {
+        self.review_held_on(b, st, None, now, out);
+    }
+
+    /// [`Queue::review_held`] for the jobs held on MACHINE only (none: all): a runner's `committed` frame is an event
+    /// that can end the wait of the jobs held there, and they leave `Held` at once, never at the next tick.
+    pub(super) fn review_held_on(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        only: Option<&str>,
+        now: u64,
+        out: &mut Vec<Outcome>,
+    ) {
         let held: Vec<(QJob, String, Vec<String>)> = st
             .store
             .live()
             .into_iter()
             .filter_map(|j| match &j.phase {
-                Phase::Held(Held::Inputs { machine, waits }) => {
+                Phase::Held(Held::Inputs { machine, waits })
+                    if only.is_none_or(|m| m == machine) =>
+                {
                     let (m, w) = (machine.clone(), waits.clone());
                     Some((j, m, w))
                 }

@@ -381,8 +381,12 @@ impl Queue {
                 frame,
             } => {
                 // an artifact's frame is the copies' ([`Queue::artifact_frame`]); the rest are the jobs' and the runner's
+                let committed = matches!(frame, Frame::Committed { .. });
                 if let Some(f) = self.artifact_frame(b, st, &runner, link, frame, now) {
                     self.frame(b, st, &runner, f, now, &mut out);
+                } else if committed {
+                    // the artifact is on that runner now: the jobs held there for their inputs are looked at at once
+                    self.review_held_on(b, st, Some(&runner), now, &mut out);
                 }
             }
         }
@@ -467,6 +471,28 @@ impl Queue {
         if let Some(r) = st.runners.get_mut(name) {
             r.mem_held.clear();
         }
+    }
+
+    /// Runner NAME's `ready` read PSI: the jobs it refused for a pressure over its limit stay held while that figure is
+    /// still over the limit; one that fell under it is offered again. An event of the runner's own sample, never a timer.
+    fn pressure_may_end(st: &mut Core, name: &str, psi: &forseti::Psi) {
+        let Some(r) = st.runners.get_mut(name) else {
+            return;
+        };
+        r.mem_held.retain(|_, why| {
+            let WaitReason::Pressure { what, limit, .. } = why else {
+                return true;
+            };
+            let now = match *what {
+                "memory" => Some(psi.mem_some10),
+                "app memory" => psi.app_mem_some10,
+                "cpu" => Some(psi.cpu_some10),
+                "io" => Some(psi.io_full10),
+                _ => None,
+            };
+            // a reading the runner did not give: no word that it fell
+            now.is_none_or(|v| v >= *limit)
+        });
     }
 
     /// Runner NAME's state changed (a new link, its battery, its switches): what it refused for a reason that does not end
@@ -684,7 +710,12 @@ impl Queue {
                 // it has no room for this job now: the job waits for memory to be freed there (a job's end, a new link),
                 // never for a tick or a loop of offers (proof run 10i: 90 offers in a minute, up to 10 a second)
                 // (its memory ladder stops admissions: the same, until its `room` frame says the stop is over)
-                if let Some(held @ (WaitReason::NoRoom { .. } | WaitReason::LadderStop)) = &reason
+                // (its pressure over a limit: the same, until a `ready` reads the figure under it, or a job ends there)
+                if let Some(
+                    held @ (WaitReason::NoRoom { .. }
+                    | WaitReason::LadderStop
+                    | WaitReason::Pressure { .. }),
+                ) = &reason
                     && current
                     && !is_canary(&job)
                     && let Some(rr) = st.runners.get_mut(runner)
@@ -856,6 +887,7 @@ impl Queue {
                 free_mib,
                 mem_available_mib,
                 free_cpu,
+                psi,
                 slots,
                 images,
                 on_battery,
@@ -864,6 +896,7 @@ impl Queue {
                 others_mib,
                 ..
             } => {
+                Self::pressure_may_end(st, runner, &psi);
                 if st
                     .runners
                     .get(runner)

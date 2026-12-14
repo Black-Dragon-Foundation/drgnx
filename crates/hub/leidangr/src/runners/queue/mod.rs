@@ -694,8 +694,10 @@ struct Remote {
     /// reason: none is offered to it again until that pass ends, which the runner says with its `disk` frame (or a new
     /// link, or an attempt that finished there). Event-driven: no timer retries it.
     disk_held: BTreeMap<String, WaitReason>,
-    /// The jobs it refused for want of memory ([`WaitReason::NoRoom`]), each with its reason: none is offered to it again
-    /// until memory is freed there (an attempt that finished) or its link is new ([`Queue::mem_may_end`]).
+    /// The jobs it refused for want of memory ([`WaitReason::NoRoom`]) or for a pressure over its limit
+    /// ([`WaitReason::Pressure`]), each with its reason: none is offered to it again until memory is freed there (an
+    /// attempt that finished), its link is new ([`Queue::mem_may_end`]), or a `ready` reads the pressure under its limit
+    /// ([`Queue::pressure_may_end`]).
     /// Event-driven: no timer retries it, and no offer loop.
     mem_held: BTreeMap<String, WaitReason>,
     /// The jobs it refused for a reason that does not end by itself ([`Class::Never`]: its light-only mode, a mode, an

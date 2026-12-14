@@ -206,6 +206,17 @@ pub enum ArtifactEnd {
     AlreadyPresent,
 }
 
+/// What a look at an attempt's unit found ([`Platform::unit_state`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitState {
+    /// The unit runs (or starts).
+    Up,
+    /// The machine said the unit is not up.
+    Down,
+    /// The look failed (the tool did not start or did not answer in time): no word of the unit. Never "not up".
+    Unknown,
+}
+
 /// The machine under `serve`. A call may block (a busy machine makes a short call long); none prompts. A platform is
 /// `Send + Sync`: its shared state is behind a lock and each call owns its inputs, so a call can run on a worker thread
 /// while the protocol loop answers the hub (serve frame loop design, items 1 and 2).
@@ -243,6 +254,14 @@ pub trait Platform: Send + Sync {
     ) -> villa::Result<String>;
     /// Whether the attempt running under UNIT is still up.
     fn active(&self, b: &saman::Blocking, unit: &str) -> bool;
+    /// [`Platform::active`] with a look that failed told apart: a platform that cannot fail the look answers as it does.
+    fn unit_state(&self, b: &saman::Blocking, unit: &str) -> UnitState {
+        if self.active(b, unit) {
+            UnitState::Up
+        } else {
+            UnitState::Down
+        }
+    }
     /// Kills job ID's command (its attempt's folder is DIR); job-exec sees it end and writes the verdict the reason
     /// written before names. A job with no container of its own (a host job: an image build) is stopped by job-exec, which
     /// sees the reason at once and stops the job's slice: nothing here.

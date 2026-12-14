@@ -32,6 +32,48 @@ pub enum IoControl {
     None,
 }
 
+/// The name `/sys/class/block` knows for the mount source NODE: NODE itself, or the `dm-N` whose `dm/name` is NODE.
+fn block_name(b: &saman::Blocking, sys: &Sys, node: &str) -> Option<String> {
+    let class = sys.sysfs.join("class/block");
+    if eitri::fs::present(b, class.join(node)) {
+        return Some(node.to_string());
+    }
+    eitri::fs::read_dir(b, &class)
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("dm-"))
+        .find(|n| {
+            // `/sys/class/block/NAME` is a link into the device tree, which a plain read does not follow
+            eitri::fs::canonicalize(b, class.join(n)).is_ok_and(|dir| {
+                eitri::read_string(
+                    b,
+                    std::path::Path::new(&dir.join("dm/name")),
+                    eitri::SMALL_FILE,
+                )
+                .is_ok_and(|name| name.trim() == node)
+            })
+        })
+}
+
+/// The device under NAME: its first `slaves/` entry, again and again (dm-crypt on a partition; a volume of volumes),
+/// else NAME itself.
+fn backing_of(b: &saman::Blocking, sys: &Sys, name: &str) -> String {
+    let mut node = name.to_string();
+    for _ in 0..8 {
+        let slaves = sys.sysfs.join("class/block").join(&node).join("slaves");
+        let first = eitri::fs::read_dir(b, slaves)
+            .ok()
+            .and_then(|mut e| e.find_map(|x| x.ok()))
+            .and_then(|e| e.file_name().into_string().ok());
+        match first {
+            Some(n) => node = n,
+            None => break,
+        }
+    }
+    node
+}
+
 /// The whole disk under the filesystem that holds PATH, from the mount table and sysfs; none when it is not a block
 /// device (tmpfs, a network filesystem).
 pub fn device_of(b: &saman::Blocking, sys: &Sys, path: &Path) -> Option<Device> {
@@ -47,6 +89,9 @@ pub fn device_of(b: &saman::Blocking, sys: &Sys, path: &Path) -> Option<Device> 
         }
     }
     let node = Path::new(best?.1).file_name()?.to_str()?;
+    // a device-mapper volume (`/dev/mapper/luks-…`, dm-crypt, LVM) is no name of `/sys/class/block`: its `dm-N` is found
+    // by `dm/name`, and its backing device by `slaves/`, down to the disk the cap acts on
+    let node = backing_of(b, sys, &block_name(b, sys, node)?);
     let block = sys.sysfs.join("class/block").join(node);
     // a partition's disk is its parent directory; a disk is itself
     let real = eitri::fs::canonicalize(b, &block).ok()?;
@@ -231,6 +276,33 @@ mod tests {
                 None,
                 "a tmpfs is no disk"
             );
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (fixture files) (install proof of 2026-12-15: btrfs on LUKS, "the runner's folder is on no block device"
+    /// every 2 s) A folder on a device-mapper volume (`/dev/mapper/luks-…`) is on the disk under it: the volume's
+    /// `dm-N` is found by its `dm/name`, and its `slaves/` lead to the partition and its disk.
+    #[test]
+    fn a_device_mapper_volume_leads_to_the_disk_under_it() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (sys, cg) = fixture(b, t.path(), "", "none [mq-deadline] bfq\n");
+            let dm = sys.join("devices/virtual/dm-0");
+            eitri::fs::create_dir_all(b, dm.join("dm")).unwrap();
+            eitri::fs::create_dir_all(b, dm.join("slaves")).unwrap();
+            eitri::replace_file(b, std::path::Path::new(&dm.join("dm/name")), b"luks-abc\n")
+                .unwrap();
+            eitri::replace_file(b, std::path::Path::new(&dm.join("slaves/nvme0n1p3")), b"")
+                .unwrap();
+            eitri::fs::symlink(b, &dm, sys.join("class/block/dm-0")).unwrap();
+            let mounts = "36 1 0:31 / / rw - btrfs /dev/mapper/luks-abc rw,ssd\n";
+            let s = Sys {
+                mountinfo: mounts,
+                sysfs: &sys,
+                cgroup: &cg,
+            };
+            assert_eq!(device_of(b, &s, Path::new("/srv/runner")), Some(dev()));
         })
         .unwrap();
     }

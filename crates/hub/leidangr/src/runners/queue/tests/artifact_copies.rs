@@ -1251,3 +1251,30 @@ fn a_consumer_free_to_move_goes_where_its_input_can_be_built() {
     })
     .unwrap();
 }
+
+// [D] pure (install proof of 2026-12-15: the producer's `committed` came at 00:06, the hub released the consumers at
+// 00:15) A consumer held for an input leaves `Held` when the producer runner's `committed` frame is applied: no tick
+// between, and the producer's attempt has not ended.
+#[test]
+fn a_committed_frame_releases_the_consumers_held_for_it_without_a_tick() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            let a = consumer("x1", 'c', "command", Machine::Runner("r1".into()));
+            let v = variant_of(&a, "command");
+            q.submit_on_owner(a, 100);
+            q.tick(100);
+            assert!(held_on(&q, "x1").is_some(), "{:?}", phase(&q, "x1"));
+            // the build's artifact is committed; its attempt has not ended (no `finished`), and no tick runs
+            frame(&q, "r1", committed(P, &key('c'), v, "command"), 105);
+            assert!(
+                held_on(&q, "x1").is_none(),
+                "still held after `committed`: {:?}",
+                phase(&q, "x1")
+            );
+        })
+    })
+    .unwrap();
+}

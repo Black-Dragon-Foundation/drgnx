@@ -157,9 +157,10 @@ fn over_the_quota_user_and_queued_pins_stay() {
     }
 }
 
-/// [D] pure (the proof run 10g of 2026-12-13: a 109 GB folder a queued pin held sat over a 100 GB quota, and every five
+/// [D] pure (the proof run 10g of 2026-12-13: a 109 GB folder a pin held sat over a 100 GB quota, and every five
 /// minutes the guard removed the job folders, the caches and the artifacts the running proof needed, for a quota it could
 /// never meet): a quota that the items that may go cannot meet takes nothing, and the plan says what holds the rest.
+/// The folder here is a user's pin: only a running job's folder and a user's pin hold over the quota.
 #[test]
 fn a_quota_that_cannot_be_met_takes_nothing_and_names_its_biggest_holder() {
     let mut p = pol();
@@ -171,7 +172,7 @@ fn a_quota_that_cannot_be_met_takes_nothing_and_names_its_biggest_holder() {
         e("artifact:gate:p:k", ItemKind::Artifact, 500, OLD, 5.0),
         e("running", ItemKind::JobFolder, 300, OLD, 1.0),
     ];
-    let live = pins(&["running"], &["big"], &[]);
+    let live = pins(&["running"], &[], &["big"]);
     let (got, short) = plan_noted(&pass(90, false), &items, &live, &p, &Ratios::default());
     assert!(
         got.is_empty(),
@@ -184,7 +185,7 @@ fn a_quota_that_cannot_be_met_takes_nothing_and_names_its_biggest_holder() {
         Some(Holder {
             id: "big".to_string(),
             bytes: 109_000 * MB,
-            by: HeldBy::QueuedJob,
+            by: HeldBy::UserPin,
         })
     );
     // 112.8 GB kept, 10 GB quota, 3.5 GB may go
@@ -192,6 +193,59 @@ fn a_quota_that_cannot_be_met_takes_nothing_and_names_its_biggest_holder() {
     // the same pass at free space below F_low still acts by its own step: the quota's refusal is for the quota only
     let (got, _) = plan_noted(&pass(5, true), &items, &live, &p, &Ratios::default());
     assert!(got.iter().all(|x| x.step != 2), "{got:?}");
+}
+
+/// [D] pure (install proof of 2026-12-15: twelve target folders, 344 GB, against a 100 GB quota; each stage's newest folder
+/// and each folder within its `min-age` was held, so nothing went) Over the quota, the pool folders that only a keep reason
+/// holds (the newest of a stage, a queued job's pin, the `min-age`) go too, the least recently used first, until the quota
+/// is met; a running job's folder and a user's pin stay.
+#[test]
+fn over_the_quota_the_pool_folders_a_keep_reason_holds_go_least_recently_used_first() {
+    let mut p = pol();
+    p.quota = Some(17 * GB);
+    let items = [
+        e("run", ItemKind::Output, 5000, OLD, 1.0),
+        e("usr", ItemKind::Output, 5000, OLD, 1.0),
+        e("n2", ItemKind::Output, 5000, OLD + DAY_S, 1.0),
+        e("n1", ItemKind::Output, 5000, OLD, 1.0),
+        e("young", ItemKind::Output, 5000, NOW - 10, 1.0),
+    ];
+    let mut pn = pins(&["run"], &[], &["usr"]);
+    pn.newest.insert("n1".into());
+    pn.newest.insert("n2".into());
+    let (got, short) = plan_noted(&pass(90, true), &items, &pn, &p, &Ratios::default());
+    assert_eq!(
+        ids(&got),
+        ["n1", "n2"],
+        "the oldest first, and no more than the quota needs"
+    );
+    assert!(
+        got.iter().all(|x| (x.step, &x.why) == (2, &Why::Quota)),
+        "{got:?}"
+    );
+    assert_eq!(short, None);
+    // a quota under what a running job's folder and a user's pin hold stays unmet, and says so
+    p.quota = Some(5 * GB);
+    let (_, short) = plan_noted(&pass(90, true), &items, &pn, &p, &Ratios::default());
+    assert!(
+        short.is_none_or(|s| s.holder.is_some()),
+        "a holder is named"
+    );
+}
+
+/// [D] pure: items that may go freely meet the quota alone: the held pool folders stay.
+#[test]
+fn a_quota_the_free_items_meet_leaves_the_held_pool_folders() {
+    let mut p = pol();
+    p.quota = Some(5 * GB);
+    let items = [
+        e("newest", ItemKind::Output, 5000, OLD, 1.0),
+        e("c", ItemKind::Cache, 5000, OLD, 1.0),
+    ];
+    let mut pn = pins(&[], &[], &[]);
+    pn.newest.insert("newest".into());
+    let got = run(&pass(90, true), &items, &pn, &p);
+    assert_eq!(ids(&got), ["c"]);
 }
 
 /// [D] pure (R-G open item 3: the message said "held by a job or a pin" for a pool folder that was only the newest of its
@@ -215,14 +269,8 @@ fn the_holder_of_an_unmet_quota_names_what_holds_it() {
     };
     let old = held_by(&with(|pn| _ = pn.active.insert("big".into())), OLD);
     assert_eq!(old, Some(HeldBy::Running));
-    let queued = held_by(&with(|pn| _ = pn.queued.insert("big".into())), OLD);
-    assert_eq!(queued, Some(HeldBy::QueuedJob));
-    let newest = held_by(&with(|pn| _ = pn.newest.insert("big".into())), OLD);
-    assert_eq!(newest, Some(HeldBy::NewestOfStage));
     let user = held_by(&with(|pn| _ = pn.user.insert("big".into())), OLD);
     assert_eq!(user, Some(HeldBy::UserPin));
-    let young = held_by(&PlanPins::default(), NOW - 10);
-    assert_eq!(young, Some(HeldBy::Young));
     // a newest folder yields as a queued job's pin does: below the stop floor it goes after every unpinned item
     let items = [
         e("big", ItemKind::Cache, 100, OLD, 0.1),

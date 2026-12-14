@@ -164,3 +164,80 @@ fn an_offer_refused_with_a_wait_takes_no_attempt_number() {
     })
     .unwrap();
 }
+
+/// A `ready` of runner R1 at NOW whose CPU pressure reads CPU percent.
+fn ready_cpu(q: &Queue, cpu: f64, now: u64) {
+    let running = q.core(|st| st.attempts.held("r1"));
+    let f = Frame::Ready {
+        free_mib: 8000,
+        mem_available_mib: 7000,
+        free_cpu: 8.0,
+        psi: forseti::Psi {
+            cpu_some10: cpu,
+            ..Default::default()
+        },
+        running,
+        slots: vec![],
+        images: vec![],
+        on_battery: false,
+        sampled_ms: 0,
+        ours_mib: 0,
+        others_mib: 0,
+        frozen: vec![],
+    };
+    frame(q, "r1", f, now);
+}
+
+// [D] pure (install proof of 2026-12-15: 501 offers of one artifact in 3 minutes, each refused for CPU pressure 54 over
+// 40) A refusal for pressure holds the job off the runner while its `ready` frames still read the pressure over the
+// limit, takes no attempt number, and ends when a `ready` reads it under the limit.
+#[test]
+fn a_pressure_refusal_holds_the_job_off_the_runner_until_a_ready_reads_it_under_the_limit() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 100);
+            assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+            let r = current(&q, "x1");
+            let first = r.attempt;
+            frame(
+                &q,
+                "r1",
+                Frame::Refuse {
+                    r,
+                    why: "pressure".into(),
+                    reason: Some(forseti::WaitReason::Pressure {
+                        what: "cpu",
+                        value: 54.29,
+                        limit: 40.0,
+                    }),
+                },
+                101,
+            );
+            for now in 101..106 {
+                ready_cpu(&q, 54.0, now);
+                assert_eq!(
+                    placed(&q, now),
+                    None,
+                    "{now}: no offer while the pressure is over the limit"
+                );
+            }
+            ready_cpu(&q, 12.0, 106);
+            assert_eq!(
+                placed(&q, 106).as_deref(),
+                Some("r1"),
+                "offered again once a `ready` reads the pressure under its limit"
+            );
+            assert_eq!(
+                current(&q, "x1").attempt,
+                first,
+                "the refusal was no attempt"
+            );
+        })
+    })
+    .unwrap();
+}
