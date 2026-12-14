@@ -183,7 +183,6 @@ fn ready_cpu(q: &Queue, cpu: f64, now: u64) {
         sampled_ms: 0,
         ours_mib: 0,
         others_mib: 0,
-        frozen: vec![],
     };
     frame(q, "r1", f, now);
 }
