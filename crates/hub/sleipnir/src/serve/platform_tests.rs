@@ -11,6 +11,8 @@ use forseti::disk::{DiskItem, ItemKind};
 use forseti::safety::Level;
 use std::sync::{Arc, Mutex};
 
+mod load;
+
 /// What `serve` wrote, shared with the test.
 #[derive(Clone, Default)]
 struct Out(Shared<Vec<u8>>);
@@ -1470,6 +1472,7 @@ fn the_platforms_pressure_event_sets_the_ladder() {
                 parser: String::new(),
             },
         );
+        saman::lock(&calls).used_mib = Some(30_000); // above its reserve: only such a job is a victim
         *saman::lock(&pressure) = Some(Level::Danger);
         s.ready(b);
         assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
@@ -1515,6 +1518,7 @@ fn the_ladder_picks_an_attempt_once_while_it_is_on_its_way_out() {
                 parser: String::new(),
             },
         );
+        saman::lock(&calls).used_mib = Some(30_000);
         *saman::lock(&pressure) = Some(Level::Danger);
         s.ready(b);
         assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
