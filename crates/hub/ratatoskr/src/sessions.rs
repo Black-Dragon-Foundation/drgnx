@@ -1401,6 +1401,7 @@ impl Sessions {
         };
         let ctx = Arc::new(crate::search::mcp::SearchCtx {
             root: PathBuf::from(cwd),
+            home: None,
             backend: Arc::new(crate::search::mcp::HubBackend(front)),
         });
         let list = self

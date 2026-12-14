@@ -141,6 +141,7 @@ mod tests {
         let rt = saman::Executor::new(1).unwrap();
         let ctx = SearchCtx {
             root: "/".into(),
+            home: None,
             backend: std::sync::Arc::new(HubBackend(Weak::new())),
         };
         let list = tools();

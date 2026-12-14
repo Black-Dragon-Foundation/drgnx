@@ -4271,7 +4271,14 @@ stdio server that died (anthropics/claude-code#82746), so the bridge outlives th
   `outline`, `map`, `usages`, `commits`, `commit`, `index`, `status`, `why`, `at`, `bases`, `searches`) and asks the hub
   (`Hub::code`, `ToolHub::code`), which runs the search tool of the op (`kvedja::mcp::code_op`, `CODE_OPS`) for the
   folder the caller works in: a linked worktree asks its project's root with itself as the `worktree` (`code_root`).
-  Test: `mcp/one-server-code-ops`.
+  A project nested in that folder (the org folder holds the gitignored repository `drgnx/`) is asked with its main
+  checkout or one of its worktrees as the `worktree` (`SearchCtx::home`, `mcp::view_root`): accepted when the main
+  checkout lies inside the caller's folder and `search/list` names it, asked at each call and never kept. Then `path` and
+  every other op resolve against that worktree. Any other path is refused with the rule: an outside agent reads nothing
+  outside its own folder. The hook's served set (`agents_kit::hook::served`) is the same set, and its refusals name the
+  call with that root as `worktree`. A facade tool (`work`, `memory`) answers a text-only op with structured content
+  `{"text": …}`, as its output schema says (`facade::with_structure`).
+  Tests: `mcp/one-server-code-ops`, `mcp/code-serves-a-nested-project`.
 - **When the hub goes away.** The bridge dials again after 0.1 s, doubling to 5 s between dials, and gives up after
   10 min without a connection (exit 1, "giving up" on stderr). On each reconnect it replays the agent's cached
   `initialize` under an id of its own (the answer is dropped: the agent has one) and `notifications/initialized`,

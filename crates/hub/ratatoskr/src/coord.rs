@@ -610,6 +610,7 @@ impl Hub for ToolHub {
                 return mimir::ToolResult::Err("the hub is starting".into());
             };
             // the index is the project's: a caller in a linked worktree asks the main worktree's root, as that worktree
+            let home = root.clone();
             let (root, worktree) = crate::search::mcp::code_root(root).await;
             let mut args = args;
             // the questions take a `worktree`; the two that list the indexes do not
@@ -619,6 +620,7 @@ impl Hub for ToolHub {
             }
             let ctx = crate::search::mcp::SearchCtx {
                 root,
+                home: Some(home),
                 backend: std::sync::Arc::new(crate::search::mcp::HubBackend(
                     std::sync::Arc::downgrade(&f),
                 )),
