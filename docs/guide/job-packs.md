@@ -43,11 +43,16 @@ refused with this advice. To run only some rows (a requeue after a lost machine)
 (one argv item per row: `{name}` is the row's whole name; with the `junit` parser a row is `classname::name`, and `{class}`
 is the `classname` the report gave it (nextest's binary id) and `{test}` the testcase name, never a split of the row's name;
 a row with no reported class (a test no earlier report listed, named as `STAGE=NAME`) has an empty `{class}` and the
-whole name as `{test}`; the template drops the text it wants left out for such a row with `{?class:TEXT:?}`, which stays
-only when the class is known (`--filterset={?class:binary_id(={class}) & :?}test(={test})` selects `test(=NAME)` alone
-for an unseen test, and `binary_id(=B) & test(=NAME)` for a listed one; a row's name is never split to find a class, so
-name an unseen test by its path inside its binary, as nextest lists it (`dialect::tests::a_row`), never with the binary
-in front);
+whole name as `{test}`; the template drops the text it wants left out for such a row with `{?P:TEXT:?}` (`P` is `class`, `test` or `expr`), which
+stays only when `{P}` is not empty (`--filterset={?class:binary_id(={class}) & :?}test(={test})` selects `test(=NAME)`
+alone for an unseen test, and `binary_id(=B) & test(=NAME)` for a listed one; a row's name is never split to find a
+class, so name an unseen test by its path inside its binary, as nextest lists it (`dialect::tests::a_row`), never with
+the binary in front). A row **names** a test, so it holds letters, digits and `. _ : / + -` only. To select by an
+expression (nextest's filterset: `|`, `&`, `(`, `*`, spaces), write the one row `STAGE=expr:EXPRESSION`: it is one row,
+never split at a comma, and `{expr}` is replaced by the expression whole, as part of one argv item, never read by a
+shell (quote the word for your own shell). Only a template with `{expr}` takes it; the expression is not empty, at most
+1024 bytes, with no control character and no leading `-`. drgnx's nextest stage takes it:
+`nextest=expr:'test(~sched) | package(=forseti)'` runs `--filterset=test(~sched) | package(=forseti)`;
 the tool's own exact-match flag goes in the stage's `run` before the argv item `{rows}`). An `args:` select only fills
 `{rows}` in the command, so it works with any parser, `exit` too (`STAGE=A,B` runs the command with `A` and `B` as its
 rows); a stage with the `exit` parser and no `select` takes no rows. The old `libtest-exact` and `nextest` dialects are refused the same way.
