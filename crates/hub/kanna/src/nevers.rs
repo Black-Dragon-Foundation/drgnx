@@ -466,9 +466,37 @@ mod tests {
         .unwrap();
     }
 
+    /// The voluntary context switches of the thread `host-addrs`, while it is asleep (state `S`); none while it runs or is
+    /// not there yet.
+    #[cfg(target_os = "linux")]
+    fn host_addrs_switches(b: &saman::Blocking) -> Option<u64> {
+        let tasks = eitri::fs::read_dir(b, "/proc/self/task").ok()?;
+        for task in tasks.flatten() {
+            let dir = task.path();
+            let name = eitri::fs::read_to_string(b, dir.join("comm")).ok()?;
+            if name.trim() != "host-addrs" {
+                continue;
+            }
+            let status = eitri::fs::read_to_string(b, dir.join("status")).ok()?;
+            let field = |key: &str| {
+                status
+                    .lines()
+                    .find_map(|l| l.strip_prefix(key))
+                    .map(str::trim)
+            };
+            return match field("State:") {
+                Some(s) if s.starts_with('S') => field("voluntary_ctxt_switches:")?.parse().ok(),
+                _ => None,
+            };
+        }
+        None
+    }
+
     /// The thread that reads the kernel's address announcements ends when the tree's stop asks, at once: a hub restart
     /// waits for the old hub's end, so a stop that waited a poll period (up to 200 ms) made the next hub meet "another
-    /// hub serves here". Five stops, each under 100 ms: a thread that wakes only by a timeout fails most of them.
+    /// hub serves here". A thread that wakes by a timeout wakes again and again with nothing to read: the test counts the
+    /// voluntary context switches of the sleeping thread over 450 ms (the kernel's own count, so a loaded machine cannot
+    /// change it; a wall-time bound on the stop could, and failed at 100.08 ms under load), then stops five times.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_address_thread_ends_at_the_stop_not_at_a_poll_period() {
@@ -479,18 +507,30 @@ mod tests {
                     let tree = Tree::new("test-nevers", Mode::InOrder);
                     let changes = address_changes(b, &tree);
                     assert!(changes.is_some(), "no route socket in this environment");
-                    // the thread is blocked in its wait by now
-                    stund::real::sleep(Duration::from_millis(20)).await;
-                    let began = stund::real::instant();
+                    if round == 0 {
+                        // the thread waits with no timeout: asleep in its `poll`, it wakes no more than a thread that
+                        // is not there, over more than two poll periods of the old code (a period is 200 ms)
+                        let mut asleep = None;
+                        for _ in 0..200 {
+                            asleep = host_addrs_switches(b);
+                            if asleep.is_some() {
+                                break;
+                            }
+                            stund::real::sleep(Duration::from_millis(5)).await;
+                        }
+                        let asleep = asleep.expect("the thread sleeps in its wait");
+                        stund::real::sleep(Duration::from_millis(450)).await;
+                        assert_eq!(
+                            host_addrs_switches(b),
+                            Some(asleep),
+                            "the thread woke with nothing to read: it waits on a period"
+                        );
+                    }
+                    // the stop wakes it by its descriptor and joins it: every owner ends clean, whatever the load
                     let ends = tree.stop(&saman::Cancel::new()).await;
-                    let took = began.elapsed();
                     assert!(
                         ends.iter().all(|(_, e)| e.is_clean()),
                         "round {round}: {ends:?}"
-                    );
-                    assert!(
-                        took < Duration::from_millis(100),
-                        "round {round}: the stop took {took:?}"
                     );
                 }
             });

@@ -1019,9 +1019,15 @@ mod reconnect {
                 restart(b, &rec, r#"{"cmd":"restart","mode":"keep-socket"}"#);
                 until_reconnecting(&mut shell);
                 reconnect_within(&mut shell, 3);
-                collect(&mut shell, 20);
+                // the reader has handled every event of the new connection, the `delete_id` that lets go of the old
+                // generation's ids included: a descriptor freed by one of those events is gone at this point, never
+                // later (a quiet window of real time left one open at a sample under load)
+                sync(b, &shell);
                 if cycle == 5 {
                     at5 = Some((fds(b), tasks(b), rss_kib(b)));
+                }
+                if let Some((fd5, _, _)) = at5 {
+                    assert_eq!(fds(b), fd5, "descriptors at cycle {cycle}");
                 }
             }
             let (fd5, task5, rss5) = at5.unwrap();
