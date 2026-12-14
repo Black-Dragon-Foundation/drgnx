@@ -14,6 +14,7 @@ mod jobs_off;
 mod link_health;
 mod live_facts;
 mod local_child;
+mod local_freeze;
 mod local_runner;
 mod log_copy;
 mod machine_block;

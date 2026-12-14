@@ -121,13 +121,7 @@ impl Queue {
             .filter(|r| !frozen_here.contains(&r.id.0))
             .collect();
         let looked = self.local.ladder(b, &running, st.last_local_start, now);
-        for id in looked.evict {
-            if !t.evict.contains(&id) {
-                t.evict.push(id);
-            }
-        }
-        self.freeze_here(b, st, looked.freeze, now, &mut t.outcomes);
-        self.thaw_here(b, st, looked.reading, now, &mut t.outcomes);
+        self.apply_local_ladder(b, st, looked, now, &mut t);
         // and its disk, every ten minutes: the runner's guard in process, its report into the register
         if now >= st.local_disk_next {
             st.local_disk_next = now + LOCAL_DISK_EVERY_S;

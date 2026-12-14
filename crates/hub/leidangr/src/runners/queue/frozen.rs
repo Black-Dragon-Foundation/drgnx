@@ -6,6 +6,25 @@ use super::*;
 use crate::runners::job::phase::FrozenWhy;
 
 impl Queue {
+    /// What this machine's ladder decided at one look (LOOKED): the jobs to stop go to T's evictions, the jobs it proposes
+    /// to freeze are frozen by the store's writer, and the jobs frozen here go on when its reading is calm.
+    pub(super) fn apply_local_ladder(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        looked: crate::runners::local::LocalLadder,
+        now: u64,
+        t: &mut Ticked,
+    ) {
+        for id in looked.evict {
+            if !t.evict.contains(&id) {
+                t.evict.push(id);
+            }
+        }
+        self.freeze_here(b, st, looked.freeze, now, &mut t.outcomes);
+        self.thaw_here(b, st, looked.reading, now, &mut t.outcomes);
+    }
+
     /// The jobs the store holds frozen on this machine.
     pub(super) fn frozen_here(st: &Core) -> std::collections::BTreeSet<String> {
         st.store
@@ -38,10 +57,9 @@ impl Queue {
             let Some(j) = st.store.get(&id) else {
                 continue;
             };
-            let Some(room) = j.room else {
-                continue;
-            };
-            let deadline = room.since.saturating_add(j.spec.timeout_s);
+            // the box counts from the process's start (the store's `proc.at`), from now when it has none yet
+            let started = j.proc.as_ref().map_or(now, |p| p.at as u64);
+            let deadline = started.saturating_add(j.spec.timeout_s);
             let fx = st.apply(&id, jb::Event::Froze { why, deadline }, now);
             self.carry(b, st, fx, None, now, out);
         }
