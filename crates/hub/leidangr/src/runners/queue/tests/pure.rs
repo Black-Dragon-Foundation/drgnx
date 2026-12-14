@@ -966,10 +966,10 @@ fn a_cycle_is_refused_at_submit() {
     .unwrap();
 }
 
-/// The id of the build that makes `p`'s image artifact of key C (64 times the letter) for an author on MACHINE.
+/// The id of the build that makes `p`'s image artifact of key C (64 times the letter) on MACHINE (an image is `any`).
 fn image_build_on(c: char, machine: &str) -> String {
     let k = c.to_string().repeat(64);
-    artifact_build_id("p", &k, forseti::artifact::Variant::Author, machine)
+    artifact_build_id("p", &k, forseti::artifact::Variant::Any, machine)
 }
 
 /// Consumer ID of project `p` in the tree `/w/tree`, running in the image artifact of key KEY (64 times the

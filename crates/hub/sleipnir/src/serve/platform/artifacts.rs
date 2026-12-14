@@ -1345,6 +1345,8 @@ mod tests {
             let (root, dir_a, src) = folders(b2, t.path());
             let dir_b = t.path().join("job2");
             eitri::fs::create_dir_all(b2, &dir_b).unwrap();
+            // the build's context is made from the tree's keyed files: the recipe's Containerfile must be there
+            eitri::replace_file(b2, &src.join("Containerfile"), b"FROM scratch\n").unwrap();
             let plan = |dir: &Path, c: char, role: Role, id: &str| {
                 let at = Attempt {
                     id,
