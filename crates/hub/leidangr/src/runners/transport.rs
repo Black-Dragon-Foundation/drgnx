@@ -74,6 +74,34 @@ impl std::fmt::Display for LinkError {
 
 impl std::error::Error for LinkError {}
 
+/// Whether the host's text STDERR asks the user for a login to do in a browser, in any tool's words: a page address and a
+/// phrase of authentication (`authenticat…`, `log in`, `login`, `sign in`), and none of ssh's own failures (a refused key
+/// or connection may print a help URL). The banner of Tailscale SSH ("requires an additional check") is one example, kept
+/// as one phrase beside the others.
+fn asks_for_a_login(stderr: &str) -> bool {
+    const SSH_FAILED: [&str; 4] = [
+        "Permission denied",
+        "Connection refused",
+        "Connection closed",
+        "Connection timed out",
+    ];
+    const PHRASES: [&str; 6] = [
+        "authenticat",
+        "log in",
+        "login",
+        "sign in",
+        "additional check",
+        "verify your identity",
+    ];
+    if SSH_FAILED.iter().any(|f| stderr.contains(f)) {
+        return false;
+    }
+    let lower = stderr.to_lowercase();
+    // the check's text without its URL is still a login (a banner printed in two lines, the second lost)
+    lower.contains("additional check")
+        || (lower.contains("https://") && PHRASES.iter().any(|p| lower.contains(p)))
+}
+
 /// The login ssh's error output STDERR asks for, if any.
 pub fn classify_stderr(stderr: &str) -> Option<Login> {
     if stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
@@ -81,10 +109,10 @@ pub fn classify_stderr(stderr: &str) -> Option<Login> {
     {
         return Some(Login::HostKeyChanged);
     }
-    if stderr.contains("Tailscale SSH requires an additional check") {
+    if asks_for_a_login(stderr) {
         let url = stderr
             .split_whitespace()
-            .find(|w| w.starts_with("https://"))
+            .find_map(|w| w.find("https://").map(|at| &w[at..]))
             .map(|w| w.trim_end_matches(['.', ',', ')', '"', '\'']).to_string());
         return Some(Login::Interactive { url });
     }

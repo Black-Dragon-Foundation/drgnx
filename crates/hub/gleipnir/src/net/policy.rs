@@ -45,7 +45,7 @@ pub enum Class {
     Ula,
     /// `169.254/16`, `fe80::/10`: one host:port at a time only.
     LinkLocal,
-    /// `100.64/10` (a tailnet).
+    /// `100.64/10`: the shared address space (RFC 6598) that carrier NAT and many overlay networks use.
     Cgnat,
     /// `127/8`, `::1`.
     Loopback,

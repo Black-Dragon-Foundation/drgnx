@@ -40,7 +40,7 @@ path = "out"
 point = { env = "OUT_DIR" }
 mtime = true
 reuse = "always"
-trim = { unread-days = 3, dirs = ["a"], drop-order = ["b"] }
+trim = { drop-order = ["b"] }
 
 [outputs.flagged]
 path = "flagged"
@@ -236,7 +236,7 @@ fn point_env_flag_and_mount_render_against_a_fake_lease() {
         )
     );
     assert_eq!(out("mounted").reuse, Reuse::Lock(vec!["tool.lock".into()]));
-    assert_eq!(out("out").trim.unread_days, 3);
+    assert_eq!(out("out").trim.drop_order, ["b"]);
 }
 
 #[test]
@@ -491,7 +491,7 @@ fn cargo_and_go_fetch_as_the_spec_says() {
 fn trim_prune_names_the_list_the_key_and_the_folders() {
     let text = |prune: &str| {
         format!(
-            "[outputs.out]\npath = \"out\"\npoint = {{ env = \"OUT_DIR\" }}\ntrim = {{ unread-days = 3, prune = {prune} }}\n"
+            "[outputs.out]\npath = \"out\"\npoint = {{ env = \"OUT_DIR\" }}\ntrim = {{ prune = {prune} }}\n"
         )
     };
     let ok = parse(

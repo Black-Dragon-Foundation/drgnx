@@ -7,7 +7,6 @@ path = ".venv"
 point = { env = "UV_PROJECT_ENVIRONMENT" }
 mtime = false
 reuse = { lock = ["uv.lock", "poetry.lock", "requirements.txt"] }
-trim = { unread-days = 7 }
 
 [caches.uv]
 kind = "packages"

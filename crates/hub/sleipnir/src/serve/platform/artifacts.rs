@@ -720,6 +720,9 @@ fn image_job(
 /// The name of an image build's package cache (a folder of the runner's cache tree).
 const IMAGE_BUILD_CACHE: &str = "image-build";
 
+/// The image build's package cache's budget, GiB: what dnf and mise keep between builds.
+const IMAGE_BUILD_BUDGET_GIB: u64 = 8;
+
 /// The image build's package cache as the register holds it. A cache that has a budget is one its owner sized, which the
 /// disk guard takes after every cheaper kind of item (`forseti::disk::plan`): the guard knows no cache by name.
 fn image_build_cache() -> SuiteCache {
@@ -727,7 +730,7 @@ fn image_build_cache() -> SuiteCache {
         name: IMAGE_BUILD_CACHE.into(),
         inside: BUILD_CACHE_INSIDE.into(),
         sharing: forseti::Sharing::Shared,
-        budget_bytes: None,
+        budget_bytes: Some(IMAGE_BUILD_BUDGET_GIB << 30),
         size_env: None,
     }
 }

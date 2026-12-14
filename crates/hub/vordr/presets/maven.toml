@@ -6,7 +6,6 @@ path = "target"
 point = { mount = true }
 mtime = false
 reuse = "always"
-trim = { unread-days = 7 }
 
 [caches.m2]
 kind = "packages"

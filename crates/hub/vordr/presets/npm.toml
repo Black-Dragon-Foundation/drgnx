@@ -6,7 +6,6 @@ path = "node_modules"
 point = { mount = true }
 mtime = false
 reuse = { lock = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"] }
-trim = { unread-days = 7 }
 
 [caches.npm]
 kind = "packages"

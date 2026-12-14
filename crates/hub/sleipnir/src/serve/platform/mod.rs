@@ -61,8 +61,14 @@ pub enum QuotaReading {
 }
 
 /// [`QuotaReading`] of TEXT.
-pub fn disk_quota_reading(_text: &str) -> QuotaReading {
-    QuotaReading::Unset
+pub fn disk_quota_reading(text: &str) -> QuotaReading {
+    match conf_value(text, "disk", "quota_gb") {
+        None => QuotaReading::Unset,
+        Some(v) => v.parse().map_or_else(
+            |_| QuotaReading::Unreadable(v.to_string()),
+            QuotaReading::Gb,
+        ),
+    }
 }
 
 /// How many instances of one slot family the runner's own `runner.conf` allows: `max_slots = N` under `[slots]`;
@@ -137,6 +143,11 @@ pub fn io_device_mbps(text: &str) -> Option<f64> {
 /// The number KEY is set to under `[SECTION]` of a `runner.conf` (a TOML subset: `key = N` lines under a table header);
 /// anything else is ignored.
 fn conf_number(text: &str, section: &str, key: &str) -> Option<u64> {
+    conf_value(text, section, key)?.parse().ok()
+}
+
+/// What KEY is set to under `[SECTION]` of a `runner.conf`, as written (trimmed); none: no such line.
+fn conf_value<'t>(text: &'t str, section: &str, key: &str) -> Option<&'t str> {
     let header = format!("[{section}]");
     let mut inside = false;
     for line in text.lines().map(str::trim) {
@@ -148,7 +159,7 @@ fn conf_number(text: &str, section: &str, key: &str) -> Option<u64> {
                 .map(str::trim_start)
                 .and_then(|r| r.strip_prefix('='))
         {
-            return v.trim().parse().ok();
+            return Some(v.trim());
         }
     }
     None

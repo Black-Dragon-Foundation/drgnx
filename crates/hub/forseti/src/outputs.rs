@@ -29,12 +29,11 @@ pub enum Reuse {
     Lock(Vec<String>),
 }
 
-/// How a folder is trimmed: files under `dirs` unread for `unread_days` go; over the cap, the `drop_order` entries go
-/// in order.
+/// How a folder is trimmed: over the cap, the `drop_order` entries go in order (a rule with none empties the folder), and
+/// the units a passing job did not use go by `prune`. No age of a file decides: an access time says nothing the
+/// build's own record of what it used does not say better.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrimDecl {
-    pub unread_days: u32,
-    pub dirs: Vec<String>,
     pub drop_order: Vec<String>,
     /// What the job's tool used, for the removal of what it did not ([`PruneDecl`]); none: nothing is removed at its end.
     #[serde(default)]
