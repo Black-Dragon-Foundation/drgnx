@@ -147,6 +147,21 @@ fn a_fresh_read_answers_the_full_text_after_an_unchanged() {
 }
 
 #[test]
+fn a_fresh_read_drops_what_the_client_lost_besides_the_range_it_asked() {
+    let (_d, c) = db();
+    let file: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+    // call 1 sent b.txt, call 2 sent a.txt; the client then says it lost a.txt, so it lost call 2 and what came before
+    ask(&c, &whole("b.txt", 1, 5), &file, false, None);
+    ask(&c, &whole("a.txt", 1, 5), &file, false, None);
+    ask(&c, &whole("a.txt", 1, 5), &file, true, None);
+    let b = ask(&c, &whole("b.txt", 1, 5), &file, false, None);
+    assert!(b.starts_with("1: line 1"), "{b}");
+    // a.txt was sent again by the fresh read (call 3), so it is known
+    let a = ask(&c, &whole("a.txt", 1, 5), &file, false, None);
+    assert!(a.contains("unchanged since call 3"), "{a}");
+}
+
+#[test]
 fn a_read_of_lines_30_80_after_1_50_answers_30_50_unchanged_and_51_80_in_full() {
     let (_d, c) = db();
     let file: String = (1..=100).map(|i| format!("line {i}\n")).collect();
