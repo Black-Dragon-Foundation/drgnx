@@ -142,13 +142,15 @@ pub fn defaults_kind(k: ItemKind) -> KindPolicy {
         _ => 0.0,
     };
     // a version goes by `versions_to_drop` (the running one, newer ones and held ones stay), never by value
-    // a shadow repository and a vector cache are reported only: their owners remove inside them
+    // a shadow repository and a vector cache are reported only: their owners remove inside them; the blob store goes
+    // by the removal event of the artifact copies that hold its files, never by value
     let style = match k {
         ItemKind::StreamLog
         | ItemKind::RecordsBackup
         | ItemKind::StoreBackup
         | ItemKind::ShadowRepo
         | ItemKind::VectorCache
+        | ItemKind::Blobs
         | ItemKind::Version => Style::Never,
         _ => Style::Value,
     };

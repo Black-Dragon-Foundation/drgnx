@@ -658,19 +658,27 @@ impl Register {
     /// by a walk that adds up `st_blocks` and never follows a link (never `du`). Returns how many it sized.
     pub fn measure(&mut self, b: &saman::Blocking, budget: Duration) -> usize {
         let start = stund::now();
-        let mut order: Vec<(u64, String, PathBuf)> = self
+        let mut order: Vec<(u64, String, PathBuf, ItemKind)> = self
             .entries
             .values()
             .filter(|e| !e.rel.as_os_str().is_empty())
-            .map(|e| (e.measured, e.item.id.clone(), e.rel.clone()))
+            .map(|e| (e.measured, e.item.id.clone(), e.rel.clone(), e.item.kind))
             .collect();
         order.sort();
         let mut sized: Vec<(String, u64)> = Vec::new();
-        for (_, id, rel) in order {
+        for (_, id, rel, kind) in order {
             if stund::now().saturating_sub(start) >= budget {
                 break;
             }
-            sized.push((id, blocks_bytes(b, &self.root.join(rel))));
+            let at = self.root.join(rel);
+            // a file of an artifact that the blob store links too is counted under the store, once, whichever item is
+            // walked first
+            let bytes = if kind == ItemKind::Artifact {
+                eitri::tree_blocks_unshared(b, &at, &|| false).map_or(0, |s| s.bytes)
+            } else {
+                blocks_bytes(b, &at)
+            };
+            sized.push((id, bytes));
         }
         let n = sized.len();
         if n == 0 {

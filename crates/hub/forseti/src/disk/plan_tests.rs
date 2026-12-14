@@ -111,6 +111,24 @@ fn below_s_everything_but_active_and_user_pins_goes_never_last() {
     assert!(got[0].score.is_some_and(|s| s > 0.0));
 }
 
+/// [D] pure (runner content store): the blob store is never a candidate, at any step, even below the stop floor: it goes
+/// only by the removal event of the artifact copies that hold its files, and trashing it would free nothing (each blob
+/// is a link of a file of a copy) while the plan counted its bytes as freed.
+#[test]
+fn the_blob_store_is_never_planned_out_even_below_the_stop_floor() {
+    let p = pol();
+    let items = [
+        e("blobs", ItemKind::Blobs, 900, OLD, 0.1),
+        e("c", ItemKind::Cache, 250, OLD, 1.0),
+    ];
+    for avail in [0, 5, 50] {
+        let got = run(&pass(avail, true), &items, &pins(&[], &[], &[]), &p);
+        assert!(!ids(&got).contains(&"blobs"), "{avail} GB free: {got:?}");
+    }
+    let got = run(&pass(0, true), &items, &pins(&[], &[], &[]), &p);
+    assert_eq!(ids(&got), ["c"]);
+}
+
 /// [D] pure (spec §5.3 step 2; placement spec §7.2): over the owner's quota the unpinned items go, lowest value
 /// first; an active item, a user's pin and a queued job's pin stay; the plan stops when what drgnx keeps is back at
 /// the quota.

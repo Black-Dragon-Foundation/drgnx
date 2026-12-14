@@ -10,6 +10,8 @@
 //! - **Register.** Commit adds the artifact to the disk register as an `Artifact` item, id
 //!   [`forseti::artifact::item_id`], owned by the project. The guard keeps it while the hub's pins name it active, and
 //!   evicts it by age or budget otherwise.
+//! - **Blobs.** Commit links each regular file of the artifact to the runner's content store ([`super::blobs`]), so a
+//!   file that two artifacts hold costs its bytes once; the store is one `Blobs` item of the register.
 //! - **Paths.** The project and role are in the folder's name, so two projects' (or a gate's and an author's) builds of
 //!   one key are two folders and two register items. Every word is one path component ([`component`]).
 
@@ -21,7 +23,7 @@ use forseti::artifact::{Variant, item_id};
 use forseti::disk::{DiskItem, ItemKind};
 use forseti::{ArtifactKey, JobTrust};
 
-use super::key_ok;
+use super::{blobs, key_ok};
 use crate::sync::cache::component;
 use crate::sync::register::{Change, Register};
 
@@ -268,6 +270,10 @@ impl PartDir {
         now: u64,
     ) -> villa::Result<PathBuf> {
         readonly(b, &self.part)?;
+        // each file is a link of its blob from here on: a failure leaves the artifact as it is (whole, not shared)
+        if let Err(e) = blobs::share(b, reg.root(), &self.part) {
+            tracing::warn!(error = %e, "the artifact store: the files were not all shared with the blob store");
+        }
         match eitri::rename_dir(
             b,
             std::path::Path::new(&self.part),
@@ -304,6 +310,23 @@ impl PartDir {
                 trust: JobTrust::PrivateKeys,
             },
             &rel,
+        )?;
+        // the blob store is one item for all of its files: sized by its walk, never removed by age or budget
+        reg.add(
+            b,
+            DiskItem {
+                id: blobs::ITEM_ID.to_string(),
+                kind: ItemKind::Blobs,
+                owner: String::new(),
+                machine: String::new(),
+                bytes: 0,
+                last_used: now,
+                created: now,
+                name: None,
+                budget_bytes: None,
+                trust: JobTrust::PrivateKeys,
+            },
+            Path::new(blobs::DIR),
         )?;
         if let Some(c) = self.cost_s {
             reg.transition(b, &id, Change::Cost(c), now)?;
@@ -356,7 +379,7 @@ pub fn content_digest(b: &saman::Blocking, dir: &Path) -> villa::Result<String> 
     Ok(format!("sha256:{}", hex(&h.finalize())))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
