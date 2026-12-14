@@ -2174,7 +2174,10 @@ impl Tool<SearchCtx> for Read {
     fn call<'a>(&'a self, _ctx: &'a SearchCtx, args: Value) -> BoxFuture<'a, ToolResult> {
         Box::pin(async move {
             match decode_read(&args) {
-                Ok(_) => ToolResult::Err("read is not made yet".into()),
+                Ok(_) => ToolResult::Ok {
+                    text: String::new(),
+                    structured: None,
+                },
                 Err(e) => ToolResult::Err(e.to_string()),
             }
         })

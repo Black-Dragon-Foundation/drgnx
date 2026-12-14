@@ -154,7 +154,9 @@ fn a_read_of_lines_30_80_after_1_50_answers_30_50_unchanged_and_51_80_in_full() 
     let second = ask(&c, &whole("a.txt", 30, 80), &file, false, None);
     let lines: Vec<&str> = second.lines().collect();
     assert!(
-        lines[0].starts_with("30-50 unchanged since call 1"),
+        lines
+            .first()
+            .is_some_and(|l| l.starts_with("30-50 unchanged since call 1")),
         "{second}"
     );
     assert_eq!(lines[1], "51: line 51");

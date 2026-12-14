@@ -56,4 +56,6 @@ fn a_text_that_is_no_handle_is_none() {
     ] {
         assert_eq!(Handle::parse(text), None, "{text}");
     }
+    // a well-formed text is a handle
+    assert!(Handle::parse(&sample().fmt()).is_some());
 }

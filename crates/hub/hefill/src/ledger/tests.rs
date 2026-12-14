@@ -60,6 +60,13 @@ fn a_range_of_another_file_or_none_is_new() {
             }]
         );
     }
+    // the same file, with the ledger, is not new
+    let same = judge(&l, "a.rs", 1, 10, &f, 2, 40);
+    assert_eq!(same.len(), 1);
+    assert!(
+        matches!(same[0].kind, Kind::Unchanged { call: 1, .. }),
+        "{same:?}"
+    );
 }
 
 #[test]
