@@ -409,7 +409,7 @@ impl Ctx {
             .outputs
             .iter()
             .filter(|d| d.reuse == forseti::Reuse::Always)
-            .find(|d| pool.busy(b, &outputs::key_of(spec, d, &[])))
+            .find(|d| pool.busy(b, &outputs::key_of(spec, d, &[]), &spec.name))
             .map(|d| d.name.clone())
     }
 

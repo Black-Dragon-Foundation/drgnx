@@ -22,10 +22,9 @@ pub(super) struct ChecksRead {
 pub(super) fn lend_line(n: u32, lend: &Value) -> String {
     let word = |v: &Value| v.as_str().unwrap_or("?").to_string();
     let pick = |p: &str| match p {
-        "stage" => "the folder its stage built in last",
+        "stage" => "the folder of its stage closest to its source",
         "free" => "a folder no stage claimed",
         "new" => "a new folder",
-        "taken" => "another stage's least recently used folder",
         _ => "an unknown rule",
     };
     let text = match lend["outcome"].as_str() {
@@ -43,7 +42,13 @@ pub(super) fn lend_line(n: u32, lend: &Value) -> String {
                             } else {
                                 "cold"
                             },
-                            pick(f["pick"].as_str().unwrap_or(""))
+                            match f["seeded_from"].as_str() {
+                                Some(from) => format!(
+                                    "{}, a copy of {from}",
+                                    pick(f["pick"].as_str().unwrap_or(""))
+                                ),
+                                None => pick(f["pick"].as_str().unwrap_or("")).to_string(),
+                            }
                         )
                     })
                     .collect::<Vec<_>>()

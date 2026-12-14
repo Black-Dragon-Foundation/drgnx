@@ -72,17 +72,14 @@ pub struct PoolSlot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Pick {
-    /// The folder the same stage built in last.
+    /// A folder the same stage built in before: of its free folders, the one whose source differs least from the job's.
     Stage,
     /// No stage's own: a folder that no stage claimed, or one of the same worktree.
     Free,
-    /// A free folder of another stage of the same share (`outputs-share`: stages that build alike, as `build` and
-    /// `nextest` do): its work is warm for this stage, so it comes before a new folder.
-    Share,
-    /// A new folder, because no free one was the stage's or its share's and fewer than `max` exist.
+    /// A new folder of the stage: no free folder of its own, and it holds fewer than `max`. A stage never takes the
+    /// folder of another stage (it would lose its own warm one, and build cold in the other's variants); when a free
+    /// folder of the partition exists, the new one starts as a reflink copy of the closest ([`LentFolder::seeded_from`]).
     New,
-    /// Another stage's folder, the least recently used: every folder is claimed and `max` exist.
-    Taken,
 }
 
 /// A folder borrowed for a job's life; dropping it frees the folder.
@@ -103,6 +100,8 @@ pub struct Lease {
     pub output: String,
     /// A new or empty folder (cold) or one with earlier work in it (warm).
     pub borrow: Borrow,
+    /// For a new folder: the folder it was copied from (`o3`, files cloned); none when it started empty.
+    pub seeded_from: Option<String>,
     dir: PathBuf,
     hold: fs::File,
 }
@@ -285,12 +284,16 @@ fn drop_unread(b: &saman::Blocking, root: &Path, dir: &Path, cutoff: u64) -> vil
     Ok(())
 }
 
-/// The pool of runner folder ROOT: at most `max` folders a partition (`max-folders`), each trimmed above `cap` bytes
-/// (`folder-cap`).
+/// The pool of runner folder ROOT: at most `max` folders a stage in a partition (`max-folders`; a job with no stage:
+/// the partition), each trimmed above `cap` bytes (`folder-cap`).
 pub struct Pool {
     root: PathBuf,
     max: u32,
     cap: u64,
+    /// A new folder is started as a copy of a free one by cloning files only (`false`, the product); a test on a file
+    /// system that cannot clone sets it, so the copy of a few small files is made by bytes.
+    #[cfg(test)]
+    plain_seed: bool,
 }
 
 /// One trim of a pool folder ([`Pool::trim`]): the caller's blocking token B (a trim removes files), the output's
@@ -311,6 +314,8 @@ struct Picked {
     hold: fs::File,
     meta: Meta,
     pick: Pick,
+    /// For a new folder: the free folder it starts as a copy of, held (exclusively) until the copy is made.
+    seed: Option<Box<Picked>>,
 }
 
 impl Pool {
@@ -320,7 +325,33 @@ impl Pool {
             root: root.to_path_buf(),
             max,
             cap: cap_bytes,
+            #[cfg(test)]
+            plain_seed: false,
         })
+    }
+
+    /// Whether a seed copy may copy bytes (a test's seam; the product clones only).
+    fn reflink_only(&self) -> bool {
+        #[cfg(test)]
+        {
+            !self.plain_seed
+        }
+        #[cfg(not(test))]
+        {
+            true
+        }
+    }
+
+    /// How far a folder with META is from a job on TREE: the files of the tree whose blob the folder was built from
+    /// differs (or that it never saw). A folder that built nothing known (a job did not end well) is as far as can be.
+    fn distance(meta: &Meta, tree: &[(String, String)]) -> usize {
+        match &meta.manifest {
+            Some(m) => tree
+                .iter()
+                .filter(|(p, blob)| m.get(p) != Some(blob))
+                .count(),
+            None => usize::MAX,
+        }
     }
 
     fn partition(&self, k: &PoolSlot) -> PathBuf {
@@ -348,8 +379,8 @@ impl Pool {
         b: &saman::Blocking,
         k: &PoolSlot,
         worktree: &str,
-        stage: &str,
-        share: &str,
+        (stage, share): (&str, &str),
+        tree: &[(String, String)],
     ) -> Result<Picked, BorrowError> {
         let part = self.partition(k);
         eitri::fs::create_dir_all(b, &part).map_err(|e| io_err("a partition", e))?;
@@ -358,41 +389,35 @@ impl Pool {
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
         let mut used = BTreeSet::new();
         let mut free: Vec<Picked> = vec![];
+        // the folders the stage holds in this partition, free or held by a job
+        let mut own = 0u32;
         for dir in subdirs(b, &part) {
             let Some(n) = number(&dir) else { continue };
             used.insert(n);
             let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
                 .map_err(|e| io_err("a folder's lock", e))?;
+            let meta = read_meta(b, &dir);
+            if !stage.is_empty() && meta.stage == stage {
+                own += 1;
+            }
             if try_lock(b, &hold, FlockOperation::NonBlockingLockExclusive)
                 .map_err(|e| io_err("a folder's lock", e))?
             {
-                let meta = read_meta(b, &dir);
                 free.push(Picked {
                     n,
                     dir,
                     hold,
                     meta,
                     pick: Pick::Free,
+                    seed: None,
                 });
             }
         }
-        // The stage's own folder first (its newest, the same worktree's before an older one), then a folder no stage
-        // claimed, then a new folder while fewer than `max` exist; only a partition that is full of other stages' folders
-        // lends one of them (the least recently used). A job with no stage takes what it did before: the same worktree's
-        // folder, else the least recently used.
-        let staged = (!stage.is_empty()).then_some(stage);
-        let newest_of = |free: &[Picked], want: &dyn Fn(&Picked) -> bool| {
-            free.iter()
-                .enumerate()
-                .filter(|(_, f)| want(f))
-                .max_by_key(|(_, f)| {
-                    (
-                        !worktree.is_empty() && f.meta.worktree == worktree,
-                        f.meta.seq,
-                    )
-                })
-                .map(|(i, _)| i)
-        };
+        // A job of a stage takes the folder of the stage whose source is closest to its own (then the same worktree's,
+        // then the newest), else a folder no stage claimed, else a new folder while the stage holds fewer than `max`:
+        // never the folder of another stage, which that stage would then build cold in, and the other stage with it.
+        // A new folder starts as a copy of the closest free folder of the partition. A job with no stage takes what it
+        // did before: the same worktree's folder, else the least recently used, a new one while the partition has room.
         let oldest_of = |free: &[Picked], want: &dyn Fn(&Picked) -> bool| {
             free.iter()
                 .enumerate()
@@ -400,32 +425,34 @@ impl Pool {
                 .min_by_key(|(_, f)| f.meta.seq)
                 .map(|(i, _)| i)
         };
-        let room = (used.len() as u32) < self.max;
-        let chosen = match staged {
-            Some(s) => newest_of(&free, &|f| f.meta.stage == s)
+        let closest_of = |free: &[Picked], want: &dyn Fn(&Picked) -> bool| {
+            free.iter()
+                .enumerate()
+                .filter(|(_, f)| want(f))
+                .min_by_key(|(_, f)| {
+                    (
+                        Self::distance(&f.meta, tree),
+                        !(!worktree.is_empty() && f.meta.worktree == worktree),
+                        std::cmp::Reverse(f.meta.seq),
+                    )
+                })
+                .map(|(i, _)| i)
+        };
+        let staged = !stage.is_empty();
+        let room = if staged {
+            own < self.max
+        } else {
+            (used.len() as u32) < self.max
+        };
+        let chosen = if staged {
+            closest_of(&free, &|f| f.meta.stage == stage)
                 .map(|i| (i, Pick::Stage))
                 .or_else(|| oldest_of(&free, &|f| f.meta.stage.is_empty()).map(|i| (i, Pick::Free)))
-                // a folder of another stage that builds alike is warm for this one: it comes before a cold folder (the
-                // proof run of 2026-12-13: `nextest` made a new folder and compiled cold while `build`'s sat free)
-                .or_else(|| {
-                    // (a stage that names no share shares with none)
-                    newest_of(&free, &|f| {
-                        !share.is_empty() && f.meta.share == share && !f.meta.stage.is_empty()
-                    })
-                    .map(|i| (i, Pick::Share))
-                })
-                .or_else(|| {
-                    if room {
-                        None
-                    } else {
-                        oldest_of(&free, &|_| true).map(|i| (i, Pick::Taken))
-                    }
-                }),
-            None => free
-                .iter()
+        } else {
+            free.iter()
                 .position(|f| !worktree.is_empty() && f.meta.worktree == worktree)
                 .or_else(|| oldest_of(&free, &|_| true))
-                .map(|i| (i, Pick::Free)),
+                .map(|i| (i, Pick::Free))
         };
         if let Some((i, pick)) = chosen {
             let mut p = free.swap_remove(i);
@@ -439,6 +466,11 @@ impl Pool {
                 output: k.output.clone(),
             }));
         }
+        // the folder to copy: the stage's own is gone or held, so the closest of the same share, else of any stage; a
+        // stage that names no share shares with none. Only a free folder: a job writes in a held one.
+        let seed = closest_of(&free, &|f| !share.is_empty() && f.meta.share == share)
+            .or_else(|| closest_of(&free, &|_| true))
+            .map(|i| Box::new(free.swap_remove(i)));
         let n = (1..).find(|n| !used.contains(n)).unwrap_or(1);
         let dir = part.join(format!("o{n}"));
         eitri::fs::create_dir_all(b, dir.join("data")).map_err(|e| io_err("a new folder", e))?;
@@ -451,11 +483,40 @@ impl Pool {
             hold,
             meta: Meta::default(),
             pick: Pick::New,
+            seed,
         })
     }
 
-    /// Whether every folder of K's partition is held and no new one may be made: a job that borrows there waits.
-    pub fn busy(&self, b: &saman::Blocking, k: &PoolSlot) -> bool {
+    /// New folder P starts as a copy of its seed's `data` (files cloned, file times kept), and takes its record of the
+    /// source it was built from: then the borrow touches only the files that differ. The folder it was copied from
+    /// (`o3`); none when nothing was copied (no seed, or the file system cannot clone) and the folder is left empty. The
+    /// seed's lock is let go.
+    fn seed_from(
+        &self,
+        b: &saman::Blocking,
+        p: &mut Picked,
+    ) -> Result<Option<String>, BorrowError> {
+        let Some(from) = p.seed.take() else {
+            return Ok(None);
+        };
+        let (src, dst) = (from.dir.join("data"), p.dir.join("data"));
+        if crate::sync::slot::clone_tree(b, &src, &dst, self.reflink_only()).is_err() {
+            // what was made is removed: an empty folder, as before
+            eitri::fs::remove_dir_all(b, &dst).map_err(|e| io_err("a failed copy", e))?;
+            eitri::fs::create_dir_all(b, &dst).map_err(|e| io_err("a new folder", e))?;
+            return Ok(None);
+        }
+        p.meta.manifest = from.meta.manifest.clone();
+        p.meta.trim = from.meta.trim.clone();
+        p.meta.share = from.meta.share.clone();
+        p.meta.worktree = from.meta.worktree.clone();
+        Ok(Some(format!("o{}", from.n)))
+    }
+
+    /// Whether a job of STAGE (none: no stage) borrowing in K's partition would wait: every folder it could take is held
+    /// and it may not make a new one. A stage may take a free folder of its own or one no stage claimed, and make a new
+    /// folder while it holds fewer than `max`; a job with no stage counts the whole partition.
+    pub fn busy(&self, b: &saman::Blocking, k: &PoolSlot, stage: &str) -> bool {
         let part = self.partition(k);
         let Ok(gate) = eitri::open_lock(b, std::path::Path::new(&part.join("lock")), 0o600) else {
             return false;
@@ -466,19 +527,28 @@ impl Pool {
         let folders = subdirs(b, &part)
             .into_iter()
             .filter(|d| number(d).is_some());
-        let mut n = 0u32;
+        let (mut n, mut own) = (0u32, 0u32);
         for dir in folders {
             n += 1;
+            let claimed_by = read_meta(b, &dir).stage;
+            let mine = !stage.is_empty() && claimed_by == stage;
+            if mine {
+                own += 1;
+            }
             let free = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
                 .ok()
                 .is_some_and(|h| {
                     try_lock(b, &h, FlockOperation::NonBlockingLockExclusive).unwrap_or(true)
                 });
-            if free {
+            if free && (stage.is_empty() || mine || claimed_by.is_empty()) {
                 return false;
             }
         }
-        n >= self.max
+        if stage.is_empty() {
+            n >= self.max
+        } else {
+            own >= self.max
+        }
     }
 
     /// A folder for output K, which DECL declares, of the job on worktree WORKTREE whose source SRC holds TREE (path
@@ -513,12 +583,14 @@ impl Pool {
         order.sort_by(|a, b| a.0.output.cmp(&b.0.output));
         let mut picked = vec![];
         for (k, d) in order {
-            picked.push((k, d, self.select(b2, k, worktree, stage, share)?));
+            picked.push((k, d, self.select(b2, k, worktree, (stage, share), tree)?));
         }
         let now = epoch_s();
         let mut reg = Register::open(b2, &self.root)?;
         let mut leases = vec![];
-        for (k, d, p) in picked {
+        for (k, d, mut p) in picked {
+            // a new folder starts as a copy of the closest free one: its record of the source comes with the files
+            let seeded_from = self.seed_from(b2, &mut p)?;
             let data = p.dir.join("data");
             let has_files = eitri::fs::read_dir(b2, &data).is_ok_and(|mut r| r.next().is_some());
             if has_files {
@@ -575,6 +647,7 @@ impl Pool {
                 } else {
                     Borrow::Cold
                 },
+                seeded_from,
                 dir: p.dir,
                 hold: p.hold,
             });
@@ -1006,6 +1079,9 @@ pub struct LentFolder {
     pub warm: bool,
     /// Which rule chose it.
     pub pick: Pick,
+    /// A new folder started as a copy of this one (`o3`); none: it started empty, or it is not new.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seeded_from: Option<String>,
 }
 
 /// What the runner did for an attempt's outputs: its fact, kept in the attempt's folder (`lend.json`) and returned in its
@@ -1029,6 +1105,7 @@ impl Lend {
                     folder: format!("o{}", l.n),
                     warm: l.borrow == Borrow::Warm,
                     pick: l.pick,
+                    seeded_from: l.seeded_from.clone(),
                 })
                 .collect(),
         }
@@ -1259,14 +1336,16 @@ mod tests {
         l
     }
 
-    // [D] (the proof run of 2026-12-13: `nextest` made a new folder and compiled cold while `build`'s warm one sat free)
-    // A stage with no folder takes a free folder of another stage of its share before a new one; a folder of another
-    // share (`clippy`'s metadata) is never taken while a new one may be made.
+    // [D] (the user, 2026-12-14: the jobs of the last day took another stage's folder in 60 of 140 borrows, and built cold
+    // in it: `build` 7 of 16, `conformance` 7 of 8) A stage with no folder of its own gets a new folder that starts as a
+    // copy of the closest free one (the one of its share first), and never the folder of another stage: that stage keeps
+    // its warm folder.
     #[test]
-    fn a_stage_takes_a_free_folder_of_its_share_before_a_new_one() {
+    fn a_stage_without_a_folder_gets_a_copy_of_the_closest_one_never_the_folder_of_another_stage() {
         saman::entry(|b| {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(b, root.path(), 4);
+            p.plain_seed = true;
             let k = key(Role::Author, None);
             let clippy = staged(b, &mut p, &k, "w", "clippy");
             let build = staged(b, &mut p, &k, "w", "build");
@@ -1274,16 +1353,146 @@ mod tests {
             done(b, &mut p, clippy, "w");
             done(b, &mut p, build, "w");
             let nextest = staged(b, &mut p, &k, "w", "nextest");
+            assert_eq!(nextest.pick, Pick::New);
+            assert_ne!(nextest.n, bn, "not build's folder");
+            assert_ne!(nextest.n, cn, "not clippy's");
             assert_eq!(
-                nextest.n, bn,
-                "build's folder, not a new one and not clippy's"
+                nextest.seeded_from,
+                Some(format!("o{bn}")),
+                "a copy of the folder of its share"
             );
-            assert_ne!(nextest.n, cn);
-            assert_eq!(nextest.pick, Pick::Share);
             assert_eq!(nextest.borrow, Borrow::Warm);
-            // build's folder is held now: the next stage of the share finds none free and makes a new folder
-            let doctest = staged(b, &mut p, &k, "w", "doctest");
-            assert_eq!(doctest.pick, Pick::New);
+            assert!(
+                eitri::fs::present(b, nextest.path.join("built")),
+                "what build built is in the copy"
+            );
+            // build's folder is still build's
+            let again = staged(b, &mut p, &k, "w", "build");
+            assert_eq!(again.n, bn);
+            assert_eq!(again.pick, Pick::Stage);
+        })
+        .unwrap();
+    }
+
+    // [D] A stage holds at most `max` folders (the jobs of one stage that run together); the folders of other stages do
+    // not count, and no stage takes one of them.
+    #[test]
+    fn a_stage_holds_at_most_max_folders_and_the_others_do_not_count() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 2);
+            let k = key(Role::Author, None);
+            let a = staged(b, &mut p, &k, "w1", "build");
+            let c = staged(b, &mut p, &k, "w2", "build");
+            assert!(p.busy(b, &k, "build"), "build holds two of two");
+            assert!(!p.busy(b, &k, "xtask"), "xtask holds none");
+            let (src, tree) = source(b, &[("a.rs", "1")]);
+            let third = p
+                .borrow_all(
+                    b,
+                    &[(k.clone(), target())],
+                    src.path(),
+                    ("w3", "build", ""),
+                    &tree,
+                )
+                .unwrap_err();
+            assert_eq!(Private::of(&third), Private::Busy);
+            let x = staged(b, &mut p, &k, "w3", "xtask");
+            assert_eq!(x.pick, Pick::New, "past two folders in the partition");
+            assert!(x.n > 2);
+            drop((a, c));
+        })
+        .unwrap();
+    }
+
+    // [D] Of a stage's free folders the one built from the source closest to the job's is taken, though another is
+    // newer or the same worktree's: cargo rebuilds the files that differ, so the closest one rebuilds the least.
+    #[test]
+    fn the_folder_closest_to_the_jobs_source_comes_first() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 3);
+            let k = key(Role::Author, None);
+            let files = |a: &'static str, bb: &'static str, c: &'static str| {
+                source(b, &[("a.rs", a), ("b.rs", bb), ("c.rs", c)])
+            };
+            let ((s1, far), (s2, mid), (s3, near)) = (
+                files("x", "x", "x"),
+                files("1", "1", "x"),
+                files("1", "1", "1"),
+            );
+            let borrow = |p: &mut Pool, wt: &str, src: &Path, tree: &[(String, String)]| {
+                p.borrow_all(b, &[(k.clone(), target())], src, (wt, "build", ""), tree)
+                    .unwrap()
+                    .remove(0)
+            };
+            let l_near = borrow(&mut p, "w", s3.path(), &near);
+            let l_mid = borrow(&mut p, "w", s2.path(), &mid);
+            let l_far = borrow(&mut p, "w", s1.path(), &far);
+            let near_n = l_near.n;
+            // released: the near one first, the far one last (the newest, and the same worktree's)
+            p.release(b, l_near, "w2", &near).unwrap();
+            p.release(b, l_mid, "w3", &mid).unwrap();
+            p.release(b, l_far, "w", &far).unwrap();
+            let l = borrow(&mut p, "w", s3.path(), &near);
+            assert_eq!(l.n, near_n, "the folder built from this source");
+            assert_eq!(l.pick, Pick::Stage);
+            assert_eq!(l.touched, 0, "nothing differs from what it was built from");
+        })
+        .unwrap();
+    }
+
+    // [D] A new folder starts as a copy of a free one: its files (with their times) and its record of the source they were
+    // built from, so the borrow touches only the files that differ, and cargo's fingerprints decide what builds again.
+    // The copy is the folder `jobs why` names.
+    #[test]
+    fn a_new_folder_keeps_the_times_and_the_source_record_of_the_folder_it_copies() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 4);
+            p.plain_seed = true;
+            let k = key(Role::Author, None);
+            let build = staged(b, &mut p, &k, "w", "build");
+            let (bn, built) = (build.n, build.path.join("built"));
+            set_times(&built, 5000);
+            done(b, &mut p, build, "w");
+            // the same source: nothing is touched
+            let (src, tree) = source(b, &[("a.rs", "1")]);
+            let same = p
+                .borrow_all(
+                    b,
+                    &[(k.clone(), target())],
+                    src.path(),
+                    ("w", "clippy", ""),
+                    &tree,
+                )
+                .unwrap()
+                .remove(0);
+            assert_eq!(same.seeded_from, Some(format!("o{bn}")));
+            assert_eq!(same.touched, 0);
+            assert_eq!(
+                mtime(b, &same.path.join("built")),
+                5000,
+                "the file time is kept"
+            );
+            // a source with one file that differs: one file is touched
+            let (src2, tree2) = source(b, &[("a.rs", "2")]);
+            let other = p
+                .borrow_all(
+                    b,
+                    &[(k.clone(), target())],
+                    src2.path(),
+                    ("w", "xtask", ""),
+                    &tree2,
+                )
+                .unwrap()
+                .remove(0);
+            assert_eq!(other.touched, 1);
+            // the folder copied is as it was
+            assert!(
+                eitri::fs::present(b, &built),
+                "the folder copied keeps its files"
+            );
         })
         .unwrap();
     }
@@ -1335,26 +1544,29 @@ mod tests {
             let build = staged(b, &mut p, &k, "w", "build");
             assert_ne!(build.n, cn, "clippy's folder is clippy's");
             assert_eq!(build.pick, Pick::New);
-            assert_eq!(build.borrow, Borrow::Cold);
         })
         .unwrap();
     }
 
-    // [D] Past `max`, a stage with no folder takes another stage's least recently used one, and the fact says so.
+    // [D] The partition's `max` is not a limit on the stages: with two folders of two other stages, a third stage gets a
+    // folder of its own, and the two stay as they were.
     #[test]
-    fn a_full_partition_lends_the_least_recently_used_folder_of_another_stage() {
+    fn a_full_partition_gives_a_third_stage_a_folder_of_its_own() {
         saman::entry(|b| {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(b, root.path(), 2);
             let k = key(Role::Author, None);
             let clippy = staged(b, &mut p, &k, "w", "clippy");
             let build = staged(b, &mut p, &k, "w", "build");
-            let cn = clippy.n;
+            let (cn, bn) = (clippy.n, build.n);
             done(b, &mut p, clippy, "w");
             done(b, &mut p, build, "w");
             let xtask = staged(b, &mut p, &k, "w", "xtask");
-            assert_eq!(xtask.n, cn, "the least recently used");
-            assert_eq!(xtask.pick, Pick::Taken);
+            assert_eq!(xtask.pick, Pick::New);
+            assert!(xtask.n != cn && xtask.n != bn);
+            done(b, &mut p, xtask, "w");
+            assert_eq!(staged(b, &mut p, &k, "w", "clippy").n, cn);
+            assert_eq!(staged(b, &mut p, &k, "w", "build").n, bn);
         })
         .unwrap();
     }
@@ -1401,16 +1613,17 @@ mod tests {
                     folder: "o1".into(),
                     warm: false,
                     pick: Pick::New,
+                    seeded_from: None,
                 }]
             );
-            // every folder is held: the borrow is busy, and that is the typed reason
+            // every folder of the stage is held and it may hold one: the borrow is busy, and that is the typed reason
             let (src, tree) = source(b, &[("a.rs", "1")]);
             let busy = p
                 .borrow_all(
                     b,
                     &[(k.clone(), target())],
                     src.path(),
-                    ("w", "xtask", ""),
+                    ("w", "build", ""),
                     &tree,
                 )
                 .unwrap_err();
@@ -2168,13 +2381,13 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(b2, root.path(), 2);
             let k = key(Role::Author, None);
-            assert!(!p.busy(b2, &k), "nothing made yet: a new folder may be");
+            assert!(!p.busy(b2, &k, ""), "nothing made yet: a new folder may be");
             let a = lease(b2, &mut p, &k, "w1");
-            assert!(!p.busy(b2, &k), "one of two held");
+            assert!(!p.busy(b2, &k, ""), "one of two held");
             let b = lease(b2, &mut p, &k, "w2");
-            assert!(p.busy(b2, &k), "both held, none may be added");
+            assert!(p.busy(b2, &k, ""), "both held, none may be added");
             drop(a);
-            assert!(!p.busy(b2, &k), "one is free again");
+            assert!(!p.busy(b2, &k, ""), "one is free again");
             drop(b);
         })
         .unwrap();

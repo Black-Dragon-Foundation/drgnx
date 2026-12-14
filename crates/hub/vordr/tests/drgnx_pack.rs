@@ -695,6 +695,57 @@ fn drgnx_xtask_bin_is_keyed_by_its_whole_dependency_closure() {
     .unwrap();
 }
 
+/// [D] pure (the user, 2026-12-14: "the job runs are taking too long just because of cache hit issues"): the stages that
+/// build the workspace in the dev profile build ONE variant of each crate: the same debug setting, the same incremental
+/// setting, the same cargo features and the fingerprint log that tells why a unit was dirty. Two variants of a crate in one
+/// folder are two builds, and two compiler-cache keys for one compile (conformance hit 49 % of its compiles, build 86 %).
+#[test]
+fn drgnx_dev_stages_build_one_variant_of_each_crate() {
+    let p = pack();
+    for name in [
+        "clippy",
+        "build",
+        "check",
+        "nextest",
+        "doctest",
+        "conformance",
+        "xtask",
+    ] {
+        let r = p.resolve(name).unwrap();
+        let env = format!("{:?}", r.get("env"));
+        let run = format!("{:?}", r.get("run"));
+        for want in [
+            "CARGO_PROFILE_DEV_DEBUG",
+            "line-tables-only",
+            "CARGO_INCREMENTAL",
+        ] {
+            assert!(env.contains(want), "{name}: no {want} in env {env}");
+        }
+        // the stages that compile say why a unit was dirty (the stages that run tests do not: a test that runs cargo reads
+        // its output)
+        if !["nextest", "xtask"].contains(&name) {
+            assert!(
+                env.contains("CARGO_LOG")
+                    && env.contains("cargo::core::compiler::fingerprint=info"),
+                "{name}: no fingerprint log in env {env}"
+            );
+        }
+        // every `--features` of a stage that has one is the same
+        for (i, _) in run.match_indices("--features") {
+            let after = &run[i + "--features".len()..];
+            assert!(
+                after
+                    .trim_start_matches(['"', ',', ' ', '\\'])
+                    .starts_with("ratatoskr/test-hooks,ferja/test-hooks"),
+                "{name}: features differ: {run}"
+            );
+        }
+    }
+    // conformance builds with features: it names the same ones as the others
+    let run = format!("{:?}", p.resolve("conformance").unwrap().get("run"));
+    assert!(run.contains("ferja/test-hooks"), "conformance: {run}");
+}
+
 /// [D] pure: the stages the shell's result cache split per package split per unit here: clippy, build and nextest, with
 /// clippy and build run whole (feature unification) and the shell's ignore list as `key-ignore`
 #[test]
