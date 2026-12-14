@@ -8585,7 +8585,6 @@
             "description": "The CLI that wrote a session.",
             "enum": [
               "claude",
-              "gemini",
               "codex"
             ],
             "type": "string"
@@ -8614,7 +8613,6 @@
             "description": "The CLI that wrote a session.",
             "enum": [
               "claude",
-              "gemini",
               "codex"
             ],
             "type": "string"
@@ -8755,7 +8753,6 @@
             "description": "The CLI that wrote a session.",
             "enum": [
               "claude",
-              "gemini",
               "codex"
             ],
             "type": "string"
@@ -8886,7 +8883,6 @@
             "description": "The CLI that wrote a session.",
             "enum": [
               "claude",
-              "gemini",
               "codex"
             ],
             "type": "string"
@@ -9012,7 +9008,6 @@
             "description": "The CLI that wrote a session.",
             "enum": [
               "claude",
-              "gemini",
               "codex"
             ],
             "type": "string"
