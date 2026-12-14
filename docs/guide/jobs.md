@@ -211,9 +211,9 @@ ratatoskr jobs records prune
 `green` asks whether every unit of every stage in the project file's `[gate]` has a [pass record](job-packs.md#pass-records)
 at that tree, each within its `max-age`. It prints `MISSING stage unit` for each that does not and exits 0 (green), 1
 (something is missing) or 2 (it could not ask: no hub, no project file, no `[gate]`, or the tree's keys could not be
-built, for instance because no check of the gate has run at this tree yet: run the check). A stage that was never
-recorded is never assumed green. Give a worktree. `--run` runs only the stages with a missing record (a cached
-check). Green reads the same overlay as a check does (the `runners.jobs-overlay` setting), so it asks for the keys the
+built). A stage that was never recorded is never assumed green: if no gate check listed its units at this tree yet (a
+new tree), green prints `MISSING stage` for the whole stage and exits 1. Give a worktree. `--run` runs only the stages
+with a missing record (a cached check), the stages missing whole too. Green reads the same overlay as a check does (the `runners.jobs-overlay` setting), so it asks for the keys the
 check wrote; a gate's check keeps its records to the gate's `max-age` as well, so a stage green finds too old runs again
 instead of being skipped on the record green will not take. A stage with `key-paths` (conformance's groups) is asked for
 its whole-tree record, which a green full run writes along with every unit's; an edit to one group's scenarios leaves
