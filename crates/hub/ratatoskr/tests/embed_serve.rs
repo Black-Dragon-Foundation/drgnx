@@ -380,20 +380,19 @@ fn token_never_in_logs() {
     .unwrap()
 }
 
-/// Pure (D). Plain HTTP only on loopback or a Tailscale address; `start` refuses it elsewhere before binding.
+/// Pure (D). Plain HTTP only on loopback (the link is trusted by its pinned certificate or an SSH forward, never by an
+/// address range); `start` refuses it elsewhere before binding and names the fix.
 #[test]
 fn plain_http_refused_on_a_public_address() {
     saman::block_on_current(async move {
-        // plain HTTP only where the address says the traffic is encrypted or local (item 8 of the runners' hardening is
-        // open: the design of the vector server's link, a forward or the address ranges, waits for the manager)
         for (ip, ok) in [
             ("127.0.0.1", true),
             ("127.1.2.3", true),
             ("::1", true),
             ("::ffff:127.0.0.1", true),
-            ("100.64.0.1", true),
-            ("100.127.255.254", true),
-            ("fd7a:115c:a1e0::5", true),
+            ("100.64.0.1", false),
+            ("100.127.255.254", false),
+            ("fd7a:115c:a1e0::5", false),
             ("100.128.0.1", false),
             ("100.63.255.255", false),
             ("192.168.1.10", false),
@@ -421,7 +420,16 @@ fn plain_http_refused_on_a_public_address() {
         )
         .await;
         let err = refused.err().expect("plain on 0.0.0.0 is refused");
-        assert!(err.to_string().contains("plain"), "{err}");
+        let text = err.to_string();
+        assert!(text.contains("plain"), "{err}");
+        assert!(
+            text.contains("HTTPS") && text.contains("SSH forward"),
+            "the refusal names the fix: {err}"
+        );
+        assert!(
+            !text.to_lowercase().contains("tailscale"),
+            "the refusal names one tool's network: {err}"
+        );
         assert!(
             !eitri::fs::present_async(&state.path().join("embed-serve/token.sha256")).await,
             "refused before a token"
