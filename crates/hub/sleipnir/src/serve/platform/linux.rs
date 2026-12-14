@@ -948,13 +948,17 @@ impl Platform for LinuxPlatform {
             cgroup: self.probe.manager.clone(),
             folder: self.root.clone(),
         };
-        // NVIDIA's library when the driver has it, else an amdgpu card's sysfs; neither: no GPU series
-        let gpu = crate::serve::telemetry_nvml::Nvml::load()
-            .map(|g| Box::new(g) as Box<dyn crate::serve::telemetry::GpuReader>)
-            .or_else(|| {
-                crate::serve::telemetry::SysfsGpu::find(b, &self.probe.sys_root)
-                    .map(|g| Box::new(g) as Box<dyn crate::serve::telemetry::GpuReader>)
-            });
+        // NVIDIA's library when the driver has it, else an amdgpu card's sysfs; neither: no GPU series. The static (musl)
+        // runner bundle cannot load NVIDIA's glibc library, so it reads the sysfs card only.
+        #[cfg(not(target_env = "musl"))]
+        let nvml = crate::serve::telemetry_nvml::Nvml::load()
+            .map(|g| Box::new(g) as Box<dyn crate::serve::telemetry::GpuReader>);
+        #[cfg(target_env = "musl")]
+        let nvml: Option<Box<dyn crate::serve::telemetry::GpuReader>> = None;
+        let gpu = nvml.or_else(|| {
+            crate::serve::telemetry::SysfsGpu::find(b, &self.probe.sys_root)
+                .map(|g| Box::new(g) as Box<dyn crate::serve::telemetry::GpuReader>)
+        });
         Some((roots, gpu))
     }
 

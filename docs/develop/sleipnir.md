@@ -1249,6 +1249,12 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   can't say (a card with no power sensor) has no series; no library, no driver, no card or `gpu = false` in
   `runner.conf` is no GPU series and no error. The tests give the reader a table of recorded readings
   (`telemetry_nvml::Api`) and fixture trees, so they need no card.
+  **The static runner reads no NVIDIA card.** The runner bundle is a static musl binary, and `dlopen` in a static musl
+  binary cannot load the driver's glibc library, so NVML never loaded there (this was so before this note too). For
+  `target_env = "musl"` the NVML module and the `libloading` dependency are not built at all (`libloading` links `dl`
+  statically on musl, which musl's self-contained set lacks, so the aarch64 link failed); only an amdgpu card's sysfs is
+  read. The hub's own runner (glibc) keeps NVML. Another route to NVIDIA facts for the static runner is a design item of
+  the runner backends (counted GPUs).
 - **Rates** (`runner.conf`, `[telemetry]`, re-read every second and applied at once): `store_ms = 1000`,
   `live_min_ms = 5`, `disk_every_s = 60`, `gpu = true`. With nobody watching the sampler ticks at
   `store_ms`; a viewer asking `every_ms` gets `max(every_ms, live_min_ms)`; several viewers share one sampler at the

@@ -43,6 +43,8 @@ mod room;
 mod sync_in;
 pub mod telemetry;
 mod telemetry_link;
+// not on musl: the static runner bundle cannot `dlopen` NVIDIA's glibc library (docs/develop/sleipnir.md, "Resource telemetry")
+#[cfg(not(target_env = "musl"))]
 pub mod telemetry_nvml;
 pub mod telemetry_store;
 mod testfeed;
