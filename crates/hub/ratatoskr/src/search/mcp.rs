@@ -188,4 +188,32 @@ mod tests {
             _ => panic!("an answer with no hub"),
         }
     }
+
+    /// The hub's backend hashes the lines of each asked range as the file is now; a file it cannot read, or that is outside
+    /// the root, has no hash (and so its range no handle).
+    #[test]
+    fn the_hub_backend_hashes_the_asked_ranges_of_the_files_as_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        saman::entry(|b| {
+            eitri::fs::write(b, &dir.path().join("a.rs"), "one\ntwo\nthree\n").unwrap();
+        });
+        let rt = saman::Executor::new(1).unwrap();
+        let hub = HubBackend(Weak::new());
+        let ranges = vec![
+            ("a.rs".to_owned(), 2, 3),
+            ("a.rs".to_owned(), 1, 1),
+            ("missing.rs".to_owned(), 1, 1),
+            ("../a.rs".to_owned(), 1, 1),
+        ];
+        let got = rt.block_on(hub.hashes(dir.path(), ranges));
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(
+            got[&("a.rs".to_owned(), 2, 3)],
+            hefill::handle::hash_of("two\nthree\n")
+        );
+        assert_eq!(
+            got[&("a.rs".to_owned(), 1, 1)],
+            hefill::handle::hash_of("one\n")
+        );
+    }
 }
