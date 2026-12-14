@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use runstav::paths::Env;
 
+use crate::agents_cli::SetupOpts;
 use crate::agents_kit::setup::{self, Kind, Scope};
 
 pub const USAGE: &str = "usage: ratatoskr setups apply drgnx-process --outside [--project DIR | --user] [--kind claude|opencode|zed]… [--yes]";
@@ -104,7 +105,13 @@ pub fn run(b: &saman::Blocking, env: &Env, c: SetupsCommand) -> i32 {
     }
     kinds
         .into_iter()
-        .map(|k| crate::agents_cli::run_setup(b, env, k, c.project.as_deref(), false, false, c.yes))
+        .map(|k| {
+            let opts = SetupOpts {
+                yes: c.yes,
+                ..SetupOpts::default()
+            };
+            crate::agents_cli::run_setup(b, env, k, c.project.as_deref(), opts)
+        })
         .max()
         .unwrap_or(0)
 }

@@ -619,15 +619,25 @@ fn change(p: &Path, old: Option<&str>, new: Option<String>, what: Vec<String>) -
 
 /// The changes a setup makes: none when everything is in place and current.
 pub fn plan(b2: &saman::Blocking, s: &Setup) -> villa::Result<Vec<Change>> {
+    plan_with(b2, s, None)
+}
+
+/// [`plan`] with the tier the user asked for (`agents setup --tier`); none: the entry's own tier is kept.
+pub fn plan_with(
+    b2: &saman::Blocking,
+    s: &Setup,
+    tier: Option<ToolTier>,
+) -> villa::Result<Vec<Change>> {
     let mut out = Vec::new();
     // every file is read before any change is planned: one that does not read stops the setup
     let first = s.wanted();
     let (old, mut m) = read_json(b2, &first.servers_file)?;
     // the tier the user set on drgnx's entry is theirs: a rewrite keeps it
-    let kept = m
-        .get(first.servers_key)
-        .and_then(|v| v.get(SERVER))
-        .and_then(tier_of);
+    let kept = tier.or_else(|| {
+        m.get(first.servers_key)
+            .and_then(|v| v.get(SERVER))
+            .and_then(tier_of)
+    });
     let w = s.wanted_with(kept);
     let hook = match &w.hook {
         Some((p, _)) => Some(read_json(b2, p)?),
