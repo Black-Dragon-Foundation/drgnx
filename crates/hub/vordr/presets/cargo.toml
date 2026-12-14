@@ -7,6 +7,47 @@ jobs-env = "CARGO_BUILD_JOBS"
 # job of the key measured its own units
 unit-mib = 2560
 
+# What a stage with `prune = true` runs through: the stage's own command is the script's arguments. A `cargo` that comes
+# first on PATH adds `--message-format json-render-diagnostics` to `build`, `check` and `clippy` (before a `--`), and writes
+# the unit hash (`-` and 16 hex digits, as in `deps/libx-0123456789abcdef.rlib`) of every `compiler-artifact` and
+# `build-script-executed` line, fresh units too, to `used-units` in the target folder, which the output's `trim.prune` reads
+# when the job passes. The shim keeps cargo's exit code (`pipefail`), and its rendered diagnostics stay on stderr.
+used-report = '''
+set -eu
+t=${CARGO_TARGET_DIR:-target}
+mkdir -p "$t"
+: > "$t/used-units"
+real=$(command -v cargo)
+shim=$(mktemp -d)
+x='[0-9a-f]'
+cat > "$shim/cargo" <<'EOF'
+#!/bin/bash
+set -o pipefail
+sub=$1
+case $sub in
+  build|check|clippy) ;;
+  *) exec "$REAL_CARGO" "$@" ;;
+esac
+shift
+n=$#
+dashed=0
+while [ "$n" -gt 0 ]; do
+  a=$1
+  shift
+  n=$((n - 1))
+  if [ "$a" = -- ] && [ $dashed = 0 ]; then
+    set -- "$@" --message-format json-render-diagnostics
+    dashed=1
+  fi
+  set -- "$@" "$a"
+done
+[ $dashed = 1 ] || set -- "$@" --message-format json-render-diagnostics
+"$REAL_CARGO" "$sub" "$@" | jq -r --arg re "$UNIT_RE" 'select(.reason == "compiler-artifact" or .reason == "build-script-executed") | ((.filenames // [])[], (.out_dir // empty)) | scan($re)' >> "$USED_UNITS"
+EOF
+chmod +x "$shim/cargo"
+PATH="$shim:$PATH" REAL_CARGO="$real" USED_UNITS="$t/used-units" UNIT_RE="-$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x" exec "$@"
+'''
+
 [outputs.target]
 path = "target"
 point = { env = "CARGO_TARGET_DIR" }

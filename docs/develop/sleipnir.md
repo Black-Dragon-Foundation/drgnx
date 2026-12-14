@@ -968,8 +968,8 @@ attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its r
   the job's (`Pick::Stage`: the fewest files whose blob differs from the folder's manifest, then the same worktree's,
   then the newest), a free folder no stage claimed (`Free`), a new folder while the stage holds fewer than
   `max-folders` (`New`), else the job waits (`OutputBusy`). A stage never takes the folder of another stage: that stage
-  would lose its warm folder, and the taker would build in the other's variants (in the last day 60 of 140 borrows took a
-  folder of another stage, 7 of 8 for `conformance`). So `max-folders` bounds the folders one stage holds (its jobs that
+  would lose its warm folder, and the taker would build in the other's variants (before this rule, more than a third of
+  the borrows of one machine's day took a folder of another stage). So `max-folders` bounds the folders one stage holds (its jobs that
   run together), not the partition; a job with no stage takes the same worktree's folder, else the least recently used,
   and counts the partition. A new folder starts as a reflink copy of the closest free folder of the partition (the same
   `outputs-share` first): its files keep their times and the copy takes the source's manifest, so the borrow touches only
@@ -990,7 +990,8 @@ attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its r
   end and reads no age, size or access time. Nothing goes when the job failed or was cancelled, wrote no list or an empty
   one, or another job still holds the folder; an entry with no key stays; the borrow deletes a list an earlier job left.
   The cargo preset names `used-units`, `-[0-9a-f]{16}` (cargo's unit hash) and `debug/deps`, `debug/build`,
-  `debug/.fingerprint`; the pack's `build` and `clippy` stages write the list from cargo's own report
+  `debug/.fingerprint`, and holds the script that writes the list (`used-report`, [job packs](../guide/job-packs.md)): a
+  stage with `prune = true` runs its own command through it, and a `cargo` in front on PATH reads cargo's own report
   (`--message-format json-render-diagnostics`: `compiler-artifact` and `build-script-executed` lines). The bytes freed
   are `pruned_bytes` on the folder's entry of the `lend` fact, and `jobs why` says them (`freed 412 MiB of units it did
   not use`). A folder that a new stage copied keeps only its own stage's units after its first pass.

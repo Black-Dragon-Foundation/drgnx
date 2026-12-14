@@ -80,6 +80,11 @@ pub struct Preset {
     /// The memory one unit of this toolchain's work takes, MiB, before a peak is measured (`unit-mib`); a stage's own
     /// `unit-mib` wins. Scheduling only: not in the key.
     pub unit_mib: Option<u64>,
+    /// `used-report`: the shell script that makes a stage with `prune = true` write the list its output's `trim.prune`
+    /// reads (`used`): it runs the stage's own command as its arguments (`bash -c SCRIPT bash RUN…`), and the tool's
+    /// report of every unit it used, fresh ones too, ends in that file ([`crate::used`]). Scheduling only: not in the key
+    /// of its own (the wrapped `run` is).
+    pub used_report: Option<String>,
     /// The `[fetch]` table: how a stage with `deps` gets this ecosystem's packages offline (none: no `deps`).
     pub fetch: Option<FetchDecl>,
 }
@@ -137,6 +142,7 @@ const TOP: &[&str] = &[
     "results",
     "unit-from-argv",
     "unit-mib",
+    "used-report",
     "fetch",
 ];
 const FETCH: &[&str] = &[
@@ -216,6 +222,10 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
             .get("unit-mib")
             .and_then(|i| i.as_integer())
             .and_then(|n| u64::try_from(n).ok()),
+        used_report: root
+            .get("used-report")
+            .and_then(|i| i.as_str())
+            .map(String::from),
         fetch: None,
     };
     if let Some(t) = root.get("outputs").and_then(|i| i.as_table_like()) {
