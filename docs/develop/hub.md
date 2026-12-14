@@ -5893,6 +5893,30 @@ after `local`. The CLI (`ratatoskr runner …`, `drgnx runner …`) prints the l
 per runner, its state dot, name, trust, profile and accept; its cores, memory, jobs, free disk and last check; and, out
 of rotation, its reason on a line of its own. `runner remove` without `--yes` only says what it would do.
 
+### Runners: the host key
+
+The pin of a runner's host key lives in its record (`Record.host_keys`, lines `algo base64`), the one truth. The hub
+renders the per-runner `known_hosts` file from the record each time it renders the ssh config (`ssh_config::render`);
+it never reads that file back. For a pinned SSH runner the config has `Host <host>`, `HostKeyAlias drgnx-<name>`,
+`UserKnownHostsFile <folder>/known_hosts` and `GlobalKnownHostsFile none`, then `Host *` and the `Include` of the user's
+config, so a jump host keeps the user's own `known_hosts`.
+
+`runners/probe-host` and `runners/add` ask `Transport::host_keys` (through the same ssh, so ProxyJump works). The probe
+first runs ssh strict with the user's config: success means the user's `known_hosts` knows the host (`UserFile::Known`),
+and no pin is needed. An unknown key (`Unknown`) or a changed key (`Differs`) leads to a second ssh with
+`StrictHostKeyChecking=accept-new` and a private `learned_hosts` file, which learns the presented keys. `hostkey::decide`
+then gives the keys to pin, or a typed refusal:
+- `Unconfirmed`: no pin and no match; the reason names the fingerprints and the confirm command (`runner add --pin
+  SHA256:...`). The hub path never prompts. Only the CLI `runner add` asks (`spurn`) on a terminal.
+- `NotConfirmed`: a `pin` fingerprint does not match a presented key.
+- `Differs`: the user's `known_hosts` has another key; both fingerprints are in the reason.
+
+A pinned key that changes later gives `LinkError::PinChanged {old, new}`; nothing pins again by itself. The wire carries
+`pin` (fingerprints `SHA256:` + 43 characters) on `runners/add` and `runners/probe-host`, and `Probed.host_key`
+(`known`, `unconfirmed`, `pinned`) with `Probed.host_keys`. Conformance:
+`test/conformance/runners/runner-pin-is-a-sha256-fingerprint`. The fleet row `a_runner_behind_a_jump_host_…`
+(`#[ignore = "fleet"]`, `fleet.sh up --runners 2`) checks the path through a jump host.
+
 Tests: `norn::write::runners::` [D]; `runners::registry::` and `runner_cli::` [D]; `work::machines::` [D]; conformance
 `runners/methods-are-user-only` [B]; `tests/fleet_registry.rs` [C]: add (probe, copy, pull, bench, link), the contract's
 refusal with its list, the hub's own machine, a removal that leaves nothing of ours.

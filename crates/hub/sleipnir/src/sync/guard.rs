@@ -611,12 +611,30 @@ pub fn trash(
     Ok(name)
 }
 
-/// Removes ROOT/REL whole: `eitri::remove_tree`, and through `podman unshare` a tree another uid of the user's range
-/// owns (a rootless container's). Gone already counts as removed.
-fn remove_tree(b: &saman::Blocking, root: &Path, rel: &Path) -> io::Result<()> {
-    match remove_beneath(b, root, rel) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        r => r,
+/// [`remove_tree`] in the slices SLICING names (`eitri::remove_tree_slice`), its `between` run after each slice that
+/// leaves more: a tree another uid of the user's range owns goes whole through `podman unshare` (as [`remove_beneath`]
+/// does), so a big tree of that kind is not cut. Gone already counts as removed.
+fn remove_tree_sliced(
+    b: &saman::Blocking,
+    root: &Path,
+    rel: &Path,
+    slicing: &mut Slicing<'_>,
+) -> io::Result<()> {
+    loop {
+        match eitri::remove_tree_slice(b, root, rel, slicing.slice) {
+            Ok(s) if s.done => return Ok(()),
+            Ok(_) => {
+                if let Some(between) = slicing.between.as_mut() {
+                    between();
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                return remove_unshared(b, root, rel)
+                    .map_err(|u| io::Error::new(e.kind(), format!("{e}; podman unshare: {u}")));
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -631,13 +649,13 @@ pub fn empty_sliced(
     b: &saman::Blocking,
     reg: &mut Register,
     id: &str,
-    _slicing: &mut Slicing<'_>,
+    slicing: &mut Slicing<'_>,
 ) -> io::Result<()> {
     let Some(ItemState::Trashed { trash, .. }) = reg.state(id) else {
         return Err(io::Error::other(format!("{id} is not in the trash")));
     };
     let kind = reg.get(id).map(|(i, _)| i.kind);
-    remove_tree(b, reg.root(), Path::new(&trash))?;
+    remove_tree_sliced(b, reg.root(), Path::new(&trash), slicing)?;
     reg.transition(b, id, Change::State(Event::Emptied(epoch_s())), epoch_s())
         .map_err(io::Error::other)?;
     if kind == Some(ItemKind::Slot)

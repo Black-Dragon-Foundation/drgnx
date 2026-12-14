@@ -51,35 +51,138 @@ pub enum KeyRefusal {
 }
 
 impl std::fmt::Display for KeyRefusal {
-    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        Ok(())
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            KeyRefusal::Unconfirmed { host, presented } => {
+                let keys: Vec<String> = presented
+                    .iter()
+                    .map(|(a, fp)| format!("{a} {fp}"))
+                    .collect();
+                let pins: String = presented
+                    .iter()
+                    .map(|(_, fp)| format!(" --pin {fp}"))
+                    .collect();
+                write!(
+                    f,
+                    "the host key of {host} is not known (your known_hosts holds none for it). It presents: {}. \
+                     Check it, then confirm it with: ratatoskr runner add {host} ...{pins} (the options as before)",
+                    keys.join(", ")
+                )
+            }
+            KeyRefusal::NotConfirmed {
+                host,
+                confirmed,
+                presented,
+            } => write!(
+                f,
+                "the host key of {host} is not the one you confirmed: you confirmed {}, it presents {}",
+                confirmed.join(", "),
+                presented.join(", ")
+            ),
+            KeyRefusal::Differs {
+                host,
+                known,
+                presented,
+            } => write!(
+                f,
+                "the host key of {host} differs from your known_hosts: it holds {}, the host presents {}",
+                if known.is_empty() {
+                    "another key".to_string()
+                } else {
+                    known.join(", ")
+                },
+                presented.join(", ")
+            ),
+        }
     }
 }
 
 /// The keys to record for HOST: none when the user's file knows it, else the presented keys whose fingerprint the
 /// user CONFIRMED. A refusal otherwise.
 pub fn decide(
-    _host: &str,
-    _found: &HostKeys,
-    _confirmed: &[String],
+    host: &str,
+    found: &HostKeys,
+    confirmed: &[String],
 ) -> Result<Vec<HostKey>, KeyRefusal> {
-    Ok(Vec::new())
+    let presented: Vec<String> = found.presented.iter().map(HostKey::fingerprint).collect();
+    match &found.user {
+        UserFile::Known => Ok(Vec::new()),
+        UserFile::Differs { known } => Err(KeyRefusal::Differs {
+            host: host.to_string(),
+            known: known.clone(),
+            presented,
+        }),
+        UserFile::Unknown if confirmed.is_empty() => Err(KeyRefusal::Unconfirmed {
+            host: host.to_string(),
+            presented: found
+                .presented
+                .iter()
+                .map(|k| (k.algo.clone(), k.fingerprint()))
+                .collect(),
+        }),
+        UserFile::Unknown => {
+            // every fingerprint the user confirmed is a key the host presents now, or the host is not the one checked
+            if confirmed.iter().all(|c| presented.contains(c)) {
+                Ok(found
+                    .presented
+                    .iter()
+                    .filter(|k| confirmed.contains(&k.fingerprint()))
+                    .cloned()
+                    .collect())
+            } else {
+                Err(KeyRefusal::NotConfirmed {
+                    host: host.to_string(),
+                    confirmed: confirmed.to_vec(),
+                    presented,
+                })
+            }
+        }
+    }
 }
 
-/// The keys in KNOWN_HOSTS text: a line is `[hosts] algo base64`, a marker or a comment is skipped.
-pub fn parse(_text: &str) -> Vec<HostKey> {
-    Vec::new()
+/// The keys in KNOWN_HOSTS text: a line is `[hosts] algo base64 [comment]` or `algo base64`; a marker line
+/// (`@revoked`, `@cert-authority`), a comment and a line that is no key are skipped.
+pub fn parse(text: &str) -> Vec<HostKey> {
+    use super::cloud::b64_decode;
+    let mut keys = Vec::new();
+    for line in text.lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        if w.is_empty() || w[0].starts_with('#') || w[0].starts_with('@') {
+            continue;
+        }
+        // the algorithm is the word before the blob, and the blob names it first (a string of the wire)
+        let found = (0..w.len().saturating_sub(1)).find_map(|i| {
+            let blob = b64_decode(w[i + 1])?;
+            let name = w[i].as_bytes();
+            let n = u32::from_be_bytes(blob.get(..4)?.try_into().ok()?) as usize;
+            (blob.get(4..4 + n)? == name).then(|| HostKey {
+                algo: w[i].to_string(),
+                blob,
+            })
+        });
+        keys.extend(found);
+    }
+    keys
 }
 
 /// The fingerprint ssh prints for the key a host presented under a pin that fails: `The fingerprint for the ED25519 key
 /// sent by the remote host is SHA256:...`.
-pub fn presented_in(_stderr: &str) -> Option<String> {
-    None
+pub fn presented_in(stderr: &str) -> Option<String> {
+    let at = stderr.find("sent by the remote host is")?;
+    stderr[at..]
+        .split_whitespace()
+        .find(|w| w.starts_with("SHA256:"))
+        .map(|w| w.trim_end_matches(['.', ',']).to_string())
 }
 
 /// The file and line ssh names as the offending key: `Offending ECDSA key in /path/known_hosts:12`.
-pub fn offending(_stderr: &str) -> Option<(String, usize)> {
-    None
+pub fn offending(stderr: &str) -> Option<(String, usize)> {
+    let at = stderr.find("Offending ")?;
+    let rest = &stderr[at..];
+    let from = rest.find(" key in ")? + " key in ".len();
+    let place = rest[from..].split_whitespace().next()?;
+    let (path, line) = place.rsplit_once(':')?;
+    Some((path.to_string(), line.parse().ok()?))
 }
 
 #[cfg(test)]

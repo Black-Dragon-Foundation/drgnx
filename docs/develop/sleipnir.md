@@ -312,6 +312,10 @@ containers sit beside it in the job slice at 1000.
   The bounds with no event: the time box (a deadline the spec sets), the progress guard's reading (`period_s`; a stalled
   job writes nothing) and a look at the job's memory every second (`PEAK_EVERY`; the kernel says no word when
   `memory.current` grows). Where there is no pidfd (a kernel before 5.3), the loop looks every 100 ms and says so once.
+  On macOS the same `Wait` uses a kqueue (`mod macos`): `EVFILT_PROC` with `NOTE_EXIT` for the command's end and
+  `EVFILT_VNODE` for a watched file, and the `until` deadline is the `kevent` timeout. `kvedja`'s `OsWake` uses the
+  same `Wait`, so it wakes on the same events. The desktop has no Apple target: clippy does not check this code until the
+  macOS CI.
 
 - **Why 900 and not 1000.** The job slice holds the service and the containers side by side, and systemd has no slice
   property for `memory.oom.group`, so the job is not one OOM group. At equal scores the kernel picks by size, and it
@@ -1098,6 +1102,13 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
   goes with its checkout, git dir and build dir. An image goes with `podman image rm`, never forced; one the register
   doesn't hold (one we didn't pull) is never removed; an image artifact's podman image goes with its folder. Every
   outcome (`Evicted`) goes to `log`.
+- **Slices.** A tree removal and an empty of the trash go in slices of `DiskPolicy.slice_bytes` (256 MiB;
+  `eitri::remove_tree_slice` returns `Slice {bytes, done}` and stops after the entry that passes the budget). Between
+  two slices `carry_out` runs the IO pace (`pace(io_full10, policy)`), so a large tree does not hold the disk. The
+  slices go on through the podman-unshare fallback when a path is not ours to remove. `slice_bytes` is set in `resolve`
+  and is not a setting.
+- **No PSI.** A machine with no `/proc/pressure/io` cannot pace. `Ctx::disk_policy_for` then adds the notice
+  `disk.psi` (`Platform::io_pressure_missing`), and the slices still bound each removal.
 - **`carry_out_told(reg, plan, told, …)`** is what `serve` runs (artifact placement spec §7.2): before the first
   removal the hub hears the plan's artifact items and why in one `evicting` frame, and at each removal the pins the
   hub added since the plan (`pins.json`, read again) refuse it, so an artifact a job entered for meanwhile stays. A

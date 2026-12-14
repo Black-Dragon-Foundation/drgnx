@@ -11,6 +11,8 @@
 //! three sessions (`sh -c` with the script, its standard input and its exit code), so the user's own ssh config
 //! applies and nothing is installed but the one folder.
 
+use super::cloud::ca::pin::HostKey;
+use super::hostkey;
 use super::link;
 use super::queue::{Queue, RemoteRunner};
 use super::ssh_config;
@@ -818,14 +820,46 @@ impl Registry {
 
     /// What applies to HOST's connection under the generated config (`ssh -G`), and what the host is: the facts of
     /// the runner contract, or everything it lacks. The host is not recorded; the bundle is put in its folder.
+    ///
+    /// A host whose key the user's `known_hosts` does not know answers its keys (`host_key` unconfirmed) and nothing
+    /// more: nothing is read from a host that is not trusted. PIN, the fingerprints the user confirmed, lets it go on
+    /// (networking design 9.2).
     pub async fn probe_host(
         self: &Arc<Self>,
         host: &str,
-        _pin: &[String],
+        pin: &[String],
     ) -> Result<Probed, RegError> {
         let name = format!("probe-{:.8}", hex(&Sha256::digest(host.as_bytes())));
-        let rc = self.base_cfg(&name, host);
+        let mut rc = self.base_cfg(&name, host);
         rc.check().map_err(|e| refused(e.message()))?;
+        let found = self
+            .cfg
+            .transport
+            .host_keys(&rc)
+            .await
+            .map_err(RegError::from)?;
+        let keys = match hostkey::decide(host, &found, pin) {
+            Ok(keys) => keys,
+            Err(hostkey::KeyRefusal::Unconfirmed { presented, .. }) => {
+                return Ok(Probed {
+                    effective: Effective::default(),
+                    facts: None,
+                    missing: vec![],
+                    host_key: Some(wire::HostKeyState::Unconfirmed),
+                    host_keys: presented
+                        .into_iter()
+                        .map(|(algo, sha256)| wire::HostKeyFp { algo, sha256 })
+                        .collect(),
+                });
+            }
+            Err(refusal) => return Err(refused(refusal.to_string())),
+        };
+        let host_key = if keys.is_empty() {
+            wire::HostKeyState::Known
+        } else {
+            wire::HostKeyState::Pinned
+        };
+        rc.pinned = keys.clone();
         let (dir, at, text) = (
             self.cfg.runtime_dir.clone(),
             name.clone(),
@@ -844,7 +878,7 @@ impl Registry {
         let (at, on) = (name.clone(), host.to_string());
         let staged = self
             .turn(move |me| async move {
-                let staged = me.stage(&at, &on, None, None, false, false).await;
+                let staged = me.stage(&at, &on, None, None, (false, false), &keys).await;
                 me.cfg.transport.stop(&at).await;
                 Ok(staged)
             })
@@ -856,14 +890,14 @@ impl Registry {
                 effective,
                 facts: Some(host_facts(&f)),
                 missing: vec![],
-                host_key: None,
+                host_key: Some(host_key),
                 host_keys: vec![],
             },
             _ => Probed {
                 effective,
                 facts: None,
                 missing: all_missing(&probe),
-                host_key: None,
+                host_key: Some(host_key),
                 host_keys: vec![],
             },
         })
@@ -1140,10 +1174,11 @@ impl Registry {
         host: &str,
         root: Option<&str>,
         prefix: Option<&str>,
-        own_account: bool,
-        admin: bool,
+        (own_account, admin): (bool, bool),
+        keys: &[HostKey],
     ) -> Result<(Record, Probe), RegError> {
-        let cfg = self.base_cfg(name, host);
+        let mut cfg = self.base_cfg(name, host);
+        cfg.pinned = keys.to_vec();
         cfg.check().map_err(|e| refused(e.message()))?;
         // a Rosetta shell reports x86_64 on Apple silicon: `sysctl.proc_translated` says so
         let basics = self
@@ -1211,7 +1246,10 @@ impl Registry {
             island: None,
             enabled: BTreeSet::new(),
             mem_available_mib: None,
-            host_keys: vec![],
+            host_keys: keys
+                .iter()
+                .map(|k| format!("{} {}", k.algo, super::cloud::b64(&k.blob)))
+                .collect(),
         };
         let probe = self.probe_serve(&rec).await?;
         rec.linger = probe.linger;
@@ -1279,14 +1317,24 @@ impl Registry {
         if known.iter().any(|r| r.name == name) {
             return Err(refused(format!("{name} is a runner already")));
         }
+        // the host key first (networking design 9.2): the hub never trusts an unknown one by itself and never asks; the
+        // keys the user confirmed go into the record
+        let found = self
+            .cfg
+            .transport
+            .host_keys(&self.base_cfg(&name, &host))
+            .await
+            .map_err(RegError::from)?;
+        let pin: Vec<String> = p.pin.iter().map(|s| s.as_str().to_string()).collect();
+        let keys = hostkey::decide(&host, &found, &pin).map_err(|r| refused(r.to_string()))?;
         let staged = self
             .stage(
                 &name,
                 &host,
                 p.root.as_ref().map(|r| r.as_str()),
                 p.prefix.as_ref().map(|r| r.as_str()),
-                p.allow_own_account,
-                p.allow_admin,
+                (p.allow_own_account, p.allow_admin),
+                &keys,
             )
             .await;
         let (mut rec, probe) = match staged {

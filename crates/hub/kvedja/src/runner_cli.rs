@@ -273,6 +273,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             "allow-admin",
             "reserve-mib",
             "io-pct",
+            "pin",
         ],
         "profile" => &[
             "reserve-mib",
@@ -402,6 +403,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             }
             if let Some(n) = io_pct().map_err(|e| villa::Error::invalid(e.to_string()))? {
                 params["io_pct"] = json!(n);
+            }
+            // the fingerprints of the host keys the user confirmed, one `--pin` each (the hub checks their form)
+            let pins: Vec<&String> = opts
+                .iter()
+                .filter(|(n, _)| *n == "pin")
+                .map(|(_, v)| v)
+                .collect();
+            if !pins.is_empty() {
+                params["pin"] = json!(pins);
             }
             Ok(RunnerCommand::Call {
                 method: "runners/add",
@@ -1228,8 +1238,19 @@ fn top(b: &saman::Blocking, env: &Env, name: Option<String>, every_ms: u64) -> i
 
 /// What `runner add HOST` says of a host that the user's `known_hosts` does not know: the keys it presents (algorithm
 /// and fingerprint, KEYS) and COMMAND, the add as typed, with every `--pin` that confirms them.
-fn unconfirmed_text(_host: &str, _keys: &[(String, String)], _command: &str) -> String {
-    String::new()
+fn unconfirmed_text(host: &str, keys: &[(String, String)], command: &str) -> String {
+    let mut s = format!(
+        "The host key of {host} is not known (your known_hosts holds none for it). It presents:\n"
+    );
+    for (algo, fp) in keys {
+        s.push_str(&format!("  {algo} {fp}\n"));
+    }
+    s.push_str("Check them on the host (`ssh-keygen -l -f` of its /etc/ssh/ssh_host_*_key.pub), then confirm with:\n");
+    s.push_str(&format!("  {command}"));
+    for (_, fp) in keys {
+        s.push_str(&format!(" --pin {fp}"));
+    }
+    s
 }
 
 /// `runner add` of a host the user's `known_hosts` does not know: the probe shows the keys the host presents, and the

@@ -42,18 +42,28 @@ pub fn alias(name: &str) -> String {
 }
 
 /// The text of R's `known_hosts` file: its pinned keys under [`alias`], rendered from the runner's record each time.
-pub fn known_hosts_text(_r: &RunnerCfg) -> String {
-    String::new()
+pub fn known_hosts_text(r: &RunnerCfg) -> String {
+    super::cloud::ca::pin::known_hosts(&alias(&r.name), &r.pinned)
 }
 
 /// The file's text for R, which has passed [`RunnerCfg::check`]; FOLDER is the runner's own folder ([`dir`]), where a
 /// pinned runner's [`KNOWN_HOSTS`] is.
-pub fn render(r: &RunnerCfg, _folder: &Path) -> String {
+pub fn render(r: &RunnerCfg, folder: &Path) -> String {
     debug_assert_eq!(r.check(), Ok(()));
     let mut s = String::new();
     for l in FORCED {
         s.push_str(l);
         s.push('\n');
+    }
+    if r.cloud.is_none() && !r.pinned.is_empty() {
+        // the pin is the runner's own host only: a jump host in the user's config keeps the user's known_hosts. `Host *`
+        // ends the block, so the user's config below is read outside it.
+        s.push_str(&format!(
+            "Host {}\nHostKeyAlias {}\nUserKnownHostsFile \"{}\"\nGlobalKnownHostsFile none\nHost *\n",
+            r.host,
+            alias(&r.name),
+            folder.join(KNOWN_HOSTS).display()
+        ));
     }
     match &r.cloud {
         Some(c) => {

@@ -118,6 +118,8 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
     values together, with one notice that names each key and where it was set. Shares over 100 % scale to 100 %, with
     one notice.
   - The owner's caps (`OwnerCaps`) only add free space: a quota lowers `total`, a floor raises `S` and the two above it.
+  - `slice_bytes` (256 MiB, `SLICE_BYTES`) is the size of one slice of a tree removal. `resolve` sets it; it is not a
+    setting.
   - `parse_size` reads `N%`, `+N%`, `NGB` and `NGiB`; `parse_duration` reads `Ns`, `Nm`, `Nh` and `Nd`. Anything
     else is refused.
   - `child_budgets` gives each project its part of one kind's budget: the claims scale by `min(1, (1 − u) / Σ)` while

@@ -1748,7 +1748,23 @@ fn check_io_pct(io_pct: Option<u64>) -> Result<(), Error> {
 }
 
 /// Each pin is a fingerprint as `ssh-keygen -l` prints a SHA-256 one: `SHA256:` and 43 base64 characters, at most 16.
-fn check_pin(_pin: &[Bounded<String, 64>]) -> Result<(), Error> {
+fn check_pin(pin: &[Bounded<String, 64>]) -> Result<(), Error> {
+    if pin.len() > 16 {
+        return Err(invalid("pin", "at most 16 fingerprints"));
+    }
+    for p in pin {
+        let fingerprint = p.as_str().strip_prefix("SHA256:").is_some_and(|b| {
+            b.len() == 43
+                && b.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/')
+        });
+        if !fingerprint {
+            return Err(invalid(
+                "pin",
+                "a SHA-256 fingerprint: SHA256: and 43 base64 characters, as ssh-keygen -l prints it",
+            ));
+        }
+    }
     Ok(())
 }
 
