@@ -111,6 +111,39 @@ fn a_failed_fetch_artifact_job_answers_why_with_its_reason_and_log_tail() {
     .unwrap();
 }
 
+// [D] pure (the user, 2026-12-14: `update --wait` did not wait for a running gate): a job that has not ended, queued or
+// running, is what a restart of the hub would cut short; one that has ended is not. Read from the job store, so the hub's
+// `status` says it with no list of its own.
+#[test]
+fn a_live_job_is_busy_and_an_ended_one_is_not() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            // the test queue's own `xbusy` holds its local slot, so the list is not empty: the fetch is what is not in it
+            let before = q.unended_jobs().await.unwrap();
+            assert!(
+                !before.contains(&format!("job:{}", fetch_id())),
+                "the fetch is not started yet: {before:?}"
+            );
+            let r = fetch_on_r1(&q);
+            let live = q.unended_jobs().await.unwrap();
+            assert!(
+                live.contains(&format!("job:{}", fetch_id())),
+                "the running job is named: {live:?}"
+            );
+            let result = json!({"verdict": "Pass"});
+            frame(&q, "r1", Frame::Finished { r, result }, 102);
+            let after = q.unended_jobs().await.unwrap();
+            assert!(
+                !after.contains(&format!("job:{}", fetch_id())),
+                "the ended job is not: {after:?}"
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (the user, 2026-12-14: a failed `cargo fetch --locked` read `infra: no machine can take it`): a consumer whose
 // input's download failed ends naming the input and the last error line of the download's output, never "no machine"
 #[test]

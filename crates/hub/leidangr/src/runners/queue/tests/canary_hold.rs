@@ -151,6 +151,27 @@ fn a_new_link_and_a_strike_make_a_check_due() {
     .unwrap();
 }
 
+// [D] pure (the update of 2026-12-14: after the hub's restart the first job waited 5 minutes, "its runner's health check has
+// not passed yet"): a link made while a retry timer of an older check still runs makes the check due at once, so the
+// first job after a restart never waits for that timer
+#[test]
+fn a_new_link_makes_the_check_due_at_once_whatever_a_retry_timer_says() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            // a check that could not tell left its retry 300 s ahead
+            q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 100 + health::RETRY_S);
+            hello(&q, "r1", true, 100);
+            ready_battery(&q, "r1", false, 100);
+            q.tick(100);
+            assert!(checking(&q, "r1"), "the link started its check at once");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (the user, 2026-12-14: the laptop's runner has jobs off and refused each canary): this machine's own runner
 // with its jobs off is offered no canary; its check starts when they are switched on
 #[test]

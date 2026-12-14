@@ -283,6 +283,42 @@ impl Host for RealHost<'_> {
         hub_from(self.status(b).ok(), self.lock_free(b))
     }
 
+    /// The wait is on the hub's events: this connection hears the hub's events (`subscribe`: sessions) and the job store's
+    /// commits (`bus/subscribe`), and reads `status.busy` once at the start and once after each event. No hub, or a hub
+    /// whose `status` is not read, has nothing known to be busy.
+    fn wait_idle(
+        &self,
+        b: &saman::Blocking,
+        wait: Duration,
+        told: &mut dyn FnMut(&[String]),
+    ) -> Result<(), Vec<String>> {
+        let Ok(client) = Client::user(b, self.env, Duration::from_secs(2)) else {
+            return Ok(());
+        };
+        let mut wire = BusyWire {
+            client,
+            heard: false,
+        };
+        // the connection hears the hub's events only once it asked for them; a hub that has no change bus (an older one)
+        // still tells its sessions' events
+        annall::done(
+            wire.ask("subscribe", json!({})).map(drop),
+            "wait for idle: subscribe",
+        );
+        annall::done(
+            wire.ask(
+                "bus/subscribe",
+                json!({"cursors": [{"store": "jobs", "instance_id": "", "version": 0}]}),
+            )
+            .map(drop),
+            "wait for idle: bus/subscribe",
+        );
+        match super::busy::until_idle(&mut wire, wait, &mut eykt::clock::real_now, told) {
+            Ok(done) => done,
+            Err(_) => Ok(()),
+        }
+    }
+
     fn lock_free(&self, b: &saman::Blocking) -> bool {
         let lock = paths::lock_path(&paths::socket_path(b, self.env));
         matches!(
@@ -301,12 +337,18 @@ impl Host for RealHost<'_> {
     fn start(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
         // the files are final: the lock goes, so the hub that starts can take it
         saman::lock(&self.held).take();
-        let out = self.output(
-            b,
-            &self.me(b, Some(layout)),
-            &["ensure", "--timeout", &START.as_secs().to_string()],
-            START + Duration::from_secs(10),
-        )?;
+        // the update holds its lock through this `ensure`: it says whose it is, so that it does not wait for itself, while
+        // every other `ensure` waits for the update to end (`supervise::wait_update`)
+        let bin = self.me(b, Some(layout));
+        let out = stofn::proc::Command::new(&bin)
+            .args(["ensure", "--timeout", &START.as_secs().to_string()])
+            .env(
+                crate::supervise::UPDATE_PID_VAR,
+                std::process::id().to_string(),
+            )
+            .deadline(START + Duration::from_secs(10))
+            .output(b)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", bin.display())))?;
         if out.status.success() {
             Ok(())
         } else {
@@ -420,6 +462,41 @@ impl Host for RealHost<'_> {
     /// half done by one (the lock and the links are renamed whole). So no step looks.
     fn interrupted(&self, _at: Step) -> bool {
         false
+    }
+}
+
+/// The hub's connection for the wait for idle ([`Host::wait_idle`]).
+struct BusyWire {
+    client: Client,
+    /// An event came while a call waited for its answer: the next wait for a change returns at once, so that no event
+    /// that raced with the `status` read is lost.
+    heard: bool,
+}
+
+impl BusyWire {
+    /// METHOD with PARAMS; the events that come before the answer are noted.
+    fn ask(&mut self, method: &str, params: Value) -> villa::Result<Value> {
+        let heard = &mut self.heard;
+        self.client
+            .call_keeping(method, params, CALL, &mut |_, _| *heard = true)
+    }
+}
+
+impl super::busy::BusyHub for BusyWire {
+    fn busy(&mut self) -> villa::Result<Vec<String>> {
+        // what comes while the read is under way is read again: the next `changed` says so
+        self.heard = false;
+        let v = self.ask("status", json!({}))?;
+        let st: HubStatus = serde_json::from_value(v)
+            .map_err(|e| villa::Error::invalid(format!("the hub's status is not read: {e}")))?;
+        Ok(st.busy)
+    }
+
+    fn changed(&mut self, within: Duration) -> villa::Result<bool> {
+        if std::mem::take(&mut self.heard) {
+            return Ok(true);
+        }
+        Ok(self.client.event(within)?.is_some())
     }
 }
 

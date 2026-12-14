@@ -717,6 +717,21 @@ impl Queue {
             .collect()
     }
 
+    /// What a restart of the hub would cut short, one `job:ID` for each job of the job store that has not ended (queued, held
+    /// or running): the hub's `status` says it, and `ratatoskr update` waits until it is empty. Read from the store at the
+    /// call, never kept.
+    pub async fn unended_jobs(&self) -> villa::Result<Vec<String>> {
+        self.ask_owner(move |_, q, st| {
+            // a runner's own health canary is no work of anyone's: a restart of the hub loses nothing by it
+            q.jobs_in(st, true)
+                .into_iter()
+                .filter(|j| !is_canary(&j.id))
+                .map(|j| format!("job:{}", j.id))
+                .collect()
+        })
+        .await
+    }
+
     /// Every job the job store holds (LIVE: only those that have not ended).
     pub async fn jobs(&self, live: bool) -> villa::Result<Vec<QJob>> {
         self.ask_owner(move |_, q, st| q.jobs_in(st, live)).await
