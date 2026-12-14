@@ -5896,8 +5896,8 @@ of rotation, its reason on a line of its own. `runner remove` without `--yes` on
 
 A runner's `ready` carries `ours_mib`, `others_mib` and `frozen` (sleipnir proto, `serde(default)`); the queue keeps them in
 the runner's `ReadyNow` and `runners/list` shows them as the row's `load {ours_mib, others_mib, frozen}` (absent until the
-runner has reported; conformance row `runners/list-carries-the-memory-load-and-the-frozen-jobs`). On a runner's `ready` and
-`room`, `queue::frozen::move_frozen` looks at every job a runner reported frozen: if another runner has room for its
+runner has reported; conformance row `runners/list-carries-the-memory-load-and-the-frozen-jobs`). On a runner's `ready`,
+`queue::frozen::move_frozen` looks at every job a runner reported frozen: if another runner has room for its
 reservation (`forseti::ladder::moves`) and may take it (`refusal_on`), the attempt there is cancelled
 (`attempts::MOVED_FROZEN`) and the job goes back to the queue pinned to that runner. A job that stays ends `infra:
 external-load` at its time limit (never `timeout`, never a strike). The attempt after `evict-max` evictions is a probe

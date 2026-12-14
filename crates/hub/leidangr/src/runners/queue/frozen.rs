@@ -1,6 +1,6 @@
 //! A job a runner's ladder froze for other programs' memory load (job-sizing design §5.5, "Other programs' load"): it
-//! goes on another runner when that runner has room, on the runner's own events (its `ready` and its `room`), never on a
-//! timer.
+//! goes on another runner when that runner has room, on the runner's own event (its `ready`, which says how much room it
+//! has; a `room` frame changes no figure read here), never on a timer.
 
 use super::*;
 

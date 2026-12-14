@@ -1560,7 +1560,7 @@ frozen, `judge_run` ends it `infra: external-load`, never `timeout` (the mark go
 slices have `MemoryLow=infinity`, in `ensure_tree`). A fall of `MemAvailable` asks danger only when the memory is short
 or the system's memory `some` is over its bar. Every `ready` carries `ours_mib`, `others_mib` (`forseti::ladder::split_load`)
 and `frozen` (the attempts frozen for the load); the hub shows them as `load` in `runners/list`, and moves a frozen job
-to another runner that has room when that runner's `ready` or `room` arrives (`queue::frozen::move_frozen`, one
+to another runner that has room when that runner's `ready` arrives (`queue::frozen::move_frozen`, one
 cancel and a requeue pinned to it).
 
 After the ladder, `ready` grows the jobs near their caps and sets the CPU weights (live

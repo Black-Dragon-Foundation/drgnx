@@ -731,8 +731,6 @@ impl Queue {
             // for room is offered again
             Frame::Room { .. } => {
                 Self::mem_may_end(st, runner);
-                // a runner with room: a job frozen on another runner for other programs' load may go on there
-                self.move_frozen(b, st, now, out);
                 return;
             }
             Frame::Tests { r, progress } => {
