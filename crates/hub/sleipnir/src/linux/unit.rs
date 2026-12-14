@@ -3,6 +3,7 @@
 //! itself, and is collected when it ends.
 
 use super::run;
+use crate::serve::platform::UnitState;
 use std::path::PathBuf;
 
 /// job-exec's OOM score: still above every process of the user's, below the containers (1000), so in a job that runs
@@ -134,10 +135,22 @@ pub fn stop(b: &saman::Blocking, unit: &str) -> villa::Result<()> {
 
 /// Whether UNIT is running (`active` or still starting).
 pub fn active(b: &saman::Blocking, unit: &str) -> bool {
-    run::systemctl(b, &["is-active", unit]).is_ok_and(|o| {
-        let s = String::from_utf8_lossy(&o.stdout);
-        matches!(s.trim(), "active" | "activating" | "reloading")
-    })
+    state(b, unit) == UnitState::Up
+}
+
+/// What a look at UNIT found: its state, or that the look itself failed (never "not running" for a failed look).
+pub fn state(b: &saman::Blocking, unit: &str) -> UnitState {
+    match run::systemctl(b, &["is-active", unit]) {
+        Ok(o) => {
+            let s = String::from_utf8_lossy(&o.stdout);
+            if matches!(s.trim(), "active" | "activating" | "reloading") {
+                UnitState::Up
+            } else {
+                UnitState::Down
+            }
+        }
+        Err(_) => UnitState::Unknown,
+    }
 }
 
 /// One unit as `systemctl list-units` shows it.

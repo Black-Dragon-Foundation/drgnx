@@ -144,17 +144,32 @@ impl Ctx {
             .then(|| self.platform.job_cgroup(b, &meta.r.job))
             .flatten();
         if p.check_unit && meta.started.is_some() && !eitri::fs::present(b, dir.join(RESULT)) {
-            let up = meta
-                .unit
-                .as_deref()
-                .is_some_and(|u| self.platform.active(b, u));
-            if !up && !eitri::fs::present(b, dir.join(RESULT)) {
-                log_line(
-                    b,
-                    dir,
-                    "sleipnir serve: the attempt's unit ended without a result",
-                );
-                self.write_result(b, dir, meta, Verdict::Infra(infra::KILLED.into()));
+            let state = meta.unit.as_deref().map_or(platform::UnitState::Down, |u| {
+                self.platform.unit_state(b, u)
+            });
+            match state {
+                platform::UnitState::Down if !eitri::fs::present(b, dir.join(RESULT)) => {
+                    log_line(
+                        b,
+                        dir,
+                        "sleipnir serve: the attempt's unit ended without a result",
+                    );
+                    self.write_result(b, dir, meta, Verdict::Infra(infra::KILLED.into()));
+                }
+                // a look that failed is no word that the unit ended: the attempt stays as it is, and the next event
+                // (the unit's exit, a frame) looks again; said once in its log
+                platform::UnitState::Unknown if !eitri::fs::present(b, dir.join(UNKNOWN_MARK)) => {
+                    log_line(
+                        b,
+                        dir,
+                        "sleipnir serve: the look at the attempt's unit failed; it is left as it is",
+                    );
+                    note(
+                        "unit look mark",
+                        eitri::replace_file(b, std::path::Path::new(&dir.join(UNKNOWN_MARK)), b""),
+                    );
+                }
+                _ => {}
             }
         }
         let ended = eitri::fs::present(b, dir.join(RESULT));
@@ -364,6 +379,9 @@ impl Ctx {
         }
     }
 }
+
+/// The mark in an attempt's folder that its log said once that a look at its unit failed.
+const UNKNOWN_MARK: &str = "unit-look-failed";
 
 /// How long a step of an attempt's end may take before it names itself in `serve`'s log.
 const SLOW_STEP: std::time::Duration = std::time::Duration::from_secs(2);

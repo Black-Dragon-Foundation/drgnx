@@ -612,10 +612,27 @@ impl<'p> Run<'p> {
             .iter()
             .filter(|c| !c.young && !c.user && !c.queued && self.open(c))
             .collect();
-        let removable: u64 = list.iter().map(|c| c.e.item.bytes).sum();
+        // A pool folder that only a keep reason holds (the newest of its stage, a queued job's pin, its `min-age`) is
+        // not held for ever: over the quota it goes too, the least recently used first, and only a running job's folder
+        // and a user's pin stay. These come before the rest: they are what keeps the pool over the quota.
+        let mut kept: Vec<&Cand> = cands
+            .iter()
+            .filter(|c| {
+                c.kind() == ItemKind::Output && (c.young || c.queued) && !c.user && self.open(c)
+            })
+            .collect();
+        kept.sort_by_key(|c| {
+            (
+                std::cmp::Reverse(c.dead),
+                c.e.item.last_used,
+                c.id().to_string(),
+            )
+        });
+        let plain_bytes: u64 = list.iter().map(|c| c.e.item.bytes).sum();
+        let removable: u64 = plain_bytes + kept.iter().map(|c| c.e.item.bytes).sum::<u64>();
         let over = self.ours.saturating_sub(quota);
         if over > removable {
-            let may: BTreeSet<&str> = list.iter().map(|c| c.id()).collect();
+            let may: BTreeSet<&str> = list.iter().chain(&kept).map(|c| c.id()).collect();
             let holder = items
                 .iter()
                 .filter(|e| e.item.kind != ItemKind::Unknown)
@@ -645,6 +662,15 @@ impl<'p> Run<'p> {
                 .then_with(|| rebuild_class(a).cmp(&rebuild_class(b)))
                 .then_with(|| by_value(a, b))
         });
+        // the items that may go freely meet the quota alone: the held pool folders stay; else they go first
+        if over > plain_bytes {
+            for c in kept {
+                if self.ours <= quota || self.full() {
+                    return;
+                }
+                self.take(c, 2, Why::Quota, "disk.quota".into());
+            }
+        }
         for c in list {
             if self.ours <= quota || self.full() {
                 return;

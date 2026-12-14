@@ -612,3 +612,76 @@ fn a_committed_artifact_is_heard_while_the_books_of_its_end_are_held() {
     })
     .unwrap();
 }
+
+/// [D] (install proof of 2026-12-15: a conformance job ended `infra: killed`, "the attempt's unit ended without a
+/// result") A look at an attempt's unit that fails is no word that the unit ended: the attempt stays running with no
+/// result; the next look that says the unit is down ends it as killed.
+#[test]
+fn a_failed_look_at_the_unit_does_not_end_the_attempt() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let runtime = d.path().join("run");
+        eitri::fs::create_dir_all(b, &runtime).unwrap();
+        let fake = Fake {
+            ends: false,
+            ..Fake::new(runtime)
+        };
+        let (calls, look_fails, up) =
+            (fake.calls.clone(), fake.look_fails.clone(), fake.up.clone());
+        let hub = start(d.path(), fake);
+        hub.hello();
+        hub.next(b, "the hello-ok", |f| {
+            matches!(f, Frame::HelloOk { .. }).then_some(())
+        });
+        hub.send(&offer("j1"));
+        hub.next(b, "the admit", |f| {
+            matches!(f, Frame::Admit { .. }).then_some(())
+        });
+        hub.send(&Frame::Start {
+            r: r("j1"),
+            image: Some("img".into()),
+            env: vec![],
+            net_hosts: vec![],
+            net: vec![],
+            pins: vec![],
+            parser: String::new(),
+        });
+        hub.next(b, "the first log chunk", |f| {
+            matches!(f, Frame::Log { .. }).then_some(())
+        });
+        let dir = saman::lock(&calls).dirs[0].clone();
+        // the unit is gone and the look at it fails
+        *saman::lock(&look_fails) = true;
+        saman::lock(&up).clear();
+        let mut f = eitri::open_append(b, &dir.join(attempts::LOG), None).unwrap();
+        io::Write::write_all(&mut f, b"second line\n").unwrap();
+        drop(f);
+        hub.next(b, "the second log chunk", |f| {
+            matches!(f, Frame::Log { .. }).then_some(())
+        });
+        barrier(b, &hub, 1);
+        assert!(
+            hub.next_within(b, Duration::from_millis(300), |f| {
+                matches!(f, Frame::Finished { .. }).then_some(())
+            })
+            .is_none(),
+            "a failed look at the unit ended the attempt"
+        );
+        assert!(
+            !eitri::fs::present(b, dir.join(crate::linux::result::RESULT)),
+            "a result was written for a unit nobody saw end"
+        );
+        // the look answers: the unit is down
+        *saman::lock(&look_fails) = false;
+        let mut f = eitri::open_append(b, &dir.join(attempts::LOG), None).unwrap();
+        io::Write::write_all(&mut f, b"third line\n").unwrap();
+        drop(f);
+        let infra = hub.next(b, "the finished frame", |f| match f {
+            Frame::Finished { result, .. } => Some(result["infra"].as_str().map(String::from)),
+            _ => None,
+        });
+        assert_eq!(infra.as_deref(), Some("infra: killed"));
+        hub.close(b);
+    })
+    .unwrap();
+}
