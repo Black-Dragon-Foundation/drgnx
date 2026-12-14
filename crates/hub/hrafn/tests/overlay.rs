@@ -1288,3 +1288,210 @@ fn a_tree_registered_before_the_base_has_its_rows_ends_its_seed_at_the_invariant
     })
     .unwrap();
 }
+
+// ---- the index's merges after overlay writes: no answer changes (the owner runs `maintain` after an overlay job) ----
+
+/// The paths that hold PATTERN in VIEW (its checkout ROOT), through the index and no other way, sorted.
+async fn hits_in(f: &Fixture, view: hrafn::View, root: &Path, pattern: &str) -> Vec<String> {
+    use hrafn::exact::{ExactQuery, need};
+    let query = ExactQuery {
+        pattern: pattern.into(),
+        ..ExactQuery::default()
+    };
+    let n = f.store.snapshot_planned(view, need(&query)).await.unwrap();
+    let a = crate::scan_on(&n.snap, root, ALLOW_ALL, &query, n.narrow.as_ref())
+        .await
+        .unwrap();
+    let mut paths: Vec<String> = a.hits.iter().map(|h| h.path.clone()).collect();
+    paths.sort();
+    paths
+}
+
+/// Live segments of size tier 0.
+async fn live_tier_0(f: &Fixture) -> usize {
+    use hrafn::ngram::merge::SegState;
+    f.store
+        .ngram_segments()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|s| s.state == SegState::Live && s.level == 0)
+        .count()
+}
+
+/// T seeded, then NINE new files `o0.txt`… each written by its own re-check: with the base's segment, ten live tier-0
+/// segments (an overlay write adds one segment and merges nothing).
+async fn nine_overlay_writes(f: &Fixture) {
+    overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
+    for i in 0..9 {
+        let name = format!("o{i}.txt");
+        write_async(
+            &f.t,
+            &[(
+                &name,
+                &format!("overlay file {i} word{i} with a few more words to make grams\n"),
+            )],
+        )
+        .await;
+        overlay::recheck(&f.cx(Arc::new(GitCli)), &[name])
+            .await
+            .unwrap();
+    }
+    assert!(live_tier_0(f).await >= 9, "a write merges nothing");
+}
+
+/// Steps of the merge until it has begun and written one chunk (a small chunk, so the merge takes many steps).
+async fn begun(f: &Fixture) {
+    use hrafn::ngram::merge::{MergeStep, step};
+    f.store.set_merge_chunk(16);
+    assert_eq!(step(&f.store).await.unwrap(), MergeStep::Began);
+    assert_eq!(step(&f.store).await.unwrap(), MergeStep::Chunk);
+}
+
+/// Steps to idle; the steps are returned.
+async fn to_idle(f: &Fixture) -> Vec<hrafn::ngram::merge::MergeStep> {
+    use hrafn::ngram::merge::{MergeStep, step};
+    let mut out = Vec::new();
+    for _ in 0..2000 {
+        let s = step(&f.store).await.unwrap();
+        out.push(s);
+        if s == MergeStep::Idle {
+            return out;
+        }
+    }
+    panic!("the merge does not end: {out:?}");
+}
+
+/// Pattern D. A merge that the overlay's writes made due changes no answer, step by step: between the steps the tree's
+/// queries return the hits they returned before the merge, and no epoch moves.
+#[test]
+fn a_query_between_the_steps_of_a_merge_the_overlay_made_due_has_the_same_hits() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            use hrafn::ngram::merge::{MergeStep, step};
+            let f = fixture(b).await;
+            nine_overlay_writes(&f).await;
+            let view = hrafn::View::Tree(f.tree);
+            let asked = ["word0", "word4", "word8", "alpha"];
+            let mut before = Vec::new();
+            for w in asked {
+                before.push(hits_in(&f, view, &f.t, w).await);
+            }
+            assert_eq!(before[0], ["o0.txt"], "{before:?}");
+            assert_eq!(before[3], ["a.txt"], "{before:?}");
+            let epoch = f.store.epoch().await.unwrap();
+            f.store.set_merge_chunk(16);
+            let mut steps = Vec::new();
+            for _ in 0..2000 {
+                let s = step(&f.store).await.unwrap();
+                steps.push(s);
+                for (w, want) in asked.iter().zip(&before) {
+                    assert_eq!(
+                        &hits_in(&f, view, &f.t, w).await,
+                        want,
+                        "{w} after {steps:?}"
+                    );
+                }
+                if s == MergeStep::Idle {
+                    break;
+                }
+            }
+            assert!(steps.contains(&MergeStep::Began), "{steps:?}");
+            assert!(steps.contains(&MergeStep::Swapped), "{steps:?}");
+            assert_eq!(
+                f.store.epoch().await.unwrap(),
+                epoch,
+                "a merge moves no epoch"
+            );
+            assert!(live_tier_0(&f).await < 8);
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A blob a worktree removes and writes again while a merge runs is found by exact search after the merge: the
+/// merge deleted the dead blob's row with the ids it dropped, so the second write is indexed afresh (or read as a blob
+/// the index does not hold), never lost.
+#[test]
+fn a_blob_a_worktree_removes_and_writes_again_during_a_merge_is_found_after_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            use hrafn::ngram::merge::{MergeStep, step};
+            let f = fixture(b).await;
+            nine_overlay_writes(&f).await;
+            let view = hrafn::View::Tree(f.tree);
+            let original = eitri::fs::read_async(f.t.join("o0.txt")).await.unwrap();
+            begun(&f).await;
+            remove(b, &f.t, "o0.txt");
+            overlay::recheck(&f.cx(Arc::new(GitCli)), &["o0.txt".to_string()])
+                .await
+                .unwrap();
+            assert!(hits_in(&f, view, &f.t, "word0").await.is_empty());
+            // the merge goes on over the dead blob: its row goes with the ids the merge leaves out
+            for _ in 0..3 {
+                step(&f.store).await.unwrap();
+            }
+            write_async(&f.t, &[("o0.txt", std::str::from_utf8(&original).unwrap())]).await;
+            overlay::recheck(&f.cx(Arc::new(GitCli)), &["o0.txt".to_string()])
+                .await
+                .unwrap();
+            let steps = to_idle(&f).await;
+            assert!(steps.contains(&MergeStep::Swapped), "{steps:?}");
+            assert_eq!(hits_in(&f, view, &f.t, "word0").await, ["o0.txt"]);
+            assert_eq!(hits_in(&f, view, &f.t, "word5").await, ["o5.txt"]);
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The same in the base: a file of the main checkout removed and written again while a merge runs is found
+/// after it.
+#[test]
+fn a_blob_the_base_removes_and_writes_again_during_a_merge_is_found_after_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            use hrafn::ngram::merge::MergeStep;
+            let f = fixture(b).await;
+            for i in 0..9 {
+                write_async(
+                    &f.main,
+                    &[(
+                        &format!("g{i}.txt"),
+                        &format!("base file {i} word{i} with a few more words to make grams\n"),
+                    )],
+                )
+                .await;
+                f.refresh_base(b).await;
+            }
+            let original = eitri::fs::read_async(f.main.join("g0.txt")).await.unwrap();
+            begun(&f).await;
+            remove(b, &f.main, "g0.txt");
+            f.refresh_base(b).await;
+            assert!(
+                hits_in(&f, hrafn::View::Base, &f.main, "word0")
+                    .await
+                    .is_empty()
+            );
+            for _ in 0..3 {
+                hrafn::ngram::merge::step(&f.store).await.unwrap();
+            }
+            write_async(
+                &f.main,
+                &[("g0.txt", std::str::from_utf8(&original).unwrap())],
+            )
+            .await;
+            f.refresh_base(b).await;
+            let steps = to_idle(&f).await;
+            assert!(steps.contains(&MergeStep::Swapped), "{steps:?}");
+            assert_eq!(
+                hits_in(&f, hrafn::View::Base, &f.main, "word0").await,
+                ["g0.txt"]
+            );
+            assert_eq!(
+                hits_in(&f, hrafn::View::Base, &f.main, "word7").await,
+                ["g7.txt"]
+            );
+        })
+    })
+    .unwrap();
+}

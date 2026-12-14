@@ -2038,3 +2038,66 @@ fn a_grammar_built_later_makes_the_tick_parse_again_without_an_edit() {
     })
     .unwrap()
 }
+
+// ---- the index's merges after overlay jobs (the owner runs `hrafn::maintain` after a tree's job, not inside it) ----
+
+/// The live tier-0 segments of the project's n-gram index.
+async fn live_tier_0(p: &Project) -> usize {
+    use hrafn::ngram::merge::SegState;
+    p.store()
+        .ngram_segments()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|s| s.state == SegState::Live && s.level == 0)
+        .count()
+}
+
+/// Pattern D. Each overlay write adds one n-gram segment, and only the main checkout's saves and passes merged them: a
+/// tree edited ten times left ten live tier-0 segments (at most seven are healthy). The owner merges after a tree's job.
+#[test]
+fn ten_overlay_writes_leave_fewer_than_eight_live_tier_0_segments() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_f, p, trees) = with_trees(b, 1).await;
+            let key = seeded(&p, &trees[0]).await;
+            for i in 0..10 {
+                edit(b, &trees[0], "core/f1.el", &format!("wt-fn-{i}"));
+                p.view_for(&trees[0], false).await.unwrap();
+                p.settle_trees().await;
+            }
+            assert_eq!(row_paths(&p, &key).await, ["core/f1.el"]);
+            let n = live_tier_0(&p).await;
+            assert!(n < 8, "{n} live tier-0 segments after ten overlay writes");
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. A merge the overlay's job started never holds a query: the merge runs after the job's count is zero, a
+/// step at a time, so the next query's gate waits for its own check only, and its answer lags in nothing.
+#[test]
+fn a_merge_after_an_overlay_job_never_holds_the_next_query() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_f, p, trees) = with_trees(b, 1).await;
+            let key = seeded(&p, &trees[0]).await;
+            // one gram a step: the merge of ten segments takes many steps, and the queries below run between them
+            p.store().set_merge_chunk(1);
+            for i in 0..10 {
+                edit(b, &trees[0], "core/f1.el", &format!("wt-fn-{i}"));
+                let v = p.view_for(&trees[0], false).await.unwrap();
+                assert!(
+                    v.fresh.lags.is_empty(),
+                    "query {i}: the answer lags in {:?}",
+                    v.fresh.lags
+                );
+                assert_eq!(row_paths(&p, &key).await, ["core/f1.el"], "query {i}");
+            }
+            p.settle_trees().await;
+            let n = live_tier_0(&p).await;
+            assert!(n < 8, "{n} live tier-0 segments once the merges ended");
+        })
+    })
+    .unwrap()
+}
