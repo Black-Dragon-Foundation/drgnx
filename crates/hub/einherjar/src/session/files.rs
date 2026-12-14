@@ -572,18 +572,6 @@ impl Session {
             };
             for (path, diff) in edits {
                 let shown = path.display().to_string();
-                // a mirror is written from its records only (work tracking §5.0): the agent's own edit tool wrote the
-                // file already, so the step is refused after the fact and the agent is told which tool to use
-                let real = resolve_async(&me.cwd.join(&path)).await;
-                match stjorn::records::adopt::mirror_refusal(front.tools().db(), &real).await {
-                    Ok(Some(why)) => {
-                        me.mark_refused(&id, "mirror", &why);
-                        me.steer_in(format!("drgnx refused your edit of {shown}; {why}"));
-                        continue;
-                    }
-                    Ok(None) => {}
-                    Err(e) => tracing::info!(sid = me.id, "the mirror check failed: {e}"),
-                }
                 let edit = crate::hook_points::EditInfo {
                     path,
                     diff: Some(diff),
