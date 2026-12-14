@@ -446,7 +446,8 @@ pub async fn bind_in(
         })?;
     not_home(&found.root)?;
     let (kind, top, role) = (p.kind.as_str().to_owned(), found.root, p.role);
-    f.writer()
+    let bound = f
+        .writer()
         .write(c, "outside/bind", move |tx| {
             let b = bindings::bind(tx, &kind, &top, role)?;
             // a binding entity another writer once touched never counts (`role_for`): say so, and write nothing
@@ -460,19 +461,25 @@ pub async fn bind_in(
         })
         .await
         .map(row)
-        .map_err(fail)
+        .map_err(fail);
+    // a role that moved changes what the live bridges of the binding are served (the manager's tools)
+    f.outside_refresh();
+    bound
 }
 
 /// `outside/unbind`: the binding's agents' next call has no role.
 pub async fn unbind(f: &dyn Host, c: &Caller, p: UnbindParams) -> Result<bool, Error> {
     users_only(c)?;
     let id = p.id.as_str().to_owned();
-    f.writer()
+    let unbound = f
+        .writer()
         .write(c, "outside/unbind", move |tx| {
             Ok(bindings::unbind(tx, &id)?)
         })
         .await
-        .map_err(fail)
+        .map_err(fail);
+    f.outside_refresh();
+    unbound
 }
 
 /// `outside/bindings`.

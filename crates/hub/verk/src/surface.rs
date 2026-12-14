@@ -67,6 +67,10 @@ pub struct Caller {
     pub tracker: bool,
     /// The project has something to debug.
     pub debug: bool,
+    /// A bound outside agent whose binding is a manager's while the setting `agents.outside-manager` is on: it is served
+    /// the manager's nine tools (Task 32). The hub makes it from the binding and the setting, and tells the bridge when
+    /// either changes.
+    pub manager: bool,
     /// The rare tools the caller loaded.
     pub loaded: BTreeSet<String>,
 }
@@ -80,6 +84,7 @@ impl Caller {
             tier: ToolTier::Full,
             tracker: sets.tracker,
             debug: sets.debug,
+            manager: false,
             loaded: BTreeSet::new(),
         }
     }
@@ -92,6 +97,7 @@ impl Caller {
             tier,
             tracker: true,
             debug,
+            manager: false,
             loaded: BTreeSet::new(),
         }
     }
@@ -104,8 +110,15 @@ impl Caller {
             tier: ToolTier::Core,
             tracker: true,
             debug: false,
+            manager: false,
             loaded: BTreeSet::new(),
         }
+    }
+
+    /// This caller served the manager's nine tools (or not): a bound outside manager with the setting on.
+    pub fn with_manager(mut self, manager: bool) -> Caller {
+        self.manager = manager;
+        self
     }
 
     /// This caller with LOADED as its loaded rare tools.
@@ -146,6 +159,9 @@ pub enum Why {
     /// The table has it and the caller's tier too, but this caller is not served it now (a rare tool not loaded, the
     /// debugger of a folder with nothing to debug, the tracker tools of a session that turned them off).
     NotServedNow,
+    /// One of the manager's nine tools, asked of an outside bridge that is not served them: they are for a bridge bound as
+    /// a manager while the setting `agents.outside-manager` is on.
+    ManagerOnly,
 }
 
 /// A call the surface refuses: the one type of every refusal, with one text and one wire shape (a tool result with
@@ -174,6 +190,7 @@ impl Refusal {
             Why::NoSuchOp => "no-such-op",
             Why::Tier(_) => "other-tier",
             Why::NotServedNow => "not-served-now",
+            Why::ManagerOnly => "manager-only",
         }
     }
 }
@@ -192,6 +209,10 @@ impl fmt::Display for Refusal {
             Why::Tier(None) => write!(
                 f,
                 "{call} is for hub sessions only: it is not served to an outside agent"
+            ),
+            Why::ManagerOnly => write!(
+                f,
+                "{call} is for an outside agent bound as a manager, while the setting agents.outside-manager is on"
             ),
             Why::Tier(t) => write!(
                 f,
@@ -241,7 +262,13 @@ pub fn bodies_for(caller: &Caller) -> Vec<Box<dyn Tool<Ctx>>> {
             },
             caller.role,
         ),
-        Kind::Bound => super::outside_tools_at(caller.tier, caller.debug),
+        Kind::Bound => {
+            let mut all = super::outside_tools_at(caller.tier, caller.debug);
+            if caller.manager {
+                all.extend(super::manager_tools());
+            }
+            all
+        }
         Kind::Unbound => super::tools(),
     }
 }
@@ -339,14 +366,10 @@ impl Surface {
                     op: String::new(),
                     why: if self.kind == Kind::Hub {
                         Why::NotServedNow
+                    } else if super::MANAGER_TOOLS.contains(&name) {
+                        Why::ManagerOnly
                     } else {
-                        // a tool of its own name has the tier its row says (the manager's tools: `full`), or none (hub only)
-                        Why::Tier(
-                            table::TOOL_TABLE
-                                .iter()
-                                .find(|r| r.tool == name && r.op.is_empty())
-                                .and_then(|r| r.tier),
-                        )
+                        Why::Tier(None)
                     },
                     use_instead: None,
                     tier: self.tier,
@@ -442,7 +465,9 @@ pub fn answer(p: &SurfaceParams) -> SurfaceAnswer {
                 debug: p.debug,
             },
         ),
-        SurfaceKind::Bound => Caller::bound(p.tier.unwrap_or_default(), p.debug),
+        // a bound bridge's role is its list's only for the manager's nine (the setting being on)
+        SurfaceKind::Bound => Caller::bound(p.tier.unwrap_or_default(), p.debug)
+            .with_manager(p.role == Some(Role::Manager)),
         SurfaceKind::Unbound => Caller::unbound(),
     }
     .with_loaded(loaded);

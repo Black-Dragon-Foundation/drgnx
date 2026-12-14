@@ -1165,37 +1165,40 @@ async fn outside_tool(
 pub enum WorkerEnd {
     /// The agent process of the outside manager that started it ended (or was gone when the hub started).
     OutsideManagerGone,
+    /// The manager session that started it ended.
+    ManagerEnded,
 }
 
-/// The kind of the outside agent that the binding id PARENT names (`binding:KIND-HASH`); none for a session id.
-fn binding_kind(parent: &str) -> Option<&str> {
-    parent
-        .strip_prefix("binding:")?
-        .rsplit_once('-')
-        .map(|(k, _)| k)
+/// Which managers are gone: the workers of their kind of parent stop.
+#[derive(Clone, Copy, Debug)]
+pub enum Gone<'a> {
+    /// The manager session with this id ended: the workers whose parent it is.
+    Session(&'a str),
+    /// The hub knows which outside bindings have a live agent process (these ids): the workers whose parent is another
+    /// binding. A parent that is no binding id is not judged here.
+    NoProcessOf(&'a HashSet<String>),
 }
 
-/// The workers whose parent is the binding of an outside manager are stopped when no live agent process of its kind
-/// (LIVE_KINDS, read from the sessions' store) serves it: the same stop as `agent_stop` ([`Agents::stop`]), the one path for
-/// a manager's process that ended and for a hub that starts and finds it gone. A worker of a hub manager session has
-/// no binding parent and stays. Each stopped worker with its typed reason.
-pub async fn end_orphan_workers(
-    f: &dyn Host,
-    live_kinds: &HashSet<String>,
-) -> Vec<(String, WorkerEnd)> {
+/// The workers of a manager that is gone are stopped: the same stop as `agent_stop` ([`Agents::stop`]), the one path for a
+/// manager session that ended and for an outside manager whose process ended or is gone when the hub starts. Each
+/// stopped worker comes back with its typed reason.
+pub async fn end_orphan_workers(f: &dyn Host, gone: Gone<'_>) -> Vec<(String, WorkerEnd)> {
     let mut ended = Vec::new();
     for w in f.agents().live_sessions() {
-        let Some(kind) = w.parent().and_then(binding_kind) else {
-            continue;
+        let why = match (gone, w.parent()) {
+            (Gone::Session(id), Some(p)) if p == id => WorkerEnd::ManagerEnded,
+            (Gone::NoProcessOf(live), Some(p))
+                if p.starts_with("binding:") && !live.contains(p) =>
+            {
+                WorkerEnd::OutsideManagerGone
+            }
+            _ => continue,
         };
-        if live_kinds.contains(kind) {
-            continue;
-        }
         let Ok(id) = runstav::types::Id::new(w.id()) else {
             continue;
         };
         match f.agents().stop(&runner::user(), ById { id }).await {
-            Ok(_) => ended.push((w.id().to_owned(), WorkerEnd::OutsideManagerGone)),
+            Ok(_) => ended.push((w.id().to_owned(), why)),
             Err(e) => tracing::warn!(
                 worker = w.id(),
                 "a worker of a gone manager did not stop: {}",

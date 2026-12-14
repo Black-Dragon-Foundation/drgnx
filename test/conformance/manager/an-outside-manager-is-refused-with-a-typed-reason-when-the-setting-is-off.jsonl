@@ -1,4 +1,4 @@
-{"scenario": "manager/an-outside-manager-is-refused-with-a-typed-reason-when-the-setting-is-off", "requires": ["v1", "test-hooks"], "doc": "Task 32: with agents.outside-manager off (the user's own answer to the trust card, or confirm), an outside agent bound as a manager gets the one typed refusal from agent_start; no card is made and no worker starts."}
+{"scenario": "manager/an-outside-manager-is-refused-with-a-typed-reason-when-the-setting-is-off", "requires": ["v1", "test-hooks"], "doc": "Task 32: with agents.outside-manager off (the user's own file), an outside agent bound as a manager is not served the manager's tools: its agent_start gets the one typed refusal (code manager-only); no card is made and no worker starts."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m init"], "expect_code": 0}
@@ -13,6 +13,6 @@
 {"do": "expect", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "mgr", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "send", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "agent_start", "arguments": {"profile": "mock-claude"}}}}
-{"do": "expect", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "an outside manager may not start or steer workers: the setting agents.outside-manager is off"}], "isError": true}}, "within_ms": 30000}
+{"do": "expect", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "agent_start is for an outside agent bound as a manager, while the setting agents.outside-manager is on"}], "isError": true, "_meta": {"dev.drgnx/error": {"code": "manager-only"}}}}, "within_ms": 30000}
 {"do": "sql_expect", "sql": "select count(*) from card", "rows": [[0]]}
 {"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select count(*) from asession where parent is not null", "rows": [[0]]}

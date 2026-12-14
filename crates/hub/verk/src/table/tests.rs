@@ -152,9 +152,7 @@ fn the_hub_only_list_is_the_rows_without_a_tier() {
         .filter(|r| r.tier.is_none())
         .map(|r| r.name)
         .collect();
-    // the manager's nine are `full` rows (an outside manager has them), so `merge` is no hub-only tool
-    assert!(rows.contains(&"job_start") && rows.contains(&"comment_reply"));
-    assert!(!rows.contains(&"merge") && !rows.contains(&"agent_start"));
+    assert!(rows.contains(&"job_start") && rows.contains(&"merge"));
     assert_eq!(tierless(), rows);
     // the session test's list: the rows without a tier that are no role's own
     let own: BTreeSet<String> = names(crate::manager_tools())

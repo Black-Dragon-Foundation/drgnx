@@ -572,14 +572,7 @@ pub fn tools_for_tier(tier: ToolTier) -> Vec<String> {
 /// The tools a bound outside agent is served at TIER ([`tools_for_tier`]'s names, built).
 pub fn outside_tools_for_tier(tier: ToolTier) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
     let mut all = tools();
-    let names = tools_for_tier(tier);
-    // the manager's nine are `full` rows (an outside manager has them; the hub checks its role and the setting)
-    all.extend(
-        manager_tools()
-            .into_iter()
-            .filter(|t| names.iter().any(|n| n == t.name())),
-    );
-    all.extend(records::pick(names));
+    all.extend(records::pick(tools_for_tier(tier)));
     all
 }
 
@@ -824,13 +817,7 @@ mod core_tests {
             assert!(!process.iter().any(|c| c == n), "{n} is in process");
             assert!(full.iter().any(|c| c == n), "{n} is not in full");
         }
-        // and the manager's nine (an outside manager has them; the hub checks its role and the setting at the call)
-        let mut full_rows = named.to_vec();
-        full_rows.extend(MANAGER_TOOLS);
-        assert_eq!(outside_full_tools(), full_rows);
-        for n in MANAGER_TOOLS {
-            assert!(!process.iter().any(|c| c == n), "{n} is in process");
-        }
+        assert_eq!(outside_full_tools(), named);
         // the built tools are the named ones, in the full tier only
         let built = |t| {
             outside_tools_for_tier(t)
@@ -879,9 +866,7 @@ mod core_tests {
     }
 
     /// For every role, a hub session's list is an outside agent's `Full` list plus the hub-only tools (and the role's
-    /// own: a manager's, a chat's pair tools), and an outside agent has no tool a session lacks. The manager's nine are
-    /// the one exception: an outside agent's `Full` list has them whatever its role (a bound manager may call them), and
-    /// only a manager session has them.
+    /// own: a manager's, a chat's pair tools), and an outside agent has no tool a session lacks.
     #[test]
     fn a_session_list_is_the_outside_full_list_plus_the_hub_only_tools() {
         use norn::matrix::Role;
@@ -890,16 +875,8 @@ mod core_tests {
             n.sort();
             n
         };
-        let mut full = tools_for_tier(ToolTier::Full);
-        for n in MANAGER_TOOLS {
-            assert!(full.iter().any(|f| f == n), "{n} is not in the full tier");
-        }
-        full.retain(|n| !MANAGER_TOOLS.contains(&n.as_str()));
-        let outside = {
-            let mut o = full;
-            o.sort();
-            o
-        };
+        let mut outside = tools_for_tier(ToolTier::Full);
+        outside.sort();
         for (role, own) in [
             (Role::Worker, Vec::<Box<dyn Tool<Ctx>>>::new()),
             (Role::Manager, manager_tools()),

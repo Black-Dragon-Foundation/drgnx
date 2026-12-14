@@ -121,7 +121,9 @@ When a bound tool is refused, the answer says why and what to do instead; an unb
 Each tool of the hub has one row: its tier (`core`, `process` and `full` each add to the one before; `hub` is a tool
 only drgnx's own sessions get) and who may call it for an effect. The role is read again at every call, before the
 tool runs, and the permissions matrix still decides after that: a role never lets through what the matrix refuses.
-The role changes what a call may do, never which tools the agent sees.
+The role changes what a call may do. It changes which tools the agent sees in one case: the manager's nine tools (the
+`hub` rows with the rule `manager` below) are listed to a bridge bound as a manager while the setting
+`agents.outside-manager` is on, and to no other bridge.
 
 The agent does not see one tool per row. The bridge lists a few tools that take `{op, args}`: `code`, `work`, `memory`
 and `tools` (and the bridge's own `hub`, with the ops `status` and `stacks`). `work op=plan_write` runs the row `plan_write`; an op of
@@ -227,15 +229,15 @@ gets an error that names the op and its tier.
 | `extensions_suggest` | hub | any | its card ends with the suggesting session |
 | `huddle_reply` | hub | any | the hub opens huddles between sessions it runs |
 | `comment_reply` | hub | any | the hub steers a comment to the session that wrote the record |
-| `agent_start` | full | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
-| `agent_message` | full | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
-| `agent_pause` | full | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
-| `agent_stop` | full | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
-| `agent_move` | full | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
-| `report_read` | full | manager | a bound manager reads its workers' reports (setting agents.outside-manager) |
-| `transcript_slice` | full | manager | a bound manager reads its workers' transcripts (setting agents.outside-manager) |
-| `trial_merge` | full | manager | merges go to the manager's own branch (setting agents.outside-manager) |
-| `merge` | full | manager | merges go to the manager's own branch (setting agents.outside-manager) |
+| `agent_start` | hub | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
+| `agent_message` | hub | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
+| `agent_pause` | hub | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
+| `agent_stop` | hub | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
+| `agent_move` | hub | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
+| `report_read` | hub | manager | a bound manager reads its workers' reports (setting agents.outside-manager) |
+| `transcript_slice` | hub | manager | a bound manager reads its workers' transcripts (setting agents.outside-manager) |
+| `trial_merge` | hub | manager | merges go to the manager's own branch (setting agents.outside-manager) |
+| `merge` | hub | manager | merges go to the manager's own branch (setting agents.outside-manager) |
 | `read_file` | hub | - | a pair chat reads through its session's editor port |
 | `edit_file` | hub | any | a pair chat writes through its session's editor port |
 | `write_file` | hub | any | a pair chat writes through its session's editor port |
@@ -245,9 +247,10 @@ gets an error that names the op and its tier.
 
 An agent you bound as `manager` can start and steer hub-run workers with the manager tools (`agent_start`,
 `agent_message`, `agent_pause`, `agent_stop`, `agent_move`, `report_read`, `transcript_slice`, `trial_merge` and
-`merge`). It is on by default; the setting `agents.outside-manager` (yours only) turns it off, and then each of these
-tools answers: "an outside manager may not start or steer workers: the setting agents.outside-manager is off". An agent
-bound as `worker` or `chat` is refused with the role's reason, whatever the setting.
+`merge`). It is on by default; the setting `agents.outside-manager` (yours only) turns it off. The nine tools are listed
+only to a bridge bound as a manager while the setting is on; when you change the binding's role or the setting, the
+bridge is told that its tool list changed. A call of one of them from another bridge is refused: "… is for an outside
+agent bound as a manager, while the setting agents.outside-manager is on".
 
 - The workers' parent is the binding, not the agent's process. Their merges go to the branch `job/` and the binding id
   with `:` changed to `-`, never to `main`.

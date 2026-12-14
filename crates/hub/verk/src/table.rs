@@ -91,10 +91,10 @@ const fn hub(name: &'static str, writes: Writes, why: &'static str) -> ToolRow {
     op(name, name, "", HUB, writes, why)
 }
 
-/// A row of one of the manager's nine tools: served by its own name from the `full` tier, and the manager's alone to call
-/// with an effect. An outside manager also needs the setting `agents.outside-manager` (the hub checks it at the call).
+/// A row of one of the manager's nine tools: no tier (a manager session has them; so has a bridge bound as a manager
+/// while the setting `agents.outside-manager` is on, whatever its tier), and the manager's alone to call with an effect.
 const fn manager_tool(name: &'static str, why: &'static str) -> ToolRow {
-    op(name, name, "", FULL, Writes::Manager, why)
+    op(name, name, "", HUB, Writes::Manager, why)
 }
 
 /// A row of the op OP of `code`: a read of the project's index, in every tier. The body is the tool `code` itself.

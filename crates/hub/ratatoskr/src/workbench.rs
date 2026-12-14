@@ -341,25 +341,52 @@ async fn end_claims(front: Option<&std::sync::Weak<Front>>, hooks: &[String]) {
     }
 }
 
-/// The workers of an outside manager that no live agent process serves any more stop (Task 32): read from the sessions'
-/// store (the kinds of the agents that are live now), through the one stop the manager's `agent_stop` is. A process that
-/// ended and a hub that starts and finds it gone come here alike.
+/// The binding that the live agent KEY acts under: the project its process works in, and the binding for its kind there
+/// (the one the `ext:` id's workers would have as parent). None for a process that is gone, in no project or unbound.
+async fn binding_of(front: &Front, key: &AgentId) -> Option<String> {
+    let kind = key.kind()?.to_owned();
+    let pid = i32::try_from(key.pid()?).ok()?;
+    let cwd = crate::clock::blocking(move |b| stofn::peer::cwd_of(b, pid))
+        .await
+        .ok()?
+        .ok()?;
+    let root = eykt::project::repo_of(&front.writer.db, &cwd)
+        .await
+        .ok()??
+        .root;
+    front
+        .writer
+        .db
+        .read(move |c| Ok(norn::bindings::binding_for(c, &kind, &root)?))
+        .await
+        .ok()?
+        .map(|b| b.id)
+}
+
+/// The workers of an outside manager whose binding no live agent process acts under any more stop (Task 32): the live
+/// agents are read from the sessions' store, each one's binding from its process's folder, and the stop is the one the
+/// manager's `agent_stop` is (`end_orphan_workers`, which a manager session's end uses too). A process that ended and a
+/// hub that starts and finds it gone come here alike.
 async fn end_orphans(front: Option<&std::sync::Weak<Front>>, db: &urdr::Handle) {
     let Some(front) = front.and_then(std::sync::Weak::upgrade) else {
         tracing::warn!("the workers of a manager that ended stay: the hub's front is not there");
         return;
     };
-    let kinds: std::collections::HashSet<String> = match db.read(hefill::session::live_keys).await {
-        Ok(keys) => keys
-            .into_iter()
-            .filter_map(|k| k.0.split(':').nth(1).map(str::to_owned))
-            .collect(),
+    let keys = match db.read(hefill::session::live_keys).await {
+        Ok(keys) => keys,
         Err(e) => {
             tracing::warn!("the workers of a manager that ended stay: {e}");
             return;
         }
     };
-    for (worker, why) in stjorn::manager::end_orphan_workers(&*front, &kinds).await {
+    let mut live = std::collections::HashSet::new();
+    for key in &keys {
+        live.extend(binding_of(&front, key).await);
+    }
+    for (worker, why) in
+        stjorn::manager::end_orphan_workers(&*front, stjorn::manager::Gone::NoProcessOf(&live))
+            .await
+    {
         tracing::info!(worker, ?why, "a worker ended with its manager's process");
     }
 }

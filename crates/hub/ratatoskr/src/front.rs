@@ -802,6 +802,8 @@ impl Front {
         self.apply_settings();
         // the plugin list is a setting: a running session's snapshot says when the set it started with has moved
         self.mcp.plugins_refresh();
+        // `agents.outside-manager` moves what the outside managers' bridges are served
+        self.mcp.outside_refresh();
         // an override of a project may move what is in effect for it with the values for no project as they were: one
         // change of `settings`, which the browser sessions' web proxies follow
         self.settings.moved();

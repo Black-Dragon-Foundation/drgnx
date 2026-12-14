@@ -2558,3 +2558,93 @@ fn an_outside_managers_digest_is_in_its_inbox() {
     })
     .unwrap();
 }
+
+/// The manager's nine tools are listed to a manager binding (the setting on) and to no worker binding, at every tier.
+#[test]
+fn only_a_manager_binding_has_the_managers_nine_in_its_list() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            use norn::tools::{MANAGER_TOOLS, ToolTier};
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let worker = w.attach(b, &w.root).await;
+            w.bind("codex", &w.root, "manager").await;
+            let peer = w.bridge_in(b, &w.root);
+            let who = Identity::outside("codex", 4343, Some(1_700_000_000.0), Some(w.root.clone()))
+                .unwrap();
+            let manager = attach(&w.f, who, peer).await;
+            for tier in [ToolTier::Core, ToolTier::Process, ToolTier::Full] {
+                let has = |l: crate::sessions::ToolList| -> usize {
+                    tool_names(&l)
+                        .iter()
+                        .filter(|n| MANAGER_TOOLS.contains(&n.as_str()))
+                        .count()
+                };
+                assert_eq!(
+                    has(w.list_at(&worker.who, tier).await),
+                    0,
+                    "worker, {tier:?}"
+                );
+                assert_eq!(
+                    has(w.list_at(&manager.who, tier).await),
+                    MANAGER_TOOLS.len(),
+                    "manager, {tier:?}"
+                );
+            }
+            // the setting off: the manager binding has none either
+            w.outside_manager(false).await;
+            let l = w.list_at(&manager.who, ToolTier::Full).await;
+            assert!(
+                !tool_names(&l)
+                    .iter()
+                    .any(|n| MANAGER_TOOLS.contains(&n.as_str()))
+            );
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// A live bridge is told (its watch channel changes, which the offer turns into `tools/list_changed`) when its binding's
+/// role changes, and when the setting changes; and not when nothing moved.
+#[test]
+fn a_role_change_tells_the_live_bridge_its_list_changed() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            use norn::tools::ToolTier;
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            let (_seat, mut rx) = w.watch(&a.who, ToolTier::Full).await;
+            assert!(!rx.borrow().manager);
+            rx.mark_unchanged();
+            // worker to manager: told
+            w.bind("claude", &w.root, "manager").await;
+            skuld::wait_until_async("the bridge is told", 10, || async {
+                rx.has_changed().unwrap().then_some(())
+            })
+            .await;
+            assert!(rx.borrow_and_update().manager);
+            // the same role again: nothing moves
+            w.f.mcp.outside_refresh_now().await;
+            assert!(!rx.has_changed().unwrap(), "no change, no news");
+            // the setting off: told
+            w.outside_manager(false).await;
+            w.f.mcp.outside_refresh_now().await;
+            assert!(rx.has_changed().unwrap());
+            assert!(!rx.borrow_and_update().manager);
+            // on again, then the binding goes: told
+            w.outside_manager(true).await;
+            w.f.mcp.outside_refresh_now().await;
+            assert!(rx.borrow_and_update().manager);
+            let id = w.bind("claude", &w.root, "chat").await.id;
+            skuld::wait_until_async("told of the new role", 10, || async {
+                rx.has_changed().unwrap().then_some(())
+            })
+            .await;
+            assert!(!rx.borrow_and_update().manager, "{id}");
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
