@@ -32,9 +32,7 @@ use tokio::task::JoinSet;
 /// - codex: the API, `chatgpt.com` (a ChatGPT login's backend), and `auth.openai.com`, where that login's token is
 ///   refreshed (`REFRESH_TOKEN_URL` in codex-rs/login/src/auth/manager.rs); a gateway Codex profile
 ///   (`las::codex_gateway`) gets none of them;
-/// - gemini: the API (an API key), `oauth2.googleapis.com` (the token refresh) and `cloudcode-pa.googleapis.com`, the
-///   Code Assist API a "Login with Google" session talks to (`CODE_ASSIST_ENDPOINT` in
-///   packages/core/src/code_assist/server.ts).
+/// - agy: the Gemini API, Google's token refresh and the Antigravity model service (below);
 ///
 /// Optional traffic (telemetry, error reports, updates, the login pages a browser opens) is left out: it is denied and
 /// shows as a `proxy-denied` event.
@@ -49,14 +47,6 @@ pub const CLI_HOSTS: &[(Provider, &[&str])] = &[
             "api.openai.com:443",
             "chatgpt.com:443",
             "auth.openai.com:443",
-        ],
-    ),
-    (
-        Provider::Gemini,
-        &[
-            "generativelanguage.googleapis.com:443",
-            "oauth2.googleapis.com:443",
-            "cloudcode-pa.googleapis.com:443",
         ],
     ),
     // agy: the Gemini API (for `gemini-api-key`), Google's token refresh, and the Antigravity model service a Google

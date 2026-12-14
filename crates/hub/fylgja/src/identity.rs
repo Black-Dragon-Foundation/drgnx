@@ -104,7 +104,7 @@ impl Pool {
 
 /// The short name an agent of MODEL (the profile's `:model`), else of PROVIDER, goes by: Claude's families by their
 /// name ("Opus", "Sonnet", "Haiku"), another model by the first word of its name ("deepseek-chat" → "Deepseek"), else
-/// the provider ("Claude", "Codex", "Gemini"), else "Agent".
+/// the provider ("Claude", "Codex", "Agy"), else "Agent".
 pub fn model_short(model: Option<&str>, provider: Option<&str>) -> String {
     let cap = |w: &str| {
         let mut c = w.chars();

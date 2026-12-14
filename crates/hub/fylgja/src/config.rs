@@ -13,7 +13,6 @@ pub fn provider_name(p: Provider) -> &'static str {
     match p {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
-        Provider::Gemini => "gemini",
         Provider::Kimi => "kimi",
         Provider::DeepSeek => "deepseek",
         Provider::Agy => "agy",
@@ -28,9 +27,6 @@ pub fn why_outside(p: Provider) -> &'static str {
         }
         Provider::Codex => {
             "its lock pins the `read-only` preset, and every other preset runs tools without the hub's answer"
-        }
-        Provider::Gemini => {
-            "its lock holds only in `default`; its other approval modes skip the admin policy's asks"
         }
         Provider::Kimi => {
             "its lock holds only in `default`; plan mode writes its plan file without asking the hooks"
@@ -104,7 +100,6 @@ mod tests {
     #[test]
     fn allow_list_per_provider() {
         assert_eq!(allowed_modes(Provider::Claude), ["default", "plan"]);
-        assert_eq!(allowed_modes(Provider::Gemini), ["default"]);
         assert_eq!(allowed_modes(Provider::Kimi), ["default"]);
         assert!(allowed_modes(Provider::Codex).is_empty());
         assert!(allowed_modes(Provider::DeepSeek).is_empty());

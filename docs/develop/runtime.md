@@ -170,7 +170,7 @@ plus the read that went past it.
 
 ## hermod: the ACP client
 
-hermod speaks the Agent Client Protocol to one agent process (Claude Code's or Codex's ACP adapter, `gemini --acp`).
+hermod speaks the Agent Client Protocol to one agent process (Claude Code's or Codex's ACP adapter, `agy acp`).
 It is generic (no drgnx type) and sits on `agent-client-protocol-schema` (the types), runstav's `jsonrpc` and `line`
 (the codec: lines of at most 1 MiB, a longer one is dropped) and draugr's `spawn` (own process group, bounded stderr
 tail). There is no SDK role framework.
@@ -429,8 +429,7 @@ tier needs it: its helper starts a session itself (GL-T8-1). Either way the chil
 
 ## minni: other CLIs' session files
 
-`crates/minni` reads the session files of Claude Code (`projects/<cwd>/<id>.jsonl`), Gemini CLI
-(`tmp/<project>/chats/session-*.jsonl`, and the older whole-file `.json`) and Codex
+`crates/minni` reads the session files of Claude Code (`projects/<cwd>/<id>.jsonl`) and Codex
 (`sessions/YYYY/MM/DD/rollout-*.jsonl`) into the hub's transcript entries (`user`, `agent`, `thought`, `tool`,
 `notice`) and a `Meta` (id, cwd, title, branch, dates, turns). Pure parsing, no I/O: `Reader::feed(bytes)` takes what
 was appended and keeps a partial last line for the next feed (`offset()` is what was consumed), so the hub reads a
@@ -880,7 +879,7 @@ proves passes while the hub is merely slow.
 
 **`ratatoskr-mock`** (`conformance/src/bin/`, std only; `$MOCK` is its path, beside `domr`) stands in for the network:
 
-- `acp --as claude|codex|gemini [--script FILE] [--log FILE] [--llm URL] [--refuse-mode MODE] [--state DIR]` is a scripted ACP agent on stdio
+- `acp --as claude|codex|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL] [--refuse-mode MODE] [--state DIR]` is a scripted ACP agent on stdio
   (`conformance/src/mock_acp/`, the stand-in for the outside agents' CLIs; wire of `agent-client-protocol-schema
   =1.12.0`). A prompt's lines are its program: `tool:read|edit PATH`, `tool:exec CMD`, `tool:run CMD` (pending first, so the call lasts as long as CMD), `tool:write N` (a Write of N bytes of input), `ask:permission KIND`,
   `call:MCPTOOL JSON` (through the first stdio server of `mcpServers`), `decide TEXT` (`record_decision`),
@@ -891,11 +890,7 @@ proves passes while the hub is merely slow.
   `_claude/rateLimit`), codex (same set; logs `-c` overrides of argv; forks at a turn; `usage_update` and
   `_codex/rateLimits`; its answers that open a session report `modes` as codex-acp 2.5.0 picks them: one of its four
   mode ids from `INITIAL_AGENT_MODE`, `agent` for an unset or unknown one, and `session/set_mode` to an unknown id is
-  -32602; a `CODEX_CONFIG` with `approval_policy = "untrusted"` fails `session/new`, as Codex 0.165 refuses it), gemini
-  (`loadSession` only; the rest answers -32601; its log's `admin_policy` says whether an `--admin-policy` file passes
-  Gemini CLI 0.67's loader, `loaded`, or would be dropped, `dropped: WHY`; the session starts either way, as Gemini's
-  does; `--panel-policy engine|short` is drgnx's fork, which answers an `initialize` offering `_drgnx/panel` version 1
-  with `adminPolicy {loaded, rules}`, `short` one rule fewer, beside any `--panel` features), kimi (its answers that
+  -32602; a `CODEX_CONFIG` with `approval_policy = "untrusted"` fails `session/new`, as Codex 0.165 refuses it), kimi (its answers that
   open a session report its four modes, `default` current, or MODE with `--start-mode MODE`; `session/set_mode` to
   another id is -32602, and a switch, or the prompt word `mode MODE`, sends a `current_mode_update`), dsh (an overlay
   `--patch` names is read as DeepSeek Harness 0.2.2 reads it: one that is not a top-level list of loader patches stops
@@ -1165,8 +1160,8 @@ silent limit, the idle close) and hold the build for a multiple of the limit ins
 
 | Row | Criterion | Fails when |
 |---|---|---|
-| `three-providers-one-plan-under-balanced` | 1, 3 | a task starts on the wrong profile; an in-matrix action makes a card or waits; an ask runs without a card or the user's answer, or never reaches the event stream; Codex starts as a worker. Three providers means Claude, Gemini and an API-key `:ai` profile; Codex's lock is proven (`CODEX_LOCK_PROVEN`), so a Codex worker starts as a fourth, enforced) |
-| `a-manager-runs-the-plan` | 1 (the manager half) | the manager cannot start a worker per task through `agent_start`; a worker is not its child or not on its task; an in-matrix action makes a card or waits; the Gemini ask runs without a card or the user's answer; a worker the manager asks to fetch (network, which the manager lacks) is allowed or asked; Codex does not start (a fourth, enforced child) |
+| `three-providers-one-plan-under-balanced` | 1, 3 | a task starts on the wrong profile; an in-matrix action makes a card or waits; an ask runs without a card or the user's answer, or never reaches the event stream; Codex starts as a worker. Three providers means Claude, Antigravity and an API-key `:ai` profile; Codex's lock is proven (`CODEX_LOCK_PROVEN`), so a Codex worker starts as a fourth, enforced) |
+| `a-manager-runs-the-plan` | 1 (the manager half) | the manager cannot start a worker per task through `agent_start`; a worker is not its child or not on its task; an in-matrix action makes a card or waits; the Antigravity ask runs without a card or the user's answer; a worker the manager asks to fetch (network, which the manager lacks) is allowed or asked; Codex does not start (a fourth, enforced child) |
 | `mixed-providers-lease-clash-review-spend` | 7, 8 | a task is claimed by the wrong session; the overlap (an `overlap` card) is not carded once; a review is not handed to the reviewer profile; the job does not finish; a step lacks its turn id, log version, plan or task, or the two workers' steps do not name two providers; a worker's rollup differs from its step rows |
 | `ten-minute-build-zero-requests` | 4 | any model request (supervisor, reminder, heartbeat) during the wait; the waiting agent is judged silent; the wake opens a new session |
 | `stall-paused` | 5 | the stuck agent is not paused within its limit, or with the wrong rule or limit; the card names another session or is made twice; the waiting agent is judged, or its wait is not one `job-wait` step longer than the limit (steps are written when they close) |

@@ -67,7 +67,7 @@ pub(super) fn who_of(role: Role, profile: &AgentProfile) -> Who {
 }
 
 /// The provider a session's step rows name: the gateway's provider environment (`:ai`) when it has one, else whose
-/// CLI it starts (`claude`, `codex`, `gemini`), so a subscription session's steps still say where they ran.
+/// CLI it starts (`claude`, `codex`, `agy`), so a subscription session's steps still say where they ran.
 pub(super) fn step_provider(profile: &AgentProfile) -> Option<String> {
     profile.ai.clone().or_else(|| {
         profile.provider().and_then(|p| {
@@ -1405,7 +1405,7 @@ pub(super) async fn launch_steps(
     let (proto, v2_fallback) = settled
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Err(e) = plock::verify(&conn, &acp, profile, &prep.plan, capabilities.as_ref()).await {
+    if let Err(e) = plock::verify(&conn, &acp, profile, &prep.plan).await {
         kill().await;
         return Err(refuse(&format!("{}: {e}", profile.name)));
     }

@@ -1,6 +1,6 @@
 [package]
 name = "minni"
-description = "Other agent CLIs' session files (Claude Code, Gemini CLI, Codex) read into transcript entries: tolerant, incremental, no I/O"
+description = "Other agent CLIs' session files (Claude Code, Codex) read into transcript entries: tolerant, incremental, no I/O"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

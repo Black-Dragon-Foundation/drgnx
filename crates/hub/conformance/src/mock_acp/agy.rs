@@ -44,13 +44,17 @@ const MODELS: [(&str, &str); 2] = [
 /// The session options a fresh session starts with: `(id, value)`.
 const START: [(&str, &str); 2] = [("model", "gemini-3-pro"), ("thought_level", "Medium")];
 
-/// Its sessions' capabilities: list, resume and close (`--no-resume`: no resume).
+/// Its sessions' capabilities: list, resume and close (`--no-resume`: no resume; `--no-close`: no close).
 pub fn session_caps(argv: &[String]) -> Value {
-    if argv.iter().any(|a| a == "--no-resume") {
-        json!({"list": {}, "close": {}})
-    } else {
-        json!({"list": {}, "resume": {}, "close": {}})
+    let has = |flag: &str| argv.iter().any(|a| a == flag);
+    let mut caps = json!({"list": {}});
+    if !has("--no-resume") {
+        caps["resume"] = json!({});
     }
+    if !has("--no-close") {
+        caps["close"] = json!({});
+    }
+    caps
 }
 
 /// What `initialize` answers beyond the common shape: its name, its auth methods, images and HTTP MCP servers.

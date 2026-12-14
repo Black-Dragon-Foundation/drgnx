@@ -1,6 +1,6 @@
 //! The Agents side (`agents/side/*`): one card per session, hub-built rows (docs/develop/work-space.md, "The Agents
 //! side"): needs you first, then running, then the rest by last activity, with the five newest past sessions of Claude
-//! Code, Gemini CLI and Codex under "Earlier".
+//! Code and Codex under "Earlier".
 
 use super::method;
 use super::view::check_ids;

@@ -96,7 +96,7 @@ enum Seen {
     Lost,
 }
 
-/// The OS watch on the CLIs' session folders (`~/.claude/projects`, Gemini's `tmp`, Codex's `sessions` and
+/// The OS watch on the CLIs' session folders (`~/.claude/projects`, Codex's `sessions` and
 /// `archived_sessions`). A folder that does not exist yet is covered by its nearest folder that does, so its making is
 /// seen; [`Watch::set`] is called again after every word from the OS.
 struct Watch {
@@ -145,9 +145,6 @@ impl Watch {
         };
         if let Some(r) = &roots.claude {
             each(r.join("projects"));
-        }
-        if let Some(r) = &roots.gemini {
-            each(r.join("tmp"));
         }
         if let Some(r) = &roots.codex {
             each(r.join("sessions"));
@@ -310,7 +307,6 @@ pub fn profile_for(f: &Front, p: PastProvider) -> Option<String> {
     use crate::settings::profiles::Provider as P;
     let want = match p {
         PastProvider::Claude => P::Claude,
-        PastProvider::Gemini => P::Gemini,
         PastProvider::Codex => P::Codex,
     };
     let cur = f.settings.current();

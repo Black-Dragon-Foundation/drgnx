@@ -635,7 +635,7 @@ pub struct RuntimeValues {
     pub agents_trace_opens: Vec<String>,
     /// Whether the other CLIs' past sessions are read and indexed (off: `history.db` is deleted).
     pub agents_history: bool,
-    /// The CLIs whose past sessions are read: "claude", "gemini", "codex".
+    /// The CLIs whose past sessions are read: "claude", "codex".
     pub agents_history_providers: Vec<String>,
     pub agents_history_days: u32,
     /// The user's providers, each replacing the preset of its id.

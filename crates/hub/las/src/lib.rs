@@ -10,7 +10,6 @@
 //!   [`verify`] checks the adapter reports) and `CODEX_CONFIG`, `/etc/codex/requirements.toml` pinning that mode's
 //!   policy and `/etc/codex/config.toml` holding a managed PreToolUse hook that calls the hub's `before_tool` tool,
 //!   both bound read-only by the sandbox.
-//! - **Gemini:** `--approval-mode default`, and an admin-tier `--admin-policy` asking for the subscribed kinds' tools.
 //! - **Kimi Code:** a hub-owned `KIMI_CODE_HOME` whose `config.toml` (manual mode, ask rules) is bound read-only.
 //! - **DeepSeek Harness:** a hub-owned `DSH_HOME`, and `--patch` with an overlay keeping `approval.policy: ask`.
 //!
@@ -118,11 +117,11 @@ pub const CODEX_MANAGED: &str = "/etc/codex/config.toml";
 /// silently, so the lock holds only when the adapter reports this mode ([`codex_mode_confirmed`]).
 pub const CODEX_MODE: &str = "read-only";
 
-/// The mode `verify` puts Claude, Gemini and Kimi Code in (its three `set_mode(sid, "default")` calls).
+/// The mode `verify` puts Claude and Kimi Code in (its `set_mode(sid, "default")` calls).
 pub const DEFAULT_MODE: &str = "default";
 
 /// The modes the user may switch a session of PROVIDER to: only ones the lock still holds in (`agents/config`).
-/// Claude: `default` and `plan` (plan only reads).  Gemini and Kimi Code: `default` alone (Kimi Code's plan mode is
+/// Claude: `default` and `plan` (plan only reads).  Kimi Code: `default` alone (Kimi Code's plan mode is
 /// refused by [`kimi_mode_refused`]).  Antigravity CLI: `default` alone (its other modes, `accept-edits`, `plan` and
 /// `auto`, are not confirmed to ask the client, and its lock is not proven).  Codex: none, since its lock pins
 /// [`CODEX_MODE`] and every other preset is off the lock.  DeepSeek Harness: none, since it has no modes and its lock
@@ -130,8 +129,7 @@ pub const DEFAULT_MODE: &str = "default";
 pub fn allowed_modes(provider: Provider) -> &'static [&'static str] {
     match provider {
         Provider::Claude => &[DEFAULT_MODE, "plan"],
-        Provider::Gemini | Provider::Kimi => &[DEFAULT_MODE],
-        Provider::Agy => &[DEFAULT_MODE],
+        Provider::Kimi | Provider::Agy => &[DEFAULT_MODE],
         Provider::Codex | Provider::DeepSeek => &[],
     }
 }
@@ -141,12 +139,6 @@ const CODEX_MCP_SERVERS: [&str; 3] = ["drgnx", "drgnx-search", "drgnx-plugins"];
 
 /// The `drgnx` server's tool Codex's managed PreToolUse hook calls.
 pub const BEFORE_TOOL: &str = "before_tool";
-
-/// Where Gemini CLI looks for system policies: one `.toml` there and it ignores `--admin-policy`.
-pub const GEMINI_SYSTEM_POLICIES: &str = "/etc/gemini-cli/policies";
-
-const GEMINI_SHADOWED: &str =
-    "/etc/gemini-cli/policies holds a policy; the admin policy is ignored";
 
 /// The hub-owned homes of Kimi Code (`KIMI_CODE_HOME`) and DeepSeek Harness (`DSH_HOME`), under the hub's state
 /// folder's `agents/`.
@@ -289,7 +281,7 @@ pub struct LaunchPlan {
     /// `_meta` of `session/new` and `session/load`.
     pub session_meta: Option<Value>,
     pub protected_ro: Vec<PathBuf>,
-    /// The one place under the home where the CLI keeps its login token (`~/.claude`, `~/.codex`, `~/.gemini`): the
+    /// The one place under the home where the CLI keeps its login token (`~/.claude`, `~/.codex`, `~/.gemini/antigravity-cli`): the
     /// sandbox shows this CLI alone what [`login_entries`] names of it (Task 10).
     pub login_dir: Option<PathBuf>,
     pub enforced: Enforced,
@@ -319,10 +311,8 @@ pub struct LaunchPlan {
 pub struct LockAt {
     /// The session's working folder (Codex marks it untrusted).
     pub cwd: PathBuf,
-    /// The session's own lock folder (`lock` in its session dir): Gemini's admin policy, DeepSeek's overlay.
+    /// The session's own lock folder (`lock` in its session dir): DeepSeek's overlay.
     pub dir: PathBuf,
-    /// [`GEMINI_SYSTEM_POLICIES`] (a test's stand-in).
-    pub gemini_policies: PathBuf,
     /// A recording hub's `hooks` folder: Kimi Code's and Codex's config then run `ratatoskr agents hook record-only`
     /// on each of their events, which writes the payload there (none: the files hold no such hook).
     pub record: Option<PathBuf>,
@@ -344,7 +334,6 @@ impl LockAt {
         LockAt {
             cwd: cwd.to_path_buf(),
             dir: run.join("lock"),
-            gemini_policies: PathBuf::from(GEMINI_SYSTEM_POLICIES),
             record: None,
             mcp: Vec::new(),
         }
@@ -486,13 +475,6 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
                 )
             }
         }
-        Some(Provider::Gemini) => {
-            // No YOLO, whatever the profile's command says.
-            argv = strip(argv, &["--yolo", "-y"], &["--approval-mode"]);
-            argv.push("--approval-mode".into());
-            argv.push("default".into());
-            Enforced::Yes
-        }
         Some(Provider::Kimi) => {
             // no mode that does not ask; its one config file is the hub's (`with_locks` writes the ask rules)
             argv = strip(argv, &KIMI_NO_ASK, &[]);
@@ -534,7 +516,6 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
             Provider::Claude => ".claude",
             Provider::Codex if codex_gateway(p) => return hub_home(CODEX_HUB_HOME),
             Provider::Codex => ".codex",
-            Provider::Gemini => ".gemini",
             Provider::Agy => ".gemini/antigravity-cli",
             Provider::Kimi => return hub_home(kimi_home_name(p)),
             Provider::DeepSeek => return hub_home(DSH_HOME),
@@ -699,177 +680,6 @@ fn record_command(kind: &str, dir: &Path) -> String {
     )
 }
 
-/// Gemini CLI's main-agent tools of each kind, as its policy names them.
-fn gemini_tools(kind: &str) -> Option<&'static [&'static str]> {
-    Some(match kind {
-        "read" => &["read_file", "read_many_files"],
-        "search" => &["glob", "grep_search", "list_directory"],
-        "fetch" => &["web_fetch", "google_web_search"],
-        "execute" => &["run_shell_command"],
-        "edit" => &["write_file", "replace"],
-        _ => return None,
-    })
-}
-
-/// Gemini's admin-tier policy for KINDS (none of them `drgnx`): their tools and every MCP tool ask the user's client
-/// (a kind whose tools drgnx cannot name: every tool); a subagent's tools, which never reach the client, and the
-/// bundled docs, which never ask, are refused.
-fn gemini_policy(kinds: &[&str]) -> Vec<u8> {
-    let rule = |key: &str, value: &str, decision: &str| {
-        format!("\n[[rule]]\n{key} = \"{value}\"\ndecision = \"{decision}\"\npriority = 999\n")
-    };
-    let mut t = String::from(
-        "# drgnx: the hub's admin policy for this session's Gemini CLI: the hooked kinds ask, what cannot ask is \
-         refused.\n",
-    );
-    let named: Option<Vec<&str>> = kinds
-        .iter()
-        .map(|k| gemini_tools(k))
-        .collect::<Option<Vec<_>>>()
-        .map(|l| l.concat());
-    match &named {
-        Some(tools) => {
-            for tool in tools {
-                t.push_str(&rule("toolName", tool, "ask_user"));
-            }
-        }
-        None => t.push_str(&rule("toolName", "*", "ask_user")),
-    }
-    t.push_str(
-        "\n[[rule]]\nmcpName = \"*\"\ntoolName = \"*\"\ndecision = \"ask_user\"\npriority = 999\n",
-    );
-    t.push_str(
-        "\n[[rule]]\ntoolName = \"*\"\nsubagent = \"*\"\ndecision = \"deny\"\npriority = 999\n",
-    );
-    if named.is_none() || kinds.contains(&"read") {
-        t.push_str(&rule("toolName", "get_internal_docs", "deny"));
-    }
-    t.into_bytes()
-}
-
-/// Why Gemini CLI 0.67 would drop the policy TEXT, if it would.  Its loader drops a whole file that fails its schema
-/// and runs on without it, telling only its stderr at exit in ACP mode (`packages/core/src/policy/toml-loader.ts:
-/// 376-389`, `config.ts:361-370`; `packages/cli/src/gemini.tsx:478-483`), so the lock checks what the schema needs
-/// (`toml-loader.ts:39-70`) on every `[[rule]]` of the TOML it writes (`key = value` lines): `toolName`, a non-empty
-/// string or an array (`:40`, `:419-430`), `decision` one of `allow`, `deny`, `ask_user` (`:46`, `types.ts:10-14`),
-/// `priority` an integer in 0..=999 (`:52-62`).
-fn gemini_policy_problem(text: &str) -> Option<String> {
-    let mut rules: Vec<Vec<(&str, &str)>> = Vec::new();
-    for line in text.lines().map(str::trim) {
-        if line == "[[rule]]" {
-            rules.push(Vec::new());
-        } else if !line.starts_with('#')
-            && let (Some(rule), Some((k, v))) = (rules.last_mut(), line.split_once('='))
-        {
-            rule.push((k.trim(), v.trim()));
-        }
-    }
-    rules.iter().enumerate().find_map(|(i, rule)| {
-        let get = |k: &str| rule.iter().find(|(key, _)| *key == k).map(|(_, v)| *v);
-        let n = i + 1;
-        let tool_ok = get("toolName")
-            .is_some_and(|v| v != "\"\"" && (v.starts_with('"') || v.starts_with('[')));
-        let decision_ok = matches!(
-            get("decision"),
-            Some("\"allow\"" | "\"deny\"" | "\"ask_user\"")
-        );
-        let priority_ok = get("priority")
-            .and_then(|p| p.parse::<i64>().ok())
-            .is_some_and(|p| (0..=999).contains(&p));
-        if !tool_ok {
-            Some(format!(
-                "rule {n}: toolName must be a non-empty string or an array"
-            ))
-        } else if !decision_ok {
-            Some(format!(
-                "rule {n}: decision must be allow, deny or ask_user"
-            ))
-        } else if !priority_ok {
-            Some(format!("rule {n}: priority must be an integer in 0..=999"))
-        } else {
-            None
-        }
-    })
-}
-
-/// The file name of the admin POLICY: `drgnx-` and the first 16 hex digits of its SHA-256.  drgnx's Gemini fork counts
-/// the rules whose source is `Admin: <the file's name>` (`packages/cli/src/acp/acpDrgnxPanel.ts:56-86`), and a policy in
-/// Gemini's system folder has the same source form, so the name is one no such file has by accident.
-fn gemini_policy_name(policy: &[u8]) -> String {
-    use sha2::Digest;
-    let hash: String = sha2::Sha256::digest(policy)
-        .iter()
-        .take(8)
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    format!("drgnx-{hash}.toml")
-}
-
-/// How many rules the lock wrote in the policy file PLAN's `--admin-policy` names (none passed: 0).
-pub fn gemini_policy_rules(plan: &LaunchPlan) -> usize {
-    let Some(file) = plan
-        .argv
-        .windows(2)
-        .find(|w| w[0] == "--admin-policy")
-        .map(|w| PathBuf::from(&w[1]))
-    else {
-        return 0;
-    };
-    plan.ro_files
-        .iter()
-        .find(|(p, _)| *p == file)
-        .map_or(0, |(_, b)| {
-            String::from_utf8_lossy(b)
-                .lines()
-                .filter(|l| l.trim() == "[[rule]]")
-                .count()
-        })
-}
-
-/// Whether Gemini holds the WROTE rules of the lock's admin policy, by what drgnx's Gemini fork reports in
-/// `initialize` (CAPS, the agent's capabilities: `_meta["_drgnx/panel"].adminPolicy {loaded, rules}`,
-/// `packages/cli/src/acp/acpRpcDispatcher.ts:94-123`).  No report (the stock adapter) leaves the check before launch
-/// ([`gemini_policy_problem`]) as the only one.
-pub fn gemini_policy_confirmed(caps: Option<&Value>, wrote: usize) -> Result<(), LockBroken> {
-    if wrote == 0 {
-        return Ok(());
-    }
-    let Some(report) = caps.and_then(|c| c.pointer("/_meta/_drgnx~1panel/adminPolicy")) else {
-        return Ok(());
-    };
-    let (Some(loaded), Some(rules)) = (
-        report.get("loaded").and_then(Value::as_bool),
-        report.get("rules").and_then(Value::as_u64),
-    ) else {
-        return Err(LockBroken(format!(
-            "Gemini's report of drgnx's admin policy cannot be read: {report}"
-        )));
-    };
-    if !loaded {
-        Err(LockBroken(
-            "Gemini says drgnx's admin policy did not load".into(),
-        ))
-    } else if rules < wrote as u64 {
-        Err(LockBroken(format!(
-            "Gemini holds {rules} of the {wrote} rules of drgnx's admin policy"
-        )))
-    } else {
-        Ok(())
-    }
-}
-
-const GEMINI_POLICY_DROPPED: &str =
-    "drgnx's admin policy would not load in Gemini CLI, which would run without it";
-
-/// Whether DIR (Gemini's system policies) holds a `.toml`, which makes Gemini ignore `--admin-policy`.
-fn gemini_shadowed(b: &saman::Blocking, dir: &Path) -> bool {
-    eitri::fs::read_dir(b, dir).is_ok_and(|entries| {
-        entries
-            .flatten()
-            .any(|e| e.path().extension().is_some_and(|x| x == "toml"))
-    })
-}
-
 /// Kimi Code's tools of each kind it approves or may approve itself; any other tool falls back to asking in manual
 /// mode.
 fn kimi_tools(kind: &str) -> &'static [&'static str] {
@@ -929,8 +739,7 @@ fn dsh_overlay(kinds: &[&str]) -> Vec<u8> {
 impl LaunchPlan {
     /// The lock's files for PROFILE's session at AT, given the KINDS its `before-tool` hooks and rules subscribe to
     /// (`drgnx` is the hub's own servers', and needs nothing of a lock): Codex's config for its worktree and, with a
-    /// kind, its managed hook; Gemini's admin policy (none when no kind is subscribed, and none when a system policy
-    /// would shadow it: the lock is then not enforced); Kimi Code's ask rules; DeepSeek Harness's overlay.  Claude's
+    /// kind, its managed hook; Kimi Code's ask rules; DeepSeek Harness's overlay.  Claude's
     /// ask rules are [`LaunchPlan::with_hook_asks`]'s.
     pub fn with_locks(
         mut self,
@@ -953,22 +762,6 @@ impl LaunchPlan {
                     PathBuf::from(CODEX_MANAGED),
                     codex_managed(!kinds.is_empty(), at.record.as_deref(), &at.mcp),
                 );
-            }
-            Some(Provider::Gemini) if !kinds.is_empty() => {
-                let policy = gemini_policy(&kinds);
-                let dropped = gemini_policy_problem(&String::from_utf8_lossy(&policy));
-                if gemini_shadowed(b, &at.gemini_policies) {
-                    self.enforced = Enforced::No(GEMINI_SHADOWED);
-                } else if let Some(why) = dropped {
-                    // never passed: Gemini would drop it and run on, so the kinds are unhooked and the session refused
-                    tracing::warn!("{GEMINI_POLICY_DROPPED}: {why}");
-                    self.enforced = Enforced::No(GEMINI_POLICY_DROPPED);
-                } else {
-                    let file = at.dir.join(gemini_policy_name(&policy));
-                    self.argv.push("--admin-policy".into());
-                    self.argv.push(file.clone().into());
-                    self.put_file(file, policy);
-                }
             }
             Some(Provider::Kimi) => {
                 if let Some(home) = self.login_dir.clone() {
@@ -1220,7 +1013,7 @@ impl LaunchPlan {
                     None => first_prompt(),
                 }
             }
-            Some(Provider::Gemini) | None => first_prompt(),
+            None => first_prompt(),
         };
         (self, applied)
     }
@@ -1271,7 +1064,7 @@ pub enum LoginUse {
 /// refreshes in place, and its sessions' state.  Nothing else of the login dir is shown: not the dir itself, so not
 /// the keys of your own CLI's daemon and live sessions, its prompt history, shell snapshots, IDE locks or another
 /// project's transcripts.  Nothing your own CLI runs or reads as instructions later (settings and their hooks,
-/// commands, agents, skills, plugins, `CLAUDE.md`/`AGENTS.md`/`GEMINI.md`, Codex's `config.toml` and rules) is
+/// commands, agents, skills, plugins, `CLAUDE.md`/`AGENTS.md`, Codex's `config.toml` and rules) is
 /// writable.  Claude's project folder is [`claude_project`]'s.
 pub fn login_entries(login_dir: &Path) -> &'static [(&'static str, LoginUse)] {
     use LoginUse::{Dir, File, Own, Read, User};
@@ -1297,15 +1090,6 @@ pub fn login_entries(login_dir: &Path) -> &'static [(&'static str, LoginUse)] {
             ("rules", Read),
             ("sessions", Own),
             ("log", Dir),
-        ],
-        Some(".gemini") => &[
-            ("oauth_creds.json", File),
-            ("google_accounts.json", Read),
-            ("settings.json", Read),
-            ("GEMINI.md", Read),
-            ("commands", Read),
-            ("extensions", Read),
-            ("tmp", Own),
         ],
         // the hub-owned homes: drgnx's sessions of the CLI only, never the user's own
         Some(KIMI_HOME) => &[
@@ -1595,17 +1379,6 @@ pub fn hooked(
             },
             "Codex's managed hook is not installed",
         ),
-        Some(Provider::Gemini) => (
-            &|_: &str| {
-                if has_arg("--admin-policy") {
-                    Route::Seam
-                } else {
-                    Route::Unhooked
-                }
-            },
-            not_enforced
-                .unwrap_or("Gemini runs them without asking: its admin policy is not applied"),
-        ),
         Some(Provider::Kimi) => (&|_: &str| Route::Seam, ""),
         // no source says that each of its tools asks the client, so no kind is taken to reach the hooks until the
         // lock is proven
@@ -1703,28 +1476,19 @@ pub fn refused_mode_switch(
     kimi_mode_refused(update.get("currentModeId").and_then(Value::as_str)).err()
 }
 
-/// Checks the lock of PLAN at session start, with CAPS the agent's capabilities from `initialize`: the mode the CLI is
-/// put in is the asking one.  Codex's mode is checked whether or not its lock is proven: the one it reports must be
-/// [`CODEX_MODE`].  With an enforced lock, Gemini must hold its admin policy's rules when it reports them
-/// ([`gemini_policy_confirmed`]), Kimi Code must not report plan mode ([`kimi_mode_refused`]); Claude, Gemini and
-/// Kimi Code are set to `default` (a refusal ends the session), and DeepSeek Harness has no modes; a profile with no
-/// lock fails.
+/// Checks the lock of PLAN at session start: the mode the CLI is put in is the asking one.  Codex's mode is checked
+/// whether or not its lock is proven: the one it reports must be [`CODEX_MODE`].  With an enforced lock, Kimi Code
+/// must not report plan mode ([`kimi_mode_refused`]); Claude and Kimi Code are set to `default` (a refusal ends the
+/// session), and DeepSeek Harness has no modes; a profile with no lock fails.
 pub async fn verify(
     conn: &hermod::Conn,
     sid: &hermod::SessionId,
     p: &AgentProfile,
     plan: &LaunchPlan,
-    caps: Option<&Value>,
 ) -> Result<(), LockBroken> {
     match p.provider() {
         Some(Provider::Codex) => codex_mode_confirmed(conn.reported_mode(sid).as_deref()),
         _ if plan.enforced != Enforced::Yes => Ok(()),
-        Some(Provider::Gemini) => {
-            gemini_policy_confirmed(caps, gemini_policy_rules(plan))?;
-            conn.set_mode(sid, "default")
-                .await
-                .map_err(|e| LockBroken(format!("`default` mode refused: {e}")))
-        }
         Some(Provider::Kimi) => {
             kimi_mode_refused(conn.reported_mode(sid).as_deref())?;
             conn.set_mode(sid, "default")

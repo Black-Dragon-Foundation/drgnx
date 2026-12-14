@@ -1,4 +1,4 @@
-//! Other agent CLIs' session files (Claude Code, Gemini CLI, Codex) read into the hub's transcript entries.
+//! Other agent CLIs' session files (Claude Code, Codex) read into the hub's transcript entries.
 //!
 //! None of these formats is a contract (Claude's own documentation says its format changes between versions), so
 //! the readers are tolerant: a line they do not know is skipped and counted, never an error, and nothing here
@@ -17,16 +17,14 @@ use std::collections::{BTreeMap, HashMap};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Provider {
     Claude,
-    Gemini,
     Codex,
 }
 
 impl Provider {
-    /// The provider's name in ids and rows: `claude`, `gemini`, `codex`.
+    /// The provider's name in ids and rows: `claude`, `codex`.
     pub fn name(self) -> &'static str {
         match self {
             Provider::Claude => "claude",
-            Provider::Gemini => "gemini",
             Provider::Codex => "codex",
         }
     }
@@ -34,7 +32,6 @@ impl Provider {
     pub fn from_name(s: &str) -> Option<Provider> {
         match s {
             "claude" => Some(Provider::Claude),
-            "gemini" => Some(Provider::Gemini),
             "codex" => Some(Provider::Codex),
             _ => None,
         }
@@ -61,13 +58,6 @@ pub struct Meta {
 /// A title is at most this many characters.
 const TITLE_CHARS: usize = 100;
 
-/// One Gemini message's place among the entries, for a rewind and for a message written again.
-struct Msg {
-    id: String,
-    start: usize,
-    prompt: Option<String>,
-}
-
 /// A session file read so far.
 pub struct Reader {
     provider: Provider,
@@ -86,7 +76,6 @@ pub struct Reader {
     turns: u32,
     /// A tool call's id → its entry, for the result that comes later.
     tools: HashMap<String, usize>,
-    msgs: Vec<Msg>,
 }
 
 /// BYTES read whole as PROVIDER's session file (complete lines only, as [`Reader::feed`]).
@@ -96,22 +85,9 @@ pub fn parse(provider: Provider, bytes: &[u8]) -> Reader {
     r
 }
 
-/// BYTES as a finished file: a last line without its newline counts too, and an old Gemini `.json` file (one JSON
-/// document with a `messages` list) is read as well.
+/// BYTES as a finished file: a last line without its newline counts too.
 pub fn parse_whole(provider: Provider, bytes: &[u8]) -> Reader {
     let mut r = Reader::new(provider);
-    if provider == Provider::Gemini
-        && let Ok(Value::Object(mut doc)) = serde_json::from_slice::<Value>(bytes)
-        && let Some(Value::Array(msgs)) = doc.remove("messages")
-    {
-        r.gemini(&Value::Object(doc));
-        for m in &msgs {
-            r.gemini(m);
-        }
-        r.lines = msgs.len() as u64 + 1;
-        r.offset = bytes.len() as u64;
-        return r;
-    }
     let used = r.feed(bytes);
     if used < bytes.len() {
         r.line(&bytes[used..]);
@@ -154,7 +130,6 @@ pub fn known_skipped(p: Provider) -> &'static [&'static str] {
             "artifact-comment-monitor",
         ],
         Provider::Codex => &["event_msg", "turn_context", "state"],
-        Provider::Gemini => &["$patch"],
     }
 }
 
@@ -206,7 +181,6 @@ impl Reader {
             first_prompt: None,
             turns: 0,
             tools: HashMap::new(),
-            msgs: Vec::new(),
         }
     }
 
@@ -257,15 +231,6 @@ impl Reader {
     }
 
     pub fn meta(&self) -> Meta {
-        let (turns, first) = if self.provider == Provider::Gemini {
-            let prompts = self.msgs.iter().filter_map(|m| m.prompt.as_deref());
-            (
-                prompts.clone().count() as u32,
-                prompts.clone().next().map(str::to_owned),
-            )
-        } else {
-            (self.turns, self.first_prompt.clone())
-        };
         Meta {
             id: self.id.clone(),
             cwd: self.cwd.clone(),
@@ -273,11 +238,11 @@ impl Reader {
                 .named
                 .clone()
                 .or_else(|| self.summary.clone())
-                .or(first),
+                .or_else(|| self.first_prompt.clone()),
             branch: self.branch.clone(),
             started: self.started.clone(),
             updated: self.updated.clone(),
-            turns,
+            turns: self.turns,
         }
     }
 
@@ -338,7 +303,6 @@ impl Reader {
         match serde_json::from_slice::<Value>(raw) {
             Ok(v @ Value::Object(_)) => match self.provider {
                 Provider::Claude => self.claude(&v),
-                Provider::Gemini => self.gemini(&v),
                 Provider::Codex => self.codex(&v),
             },
             _ => self.skip("unreadable"),
@@ -433,100 +397,6 @@ impl Reader {
                 _ => {}
             }
         }
-    }
-
-    // ---- Gemini CLI: a metadata line, then messages by id; `$set`, `$rewindTo` and `$patch` lines change them
-
-    fn gemini(&mut self, v: &Value) {
-        if let Some(to) = str_at(v, "$rewindTo") {
-            if let Some(n) = self.msgs.iter().position(|m| m.id == to) {
-                let start = self.msgs[n].start;
-                self.msgs.truncate(n);
-                self.entries.truncate(start);
-                self.tools.retain(|_, i| *i < start);
-            }
-            return;
-        }
-        if let Some(set) = v.get("$set") {
-            if let Some(s) = owned(set, "summary") {
-                self.summary = Some(s);
-            }
-            self.stamp(str_at(set, "lastUpdated"));
-            return;
-        }
-        if v.get("$patch").is_some() {
-            return self.skip("$patch");
-        }
-        let Some(kind) = str_at(v, "type") else {
-            // the metadata line (or an old file's head)
-            if str_at(v, "sessionId").is_some() {
-                self.id = owned(v, "sessionId");
-                self.stamp(str_at(v, "startTime"));
-                self.stamp(str_at(v, "lastUpdated"));
-                if let Some(s) = owned(v, "summary") {
-                    self.summary = Some(s);
-                }
-                if let Some(d) = v["directories"].get(0).and_then(Value::as_str) {
-                    self.cwd = Some(d.to_owned());
-                }
-            } else {
-                self.skip("unknown");
-            }
-            return;
-        };
-        let at = str_at(v, "timestamp");
-        self.stamp(at);
-        let id = str_at(v, "id").unwrap_or("").to_owned();
-        // a message written again (a tool call's status, say) replaces the one before, when it is the last
-        if !id.is_empty() && self.msgs.last().is_some_and(|m| m.id == id) {
-            let m = self.msgs.pop().expect("checked");
-            self.entries.truncate(m.start);
-            self.tools.retain(|_, i| *i < m.start);
-        }
-        let start = self.entries.len();
-        let text = text_in(&v["content"]);
-        let mut prompt = None;
-        match kind {
-            "user" => {
-                if !text.trim().is_empty() {
-                    self.push("user", at, json!({"text": text}));
-                    prompt = Some(title_of(&text).unwrap_or_default());
-                }
-            }
-            "gemini" => {
-                for t in v["thoughts"].as_array().into_iter().flatten() {
-                    let said = match (str_at(t, "subject"), str_at(t, "description")) {
-                        (Some(s), Some(d)) => format!("{s}: {d}"),
-                        (s, d) => s.or(d).unwrap_or("").to_owned(),
-                    };
-                    self.push("thought", at, json!({"text": said}));
-                }
-                if !text.is_empty() {
-                    self.push("agent", at, json!({"text": text}));
-                }
-                for c in v["toolCalls"].as_array().into_iter().flatten() {
-                    let status = match str_at(c, "status") {
-                        Some("success") => "completed",
-                        Some("error" | "cancelled") => "failed",
-                        _ => "pending",
-                    };
-                    let title = str_at(c, "displayName")
-                        .or_else(|| str_at(c, "name"))
-                        .unwrap_or("tool");
-                    let output = gemini_output(&c["result"]);
-                    let fields = json!({"title": title, "status": status, "rawInput": c["args"], "content": output});
-                    self.tool(str_at(c, "id"), at, fields);
-                }
-            }
-            "info" | "warning" => {
-                self.push("notice", at, json!({"text": text}));
-            }
-            "error" => {
-                self.push("error", at, json!({"text": text}));
-            }
-            other => self.skip(other),
-        }
-        self.msgs.push(Msg { id, start, prompt });
     }
 
     // ---- Codex: `{timestamp, type, payload}` lines (session_meta, response_item, event_msg, compacted, …); an old
@@ -630,18 +500,4 @@ impl Reader {
             other => self.skip(&format!("response_item/{other}")),
         }
     }
-}
-
-/// A Gemini tool call's output: its function responses' `output` (or `error`), one per line.
-fn gemini_output(result: &Value) -> String {
-    result
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|r| {
-            let resp = &r["functionResponse"]["response"];
-            str_at(resp, "output").or_else(|| str_at(resp, "error"))
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }

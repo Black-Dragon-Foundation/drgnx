@@ -83,12 +83,11 @@ fn kinds(k: &[&str]) -> Vec<String> {
     k.iter().map(|s| s.to_string()).collect()
 }
 
-/// Where a test's lock writes: a worktree, the session's lock folder and a stand-in for Gemini's system policies.
+/// Where a test's lock writes: a worktree and the session's lock folder.
 fn at(d: &Path) -> LockAt {
     LockAt {
         cwd: d.join("wt"),
         dir: d.join("run/lock"),
-        gemini_policies: d.join("etc/gemini-cli/policies"),
         record: None,
         mcp: Vec::new(),
     }
@@ -172,16 +171,6 @@ fn env_of<'a>(plan: &'a LaunchPlan, name: &str) -> Option<&'a str> {
         .iter()
         .find(|(k, _)| k == name)
         .map(|(_, v)| v.as_str())
-}
-
-/// The file PLAN's `--admin-policy` names.
-fn admin_policy(plan: &LaunchPlan) -> PathBuf {
-    let a = args(plan);
-    let i = a
-        .iter()
-        .position(|x| x == "--admin-policy")
-        .expect("an admin policy");
-    PathBuf::from(&a[i + 1])
 }
 
 fn file_of(plan: &LaunchPlan, path: &Path) -> Option<String> {
@@ -352,203 +341,21 @@ fn codex_mode_must_be_the_one_reported() {
     assert!(why.contains("did not report"), "{why}");
 }
 
-// [D] pure: Gemini gets an admin-tier policy that asks for the subscribed kinds' tools and every MCP tool, and
-// withholds what can never ask (subagents' tools, the bundled docs); nothing subscribed: no policy.
+// [D] pure: a lock that is not enforced (Antigravity CLI's is not proven) leaves the subscribed kinds unhooked, and a
+// session they are subscribed for is refused.
 #[test]
-fn gemini_gets_an_admin_policy_for_subscribed_kinds() {
+fn a_lock_that_is_not_enforced_unhooks_the_subscribed_kinds() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let g = profile(&["gemini", "--acp", "--yolo"], None, &[], None);
-        let plan = locked(b, &g, &["read", "execute"], d.path());
-        let file = admin_policy(&plan);
-        assert_eq!(file.parent(), Some(d.path().join("run/lock").as_path()));
-        assert_eq!(
-            args(&plan),
-            [
-                "gemini",
-                "--acp",
-                "--approval-mode",
-                "default",
-                "--admin-policy",
-                file.to_str().unwrap()
-            ]
-        );
-        let policy = file_of(&plan, &file).unwrap();
-        for want in [
-            "toolName = \"read_file\"",
-            "toolName = \"run_shell_command\"",
-            "mcpName = \"*\"",
-            "decision = \"ask_user\"",
-            "priority = 999",
-            "subagent = \"*\"",
-            "toolName = \"get_internal_docs\"",
-            "decision = \"deny\"",
-        ] {
-            assert!(policy.contains(want), "{want} in {policy}");
-        }
-        assert!(!policy.contains("write_file"), "{policy}");
-        // every MCP tool: the loader needs a toolName on every rule, the MCP one too
-        assert!(
-            policy.contains("mcpName = \"*\"\ntoolName = \"*\"\ndecision = \"ask_user\""),
-            "{policy}"
-        );
-        assert_eq!(plan.enforced, Enforced::Yes);
-        // a kind with no tool names drgnx knows asks for every tool
-        let think = locked(b, &g, &["think"], d.path());
-        let wide = file_of(&think, &admin_policy(&think)).unwrap();
-        assert!(wide.contains("toolName = \"*\""), "{wide}");
-        let none = locked(b, &g, &[], d.path());
-        assert!(!args(&none).iter().any(|a| a == "--admin-policy"));
-        assert!(none.ro_files.is_empty());
-    })
-    .unwrap();
-}
-
-// [D] pure: Gemini CLI 0.67 drops a whole policy file whose rules miss what its schema needs, and runs on without it
-// (`packages/core/src/policy/toml-loader.ts:376-389`, `config.ts:361-370`), so the lock's policy is checked as Gemini
-// reads it: every policy it writes passes, and a rule with no toolName, an unknown decision or a priority out of
-// 0..=999 fails, naming the rule.
-#[test]
-fn gemini_policy_is_checked_as_gemini_loads_it() {
-    for kinds in [
-        &["read", "execute"][..],
-        &["think"],
-        &["edit", "fetch", "search"],
-    ] {
-        let policy = String::from_utf8(gemini_policy(kinds)).unwrap();
-        assert_eq!(gemini_policy_problem(&policy), None, "{kinds:?}: {policy}");
-    }
-    for (bad, want) in [
-        (
-            "[[rule]]\nmcpName = \"*\"\ndecision = \"ask_user\"\npriority = 999\n",
-            "toolName",
-        ),
-        (
-            "[[rule]]\ntoolName = \"\"\ndecision = \"ask_user\"\npriority = 1\n",
-            "toolName",
-        ),
-        (
-            "[[rule]]\ntoolName = \"*\"\ndecision = \"ask\"\npriority = 1\n",
-            "decision",
-        ),
-        (
-            "[[rule]]\ntoolName = \"*\"\ndecision = \"deny\"\npriority = 1000\n",
-            "priority",
-        ),
-        (
-            "[[rule]]\ntoolName = \"*\"\ndecision = \"deny\"\n",
-            "priority",
-        ),
-    ] {
-        let why = gemini_policy_problem(&format!(
-            "# x\n\n[[rule]]\ntoolName = \"a\"\ndecision = \"deny\"\npriority = 1\n\n{bad}"
-        ))
-        .unwrap_or_else(|| panic!("{bad} passed"));
-        assert!(why.contains("rule 2") && why.contains(want), "{why}");
-    }
-}
-
-// [D] pure: drgnx's Gemini fork says in `initialize` whether the `--admin-policy` file loaded and how many rules
-// Gemini holds from it (`agentCapabilities._meta["_drgnx/panel"].adminPolicy {loaded, rules}`:
-// `packages/cli/src/acp/acpRpcDispatcher.ts:94-123`, `acpDrgnxPanel.ts:46-106`): not loaded, fewer rules than the
-// lock wrote, or a report it cannot read refuses the session; the stock adapter (no report) keeps the check before
-// launch, and a lock that wrote no policy has nothing to check.
-#[test]
-fn gemini_policy_must_be_reported_loaded() {
-    saman::entry(|b| {
-    let caps = |p: Value| json!({"loadSession": true, "_meta": {"_drgnx/panel": {"version": 1, "features": [], "adminPolicy": p}}});
-    for (report, wrote) in [
-        (json!({"loaded": true, "rules": 4}), 4),
-        (json!({"loaded": true, "rules": 6}), 4),
-        (json!({"loaded": false, "rules": 0}), 0),
-    ] {
-        assert_eq!(
-            gemini_policy_confirmed(Some(&caps(report.clone())), wrote),
-            Ok(()),
-            "{report}"
-        );
-    }
-    for (report, want) in [
-        (json!({"loaded": false, "rules": 0}), "did not load"),
-        (json!({"loaded": true, "rules": 3}), "3 of the 4"),
-        (json!({"loaded": true}), "cannot be read"),
-        (json!("yes"), "cannot be read"),
-    ] {
-        let LockBroken(why) = gemini_policy_confirmed(Some(&caps(report.clone())), 4).unwrap_err();
-        assert!(why.contains(want), "{report}: {why}");
-    }
-    assert_eq!(
-        gemini_policy_confirmed(Some(&json!({"loadSession": true})), 4),
-        Ok(())
-    );
-    assert_eq!(gemini_policy_confirmed(None, 4), Ok(()));
-    // what the lock wrote: the rules of the file `--admin-policy` names
-    let d = tempfile::tempdir().unwrap();
-    let g = profile(&["gemini", "--acp"], None, &[], None);
-    let plan = locked(b, &g, &["read", "execute"], d.path());
-    let file = admin_policy(&plan);
-    let n = file_of(&plan, &file).unwrap().matches("[[rule]]").count();
-    assert!(n >= 4, "{n}");
-    assert_eq!(gemini_policy_rules(&plan), n);
-    assert_eq!(gemini_policy_rules(&locked(b, &g, &[], d.path())), 0);
-}).unwrap();
-}
-
-// [D] pure: drgnx's Gemini fork counts the rules whose source is `Admin: <basename>` of an `--admin-policy` file
-// (`packages/cli/src/acp/acpDrgnxPanel.ts:56-86`), so the policy's name is its own: `drgnx-` and the first 16 hex
-// digits of its content's SHA-256, which no file of Gemini's system folder shares by accident; other kinds, another name.
-#[test]
-fn gemini_policy_is_named_by_its_content() {
-    saman::entry(|b2| {
-        use sha2::Digest;
-        let d = tempfile::tempdir().unwrap();
-        let g = profile(&["gemini", "--acp"], None, &[], None);
-        let plan = locked(b2, &g, &["read", "execute"], d.path());
-        let file = admin_policy(&plan);
-        let text = file_of(&plan, &file).unwrap();
-        let hash: String = sha2::Sha256::digest(text.as_bytes())
-            .iter()
-            .take(8)
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        assert_eq!(
-            file.file_name().and_then(|n| n.to_str()),
-            Some(format!("drgnx-{hash}.toml").as_str())
-        );
-        let other = admin_policy(&locked(b2, &g, &["read"], d.path()));
-        assert_ne!(other.file_name(), file.file_name());
-        assert_eq!(
-            admin_policy(&locked(b2, &g, &["execute", "read"], d.path())),
-            file
-        );
-    })
-    .unwrap();
-}
-
-// [D] pure: a policy in Gemini's system folder makes it ignore `--admin-policy`: the lock says so, the kinds are
-// unhooked, and a session they are subscribed for is refused.
-#[test]
-fn gemini_admin_policy_shadowed_is_not_enforced() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let policies = d.path().join("etc/gemini-cli/policies");
-        eitri::fs::create_dir_all(b, &policies).unwrap();
-        eitri::fs::write(b, policies.join("notes.txt"), "").unwrap();
-        let g = profile(&["gemini", "--acp"], None, &[], None);
-        assert_eq!(locked(b, &g, &["read"], d.path()).enforced, Enforced::Yes);
-        eitri::fs::write(b, policies.join("site.toml"), "").unwrap();
-        let plan = locked(b, &g, &["read"], d.path());
-        let Enforced::No(why) = plan.enforced else {
-            panic!("enforced")
-        };
-        assert!(why.contains("/etc/gemini-cli/policies"), "{why}");
-        assert!(!args(&plan).iter().any(|a| a == "--admin-policy"));
-        let h = hooked(&g, &kinds(&["read", "drgnx"]), &plan).unwrap();
+        let a = profile(&["agy", "acp"], None, &[], None);
+        let plan = locked(b, &a, &["read"], d.path());
+        assert!(matches!(plan.enforced, Enforced::No(_)));
+        let h = hooked(&a, &kinds(&["read", "drgnx"]), &plan).unwrap();
         assert_eq!(
             (h.before_tool, h.unhooked.clone()),
             (kinds(&["drgnx"]), kinds(&["read"]))
         );
-        let refused = unhooked_refusal(&g, Some(&hooked(&g, &kinds(&["read"]), &plan).unwrap()));
+        let refused = unhooked_refusal(&a, Some(&hooked(&a, &kinds(&["read"]), &plan).unwrap()));
         assert!(refused.unwrap().contains("read"));
     })
     .unwrap();
@@ -878,12 +685,11 @@ fn every_provider_hooks_withholds_or_refuses_each_kind() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let all: Vec<&str> = brokkr::TOOL_KINDS.to_vec();
-        let cases: [(&[&str], &[&str], bool); 7] = [
+        let cases: [(&[&str], &[&str], bool); 6] = [
             (&["agy", "acp"], &[], true),
             // command, the kinds it has no tool of (withheld or absent), refused
             (&["claude-agent-acp"], &["delete", "move"], false),
             (&["codex-acp"], &["fetch"], false),
-            (&["gemini", "--acp"], &[], false),
             (&["kimi", "acp"], &[], false),
             (&["dsh", "--profile", "acp"], &[], false),
             (&["my-agent"], &[], true),
@@ -962,29 +768,6 @@ fn codex_is_enforced_once_proven() {
 }
 
 #[test]
-fn gemini_has_no_yolo() {
-    let p = profile(
-        &[
-            "gemini",
-            "--experimental-acp",
-            "--yolo",
-            "-y",
-            "--approval-mode",
-            "yolo",
-            "--approval-mode=yolo",
-        ],
-        None,
-        &[],
-        None,
-    );
-    let a = args(&plan(&p, Role::Chat, &Effective::default()));
-    assert_eq!(
-        a,
-        ["gemini", "--experimental-acp", "--approval-mode", "default"]
-    );
-}
-
-#[test]
 fn gateway_profiles_get_claudes_lock_and_ttl_1h() {
     let gw = profile(&["claude-agent-acp"], Some("claude-openrouter"), &[], None);
     for role in [Role::Worker, Role::Manager] {
@@ -1035,7 +818,7 @@ fn claude_sends_no_nonessential_traffic() {
             assert_eq!(env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1");
         }
     }
-    for cmd in ["codex-acp", "gemini"] {
+    for cmd in ["codex-acp", "agy"] {
         let plan = plan(
             &profile(&[cmd], None, &[], None),
             Role::Worker,
@@ -1055,7 +838,7 @@ fn protected_paths_are_listed() {
     for c in [
         &["claude-agent-acp"][..],
         &["codex-acp"],
-        &["gemini"],
+        &["agy"],
         &["other"],
     ] {
         let plan = plan(
@@ -1333,13 +1116,13 @@ fn agy_gets_an_always_on_rule_file() {
     .unwrap();
 }
 
-// [D] pure: a CLI the hub has no standing instruction for (an unknown one, Gemini CLI) gets the text before its first
+// [D] pure: a CLI the hub has no standing instruction for (an unknown one) gets the text before its first
 // prompt, and the plan stays as it was
 #[test]
 fn a_cli_with_no_mechanism_gets_the_first_prompt() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        for c in [&["my-agent"][..], &["gemini", "--experimental-acp"]] {
+        for c in [&["my-agent"][..], &["other-agent", "--experimental-acp"]] {
             let p = profile(c, None, &[], None);
             let plain = locked(b, &p, &["read"], d.path());
             let (plan, applied) = styled(b, &p, &["read"], d.path());

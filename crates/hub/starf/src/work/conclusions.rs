@@ -27,7 +27,7 @@ use std::sync::Mutex;
 pub const TOOLS: &[&str] = &["record_decision", "note_add"];
 
 /// The tool of the drgnx server that a provider's name or title names: Claude's `mcp__drgnx__work`, Codex's
-/// `drgnx.work`, Gemini's `work (drgnx MCP Server)`, or the bare name. A tool of another server is none.
+/// `drgnx.work`, a title `work (drgnx MCP Server)`, or the bare name. A tool of another server is none.
 fn served_tool(name: &str) -> Option<&str> {
     if let Some(rest) = name.strip_prefix("mcp__") {
         let (server, tool) = rest.split_once("__")?;

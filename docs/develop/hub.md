@@ -1113,12 +1113,11 @@ the status bar.
 
 A session starts in this order (`einherjar/src/session.rs`): the matrix's cells for the session's columns, `lock::plan` (Claude's
 managed settings plus the deny/ask rules of the user's and the worktree's settings, Codex's `CODEX_CONFIG` and
-`INITIAL_AGENT_MODE=read-only`, Gemini's `--approval-mode default`, Kimi Code's and DeepSeek Harness's hub-owned homes), then
+`INITIAL_AGENT_MODE=read-only`, Kimi Code's and DeepSeek Harness's hub-owned homes), then
 the lock's parts that depend on the session's subscribed `before-tool` kinds and folder (`with_hook_asks`: Claude's
-managed ask rules; `with_locks`: Codex's untrusted worktree and managed hook, Gemini's `--admin-policy`, Kimi Code's
+managed ask rules; `with_locks`: Codex's untrusted worktree and managed hook, Kimi Code's
 ask rules, DeepSeek Harness's `--patch` overlay; `with_gateway_env`), a refusal of a session that would run a
-subscribed kind unhooked (`lock::hooked`, `lock::unhooked_refusal`: an agent with no lock, a Gemini whose system policy
-shadows the admin policy or whose admin policy Gemini's loader would drop, `gemini_policy_problem`), a refusal of a
+subscribed kind unhooked (`lock::hooked`, `lock::unhooked_refusal`: an agent with no lock, or an Antigravity CLI whose lock is not proven), a refusal of a
 job's session on a Codex profile that is not a gateway one (`lock::job_login_refusal`: a job never runs on the user's
 ChatGPT sign-in), a refusal of a worker or manager whose
 lock is not enforced unless the preset is autonomous, a refusal of a chat in a project whose `chat.project-read`
@@ -1128,9 +1127,7 @@ test builds spawn the mock unsandboxed), the sandbox status pipe read (`gleipnir
 handshake (a gateway Codex session's `initialize` says `auth._meta.gateway`, and the hub then calls `authenticate` with
 codex-acp's `gateway` method: the session's gateway URL with `/v1`, its own token as `Authorization`, `providerName`
 `drgnx`; an agent that offers no `gateway` method is refused, naming its version), `lock::verify` (a lock that does not hold kills the session; Codex's, proven or not, holds only when the
-mode `session/new`'s answer reports, `hermod::Conn::reported_mode`, is `read-only`; an enforced Gemini's, when its
-`initialize` reports `_meta["_drgnx/panel"].adminPolicy`, only when the admin policy loaded with at least the rules
-the lock wrote, `lock::gemini_policy_confirmed`; Kimi Code's, only when the reported mode is not `plan`,
+mode `session/new`'s answer reports, `hermod::Conn::reported_mode`, is `read-only`; Kimi Code's, only when the reported mode is not `plan`,
 `lock::kimi_mode_refused`). A running session's `current_mode_update` to a mode its lock refuses (Kimi Code's `plan`,
 `lock::refused_mode_switch`) ends it the same way. Every permission request then goes through
 `MatrixGate::check` with the session's id (so a manager's delegation applies): allowed answers at once, never
@@ -1138,9 +1135,7 @@ refuses at once, an ask waits for the user; a session's `exec/start` is checked 
 browser rows an ask that the user's matrix grant for the session or its plan already covers is allowed with no card
 ([coordination.md](coordination.md), "Grant records").
 
-**The lock's files** (`LaunchPlan::ro_files`, `sandbox::lock_files`): one in the session dir (`lock/drgnx-<hash>.toml`,
-Gemini's admin policy, named by the first 16 hex digits of its content's SHA-256 so the rules drgnx's Gemini fork counts
-by file name, `Admin: <name>`, are drgnx's and no system policy's; `lock/dsh-overlay.yml`) is written there, and the agent reads that dir and never writes it on every target; one at a
+**The lock's files** (`LaunchPlan::ro_files`, `sandbox::lock_files`): one in the session dir (`lock/dsh-overlay.yml`) is written there, and the agent reads that dir and never writes it on every target; one at a
 fixed path (`/etc/codex/requirements.toml`, `/etc/codex/config.toml`, Kimi Code's `config.toml` in its home) is
 written to the session's scratch and bound read-only at that path, which only the full tier can do: elsewhere the
 launch is refused (`Rule::Setup`). The user's own `/etc` is never touched. Kimi Code's, DeepSeek Harness's and a
@@ -1294,7 +1289,7 @@ resume, the tick goes on from the store with the same workers, and the wakes sti
 A step of an agent is a point its conversation can go back to (`einherjar/src/rewind.rs`). How much of the conversation comes
 back is its **restore level** (`runstav::methods::history::RestoreLevel`, `message` / `turn` / `summary`):
 `rewind::expected_level` gives Claude with `sessionCapabilities.fork` `message`, Codex with it `turn`, and anything
-else (Gemini, an agent without the capability) `summary`.
+else (Antigravity CLI, an agent without the capability) `summary`.
 
 - **The cut** (`rewind::point_for`, pure). Message: the last `step.message_id` at or before the step; the steps of one
   assistant message share it. A subagent's step (part 2's `step_detail.parent_tool`) rounds down to the message before
@@ -1637,9 +1632,9 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `agents/get` | user | `{id: Id}` | `{entries?: [Entry], seq: natnum, session: Snapshot}` | no |
 | `agents/grants` | user | `{id: Id}` | `{grants: [Grant]}` | no |
 | `agents/grants/revoke` | user | `{grant: string, id: Id}` | `{agent_rule: "cleared" \| "kept", grant: string, restart: boolean}` | yes |
-| `agents/history/open` | user | `{id: string, provider: "claude" \| "gemini" \| "codex"}` | `{argv?: [string], resume_here: boolean, session: PastSession, view: string}` | no |
+| `agents/history/open` | user | `{id: string, provider: "claude" \| "codex"}` | `{argv?: [string], resume_here: boolean, session: PastSession, view: string}` | no |
 | `agents/history/rescan` | user | `{}` | `{sessions: natnum}` | no |
-| `agents/history/resume` | user | `{id: string, profile?: string, provider: "claude" \| "gemini" \| "codex", route: "copy" \| "original"}` | `{route: "copy" \| "original", session: string}` | yes |
+| `agents/history/resume` | user | `{id: string, profile?: string, provider: "claude" \| "codex", route: "copy" \| "original"}` | `{route: "copy" \| "original", session: string}` | yes |
 | `agents/history/search` | user | `{query: string}` | `{hits?: [PastHit]}` | no |
 | `agents/history/status` | user | `{}` | `{drift?: [PastDrift], on: boolean, sessions: natnum}` | no |
 | `agents/hook-session` | user | `{cwd: string, kind: string, pids: [natnum], session: string, source: "startup" \| "resume" \| "compact" \| "end" \| "clear"}` | `{key?: string}` | yes |
@@ -2441,19 +2436,18 @@ row's (the old `<sid>.queue.json`, `.wheel.json` and `.meta.json` are removed at
 
 ### Past sessions (`history.db`)
 
-`fylgja/src/past.rs` (the methods: `agents/past.rs`) reads the other agent CLIs' session files (Claude Code, Gemini CLI, Codex; formats in the `minni`
+`fylgja/src/past.rs` (the methods: `agents/past.rs`) reads the other agent CLIs' session files (Claude Code, Codex; formats in the `minni`
 crate, [runtime.md](runtime.md#minni-other-clis-session-files)) and indexes them in `<state>/hub/history.db` (0600,
 opened `O_NOFOLLOW`): a `session` table (key `PROVIDER:ID`, path, cwd, title, branch, dates, turns, and the file's
 size, mtime and the offset read to) and an FTS5 table `turn` of each entry's text, redacted like transcripts.
 
-- **Roots** (`Roots::of`): `$CLAUDE_CONFIG_DIR` or `~/.claude`, `$CODEX_HOME` or `~/.codex`, `$GEMINI_CLI_HOME/.gemini`
-  or `~/.gemini`, narrowed by `drgnx-agents-history-providers`; the walk never follows a link. The same folders are
+- **Roots** (`Roots::of`): `$CLAUDE_CONFIG_DIR` or `~/.claude`, `$CODEX_HOME` or `~/.codex`, narrowed by `drgnx-agents-history-providers`; the walk never follows a link. The same folders are
   on norn's deny list (`cli_session_dirs`), hard tier.
-- **Scan**: `follow` watches the CLIs' session folders (`notify`: Claude's `projects`, Gemini's `tmp`, Codex's
+- **Scan**: `follow` watches the CLIs' session folders (`notify`: Claude's `projects`, Codex's
   `sessions` and `archived_sessions`; a folder not made yet is covered by its nearest one that exists) and scans on a
   blocking thread: everything at the start, when the settings change, and when the OS lost events (`Seen::Lost`: an
   overflow or a watch error); else, after the quiet of a burst of writes, only the leaf folders (a Claude project folder,
-  a Codex day, a Gemini `chats`) of the files the OS named (`History::scan_touched`, `Roots::walk`, `Walk::touch`), the
+  a Codex day) of the files the OS named (`History::scan_touched`, `Roots::walk`, `Walk::touch`), the
   others taken as they were. The walk is stat-only. The known files (path, size, mtime,
   offset) are kept in memory, loaded from the index once, and a scan compares the walk with them. When nothing is new,
   changed or gone it opens no file, starts no transaction, reads no list and builds no view (`scan_changed` answers
@@ -2497,7 +2491,7 @@ is written again one step at a time, so a bad row loses only itself. Each write 
 fetched, in the same transaction as the step, taken when the call completes because `rawInput` is refined while it
 streams. The hub keeps `_meta.claudeCode.toolName` and `.parentToolUseId` of each tool call beside the entries (the
 entries' wire shape is unchanged) and classifies by tool name, never by ACP kind alone: Claude's `WebSearch` is kind
-`fetch`, like `WebFetch`. A provider that sends no name (Codex's parsed calls, Gemini) is classified by kind; Gemini's
+`fetch`, like `WebFetch`. A provider that sends no name (Codex's parsed calls) is classified by kind; its
 query or URL, which is only in the title, is labelled `acp-title`. A `Read` has `line_end` only from `rawInput.limit`.
 Content is never kept and no text field is longer than 4 KiB. A shell call has no detail yet (the shell-read layers
 write `command` and `opened` details). The detail is the step's `detail` on `agent-step` and `timeline/get`
@@ -2533,7 +2527,7 @@ and badges build on it). This is its contract.
   character, where its cursor sits) and `pending` (an edit about to land).
 - **Edit lines and read ranges** (part 3, `work::edit_lines`): an edit's lines come from its ACP `diff` content, never
   from `rawInput`. A fragment (Claude's `Edit`, Codex's one `diff` per hunk) is placed where its `oldText` is found
-  exactly once in the file's text now, or its `newText` once it has landed; a whole file (Gemini's diff, a `Write`, a
+  exactly once in the file's text now, or its `newText` once it has landed; a whole file (Antigravity CLI's diff, a `Write`, a
   new file) is its old text diffed against its new, line by line. A call with several hunks sits on its last one.
   Lines count on LF (a CRLF file is read as LF); found nowhere, or more than once, or in a file over 8 MiB, the entry
   is the file only. The step's detail records the lines (`line_start`, `line_end`), so they survive a restart. A
@@ -2589,7 +2583,7 @@ names and colours an agent the same way:
   worktree of it), else its folder. The hub never gives a live ordinal twice; a display that has fewer
   colour-and-mark pairs than agents reuses one by its own rule, reading `last_active`.
 - **Handle:** the model's short name (Claude's families by name, `Opus`, `Sonnet`, `Haiku`; another model by the first
-  word of its name; else the provider: `Claude`, `Codex`, `Gemini`), numbered from the second live agent of that model
+  word of its name; else the provider: `Claude`, `Codex`, `Agy`), numbered from the second live agent of that model
   in the workspace on (`Opus`, `Opus 2`, `Opus 3`; a freed number is given again, lowest first). The **monogram** is
   its initial and that number (`O`, `O2`).
 - **Where:** the `agent` snapshot (`agents/list`, the `agent` event) carries `ordinal`, `handle`, `monogram` and
@@ -4117,8 +4111,7 @@ makes: the hub never grants `Open`) has no network but its sandbox's relay port,
     for a profile without `:ai`);
   - the hosts of the CLI it starts (`net::CLI_HOSTS`): claude → `api.anthropic.com:443`, `platform.claude.com:443`
     (the OAuth token refresh); codex → `api.openai.com:443`, `chatgpt.com:443`, `auth.openai.com:443` (the ChatGPT
-    login's token refresh); gemini → `generativelanguage.googleapis.com:443`, `oauth2.googleapis.com:443`,
-    `cloudcode-pa.googleapis.com:443` (the Code Assist API of a Google login); agy →
+    login's token refresh); agy →
     `generativelanguage.googleapis.com:443`, `oauth2.googleapis.com:443`, `daily-cloudcode-pa.googleapis.com:443` (the
     Antigravity model service, seen in a live `agy` 1.5.20 prompt; its optional hosts are denied);
   - the `agents-net-hosts` tier of the cell (`provider-only`, or `packages` for provider-and-packages).
@@ -6142,7 +6135,7 @@ Every field an agent sends has a place, and none is dropped without a trace:
 
 An ACP extension between the hub and an agent's adapter, for what standard ACP does not give: the context breakdown,
 dropping and pinning what is in it, a compaction preview, and the `before-tool` hooks on steps the agent allows itself.
-The org's adapter forks (Claude, Gemini, Kimi Code, DeepSeek Harness) speak it; any other agent simply does not
+The org's adapter forks (Claude, Kimi Code, DeepSeek Harness) speak it; any other agent simply does not
 advertise it, and the panel then shows none of it (hidden, never faked). Codex runs the stock `codex-acp`, which does
 not: its steps reach the hooks through its lock's managed hook instead ("The `before_tool` tool", above). The hub's side is `einherjar/src/session/panel.rs`.
 
@@ -6163,7 +6156,7 @@ not: its steps reach the hooks through its lock's managed hook instead ("The `be
   does not fit its schema, is `internal`.
 - **Mode and model: `agents/config {id, option, value}`** (user class, writes). `option` is `mode`, `model` or
   `thought_level` (the agent's own option, `agy`); any other is `not-allowed`. A mode is switched only to one on the provider's lock allow-list
-  (`agents::lock::allowed_modes`: Claude `default` and `plan`, Gemini `default`, Antigravity (`agy`) `default`, Kimi Code `default` without plan, Codex
+  (`agents::lock::allowed_modes`: Claude `default` and `plan`, Antigravity (`agy`) `default`, Kimi Code `default` without plan, Codex
   and DeepSeek none); any other is `not-allowed` with the mode, the allowed list and why (Claude's other modes run tools
   without asking, which skips the matrix; Codex's lock pins `read-only`). A session with no lock cannot switch its mode.
   A model is free within the profile (the agent refuses one it does not have). The agent is asked by
@@ -6198,9 +6191,9 @@ not: its steps reach the hooks through its lock's managed hook instead ("The `be
   `an_extension_request_comes_with_a_responder` and `ext_request_returns_the_answer_or_ends_at_its_deadline`, and the
   rows `panel/*` against `ratatoskr-mock acp --panel FEATURES`. The rows that run the hooks over every profile are
   `system/hooks-every-profile` and `system/abilities-every-profile` (Claude, Claude through the gateway, Codex's
-  stock adapter, and Gemini, Kimi and DeepSeek stock and as their forks: with `before-tool` the mock asks
+  stock adapter, and Kimi and DeepSeek stock and as their forks: with `before-tool` the mock asks
   `_drgnx/before_tool` first, with the step's tool call id, and a deny vetoes it, as the forks' listeners do); each
-  fork's rebase is checked by `adapters/{claude,gemini,kimi,dsh}-rebase` (Codex has no fork). The fuzz targets
+  fork's rebase is checked by `adapters/{claude,kimi,dsh}-rebase` (Codex has no fork). The fuzz targets
   `drgnx_context`, `plugin_manifest` and `hook_rules` and the `perf/hook-overhead*` and `perf/ability-20-sessions`
   rows are in [runtime.md](runtime.md).
 
@@ -6216,7 +6209,7 @@ back and the agent's time after it is `think` (`State::call_refused`); a step th
 writes no row. So the timeline holds the refused call when the agent hears the refusal, not at its next update.
 `job-wait`, `machine-queue` and `stalled` are written by the tasks that own those events (exec, the supervisor).
 A step's `provider` is the profile's gateway provider environment (`:ai`) when it has one, else whose CLI it starts
-(`claude`, `codex`, `gemini`), so a subscription session's steps say where they ran (the matrix's `(:provider NAME)`
+(`claude`, `codex`, `agy`), so a subscription session's steps say where they ran (the matrix's `(:provider NAME)`
 column still matches `:ai` only).
 
 Anchors of a step (part 4's rewind): `message_id` (the last message id seen, so tool calls carry their turn's

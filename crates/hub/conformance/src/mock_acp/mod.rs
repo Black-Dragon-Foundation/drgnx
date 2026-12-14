@@ -1,4 +1,4 @@
-//! `ratatoskr-mock acp --as claude|codex|gemini|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL]`: a scripted ACP agent
+//! `ratatoskr-mock acp --as claude|codex|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL]`: a scripted ACP agent
 //! (JSON-RPC 2.0, one object per line on stdin/stdout) that stands in for the outside agents' CLIs.  Std only.
 //! The wire is `agent-client-protocol-schema =1.19.0`'s (camelCase fields, `session/*` methods).  A client that asks for
 //! `protocolVersion: 2` gets it from the Claude and Codex personalities (`v2.rs`: the turn ends at `state_update idle`,
@@ -11,12 +11,12 @@
 //! | `tool:edit PATH N` | an edit that adds N lines: a completed tool call whose content is the diff (nothing is written) |
 //! | `tool:read PATH` / `tool:edit PATH` / `tool:exec CMD` | a tool call (pending, then completed) that does it in the session's cwd (edit appends a line) |
 //! | `tool:run CMD` | an execute call announced pending, then CMD runs in the cwd, then completed: the call lasts as long as CMD |
-//! | `provider:read FILE [OFFSET LIMIT]` / `provider:grep PAT` / `provider:web-search Q` / `provider:web-fetch URL` / `provider:write FILE` | a tool call in the personality's own shape (Claude: `_meta.claudeCode.toolName`, `locations`, `rawInput`; Codex: kind and `action`; Gemini: kind and title only); nothing runs |
+//! | `provider:read FILE [OFFSET LIMIT]` / `provider:grep PAT` / `provider:web-search Q` / `provider:web-fetch URL` / `provider:write FILE` | a tool call in the personality's own shape (Claude: `_meta.claudeCode.toolName`, `locations`, `rawInput`; Codex: kind and `action`); nothing runs |
 //! | `provider:bash CMD` (Claude) | a `Bash` call: pending, then CMD run as Claude Code runs it (through `$CLAUDE_CODE_SHELL_PREFIX` with CMD as its one argument, else `sh -c`), then completed with its output |
 //! | `provider:edit-stream PATH OLD NEW` (Claude) | an `Edit`: the path first, then `rawInput` field by field, then completed with a `Diff` (quote an argument to keep its spaces) |
 //! | `provider:pending-edit PATH OLD NEW` | `session/request_permission` for an edit whose content is the `Diff`; when allowed the edit is reported and completed; says `permission: OPTION` |
 //! | `provider:diff-hunks PATH OLD NEW [OLD NEW ...]` (Codex) | one edit call whose content has one `Diff` per hunk |
-//! | `provider:whole-diff PATH` (Gemini) | `fs/read_text_file`, an edit call with the whole file as old and new text (no `rawInput`), `fs/write_text_file`, completed |
+//! | `provider:whole-diff PATH` (Antigravity CLI) | `fs/read_text_file`, an edit call with the whole file as old and new text (no `rawInput`), `fs/write_text_file`, completed |
 //! | `provider:native-edit PATH` | the personality's own edit tool is tried: pending, then failed (nothing is written) |
 //! | `moves N [SECONDS]` | one read call whose `locations` line advances N times per second for SECONDS (default 1) |
 //! | `tool:write N` | a tool call (pending, then completed) whose raw input is a Write of N bytes (nothing is written) |
@@ -24,7 +24,7 @@
 //! | `ask:permission KIND` | `session/request_permission` for a tool call of KIND (read, edit, execute, ...); says `permission: OPTION` |
 //! | `ask:tool JSON` | `session/request_permission` for the tool call JSON (`kind`, `title`, `rawInput`, `locations`, `_meta` …; its id is added); says `permission: OPTION` |
 //! | `ask:burst N JSON` | N `session/request_permission` requests for the tool call JSON, all sent before the first answer is read (Claude's parallel tool calls); says `burst: A/N allowed` |
-//! | `ask:announced JSON` | as `ask:tool`, after a pending `tool_call` of that shape (the request keeps its `kind`: Claude, Gemini) |
+//! | `ask:announced JSON` | as `ask:tool`, after a pending `tool_call` of that shape (the request keeps its `kind`: Claude) |
 //! | `ask:folded JSON` | as `ask:tool`, after a pending `tool_call` of that shape, and the request itself has no `kind` (Kimi Code, DeepSeek Harness) |
 //! | `call:TOOL op=OP args=JSON`, `call:TOOL args=JSON`, `call:TOOL` | calls the hub's MCP tool TOOL in the text an agent sees (`runstav::call`'s grammar, the surface's own): a tool of ops gets `{op, args}`, a tool without an op gets JSON as its arguments. It goes through the first stdio server of `mcpServers`, after `tools op=load` for a rare tool; says `call: TEXT`, and shows as a tool step of `mcp__drgnx__TOOL` with `rawInput` as sent, so the hub can stamp the step. The mock has no table: the hub's surface resolves or refuses |
 //! | `callbg:TOOL …` | as `call:`, but the agent does not wait for the answer (a thread of the mock waits for it); says `call: started, not waited for`. The word of an agent that goes on while the hub holds its tool call (a `job_start` the hub answers late) |
@@ -37,13 +37,14 @@
 //! | `crash [TEXT]` | exits 3, "mock crashed[: TEXT]" on stderr (a provider at its limit: `crash 429 rate limit`) |
 //! | `say TEXT` | says TEXT and a line break (a reviewer's `VERDICT: pass` is its last line) |
 //! | `mode MODE` (Kimi Code) | a `current_mode_update` to MODE, as Kimi Code sends for a switch |
+//! | `--no-close` (Antigravity CLI) | the session capabilities lack `close`, and `session/close` is not found |
 //! | `agy:WORD ARGS` (Antigravity CLI) | one update kind each, with every field ACP v1 has: thinking, plan, a tool call with raw input and output, usage with cost, title, commands, mode, options, an update kind of the future, an own extension, an elicitation request; the list is in `agy.rs`. `--no-resume`: loads a session (replaying its history) and does not resume it |
 //! | `error CODE TEXT` | the turn ends with the JSON-RPC error CODE, TEXT (a provider at its limit: `error 429 rate limit`) |
 //! | anything else | "You said: ..." in two chunks |
 //!
 //! `--script FILE`: its non-empty lines are programs (a literal `\n` in a line is a line break: several words); the n-th prompt of the process runs line n (a prompt after
 //! the last line runs its own words).  `--log FILE`: JSONL of `{"initialize"|"session/new"|"session/fork"|
-//! "session/load"|"session/resume"|"session/close"|"authenticate"|"prompt"|"permission"|"llm"|"claude_options"|"codex_config"|"gemini"|"kimi"|"dsh"|"ran": ...}`.
+//! "session/load"|"session/resume"|"session/close"|"authenticate"|"prompt"|"permission"|"llm"|"claude_options"|"codex_config"|"kimi"|"dsh"|"ran": ...}`.
 //! Kimi Code's and DeepSeek Harness's `provider:WHAT ARG` tools ask or run as their locks say (`kimi.rs`, `dsh.rs`).  `--llm URL`: each turn first
 //! POSTs a small JSON body to URL (a `ratatoskr-mock llm`), so its log counts one request per turn; `--llm env` POSTs
 //! it to the agent's own gateway (`$ANTHROPIC_BASE_URL/v1/messages`, `$ANTHROPIC_AUTH_TOKEN` as its bearer); `--llm
@@ -81,7 +82,6 @@ mod agy;
 mod claude;
 mod codex;
 mod dsh;
-mod gemini;
 mod kimi;
 mod panel;
 mod replay;
@@ -129,7 +129,6 @@ fn claude_conversation_exists(b: &saman::Blocking, sid: &str, params: &Value) ->
 enum Kind {
     Claude,
     Codex,
-    Gemini,
     Kimi,
     Dsh,
     Agy,
@@ -137,7 +136,7 @@ enum Kind {
 
 /// How a permission request carries its tool call: whole; without its `kind`, after a pending `tool_call` of its
 /// shape (Kimi Code); or as its id only, after that `tool_call` (DeepSeek Harness). `Announced`: whole, after a pending
-/// `tool_call` of its shape (Claude and Gemini send the tool call first, so the step exists when the request comes).
+/// `tool_call` of its shape (Claude sends the tool call first, so the step exists when the request comes).
 #[derive(Clone, Copy, PartialEq)]
 enum Fold {
     No,
@@ -200,12 +199,11 @@ pub fn run(b: &saman::Blocking, args: &[String]) -> ! {
     let kind = match flag(args, "--as").as_deref() {
         Some("claude") => Kind::Claude,
         Some("codex") => Kind::Codex,
-        Some("gemini") => Kind::Gemini,
         Some("kimi") => Kind::Kimi,
         Some("dsh") => Kind::Dsh,
         Some("agy") => Kind::Agy,
         _ => crate::die(
-            "usage: ratatoskr-mock acp --as claude|codex|gemini|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL] [--refuse-mode MODE] [--state DIR]",
+            "usage: ratatoskr-mock acp --as claude|codex|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL] [--refuse-mode MODE] [--state DIR]",
         ),
     };
     // DeepSeek Harness refuses an overlay that is not a patch list at boot, before it speaks ACP
@@ -420,7 +418,6 @@ impl Agent {
         match self.kind {
             Kind::Claude => claude::session_caps(),
             Kind::Codex => codex::session_caps(),
-            Kind::Gemini => gemini::session_caps(),
             Kind::Kimi => kimi::session_caps(),
             Kind::Dsh => dsh::session_caps(),
             Kind::Agy => agy::session_caps(&self.argv),
@@ -558,10 +555,6 @@ impl Agent {
                 let c = codex::config(&self.argv);
                 self.log("codex_config", c);
             }
-            Kind::Gemini => {
-                let n = gemini::note(b, &self.argv);
-                self.log("gemini", n);
-            }
             Kind::Kimi => {
                 let n = kimi::note(b, &self.argv);
                 self.log("kimi", n);
@@ -658,7 +651,7 @@ impl Agent {
                 self.gateway_offered = self.kind == Kind::Codex && codex::gateway_asked(&params);
                 let mut answer = json!({"protocolVersion": 1, "authMethods": [],
                     "agentInfo": {"name": format!("ratatoskr-mock-{}", self.kind_name()), "version": "0.1.0"},
-                    "agentCapabilities": {"loadSession": matches!(self.kind, Kind::Gemini | Kind::Kimi | Kind::Agy),
+                    "agentCapabilities": {"loadSession": matches!(self.kind, Kind::Kimi | Kind::Agy),
                         "promptCapabilities": {"image": false, "audio": false, "embeddedContext": true},
                         "mcpCapabilities": {"http": false, "sse": false},
                         "sessionCapabilities": self.session_caps()}});
@@ -675,17 +668,6 @@ impl Agent {
                 }
                 if let Some(meta) = panel::caps_meta(&self.argv) {
                     answer["agentCapabilities"]["_meta"] = meta;
-                }
-                // Gemini's fork reports its admin policy beside the features `--panel` names
-                if self.kind == Kind::Gemini
-                    && let Some(panel) = gemini::panel(b, &self.argv, &params)
-                {
-                    match answer.pointer_mut("/agentCapabilities/_meta/_drgnx~1panel") {
-                        Some(have) => have["adminPolicy"] = panel["adminPolicy"].clone(),
-                        None => {
-                            answer["agentCapabilities"]["_meta"] = json!({"_drgnx/panel": panel})
-                        }
-                    }
                 }
                 self.log("initialize", params);
                 reply(answer);
@@ -728,7 +710,7 @@ impl Agent {
                 }
                 reply(self.with_modes(json!({})));
             }
-            "session/load" if matches!(self.kind, Kind::Gemini | Kind::Kimi) => {
+            "session/load" if self.kind == Kind::Kimi => {
                 let sid = params["sessionId"].as_str().unwrap_or("s0").to_string();
                 self.log(
                     "session/load",
@@ -740,7 +722,7 @@ impl Agent {
                 }
                 reply(self.with_modes(json!({})));
             }
-            "session/list" if self.kind != Kind::Gemini => {
+            "session/list" => {
                 let mut ids: Vec<&String> = self.sessions.keys().collect();
                 ids.sort();
                 let list: Vec<Value> = ids
@@ -750,9 +732,7 @@ impl Agent {
                 reply(json!({"sessions": list}));
             }
             "session/resume"
-                if self.kind != Kind::Gemini
-                    && !(self.kind == Kind::Agy
-                        && self.argv.iter().any(|a| a == "--no-resume")) =>
+                if !(self.kind == Kind::Agy && self.argv.iter().any(|a| a == "--no-resume")) =>
             {
                 let sid = params["sessionId"].as_str().unwrap_or("s0").to_string();
                 self.log(
@@ -787,7 +767,9 @@ impl Agent {
             }
             "tool_call/cancel" if self.v2 => self.cancel_item(&id, &params, "tool_call"),
             "terminal/cancel" if self.v2 => self.cancel_item(&id, &params, "terminal"),
-            "session/close" if self.kind != Kind::Gemini => {
+            "session/close"
+                if !(self.kind == Kind::Agy && self.argv.iter().any(|a| a == "--no-close")) =>
+            {
                 self.log("session/close", json!({"sessionId": params["sessionId"]}));
                 let gone = params["sessionId"]
                     .as_str()
@@ -798,9 +780,7 @@ impl Agent {
                     rpc_error(&id, -32602, "unknown session");
                 }
             }
-            "session/fork" if !matches!(self.kind, Kind::Gemini | Kind::Dsh) => {
-                self.fork(b, &id, &params)
-            }
+            "session/fork" if self.kind != Kind::Dsh => self.fork(b, &id, &params),
             "session/prompt" => self.prompt(b, &id, &params),
             "session/set_config_option"
                 if self.v2
@@ -859,7 +839,6 @@ impl Agent {
         match self.kind {
             Kind::Claude => "claude",
             Kind::Codex => "codex",
-            Kind::Gemini => "gemini",
             Kind::Kimi => "kimi",
             Kind::Dsh => "dsh",
             Kind::Agy => "agy",
@@ -1011,9 +990,7 @@ impl Agent {
         let extras = match self.kind {
             Kind::Claude => claude::after_turn(&sid, turn, text.len()),
             Kind::Codex => codex::after_turn(&sid, turn, text.len()),
-            Kind::Gemini | Kind::Kimi | Kind::Dsh | Kind::Agy => {
-                gemini::after_turn(&sid, turn, text.len())
-            }
+            Kind::Kimi | Kind::Dsh | Kind::Agy => Vec::new(),
         };
         for (method, p) in extras {
             send(&json!({"jsonrpc": "2.0", "method": method, "params": p}));
@@ -1213,8 +1190,8 @@ impl Agent {
                 self.update(sid, fields);
                 self.update(sid, completed_diffs(&tid, &path, &hunks));
             }
-            // Gemini: the whole file as old and new text, no rawInput; the editor reads it, then writes it
-            "provider:whole-diff" if self.kind == Kind::Gemini => {
+            // Antigravity CLI: the whole file as old and new text, no rawInput; the editor reads it, then writes it
+            "provider:whole-diff" if self.kind == Kind::Agy => {
                 let path = words(rest).into_iter().next().unwrap_or_default();
                 let abs = cwd.join(&path).to_string_lossy().into_owned();
                 let rid = self.request("fs/read_text_file", json!({"sessionId": sid, "path": abs}));
@@ -1545,7 +1522,6 @@ impl Agent {
         let shape = match self.kind {
             Kind::Claude => claude::tool_shape(what, arg),
             Kind::Codex => codex::tool_shape(what, arg),
-            Kind::Gemini => gemini::tool_shape(what, arg),
             Kind::Kimi | Kind::Dsh | Kind::Agy => None,
         };
         let Some(Value::Object(mut fields)) = shape else {
@@ -1578,7 +1554,6 @@ impl Agent {
         match self.kind {
             Kind::Claude => claude::edit_shape(path),
             Kind::Codex => codex::edit_shape(path),
-            Kind::Gemini => gemini::edit_shape(path),
             Kind::Kimi => own(kimi::tool(b, "write", path)),
             Kind::Dsh => own(dsh::tool(b, &self.argv, "write", path)),
             Kind::Agy => agy::edit_shape(path),

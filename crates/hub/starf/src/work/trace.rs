@@ -13,7 +13,7 @@
 //!   this build", and the command's head is not traced again in that worktree.
 //!
 //! Attribution: per step (Claude Code's `CLAUDE_CODE_SHELL_PREFIX`), a wrapper's offer is traced only when it is the
-//! command of the session's open shell step, and that step's close takes what it opened; whole tree (Codex, Gemini,
+//! command of the session's open shell step, and that step's close takes what it opened; whole tree (Codex,
 //! opt-in), the opens go to the shell step open when they arrive, labelled when two run at once.
 //!
 //! [`Core`] is pure: it takes the traces' events and the steps' closes in any order and says, once per step, what the

@@ -5,7 +5,7 @@
 //! - A fragment (Claude's `Edit`, Codex's one `Diff` per hunk): `oldText` found once in the file is the place, before
 //!   the edit lands; once it has landed `newText` found once is. Found nowhere or more than once: no lines ("file
 //!   only").
-//! - A whole file (Gemini, Claude's `Write`, a new file): `oldText` diffed against `newText` line by line (`similar`).
+//! - A whole file (Claude's `Write`, a new file): `oldText` diffed against `newText` line by line (`similar`).
 //!
 //! Lines are 1-based and counted on LF (a CRLF text is normalised first); `col` is the column after the last inserted
 //! character (0-based, in characters), where a person's cursor would be. Pure.

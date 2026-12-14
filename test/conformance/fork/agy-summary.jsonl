@@ -1,14 +1,14 @@
-{"scenario": "fork/gemini-summary", "requires": ["v1", "test-hooks"], "doc": "Gemini cannot fork a conversation at a point: a fork from its first turn starts a second Gemini session in a tree of its own from a summary, and the user's message goes in after it."}
+{"scenario": "fork/agy-summary", "requires": ["v1", "test-hooks"], "doc": "Antigravity cannot fork a conversation at a point: a fork from its first turn starts a second Antigravity session in a tree of its own from a summary, and the user's message goes in after it."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-gemini = { command = [\"$MOCK\", \"acp\", \"--as\", \"gemini\", \"--state\", \"$ROOT/state\"], provider = \"gemini\" } }\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-agy = { command = [\"$MOCK\", \"acp\", \"--as\", \"agy\", \"--state\", \"$ROOT/state\"], provider = \"agy\" } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
-{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-gemini", "cwd": "$ROOT/work", "role": "worker"}}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-agy", "cwd": "$ROOT/work", "role": "worker"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid"}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "say first\nfs:write b.txt one\\n"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
@@ -20,4 +20,4 @@
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"id": "$capture:fid", "level": "summary", "path": "$capture:fpath", "branch": "$string", "source_branch": "$string"}}, "within_ms": 30000}
 {"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$fid", "step": {"class": "think"}}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/list"}}
-{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"sessions": {"$contains": [{"id": "$sid", "cwd": "$ROOT/work"}, {"id": "$fid", "cwd": "$fpath", "profile": "mock-gemini"}]}}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"sessions": {"$contains": [{"id": "$sid", "cwd": "$ROOT/work"}, {"id": "$fid", "cwd": "$fpath", "profile": "mock-agy"}]}}}}

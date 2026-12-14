@@ -1,4 +1,4 @@
-//! Other agent CLIs' past sessions (Claude Code, Gemini CLI, Codex): listed, searched, opened read-only as transcripts
+//! Other agent CLIs' past sessions (Claude Code, Codex): listed, searched, opened read-only as transcripts
 //! and resumed (`docs/guide/agents.md`, "Past sessions").  The hub reads the CLIs' own files read-only and indexes
 //! them in `history.db`; these methods are the user's alone, and no agent tool reaches them.
 
@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "kebab-case")]
 pub enum PastProvider {
     Claude,
-    Gemini,
     Codex,
 }
 

@@ -284,7 +284,6 @@ pub fn replayed_profile(
     p.provider = profile.provider();
     let kind = match p.provider {
         Some(Provider::Codex) => "codex",
-        Some(Provider::Gemini) => "gemini",
         _ => "claude",
     };
     p.command = replay_command(r, kind);
