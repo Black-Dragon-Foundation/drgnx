@@ -549,10 +549,29 @@ struct FakeHub {
     states: std::collections::VecDeque<CheckState>,
     gone_after: usize,
     calls: usize,
+    /// Some: a hub serves again once the client asks to reconnect; none: none ever does.
+    back_after: Option<()>,
+    reconnects: usize,
+    /// The methods called, in order (`bus/subscribe` again after a reconnect).
+    log: Vec<String>,
+}
+
+impl FakeHub {
+    fn new(states: std::collections::VecDeque<CheckState>, gone_after: usize) -> FakeHub {
+        FakeHub {
+            states,
+            gone_after,
+            calls: 0,
+            back_after: None,
+            reconnects: 0,
+            log: vec![],
+        }
+    }
 }
 
 impl CheckHub for FakeHub {
     fn call(&mut self, method: &str, _: Value) -> villa::Result<Value> {
+        self.log.push(method.to_string());
         self.calls += 1;
         if self.calls > self.gone_after {
             return Err(villa::Error::unavailable("the hub closed the connection"));
@@ -570,6 +589,19 @@ impl CheckHub for FakeHub {
 
     fn changed(&mut self) -> villa::Result<()> {
         Ok(())
+    }
+
+    fn reconnect(&mut self) -> villa::Result<()> {
+        self.reconnects += 1;
+        match self.back_after {
+            // a hub that came back: its connection answers again, and a subscription is asked for again
+            Some(_) => {
+                self.calls = 0;
+                self.gone_after = usize::MAX;
+                Ok(())
+            }
+            None => Err(villa::Error::unavailable("no hub came back")),
+        }
     }
 }
 
@@ -613,6 +645,10 @@ impl CheckHub for GreenHub {
 
     fn changed(&mut self) -> villa::Result<()> {
         Ok(())
+    }
+
+    fn reconnect(&mut self) -> villa::Result<()> {
+        Err(villa::Error::unavailable("no hub"))
     }
 }
 
@@ -705,11 +741,7 @@ fn a_followed_check_ends_with_its_own_result_after_many_polls() {
             let mut states: std::collections::VecDeque<CheckState> =
                 std::iter::repeat_n(running, 50).collect();
             states.push_back(last);
-            let mut hub = FakeHub {
-                states,
-                gone_after: usize::MAX,
-                calls: 0,
-            };
+            let mut hub = FakeHub::new(states, usize::MAX);
             let got = follow_check(b, &mut hub, &started(), "t", &d.path().join("out"));
             assert_eq!(got.unwrap(), code);
         }
@@ -725,16 +757,56 @@ fn a_followed_check_ends_as_unavailable_when_the_hub_goes_away() {
         let d = tempfile::tempdir().unwrap();
         let mut running = state(&[("fmt", "running on desktop", None)]);
         running.done = false;
-        let mut hub = FakeHub {
-            states: [running].into(),
-            gone_after: 4,
-            calls: 0,
-        };
+        let mut hub = FakeHub::new([running].into(), 4);
         let e = follow_check(b, &mut hub, &started(), "t", &d.path().join("out")).unwrap_err();
         assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
+        assert_eq!(hub.reconnects, 1, "it asked once for a hub to come back");
         assert_eq!(fail_following("c1", e), 75);
     })
     .unwrap();
+}
+
+/// [D] (the user, 2026-12-14: an install restarts the hub and `jobs check --wait` exited) a hub that goes away and comes
+/// back while the check runs: the follow reconnects, subscribes again and ends with the check's own result
+#[test]
+fn a_followed_check_follows_the_same_check_across_a_hub_restart() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut running = state(&[("fmt", "running on desktop", None)]);
+        running.done = false;
+        let mut states: std::collections::VecDeque<CheckState> =
+            std::iter::repeat_n(running, 3).collect();
+        states.push_back(state(&[("fmt", "pass", Some("0"))]));
+        let mut hub = FakeHub::new(states, 4);
+        hub.back_after = Some(());
+        let got = follow_check(b, &mut hub, &started(), "t", &d.path().join("out"));
+        assert_eq!(got.unwrap(), 0);
+        assert_eq!(hub.reconnects, 1);
+        // the check is the same one: its state is asked again by its id, after a new subscription
+        let subs = hub.log.iter().filter(|m| *m == "bus/subscribe").count();
+        assert_eq!(subs, 2, "{:?}", hub.log);
+    })
+    .unwrap();
+}
+
+/// [D] (the user, 2026-12-14) a check's summary and logs go to a folder the product owns (under the state folder), never
+/// into the folder the command runs in; `--out DIR` is kept as given, relative to the working folder
+#[test]
+fn a_check_writes_to_the_state_folder_unless_out_is_given() {
+    let env = Env::new(
+        &[(stig::Xdg::State.var(), "/s"), (stig::HOME_VAR, "/h")],
+        1000,
+    );
+    let cwd = Path::new("/w/tree");
+    let got = check_out(&env, cwd, None, "t1");
+    assert!(got.starts_with("/s/"), "{got:?}");
+    assert!(got.ends_with("check/t1"), "{got:?}");
+    assert!(!got.starts_with(cwd), "{got:?}");
+    assert_eq!(
+        check_out(&env, cwd, Some(Path::new("o")), "t1"),
+        Path::new("/w/tree/o")
+    );
+    assert!(default_out_base(&env).starts_with("/s/"));
 }
 
 /// [D] pure
@@ -769,6 +841,27 @@ fn bad_args_exit_2() {
     ] {
         assert!(p(bad).is_err(), "{bad:?} should not parse");
     }
+}
+
+/// [D] pure (R2): `jobs output WORKTREE STAGE [--path]` asks the hub for the output folder of the stage's pass at the
+/// tree's key; it takes a worktree and one stage, and nothing else
+#[test]
+fn output_asks_for_a_stages_output_folder() {
+    saman::entry(|b| {
+        let c = p(&["output", "wt", "xtask-bin", "--path"]);
+        assert!(c.is_ok(), "{c:?}");
+        assert_eq!(
+            c.unwrap().request(b, Path::new("/w")),
+            Some((
+                "jobs/output",
+                json!({"worktree": "/w/wt", "stage": "xtask-bin"})
+            ))
+        );
+        assert!(p(&["output", "wt"]).is_err(), "a stage is needed");
+        assert!(p(&["output"]).is_err());
+        assert!(p(&["output", "wt", "a", "b"]).is_err());
+    })
+    .unwrap();
 }
 
 /// [D] pure: a worktree folder and a commit are both asked of the hub; a commit is frozen from the repository

@@ -196,6 +196,7 @@
   "jobs/check-state": ["user", "agent"],
   "jobs/green": ["user", "agent"],
   "jobs/history": ["user", "agent"],
+  "jobs/output": ["user", "agent"],
   "jobs/peaks": ["user", "agent"],
   "jobs/pin": ["user", "agent"],
   "jobs/project-add": ["user"],

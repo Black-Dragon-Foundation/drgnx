@@ -198,7 +198,7 @@ pub trait Host {
     /// Does `ratatoskr jobs green COMMIT` call it green?
     fn green(&self, b: &saman::Blocking, commit: &str) -> villa::Result<bool>;
     /// A build of COMMIT made through the hub's runners, in the layout `--from` takes.
-    fn build(&self, commit: &str) -> villa::Result<PathBuf>;
+    fn build(&self, b: &saman::Blocking, commit: &str) -> villa::Result<PathBuf>;
     /// `BIN version --json`.
     fn version_of(&self, b: &saman::Blocking, bin: &Path) -> villa::Result<Value>;
     /// `BIN store plan --json`, EXTRA_BYTES being what the new version takes on the data folder.
@@ -534,7 +534,7 @@ fn forward(
     }
     let from = match &args.from {
         Some(d) => d.clone(),
-        None => match host.build(&commit) {
+        None => match host.build(b, &commit) {
             Ok(d) => d,
             Err(e) => return refused(Step::Build, 1, e.to_string()),
         },

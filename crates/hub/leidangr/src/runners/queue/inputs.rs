@@ -502,12 +502,19 @@ impl Queue {
             }) = astore::copy(&st.store, &k)
                 && matches!(q.phase, Phase::Held(Held::Inputs { .. }))
             {
-                let why = Unreach::BuildFails {
-                    job,
-                    error: verdict,
-                };
-                let name = &i.view.name;
-                self.end_for_input(b, st, q, Unmade { m, name, why }, now, out);
+                // the input itself failed: no machine is at fault, so the end names the input and its error, not machines
+                let last = Self::last_error_line(st, &job).or(Some(verdict.to_string()));
+                let mut fx = st.apply(&q.id, jb::Event::InputsReady, now);
+                fx.extend(st.apply(
+                    &q.id,
+                    jb::Event::InputFailed {
+                        input: i.view.name.clone(),
+                        job,
+                        last,
+                    },
+                    now,
+                ));
+                self.carry(b, st, fx, None, now, out);
                 return vec![];
             }
             match c {
@@ -523,6 +530,19 @@ impl Queue {
             waits.push(i.view.name.clone());
         }
         waits
+    }
+
+    /// The last non-empty line of the output the ended job JOB kept for its failure (a fetch's or a step's tail).
+    fn last_error_line(st: &Core, job: &str) -> Option<String> {
+        let jb::Phase::Ended(end) = st.store.get(job)?.phase else {
+            return None;
+        };
+        let tail = match end.failure? {
+            jb::Failure::Fetch { tail, .. } | jb::Failure::Step { tail, .. } => tail,
+            jb::Failure::Infra { detail, .. } => vec![detail],
+            _ => return None,
+        };
+        tail.into_iter().rev().find(|l| !l.trim().is_empty())
     }
 
     /// Held consumer Q's input U can't be made: it is placed again and refused there, which ends it when no other machine

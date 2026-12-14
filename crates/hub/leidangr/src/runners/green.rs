@@ -82,6 +82,29 @@ pub fn run_stages(g: &Green) -> Vec<String> {
     out
 }
 
+/// What `jobs output` says of stage STAGE at WORKTREE's tree when no pass answers it: what to run.
+pub fn no_pass_text(stage: &str, worktree: &str) -> String {
+    format!(
+        "no passed run of the stage `{stage}` at this tree (or its job is gone): run `ratatoskr jobs check {worktree} {stage}`"
+    )
+}
+
+/// The folder of the files the pass's job JOB_DIR (the job's folder) returned for STAGE at WORKTREE, or what to run when
+/// the job's outputs are not there (the job went at its prune, or the stage names none).
+pub fn output_dir(
+    b: &saman::Blocking,
+    job_dir: &std::path::Path,
+    stage: &str,
+    worktree: &str,
+) -> villa::Result<std::path::PathBuf> {
+    let outputs = job_dir.join("outputs");
+    if eitri::fs::present(b, &outputs) {
+        Ok(outputs)
+    } else {
+        Err(villa::Error::not_found(no_pass_text(stage, worktree)))
+    }
+}
+
 /// 0 green, 1 something missing, 2 no answer.
 pub fn exit_code(answer: &villa::Result<Green>) -> i32 {
     match answer {
@@ -145,6 +168,33 @@ mod tests {
         assert_eq!(lines(&g), "MISSING clippy\nMISSING nextest a\n");
         assert_eq!(run_stages(&g), ["clippy", "nextest"]);
         assert_eq!(exit_code(&Ok(g)), 1);
+    }
+
+    // [D] pure (R2): the output of a stage's pass is the `outputs/` folder of the job that passed; when it is not there
+    // (the job was pruned, or the stage returns nothing) the answer names the stage and the command that makes it
+    #[test]
+    fn a_stages_output_is_its_jobs_outputs_folder_or_what_to_run() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let job = t.path().join("j1");
+            eitri::fs::create_dir_all(b, job.join("outputs/xtask-out")).unwrap();
+            assert_eq!(
+                output_dir(b, &job, "xtask-bin", "/w/wt").unwrap(),
+                job.join("outputs")
+            );
+            let gone = t.path().join("j2");
+            eitri::fs::create_dir_all(b, &gone).unwrap();
+            let e = output_dir(b, &gone, "xtask-bin", "/w/wt")
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("xtask-bin"), "{e}");
+            assert!(
+                e.contains("ratatoskr jobs check /w/wt xtask-bin"),
+                "it names the command: {e}"
+            );
+            assert!(e.contains(&no_pass_text("xtask-bin", "/w/wt")), "{e}");
+        })
+        .unwrap();
     }
 
     // [D] pure

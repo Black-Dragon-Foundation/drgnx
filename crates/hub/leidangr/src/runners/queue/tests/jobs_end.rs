@@ -111,6 +111,61 @@ fn a_failed_fetch_artifact_job_answers_why_with_its_reason_and_log_tail() {
     .unwrap();
 }
 
+// [D] pure (the user, 2026-12-14: a failed `cargo fetch --locked` read `infra: no machine can take it`): a consumer whose
+// input's download failed ends naming the input and the last error line of the download's output, never "no machine"
+#[test]
+fn a_consumer_whose_input_download_failed_ends_naming_the_input_and_the_error() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = fetch_on_r1(&q);
+            let result = json!({
+                "verdict": "Red",
+                "step": {
+                    "index": 1, "of": 1, "exit": 101, "signal": null,
+                    "tail": ["Updating index", "error: the lock file needs to be updated but --locked was passed"],
+                },
+            });
+            frame(&q, "r1", Frame::Finished { r, result }, 102);
+            q.tick(103);
+            let end = stored(&q, "use")
+                .await
+                .phase
+                .ended()
+                .cloned()
+                .expect("the consumer ended");
+            assert!(
+                matches!(
+                    &end.how,
+                    crate::runners::job::How::InputFailed { input, job, last }
+                        if input == "deny-data"
+                            && *job == fetch_id()
+                            && last.as_deref() == Some("error: the lock file needs to be updated but --locked was passed")
+                ),
+                "{:?}",
+                end.how
+            );
+            assert!(
+                matches!(&end.verdict, forseti::Verdict::Infra(t) if t.contains("deny-data") && !t.contains("no machine")),
+                "{:?}",
+                end.verdict
+            );
+            assert_eq!(
+                end_reason(&end),
+                EndReason::InputFailed {
+                    input: "deny-data".into(),
+                    job: fetch_id(),
+                    last: Some(
+                        "error: the lock file needs to be updated but --locked was passed".into()
+                    ),
+                }
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (the cross-path row that failed twice under load, 2026-12-13): a runner's `ready` that lacks a started job
 // (a runner that could not read its machine sends it empty, between `started` and `finished`) changes nothing: the
 // attempt ends by its own `finished`, never by what `ready` lacks, so the job's history is the same as when no `ready`

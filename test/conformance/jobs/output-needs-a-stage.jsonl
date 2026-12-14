@@ -1,0 +1,5 @@
+{"scenario": "jobs/output-needs-a-stage", "requires": ["v1"], "doc": "jobs/output takes a worktree and a stage; a call without the stage is refused with invalid-params."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/output", "params": {"worktree": "/tmp/none"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params"}}, "within_ms": 5000}

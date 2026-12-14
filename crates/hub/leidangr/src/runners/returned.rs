@@ -274,11 +274,14 @@ fn entries(tar: &[u8]) -> Result<Vec<(Entry, std::ops::Range<usize>)>, Refusal> 
                 if let Some(what) = never_returned(&path) {
                     return Err(bad(format!("{}: {what}, never returned", path.display())));
                 }
+                // only the owner's execute bit is carried: no setuid, no group or world write
+                let exec = octal(&h[100..108]).is_some_and(|m| m & 0o100 != 0);
                 out.push((
                     Entry {
                         path,
                         size,
                         dir: typ == b'5',
+                        exec,
                     },
                     start..end,
                 ));
@@ -309,6 +312,8 @@ pub struct Entry {
     pub path: PathBuf,
     pub size: u64,
     pub dir: bool,
+    /// The archive's header has the owner's execute bit: the file comes back as 0755, else as 0644.
+    pub exec: bool,
 }
 
 /// One file a patch changes: its path before (none: created) and after (none: deleted), its modes, and the blob id
@@ -690,11 +695,12 @@ fn unpack(b: &saman::Blocking, out: &Path, tar: &[u8]) -> Result<usize, Refusal>
     let fd = open_dir(b, out).map_err(fail)?;
     let mut n = 0;
     for (e, at) in found.iter().filter(|(e, _)| !e.dir) {
-        write(
+        write_mode(
             b,
             fd.as_fd(),
             e.path.as_os_str().as_bytes(),
             &tar[at.clone()],
+            if e.exec { 0o755 } else { 0o644 },
         )?;
         n += 1;
     }
@@ -867,9 +873,21 @@ mod tests {
 
     /// One ustar entry: NAME (with PREFIX), TYPE, DATA and LINK.
     fn entry(prefix: &str, name: &str, typ: u8, data: &[u8], link: &str) -> Vec<u8> {
+        entry_mode(prefix, name, typ, data, link, b"0000644\0")
+    }
+
+    /// [`entry`] with the header's MODE field (octal text).
+    fn entry_mode(
+        prefix: &str,
+        name: &str,
+        typ: u8,
+        data: &[u8],
+        link: &str,
+        mode: &[u8; 8],
+    ) -> Vec<u8> {
         let mut h = [0u8; 512];
         h[..name.len()].copy_from_slice(name.as_bytes());
-        h[100..108].copy_from_slice(b"0000644\0");
+        h[100..108].copy_from_slice(mode);
         h[108..116].copy_from_slice(b"0000000\0");
         h[116..124].copy_from_slice(b"0000000\0");
         h[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
@@ -1473,6 +1491,33 @@ mod tests {
                 eitri::fs::read_to_string(b, job.join("outputs/dist/app.txt")).unwrap(),
                 "built\n"
             );
+        })
+        .unwrap();
+    }
+
+    /// [D] (R2: the xtask binary came back as 0644 and its caller had to make it executable) an output file that the
+    /// runner's archive holds with an execute bit comes back with one (0755), and one without comes back as 0644: no
+    /// other bit is carried (no setuid, no write for the group).
+    #[test]
+    fn an_unpacked_output_keeps_its_execute_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let out = t.path().join("outputs");
+            let a = tar(&[
+                entry_mode("", "bin/tool", b'0', b"#!/bin/sh\n", "", b"0004755\0"),
+                entry_mode("", "bin/data", b'0', b"x", "", b"0000664\0"),
+            ]);
+            assert_eq!(unpack(b, &out, &a).unwrap(), 2);
+            let mode = |p: &str| {
+                eitri::fs::metadata(b, out.join(p))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o7777
+            };
+            assert_eq!(mode("bin/tool"), 0o755);
+            assert_eq!(mode("bin/data"), 0o644);
         })
         .unwrap();
     }
