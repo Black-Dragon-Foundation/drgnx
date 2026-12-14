@@ -77,11 +77,12 @@ fn blocks(st: &rustix::fs::Stat) -> u64 {
 /// The bytes ST adds to a walk: none for a regular file whose link count LINKS does not name.
 fn counted(st: &rustix::fs::Stat, links: Option<Links>) -> u64 {
     let regular = FileType::from_raw_mode(st.st_mode as _) == FileType::RegularFile;
-    let n = st.st_nlink as u64;
+    // `st_nlink` is a `u64` on x86-64 and a `u32` on arm64: the limits are converted to its type (`as _`)
+    let n = st.st_nlink;
     let named = match links {
         None => true,
-        Some(Links::UpTo(max)) => n <= max,
-        Some(Links::Except(not)) => n != not,
+        Some(Links::UpTo(max)) => n <= max as _,
+        Some(Links::Except(not)) => n != not as _,
     };
     if regular && !named { 0 } else { blocks(st) }
 }

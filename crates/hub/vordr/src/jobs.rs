@@ -2460,7 +2460,8 @@ max-age = { everything = "24h" }
 
     /// [D] pure (the flip's write-back proof: `lock` could not start, as the locked fetch fails on the stale lock the stage
     /// exists to write): a stage that `writes` a lock file of its preset gets the resolving fetch `deps-<preset>-resolve`,
-    /// whose command takes no `--locked`; a stage that does not keeps the locked one, with `--locked`
+    /// whose command (`cargo vendor`) takes no `--locked`; a stage that does not keeps the locked one, which is the download
+    /// list and the offline unpack (no `cargo vendor`)
     #[test]
     fn a_stage_that_writes_a_lock_file_gets_the_resolving_fetch() {
         let text = with_stages(
@@ -2471,7 +2472,8 @@ max-age = { everything = "24h" }
         let p = load(&text, FILE).unwrap();
         let steps = |name: &str| format!("{:?}", field(&p.entry(name).unwrap().raw, "steps"));
         assert!(
-            steps("deps-cargo").contains("--locked"),
+            steps("deps-cargo").contains("vendor-config.toml")
+                && !steps("deps-cargo").contains("cargo vendor"),
             "{}",
             steps("deps-cargo")
         );
