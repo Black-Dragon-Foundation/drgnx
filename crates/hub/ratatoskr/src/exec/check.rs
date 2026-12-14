@@ -713,6 +713,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         place.pack_overlay = jobpack::overlay_entry(&found, &pl.stage);
         place.needs = needs;
         place.pack = Some(job.clone());
+        place.writes.extend(job.writes.iter().cloned());
         // the plan's architecture is a constraint: placement takes a machine of it and no other
         place.arch = Some(job.stage_id.arch.clone()).filter(|a| !a.is_empty());
         let caps = || crate::settings::containers::caps(&f.settings.current().loaded.values);

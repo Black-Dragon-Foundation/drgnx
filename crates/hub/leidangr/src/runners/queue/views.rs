@@ -144,6 +144,13 @@ impl Queue {
         eitri::fs::present(b, &log).then(|| log.display().to_string())
     }
 
+    /// Job JOB's returned files as the hub holds them (`outputs/` of its folder), when it has any: what a stage's end names
+    /// besides its log, read from the folder, never kept.
+    fn job_outputs(&self, b: &saman::Blocking, job: &str) -> Option<String> {
+        let dir = self.exec_root.join(job).join("outputs");
+        eitri::fs::present(b, &dir).then(|| dir.display().to_string())
+    }
+
     /// The job in flight with IDENTITY under ROLE: a job with that identity joins it.
     pub(super) fn find_live_in(
         &self,
@@ -220,6 +227,7 @@ impl Queue {
                     ),
                     rc: Some(super::check::rc_text(s.verdict, None)),
                     log: s.log.clone().or_else(|| self.job_log(b, &s.job)),
+                    outputs: self.job_outputs(b, &s.job),
                 })
                 .collect(),
             ended: Some(e.clone()),
@@ -242,6 +250,7 @@ impl Queue {
                         rc: Some(super::check::rc_text(row.verdict, None)),
                         // an ended stage's log is readable while the check goes on (`--out` copies it at once)
                         log: row.log,
+                        outputs: self.job_outputs(b, &s.job),
                     };
                 }
                 let state = match live(&s.job) {
@@ -262,6 +271,7 @@ impl Queue {
                     state,
                     rc: None,
                     log: None,
+                    outputs: None,
                 }
             })
             .collect();

@@ -417,6 +417,114 @@ mem = [2048, 12288]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# The stages below change the tree or make files, and none is in the gate or a pipeline. `writes` (globs) makes the job
+# run in a private copy of the tree: its changes to those files come back as a patch, which the hub applies at the verdict
+# when each file is unchanged since the job's tree, else keeps with a review card (docs/develop/hub.md, "Runners: returned
+# data"). `outputs` come back whole, into the job's folder, and `jobs check --out OUT` copies them to `OUT/<stage>/`. A
+# runner never returns a file under `target/`, so a stage copies what it wants back out of it first.
+
+# The wire's registry rewritten, after a wire change (`registry` above only checks): `methods.json` and the table in
+# `docs/develop/hub.md`. Run `ratatoskr jobs check WORKTREE registry-write`, then commit the result.
+[[stage]]
+name = "registry-write"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["env", "UPDATE_METHODS_JSON=1", "cargo", "test", "--locked", "-j", "{jobs}", "-p", "runstav", "registry"]
+parser = "exit"
+writes = ["crates/hub/protocol/methods.json", "docs/develop/hub.md"]
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+mem = [2048, 12288]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The automatic fixer (`cargo xtask fix RULE[,RULE]`, docs/develop/standards/README.md, "The fixer"). Rows are rules:
+# `jobs check WORKTREE fix=RULE,RULE`. The `.rs` files it rewrites come back as a patch, its report as `fix-report.json`.
+# It exits 1 when it leaves errors (the report lists each); the rewrites still come back.
+[[stage]]
+name = "fix"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["sh", "-c", 'IFS=,; rc=0; cargo xtask fix "$*" || rc=$?; [ -f target/fix-report.json ] && cp target/fix-report.json fix-report.json; exit $rc', "sh", "{rows}"]
+parser = "exit"
+select = "args:{name}"
+writes = ["**/*.rs"]
+outputs = ["fix-report.json"]
+caches = ["sccache"]
+mem = [2048, 12288]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# Cargo.lock for a new or changed workspace member, written by cargo (never by hand): `cargo update --workspace` takes no
+# new version of any dependency. The workspaces of their own below `crates/` that have a lock get the same, as their lock
+# lists each path package of the product it builds (the standards' `nested-lock` rule checks it).
+[[stage]]
+name = "lock"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["sh", "-c", 'rc=0; cargo update --workspace --offline || rc=1; for m in $(grep -l "^\[workspace\]$" $(find crates -name Cargo.toml -not -path "*/target/*") | sort); do [ -f "$(dirname "$m")/Cargo.lock" ] || continue; echo "== $m"; cargo update --workspace --offline --manifest-path "$m" || rc=1; done; exit $rc']
+parser = "exit"
+writes = ["Cargo.lock", "**/Cargo.lock"]
+class = "light"
+mem = [512, 2048]
+env = { CARGO_TERM_COLOR = "never" }
+
+# The committed schema dumps (`crates/hub/vitni/schema/`), rewritten after a store schema change.
+[[stage]]
+name = "schema"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["env", "UPDATE_SCHEMA_DUMPS=1", "cargo", "test", "--locked", "-j", "{jobs}", "-p", "vitni", "--test", "schema"]
+parser = "exit"
+writes = ["crates/hub/vitni/schema/**"]
+caches = ["sccache"]
+mem = [2048, 12288]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The look scenes (`drgnx scene NAME --out DIR --scale 1|2`, docs/develop/ui.md): builds the drgnx binary and draws each
+# named scene (none named: window-dark, window-light, window-hc) at scale 1 and 2. Rows are scene names. The PNGs and their
+# facts come back as `scene-out/NAME-sN.png` and `NAME-sN-facts.json`, the shots `tooling/look-side.sh` puts beside the
+# approved mockup.
+[[stage]]
+name = "scenes"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["sh", "-c", 'set -eu; [ "$#" -gt 0 ] || set -- window-dark window-light window-hc; cargo build --locked -j {jobs} -p drgnx --bin drgnx; t=${CARGO_TARGET_DIR:-target}; mkdir -p scene-out; for n in "$@"; do for s in 1 2; do mkdir -p "scene-tmp/$s"; "$t"/debug/drgnx scene "$n" --out "scene-tmp/$s" --scale "$s"; mv "scene-tmp/$s/$n.png" "scene-out/$n-s$s.png"; mv "scene-tmp/$s/$n-facts.json" "scene-out/$n-s$s-facts.json"; done; done', "sh", "{rows}"]
+parser = "exit"
+select = "args:{name}"
+outputs = ["scene-out/"]
+caches = ["sccache"]
+mem = [2048, 12288]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The release `xtask` binary (the standards scan parses every file it reads, slow in a debug build), as
+# `xtask-out/xtask`. Its file mode does not come back: the caller makes it executable.
+[[stage]]
+name = "xtask-bin"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["sh", "-c", 'cargo build --locked --release -j {jobs} -p xtask && mkdir -p xtask-out && cp "${CARGO_TARGET_DIR:-target}/release/xtask" xtask-out/xtask']
+parser = "exit"
+outputs = ["xtask-out/"]
+caches = ["sccache"]
+mem = [2048, 8192]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
 # The tools of the workflows check (actionlint, zizmor), installed by mise at the versions and checksums of `mise.lock`, and
 # nothing else: the artifact never re-resolves a lock (`mise lock` looks up provenance at a host this list does not hold).
 # The check that each `mise.lock` is what `mise lock` writes is `workflows-check.sh --lock-check`, which `drgnx-check.sh` runs.

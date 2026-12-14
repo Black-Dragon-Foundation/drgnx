@@ -963,7 +963,8 @@ pub fn render_why(w: &Why) -> String {
 }
 
 /// Each stage of STATE that has ended (no longer queued or running) and not yet in WRITTEN: its log copied to
-/// `OUT/<stage>.log` now, so a red stage's log is there while the check goes on (and if it is stopped).
+/// `OUT/<stage>.log` now, so a red stage's log is there while the check goes on (and if it is stopped), and the files its
+/// `outputs` made copied to `OUT/<stage>/`.
 fn write_ended_logs(
     b: &saman::Blocking,
     state: &CheckState,
@@ -977,12 +978,35 @@ fn write_ended_logs(
         {
             continue;
         }
-        let Some(bytes) = st.log.as_ref().and_then(|l| eitri::fs::read(b, l).ok()) else {
+        let log = st.log.as_ref().and_then(|l| eitri::fs::read(b, l).ok());
+        if log.is_none() && st.outputs.is_none() {
             continue;
-        };
+        }
         eitri::fs::create_dir_all(b, out)?;
-        eitri::fs::write(b, out.join(format!("{}.log", st.stage)), bytes)?;
+        if let Some(bytes) = log {
+            eitri::fs::write(b, out.join(format!("{}.log", st.stage)), bytes)?;
+        }
+        if let Some(from) = &st.outputs {
+            copy_tree(b, Path::new(from), &out.join(&st.stage))?;
+        }
         written.push(st.stage.clone());
+    }
+    Ok(())
+}
+
+/// The files and folders of FROM copied into TO (made as needed). What a runner returns holds only regular files and
+/// folders (`archive_ok`), so a link is never met; one found is left out.
+fn copy_tree(b: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<()> {
+    eitri::fs::create_dir_all(b, to)?;
+    for entry in eitri::fs::read_dir(b, from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        if kind.is_dir() {
+            copy_tree(b, &src, &dst)?;
+        } else if kind.is_file() {
+            eitri::fs::write(b, &dst, eitri::fs::read(b, &src)?)?;
+        }
     }
     Ok(())
 }

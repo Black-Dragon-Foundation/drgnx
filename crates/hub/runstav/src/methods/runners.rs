@@ -839,6 +839,10 @@ pub struct StageState {
     pub rc: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// The folder on the hub that holds the files its declared `outputs` made (`outputs/` of its job's folder); none: the
+    /// stage made none. `jobs check --out` copies it to `OUT/<stage>/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outputs: Option<String>,
 }
 
 /// `jobs/check-state`'s answer.
