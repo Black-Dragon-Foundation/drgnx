@@ -736,6 +736,7 @@ mod macos {
                     host: host.clone(),
                     linger: true,
                     cloud: None,
+                    pinned: vec![],
                     remote: Remote {
                         control: vec!["echo".into(), "from-sshd".into()],
                         bulk_in: vec!["true".into()],
@@ -743,8 +744,13 @@ mod macos {
                     },
                 };
                 cfg.check().unwrap();
-                let config =
-                    ssh_config::write(b, &run, &cfg.name, &ssh_config::render(&cfg)).unwrap();
+                let config = ssh_config::write(
+                    b,
+                    &run,
+                    &cfg.name,
+                    &ssh_config::render(&cfg, &ssh_config::dir(&run, &cfg.name)),
+                )
+                .unwrap();
                 let effective = ratatoskr::runners::transport::effective(&config, &host)
                     .await
                     .unwrap();

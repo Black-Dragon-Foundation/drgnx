@@ -6,6 +6,17 @@ A runner is a machine that runs the hub's jobs: your desktop, a cloud machine, a
 machine's switches").
 What runs on them is [jobs](jobs.md): `ratatoskr jobs` shows the live ones and starts your project's checks.
 
+## The host key
+
+When you add a runner, drgnx checks the machine's host key first. If your own `known_hosts` already knows the host,
+the key must match, and nothing more is asked. If your `known_hosts` has another key for it, the add is refused and
+both fingerprints are shown. If no key is known, `drgnx runner add` shows the fingerprints and asks you to confirm
+them. Without a terminal, it refuses and prints the command to run again with the fingerprint:
+`drgnx runner add HOST --trust mine --pin SHA256:...` (`--pin` can repeat). drgnx keeps the confirmed key with the
+runner and uses only that key for the runner. If the key changes later, the link is refused with the old and the new
+fingerprint, and nothing pins the new key by itself: check the change, then remove the runner and add it again.
+The probe goes through your ssh configuration, so a machine behind a jump host works.
+
 ## What a stage writes
 
 A stage sees your tree at `/work` as it was when the check froze it. It may write anywhere in it: a lock file, a

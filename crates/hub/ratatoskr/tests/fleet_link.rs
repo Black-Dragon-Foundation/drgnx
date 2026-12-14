@@ -122,6 +122,7 @@ fn runner(control: &[&str], bulk_in: &[&str], bulk_out: &[&str]) -> RunnerCfg {
         host: "r1".into(),
         linger: true,
         cloud: None,
+        pinned: vec![],
         remote: Remote {
             control: argv(control),
             bulk_in: argv(bulk_in),
@@ -538,6 +539,98 @@ exec sleep 600
                     .await
                     .unwrap();
                 assert!(cont.success());
+                t.stop("r1").await;
+                h.end(b);
+            })
+        })
+        .unwrap()
+    }
+}
+
+/// A runner reached through a jump host (networking design 1.2, "a runner behind a bastion"): the user's own
+/// `ProxyJump` in the user's config. Run with two runners, `fleet.sh up --runners 2`: `r2` is the jump host, `r1` the
+/// runner. Written 2026-12-14 with no desktop that can run a fleet and no run yet: the first run is the manager's.
+mod jump {
+    use super::*;
+    use ratatoskr::runners::hostkey::UserFile;
+
+    /// The fingerprints of r1's own host keys, read over the jump host with a connection that trusts nothing.
+    async fn real_fingerprints(h: &Harness) -> Vec<String> {
+        let out = Command::new("ssh")
+            .arg("-F")
+            .arg(&h.user_config)
+            .args([
+                "-o",
+                "StrictHostKeyChecking=no",
+                "-o",
+                "UserKnownHostsFile=/dev/null",
+            ])
+            .args(["-o", "BatchMode=yes", "r1"])
+            .arg("for k in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $k; done")
+            .stdin(Stdio::null())
+            .output_async()
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .filter(|w| w.starts_with("SHA256:"))
+            .map(str::to_string)
+            .collect()
+    }
+
+    // [C] a real ssh through a jump host: the link opens over it, the effective config names it, a host the user's
+    // known_hosts knows has nothing to confirm, and one it does not know presents r1's own keys (the probe goes
+    // through the same ssh, so the jump applies), never the jump host's
+    #[test]
+    #[ignore = "fleet"]
+    fn a_runner_behind_a_jump_host_is_reached_and_its_own_host_key_is_probed_through_it() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let h = Harness::new(b, "Host r1\n  ProxyJump r2\n");
+                let t = OpensshTransport::for_fleet_row(h.runtime());
+                let r = runner(&READY_CAT, &["cat"], &["cat"]);
+                let mut ch = t.open(&r).await.unwrap();
+                let mut rx = BufReader::new(&mut ch.control.rx);
+                assert_eq!(line(&mut rx).await, "ready");
+                let eff = effective(&generated::path(h.runtime(), "r1"), "r1")
+                    .await
+                    .unwrap();
+                assert!(
+                    eff.proxy.as_deref().is_some_and(|p| p.contains("r2")),
+                    "{eff:?}"
+                );
+                drop(rx);
+                drop(ch);
+                t.stop("r1").await;
+
+                // the harness's known_hosts holds r1's keys: nothing to confirm
+                let known = t.host_keys(&r).await.unwrap();
+                assert_eq!(known.user, UserFile::Known, "{known:?}");
+                h.end(b);
+
+                // the user's file for r1 alone is empty: the host is unknown, and its keys come through r2
+                let empty = tempfile::NamedTempFile::new().unwrap();
+                let h = Harness::new(
+                    b,
+                    &format!(
+                        "Host r1\n  ProxyJump r2\n  UserKnownHostsFile {}\n",
+                        empty.path().display()
+                    ),
+                );
+                let t = OpensshTransport::for_fleet_row(h.runtime());
+                let found = t.host_keys(&r).await.unwrap();
+                assert_eq!(found.user, UserFile::Unknown, "{found:?}");
+                let real = real_fingerprints(&h).await;
+                assert!(!real.is_empty(), "r1 has host keys");
+                assert!(!found.presented.is_empty(), "{found:?}");
+                for k in &found.presented {
+                    assert!(
+                        real.contains(&k.fingerprint()),
+                        "{} is no key of r1 ({real:?}): the jump host's key was probed",
+                        k.fingerprint()
+                    );
+                }
                 t.stop("r1").await;
                 h.end(b);
             })

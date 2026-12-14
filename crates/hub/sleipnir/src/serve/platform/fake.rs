@@ -48,6 +48,8 @@ pub struct Calls {
     pub quota_gb: Option<u64>,
     /// A `quota_gb` line of its `runner.conf` that is no number (its value).
     pub quota_unreadable: Option<String>,
+    /// Whether the fake says it has no IO pressure stall information.
+    pub no_psi: bool,
     /// The filesystems the fake's adapters read, the runner folder's first.
     pub fs: Vec<forseti::disk::FsReading>,
     /// The kind of storage it says it works on.
@@ -404,6 +406,9 @@ impl Platform for Fake {
     }
     fn disk_quota_unreadable(&self) -> Option<String> {
         saman::lock(&self.calls).quota_unreadable.clone()
+    }
+    fn io_pressure_missing(&self, _b: &saman::Blocking) -> bool {
+        saman::lock(&self.calls).no_psi
     }
     fn fs_readings(
         &self,

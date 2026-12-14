@@ -1,0 +1,10 @@
+{"scenario": "runners/runner-pin-is-a-sha256-fingerprint", "requires": ["v1", "test-hooks"], "doc": "[B] runners/add's and runners/probe-host's pin (the host key fingerprints the user confirmed, `runner add --pin`) is a list of at most 16 SHA-256 fingerprints, `SHA256:` and 43 base64 characters: anything else is refused with invalid-params at pin, before any host is reached."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "runners/add", "params": {"host": "desktop", "trust": "mine", "pin": ["SHA256:short"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params", "path": "pin"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "runners/add", "params": {"host": "desktop", "trust": "mine", "pin": ["MD5:aa:bb:cc:dd"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params", "path": "pin"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "runners/probe-host", "params": {"host": "desktop", "pin": [""]}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params", "path": "pin"}}, "within_ms": 10000}

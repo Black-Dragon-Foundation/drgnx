@@ -1,7 +1,8 @@
 //! What job-exec waits on while its command runs, in place of a look every 100 ms. The command's end is a pidfd (readable
 //! when the process ends), and two changes are inotify's: a file made or moved into the attempt's folder (the scheduler's
-//! `kill_reason`) and a write of the job slice's `memory.events` (a limit counted: an OOM kill). Each wake the loop reads
-//! the same things it always read, so a word that is missed costs one bound, never a verdict.
+//! `kill_reason`) and a write of the job slice's `memory.events` (a limit counted: an OOM kill). On a Mac the same words
+//! are a kqueue's (`EVFILT_PROC` and `EVFILT_VNODE`). Each wake the loop reads the same things it always read, so a word
+//! that is missed costs one bound, never a verdict.
 //!
 //! Three times have no event, and each is a bound on the wait, never a tick of its own:
 //! - the job's time box: a deadline the spec sets;
@@ -19,8 +20,8 @@ use std::time::Duration;
 /// [`MEM_PEAK`]: super::jobexec::MEM_PEAK
 pub const PEAK_EVERY: Duration = Duration::from_secs(1);
 
-/// How long the wait goes without a word where the OS gives no pidfd (a kernel before 5.3), said once in the log: the
-/// command's end is then looked for at this pace.
+/// How long the wait goes without a word where the OS gives no pidfd (a kernel before 5.3) or no event source at all (an
+/// OS other than Linux and macOS), said once in the log: the command's end is then looked for at this pace.
 pub const NO_PIDFD_EVERY: Duration = Duration::from_millis(100);
 
 /// What a wait ended for.
@@ -149,11 +150,148 @@ mod linux {
     }
 }
 
-/// Where the OS gives no pidfd or inotify (a Mac): the wait is the bound alone, at the pace it always had.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub use macos::Wait;
+
+/// A Mac's events are a kqueue's: `EVFILT_PROC` with `NOTE_EXIT` for the command's end, and `EVFILT_VNODE` for a folder
+/// that gets a file made or moved into it (`NOTE_WRITE`) and a file that is written (`NOTE_WRITE | NOTE_EXTEND`). The
+/// words are the same as the Linux ones ([`Woke`]); the memory events file of a job slice is a Linux thing, so a Mac
+/// watches no file for it. Checked by `cargo check --target aarch64-apple-darwin` only where a Mac toolchain is (the
+/// macOS CI), as no desktop of ours has one: no gate of ours compiles this module.
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::sync::Mutex;
+
+    /// The queue of the events, and the descriptors that keep the watched paths open (a vnode event needs one).
+    pub struct Wait {
+        queue: OwnedFd,
+        held: Mutex<Vec<OwnedFd>>,
+    }
+
+    /// A change record for the queue: ADD the event of IDENT under FILTER, with FFLAGS the changes it asks for, and
+    /// CLEAR it once read (so it fires again for the next change).
+    fn change(ident: usize, filter: i16, fflags: u32) -> libc::kevent {
+        libc::kevent {
+            ident,
+            filter,
+            flags: libc::EV_ADD | libc::EV_CLEAR,
+            fflags,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        }
+    }
+
+    impl Wait {
+        /// The wait for process PID, a child of ours or any process we may watch: `NOTE_EXIT`. A process that is gone
+        /// already is `ESRCH`, as with a pidfd.
+        pub fn new(pid: u32) -> io::Result<Wait> {
+            // SAFETY: a plain syscall with no argument.
+            let raw = unsafe { libc::kqueue() };
+            if raw < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: a fresh descriptor from `kqueue`, owned by nothing else.
+            let queue = unsafe { OwnedFd::from_raw_fd(raw) };
+            // SAFETY: fcntl(2) on the descriptor just made, with constant arguments.
+            unsafe { libc::fcntl(queue.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+            let wait = Wait {
+                queue,
+                held: Mutex::new(Vec::new()),
+            };
+            wait.add(&change(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT))?;
+            Ok(wait)
+        }
+
+        /// Watches folder DIR for a file made or moved into it.
+        pub fn watch_made(&self, dir: &Path) -> io::Result<()> {
+            self.watch(dir, libc::NOTE_WRITE)
+        }
+
+        /// Watches file PATH for a write.
+        pub fn watch_written(&self, path: &Path) -> io::Result<()> {
+            self.watch(path, libc::NOTE_WRITE | libc::NOTE_EXTEND)
+        }
+
+        /// Watches PATH for the changes FFLAGS names (`libc::NOTE_*`): the path is opened for events only (it is not read).
+        fn watch(&self, path: &Path, fflags: u32) -> io::Result<()> {
+            let c = CString::new(path.as_os_str().as_bytes())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path with a NUL"))?;
+            // SAFETY: open(2) with a NUL-ended path that outlives the call and constant flags.
+            let raw = unsafe { libc::open(c.as_ptr(), libc::O_EVTONLY | libc::O_CLOEXEC) };
+            if raw < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: a fresh descriptor from `open`, owned by nothing else.
+            let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+            self.add(&change(fd.as_raw_fd() as usize, libc::EVFILT_VNODE, fflags))?;
+            saman::lock(&self.held).push(fd);
+            Ok(())
+        }
+
+        /// CHANGE registered with the queue.
+        fn add(&self, change: &libc::kevent) -> io::Result<()> {
+            // SAFETY: kevent(2) with one change record that outlives the call, no event list and no timeout.
+            let n = unsafe {
+                libc::kevent(
+                    self.queue.as_raw_fd(),
+                    change,
+                    1,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            if n < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        /// Waits for the command's end or a change of a watched path, at most WITHIN (a bound: a time with no event). The
+        /// words are read off as they are returned (`EV_CLEAR`); a signal that cuts the wait is a change.
+        pub fn until(&self, _b: &saman::Blocking, within: Duration) -> Woke {
+            let limit = libc::timespec {
+                tv_sec: within.as_secs().min(i64::MAX as u64) as libc::time_t,
+                tv_nsec: libc::c_long::from(within.subsec_nanos() as i32),
+            };
+            // SAFETY: an all-zero `kevent` is a valid value (integers and a null pointer).
+            let mut out: [libc::kevent; 8] = unsafe { std::mem::zeroed() };
+            // SAFETY: kevent(2) with no change, an event list of the length given and a timeout that outlive the call; the
+            // queue is open (this value owns it).
+            let n = unsafe {
+                libc::kevent(
+                    self.queue.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    out.as_mut_ptr(),
+                    out.len() as libc::c_int,
+                    &limit,
+                )
+            };
+            if n < 0 {
+                return Woke {
+                    exit: false,
+                    changed: true,
+                };
+            }
+            let heard = &out[..n as usize];
+            Woke {
+                exit: heard.iter().any(|e| e.filter == libc::EVFILT_PROC),
+                changed: heard.iter().any(|e| e.filter == libc::EVFILT_VNODE),
+            }
+        }
+    }
+}
+
+/// Where the OS gives no pidfd, inotify or kqueue: the wait is the bound alone, at the pace it always had.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub struct Wait;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 impl Wait {
     pub fn new(_pid: u32) -> io::Result<Wait> {
         Ok(Wait)
@@ -173,7 +311,7 @@ impl Wait {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
 

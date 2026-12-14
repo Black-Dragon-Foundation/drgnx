@@ -348,6 +348,11 @@ pub trait Platform: Send + Sync {
     fn disk_quota_unreadable(&self) -> Option<String> {
         None
     }
+    /// Whether this machine has no IO pressure stall information (PSI): the guard's wait for a quiet disk then reads no
+    /// stall, and the policy's notices say so.
+    fn io_pressure_missing(&self, _b: &saman::Blocking) -> bool {
+        false
+    }
     /// The most instances one slot family may have here (`runner.conf` `[slots] max_slots`).
     fn max_slots(&self) -> u32 {
         crate::sync::slot::DEFAULT_MAX_SLOTS

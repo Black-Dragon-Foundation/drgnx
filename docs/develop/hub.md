@@ -1901,7 +1901,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `restart` | user | `{}` | `boolean` | no |
 | `review/effects` | user | `{change: ChangeRef}` | `[TaskEffect]` | no |
 | `review/mark` | user | `{agent: AgentName, event?: {data?: JsonObject, job?: Id, kind: "start" \| "stop" \| "claim" \| "release" \| "status" \| "decision" \| "edit" \| "test" \| "question" \| "answer" \| "review" \| "message" \| "card" \| "accept" \| "revert" \| "comment" \| "job", summary?: Text}, hash: string, path: string, state: "accepted" \| "pending"}` | `boolean` | yes |
-| `runners/add` | user | `{accept?: "all" \| "heavy", allow_admin?: boolean, allow_own_account?: boolean, host: string, io_pct?: natnum, name?: Id, prefix?: string, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, root?: AbsPath, trust: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
+| `runners/add` | user | `{accept?: "all" \| "heavy", allow_admin?: boolean, allow_own_account?: boolean, host: string, io_pct?: natnum, name?: Id, pin?: [string], prefix?: string, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, root?: AbsPath, trust: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
 | `runners/audit` | user | `{job?: Id, key?: KeyName}` | `{rows?: [AuditRow]}` | no |
 | `runners/bench` | user | `{name: Id}` | `Runner` | yes |
 | `runners/check` | user | `{name: Id}` | `Runner` | yes |
@@ -1913,7 +1913,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `runners/keys-held` | user | `{}` | `{names?: [KeyName]}` | no |
 | `runners/list` | user | `{}` | `{at?: Cursor, runners?: [Runner]}` | no |
 | `runners/pin` | user | `{id: string, name: Id, on: boolean}` | `boolean` | no |
-| `runners/probe-host` | user | `{host: string}` | `{effective: Effective, facts?: HostFacts, missing?: [Missing]}` | no |
+| `runners/probe-host` | user | `{host: string, pin?: [string]}` | `{effective: Effective, facts?: HostFacts, host_key?: "known" \| "unconfirmed" \| "pinned", host_keys?: [HostKeyFp], missing?: [Missing]}` | no |
 | `runners/reclaim` | user | `{dry_run?: boolean, name: Id}` | `{dry_run?: boolean, ids?: [string]}` | no |
 | `runners/remove` | user | `{confirm: boolean, name: Id}` | `{name: string}` | yes |
 | `runners/set` | user | `{accept?: "all" \| "heavy", io_pct?: natnum, island?: string, name: Id, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, trust?: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
@@ -5891,6 +5891,35 @@ The list's `checked` is the last passing health check, as the job store keeps th
 after `local`. The CLI (`ratatoskr runner …`, `drgnx runner …`) prints the list in plain text of at most 60 columns:
 per runner, its state dot, name, trust, profile and accept; its cores, memory, jobs, free disk and last check; and, out
 of rotation, its reason on a line of its own. `runner remove` without `--yes` only says what it would do.
+
+### Runners: the host key
+
+The pin of a runner's host key lives in its record (`Record.host_keys`, lines `algo base64`), the one truth. The hub
+renders the per-runner `known_hosts` file from the record each time it renders the ssh config (`ssh_config::render`);
+it never reads that file back. For a pinned SSH runner the config has `Host <host>`, `HostKeyAlias drgnx-<name>`,
+`UserKnownHostsFile <folder>/known_hosts` and `GlobalKnownHostsFile none`, then `Host *` and the `Include` of the user's
+config, so a jump host keeps the user's own `known_hosts`.
+
+`runners/probe-host` and `runners/add` ask `Transport::host_keys` (through the same ssh, so ProxyJump works). The probe
+first runs ssh strict with the user's config: success means the user's `known_hosts` knows the host (`UserFile::Known`),
+and no pin is needed. An unknown key (`Unknown`) or a changed key (`Differs`) leads to a second ssh with
+`StrictHostKeyChecking=accept-new` and a private `learned_hosts` file, which learns the presented keys. `hostkey::decide`
+then gives the keys to pin, or a typed refusal:
+- `Unconfirmed`: no pin and no match; the reason names the fingerprints and the confirm command (`runner add --pin
+  SHA256:...`). The hub path never prompts. Only the CLI `runner add` asks (`spurn`) on a terminal.
+- `NotConfirmed`: a `pin` fingerprint does not match a presented key.
+- `Differs`: the user's `known_hosts` has another key; both fingerprints are in the reason.
+
+A pinned key that changes later gives `LinkError::PinChanged {old, new}`; nothing pins again by itself. `Queue::dial`
+puts the runner in `needs login` with a card that names both fingerprints and the commands (`runner remove NAME --yes`,
+then `runner add HOST --trust T --pin NEW`), so a job never fails with it in a log. For a pinned runner ssh files its own
+key under the `HostKeyAlias`, so a key failure that names another host is a jump host's (`LinkError::JumpHostKey`): the
+card says `ssh JUMP true`, and nothing of the runner is called changed (`link_error_named` and `for_runner`). A runner
+with no pin has no alias, so ssh's name for it may be its `HostName` and a jump host cannot be told from it there. The wire carries
+`pin` (fingerprints `SHA256:` + 43 characters) on `runners/add` and `runners/probe-host`, and `Probed.host_key`
+(`known`, `unconfirmed`, `pinned`) with `Probed.host_keys`. Conformance:
+`test/conformance/runners/runner-pin-is-a-sha256-fingerprint`. The fleet row `a_runner_behind_a_jump_host_…`
+(`#[ignore = "fleet"]`, `fleet.sh up --runners 2`) checks the path through a jump host.
 
 Tests: `norn::write::runners::` [D]; `runners::registry::` and `runner_cli::` [D]; `work::machines::` [D]; conformance
 `runners/methods-are-user-only` [B]; `tests/fleet_registry.rs` [C]: add (probe, copy, pull, bench, link), the contract's

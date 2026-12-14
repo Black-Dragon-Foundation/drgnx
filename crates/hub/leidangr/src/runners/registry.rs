@@ -11,6 +11,8 @@
 //! three sessions (`sh -c` with the script, its standard input and its exit code), so the user's own ssh config
 //! applies and nothing is installed but the one folder.
 
+use super::cloud::ca::pin::HostKey;
+use super::hostkey;
 use super::link;
 use super::queue::{Queue, RemoteRunner};
 use super::ssh_config;
@@ -200,6 +202,10 @@ pub struct Record {
     /// first ready.
     #[serde(default)]
     pub mem_available_mib: Option<u64>,
+    /// The host keys the user confirmed at `add` (`algo base64` lines): the one store of the pin. The ssh config's
+    /// `known_hosts` file is rendered from them; none means the user's own `known_hosts` decides.
+    #[serde(default)]
+    pub host_keys: Vec<String>,
 }
 
 #[cfg(test)]
@@ -597,6 +603,7 @@ impl Registry {
             host: host.into(),
             linger: true,
             cloud: None,
+            pinned: vec![],
             remote: Remote {
                 control: idle.clone(),
                 bulk_in: idle.clone(),
@@ -605,9 +612,16 @@ impl Registry {
         }
     }
 
+    /// [`Self::base_cfg`] for RECORD's runner, with the host keys its record holds.
+    fn record_cfg(&self, r: &Record) -> RunnerCfg {
+        let mut c = self.base_cfg(&r.name, &r.host);
+        c.pinned = super::hostkey::parse(&r.host_keys.join("\n"));
+        c
+    }
+
     /// The config that runs `serve` for RECORD on the runner.
     fn serve_cfg(&self, r: &Record) -> RunnerCfg {
-        let mut c = self.base_cfg(&r.name, &r.host);
+        let mut c = self.record_cfg(r);
         c.linger = r.linger;
         c.remote.control = vec![
             format!("{}/bin/{}/sleipnir", r.root, r.bundle),
@@ -806,14 +820,50 @@ impl Registry {
 
     /// What applies to HOST's connection under the generated config (`ssh -G`), and what the host is: the facts of
     /// the runner contract, or everything it lacks. The host is not recorded; the bundle is put in its folder.
-    pub async fn probe_host(self: &Arc<Self>, host: &str) -> Result<Probed, RegError> {
+    ///
+    /// A host whose key the user's `known_hosts` does not know answers its keys (`host_key` unconfirmed) and nothing
+    /// more: nothing is read from a host that is not trusted. PIN, the fingerprints the user confirmed, lets it go on
+    /// (networking design 9.2).
+    pub async fn probe_host(
+        self: &Arc<Self>,
+        host: &str,
+        pin: &[String],
+    ) -> Result<Probed, RegError> {
         let name = format!("probe-{:.8}", hex(&Sha256::digest(host.as_bytes())));
-        let rc = self.base_cfg(&name, host);
+        let mut rc = self.base_cfg(&name, host);
         rc.check().map_err(|e| refused(e.message()))?;
+        let found = self
+            .cfg
+            .transport
+            .host_keys(&rc)
+            .await
+            .map_err(RegError::from)?;
+        let keys = match hostkey::decide(host, &found, pin) {
+            Ok(keys) => keys,
+            Err(hostkey::KeyRefusal::Unconfirmed { presented, .. }) => {
+                return Ok(Probed {
+                    effective: Effective::default(),
+                    facts: None,
+                    missing: vec![],
+                    host_key: Some(wire::HostKeyState::Unconfirmed),
+                    host_keys: presented
+                        .into_iter()
+                        .map(|(algo, sha256)| wire::HostKeyFp { algo, sha256 })
+                        .collect(),
+                });
+            }
+            Err(refusal) => return Err(refused(refusal.to_string())),
+        };
+        let host_key = if keys.is_empty() {
+            wire::HostKeyState::Known
+        } else {
+            wire::HostKeyState::Pinned
+        };
+        rc.pinned = keys.clone();
         let (dir, at, text) = (
             self.cfg.runtime_dir.clone(),
             name.clone(),
-            ssh_config::render(&rc),
+            ssh_config::render(&rc, &ssh_config::dir(&self.cfg.runtime_dir, &name)),
         );
         let config = crate::clock::blocking(move |b| ssh_config::write(b, &dir, &at, &text))
             .await
@@ -828,7 +878,7 @@ impl Registry {
         let (at, on) = (name.clone(), host.to_string());
         let staged = self
             .turn(move |me| async move {
-                let staged = me.stage(&at, &on, None, None, false, false).await;
+                let staged = me.stage(&at, &on, None, None, (false, false), &keys).await;
                 me.cfg.transport.stop(&at).await;
                 Ok(staged)
             })
@@ -840,11 +890,15 @@ impl Registry {
                 effective,
                 facts: Some(host_facts(&f)),
                 missing: vec![],
+                host_key: Some(host_key),
+                host_keys: vec![],
             },
             _ => Probed {
                 effective,
                 facts: None,
                 missing: all_missing(&probe),
+                host_key: Some(host_key),
+                host_keys: vec![],
             },
         })
     }
@@ -1013,7 +1067,7 @@ impl Registry {
         if bundle_version(&sleipnir) == rec.bundle {
             return Ok(None);
         }
-        let cfg = self.base_cfg(&rec.name, &rec.host);
+        let cfg = self.record_cfg(rec);
         let bundle = self
             .copy_bundle(&cfg, &rec.root, &dir, &rec.arch, dir == MAC_BUNDLE)
             .await?;
@@ -1120,10 +1174,11 @@ impl Registry {
         host: &str,
         root: Option<&str>,
         prefix: Option<&str>,
-        own_account: bool,
-        admin: bool,
+        (own_account, admin): (bool, bool),
+        keys: &[HostKey],
     ) -> Result<(Record, Probe), RegError> {
-        let cfg = self.base_cfg(name, host);
+        let mut cfg = self.base_cfg(name, host);
+        cfg.pinned = keys.to_vec();
         cfg.check().map_err(|e| refused(e.message()))?;
         // a Rosetta shell reports x86_64 on Apple silicon: `sysctl.proc_translated` says so
         let basics = self
@@ -1191,6 +1246,10 @@ impl Registry {
             island: None,
             enabled: BTreeSet::new(),
             mem_available_mib: None,
+            host_keys: keys
+                .iter()
+                .map(|k| format!("{} {}", k.algo, super::cloud::b64(&k.blob)))
+                .collect(),
         };
         let probe = self.probe_serve(&rec).await?;
         rec.linger = probe.linger;
@@ -1258,14 +1317,24 @@ impl Registry {
         if known.iter().any(|r| r.name == name) {
             return Err(refused(format!("{name} is a runner already")));
         }
+        // the host key first (networking design 9.2): the hub never trusts an unknown one by itself and never asks; the
+        // keys the user confirmed go into the record
+        let found = self
+            .cfg
+            .transport
+            .host_keys(&self.base_cfg(&name, &host))
+            .await
+            .map_err(RegError::from)?;
+        let pin: Vec<String> = p.pin.iter().map(|s| s.as_str().to_string()).collect();
+        let keys = hostkey::decide(&host, &found, &pin).map_err(|r| refused(r.to_string()))?;
         let staged = self
             .stage(
                 &name,
                 &host,
                 p.root.as_ref().map(|r| r.as_str()),
                 p.prefix.as_ref().map(|r| r.as_str()),
-                p.allow_own_account,
-                p.allow_admin,
+                (p.allow_own_account, p.allow_admin),
+                &keys,
             )
             .await;
         let (mut rec, probe) = match staged {
@@ -1302,7 +1371,7 @@ impl Registry {
         rec.reserve_mib = p.reserve_mib;
         rec.io_pct = p.io_pct;
         rec.accept = p.accept.unwrap_or(Accept::All);
-        let cfg = self.base_cfg(&rec.name, &rec.host);
+        let cfg = self.record_cfg(rec);
         let images = (self.cfg.images)();
         for img in &images {
             if !img.contains("@sha256:")
@@ -1347,7 +1416,7 @@ impl Registry {
 
     /// The reference workload under the runner's caps, in IMG: its speed.
     async fn bench_run(&self, rec: &Record, img: &str) -> Result<f64, RegError> {
-        let cfg = self.base_cfg(&rec.name, &rec.host);
+        let cfg = self.record_cfg(rec);
         let script = format!(
             "{}/bin/{}/sleipnir bench --root {} --image {}",
             quote(&rec.root),
@@ -1587,6 +1656,7 @@ impl Registry {
             island: None,
             enabled: BTreeSet::new(),
             mem_available_mib: None,
+            host_keys: vec![],
         })
     }
 
@@ -1676,7 +1746,7 @@ impl Registry {
             if let Some(old) = self.cfg.queue.session(name).await.map_err(owner)? {
                 old.close().await;
             }
-            let cfg = self.base_cfg(&rec.name, &rec.host);
+            let cfg = self.record_cfg(&rec);
             self.mac_toolchains(&cfg, &rec.root, &rec.bundle).await;
         }
         let linked = self
@@ -2191,6 +2261,8 @@ mod tests {
         sh_fail: Arc<Mutex<Option<String>>>,
         part: Arc<Mutex<Option<u64>>>,
         inputs: Arc<Mutex<Vec<(String, usize)>>>,
+        /// The transport's [`Budgeted::keys`].
+        keys: Arc<Mutex<Option<super::super::hostkey::HostKeys>>>,
         _pump: crate::clock::Spawned<()>,
         _dir: tempfile::TempDir,
         /// The stop tree of the registry's owners; strict, and the last field: the registry's drop asks its owners first.
@@ -2258,6 +2330,7 @@ mod tests {
         let sh_fail = Arc::new(Mutex::new(sh_fail.map(str::to_string)));
         let part = Arc::new(Mutex::new(None));
         let inputs = Arc::new(Mutex::new(vec![]));
+        let keys = Arc::new(Mutex::new(None));
         let reg = Arc::new(Registry::new(Cfg {
             transport: Arc::new(Budgeted {
                 budget: Arc::new(tokio::sync::Semaphore::new(3)),
@@ -2266,6 +2339,7 @@ mod tests {
                 gate,
                 part: part.clone(),
                 inputs: inputs.clone(),
+                keys: keys.clone(),
             }),
             store: store.clone(),
             queue: q.clone(),
@@ -2289,6 +2363,7 @@ mod tests {
             sh_fail,
             part,
             inputs,
+            keys,
             _pump: pump,
             _dir: dir,
         }
@@ -2877,4 +2952,6 @@ mod tests {
         })
         .unwrap();
     }
+
+    mod hostkey;
 }

@@ -43514,7 +43514,7 @@
       "classes": [
         "user"
       ],
-      "doc": "a host made a runner: probe and the contract, the bundle for its architecture copied, images pulled, benched, recorded; the hub's own machine is refused",
+      "doc": "a host made a runner: probe and the contract, the bundle for its architecture copied, images pulled, benched, recorded; the hub's own machine is refused. A host key that the user's known_hosts does not know is refused until the user confirms its fingerprint with pin; the confirmed keys are recorded and pinned (the hub never asks)",
       "name": "runners/add",
       "params": {
         "$defs": {
@@ -43614,6 +43614,14 @@
               }
             ],
             "description": "The runner's name (default: the host's first label)."
+          },
+          "pin": {
+            "description": "The host key fingerprints the user confirmed (`--pin SHA256:...`, from `runners/probe-host`'s `host_keys`): the\nhub records the presented keys that match, and refuses when the host presents none of them. Needed only for a\nhost that the user's own `known_hosts` does not know; the hub never prompts for it.",
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "type": "array"
           },
           "prefix": {
             "description": "What the runner's units and containers are named after (default `drgnx-`).",
@@ -47596,7 +47604,7 @@
       "classes": [
         "user"
       ],
-      "doc": "what applies to a host's connection (ssh -G under the generated config) and what the host is, or everything the runner contract finds missing, each with its fix; the host is not recorded",
+      "doc": "what applies to a host's connection (ssh -G under the generated config) and what the host is, or everything the runner contract finds missing, each with its fix; the host is not recorded. A host that the user's known_hosts does not know answers its host keys (host_keys, host_key unconfirmed) and nothing more until the user confirms a fingerprint with pin; a key that differs from the user's known_hosts is refused with both fingerprints",
       "name": "runners/probe-host",
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -47606,6 +47614,14 @@
           "host": {
             "maxLength": 255,
             "type": "string"
+          },
+          "pin": {
+            "description": "The host key fingerprints the user confirmed, as in [`AddParams::pin`]: the probe then goes on past the host key\nto the host's facts.",
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -47695,6 +47711,45 @@
             ],
             "type": "object"
           },
+          "HostKeyFp": {
+            "additionalProperties": false,
+            "description": "A host key as the user checks it.",
+            "properties": {
+              "algo": {
+                "description": "The key's algorithm, for example `ssh-ed25519`.",
+                "type": "string"
+              },
+              "sha256": {
+                "description": "`SHA256:` and the key's hash, as `ssh-keygen -l` prints it.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "algo",
+              "sha256"
+            ],
+            "type": "object"
+          },
+          "HostKeyState": {
+            "description": "Where a host's key stands at `runners/probe-host`.",
+            "oneOf": [
+              {
+                "const": "known",
+                "description": "The user's own `known_hosts` holds the host's key: nothing to confirm.",
+                "type": "string"
+              },
+              {
+                "const": "unconfirmed",
+                "description": "The host is unknown: its keys are in `host_keys`, and `add` needs `pin`.",
+                "type": "string"
+              },
+              {
+                "const": "pinned",
+                "description": "The confirmed fingerprints match what the host presents: `add` records those keys.",
+                "type": "string"
+              }
+            ]
+          },
           "Missing": {
             "additionalProperties": false,
             "description": "One thing a host lacks, and what the user runs there to fix it.",
@@ -47729,6 +47784,24 @@
                 "type": "null"
               }
             ]
+          },
+          "host_key": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HostKeyState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the host's key stands (none for a runner that does not use the user's ssh)."
+          },
+          "host_keys": {
+            "description": "The keys an unknown host presented, to check and confirm with `--pin` (the host's facts are not read before).",
+            "items": {
+              "$ref": "#/$defs/HostKeyFp"
+            },
+            "type": "array"
           },
           "missing": {
             "default": [],

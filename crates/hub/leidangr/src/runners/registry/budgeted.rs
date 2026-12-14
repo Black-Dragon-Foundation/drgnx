@@ -24,9 +24,25 @@ pub(super) struct Budgeted {
     pub(super) part: Arc<Mutex<Option<u64>>>,
     /// Each `sh -c`'s script and the bytes of its input, in order.
     pub(super) inputs: Arc<Mutex<Vec<(String, usize)>>>,
+    /// What the user's `known_hosts` says of the host and what the host presents (none: the host is known).
+    pub(super) keys: Arc<Mutex<Option<super::super::hostkey::HostKeys>>>,
 }
 
 impl Transport for Budgeted {
+    fn host_keys<'a>(
+        &'a self,
+        _r: &'a RunnerCfg,
+    ) -> BoxFuture<'a, Result<super::super::hostkey::HostKeys, LinkError>> {
+        Box::pin(async move {
+            Ok(saman::lock(&self.keys)
+                .clone()
+                .unwrap_or(super::super::hostkey::HostKeys {
+                    user: super::super::hostkey::UserFile::Known,
+                    presented: vec![],
+                }))
+        })
+    }
+
     fn open<'a>(&'a self, r: &'a RunnerCfg) -> BoxFuture<'a, Result<Channels, LinkError>> {
         Box::pin(async move {
             let mut p = self.budget.clone().try_acquire_many_owned(3).map_err(|_| {

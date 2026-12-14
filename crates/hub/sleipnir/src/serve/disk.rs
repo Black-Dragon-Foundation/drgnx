@@ -577,6 +577,13 @@ impl Ctx {
                 ),
             });
         }
+        // without PSI the IO stall reads 0: the wait for a quiet disk never has to wait, and the policy says so
+        if self.platform.io_pressure_missing(b) {
+            p.notices.push(forseti::disk::policy::Notice {
+                key: "disk.psi".into(),
+                text: "this machine has no IO pressure stall information (/proc/pressure/io is missing): the guard cannot tell when the disk is busy, so a removal never waits for a quiet disk".into(),
+            });
+        }
         p
     }
 

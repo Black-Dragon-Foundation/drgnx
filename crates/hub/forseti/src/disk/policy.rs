@@ -318,6 +318,13 @@ pub struct ChildPolicy {
     pub kinds: BTreeMap<ItemKind, KindPolicy>,
 }
 
+/// The bytes of one slice of a tree removal: 256 MiB ([`DiskPolicy::slice_bytes`]).
+pub const SLICE_BYTES: u64 = 256 << 20;
+
+fn default_slice_bytes() -> u64 {
+    SLICE_BYTES
+}
+
 /// A policy, resolved against the disk's size `T` (every size in bytes). The runner stores it, with its `hash`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DiskPolicy {
@@ -339,6 +346,11 @@ pub struct DiskPolicy {
     pub max_pass_s: u64,
     pub pace_io_pct: f64,
     pub pace_max_s: u64,
+    /// A tree removal goes in slices of this many bytes (and one entry more), the wait for IO pressure between them
+    /// ([`SLICE_BYTES`]): one big tree never holds a pass for as long as it takes to remove. Not a setting: the
+    /// resolver gives every policy the same.
+    #[serde(default = "default_slice_bytes")]
+    pub slice_bytes: u64,
     pub idle_delay_s: u64,
     pub check: Check,
     /// A job folder its hub has not collected stays this long; after it, only the stop floor may take it first
@@ -557,6 +569,7 @@ pub fn resolve(
         max_pass_s: parent.max_pass_s.unwrap_or(60),
         pace_io_pct: parent.pace_io_pct.unwrap_or(20.0),
         pace_max_s: parent.pace_max_s.unwrap_or(60),
+        slice_bytes: SLICE_BYTES,
         idle_delay_s: parent.idle_delay_s.unwrap_or(120),
         check: parent.check.unwrap_or_default(),
         keep_uncollected_s: parent.keep_uncollected_s.unwrap_or(3 * DAY_S),

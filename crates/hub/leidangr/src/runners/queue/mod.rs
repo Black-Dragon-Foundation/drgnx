@@ -2248,13 +2248,29 @@ impl Queue {
         let channels = match t.open(cfg).await {
             Ok(c) => c,
             Err(e) => {
-                let login = match &e {
-                    LinkError::HostKeyChanged => Some(Login::HostKeyChanged),
-                    LinkError::NeedsLogin(l) => Some(l.clone()),
+                // the card's command: what the user runs to put it right
+                let command = match &e {
+                    LinkError::HostKeyChanged(_) => Some(Login::HostKeyChanged.command(&cfg.host)),
+                    LinkError::NeedsLogin(l) => Some(l.command(&cfg.host)),
+                    // nothing pins a new key by itself: the user checks the fingerprint, then adds the runner again
+                    LinkError::PinChanged { old, new } => Some(format!(
+                        "the host key is not the pinned one ({}; it presents {}): check it, then `drgnx runner remove {name} --yes` and `drgnx runner add {host} --trust {trust} --pin {pin}`",
+                        old.join(", "),
+                        new.as_deref().unwrap_or("another key"),
+                        name = cfg.name,
+                        host = cfg.host,
+                        trust = match remote.trust {
+                            RunnerTrust::Mine => "mine",
+                            RunnerTrust::MyCloud => "my-cloud",
+                            RunnerTrust::Shared => "shared",
+                        },
+                        pin = new.as_deref().unwrap_or("SHA256:<fingerprint>"),
+                    )),
+                    LinkError::JumpHostKey { host, .. } => Some(format!("ssh {host} true")),
                     _ => None,
                 };
-                if let Some(l) = login {
-                    let (name, command) = (cfg.name.clone(), l.command(&cfg.host));
+                if let Some(command) = command {
+                    let name = cfg.name.clone();
                     let told = self
                         .ask_owner(move |_, _, st| {
                             if let Some(r) = st.runners.get_mut(&name) {

@@ -21,6 +21,7 @@ mod never_hold;
 mod old_protocol;
 mod owner_end;
 mod owner_tests;
+mod pin_card;
 mod probe_hold;
 mod pure;
 mod retention;
@@ -1406,6 +1407,7 @@ fn a_changed_host_key_puts_the_runner_in_needs_login() {
                 host: "r1.example".into(),
                 linger: true,
                 cloud: None,
+                pinned: vec![],
                 remote: super::super::Remote {
                     control: vec!["serve".into()],
                     bulk_in: vec!["cat".into()],
@@ -1413,7 +1415,7 @@ fn a_changed_host_key_puts_the_runner_in_needs_login() {
                 },
             };
             for e in [
-                LinkError::HostKeyChanged,
+                LinkError::HostKeyChanged(None),
                 LinkError::NeedsLogin(Login::Passphrase),
             ] {
                 hello(&q, "r1", true, 100);

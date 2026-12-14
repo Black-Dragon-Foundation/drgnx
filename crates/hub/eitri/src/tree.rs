@@ -119,6 +119,11 @@ fn walk(
 /// Removes `root/rel` whole. REL is a plain relative path (no `..`, no root); each folder on the way is opened with
 /// `O_NOFOLLOW` (a link there fails the removal), and below it nothing is followed: a link is removed as a link.
 pub fn remove_tree(root: &Path, rel: &Path) -> io::Result<()> {
+    remove_tree_slice(root, rel, u64::MAX).map(|_| ())
+}
+
+/// The folder that holds REL's last name (each folder on the way opened without following a link), and that name.
+fn parent_of<'a>(root: &Path, rel: &'a Path) -> io::Result<(OwnedFd, &'a OsStr)> {
     let names = rel
         .components()
         .map(|c| match c {
@@ -140,7 +145,28 @@ pub fn remove_tree(root: &Path, rel: &Path) -> io::Result<()> {
     for n in parents {
         dir = openat(&dir, *n, DIR_NOFOLLOW, Mode::empty())?;
     }
-    remove_at(&dir, last)
+    Ok((dir, last))
+}
+
+/// What one call of [`remove_tree_slice`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Slice {
+    /// The bytes it freed (`st_blocks × 512` of each entry it removed).
+    pub bytes: u64,
+    /// True when the whole tree, `rel` itself too, is gone; false when more is left for the next call.
+    pub done: bool,
+}
+
+/// [`remove_tree`] in a slice: removes entries of `root/rel` until MAX_BYTES are freed (a slice ends after the entry
+/// that passes it, so it frees at most MAX_BYTES and one entry more), then returns with `done` false. The next call
+/// goes on with what is left. A caller that waits between the calls (the disk guard, for the disk's IO pressure) is
+/// never held by one big tree. The same rules as [`remove_tree`]: no link is followed, a read-only folder is made
+/// writable by its owner.
+pub fn remove_tree_slice(root: &Path, rel: &Path, max_bytes: u64) -> io::Result<Slice> {
+    let (dir, last) = parent_of(root, rel)?;
+    let mut bytes = 0;
+    let done = remove_at(&dir, last, max_bytes, &mut bytes)?;
+    Ok(Slice { bytes, done })
 }
 
 const DIR_NOFOLLOW: OFlags = OFlags::RDONLY
@@ -161,7 +187,9 @@ fn entries(dir: &OwnedFd) -> io::Result<Vec<std::ffi::OsString>> {
     Ok(names)
 }
 
-fn remove_at(dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
+/// NAME in DIR removed, whole, or until the bytes it freed (added to FREED, `st_blocks × 512` of each entry) reach MAX and
+/// an entry is left: false then, and the next call goes on. True when NAME is gone.
+fn remove_at(dir: &OwnedFd, name: &OsStr, max: u64, freed: &mut u64) -> io::Result<bool> {
     let st = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
     if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory {
         // a folder without the owner's read bit (mode 000) cannot be opened by its owner (only root can): it is made
@@ -191,12 +219,16 @@ fn remove_at(dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
         if st.st_mode & 0o700 != 0o700 {
             fchmod(&sub, Mode::from_raw_mode((st.st_mode & 0o7777) | 0o700))?;
         }
-        for n in &entries(&sub)? {
-            remove_at(&sub, n)?;
+        let names = entries(&sub)?;
+        for (i, n) in names.iter().enumerate() {
+            if !remove_at(&sub, n, max, freed)? || (*freed >= max && i + 1 < names.len()) {
+                return Ok(false);
+            }
         }
         unlinkat(dir, name, AtFlags::REMOVEDIR)?;
     } else {
         unlinkat(dir, name, AtFlags::empty())?;
     }
-    Ok(())
+    *freed = freed.saturating_add(blocks(&st));
+    Ok(true)
 }
