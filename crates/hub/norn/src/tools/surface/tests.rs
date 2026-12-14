@@ -186,6 +186,14 @@ fn a_refusal_has_one_cause_and_one_text() {
             .as_deref()
             .is_some_and(|u| u.contains("hello"))
     );
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "{}: work has no op nope; its ops are {}",
+            call_text("work", "nope"),
+            e.use_instead.as_deref().unwrap_or_default()
+        )
+    );
     // every refusal has a text that names the call and a code
     for e in [
         core.resolve(row.tool, row.op).unwrap_err(),
