@@ -1,0 +1,20 @@
+{"scenario": "restart/a-session-turn-end-wakes-the-update-wait", "requires": ["v1", "test-hooks"], "doc": "`ratatoskr update` waits for `status.busy` to be empty and wakes on the events of its `subscribe` connection, never on a clock. A session turn that ends sends no job event, so the end of the turn must reach that connection as an event, and when it comes `status.busy` must already be empty (the wait reads it once after each event, and nothing else would wake it)."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "w", "hub": "h"}
+{"do": "send", "conn": "w", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "w", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "silent 3"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "expect", "conn": "w", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "busy"}}}, "within_ms": 10000}
+{"do": "send", "conn": "w", "json": {"id": 2, "method": "status"}}
+{"do": "expect", "conn": "w", "json": {"id": 2, "result": {"busy": {"$contains": ["$sid"]}}}}
+{"do": "expect", "conn": "w", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "w", "json": {"id": 3, "method": "status"}}
+{"do": "expect", "conn": "w", "json": {"id": 3, "result": {"busy": []}}}
