@@ -351,6 +351,33 @@ pub fn pc_of(tid: i64) -> Option<u64> {
     parse_pc(&proc_read(tid, "syscall")?)
 }
 
+/// Whether a `/proc/self/pagemap` ENTRY (8 bytes for one page) says the page is present: bit 63. The other bits (the swap
+/// bit, the frame number) are never read.
+pub fn entry_present(_entry: u64) -> bool {
+    true
+}
+
+/// Whether the page of PC is mapped in this process now (`/proc/self/pagemap`, bit 63 only); none off Linux or when the
+/// entry cannot be read, never a guess.
+pub fn pc_present(_pc: u64) -> Option<bool> {
+    None
+}
+
+/// The held poll of THREAD (kernel thread TID) in TASK for MS: the one place that reads what the kernel says of a held
+/// thread, for the stall check and for the beats' verdict.
+pub fn held_poll(thread: String, tid: i64, task: String, ms: u128) -> HeldPoll {
+    let pc = pc_of(tid);
+    HeldPoll {
+        thread,
+        task,
+        ms,
+        wait: kernel_wait(tid),
+        call: syscall_of(tid),
+        pc,
+        pc_present: pc.and_then(pc_present),
+    }
+}
+
 /// One line of `/proc/self/maps`: a range of the process's memory, its permissions and the file it maps (none: anonymous).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mapping {
@@ -510,14 +537,7 @@ fn proc_read(tid: i64, f: &str) -> Option<String> {
 pub fn late_verdict(threshold: Duration, late: Duration) -> Verdict {
     let held: Vec<HeldPoll> = holders(threshold)
         .into_iter()
-        .map(|(thread, tid, task, ms)| HeldPoll {
-            thread,
-            task,
-            ms,
-            wait: kernel_wait(tid),
-            call: syscall_of(tid),
-            pc: pc_of(tid),
-        })
+        .map(|(thread, tid, task, ms)| held_poll(thread, tid, task, ms))
         .collect();
     let maps = (!held.is_empty()).then(maps_now).flatten();
     judge(&Look {

@@ -115,6 +115,17 @@ fn report(
     )
 }
 
+/// The head of a stall's line: every poll in progress NOW (a task waiting on a lock names the one holding it), and the
+/// judge's reason JUDGED (what made the look a hold: the file call, the files the hub maps, the evidence). SAID: the line
+/// had no named poll to show it with.
+fn stall_head(now: String, judged: &str, said: bool) -> String {
+    if said {
+        format!("{now}; {judged}")
+    } else {
+        now
+    }
+}
+
 /// The kernel's view of thread TID: its state, wait channel and syscall line (what a sync call waits in); Linux only.
 /// `ratatoskr debug stacks` reads every thread of the hub's through it.
 pub fn kernel(b: &saman::Blocking, tid: i64) -> String {
@@ -309,13 +320,8 @@ fn start_to(
                     Some(_) => {
                         let polls: Vec<HeldPoll> = held
                             .iter()
-                            .map(|(thread, tid, task, ms)| HeldPoll {
-                                thread: thread.clone(),
-                                task: task.clone(),
-                                ms: *ms,
-                                wait: saman::stall::kernel_wait(*tid),
-                                call: saman::stall::syscall_of(*tid),
-                                pc: saman::stall::pc_of(*tid),
+                            .map(|(thread, tid, task, ms)| {
+                                saman::stall::held_poll(thread.clone(), *tid, task.clone(), *ms)
                             })
                             .collect();
                         let ev = saman::stall::evidence::read(late);
@@ -367,16 +373,9 @@ fn start_to(
                     }
                     Event::Stall { unexplained, line } => {
                         // every poll in progress, however short: a task waiting on a lock names the one holding it
-                        let mut line = if unexplained || held.is_empty() {
-                            format!(
-                                "{}; {line}",
-                                report(b, Duration::MAX, threshold, &holders(Duration::ZERO))
-                                    .unwrap_or_default()
-                            )
-                        } else {
-                            report(b, Duration::MAX, threshold, &holders(Duration::ZERO))
-                                .unwrap_or_default()
-                        };
+                        let now = report(b, Duration::MAX, threshold, &holders(Duration::ZERO))
+                            .unwrap_or_default();
+                        let mut line = stall_head(now, &line, unexplained || held.is_empty());
                         // the time each worker ran and waited to run, the throttle and the pressure: what tells a hold of the
                         // hub's code from a machine that did not run it
                         if let Some(ev) = &evidence {

@@ -96,6 +96,9 @@ pub struct HeldPoll {
     pub call: Option<super::Syscall>,
     /// The program counter of a thread blocked in no call; none otherwise.
     pub pc: Option<u64>,
+    /// Whether the page of `pc` is mapped in the process now (`/proc/self/pagemap`, bit 63): a thread that waits for the
+    /// page it executes in has none; one that executes and waits for a page of data has it. None when it cannot be read.
+    pub pc_present: Option<bool>,
 }
 
 impl HeldPoll {
