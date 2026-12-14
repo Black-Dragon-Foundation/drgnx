@@ -139,7 +139,7 @@ fn a_new_link_and_a_strike_make_a_check_due() {
             assert_ne!(due(&q), 0, "a hello makes one due");
             q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 0);
             q.core(|st| {
-                let v = forseti::Verdict::Infra(forseti::classify::infra::RUNNER_LOST.into());
+                let v = forseti::Verdict::Infra(forseti::classify::infra::SETUP.into());
                 Queue::strike_of(st, "r1", &v, 300);
             });
             assert_ne!(due(&q), 0, "a strike makes one due");

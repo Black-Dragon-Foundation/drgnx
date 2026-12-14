@@ -1192,7 +1192,9 @@ pub const LEND_FILE: &str = "lend.json";
 /// Adds to LEND (the attempt's fact as JSON, as `lend.json` holds it) the bytes the removal of unused units freed in each
 /// output's folder: `pruned_bytes` on that output's entry of `folders`, only where bytes went.
 pub fn note_pruned(lend: &mut serde_json::Value, pruned: &[(String, u64)]) {
-    let Some(folders) = lend["folders"].as_array_mut() else {
+    // `get_mut`, never an index: an index into an object adds a null entry where there is none (a private outcome has no
+    // `folders`, and stays as it is)
+    let Some(folders) = lend.get_mut("folders").and_then(|f| f.as_array_mut()) else {
         return;
     };
     for f in folders {
