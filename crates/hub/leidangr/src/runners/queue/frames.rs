@@ -731,6 +731,8 @@ impl Queue {
             // for room is offered again
             Frame::Room { .. } => {
                 Self::mem_may_end(st, runner);
+                // a runner with room: a job frozen on another runner for other programs' load may go on there
+                self.move_frozen(b, st, now, out);
                 return;
             }
             Frame::Tests { r, progress } => {
@@ -831,6 +833,9 @@ impl Queue {
                 images,
                 on_battery,
                 sampled_ms,
+                ours_mib,
+                others_mib,
+                frozen,
                 ..
             } => {
                 if st
@@ -856,11 +861,13 @@ impl Queue {
                         slots,
                         images,
                         on_battery,
-                        ours_mib: 0,
-                        others_mib: 0,
-                        frozen: vec![],
+                        ours_mib,
+                        others_mib,
+                        frozen,
                     });
                 }
+                // another runner that has room, and a job this one froze for other programs' load: it goes there
+                self.move_frozen(b, st, now, out);
                 // the machine's sample only: an attempt ends by an event of its own (`finished`, `refuse`, the link's end, a
                 // `hello-ok` that does not name it), never by what this frame lacks. Its `running` list is not read: a
                 // runner that could not read its machine sends it empty (the fault of 2026-12-13: held attempts ended lost)

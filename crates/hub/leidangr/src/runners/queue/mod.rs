@@ -45,6 +45,7 @@ mod core;
 mod failure;
 mod files;
 mod frames;
+mod frozen;
 pub(crate) mod gate;
 #[cfg(any(test, feature = "test-support"))]
 mod hand;

@@ -161,9 +161,12 @@ fn level_word(l: Level) -> &'static str {
 pub fn ladder_line(out: &StepOut, state: &Ladder, now: u64) -> Option<String> {
     let mut parts = vec![];
     if out.level != Level::Normal {
-        let by = out
-            .cause
-            .map_or_else(String::new, |s| format!(" by {}", s.name()));
+        // the signal with the numbers it read, never the level alone
+        let by = match (&out.detail, out.cause) {
+            (Some(d), _) => format!(" by {}", d.text()),
+            (None, Some(s)) => format!(" by {}", s.name()),
+            (None, None) => String::new(),
+        };
         parts.push(format!("{}{by}", level_word(out.level)));
     }
     if let Some((step, at, wait)) = state.settling {

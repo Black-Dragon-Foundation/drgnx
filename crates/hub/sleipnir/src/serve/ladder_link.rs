@@ -119,8 +119,8 @@ impl<W: Write + 'static> Serve<W> {
         if !forseti::ladder_acts(&self.scheduler, &m.running, &m.others) {
             return;
         }
-        let acts: Vec<Action> = out.act.into_iter().map(|(a, _)| a).collect();
-        for a in acts {
+        let cause = out.detail.as_ref().map(|d| d.text()).unwrap_or_default();
+        if let Some((a, why)) = out.act {
             let a = match a {
                 Action::Kill(id) if event.is_some() => Action::Evict(id),
                 a => a,
@@ -128,15 +128,28 @@ impl<W: Write + 'static> Serve<W> {
             let (id, reason) = match &a {
                 Action::Evict(id) => (id, jobexec::EVICTED.to_string()),
                 Action::Kill(id) => (id, format!("infra: {}", infra::KILLED)),
-                // a long build pauses (dedicated only); it is disturbed, so its red is suspect
+                // a long build pauses (dedicated only); it is disturbed, so its red is suspect. A job frozen for another
+                // program's load keeps its time box running: the mark tells job-exec to end it `external-load` there.
                 Action::Pause(id) if self.cfg.profile == Profile::Dedicated => {
+                    if matches!(why, forseti::LadderWhy::ExternalLoad { .. }) {
+                        annall::eline!(
+                            "sleipnir serve: the ladder at {level:?}: {why:?}, froze {} by {cause}",
+                            id.0
+                        );
+                        if let Some(l) = self.live.values().find(|l| l.meta.r.job == id.0) {
+                            note("frozen mark", jobexec::frozen_for_load(b, &l.dir));
+                        }
+                    }
                     self.pause(&id.0);
-                    continue;
+                    return;
                 }
-                Action::Pause(_) | Action::StopAdmitting => continue,
+                Action::Pause(_) | Action::StopAdmitting => return,
             };
             if let Some(l) = self.live.values().find(|l| l.meta.r.job == id.0) {
-                annall::eline!("sleipnir serve: the ladder at {level:?}: {reason} {}", id.0);
+                annall::eline!(
+                    "sleipnir serve: the ladder at {level:?}: {reason} {} by {cause}",
+                    id.0
+                );
                 let evicted: fn(&saman::Blocking, &std::path::Path) =
                     |b, d| note("evicted mark", jobexec::disturbed(b, d, "evicted"));
                 let first = matches!(a, Action::Evict(_)).then_some(evicted);

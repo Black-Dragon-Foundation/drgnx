@@ -404,6 +404,11 @@ impl Platform for LinuxPlatform {
             &slice,
             &slices::job_props(meta.grant.mem_cap_mib, meta.grant.reserve_mib),
         )?;
+        // when the kernel's OOM acts in the slice it ends the whole job, host-exec or container (a failure is told, and
+        // the job starts: its processes are then killed one by one, as before)
+        if let Err(e) = slices::start_whole_kill(b, &self.probe.manager, &slice) {
+            annall::eline!("sleipnir serve: {slice}: no whole-job OOM kill: {e}");
+        }
         let mut ra = RunnerArgs::runner(&self.prefix, &self.hub_id, &slice);
         // the opt-ins the user gave this job's project here (D2)
         ra.allowed = podman::allowed_for(

@@ -53,7 +53,8 @@ pub struct OomRun {
 /// An attempt its runner's memory ladder evicted: the rule that decides between another run and the end.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvictRun {
-    /// `evict-max`: the evictions after which the job ends instead of going back to the queue.
+    /// `evict-max`: after this many evictions the next attempt is a probe; one more eviction (of the probe) ends the job
+    /// instead of sending it back to the queue.
     pub max: u32,
     /// What the hub knows of the machine's memory then, for the end's text.
     pub state: String,
@@ -271,8 +272,8 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             )
         }
     };
-    // the end of a job its runner's ladder evicted for the `evict-max`th time (or that may not run again): `evicted`, with
-    // the count and what the machine had
+    // the end of a job its runner's ladder evicted once more after `evict-max` evictions (its probe attempt, which reserves
+    // its whole cap, was evicted too), or that may not run again: `evicted`, with the count and what the machine had
     let evicted_end = |site: Site, run: &EvictRun| -> (Phase, Vec<Effect>) {
         let n = job.evictions.saturating_add(1);
         let times = if n == 1 {
@@ -603,7 +604,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             Event::Evicted(run),
         ) if job.spec.restartable
             && !matches!(job.kind, Kind::Server | Kind::Canary)
-            && job.evictions.saturating_add(1) < run.max =>
+            && job.evictions.saturating_add(1) <= run.max =>
         {
             Ok(requeue(Requeue::Ladder))
         }

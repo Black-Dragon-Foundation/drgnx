@@ -162,8 +162,8 @@ pub fn kill_reason(b: &saman::Blocking, dir: &Path, reason: &str) -> io::Result<
 pub const FROZEN_FOR_LOAD: &str = "frozen-for-load";
 
 /// Marks the attempt in DIR frozen for other programs' load ([`FROZEN_FOR_LOAD`]).
-pub fn frozen_for_load(_b: &saman::Blocking, _dir: &Path) -> io::Result<()> {
-    Ok(())
+pub fn frozen_for_load(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
+    write_atomic(b, dir, FROZEN_FOR_LOAD, b"")
 }
 
 /// The mark the scheduler leaves in the attempt's folder before it pauses or evicts the job.
@@ -858,6 +858,10 @@ fn judge_run(
             (Some(_), _) => Some(infra::SETUP.to_string()),
             (None, Some(r)) if r != EVICTED => Some(r),
             (None, None) if key_missed => Some(format!("infra: {}", infra::KEY_NOT_DELIVERED)),
+            // frozen for another program's load until its time box ran out: the machine's end, never the job's `timeout`
+            (None, None) if seen.timed_out && eitri::fs::present(b, dir.join(FROZEN_FOR_LOAD)) => {
+                Some(format!("infra: {}", infra::EXTERNAL_LOAD))
+            }
             _ => None,
         },
         oom_kill_grew: oom,

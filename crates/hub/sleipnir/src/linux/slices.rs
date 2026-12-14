@@ -35,6 +35,10 @@ pub fn ensure_tree(b: &saman::Blocking, root: &str, profile: Profile) -> villa::
         )));
     }
     run::systemctl_ok(b, &["start", &format!("{root}-work.slice")])?;
+    // the kernel counts a child's `memory.low` only up to its parent's: the parents protect whatever their jobs reserve
+    for parent in [format!("{root}.slice"), format!("{root}-work.slice")] {
+        set(b, &parent, &[("MemoryLow", "infinity".into())])?;
+    }
     if profile == Profile::Workstation {
         set(
             b,
@@ -78,19 +82,29 @@ pub fn stop(b: &saman::Blocking, slice: &str) -> villa::Result<()> {
 /// the job's verdict reads as `oom` (a larger requeue); one that uses more than it reserved is the ladder's to weigh.
 /// `MemoryLow` is the job's reservation (RESERVE_MIB): the kernel takes memory from other programs' cgroups, and from
 /// our jobs' above their reservations, before it takes any from a job within its reservation.
-pub fn job_props(cap_mib: u64, _reserve_mib: u64) -> [(&'static str, String); 3] {
+pub fn job_props(cap_mib: u64, reserve_mib: u64) -> [(&'static str, String); 3] {
     [
         ("MemoryHigh", "infinity".to_string()),
         ("MemoryMax", format!("{cap_mib}M")),
-        ("MemoryLow", "0M".to_string()),
+        ("MemoryLow", format!("{reserve_mib}M")),
     ]
 }
 
 /// Sets `memory.oom.group` to 1 on SLICE (under the user manager's cgroup MANAGER): when the kernel's OOM killer acts in
 /// the job's slice, it ends the whole job, the unit's processes and its containers, never one process of it, and the job
 /// ends `oom` with its reason. The container scopes set it on their own; a host-exec unit does not.
-pub fn oom_group(_b: &saman::Blocking, _manager: &Path, _slice: &str) -> villa::Result<()> {
-    Ok(())
+pub fn oom_group(b: &saman::Blocking, manager: &Path, slice: &str) -> villa::Result<()> {
+    let file = manager
+        .join(super::probe::slice_path(slice))
+        .join("memory.oom.group");
+    eitri::write_in_place(b, Path::new(&file), b"1\n")
+        .map_err(|e| villa::Error::io(format!("{}: {e}", file.display())))
+}
+
+/// Starts SLICE (its cgroup exists from then on) and sets its OOM group ([`oom_group`]).
+pub fn start_whole_kill(b: &saman::Blocking, manager: &Path, slice: &str) -> villa::Result<()> {
+    run::systemctl_ok(b, &["start", slice])?;
+    oom_group(b, manager, slice)
 }
 
 /// A job's SLICE once the job ended: stopped, and the properties [`set`] gave it dropped (`revert` removes the

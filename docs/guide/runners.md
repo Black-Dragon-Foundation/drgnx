@@ -6,6 +6,17 @@ A runner is a machine that runs the hub's jobs: your desktop, a cloud machine, a
 machine's switches").
 What runs on them is [jobs](jobs.md): `ratatoskr jobs` shows the live ones and starts your project's checks.
 
+## When other programs use the memory
+
+A runner may have other programs on it: yours, or another agent's. drgnx counts them apart: the
+`runners/list` answer has a `load` for each runner (what drgnx jobs use, what the rest of the machine uses, and the jobs
+it froze). When the memory
+is short because of other programs, drgnx never ends a job that stays within the memory it reserved. It stops giving that
+runner new jobs and freezes the largest one. A frozen job counts against its own time limit; if the limit ends while it is
+frozen, it ends `infra: external-load`, which is not a failure of the job and not a strike for the runner. If another runner
+has room and may take the job, the job moves there at once. A job the machine evicted twice runs next with its whole memory
+cap reserved, and waits until that much is free.
+
 ## The host key
 
 When you add a runner, drgnx checks the machine's host key first. If your own `known_hosts` already knows the host,
