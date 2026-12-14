@@ -689,6 +689,16 @@ pub enum Placed {
     Ambiguous(Vec<String>),
 }
 
+/// A folder as git shows it and as the table holds it ([`Door::look`]).
+struct Looked {
+    observed: Observed,
+    seen: Seen,
+    /// Why git could not answer, else none.
+    git_error: Option<String>,
+    /// The table's row for the place, when it holds the place as it is (nothing to learn, so nothing to write).
+    known: Option<(i64, Row)>,
+}
+
 /// A project with what the table holds of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
@@ -774,6 +784,29 @@ impl Door {
 
     /// [`identify`](Self::identify), with a folder that matches two projects answered as a value (their ids).
     pub async fn place(&self, dir: &Path) -> villa::Result<Placed> {
+        let looked = self.look(dir).await?;
+        self.settle(looked).await
+    }
+
+    /// The project DIR is in, for a caller that has a use for a project only where there is a repository (an outside
+    /// agent's attach): as [`identify`](Self::identify), except that a folder that is no repository and that the table
+    /// does not hold yet is answered `None` and nothing is written (the attach waited for a commit it never used). A
+    /// folder the table holds, and a repository, are answered as `identify` does.
+    pub async fn identify_repo(&self, dir: &Path) -> villa::Result<Option<Identity>> {
+        let looked = self.look(dir).await?;
+        if looked.known.is_none() && matches!(looked.seen, Seen::Folder { .. }) {
+            return Ok(None);
+        }
+        match self.settle(looked).await? {
+            Placed::In(who) => Ok(Some(who)),
+            Placed::Ambiguous(ids) => Err(villa::Error::conflict(
+                binding::Refused::Ambiguous(ids).to_string(),
+            )),
+        }
+    }
+
+    /// DIR as git shows it and as the table holds it (a read: nothing is written).
+    async fn look(&self, dir: &Path) -> villa::Result<Looked> {
         let at = dir.to_path_buf();
         let door = self.clone();
         let observed = saman::blocking::GIT
@@ -801,14 +834,6 @@ impl Door {
                 (Observed::Folder(path), seen, Some(e.to_string()))
             }
         };
-        let identity = |n: i64, row: &Row| Identity {
-            id: row.id.clone(),
-            n,
-            root: observed.root(),
-            top: observed.top(),
-            state: state_of(&row.binding),
-            git_error: git_error.clone(),
-        };
         let probe = seen.clone();
         let read = self
             .db
@@ -825,7 +850,32 @@ impl Door {
             })
             .await
             .map_err(coord)?;
-        if let Some((n, row)) = read {
+        Ok(Looked {
+            observed,
+            seen,
+            git_error,
+            known: read,
+        })
+    }
+
+    /// What [`look`](Self::look) found, placed: a place the table holds as it is answers from the table; else the one
+    /// write that teaches it the place.
+    async fn settle(&self, looked: Looked) -> villa::Result<Placed> {
+        let Looked {
+            observed,
+            seen,
+            git_error,
+            known,
+        } = looked;
+        let identity = |n: i64, row: &Row| Identity {
+            id: row.id.clone(),
+            n,
+            root: observed.root(),
+            top: observed.top(),
+            state: state_of(&row.binding),
+            git_error: git_error.clone(),
+        };
+        if let Some((n, row)) = known {
             return Ok(Placed::In(identity(n, &row)));
         }
         let title = observed.title();

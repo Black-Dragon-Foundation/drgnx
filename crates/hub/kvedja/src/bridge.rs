@@ -20,7 +20,8 @@
 
 use crate::cli::{BridgeArgs, BridgeTarget};
 use mimir::BoxFuture;
-use mimir::bridge::{BridgeEnd, BridgeOpts, Connector, Dial};
+use mimir::bridge::{BridgeEnd, BridgeOpts, Connector, Dial, Greeting};
+use mimir::server::ServerInfo;
 use runstav::paths::{self, Env};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -82,6 +83,15 @@ impl Connector for Outside {
                     "the hub did not answer the bridge's hello in time".into(),
                 )),
             }
+        })
+    }
+
+    /// `mcp/attach` serves the connection `mimir::serve_dynamic` with `ServerInfo::default()` (ratatoskr
+    /// `sessions.rs`, the outside bridge's accept): what `initialize` is answered with, so the bridge answers it at once.
+    fn greeting(&self) -> Option<Greeting> {
+        Some(Greeting {
+            info: ServerInfo::default(),
+            live: true,
         })
     }
 }
@@ -346,6 +356,20 @@ mod tests {
             })
         })
         .unwrap();
+    }
+
+    /// An outside bridge knows what the hub answers `initialize` with (`mcp/attach` serves it `serve_dynamic`, the
+    /// hub's `ServerInfo::default()`), so it answers its agent's `initialize` itself.
+    #[test]
+    fn an_outside_bridge_greets_as_the_hub_serves_it() {
+        let conn = outside(PathBuf::from("/x/hub.sock"));
+        assert_eq!(
+            conn.greeting(),
+            Some(mimir::bridge::Greeting {
+                info: mimir::server::ServerInfo::default(),
+                live: true,
+            })
+        );
     }
 
     async fn dial(c: &Outside) -> Prelude {

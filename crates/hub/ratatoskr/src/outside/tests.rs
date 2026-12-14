@@ -474,6 +474,39 @@ fn attach_without_a_binding_has_no_role() {
     .unwrap();
 }
 
+/// The hello's answer waits for no commit: a bridge in a folder that is no repository has no project, so the attach
+/// writes nothing to the project table (a disk that is busy took 12 s for it, past the bridge's 5 s).
+#[test]
+fn an_attach_in_a_folder_that_is_no_repository_writes_nothing() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let plain = w.dir.path().join("plain");
+            eitri::fs::create_dir_all(b, &plain).unwrap();
+            let before = w.f.door().projects().await.unwrap();
+            let a = w.attach(b, &plain).await;
+            assert_eq!(a.who.outside_role(), None);
+            let after = w.f.door().projects().await.unwrap();
+            assert_eq!(
+                before.iter().map(|p| &p.id).collect::<Vec<_>>(),
+                after.iter().map(|p| &p.id).collect::<Vec<_>>(),
+                "the attach made a project of the folder"
+            );
+            // a repository is still a project, made at its first attach
+            let a = w.attach(b, &w.other).await;
+            assert_eq!(a.who.outside_role(), None);
+            let other = w.f.door().projects().await.unwrap();
+            assert_eq!(
+                other.len(),
+                after.len() + 1,
+                "the repository was not placed"
+            );
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
 /// [MP-1] A binding for another kind, or for another project, gives nothing.
 #[test]
 fn a_binding_for_another_kind_or_root_gives_nothing() {

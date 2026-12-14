@@ -219,7 +219,9 @@ pub async fn attach(f: &dyn Host, who: Identity, peer: i32) -> Attached {
             false
         }
     };
-    let found = match crate::graph::project_of(&f.writer().db, home).await {
+    // a folder that is no repository is no project: the answer waits for no commit (the hello's answer is on the bridge's
+    // 5 s)
+    let found = match crate::graph::repo_of(&f.writer().db, home).await {
         Ok(Some(p)) => p,
         Ok(None) => return Attached::of(who, None),
         Err(e) => {

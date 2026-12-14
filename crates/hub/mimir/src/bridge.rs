@@ -32,7 +32,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWrite
 use tokio::sync::mpsc;
 
 use crate::jsonrpc_glue as glue;
-use crate::server::Limits;
+use crate::server::{Limits, ServerInfo, initialize_result};
 use crate::tool::BoxFuture;
 use crate::version;
 
@@ -76,6 +76,14 @@ impl From<io::Error> for Dial {
     }
 }
 
+/// What the hub's server answers `initialize` with, when the connector knows it: the server's name and version, and
+/// whether its tool list can change. The answer holds nothing else (`server::initialize_result`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Greeting {
+    pub info: ServerInfo,
+    pub live: bool,
+}
+
 /// How the bridge reaches the hub. `connect` and `prelude` run on each dial; their futures own what they need, so a
 /// dial runs while the bridge goes on answering the agent.
 pub trait Connector: Send + Sync + 'static {
@@ -95,6 +103,14 @@ pub trait Connector: Send + Sync + 'static {
         w: Self::W,
     ) -> BoxFuture<'static, Result<(BufReader<Self::R>, Self::W), Dial>> {
         Box::pin(async move { Ok((r, w)) })
+    }
+
+    /// What the hub's server answers `initialize` with. When it is known, the bridge answers the agent's `initialize`
+    /// itself, at once: the answer needs nothing from the hub, so a hub that is busy or away delays no handshake (the
+    /// bridge sends `initialize` to the hub when it is connected, and drops that answer). None by default: the hub's
+    /// answer is the agent's.
+    fn greeting(&self) -> Option<Greeting> {
+        None
     }
 }
 
@@ -203,6 +219,7 @@ where
     );
     let now = Instant::now();
     let mut b = Bridge {
+        greeting: conn.greeting(),
         conn: Arc::new(conn),
         out: stdout,
         opts,
@@ -561,6 +578,8 @@ type Dialed<C> = (BufReader<<C as Connector>::R>, <C as Connector>::W);
 
 struct Bridge<C: Connector, O> {
     conn: Arc<C>,
+    /// What the hub's server answers `initialize` with, when the connector knows it: the bridge answers it itself.
+    greeting: Option<Greeting>,
     out: O,
     opts: BridgeOpts,
     live: Option<Live<C::W>>,
@@ -841,8 +860,34 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         true
     }
 
+    /// Whether LINE is an `initialize` the bridge answered itself: the hub's server answers it from what the connector
+    /// knows ([`Connector::greeting`]), so it waits for no hub. The hub gets the agent's `initialize` when it is
+    /// connected (the replay of `init`), and a request the hub would refuse (no `protocolVersion`) is left to it.
+    async fn greet(&mut self, line: &str) -> Result<bool, BridgeEnd> {
+        let Some(greeting) = &self.greeting else {
+            return Ok(false);
+        };
+        let Msg::Request { id, method, params } = classify(line) else {
+            return Ok(false);
+        };
+        if method != "initialize" {
+            return Ok(false);
+        }
+        let Ok(result) = initialize_result(params.as_ref(), &greeting.info, greeting.live) else {
+            return Ok(false);
+        };
+        self.init = params;
+        // the hub is dialed already, or the first line would not have come; a bridge that is away dials now
+        self.dial();
+        self.say(&glue::result(&id, result)).await?;
+        Ok(true)
+    }
+
     async fn agent_line(&mut self, line: String) -> Result<(), BridgeEnd> {
         if self.local_call(&line) {
+            return Ok(());
+        }
+        if self.live.is_none() && self.greet(&line).await? {
             return Ok(());
         }
         if self.live.is_some() {
@@ -877,9 +922,10 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
                 self.dial();
             }
             Msg::Notification { method } => {
-                // the replay sends it on reconnect
-                let replayed = method == INITIALIZED && self.init.is_some() && self.initialized;
-                if !replayed && self.queue.len() < MAX_WAITING {
+                // the replay sends it on reconnect, after the `initialize` it follows
+                if method == INITIALIZED && self.init.is_some() {
+                    self.initialized = true;
+                } else if self.queue.len() < MAX_WAITING {
                     self.queue.push_back(Queued { line, wait: None });
                 }
             }
@@ -1074,7 +1120,7 @@ pub mod fuzzing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::{End, ServerInfo, serve};
+    use crate::server::{End, serve};
     use crate::tool::{Tool, ToolResult};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1174,6 +1220,10 @@ mod tests {
         tools: Tools,
         servers: Vec<Task<End>>,
         dials: Vec<Instant>,
+        /// A dial does not end: the hub has not finished what it says before MCP (an outside bridge's `mcp/attach`).
+        hold: bool,
+        /// The fake knows what its server answers `initialize` with ([`Connector::greeting`]).
+        greets: bool,
     }
 
     /// A fake hub: each dial (while it is up) gets a fresh `mimir::serve` over an in-memory pipe.
@@ -1193,6 +1243,8 @@ mod tests {
                     tools: first_tools(),
                     servers: Vec::new(),
                     dials: Vec::new(),
+                    hold: false,
+                    greets: false,
                 })),
                 ctx: Arc::new(Ctx::default()),
             }
@@ -1208,6 +1260,16 @@ mod tests {
 
         fn set_tools(&self, tools: Tools) {
             saman::lock(&self.hub).tools = tools;
+        }
+
+        /// Dials do not end while HOLD.
+        fn set_hold(&self, hold: bool) {
+            saman::lock(&self.hub).hold = hold;
+        }
+
+        /// The fake says what its server answers `initialize` with, as an outside bridge does.
+        fn greeting_known(&self) {
+            saman::lock(&self.hub).greets = true;
         }
 
         /// The hub goes away: every connection's server ends, so its socket closes.
@@ -1236,6 +1298,10 @@ mod tests {
         fn connect(&self) -> BoxFuture<'static, Result<(Self::R, Self::W), Dial>> {
             let (hub, ctx) = (self.hub.clone(), self.ctx.clone());
             Box::pin(async move {
+                // the hub has not finished its prelude: the connection is not MCP yet
+                while saman::lock(&hub).hold {
+                    tokio::task::yield_now().await;
+                }
                 let mut h = saman::lock(&hub);
                 h.dials.push(stund::Instant::now());
                 if !h.up {
@@ -1254,6 +1320,13 @@ mod tests {
                     serve(ctx, tools, ServerInfo::default(), r, w, Limits::default()),
                 ));
                 Ok(split(bridge_end))
+            })
+        }
+
+        fn greeting(&self) -> Option<Greeting> {
+            saman::lock(&self.hub).greets.then(|| Greeting {
+                info: ServerInfo::default(),
+                live: false,
             })
         }
     }
@@ -1391,6 +1464,51 @@ mod tests {
                 json!({"jsonrpc": "2.0", "id": 3, "result": {}})
             );
             assert_eq!(fake.echoes(), 2);
+        });
+    }
+
+    /// `initialize` is answered while the hub has not finished what it says before MCP (an outside bridge's
+    /// `mcp/attach`): the answer needs nothing from the hub, so a busy hub delays no handshake. A call still waits for
+    /// the hub, and then goes through; the hub got the `initialize` the agent sent, replayed.
+    #[test]
+    fn initialize_is_answered_while_the_hub_has_not_finished_its_prelude() {
+        in_clock(async |clock| {
+            let fake = Fake::new();
+            fake.greeting_known();
+            fake.set_hold(true);
+            let mut a = start(&clock, &fake, BridgeOpts::default());
+            a.send(req(
+                0,
+                "initialize",
+                json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}),
+            ))
+            .await;
+            let answer = a.recv().await;
+            assert_eq!(
+                answer,
+                json!({"jsonrpc": "2.0", "id": 0, "result": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {"tools": {"listChanged": false}},
+                    "serverInfo": {"name": "drgnx", "version": crate::server::CRATE_VERSION},
+                }}),
+                "the handshake waited for the hub"
+            );
+            a.send(json!({"jsonrpc": "2.0", "method": INITIALIZED}))
+                .await;
+            a.send(call(1, "echo")).await;
+            idle().await;
+            assert_eq!(fake.echoes(), 0, "a call went to a hub that is not there");
+            fake.set_hold(false);
+            let answer = a.recv().await;
+            assert_eq!(answer["id"], 1, "{answer}");
+            assert_eq!(answer["result"]["content"][0]["text"], "ok", "{answer}");
+            assert_eq!(fake.echoes(), 1);
+            // the hub's own answer to the replayed `initialize` never reaches the agent
+            a.send(req(2, "ping", json!({}))).await;
+            assert_eq!(
+                a.recv().await,
+                json!({"jsonrpc": "2.0", "id": 2, "result": {}})
+            );
         });
     }
 

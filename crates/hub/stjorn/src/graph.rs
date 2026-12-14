@@ -181,6 +181,17 @@ pub(crate) async fn project_of(
         .map_err(|e| e.to_string())
 }
 
+/// [`project_of`] for a caller that has no use for a folder that is no repository (`eykt::project::repo_of`): such a
+/// folder is never written to the table.
+pub(crate) async fn repo_of(
+    db: &norn::store::CoordDb,
+    dir: &Path,
+) -> Result<Option<eykt::project::Found>, String> {
+    eykt::project::repo_of(db, dir)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// F in one request of WRITER after its `tx` row from META; a writer that is not open runs its tick (the opening
 /// rule again) first, as the coordination store does.
 async fn write<R, F>(writer: &WriterHandle, meta: TxMeta, f: F) -> Result<Written<R>, Error>
