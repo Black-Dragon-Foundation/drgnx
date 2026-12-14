@@ -5736,9 +5736,9 @@ offered straight to the runner (job `health<runner><at>`, letters and digits as 
 kind is refused, "canary is the hub's own kind" (`CANARY_IS_THE_HUBS`, `Queue::check_kind`), priority 1, no grace;
 the machine's own runner has no image, and its `serve` runs this one job, kind canary and command `true`, on the host
 (`artifacts::canary_on_host`); every other job with no image stays refused;
-offered again after a refusal, 2 s later at the soonest: when the runner's `ready` shows another battery state than at
-the refusal, else after `CANARY_HOLD_S` (60 s), so a runner on battery gets at most `CHECK_WAIT_S / CANARY_HOLD_S + 1`
-canaries in a check, not one every 2 s; its verdict never reaches the job layer), and the runner's clock from its last `pong`
+offered again after a refusal, 2 s later at the soonest, only when the runner's `ready` shows another battery state than
+at the refusal (no hold timer: a runner on battery gets one canary in a check, not one every 2 s; its verdict never
+reaches the job layer), and the runner's clock from its last `pong`
 (`LinkEvent::Clock`). The clock is read NTP-style, in ms: the hub's `ping` carries its send time `ms` (t0), the
 runner's `pong` echoes it and adds its own `now_ms`, and the session stamps t1 as it reads the pong (never at a tick
 or when the queue handles the event). The skew is `now_ms - (t0 + t1) / 2`, sure to within `(t1 - t0) / 2`
@@ -5756,8 +5756,18 @@ and returns a benched runner to rotation; a failure of a proven runner is a stri
 is no strike, no bench and no new health. `Strikes::unknown` counts the checks in a row that could not tell: at the
 third (`UNKNOWN_LIMIT`) a proven runner is `RunnerState::Unanswered {since, why}` (the runner list says "health not
 known: …", a job's wait says `WaitReason::Unanswered`, "its runner's health checks got no answer, so its health is
-not known: WHY"; the wait is transient, so a job pinned to it waits and never ends at once), and the checks go on every 300 s; the first check that answers (a pass or a failure) ends it
-(`Strikes::answered`). `Queue::runner(name)` gives the row (`state`, `strikes`, `last`) and
+not known: WHY"; the wait is transient, so a job pinned to it waits and never ends at once), and the checks go on every 300 s (`RETRY_S`) until one answers; the first check that answers (a pass or a failure) ends
+it (`Strikes::answered`).
+
+**A check runs on an event, never on the clock** (the user, 2026-12-13: events, not timers; the hub offered 637 canaries
+a day). `Remote::next_check` is 0 when no check is due. These make one due: a runner's `hello-ok` (every new link, a new
+bundle after an upgrade included), a strike (`Queue::strike_of`), `runner check NAME`, a link that cut a check short, and
+this machine's `runner switch --jobs on`. A pass leaves none due. A check that did not pass (no answer, or a fail) is due
+again after `RETRY_S`: the one timer left, set by that check alone, because a runner that did not answer, or is
+benched, tells nothing when it is well again. `CHECK_WAIT_S` is a one-shot deadline of a check (a peer that does not
+answer sends no event). This machine's own runner with `--jobs off` is never checked and is offered no canary (it
+refuses each one); its due check waits for the switch. The clock skew rides the link's `ping` and `pong` frames, not a
+canary. `Queue::runner(name)` gives the row (`state`, `strikes`, `last`) and
 `Queue::unbench(name)` is the user's override (the `runners/unbench` method is the registry's).
 
 **The time box a time out names.** An offer carries the job's time box capped at three times its p95 on that runner

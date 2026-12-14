@@ -2,23 +2,23 @@
 //!
 //! A **strike** is an infrastructure failure that is the runner's ([`is_strike`]); reds, crashes, a job's own OOM,
 //! timeouts, preemptions, evictions and the pack's own refusals (`infra: pack`) never are. Two consecutive strikes, or two within an hour, take the runner out
-//! of rotation (benched: [`Strikes`]). Every 5 minutes the hub checks each runner ([`judge`] over [`Facts`]: the probe
+//! of rotation (benched: [`Strikes`]). The hub checks a runner on an event ([`judge`] over [`Facts`]: the probe
 //! and the contract, a canary `true` in its image under the caps, disk above the guard, its clock within 2 s); a pass
-//! returns it with zero strikes.
+//! returns it with zero strikes. A check runs on an event, never on a clock: see [`RETRY_S`].
 
 use forseti::Verdict;
 use forseti::classify::infra;
 
 /// Two strikes within this many seconds bench a runner.
 pub const BENCH_WINDOW_S: u64 = 3600;
-/// How often a runner's health is checked.
-pub const CHECK_EVERY_S: u64 = 300;
-/// How long a check waits for its answers before judging what it has.
+/// How long after a check that did not pass (the runner gave no answer, or failed) the next one runs. One timer, set
+/// by that check alone: no event can end it, because a runner that did not answer, or is benched, tells nothing when
+/// it is well again. A check that passes sets no timer: a healthy runner is checked on an event only (a new link, a
+/// new bundle, a strike, `check now`, jobs switched on).
+pub const RETRY_S: u64 = 300;
+/// How long a check waits for its answers before judging what it has. A one-shot deadline of the check: a peer that
+/// does not answer sends no event.
 pub const CHECK_WAIT_S: u64 = 120;
-/// How long a refused canary waits before the check offers another, when nothing the runner told has changed (its
-/// battery): so a check of `CHECK_WAIT_S` offers at most `CHECK_WAIT_S / CANARY_HOLD_S + 1` canaries to a runner that
-/// refuses for a lasting reason.
-pub const CANARY_HOLD_S: u64 = 60;
 /// How far a runner's clock may be off the hub's.
 pub const CLOCK_SKEW_S: i64 = 2;
 /// A clock reading less sure than this (half its round trip) judges nothing: the check says so and never benches.

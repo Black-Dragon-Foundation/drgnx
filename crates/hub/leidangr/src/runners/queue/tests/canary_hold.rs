@@ -1,6 +1,7 @@
 //! A runner that refuses a health check's canary for a lasting reason (on battery) is not offered a new canary every
-//! 2 seconds: the check offers again when the runner's battery changed, or after `CANARY_HOLD_S`. test-pattern: [D] pure,
-//! the queue fed by hand on the virtual clock.
+//! 2 seconds: the check offers again when the runner's battery changed, and at no other time. A check starts on an event
+//! only (a new link, a strike, `check now`, jobs switched on), never by the clock. test-pattern: [D] pure, the queue fed
+//! by hand on the virtual clock.
 
 use super::*;
 
@@ -56,10 +57,10 @@ fn offers(q: &Queue, from: u64, to: u64, on_battery: bool) -> Vec<String> {
     seen
 }
 
-// [D] pure, the virtual clock a loop variable: a runner on battery refuses every canary at once; the check offers at
-// most `CHECK_WAIT_S / CANARY_HOLD_S + 1` of them in its whole wait, not one every 2 seconds (60)
+// [D] pure, the virtual clock a loop variable: a runner on battery refuses every canary at once; the check offers one in
+// its whole wait, not one every 2 seconds (60), and never after a hold: only the battery changing offers another
 #[test]
-fn a_runner_on_battery_gets_a_bounded_number_of_canaries_in_one_check() {
+fn a_runner_on_battery_gets_one_canary_in_one_check() {
     let mut check = Check {
         started: 100,
         canary: None,
@@ -76,17 +77,112 @@ fn a_runner_on_battery_gets_a_bounded_number_of_canaries_in_one_check() {
             check.canary = None;
             check.refused = Some(Refused {
                 on_battery: Some(true),
-                at: now,
             });
         }
     }
-    let bound = (health::CHECK_WAIT_S / health::CANARY_HOLD_S + 1) as usize;
-    assert!(offered >= 1, "the check offers its first canary");
-    assert!(
-        offered <= bound,
-        "{offered} canaries in {} s on battery, the bound is {bound}",
+    assert_eq!(
+        offered,
+        1,
+        "one canary in {} s on battery",
         health::CHECK_WAIT_S
     );
+    assert!(
+        check.may_offer(Some(false), 100 + health::CHECK_WAIT_S),
+        "the battery changing offers another"
+    );
+}
+
+/// Whether runner NAME has a check under way.
+fn checking(q: &Queue, name: &str) -> bool {
+    let name = name.to_string();
+    q.core(move |st| st.runners[&name].check.is_some())
+}
+
+// [D] pure, the virtual clock a loop variable (the user, 2026-12-14: 637 canary jobs a day): a runner whose check passed
+// is never checked again by the clock, however many hours pass with ticks and ready frames
+#[test]
+fn a_healthy_runner_is_never_checked_by_the_clock() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready_battery(&q, "r1", false, 100);
+            // the hello made its check due: it runs and its canary passes
+            q.tick(100);
+            assert!(checking(&q, "r1"), "the new link starts a check");
+            check_answered(&q, "r1", "Pass", 101);
+            assert!(!checking(&q, "r1"), "the pass ended the check");
+            // eight hours, a tick and a ready frame every 20 s: no check starts
+            for now in (200..200 + 8 * 3600).step_by(20) {
+                ready_battery(&q, "r1", false, now);
+                q.tick(now);
+                assert!(!checking(&q, "r1"), "a check started by the clock at {now}");
+            }
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a check is due on a link, and again on a strike and on `check now`
+#[test]
+fn a_new_link_and_a_strike_make_a_check_due() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            let due = |q: &Queue| q.core(|st| st.runners["r1"].next_check);
+            assert_eq!(due(&q), 0, "none due before a link");
+            hello(&q, "r1", true, 100);
+            assert_ne!(due(&q), 0, "a hello makes one due");
+            q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 0);
+            q.core(|st| {
+                let v = forseti::Verdict::Infra(forseti::classify::infra::RUNNER_LOST.into());
+                Queue::strike_of(st, "r1", &v, 300);
+            });
+            assert_ne!(due(&q), 0, "a strike makes one due");
+            q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 0);
+            q.check_now_on_owner("r1");
+            assert_ne!(due(&q), 0, "`check now` makes one due");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (the user, 2026-12-14: the laptop's runner has jobs off and refused each canary): this machine's own runner
+// with its jobs off is offered no canary; its check starts when they are switched on
+#[test]
+fn this_machines_runner_with_jobs_off_gets_no_canary_until_they_are_on() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let jobs = |on: bool, now: u64| {
+                q.switches_on_owner(
+                    runstav::methods::runners::SwitchParams {
+                        jobs: Some(on),
+                        ..Default::default()
+                    },
+                    now,
+                )
+            };
+            jobs(false, 99);
+            add(&q, LOCAL, 600);
+            hello(&q, LOCAL, true, 100);
+            for now in (100..=120).step_by(2) {
+                ready_battery(&q, LOCAL, false, now);
+                q.tick(now);
+            }
+            assert!(!checking(&q, LOCAL), "no check with jobs off");
+            jobs(true, 122);
+            q.tick(122);
+            assert!(checking(&q, LOCAL), "a check once jobs are on");
+            assert!(canary_of(&q, LOCAL).is_some());
+        })
+    })
+    .unwrap();
 }
 
 // [D] pure: a canary the runner turns down on battery leaves its reason in the check's facts at once, in words, and

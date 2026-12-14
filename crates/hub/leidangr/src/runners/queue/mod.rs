@@ -644,7 +644,9 @@ struct Remote {
     session: Session,
     state: RunnerState,
     strikes: Strikes,
-    /// When the next health check is due (0: not yet set).
+    /// When a health check is due: 0 is none due. Only an event makes one due (a new link, a new bundle, a strike, the
+    /// user's `check now`, a check the link cut short, jobs switched on), and a check that passes leaves none due; one
+    /// that did not pass (no answer, or a fail) is due again after [`health::RETRY_S`].
     next_check: u64,
     check: Option<Check>,
     /// The runner's clock against the hub's, from its last `pong`.
@@ -778,16 +780,15 @@ struct Check {
     /// The canary's job id, once offered; none until then, and again after a refusal.
     canary: Option<String>,
     last_offer: u64,
-    /// The refusal of the last canary: the next one is offered when the runner's battery differs from what it was, or
-    /// after [`health::CANARY_HOLD_S`], never every 2 seconds (a runner on battery refuses each one for the same reason).
+    /// The refusal of the last canary: the next one is offered when the runner's battery differs from what it was, and
+    /// at no other time (a runner on battery refuses each one for the same reason; the fact changing is the event).
     refused: Option<Refused>,
     facts: Facts,
 }
 
-/// A canary's refusal: what the runner had told of its battery then, and when.
+/// A canary's refusal: what the runner had told of its battery then.
 struct Refused {
     on_battery: Option<bool>,
-    at: u64,
 }
 
 impl Check {
@@ -799,7 +800,7 @@ impl Check {
             && self
                 .refused
                 .as_ref()
-                .is_none_or(|r| r.on_battery != on_battery || now >= r.at + health::CANARY_HOLD_S)
+                .is_none_or(|r| r.on_battery != on_battery)
     }
 }
 

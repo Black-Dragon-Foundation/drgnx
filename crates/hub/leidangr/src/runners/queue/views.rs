@@ -662,6 +662,10 @@ impl Queue {
         {
             self.send_rules(st);
         }
+        // jobs on again is an event of this runner's health: it was not checked while they were off
+        if p.jobs == Some(true) {
+            self.check_now_in(st, LOCAL);
+        }
         runstav::methods::runners::Switches {
             battery_ok,
             jobs: self.local.jobs_on(),
