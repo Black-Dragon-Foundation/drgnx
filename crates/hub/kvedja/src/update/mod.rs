@@ -5,6 +5,7 @@
 //! so the steps are tested with the install and the store files real and the processes played. The user starts the
 //! command; the hub, its timers and its start never ask (design §6.5).
 
+pub mod busy;
 pub mod clean;
 pub mod editor;
 pub mod host;
@@ -235,6 +236,15 @@ pub trait Host {
     /// the store files' one writer meanwhile, so no `ensure` starts a hub between the backup, the apply, the swap and a
     /// restore. [`Host::apply`] passes the held lock to the build's `store apply`.
     fn hold_lock(&self, b: &saman::Blocking) -> villa::Result<()>;
+    /// Wait until the hub is idle: no session in a turn, no job that has not ended (`status.busy`). The wait is on the hub's
+    /// events ([`busy`]), and WAIT is its one deadline. `Err` holds what the hub was still busy with when WAIT was used up.
+    /// TOLD hears the busy set once, when it is first not empty. No hub is idle.
+    fn wait_idle(
+        &self,
+        b: &saman::Blocking,
+        wait: Duration,
+        told: &mut dyn FnMut(&[String]),
+    ) -> Result<(), Vec<String>>;
     /// Ask the hub to stop and wait until it serves no more.
     fn stop(&self, b: &saman::Blocking) -> villa::Result<()>;
     /// `ratatoskr ensure` through the stable path.
@@ -267,8 +277,6 @@ pub trait Host {
     fn interrupted(&self, at: Step) -> bool;
 }
 
-/// How often the idle wait looks at the hub.
-const IDLE_LOOK: Duration = Duration::from_secs(2);
 /// How long the hub's lock may stay held after `stop` answered.
 const LOCK_WAIT: Duration = Duration::from_secs(60);
 /// How often the lock is looked at.
@@ -753,40 +761,28 @@ fn build_ok(c: &Checked, id: &str) -> bool {
         .is_none_or(|b| id.ends_with(&format!("-{b}")))
 }
 
-/// Wait until no session is in a turn, at most WAIT of the update's own pauses. Some(end) when the wait ran out.
+/// Wait until the hub is idle (no session in a turn, no job that has not ended), at most WAIT ([`Host::wait_idle`]: on
+/// the hub's events). Some(end) when the wait ran out.
 fn wait_idle(b: &saman::Blocking, host: &dyn Host, wait: Duration) -> Option<UpdateEnd> {
-    let mut waited = Duration::ZERO;
-    let mut told = false;
-    loop {
-        // no hub, or none in a turn: nothing to wait for
-        let hub = host.hub(b)?;
-        if hub.busy.is_empty() {
-            return None;
-        }
-        if waited >= wait {
-            return Some(refused(
-                Step::WaitIdle,
-                4,
-                format!(
-                    "the hub is not idle after {} min; busy: {}; nothing changed",
-                    wait.as_secs() / 60,
-                    hub.busy.join(", ")
-                ),
-            ));
-        }
-        if !told {
-            told = true;
-            host.say(&format!(
-                "  waiting for {} running turn(s) to finish (up to {} min)",
-                hub.busy.len(),
-                wait.as_secs() / 60
-            ));
-        }
-        host.pause(IDLE_LOOK);
-        waited += IDLE_LOOK;
-        if host.interrupted(Step::WaitIdle) {
-            return Some(refused(Step::WaitIdle, 130, "interrupted; nothing changed"));
-        }
+    let mut say = |busy: &[String]| {
+        host.say(&format!(
+            "  waiting for {} running turn(s) or job(s) to finish (up to {} min): {}",
+            busy.len(),
+            wait.as_secs() / 60,
+            busy.join(", ")
+        ));
+    };
+    match host.wait_idle(b, wait, &mut say) {
+        Ok(()) => None,
+        Err(busy) => Some(refused(
+            Step::WaitIdle,
+            4,
+            format!(
+                "the hub is not idle after {} min; busy: {}; nothing changed",
+                wait.as_secs() / 60,
+                busy.join(", ")
+            ),
+        )),
     }
 }
 

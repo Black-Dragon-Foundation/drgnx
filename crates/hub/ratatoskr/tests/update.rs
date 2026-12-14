@@ -342,6 +342,26 @@ impl Host for Fake {
         Ok(())
     }
 
+    fn wait_idle(
+        &self,
+        _b: &saman::Blocking,
+        _wait: Duration,
+        told: &mut dyn FnMut(&[String]),
+    ) -> Result<(), Vec<String>> {
+        // the played hub is busy with two sessions for as many events as `busy_looks` says: `u32::MAX` is a hub that never
+        // goes idle (the deadline of `--wait` passes), any other number ends at an event, with no time passing
+        if !self.running.get() || self.busy_looks.get() == 0 {
+            return Ok(());
+        }
+        let busy = vec!["s1".to_string(), "s2".to_string()];
+        told(&busy);
+        if self.busy_looks.get() == u32::MAX {
+            return Err(busy);
+        }
+        self.busy_looks.set(0);
+        Ok(())
+    }
+
     fn stop(&self, _b: &saman::Blocking) -> villa::Result<()> {
         self.note("stop");
         self.running.set(false);
@@ -536,10 +556,35 @@ fn not_idle_within_wait_exits_4_and_names_the_busy_sessions() {
             }
             other => panic!("{other:?}"),
         }
-        assert!(fake.paused.get() >= Duration::from_secs(10), "it waited");
+        assert!(
+            fake.said().contains("waiting for 2 running"),
+            "{}",
+            fake.said()
+        );
         assert!(fake.running.get());
         assert_eq!(look(b2, &file), (Some(1), 1));
         assert_eq!(fake.layout.current_id(b2), None);
+    })
+    .unwrap();
+}
+
+// [D] pure: a hub that is busy and then idle lets the update go on, the wait ending on the event and not on a deadline
+#[test]
+fn a_busy_hub_that_goes_idle_lets_the_update_go_on() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        fake.busy_looks.set(3);
+        let b = build(b2, d.path(), "c1");
+        let end = fake.update(b2, &fake.from(&b));
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        assert!(
+            fake.said()
+                .contains("waiting for 2 running turn(s) or job(s)"),
+            "{}",
+            fake.said()
+        );
+        assert_eq!(fake.current_commit(b2), "c1");
     })
     .unwrap();
 }
