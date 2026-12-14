@@ -198,7 +198,7 @@ mod tests {
             let mut child = command(b, "true", &[]);
             let wait = Wait::new(child.id()).unwrap();
             // the command ends by itself; the wait takes the pidfd's word, not the bound
-            let woke = wait.until(b, Duration::from_secs(60));
+            let woke = wait.until(b, Duration::from_secs(5));
             assert_eq!(
                 woke,
                 Woke {
@@ -232,7 +232,7 @@ mod tests {
             // a new file in the folder (the kill reason is moved in, whole)
             eitri::replace_file(b, std::path::Path::new(&d.path().join("kill_reason")), b"x")
                 .unwrap();
-            let woke = wait.until(b, Duration::from_secs(60));
+            let woke = wait.until(b, Duration::from_secs(5));
             assert_eq!(
                 woke,
                 Woke {
@@ -245,7 +245,7 @@ mod tests {
             let mut f = eitri::open_append(b, &events, None).unwrap();
             io::Write::write_all(&mut f, b"oom_kill 1\n").unwrap();
             drop(f);
-            let woke = wait.until(b, Duration::from_secs(60));
+            let woke = wait.until(b, Duration::from_secs(5));
             assert!(woke.changed && !woke.exit, "{woke:?}");
             drop(long.kill());
             drop(long.wait());

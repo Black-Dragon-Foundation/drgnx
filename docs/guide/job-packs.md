@@ -43,7 +43,9 @@ refused with this advice. To run only some rows (a requeue after a lost machine)
 (one argv item per row: `{name}` is the row's whole name; with the `junit` parser a row is `classname::name`, and `{class}`
 is the `classname` the report gave it (nextest's binary id) and `{test}` the testcase name, never a split of the row's name;
 a row with no reported class has an empty `{class}` and the whole name as `{test}`;
-the tool's own exact-match flag goes in the stage's `run` before the argv item `{rows}`). The old `libtest-exact` and `nextest` dialects are refused the same way.
+the tool's own exact-match flag goes in the stage's `run` before the argv item `{rows}`). An `args:` select only fills
+`{rows}` in the command, so it works with any parser, `exit` too (`STAGE=A,B` runs the command with `A` and `B` as its
+rows); a stage with the `exit` parser and no `select` takes no rows. The old `libtest-exact` and `nextest` dialects are refused the same way.
 
 A stage may also say `progress = "nextest"`. While the stage runs, the runner reads its output as cargo-nextest prints it,
 and the hub shows how far the tests are (`jobs` shows `120/400 tests`; `jobs why` lists the tests that run slow, and the

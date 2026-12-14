@@ -179,10 +179,10 @@ fn a_runners_returned_data_is_put_back_before_its_job_ends() {
             let (entered_tx, entered_rx) = std::sync::mpsc::channel::<String>();
             let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
             let go_rx = std::sync::Mutex::new(go_rx);
-            q.on_returned(Arc::new(move |_b, j, _back| {
+            q.on_returned(Arc::new(move |b, j, _back| {
                 entered_tx.send(j.id.clone()).unwrap();
                 // held until the test has looked at the store
-                saman::lock(&go_rx).recv_timeout(bound).unwrap();
+                saman::recv_timeout(b, &saman::lock(&go_rx), bound).unwrap();
             }));
             let mut outs = q.take_out().expect("the queue's output");
             let mut out = frame(
@@ -194,8 +194,7 @@ fn a_runners_returned_data_is_put_back_before_its_job_ends() {
                 },
                 102,
             );
-            let id = entered_rx
-                .recv_timeout(bound)
+            let id = saman::recv_timeout(b, &entered_rx, bound)
                 .expect("the returned data was handed to the hook");
             assert_eq!(id, "w1");
             let job = stored(&q, "w1").await;

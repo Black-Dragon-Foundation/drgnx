@@ -1173,6 +1173,22 @@ impl Runner {
                     ed.broadcast("runners/check-ended", json!(e));
                 }
             }));
+            // what a runner returned is put back before its job's end is decided (the queue's file thread runs this): a
+            // reader that sees the job ended sees its patch applied and its outputs unpacked
+            let weak = Arc::downgrade(&inner);
+            inner.queue.on_returned(Arc::new(move |b, job, back| {
+                if let Some(i) = weak.upgrade() {
+                    let session = Inner::meta_from(job).and_then(|m| m.session);
+                    Inner::put_back(
+                        b,
+                        &i.dir(&job.id),
+                        i.hooks.history.as_deref(),
+                        &job.id,
+                        session,
+                        &back,
+                    );
+                }
+            }));
             annall::done(
                 self.live
                     .jobs

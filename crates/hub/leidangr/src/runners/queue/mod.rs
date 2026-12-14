@@ -840,11 +840,14 @@ pub fn attempt_spec(spec: &JobSpec, suite: Option<&Suite>, rows: Option<&Rows>) 
     out
 }
 
-/// Whether a job's suite supports row selection: a parser that reads rows, a dialect that renders the selection, listed
-/// rows, and a command with [`ROWS`] as one item.
+/// Whether a job's suite supports row selection: a dialect that renders the selection, listed rows, and a command with
+/// [`ROWS`] as one item; and either a parser that reads rows, or an `args:` dialect, which only fills [`ROWS`] in the
+/// command whatever the parser (a stage with the `exit` parser and no `select` takes no rows).
 pub fn selects_rows(spec: &JobSpec, suite: Option<&Suite>) -> bool {
     suite.is_some_and(|s| {
-        !matches!(s.parser.as_str(), "" | "exit")
+        let reads_rows = !matches!(s.parser.as_str(), "" | "exit");
+        let fills_args = s.dialect.as_deref().is_some_and(|d| d.starts_with("args:"));
+        (reads_rows || fills_args)
             && s.dialect.is_some()
             && !s.listed.is_empty()
             && spec.command.iter().any(|a| a == ROWS)
