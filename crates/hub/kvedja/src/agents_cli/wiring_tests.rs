@@ -230,3 +230,137 @@ fn a_session_start_gets_the_brief_and_a_prompt_gets_a_recall() {
     })
     .unwrap();
 }
+
+// [D] files in a temp dir: the setup writes the install's stable path, never the path of the version that runs it
+// (`ratatoskr update` deletes old versions), and `--check` calls an entry with a version's path out of date.
+#[test]
+fn setup_writes_the_stable_path_and_check_calls_a_versioned_one_out_of_date() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let data = dir.path().join("data");
+        eitri::fs::create_dir_all(b, &home).unwrap();
+        let env = Env::new(
+            &[
+                (stig::HOME_VAR, home.to_str().unwrap()),
+                ("DRGNX_DATA_DIR", data.to_str().unwrap()),
+            ],
+            1000,
+        );
+        let stable = crate::update::links::layout_of(&env).stable();
+        let versioned = data.join("versions/abc-1/bin/ratatoskr");
+        let servers = home.join(".claude.json");
+        let old = json!({"mcpServers": {"drgnx": {"command": versioned,
+            "args": ["mcp-bridge", "--outside", "--kind", "claude"]}}});
+        eitri::fs::write(b, &servers, old.to_string()).unwrap();
+        let check = SetupOpts {
+            check: true,
+            ..SetupOpts::default()
+        };
+        let write = SetupOpts {
+            yes: true,
+            ..SetupOpts::default()
+        };
+        assert_eq!(
+            run_setup(b, &env, Kind::Claude, None, check),
+            1,
+            "an entry with a version's path is out of date"
+        );
+        assert_eq!(run_setup(b, &env, Kind::Claude, None, write), 0);
+        let written: Value =
+            serde_json::from_str(&eitri::fs::read_to_string(b, &servers).unwrap()).unwrap();
+        assert_eq!(written["mcpServers"]["drgnx"]["command"], json!(stable));
+        let settings = eitri::fs::read_to_string(b, home.join(".claude/settings.json")).unwrap();
+        let versions = data.join("versions").display().to_string();
+        assert!(!settings.contains(&versions), "{settings}");
+        assert!(
+            settings.contains(&format!("{} agents hook", stable.display())),
+            "{settings}"
+        );
+        assert_eq!(
+            run_setup(b, &env, Kind::Claude, None, check),
+            0,
+            "the written kit is current"
+        );
+    })
+    .unwrap();
+}
+
+// [D] files in a temp dir: `agents setup --tier T` writes tier T on the entry (a new one, or over the user's own), a
+// run without the flag keeps it, and `--check --tier T` calls an entry with another tier out of date.
+#[test]
+fn the_tier_flag_writes_the_tier_and_a_run_without_it_keeps_it() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        eitri::fs::create_dir_all(b, &home).unwrap();
+        let env = Env::new(
+            &[
+                (stig::HOME_VAR, home.to_str().unwrap()),
+                ("DRGNX_DATA_DIR", dir.path().join("data").to_str().unwrap()),
+            ],
+            1000,
+        );
+        let servers = home.join(".claude.json");
+        let args = || -> Value {
+            let v: Value =
+                serde_json::from_str(&eitri::fs::read_to_string(b, &servers).unwrap()).unwrap();
+            v["mcpServers"]["drgnx"]["args"].clone()
+        };
+        let with = |tier: Option<ToolTier>, check: bool| SetupOpts {
+            check,
+            yes: true,
+            tier,
+            ..SetupOpts::default()
+        };
+        let base = ["mcp-bridge", "--outside", "--kind", "claude"];
+        assert_eq!(
+            run_setup(
+                b,
+                &env,
+                Kind::Claude,
+                None,
+                with(Some(ToolTier::Full), false)
+            ),
+            0
+        );
+        assert_eq!(
+            args(),
+            json!([base[0], base[1], base[2], base[3], "--tier", "full"])
+        );
+        // no flag: the tier on the entry stays, and the kit is current
+        assert_eq!(run_setup(b, &env, Kind::Claude, None, with(None, true)), 0);
+        assert_eq!(run_setup(b, &env, Kind::Claude, None, with(None, false)), 0);
+        assert_eq!(
+            args(),
+            json!([base[0], base[1], base[2], base[3], "--tier", "full"])
+        );
+        // the flag over the user's tier
+        assert_eq!(
+            run_setup(
+                b,
+                &env,
+                Kind::Claude,
+                None,
+                with(Some(ToolTier::Core), true)
+            ),
+            1,
+            "another tier is out of date"
+        );
+        assert_eq!(
+            run_setup(
+                b,
+                &env,
+                Kind::Claude,
+                None,
+                with(Some(ToolTier::Core), false)
+            ),
+            0
+        );
+        assert_eq!(
+            args(),
+            json!([base[0], base[1], base[2], base[3], "--tier", "core"])
+        );
+    })
+    .unwrap();
+}
