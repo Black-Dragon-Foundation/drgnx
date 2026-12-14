@@ -305,7 +305,8 @@ pub(crate) async fn green(
             .iter()
             .find(|pl| &pl.stage == stage)
             .ok_or_else(|| no_answer(format!("the stage `{stage}` is not planned")))?;
-        // the job store's passes, by the stage's one identity: no unit list kept at this tree is no answer
+        // the job store's passes, by the stage's one identity: no unit list kept at this tree (no gate run listed it)
+        // is the stage missing whole, so `--run` submits it
         let missing = q
             .green_missing(
                 &pl.job.stage_id,
@@ -315,12 +316,7 @@ pub(crate) async fn green(
                 *max_age,
             )
             .await
-            .map_err(villa_err)?
-            .ok_or_else(|| {
-                no_answer(format!(
-                    "the units of `{stage}` at this tree are not known: run the check"
-                ))
-            })?;
+            .map_err(villa_err)?;
         answers.push((stage.clone(), missing));
     }
     let g = crate::runners::green::missing_of(answers);
