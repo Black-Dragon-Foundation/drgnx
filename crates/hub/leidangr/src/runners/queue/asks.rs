@@ -717,6 +717,13 @@ impl Queue {
             .collect()
     }
 
+    /// What a restart of the hub would cut short, one `job:ID` for each job of the job store that has not ended (queued, held
+    /// or running): the hub's `status` says it, and `ratatoskr update` waits until it is empty. Read from the store at the
+    /// call, never kept.
+    pub async fn busy(&self) -> villa::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     /// Every job the job store holds (LIVE: only those that have not ended).
     pub async fn jobs(&self, live: bool) -> villa::Result<Vec<QJob>> {
         self.ask_owner(move |_, q, st| q.jobs_in(st, live)).await

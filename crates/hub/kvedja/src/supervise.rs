@@ -805,6 +805,22 @@ fn ending(
     }
 }
 
+/// The variable that `update` sets in the `ensure` it runs itself: the update's own pid. An `ensure` that finds the update
+/// lock held by that pid is the update's, and does not wait for it.
+pub const UPDATE_PID_VAR: &str = "RATATOSKR_UPDATE_PID";
+
+/// Wait until DEADLINE for the update lock to be free, looking with LOOK (the lock's holder), calling PAUSE between looks.
+/// OWN is the pid of the update this `ensure` belongs to (none: a client's own `ensure`). `Err` holds the pid of the update
+/// that still ran at the deadline.
+fn wait_update(
+    _look: &mut dyn FnMut() -> io::Result<Holder>,
+    _own: Option<u32>,
+    _deadline: stund::real::Instant,
+    _pause: impl FnMut(),
+) -> Result<(), Option<u32>> {
+    Ok(())
+}
+
 /// Wait up to WITHIN for the Lisp lock directory at PATH to be gone: `Elapsed` when the time came first.
 fn wait_gone(b: &saman::Blocking, path: &Path, within: Duration) -> Result<(), stund::Elapsed> {
     let deadline = clock::real_now() + within;
@@ -1568,6 +1584,90 @@ mod tests {
             assert_eq!(
                 choose(b, &env(&[("RATATOSKR_SUPERVISOR", "none")])),
                 Mode::SelfDetach(None)
+            );
+        })
+        .unwrap();
+    }
+
+    /// The update's lock, as a client looks at it (the update lock file holds the same text as the hub's lock).
+    fn update_holds(pid: u32) -> io::Result<Holder> {
+        Ok(Holder::Ratatoskr {
+            pid: Some(pid),
+            start: Some(1),
+            stopping: false,
+        })
+    }
+
+    // [D] pure (the update race of 2026-12-14: a client that lost its hub between the update's stop and its start ran its
+    // own `ensure` and started the old build): an `ensure` that finds the update lock held waits for its release, by
+    // looking again, and starts nothing before
+    #[test]
+    fn an_ensure_waits_for_a_running_update_to_end() {
+        let mut pauses = 0;
+        let r = wait_update(
+            &mut looks(vec![update_holds(9), update_holds(9), Ok(Holder::Nobody)]),
+            None,
+            later(),
+            || pauses += 1,
+        );
+        assert_eq!(r, Ok(()));
+        assert_eq!(pauses, 2, "it looked until the update had ended");
+    }
+
+    // [D] pure: an update that does not end in the time of the `ensure` is named, by its pid; no hub starts under it
+    #[test]
+    fn an_update_that_does_not_end_in_time_is_named() {
+        let r = wait_update(
+            &mut looks(vec![update_holds(9)]),
+            None,
+            stund::real::instant(),
+            || {},
+        );
+        assert_eq!(r, Err(Some(9)));
+    }
+
+    // [D] pure: the `ensure` that the update runs itself (it says its pid) never waits for the update, and a lock that does
+    // not read is no update known
+    #[test]
+    fn the_update_own_ensure_and_an_unreadable_lock_do_not_wait() {
+        let mut pauses = 0;
+        let own = wait_update(
+            &mut looks(vec![update_holds(9)]),
+            Some(9),
+            stund::real::instant(),
+            || pauses += 1,
+        );
+        assert_eq!(own, Ok(()));
+        let unread = wait_update(
+            &mut looks(vec![Err(io::Error::from(io::ErrorKind::PermissionDenied))]),
+            None,
+            stund::real::instant(),
+            || pauses += 1,
+        );
+        assert_eq!(unread, Ok(()));
+        assert_eq!(pauses, 0);
+    }
+
+    // [D] pure (the same race): the hub that `ensure` starts runs the install's stable path, never the version folder of
+    // the client that asked (a bridge or a `jobs check` started from `versions/ID/bin/ratatoskr`): after a swap that folder
+    // is another build than `current`
+    #[test]
+    fn a_hub_is_started_at_the_stable_path_whatever_binary_asked() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path().join("data");
+            let e = env(&[("DRGNX_DATA_DIR", data.to_str().unwrap())]);
+            let stable = paths::data_dir(&e).join("bin").join("ratatoskr");
+            let client = paths::data_dir(&e).join("versions/old/bin/ratatoskr");
+            // no install: the binary that runs is the one that starts
+            assert_eq!(unit_exe(b, &e, &client), client);
+            eitri::fs::create_dir_all(b, stable.parent().unwrap()).unwrap();
+            eitri::fs::write(b, &stable, "hub").unwrap();
+            assert_eq!(unit_exe(b, &e, &client), stable);
+            // a development build beside an install starts the install's hub too: one hub per data folder, one binary
+            assert_eq!(
+                unit_exe(b, &e, Path::new("/work/target/debug/ratatoskr")),
+                stable
             );
         })
         .unwrap();
