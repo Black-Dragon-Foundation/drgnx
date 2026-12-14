@@ -922,10 +922,8 @@ pub(crate) fn run_setup(
     let Some(home) = env.home().filter(|h| h.starts_with('/')) else {
         return fail(&"HOME is not set to an absolute folder");
     };
-    let bin = match std::env::current_exe() {
-        Ok(b) => b,
-        Err(e) => return fail(&e),
-    };
+    // the install's stable path, never the running version's (`update` deletes old versions)
+    let bin = crate::update::links::layout_of(env).stable();
     let (scope, code) = match project {
         None => (Scope::User, Vec::new()),
         Some(p) => {

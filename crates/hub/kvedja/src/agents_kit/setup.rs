@@ -21,6 +21,7 @@
 
 use std::path::{Path, PathBuf};
 
+use runstav::methods::mcp::ToolTier;
 use serde_json::{Map, Value, json};
 
 use super::hook::Served;
@@ -140,6 +141,26 @@ fn sh(word: &str) -> String {
     }
 }
 
+/// The tier as the bridge's `--tier` takes it (`core`, `process`, `full`).
+fn tier_word(t: ToolTier) -> Option<String> {
+    serde_json::to_value(t)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+}
+
+/// The tier the user set on the server entry E: the word after `--tier` in its arguments (`args` for Claude and Zed,
+/// `command` for opencode). None when the entry has no `--tier`, or names a tier the bridge does not know.
+fn tier_of(e: &Value) -> Option<ToolTier> {
+    let words: Vec<&str> = ["args", "command"]
+        .iter()
+        .filter_map(|k| e.get(*k).and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let at = words.iter().position(|w| *w == "--tier")?;
+    serde_json::from_value(json!(words.get(at + 1)?)).ok()
+}
+
 /// One hook entry of Claude's settings: the agent's event, the tool matcher if any, and the command.
 type HookEntry = (&'static str, Option<&'static str>, String);
 
@@ -180,22 +201,29 @@ impl Setup {
     }
 
     /// The servers: name, then its arguments to the binary. One server, `drgnx`: the outside bridge, whose `code`,
-    /// `work`, `memory` and the other tools answer for the folder the agent works in.
-    fn server_list(&self) -> Vec<(String, Vec<String>)> {
-        vec![(
-            SERVER.to_owned(),
-            ["mcp-bridge", "--outside", "--kind", self.kind.name()]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-        )]
+    /// `work`, `memory` and the other tools answer for the folder the agent works in. TIER is the one the entry
+    /// already has (`--tier`); none: the bridge's default.
+    fn server_list(&self, tier: Option<ToolTier>) -> Vec<(String, Vec<String>)> {
+        let mut args: Vec<String> = ["mcp-bridge", "--outside", "--kind", self.kind.name()]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        if let Some(word) = tier.and_then(tier_word) {
+            args.extend(["--tier".to_owned(), word]);
+        }
+        vec![(SERVER.to_owned(), args)]
     }
 
+    /// What the setup writes when the servers file holds no tier of the user's.
     fn wanted(&self) -> Wanted {
+        self.wanted_with(None)
+    }
+
+    fn wanted_with(&self, tier: Option<ToolTier>) -> Wanted {
         let bin = self.bin.display().to_string();
         let base = self.project().map(Path::to_path_buf);
         let servers_of = |shape: fn(&str, Vec<String>) -> Value| {
-            self.server_list()
+            self.server_list(tier)
                 .into_iter()
                 .map(|(n, args)| (n, shape(&bin, args)))
                 .collect::<Vec<_>>()
@@ -591,10 +619,16 @@ fn change(p: &Path, old: Option<&str>, new: Option<String>, what: Vec<String>) -
 
 /// The changes a setup makes: none when everything is in place and current.
 pub fn plan(b2: &saman::Blocking, s: &Setup) -> villa::Result<Vec<Change>> {
-    let w = s.wanted();
     let mut out = Vec::new();
     // every file is read before any change is planned: one that does not read stops the setup
-    let (old, mut m) = read_json(b2, &w.servers_file)?;
+    let first = s.wanted();
+    let (old, mut m) = read_json(b2, &first.servers_file)?;
+    // the tier the user set on drgnx's entry is theirs: a rewrite keeps it
+    let kept = m
+        .get(first.servers_key)
+        .and_then(|v| v.get(SERVER))
+        .and_then(tier_of);
+    let w = s.wanted_with(kept);
     let hook = match &w.hook {
         Some((p, _)) => Some(read_json(b2, p)?),
         None => None,

@@ -84,9 +84,7 @@ pub fn run(b: &saman::Blocking, env: &Env, c: SetupsCommand) -> i32 {
     let Some(home) = env.home().filter(|h| h.starts_with('/')) else {
         return fail("HOME is not set to an absolute folder");
     };
-    let Ok(bin) = std::env::current_exe() else {
-        return fail("the program's own path is not known");
-    };
+    let bin = crate::update::links::layout_of(env).stable();
     let scope = match &c.project {
         Some(p) => Scope::Project(crate::agents_cli::absolute(b, p)),
         None => Scope::User,

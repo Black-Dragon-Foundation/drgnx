@@ -617,15 +617,21 @@ fn a_rewrite_keeps_the_tier_the_user_set_on_the_entry() {
             let p = place(b);
             let s = project(&p, kind, BIN);
             // the entry as the setup writes it, from the old binary, with the user's tier added
-            let args = |tier: Option<&str>| {
-                let mut a = vec!["mcp-bridge", "--outside", "--kind", kind.name()];
-                a.extend(tier.into_iter().flat_map(|t| ["--tier", t]));
+            let args = |tier: Option<&str>| -> Vec<String> {
+                let mut a: Vec<String> = ["mcp-bridge", "--outside", "--kind", kind.name()]
+                    .map(str::to_owned)
+                    .into();
+                a.extend(
+                    tier.into_iter()
+                        .flat_map(|t| ["--tier", t])
+                        .map(str::to_owned),
+                );
                 a
             };
             let entry = |bin: &str, tier: Option<&str>| match kind {
                 Kind::Claude => json!({"command": bin, "args": args(tier)}),
                 Kind::Opencode => {
-                    let mut c = vec![bin];
+                    let mut c = vec![bin.to_owned()];
                     c.extend(args(tier));
                     json!({"type": "local", "command": c, "enabled": true})
                 }

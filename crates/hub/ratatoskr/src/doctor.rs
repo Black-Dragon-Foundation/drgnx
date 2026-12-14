@@ -250,7 +250,7 @@ pub fn report(
             b,
             Path::new(env.home().unwrap_or("/")),
             std::env::current_dir().ok().as_deref(),
-            binary,
+            &crate::update::links::layout_of(env).stable(),
         ),
     });
     if let Some(r) = running {
