@@ -808,8 +808,8 @@ mod tests {
             urdr::meta(&rusqlite_like(&file), "schema")
                 .unwrap()
                 .as_deref(),
-            Some("13"),
-            "runtime.db is at step 13"
+            Some("14"),
+            "runtime.db is at step 14"
         );
         // step 11 ran on the file's own tables, then step 12 moved them: the rows are in jobs.db
         let c = rusqlite_like(&dir.path().join("jobs.db"));
@@ -884,7 +884,7 @@ mod tests {
             let runtime = rusqlite_like(&file);
             assert_eq!(
                 urdr::meta(&runtime, "schema").unwrap().as_deref(),
-                Some("13")
+                Some("14")
             );
             for moved in crate::jobs_db::MOVED {
                 assert!(

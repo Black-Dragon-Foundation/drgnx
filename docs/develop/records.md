@@ -442,7 +442,7 @@ and a `run` that is not a run record is refused (`no such run`).
 `stage_gates` on the task keeps each gate met and the run that met it. Only the hub writes a gate (`Refused::NotOwner`
 for an agent). `lifecycle::stage` is the one writer of `data.stage`; `lifecycle::finding` is the one writer of a
 `review_finding`. The loop tools (`work op=next`, `dispatch`, `work op=impl_report`, `work op=finding`, `work op=review_done`,
-`ruling_add`) record the loop and move the stage only through them: a dispatch needs a model tier and the right round
+`work op=ruling`) record the loop and move the stage only through them: a dispatch needs a model tier and the right round
 (rounds four and five go to a fresh session, one tier up); a sixth round needs a ruling; two dispatched tasks of one wave
 may not own a path in common (`data.owned`, `data.wave`, set at import); a `Done` report with no green run is refused.
 A `review_package` is built from the hub's runs and the test-file edits made after the red run, never from the

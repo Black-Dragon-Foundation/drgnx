@@ -151,7 +151,7 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
 ## Two settings worth knowing
 
 - **`work.loop-records-need-manager`** (default `false`): when it is on, only a manager writes the loop's records
-  (`dispatch`, `ruling_add`); a worker's call is refused. It is yours only: a repository cannot set it.
+  (`dispatch`, `work op=ruling`); a worker's call is refused. It is yours only: a repository cannot set it.
 
 - **`work.only-user-closes`** (default `false`): when it is on, an agent's `done` on a task is only a proposal; you
   close it. Set it for every project at the `user` level, or for one project in its project-local file (a project's

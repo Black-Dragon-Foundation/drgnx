@@ -385,7 +385,8 @@ fn the_files_tool_ranks_names_without_a_view() {
 #[test]
 fn search_files_is_an_mcp_method() {
     assert!(mcp_may_call("search/files"));
-    assert_eq!(MCP_METHODS.len(), 15, "{MCP_METHODS:?}");
+    // 15 search methods, and `search/read` of the `code` tool
+    assert_eq!(MCP_METHODS.len(), 16, "{MCP_METHODS:?}");
 }
 
 /// [Doc A §5] `files` answers for the pinned root or a worktree that `git worktree list` names for it: any other path
@@ -599,7 +600,7 @@ fn an_outline_entry_a_usage_and_a_ranked_hit_end_with_their_handles() {
     let b = Rec::new(vec![("search/usages", usages)]);
     let t = text(run_code(
         &b,
-        "usages",
+        "find_usages",
         json!({"name": "make_widget"}),
         true,
         None,

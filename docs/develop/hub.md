@@ -916,8 +916,8 @@ socket never serves these methods, and the registry lists the main socket's meth
 | `stacks` | control method | `{}` | `{path: string}` | Ask for one dump of the hub's threads and beats. Answers at once with the path the dump will have. |
 | `status` | control method | `{}` | `{pid: integer, uptime_ms: integer, build: string, beats: Beat[], runners_queue: integer, sessions: integer, fds: integer, fd_limit: integer}` | What the owners publish: pid, uptime, build, each beat's age, label and state, the queue length, the session count, the open fds and the fd limit. |
 | `stop` | control method | `{}` | `{stopping: true}` | Stop the hub (exit 0). When the normal stop does not end within 10 s, the forced end runs. |
-| `hub op=stacks` | MCP tool (bridge) | `{}` | `text: the path and the dump` | Ask the hub for one dump of its threads and beats; answers the path and, when the file is written within 5 s, its text. Read-only. |
-| `hub op=status` | MCP tool (bridge) | `{}` | `text: the status as JSON` | The control plane's status (each beat's age, label and state; the queue, the sessions, the fds). Answers while the hub is stalled. Read-only. |
+| `hub_stacks` | MCP tool (bridge) | `{}` | `text: the path and the dump` | Ask the hub for one dump of its threads and beats; answers the path and, when the file is written within 5 s, its text. Read-only. |
+| `hub_status` | MCP tool (bridge) | `{}` | `text: the status as JSON` | The control plane's status (each beat's age, label and state; the queue, the sessions, the fds). Answers while the hub is stalled. Read-only. |
 <!-- hub-control:end -->
 
 **Beats.** Each owner (the accept loop, the runners queue, the control thread, two canary tasks on the runtime's
