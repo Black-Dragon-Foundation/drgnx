@@ -200,6 +200,38 @@ mem = [2048, 13370]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# Every crate's errors in one fast round, for work in the middle of a move: `cargo check --keep-going`, as
+# `drgnx-check.sh`'s `check` stage runs it. Never a gate, and its pass says nothing the clippy stage does not.
+[[stage]]
+name = "check"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+run = ["cargo", "check", "--locked", "-j", "{jobs}", "--keep-going", "--workspace", "--all-targets", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--message-format", "short"]
+parser = "exit"
+caches = ["sccache"]
+mem = [2048, 4484]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# Clippy over each workspace of its own below crates/ (a Cargo.toml with a `[workspace]` table: hrista, the fuzz
+# targets), as `drgnx-check.sh`'s `workspaces` stage runs it. Their crates come from `deps-cargo` too, so the stage has
+# no network.
+[[stage]]
+name = "workspaces"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+run = ["bash", "-c", 'rc=0; for m in $(grep -l "^\[workspace\]$" $(find crates -name Cargo.toml -not -path "*/target/*") | sort); do echo "== $m"; cargo clippy -j {jobs} --offline --manifest-path "$m" --all-targets --keep-going -- -D warnings || rc=1; done; exit $rc']
+parser = "exit"
+caches = ["sccache"]
+mem = [2048, 4484]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never" }
+
 [[stage]]
 name = "nextest"
 toolchain = "ci-rust"
@@ -408,8 +440,10 @@ class = "light"
 mem = [256, 2048]
 uses = [{ artifact = "workflows-tools", use = "ro" }]
 
+# The gate is `tooling/drgnx-green.sh`'s list. Its `offline` stage is ghostty-vt-sys's `builds_offline`, which the shell's
+# nextest left out and this file's `nextest` runs.
 [gate]
-stages = ["fmt", "clippy", "build", "nextest", "deny"]
+stages = ["fmt", "clippy", "build", "nextest", "conformance", "deny", "ship", "workflows"]
 max-age = { deny = "24h" }
 
 [pipelines]
