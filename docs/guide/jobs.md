@@ -204,7 +204,7 @@ ratatoskr runner graph [--around NODE] [--depth N] [--at SECONDS]   # JSON: node
 ## Green
 
 ```
-ratatoskr jobs green WORKTREE|COMMIT [--run] [--tag T]
+ratatoskr jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T]
 ratatoskr jobs records prune
 ```
 
@@ -213,7 +213,9 @@ at that tree, each within its `max-age`. It prints `MISSING stage unit` for each
 (something is missing) or 2 (it could not ask: no hub, no project file, no `[gate]`, or the tree's keys could not be
 built). A stage that was never recorded is never assumed green: if no gate check listed its units at this tree yet (a
 new tree), green prints `MISSING stage` for the whole stage and exits 1. Give a worktree. `--run` runs only the stages
-with a missing record (a cached check), the stages missing whole too. Green reads the same overlay as a check does (the `runners.jobs-overlay` setting), so it asks for the keys the
+with a missing record (a cached check), the stages missing whole too, and returns at once. `--run --wait` follows that
+check to its end (its summary in `.claude/tmp/check/TAG/`), asks again and exits with that answer: 0 when the run made
+the tree green. `--wait` needs a worktree. Green reads the same overlay as a check does (the `runners.jobs-overlay` setting), so it asks for the keys the
 check wrote; a gate's check keeps its records to the gate's `max-age` as well, so a stage green finds too old runs again
 instead of being skipped on the record green will not take. A stage with `key-paths` (conformance's groups) is asked for
 its whole-tree record, which a green full run writes along with every unit's; an edit to one group's scenarios leaves

@@ -9,8 +9,9 @@
 //! - `jobs run [--light] [--machine M] [--mem MIB] [--feature F]… --image NAME -- CMD…`: one container job.
 //! - `jobs pin add|rm ID`, `jobs pin list`; `jobs artifacts [--kind K]`.
 //! - `jobs pack show [--json] [--overlay DIR] [WORKTREE]`, `jobs pack lint FILE`: the project file, read here.
-//! - `jobs green WORKTREE|COMMIT [--run] [--tag T]`: whether every unit of the project's `[gate]` has a pass record at
-//!   that tree (`MISSING stage unit` lines); exit 0 green, 1 something missing, 2 no answer.
+//! - `jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T]`: whether every unit of the project's `[gate]` has a pass
+//!   record at that tree (`MISSING stage unit` lines); exit 0 green, 1 something missing, 2 no answer. `--wait`
+//!   follows the missing stages' check to its end and asks again.
 //! - `jobs records prune`: the pass records unused for 14 days go now.
 //! - `jobs project add PATH [--name N]`, `jobs project list`, `jobs project remove ID`: register a repository (prints
 //!   its id), list them, forget one.
@@ -1225,14 +1226,43 @@ fn decode<T: serde::de::DeserializeOwned>(v: Value) -> villa::Result<T> {
 /// OUT/TAG, and the gate is asked again. The answer's `MISSING` lines are printed; the exit is the last answer's (0
 /// green, 1 missing). An error: the gate or the check could not be asked, or the check had no result.
 fn green_wait(
-    _b: &saman::Blocking,
-    _hub: &mut dyn CheckHub,
-    _params: &Value,
-    _tag: Option<&str>,
-    _role: CheckRole,
-    _out: &Path,
+    b: &saman::Blocking,
+    hub: &mut dyn CheckHub,
+    params: &Value,
+    tag: Option<&str>,
+    role: CheckRole,
+    out: &Path,
 ) -> villa::Result<i32> {
-    Ok(0)
+    let ask = |hub: &mut dyn CheckHub| -> villa::Result<Green> {
+        let g: GreenAnswer = decode(hub.call("jobs/green", params.clone())?)?;
+        Ok(Green {
+            missing: g.missing.into_iter().map(|m| (m.stage, m.unit)).collect(),
+        })
+    };
+    let first = ask(hub)?;
+    if first.missing.is_empty() {
+        return Ok(green::exit_code(&Ok(first)));
+    }
+    let Some(worktree) = params.get("worktree").cloned() else {
+        return Err(villa::Error::invalid(
+            "--wait follows a check of a worktree: give a worktree, not a commit",
+        ));
+    };
+    let mut p = json!({"worktree": worktree, "stages": green::run_stages(&first)});
+    if let Some(t) = tag {
+        p["tag"] = json!(t);
+    }
+    if role == CheckRole::Gate {
+        p["role"] = json!("gate");
+    }
+    let started: CheckStarted = decode(hub.call("jobs/check", p)?)?;
+    say(&format!("check {} started", started.check));
+    let name = tag.map_or_else(|| started.check.clone(), str::to_string);
+    // the check's own verdict is in its summary; the gate's answer after it is what this command says
+    follow_check(b, hub, &started, &name, &out.join(&name))?;
+    let last = ask(hub)?;
+    annall::out_text(&green::lines(&last));
+    Ok(green::exit_code(&Ok(last)))
 }
 
 /// A check followed to its end: its stages' state printed as it changes, then `summary.txt` and the logs in OUT.
