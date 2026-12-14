@@ -412,6 +412,47 @@ mod tests {
     }
 
     #[test]
+    fn a_stage_word_with_a_predicate_is_one_filterset_without_a_prefix() {
+        // [D] pure: `nextest=FILTERSET` means what `cargo nextest run -E FILTERSET` means: a word that holds a predicate call
+        // (a `(`: no test or unit name has one) is one expression, whole, never split at a comma; the item the template
+        // makes of it is that text, one argv item. A list of names is split as before.
+        let t =
+            "--filterset={?expr:{expr}:?}{?class:binary_id(={class}) & :?}{?test:test(={test}):?}";
+        let d = by_name_for(&format!("args:{t}"), &BTreeMap::new()).unwrap();
+        for filterset in [
+            "test(/a|b/) & package(x)",
+            "package(leidangr) & test(=a_b)",
+            "test(/frozen_move::|local_freeze::/)",
+            "not test(~slow) | package(=a,b)",
+        ] {
+            let rows = rows_of(filterset);
+            assert_eq!(rows, v(&[&format!("expr:{filterset}")]), "{filterset}");
+            assert_eq!(
+                d.selector(&rows).unwrap(),
+                v(&[&format!("--filterset={filterset}")]),
+                "{filterset}"
+            );
+        }
+        assert_eq!(rows_of("a::b, c::d"), v(&["a::b", "c::d"]));
+        // the explicit prefix still works, and it is not doubled
+        assert_eq!(rows_of("expr:test(/a|b/)"), v(&["expr:test(/a|b/)"]));
+    }
+
+    #[test]
+    fn a_glob_is_one_name_and_nothing_else_breaks_out() {
+        // [D] pure: `conformance=GROUP/*` means the glob: `*` and `?` are no shell text here (one argv item, never read by a
+        // shell, and no expression takes a name), while a space, a `;`, a `(`, a leading `-` and `..` stay refused
+        let only = Args::new("--only={name}").unwrap();
+        assert_eq!(
+            only.selector(&v(&["runners/*", "work/a?b*"])).unwrap(),
+            v(&["--only=runners/*", "--only=work/a?b*"])
+        );
+        for bad in ["a b", "a;b", "a(b", "-x", "../*", "a/../*"] {
+            assert!(only.selector(&v(&[bad])).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn args_dialect_renders_one_item_per_unit() {
         // [D] pure
         let go = Args::new("./{dir}/...").unwrap();
