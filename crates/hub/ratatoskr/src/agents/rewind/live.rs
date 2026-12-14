@@ -274,7 +274,7 @@ fn failed_launch_leaves_the_row_resumable() {
 fn summary_without_a_message_is_refused() {
     saman::block_on_current(async move {
         let fx = Fx::open().await;
-        let sid = start(&fx, "mock-gemini").await;
+        let sid = start(&fx, "mock-agy").await;
         let seq = turn(&fx, &sid, "one").await;
         let a = row_acp(&fx, &sid).await;
         let r = rewind_conversation(hub(&fx), &fx.front, &target(&sid, seq), None).await;
@@ -478,7 +478,7 @@ fn fork_cross_provider_is_a_labelled_summary() {
             &crate::runner::user(),
             &target(&sid, seq),
             &fx.work(),
-            Some("mock-gemini"),
+            Some("mock-agy"),
             "go on".into(),
             None,
             None,

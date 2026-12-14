@@ -1,4 +1,4 @@
-//! The three CLIs' session formats, from hand-written fixtures (invented content, the documented and source-read
+//! The two CLIs' session formats, from hand-written fixtures (invented content, the documented and source-read
 //! shapes): what a file reads as, what is skipped, and that reading on from an offset gives what reading it whole does.
 
 use minni::{Provider, Reader};
@@ -14,6 +14,16 @@ fn kinds(r: &Reader) -> Vec<&str> {
 
 fn text(e: &Value) -> &str {
     e["text"].as_str().unwrap_or("")
+}
+
+/// Gemini CLI is no provider (the user, 2026-11-30: Antigravity only): its name reads as no session file's CLI.
+#[test]
+fn gemini_is_no_session_provider() {
+    assert!(Provider::from_name("gemini").is_none());
+    assert_eq!(
+        ["claude", "codex"].map(|n| Provider::from_name(n).map(Provider::name)),
+        [Some("claude"), Some("codex")]
+    );
 }
 
 const CLAUDE: &str = concat!(
@@ -104,56 +114,6 @@ fn a_line_that_is_not_json_is_skipped_and_counted() {
     assert_eq!(r.skipped().get("weird-new-kind"), Some(&1));
 }
 
-const GEMINI: &str = concat!(
-    r#"{"sessionId":"9a1b2c3d","projectHash":"ab12","startTime":"2026-11-02T09:00:00Z","lastUpdated":"2026-11-02T09:00:00Z","kind":"main","directories":["/w/pear"]}"#,
-    "\n",
-    r#"{"id":"m1","timestamp":"2026-11-02T09:00:01Z","type":"user","content":[{"text":"weigh the pears"}]}"#,
-    "\n",
-    r#"{"id":"m2","timestamp":"2026-11-02T09:00:04Z","type":"gemini","content":"Weighing.","thoughts":[{"subject":"Scale","description":"use the kitchen scale"}],"toolCalls":[{"id":"c1","name":"read_file","displayName":"ReadFile","args":{"path":"pears"},"status":"success","result":[{"functionResponse":{"response":{"output":"2 kg"}}}]}]}"#,
-    "\n",
-    r#"{"id":"m3","timestamp":"2026-11-02T09:00:09Z","type":"user","content":"no, the plums"}"#,
-    "\n",
-    r#"{"$rewindTo":"m3"}"#,
-    "\n",
-    r#"{"id":"m4","timestamp":"2026-11-02T09:00:12Z","type":"info","content":"Request cancelled."}"#,
-    "\n",
-    r#"{"$set":{"summary":"Weighing pears","lastUpdated":"2026-11-02T09:00:12Z"}}"#,
-    "\n",
-    r#"{"$patch":{"m2":{"tokens":{"input":5}}}}"#,
-    "\n",
-);
-
-#[test]
-fn a_gemini_cli_session_with_a_rewind() {
-    let r = minni::parse(Provider::Gemini, GEMINI.as_bytes());
-    assert_eq!(kinds(&r), ["user", "thought", "agent", "tool", "notice"]);
-    let e = r.entries();
-    assert_eq!(text(&e[0]), "weigh the pears");
-    assert_eq!(text(&e[1]), "Scale: use the kitchen scale");
-    assert_eq!(e[3]["title"], "ReadFile");
-    assert_eq!(e[3]["status"], "completed");
-    assert!(
-        !r.entries().iter().any(|e| text(e).contains("plums")),
-        "rewound"
-    );
-    let m = r.meta();
-    assert_eq!(m.id.as_deref(), Some("9a1b2c3d"));
-    assert_eq!(m.title.as_deref(), Some("Weighing pears"));
-    assert_eq!(m.cwd.as_deref(), Some("/w/pear"));
-    assert_eq!(m.updated.as_deref(), Some("2026-11-02T09:00:12Z"));
-    assert_eq!(m.turns, 1);
-    assert_eq!(r.skipped().get("$patch"), Some(&1));
-}
-
-#[test]
-fn an_old_gemini_json_file() {
-    let old = r#"{"sessionId":"77","startTime":"2026-10-01T08:00:00Z","lastUpdated":"2026-10-01T08:05:00Z","messages":[{"id":"a","type":"user","content":"hello"},{"id":"b","type":"gemini","content":"Hi."}]}"#;
-    let r = minni::parse_whole(Provider::Gemini, old.as_bytes());
-    assert_eq!(kinds(&r), ["user", "agent"]);
-    assert_eq!(r.meta().id.as_deref(), Some("77"));
-    assert_eq!(r.meta().title.as_deref(), Some("hello"));
-}
-
 const CODEX: &str = concat!(
     r#"{"timestamp":"2026-11-03T07:00:00Z","type":"session_meta","payload":{"id":"0199-c0de","timestamp":"2026-11-03T07:00:00Z","cwd":"/w/plum","originator":"codex_cli_rs","cli_version":"0.50.0","git":{"branch":"plums"}}}"#,
     "\n",
@@ -235,13 +195,12 @@ proptest! {
     #[test]
     fn reading_on_from_an_offset_is_reading_it_whole(at in 0usize..1000) {
         same_split(Provider::Claude, CLAUDE, at.min(CLAUDE.len()))?;
-        same_split(Provider::Gemini, GEMINI, at.min(GEMINI.len()))?;
         same_split(Provider::Codex, CODEX, at.min(CODEX.len()))?;
     }
 
     #[test]
     fn no_input_makes_it_panic(bytes in proptest::collection::vec(any::<u8>(), 0..400)) {
-        for p in [Provider::Claude, Provider::Gemini, Provider::Codex] {
+        for p in [Provider::Claude, Provider::Codex] {
             let _ = minni::parse(p, &bytes);
             let _ = minni::parse_whole(p, &bytes);
         }
@@ -266,7 +225,7 @@ fn types_skipped_on_purpose_are_not_unknown_but_an_invented_one_is() {
 }
 
 #[test]
-fn codex_and_gemini_skips_on_purpose_are_not_unknown() {
+fn codex_skips_on_purpose_are_not_unknown() {
     let codex = concat!(
         r#"{"timestamp":"2026-11-03T07:00:00Z","type":"event_msg","payload":{}}"#,
         "\n",
@@ -279,12 +238,4 @@ fn codex_and_gemini_skips_on_purpose_are_not_unknown() {
     );
     let r = minni::parse(Provider::Codex, codex.as_bytes());
     assert_eq!((r.lines(), r.unknown()), (4, 1));
-    let gemini = concat!(
-        r#"{"$patch":[]}"#,
-        "\n",
-        r#"{"id":"m1","type":"quirk","content":"x"}"#,
-        "\n"
-    );
-    let g = minni::parse(Provider::Gemini, gemini.as_bytes());
-    assert_eq!((g.lines(), g.unknown()), (2, 1));
 }

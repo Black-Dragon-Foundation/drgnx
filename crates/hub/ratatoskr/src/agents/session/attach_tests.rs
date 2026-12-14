@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 /// A front whose settings hold the mock profiles, in a folder of its own: `mock-claude` (log `a.log`) and
-/// `mock-claude-refusing` (its `default` mode refused, log `b.log`) on one `--state` folder, `mock-gemini`
+/// `mock-claude-refusing` (its `default` mode refused, log `b.log`) on one `--state` folder, `mock-agy`
 /// (log `g.log`) and `mock-codex` (log `c.log`).  Its hub records sessions in `runtime.db` and keeps transcripts and queues in `hub/`.
 pub(crate) struct Fx {
     pub dir: tempfile::TempDir,
@@ -132,7 +132,7 @@ fn settings(b: &saman::Blocking, dir: &Path, without: Option<&str>) -> (PathBuf,
                 "claude",
                 cmd("claude", "b.log", ", \"--refuse-mode\", \"default\""),
             ),
-            ("mock-gemini", "gemini", cmd("gemini", "g.log", "")),
+            ("mock-agy", "agy", cmd("agy", "g.log", "")),
             ("mock-codex", "codex", cmd("codex", "c.log", "")),
         ];
         let list: Vec<String> = profiles
@@ -291,11 +291,11 @@ fn fork_failure_falls_back_to_summary() {
 }
 
 #[test]
-fn gemini_lands_as_summary() {
+fn agy_lands_as_summary() {
     saman::block_on_current(async move {
         let fx = Fx::open().await;
         let (mut l, _rx) = fx
-            .launch("mock-gemini", &fork_of("s1", None))
+            .launch("mock-agy", &fork_of("s1", None))
             .await
             .expect("a session");
         assert_eq!(l.level, Some(RestoreLevel::Summary));

@@ -238,7 +238,7 @@ fn expected_level_per_provider() {
     let cases = [
         (Some(Provider::Claude), Some(&fork), RestoreLevel::Message),
         (Some(Provider::Codex), Some(&fork), RestoreLevel::Turn),
-        (Some(Provider::Gemini), Some(&fork), RestoreLevel::Summary),
+        (Some(Provider::Agy), Some(&fork), RestoreLevel::Summary),
         (None, Some(&fork), RestoreLevel::Summary),
         (Some(Provider::Claude), Some(&none), RestoreLevel::Summary),
         (Some(Provider::Codex), None, RestoreLevel::Summary),

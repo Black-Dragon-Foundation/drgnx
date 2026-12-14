@@ -1,14 +1,14 @@
-{"scenario": "manager/a-moved-worker-is-refused-outside-its-delegation", "requires": ["v1", "test-hooks"], "doc": "C1-W and B2 (gate-F): a manager starts a worker granted code.edit only; it may edit. Moved to mock-gemini, whose agent column the user set to code.edit never, the worker is refused an edit (the user's cell binds a delegated worker) and a read (outside its delegation)."}
+{"scenario": "manager/a-moved-worker-is-refused-outside-its-delegation", "requires": ["v1", "test-hooks"], "doc": "C1-W and B2 (gate-F): a manager starts a worker granted code.edit only; it may edit. Moved to mock-kimi, whose agent column the user set to code.edit never, the worker is refused an edit (the user's cell binds a delegated worker) and a read (outside its delegation)."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m init"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" }, mock-gemini = { command = [\"$MOCK\", \"acp\", \"--as\", \"gemini\", \"--log\", \"$ROOT/gem.log\"] } }\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" }, mock-kimi = { command = [\"$MOCK\", \"acp\", \"--as\", \"kimi\", \"--log\", \"$ROOT/gem.log\"] } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
-{"do": "send", "confirm": true, "conn": "c", "json": {"id": 1, "method": "config/settings", "params": {"overrides": [{"name": "agents.matrix", "source": "row", "value": {"cells": [{"action": "code.edit", "column": {"agent": "mock-gemini"}, "verdict": "never"}]}}]}}}
+{"do": "send", "confirm": true, "conn": "c", "json": {"id": 1, "method": "config/settings", "params": {"overrides": [{"name": "agents.matrix", "source": "row", "value": {"cells": [{"action": "code.edit", "column": {"agent": "mock-kimi"}, "verdict": "never"}]}}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"applied": 1}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
@@ -26,7 +26,7 @@
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/send", "params": {"id": "$old", "text": "ask:permission edit"}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$old", "entries": {"$contains": [[ "$any", {"type": "agent", "text": "permission: allow_once"}]]}}}, "within_ms": 30000}
-{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/move", "params": {"id": "$old", "profile": "mock-gemini"}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/move", "params": {"id": "$old", "profile": "mock-kimi"}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": {"id": "$capture:new", "name": "$string"}}, "within_ms": 60000}
 {"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/send", "params": {"id": "$new", "text": "ask:permission edit"}}}
 {"do": "expect", "conn": "c", "json": {"id": 7, "result": true}}

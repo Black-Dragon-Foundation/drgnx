@@ -69,7 +69,7 @@ fn provider_hosts_union() {
     );
     assert_eq!(
         names(provider_hosts(
-            &profile("gemini", None),
+            &profile("agy", None),
             none,
             &NetHosts::new(),
             NetCell::ProviderOnly
@@ -77,7 +77,7 @@ fn provider_hosts_union() {
         [
             "generativelanguage.googleapis.com:443",
             "oauth2.googleapis.com:443",
-            "cloudcode-pa.googleapis.com:443"
+            "daily-cloudcode-pa.googleapis.com:443"
         ]
     );
     // a gateway profile: its chain's providers' base hosts (the scheme's port, or the URL's) come first

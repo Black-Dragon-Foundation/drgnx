@@ -26,18 +26,17 @@ pub enum TrackerTools {
 }
 
 /// Whose CLI a profile starts, so `agents::lock` knows which lock it gets (`:provider
-/// claude|codex|gemini|kimi|deepseek|agy`): Kimi Code's `kimi acp`, DeepSeek Harness's `dsh --profile acp`, Antigravity
+/// claude|codex|kimi|deepseek|agy`): Kimi Code's `kimi acp`, DeepSeek Harness's `dsh --profile acp`, Antigravity
 /// CLI's `agy acp`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Claude,
     Codex,
-    Gemini,
     Kimi,
     #[serde(rename = "deepseek")]
     DeepSeek,
-    /// Google's Antigravity CLI (`agy acp`), which replaced Gemini CLI for personal Google accounts.
+    /// Google's Antigravity CLI (`agy acp`), the only Google agent CLI the hub runs.
     Agy,
 }
 
@@ -101,7 +100,7 @@ impl AgentProfile {
             })
     }
 
-    /// The provider: `:provider` when set, else the first of claude, codex, gemini, kimi, dsh and agy that a file name in
+    /// The provider: `:provider` when set, else the first of claude, codex, kimi, dsh and agy that a file name in
     /// the command contains (the Lisp's `drgnx-agents--command-agent`); none for anything else (no lock, "not
     /// enforced").
     pub fn provider(&self) -> Option<Provider> {
@@ -114,7 +113,6 @@ impl AgentProfile {
                 [
                     ("claude", Provider::Claude),
                     ("codex", Provider::Codex),
-                    ("gemini", Provider::Gemini),
                     ("kimi", Provider::Kimi),
                     ("dsh", Provider::DeepSeek),
                     ("agy", Provider::Agy),
@@ -173,4 +171,31 @@ pub(crate) fn slug(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gemini CLI is no provider (the user, 2026-11-30: Antigravity only): `gemini` is no `:provider` word, and a
+    /// command named for it guesses none.
+    #[test]
+    fn gemini_is_no_provider_kind() {
+        assert!(serde_json::from_str::<Provider>("\"gemini\"").is_err());
+        let p = AgentProfile {
+            name: "g".into(),
+            command: vec!["/usr/bin/gemini".into(), "--acp".into()],
+            env: Vec::new(),
+            mode: None,
+            ai: None,
+            model: None,
+            tracker_tools: None,
+            doc: None,
+            provider: None,
+            job_safe: false,
+            acp_v2: None,
+            login: None,
+        };
+        assert_eq!(p.provider(), None);
+    }
 }

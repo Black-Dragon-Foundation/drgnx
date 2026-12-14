@@ -211,10 +211,9 @@ fn a_linked_settings_file_is_read_where_it_really_is() {
     .unwrap();
 }
 
-/// Pattern D. Codex and Gemini get the same shape: their token file writable in place, what they load readable, and
-/// nothing of another CLI's.  Their sessions' folders (Codex's `sessions`, Gemini's `tmp`) hold your own sessions
-/// too: on the full tier each session gets an empty one of its own, from its scratch, bound over yours; the reduced
-/// tier cannot bind and gives none.
+/// Pattern D. Codex gets its token file writable in place, what it loads readable, and nothing of another CLI's.
+/// Its sessions' folder (`sessions`) holds your own sessions too: on the full tier each session gets an empty one of
+/// its own, from its scratch, bound over yours; the reduced tier cannot bind and gives none.
 #[test]
 fn each_cli_keeps_its_sessions_in_a_folder_of_its_own() {
     saman::entry(|b2| {
@@ -222,11 +221,8 @@ fn each_cli_keeps_its_sessions_in_a_folder_of_its_own() {
         eitri::fs::write(b2, fx.p("home/.codex/auth.json"), "{}").unwrap();
         eitri::fs::write(b2, fx.p("home/.codex/config.toml"), "").unwrap();
         eitri::fs::create_dir_all(b2, fx.p("home/.codex/sessions")).unwrap();
-        eitri::fs::create_dir_all(b2, fx.p("home/.gemini/tmp")).unwrap();
-        eitri::fs::write(b2, fx.p("home/.gemini/oauth_creds.json"), "{}").unwrap();
-        eitri::fs::write(b2, fx.p("home/.gemini/settings.json"), "{}").unwrap();
         let shape = fx.shape(NetCell::ProviderOnly);
-        let (c, g) = (fx.p("home/.codex"), fx.p("home/.gemini"));
+        let c = fx.p("home/.codex");
         let own = scratch_path(&fx.env(), "S1").join("login");
         for (tier, target) in [
             (Tier::Reduced, Target::LinuxReduced),
@@ -238,28 +234,23 @@ fn each_cli_keeps_its_sessions_in_a_folder_of_its_own() {
                 vec![fx.p("wt"), c.join("auth.json"), c.join("log")]
             );
             assert!(codex.read.contains(&c.join("config.toml")));
-            let gemini = fx.spec_on(b2, &fx.plan(".gemini"), &shape, tier, target);
-            assert_eq!(gemini.write, vec![fx.p("wt"), g.join("oauth_creds.json")]);
-            assert!(gemini.read.contains(&g.join("settings.json")));
-            for (spec, dir, folder) in [(&codex, &c, "sessions"), (&gemini, &g, "tmp")] {
-                assert!(
-                    !spec
-                        .read
-                        .iter()
-                        .chain(&spec.write)
-                        .any(|p| dir.starts_with(p))
-                );
-                assert!(!spec.read.contains(&dir.join(folder)));
-                let bound = spec.binds.iter().find(|b| b.dest == dir.join(folder));
-                match tier {
-                    Tier::Full => assert_eq!(
-                        bound.map(|b| (b.mode, &b.source)),
-                        Some((Mode::Rw, &own.join(folder))),
-                        "{:?}",
-                        spec.binds
-                    ),
-                    _ => assert!(bound.is_none(), "{:?}", spec.binds),
-                }
+            assert!(
+                !codex
+                    .read
+                    .iter()
+                    .chain(&codex.write)
+                    .any(|p| c.starts_with(p))
+            );
+            assert!(!codex.read.contains(&c.join("sessions")));
+            let bound = codex.binds.iter().find(|b| b.dest == c.join("sessions"));
+            match tier {
+                Tier::Full => assert_eq!(
+                    bound.map(|b| (b.mode, &b.source)),
+                    Some((Mode::Rw, &own.join("sessions"))),
+                    "{:?}",
+                    codex.binds
+                ),
+                _ => assert!(bound.is_none(), "{:?}", codex.binds),
             }
         }
     })

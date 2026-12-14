@@ -20,7 +20,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub enum TraceMode {
     /// Each Bash call through the wrapper (Claude Code's `CLAUDE_CODE_SHELL_PREFIX`).
     PerStep,
-    /// The agent's whole process tree (Codex, Gemini: opt-in, `agents-trace-opens`).
+    /// The agent's whole process tree (Codex: opt-in, `agents-trace-opens`).
     Tree,
     /// Not traced; its shell steps carry the label, if there is one.
     Off(Option<String>),
@@ -36,7 +36,7 @@ impl TraceMode {
         }
     }
 
-    /// The mode of a session of PROVIDER (`claude`, `codex`, `gemini`, by the profile's kind) when `agents-trace-opens`
+    /// The mode of a session of PROVIDER (`claude`, `codex`, by the profile's kind) when `agents-trace-opens`
     /// lists TRACED: Claude Code per step, the others over their whole tree; off with its label when not listed, and
     /// on macOS (no tracer).
     pub fn of(provider: Option<&str>, traced: &[String], macos: bool) -> TraceMode {
@@ -50,7 +50,6 @@ impl TraceMode {
             let name = match p {
                 "claude" => "Claude Code",
                 "codex" => "Codex",
-                "gemini" => "Gemini",
                 other => other,
             };
             return TraceMode::Off(Some(label_off(name)));
@@ -459,7 +458,7 @@ impl SessionTrace {
         self.apply(b, TraceEv::Ended { trace });
     }
 
-    /// Codex's or Gemini's whole tree: every open but the CLI's own goes to the shell step open when it arrives.
+    /// Codex's whole tree: every open but the CLI's own goes to the shell step open when it arrives.
     fn tree(&self, b: &saman::Blocking, offer: Offer) {
         let cli = offer.peer_pid.and_then(|p| u32::try_from(p).ok());
         let fd = match offer.trace() {

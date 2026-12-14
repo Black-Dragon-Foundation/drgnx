@@ -898,11 +898,40 @@ fn render_in(
         .iter()
         .map(|p| (p.id.clone(), view::digest(&p.body)))
         .collect();
-    let text = view::render(&view::ViewModel {
+    let mut text = view::render(&view::ViewModel {
         parts: ps.into_iter().map(|p| p.body).collect(),
         ..Default::default()
     });
+    // a plan's view lists the rulings recorded for it at its end; the list is a view, never a piece
+    if row.record_kind() == Some(RecordKind::Plans) {
+        text.push_str(&saga::record::rulings_section(&rulings_in(
+            tx.sql(),
+            &row.head,
+        )?));
+    }
     Ok((text, stamps))
+}
+
+/// The live rulings recorded for the plan whose head is HEAD (`data.plan`), oldest first.
+fn rulings_in(
+    conn: &urdr::Connection,
+    head: &str,
+) -> Result<Vec<saga::record::RulingLine>, CoordError> {
+    let mut q = conn.prepare(
+        "select json_extract(data, '$.what'), json_extract(data, '$.why'), json_extract(data, '$.cost_if_wrong') \
+         from entity where kind = 'ruling' and retired_tx is null and json_extract(data, '$.plan') = ?1 \
+         and json_extract(data, '$.what') is not null order by n",
+    )?;
+    let rows = q
+        .query_map([head], |r| {
+            Ok(saga::record::RulingLine {
+                what: r.get(0)?,
+                why: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                cost_if_wrong: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 /// RENDERS with D first (once), at most [`RENDERS_KEEP`].
@@ -1218,6 +1247,12 @@ fn decide(
             render: digest,
         }));
     }
+    // a plan's rulings list is a view of records: what a save holds of it is not read as the plan's text
+    let text = if kind == RecordKind::Plans {
+        saga::record::strip_rulings(text)
+    } else {
+        text
+    };
     let live = pieces_in(tx.sql(), path)?;
     let mut problems = super::adopt::problems(kind, path, text);
     if kind == RecordKind::Plans
@@ -2098,19 +2133,70 @@ async fn released(
     Ok(n)
 }
 
-/// Every claim of AGENT ended (its session ended): how many.
-pub async fn claims_end(lane: &MirrorLane, db: &CoordDb, agent: &str) -> villa::Result<u64> {
-    let (db, a) = (db.clone(), agent.to_owned());
-    lane.turn(async move {
-        db.write(hub_meta(), move |tx| {
-            Ok(tx
-                .sql()
-                .execute("delete from mirror_claim where agent = ?1", [&a])? as u64)
+/// How a claim ended: the agent's command released it, the agent's session ended, or the agent's process ended with no
+/// `session-end` (a killed agent, a crash).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimEnd {
+    Released,
+    SessionEnded,
+    ProcessEnded,
+}
+
+/// Every claim of the agent KEY ended for WHY: the path of each, with WHY.  A change the agent made to a claimed file
+/// that the hub has not seen yet is seen now, as the agent's (held), as at a release.
+pub async fn claims_end_for_key(
+    lane: &MirrorLane,
+    db: &CoordDb,
+    key: &str,
+    why: ClaimEnd,
+) -> villa::Result<Vec<(PathBuf, ClaimEnd)>> {
+    let (l, db, key) = (lane.clone(), db.clone(), key.to_owned());
+    lane.turn(async move { ended_for_key(&l, &db, &key, why).await })
+        .await
+}
+
+async fn ended_for_key(
+    lane: &MirrorLane,
+    db: &CoordDb,
+    key: &str,
+    why: ClaimEnd,
+) -> villa::Result<Vec<(PathBuf, ClaimEnd)>> {
+    let k = key.to_owned();
+    let ended: Vec<(i64, String, Option<Digest>)> = db
+        .write(hub_meta(), move |tx| {
+            let rows = {
+                let mut st = tx.sql().prepare(
+                    "select id, path, digest from mirror_claim where agent = ?1 order by id",
+                )?;
+                st.query_map([&k], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            tx.sql()
+                .execute("delete from mirror_claim where agent = ?1", [&k])?;
+            Ok(rows)
         })
         .await
-        .map_err(coord)
-    })
-    .await
+        .map_err(coord)?;
+    let mut out = Vec::new();
+    for (claim, path, before) in ended {
+        let p = PathBuf::from(path);
+        if disk_now(&p).await?.map(|t| view::digest(&t)) != before {
+            let author = Author::Agent {
+                agent: key.to_owned(),
+                claim,
+            };
+            file_seen_in(lane, db, &p, author).await?;
+        }
+        out.push((p, why));
+    }
+    Ok(out)
+}
+
+/// Every claim of AGENT ended (its session ended): how many.
+pub async fn claims_end(lane: &MirrorLane, db: &CoordDb, agent: &str) -> villa::Result<u64> {
+    Ok(claims_end_for_key(lane, db, agent, ClaimEnd::SessionEnded)
+        .await?
+        .len() as u64)
 }
 
 fn author_in(conn: &urdr::Connection, path: &Path) -> Result<Author, CoordError> {

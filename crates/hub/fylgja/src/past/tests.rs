@@ -28,7 +28,7 @@ impl Home {
         let state = tmp.path().join("state");
         eitri::fs::create_dir_all(b, &home).unwrap();
         let history = History::default();
-        // the env overrides as the user may set them: Codex's home moved, Claude's and Gemini's where they default
+        // the env overrides as the user may set them: Codex's home moved, Claude's where it defaults
         let codex = home.join("codex-home");
         history.configure(
             state.join(DB),
@@ -82,15 +82,10 @@ fn codex_text() -> String {
 }
 
 #[test]
-fn a_scan_finds_the_three_clis_under_their_roots() {
+fn a_scan_finds_the_two_clis_under_their_roots() {
     saman::entry(|b2| {
         let h = Home::new(b2);
         h.claude(b2, "5f0c", "count the apples");
-        h.write(
-            b2,
-            ".gemini/tmp/ab12/chats/session-2026-11-02T09-00-9a1b2c3d.jsonl",
-            &gemini_text(),
-        );
         h.write(
             b2,
             "codex-home/sessions/2026/11/03/rollout-2026-11-03T07-00-00-0199-c0de.jsonl",
@@ -103,7 +98,7 @@ fn a_scan_finds_the_three_clis_under_their_roots() {
             "codex-home/sessions/2026/11/03/notes.jsonl",
             &codex_text(),
         );
-        assert_eq!(h.history.scan(b2).unwrap(), 3);
+        assert_eq!(h.history.scan(b2).unwrap(), 2);
         let mut got: Vec<(PastProvider, String, String)> = h
             .list()
             .into_iter()
@@ -123,13 +118,26 @@ fn a_scan_finds_the_three_clis_under_their_roots() {
                     "5f0c".into(),
                     "count the apples".into()
                 ),
-                (
-                    PastProvider::Gemini,
-                    "9a1b2c3d".into(),
-                    "weigh the pears".into()
-                ),
             ]
         );
+    })
+    .unwrap();
+}
+
+/// Gemini CLI is no provider (the user, 2026-11-30: Antigravity only): its session folder is not scanned, and no past
+/// session is of it.
+#[test]
+fn the_past_session_sources_have_no_gemini() {
+    saman::entry(|b2| {
+        let h = Home::new(b2);
+        h.write(
+            b2,
+            ".gemini/tmp/ab12/chats/session-2026-11-02T09-00-9a1b2c3d.jsonl",
+            &gemini_text(),
+        );
+        assert_eq!(h.history.scan(b2).unwrap(), 0);
+        assert!(h.list().is_empty());
+        assert!(serde_json::from_str::<PastProvider>("\"gemini\"").is_err());
     })
     .unwrap();
 }
@@ -154,7 +162,11 @@ fn a_scan_changes_no_byte_and_no_time_of_the_files() {
     saman::entry(|b2| {
         let h = Home::new(b2);
         let a = h.claude(b2, "5f0c", "count the apples");
-        let b = h.write(b2, ".gemini/tmp/ab12/chats/session-x.jsonl", &gemini_text());
+        let b = h.write(
+            b2,
+            "codex-home/sessions/2026/11/03/rollout-2026-11-03T07-00-00-0199-c0de.jsonl",
+            &codex_text(),
+        );
         let look = |p: &Path| {
             let m = eitri::fs::metadata(b2, p).unwrap();
             (
@@ -338,16 +350,20 @@ fn a_cli_taken_out_leaves_the_index_and_off_deletes_it() {
     saman::entry(|b| {
         let h = Home::new(b);
         h.claude(b, "5f0c", "count the apples");
-        h.write(b, ".gemini/tmp/ab12/chats/session-x.jsonl", &gemini_text());
+        h.write(
+            b,
+            "codex-home/sessions/2026/11/03/rollout-2026-11-03T07-00-00-0199-c0de.jsonl",
+            &codex_text(),
+        );
         h.history.scan(b).unwrap();
         assert_eq!(h.list().len(), 2);
-        let roots = h.history.roots().unwrap().only(&["gemini".to_owned()]);
+        let roots = h.history.roots().unwrap().only(&["codex".to_owned()]);
         assert_eq!(roots.claude, None);
         h.history.configure(h.state.join(DB), roots);
         h.history.scan(b).unwrap();
         assert_eq!(
             h.list().iter().map(|s| s.provider).collect::<Vec<_>>(),
-            [PastProvider::Gemini]
+            [PastProvider::Codex]
         );
         assert!(h.history.search(b, "apples").unwrap().is_empty());
         h.history.off(b, &h.state.join(DB));

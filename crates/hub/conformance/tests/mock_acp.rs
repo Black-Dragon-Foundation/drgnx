@@ -177,7 +177,7 @@ fn capabilities_differ_by_personality() {
         for (who, load, sessions) in [
             ("claude", false, vec!["close", "fork", "list", "resume"]),
             ("codex", false, vec!["close", "fork", "list", "resume"]),
-            ("gemini", true, vec![]),
+            ("agy", true, vec!["close", "list", "resume"]),
         ] {
             let mut a = Acp::start(b, &["--as", who]);
             let r = a.init(b);
@@ -193,32 +193,6 @@ fn capabilities_differ_by_personality() {
             assert_eq!(got, sessions, "{who}");
             assert_eq!(r["result"]["protocolVersion"], 1);
         }
-    })
-    .unwrap();
-}
-
-#[test]
-fn gemini_has_no_fork_list_resume_or_close() {
-    saman::entry(|b| {
-        let d = dir();
-        let mut a = Acp::start(b, &["--as", "gemini"]);
-        a.init(b);
-        let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
-        for m in [
-            "session/fork",
-            "session/list",
-            "session/resume",
-            "session/close",
-        ] {
-            let r = a.call(b, m, json!({"sessionId": sid, "cwd": "/"}));
-            assert_eq!(r["error"]["code"], -32601, "{m}");
-        }
-        let r = a.call(
-            b,
-            "session/load",
-            json!({"sessionId": "old", "cwd": "/", "mcpServers": []}),
-        );
-        assert!(r["result"].is_object());
     })
     .unwrap();
 }
@@ -268,98 +242,6 @@ fn dsh_boots_only_on_a_patch_list() {
         note,
         &json!({"policy": "ask", "sandbox": "danger-full-access", "kinds": ["execute", "edit"]})
     );
-}).unwrap();
-}
-
-// [C] handshake: Gemini CLI 0.67 loads an `--admin-policy` file whose every rule has a toolName, a known decision and
-// a priority in 0..=999 (`packages/core/src/policy/toml-loader.ts:39-70`), and drops a file that has not, running on
-// without it (`:376-389`); the Gemini personality logs which.
-#[test]
-fn gemini_loads_or_drops_its_admin_policy() {
-    saman::entry(|b| {
-    let d = dir();
-    let good = "[[rule]]\ntoolName = \"read_file\"\ndecision = \"ask_user\"\npriority = 999\n\n\
-                [[rule]]\nmcpName = \"*\"\ntoolName = \"*\"\ndecision = \"ask_user\"\npriority = 999\n";
-    let bad = "[[rule]]\ntoolName = \"read_file\"\ndecision = \"ask_user\"\npriority = 999\n\n\
-               [[rule]]\nmcpName = \"*\"\ndecision = \"ask_user\"\npriority = 999\n";
-    for (name, text, want) in [("good", good, "loaded"), ("bad", bad, "dropped")] {
-        let file = d.path().join(format!("{name}.toml"));
-        let log = d.path().join(format!("{name}.log"));
-        eitri::fs::write(b, &file, text).unwrap();
-        let mut a = Acp::start(b, &[
-            "--as",
-            "gemini",
-            "--log",
-            log.to_str().unwrap(),
-            "--admin-policy",
-            file.to_str().unwrap(),
-        ]);
-        a.init(b);
-        let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
-        assert!(!sid.is_empty(), "{name}: the session starts either way");
-        let l = log_lines(b, &log);
-        let note = l.iter().find_map(|v| v.get("gemini")).unwrap();
-        let got = note["admin_policy"].as_str().unwrap_or_default();
-        assert!(got.starts_with(want), "{name}: {note}");
-        if want == "dropped" {
-            assert!(got.contains("rule 2") && got.contains("toolName"), "{got}");
-        }
-    }
-}).unwrap();
-}
-
-// [C] handshake: drgnx's Gemini fork (`--panel-policy`) answers an `initialize` that offers `_drgnx/panel` version 1
-// with `agentCapabilities._meta["_drgnx/panel"].adminPolicy {loaded, rules}`, the rules Gemini holds from the
-// `--admin-policy` files by their names (`packages/cli/src/acp/acpRpcDispatcher.ts:94-123`, `acpDrgnxPanel.ts:52-106`):
-// none when the file was dropped; `--panel-policy short` reports one rule fewer.  The stock adapter (no flag) and a
-// client that offers nothing get no report.
-#[test]
-fn gemini_fork_reports_its_admin_policy() {
-    saman::entry(|b| {
-    let d = dir();
-    let good = d.path().join("good.toml");
-    eitri::fs::write(b,
-        &good,
-        "[[rule]]\ntoolName = \"read_file\"\ndecision = \"ask_user\"\npriority = 999\n\n\
-         [[rule]]\nmcpName = \"*\"\ntoolName = \"*\"\ndecision = \"ask_user\"\npriority = 999\n",
-    )
-    .unwrap();
-    let bad = d.path().join("bad.toml");
-    eitri::fs::write(b,
-        &bad,
-        "[[rule]]\nmcpName = \"*\"\ndecision = \"ask_user\"\npriority = 999\n",
-    )
-    .unwrap();
-    let offer = json!({"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false,
-        "writeTextFile": false}, "terminal": false, "_meta": {"_drgnx/panel": {"version": 1}}}});
-    let report = |extra: &[&str], file: &std::path::Path, offered: bool| {
-        let mut args = vec!["--as", "gemini", "--admin-policy", file.to_str().unwrap()];
-        args.extend_from_slice(extra);
-        let mut a = Acp::start(b, &args);
-        let r = if offered {
-            a.call(b, "initialize", offer.clone())
-        } else {
-            a.init(b)
-        };
-        r["result"]["agentCapabilities"]["_meta"]["_drgnx/panel"]["adminPolicy"].clone()
-    };
-    assert_eq!(
-        report(&["--panel-policy", "engine"], &good, true),
-        json!({"loaded": true, "rules": 2})
-    );
-    assert_eq!(
-        report(&["--panel-policy", "engine"], &bad, true),
-        json!({"loaded": false, "rules": 0})
-    );
-    assert_eq!(
-        report(&["--panel-policy", "short"], &good, true),
-        json!({"loaded": true, "rules": 1})
-    );
-    assert_eq!(
-        report(&["--panel-policy", "engine"], &good, false),
-        Value::Null
-    );
-    assert_eq!(report(&[], &good, true), Value::Null);
 }).unwrap();
 }
 
@@ -694,7 +576,7 @@ const MCP: &str = r#"while read l; do case "$l" in *tools/call*) echo '{"jsonrpc
 fn call_and_decide_go_through_the_mcp_bridge() {
     saman::entry(|b| {
         let d = dir();
-        let mut a = Acp::start(b, &["--as", "gemini"]);
+        let mut a = Acp::start(b, &["--as", "agy"]);
         a.init(b);
         let sid = a.new_session(b,
         d.path().to_str().unwrap(),
@@ -833,7 +715,7 @@ fn a_script_gives_each_turn_its_line() {
             "tool:exec echo first\n\ntool:exec echo second\n",
         )
         .unwrap();
-        let mut a = Acp::start(b, &["--as", "gemini", "--script", script.to_str().unwrap()]);
+        let mut a = Acp::start(b, &["--as", "agy", "--script", script.to_str().unwrap()]);
         a.init(b);
         let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
         a.prompt(b, &sid, "ignored");
@@ -1015,12 +897,13 @@ fn codex_diff_hunks_sends_one_diff_per_hunk() {
 }
 
 #[test]
-fn gemini_whole_diff_has_no_raw_input_and_writes_through_the_editor() {
+fn agy_whole_diff_writes_through_the_editor() {
     saman::entry(|b| {
-        let (d, mut a, sid) = editing(b, "gemini", "one\n");
+        let (d, mut a, sid) = editing(b, "agy", "one\n");
         a.prompt(b, &sid, "provider:whole-diff a.txt");
         let u = tool_updates(&a);
-        assert!(u[0].get("rawInput").is_none());
+        // Antigravity CLI's edit call carries its raw input (the path) beside the whole-file diff
+        assert_eq!(u[0]["rawInput"], json!({"path": "a.txt"}));
         assert_eq!(u[0]["kind"], "edit");
         assert_eq!(u[0]["content"][0]["type"], "diff");
         assert_eq!(u[0]["content"][0]["oldText"], "one\n");
@@ -1040,7 +923,7 @@ fn gemini_whole_diff_has_no_raw_input_and_writes_through_the_editor() {
 #[test]
 fn native_edit_is_attempted_in_each_personalitys_shape_and_fails() {
     saman::entry(|b| {
-        for (who, tool) in [("claude", Some("Edit")), ("codex", None), ("gemini", None)] {
+        for (who, tool) in [("claude", Some("Edit")), ("codex", None), ("agy", None)] {
             let (d, mut a, sid) = editing(b, who, "one\n");
             a.prompt(b, &sid, "provider:native-edit a.txt");
             let u = tool_updates(&a);
@@ -1232,7 +1115,7 @@ fn v2_is_answered_to_claude_and_codex_only() {
             assert!(r["result"]["capabilities"]["session"].is_object(), "{who}");
             assert!(r["result"].get("agentCapabilities").is_none(), "{who}");
         }
-        for who in ["gemini", "kimi", "dsh"] {
+        for who in ["agy", "kimi", "dsh"] {
             let mut a = Acp::start(b, &["--as", who]);
             let r = a.init_v2(b);
             assert_eq!(

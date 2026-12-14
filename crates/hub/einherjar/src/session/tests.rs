@@ -71,8 +71,8 @@ fn a_subscription_sessions_steps_name_its_cli() {
         acp_v2: None,
         login: None,
     };
-    let gemini = p(None, Some(Provider::Gemini), "/bin/mock");
-    assert_eq!(step_provider(&gemini).as_deref(), Some("gemini"));
+    let agy = p(None, Some(Provider::Agy), "/bin/mock");
+    assert_eq!(step_provider(&agy).as_deref(), Some("agy"));
     assert_eq!(
         step_provider(&p(None, None, "/usr/bin/claude")).as_deref(),
         Some("claude")
@@ -85,7 +85,7 @@ fn a_subscription_sessions_steps_name_its_cli() {
     assert_eq!(step_provider(&gw).as_deref(), Some("claude-openrouter"));
     assert_eq!(step_provider(&p(None, None, "/bin/other")), None);
     // the matrix column stays the gateway environment only
-    assert_eq!(who_of(Role::Worker, &gemini).provider, None);
+    assert_eq!(who_of(Role::Worker, &agy).provider, None);
 }
 
 fn upd(v: Value) -> Value {

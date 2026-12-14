@@ -36,7 +36,7 @@ impl AgentsSides {
 }
 
 /// Every session the side shows: the live ones (the hub's table, in start order: a later one is the more recent), then
-/// the past sessions of Claude Code, Gemini CLI and Codex (newest first).
+/// the past sessions of Claude Code and Codex (newest first).
 pub fn sessions_now(f: &Front) -> Vec<SessionIn> {
     let live = f.core.agents.live_sessions();
     let n = live.len() as u64;
@@ -69,7 +69,6 @@ pub fn sessions_now(f: &Front) -> Vec<SessionIn> {
             name: p.title.clone(),
             provider: match p.provider {
                 PastProvider::Claude => "Claude",
-                PastProvider::Gemini => "Gemini",
                 PastProvider::Codex => "Codex",
             }
             .to_owned(),
@@ -161,7 +160,7 @@ pub const EARLIER: usize = 5;
 pub struct SessionIn {
     pub id: String,
     pub name: String,
-    /// The provider (`Claude`, `Codex`, `Gemini`, …).
+    /// The provider (`Claude`, `Codex`, …).
     pub provider: String,
     pub task_title: String,
     pub state: State,

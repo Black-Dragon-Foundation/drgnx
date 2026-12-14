@@ -52,10 +52,10 @@ fn codex_one_diff_per_hunk_gives_each_range() {
     assert_eq!(of_call(&text, &call), range(15, 16, 9).ok());
 }
 
-/// Pattern D. Gemini's diff is the whole file: old against new gives the first to the last changed line, the cursor
+/// Pattern D. A whole-file diff: old against new gives the first to the last changed line, the cursor
 /// after the last inserted line.
 #[test]
-fn gemini_whole_file_diff_gives_the_changed_lines() {
+fn a_whole_file_diff_gives_the_changed_lines() {
     let old: String = (1..=10).map(|n| format!("a{n}\n")).collect();
     let new = old.replace("a4\n", "B4\n").replace("a7\n", "a7\nNEW\n");
     assert!(is_whole_file(&old, Some(&old), &new));

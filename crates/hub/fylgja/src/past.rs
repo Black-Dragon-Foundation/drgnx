@@ -1,4 +1,4 @@
-//! Other agent CLIs' past sessions (Claude Code, Gemini CLI, Codex): found in the CLIs' own folders, read read-only
+//! Other agent CLIs' past sessions (Claude Code, Codex): found in the CLIs' own folders, read read-only
 //! through `minni`, indexed in `<state>/hub/history.db` (mode 0600, apart from work.db) with the transcripts' text in
 //! an FTS5 table after the transcript redaction, and searched and opened by the hub's `agents/history/*` methods
 //! (`ratatoskr::agents::past`; hub-built rows are switched off; the client draws the list).  Resume here
@@ -37,7 +37,6 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub fn provider_of(p: PastProvider) -> Provider {
     match p {
         PastProvider::Claude => Provider::Claude,
-        PastProvider::Gemini => Provider::Gemini,
         PastProvider::Codex => Provider::Codex,
     }
 }
@@ -45,17 +44,15 @@ pub fn provider_of(p: PastProvider) -> Provider {
 fn past_of(p: Provider) -> PastProvider {
     match p {
         Provider::Claude => PastProvider::Claude,
-        Provider::Gemini => PastProvider::Gemini,
         Provider::Codex => PastProvider::Codex,
     }
 }
 
 /// The CLIs' folders, by the rules the editor's config uses: Claude `$CLAUDE_CONFIG_DIR`, else `~/.claude`; Codex
-/// `$CODEX_HOME`, else `~/.codex`; Gemini `.gemini` under `$GEMINI_CLI_HOME`, else `~/.gemini`.
+/// `$CODEX_HOME`, else `~/.codex`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Roots {
     pub claude: Option<PathBuf>,
-    pub gemini: Option<PathBuf>,
     pub codex: Option<PathBuf>,
     /// Files whose change time is older than this many days are not read (0: no cap).
     pub days: u32,
@@ -76,23 +73,15 @@ impl Roots {
         Roots {
             claude: Some(dir("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"))),
             codex: Some(dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex"))),
-            gemini: Some(
-                dir("GEMINI_CLI_HOME")
-                    .map(|h| h.join(".gemini"))
-                    .unwrap_or_else(|| home.join(".gemini")),
-            ),
             days: 0,
         }
     }
 
-    /// Only the CLIs NAMES lists ("claude", "gemini", "codex"; `agents.history-providers`).
+    /// Only the CLIs NAMES lists ("claude", "codex"; `agents.history-providers`).
     pub fn only(mut self, names: &[String]) -> Roots {
         let on = |n: &str| names.iter().any(|x| x == n);
         if !on("claude") {
             self.claude = None;
-        }
-        if !on("gemini") {
-            self.gemini = None;
         }
         if !on("codex") {
             self.codex = None;
@@ -110,13 +99,12 @@ impl Roots {
     pub fn root(&self, p: Provider) -> Option<&Path> {
         match p {
             Provider::Claude => self.claude.as_deref(),
-            Provider::Gemini => self.gemini.as_deref(),
             Provider::Codex => self.codex.as_deref(),
         }
     }
 
-    /// Every session file under the roots (never through a link): Claude's `projects/*/*.jsonl`, Gemini's
-    /// `tmp/*/chats/session-*.json{l,}`, Codex's `sessions/YYYY/MM/DD/rollout-*.jsonl` and `archived_sessions/*.jsonl`.
+    /// Every session file under the roots (never through a link): Claude's `projects/*/*.jsonl`, Codex's
+    /// `sessions/YYYY/MM/DD/rollout-*.jsonl` and `archived_sessions/*.jsonl`.
     pub fn files(&self, b: &saman::Blocking) -> Vec<Found> {
         let mut out = self.walk(b, &mut Walk::default()).fresh;
         out.sort_by_key(|f| std::cmp::Reverse(f.mtime));
@@ -141,13 +129,6 @@ impl Roots {
         if let Some(r) = &self.claude {
             for d in dirs_in(b, &r.join("projects")) {
                 leaf(&d, Provider::Claude, &|n| n.ends_with(".jsonl"));
-            }
-        }
-        if let Some(r) = &self.gemini {
-            for d in dirs_in(b, &r.join("tmp")) {
-                leaf(&d.join("chats"), Provider::Gemini, &|n| {
-                    n.starts_with("session-") && (n.ends_with(".jsonl") || n.ends_with(".json"))
-                });
             }
         }
         if let Some(r) = &self.codex {
@@ -462,10 +443,7 @@ impl History {
         let Some(r) = self.roots() else {
             return Vec::new();
         };
-        [r.claude, r.gemini, r.codex]
-            .into_iter()
-            .flatten()
-            .collect()
+        [r.claude, r.codex].into_iter().flatten().collect()
     }
 
     /// Scan the roots now (blocking): new and changed files read (an append from its offset), gone ones dropped.  The
@@ -844,17 +822,11 @@ fn drop_session(tx: &Connection, key: &str) -> villa::Result<()> {
     Ok(())
 }
 
-/// F's bytes from RD's offset on, fed to RD (an old Gemini `.json` file whole).
+/// F's bytes from RD's offset on, fed to RD.
 fn read_into(b: &saman::Blocking, rd: &mut Reader, f: &Found) -> std::io::Result<()> {
     let mut file = open_ro(b, &f.path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::other("not a regular file"));
-    }
-    if f.provider == Provider::Gemini && f.path.extension().is_some_and(|e| e == "json") {
-        let mut all = Vec::new();
-        file.take(MAX_FILE).read_to_end(&mut all)?;
-        *rd = minni::parse_whole(Provider::Gemini, &all);
-        return Ok(());
     }
     file.seek(SeekFrom::Start(rd.offset()))?;
     let mut tail = Vec::new();
@@ -864,7 +836,7 @@ fn read_into(b: &saman::Blocking, rd: &mut Reader, f: &Found) -> std::io::Result
 }
 
 /// F's session (read into RD) put in the index: its row, and its turns' text from OLD_ENTRIES on (all of them again
-/// when the reader started over, or a Gemini file, whose messages change in place).
+/// when the reader started over).
 fn index_one(
     tx: &Connection,
     f: &Found,
@@ -881,8 +853,7 @@ fn index_one(
     });
     let key = format!("{}:{sid}", f.provider.name());
     let entries = rd.entries();
-    let again = f.provider == Provider::Gemini
-        || old_entries == 0
+    let again = old_entries == 0
         || entries.len() as u64 <= old_entries
         || row.is_some_and(|r| r.key != key);
     if let Some(r) = row
@@ -1056,7 +1027,6 @@ pub fn resume_argv(p: PastProvider, id: &str) -> Vec<String> {
     match p {
         PastProvider::Claude => vec!["claude".into(), "--resume".into(), id.into()],
         PastProvider::Codex => vec!["codex".into(), "resume".into(), id.into()],
-        PastProvider::Gemini => vec!["gemini".into(), "--resume".into(), id.into()],
     }
 }
 

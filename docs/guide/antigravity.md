@@ -65,4 +65,5 @@ drgnx shows every field `agy` sends, and drops none without a trace:
 
 ## Gemini CLI
 
-Since 2026-06-18, Gemini CLI no longer serves personal Google accounts. Use `agy` for a personal account.
+drgnx has no Gemini CLI provider. Antigravity CLI (`agy`) is the only Google agent it supports; use it for a personal
+account. A profile whose command is `gemini` is not a known provider, so it gets no lock and no past-session history.

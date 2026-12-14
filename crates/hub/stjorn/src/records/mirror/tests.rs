@@ -5,7 +5,9 @@
 //! move called).
 
 use super::*;
-use crate::records::adopt::tests::{SMALL, adopted, one, set_field, set_status, status, task_id};
+use crate::records::adopt::tests::{
+    SMALL, adopted, head_id, one, set_field, set_status, status, task_id,
+};
 use crate::records::fixture::{Fix, fixed};
 use urdr::graph::entity::{self, Changes};
 use urdr::graph::{Class, TxMeta};
@@ -1034,5 +1036,95 @@ fn answering_the_confirm_card_resolves_the_hold() {
         )
         .await;
         assert_eq!(settled, "settled:mine");
+    })
+}
+
+/// Pattern D. A claim ends when its agent's process ends with no `session-end`: the claim is gone, only the agent's own,
+/// and the change it made under the claim is seen as the agent's (held), not as nobody's.
+#[test]
+fn a_claim_ends_when_its_agent_process_ends() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        let other = "ext:claude:2-cd";
+        claim_open(f.mirrors.lane(), &f.db, AGENT, std::slice::from_ref(&p))
+            .await
+            .unwrap();
+        claim_open(f.mirrors.lane(), &f.db, other, std::slice::from_ref(&p))
+            .await
+            .unwrap();
+        let theirs = edit(&p, "**Status:** review — built", "**Status:** done — sed").await;
+        let ended = claims_end_for_key(f.mirrors.lane(), &f.db, AGENT, ClaimEnd::ProcessEnded)
+            .await
+            .unwrap();
+        assert_eq!(ended, vec![(p.clone(), ClaimEnd::ProcessEnded)]);
+        assert!(
+            matches!(author_of(&f.db, &p).await.unwrap(), Author::Agent { agent, .. } if agent == other),
+            "the other agent's claim stays"
+        );
+        let s = now(&f, &p).await;
+        assert!(
+            matches!(&s, Some(State::Held { why: HoldReason::AgentWrote { agent, .. }, .. }) if agent == AGENT),
+            "{s:?}"
+        );
+        assert_eq!(text(&p).await, theirs);
+        assert_eq!(status(&f, &p, "1").await, "in-review");
+        assert!(
+            claims_end_for_key(f.mirrors.lane(), &f.db, AGENT, ClaimEnd::ProcessEnded)
+                .await
+                .unwrap()
+                .is_empty(),
+            "a second end finds nothing"
+        );
+    })
+}
+
+/// A ruling of the plan `PLAN` (the plan's head id), recorded as `ruling_add` records it.
+async fn ruling_of(f: &Fix, plan: String, what: &str) {
+    let r = norn::write::process::RulingIn {
+        plan: Some(plan),
+        task: None,
+        what: what.to_owned(),
+        why: "the rounds are the cap".into(),
+        cost_if_wrong: "a loop".into(),
+    };
+    f.db.write(TxMeta::new("hub", Class::System, "test"), move |tx| {
+        let hub = norn::lifecycle::caller_of(tx);
+        norn::write::process::ruling(tx, r, &hub, 1.0)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+/// Pattern D. A plan's mirror lists its rulings at its end, each with its reason and its cost; the list is a view: the
+/// user's edit of a task takes none of it into a record, and the next render keeps one list.
+#[test]
+fn a_plan_mirror_lists_its_rulings_at_its_end() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        let plain = text(&p).await;
+        assert!(!plain.contains("## Rulings"), "{plain}");
+        ruling_of(&f, head_id(&f, &p).await, "keep the cap").await;
+        records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+        let listed = text(&p).await;
+        assert!(listed.starts_with(&plain), "{listed}");
+        assert_eq!(
+            &listed[plain.len()..],
+            "\n## Rulings\n\n- **keep the cap** — the rounds are the cap. Cost if wrong: a loop.\n"
+        );
+        // a user's save of the plan with the list in it: the list stays out of the records
+        edit(&p, "- [ ] y", "- [ ] y, fixed").await;
+        let s = file_seen(f.mirrors.lane(), &f.db, &p, Author::User)
+            .await
+            .unwrap();
+        assert!(matches!(s, State::Clean { .. }), "{s:?}");
+        assert!(body(&f, &p, "2").await.contains("y, fixed"));
+        assert!(!body(&f, &p, "2").await.contains("Rulings"));
+        records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+        let again = text(&p).await;
+        assert_eq!(again.matches("## Rulings").count(), 1, "{again}");
+        assert!(again.contains("y, fixed"), "{again}");
     })
 }

@@ -1244,7 +1244,7 @@ fn login_grants(
 }
 
 /// A resumed past session's file in its jail (`agents::past`): where the CLI looks for it under its login dir DIR
-/// (Claude: its project folder for the cwd; Codex: `sessions/YYYY/MM/DD`; Gemini: `tmp/…/chats`), in the folder of
+/// (Claude: its project folder for the cwd; Codex: `sessions/YYYY/MM/DD`), in the folder of
 /// the session's own bound there.  `copy`: a copy of that one file (Claude's subagent files too) made there.
 /// `original`: that one file bound read-write at that place, over an empty one, and nothing beside it; without a
 /// mount namespace, that one path writable (where it is where the CLI looks).
@@ -1310,13 +1310,6 @@ fn resume_grant(
                 scratch.join("login").join("sessions"),
                 rel,
             )
-        }
-        minni::Provider::Gemini => {
-            let rel = file
-                .strip_prefix(root.join("tmp"))
-                .map_err(|_| villa::Error::invalid("not under the CLI's tmp folder"))?
-                .to_path_buf();
-            (dir.join("tmp"), scratch.join("login").join("tmp"), rel)
         }
     };
     let bwrap = target == gleipnir::Target::LinuxBwrap;

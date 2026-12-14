@@ -1,8 +1,8 @@
 //! What a tool call read, searched or fetched, from the provider's own fields (agent system part 2, Task 2).
 //!
 //! Classified by tool name, never by ACP kind alone: Claude's `WebSearch` is kind `fetch`, like `WebFetch`.  A
-//! provider that sends no tool name (Codex's parsed calls, Gemini) is classified by kind, and Gemini's values, which
-//! come only from the title, are labelled `acp-title`.  Content is never kept, and no field is longer than
+//! provider that sends no tool name (Codex's parsed calls) is classified by kind, and a call's values that come only
+//! from the title are labelled `acp-title`.  Content is never kept, and no field is longer than
 //! [`FIELD_MAX`] bytes.  Pure: the caller takes the call's fields once the call completes, because `rawInput` is
 //! refined while it streams.  An edit's lines come from its `diff` content and the file's text ([`edit_lines_now`],
 //! the one reader of a file here), never from `rawInput`.
@@ -395,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn gemini_details_come_from_the_title() {
+    fn details_of_a_call_with_only_a_title_come_from_the_title() {
         let d = of(
             None,
             Some("search"),

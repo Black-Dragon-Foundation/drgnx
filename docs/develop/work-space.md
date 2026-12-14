@@ -365,7 +365,7 @@ it was recorded in, and computes the steps it rests on. `work/conclusions {sessi
   written. A call with no tool step by its turn's end is "step unknown" (`step` absent): an adapter that reports no
   MCP calls, or the fenced `drgnx-conclusion` block (origin `from-text`), which has no call at all.
 - **Where the events come from.** A session's reader sends `ToolStep` when a tool step of `work op=decide` or
-  `work op=note` begins (Claude `mcp__drgnx__…`, Codex `drgnx.…`, Gemini `… (drgnx MCP Server)`, by tool name, else title);
+  `work op=note` begins (Claude `mcp__drgnx__…`, Codex `drgnx.…`, by tool name, else title);
   its step writer sends `StepClosed` with the step's id once the row is written, and `TurnEnd` after the turn's last
   step. The asks shell (above) reads the decisions and findings a session's transaction made from the log at the end
   of every tool call and sends `McpCall`: before the call answers, so before the agent can report the step complete.
@@ -481,7 +481,7 @@ Layer 2 (the files a command's processes opened; labelled "seen open") is Gleipn
 
 - **Who is traced** (`TraceMode::of`, at the session's start): `drgnx-agents-trace-opens` lists providers, `("claude")`
   by default. Claude Code is traced per step: its spec gets `trace: per_step` and `CLAUDE_CODE_SHELL_PREFIX` (the
-  wrapper); Codex and Gemini, when listed, over their whole tree (`trace: tree`). Not listed, or on macOS, the session
+  wrapper); Codex, when listed, over its whole tree (`trace: tree`). Not listed, or on macOS, the session
   is `Off` with a label. The socket is `trace.sock` in the session dir (`runstav::paths::SESSION_TRACE_SOCKET`),
   served from before the spawn (`Traces::open`) until the session ends (`Traces::end`). A test hub's unsandboxed
   launch links the hub binary as `gleipnir-trace` in the session dir and sets the same variables.
@@ -913,7 +913,7 @@ A List row's meter is the kit's `row` meter (`work/map/list.rs`), its state word
 
 ## The Agents side
 
-`view/agents_side.rs` is the Agents side's model: one `Card` per session (its mark, task, provider, state line, progress and one button: Answer for what needs you, Review for edits ready, Open otherwise), needs-you first, then running, then the rest by last activity; "Earlier" holds the five newest past sessions and an `All ›` row. A card is a few rows keyed `card:SESSION:N`, so one session's change patches only its card's rows. `agents_on(entries, path)` is the sessions working on a path, for the chip "an agent is working here". The rows are plain text until the kit draws the cards. `agents/side/subscribe`, `agents/side/set` (refresh) and `agents/side/close` serve the view: the live sessions come from the hub's table (a later start counts as more recent), the "Earlier" ones from the past-sessions index of Claude Code, Gemini CLI and Codex, and every session's emit patches the cards that changed.
+`view/agents_side.rs` is the Agents side's model: one `Card` per session (its mark, task, provider, state line, progress and one button: Answer for what needs you, Review for edits ready, Open otherwise), needs-you first, then running, then the rest by last activity; "Earlier" holds the five newest past sessions and an `All ›` row. A card is a few rows keyed `card:SESSION:N`, so one session's change patches only its card's rows. `agents_on(entries, path)` is the sessions working on a path, for the chip "an agent is working here". The rows are plain text until the kit draws the cards. `agents/side/subscribe`, `agents/side/set` (refresh) and `agents/side/close` serve the view: the live sessions come from the hub's table (a later start counts as more recent), the "Earlier" ones from the past-sessions index of Claude Code and Codex, and every session's emit patches the cards that changed.
 
 ## Proposals in the viewed file
 

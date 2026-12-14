@@ -248,7 +248,7 @@ allow-unsandboxed = false
 start-env-names = []
 trace-opens = ["claude"]
 history = true
-history-providers = ["claude", "gemini", "codex"]
+history-providers = ["claude", "codex"]
 history-days = 180
 matrix = { preset = "balanced" }
 away-after = 600
