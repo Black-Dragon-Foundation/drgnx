@@ -670,9 +670,16 @@ fn a_saved_edit_is_embedded_before_any_query() {
             append(b, &fx.root, "core/alpha.el", SUITCASE);
             tx.send(saved("core/alpha.el")).unwrap();
             clock::advance(Duration::from_millis(100)).await;
+            // the embedder is sent the text first and the vector is written to the cache after its answer: the wait is for
+            // the cache, the thing asserted, not for the embedder having been sent the text
             let filled = real_bound(BOUND, async {
                 loop {
-                    if m.texts().iter().any(|t| t.contains("pack-the-suitcase")) {
+                    if m.texts().iter().any(|t| t.contains("pack-the-suitcase"))
+                        && lacking(&fx.p)
+                            .await
+                            .iter()
+                            .all(|t| !t.contains("pack-the-suitcase"))
+                    {
                         return;
                     }
                     clock::advance(Duration::from_millis(10)).await;
@@ -680,13 +687,10 @@ fn a_saved_edit_is_embedded_before_any_query() {
                 }
             })
             .await;
-            assert!(filled.is_some(), "the save was embedded: {:?}", m.texts());
             assert!(
-                lacking(&fx.p)
-                    .await
-                    .iter()
-                    .all(|t| !t.contains("pack-the-suitcase")),
-                "its vector is in the cache"
+                filled.is_some(),
+                "the save was embedded and its vector is in the cache: {:?}",
+                m.texts()
             );
         })
     })
@@ -749,7 +753,14 @@ fn a_watcher_set_while_tier2_waits_takes_the_save_in_that_round() {
             assert!(left.is_empty(), "every task parked: {left:?}");
             // the save is in the watcher's channel when the watcher is set, so the round its wake runs has it to take
             append(b, &fx.root, "core/alpha.el", SUITCASE);
+            let mut arrivals = fx.p.arrivals();
             let _tx = watched_with(b, &fx.p, vec![saved("core/alpha.el")]);
+            // the watcher's stream is read by the project's own thread, which the barrier does not cover: the save is in
+            // the project's events once that thread has counted its arrival (the barrier then waits for tier 2 to take it)
+            arrivals
+                .changed()
+                .await
+                .expect("the project outlives its events");
             let left = clock::barrier().await;
             assert!(left.is_empty(), "every task parked: {left:?}");
             assert_eq!(
