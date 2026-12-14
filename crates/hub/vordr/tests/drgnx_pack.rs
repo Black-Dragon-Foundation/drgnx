@@ -768,7 +768,8 @@ fn drgnx_dev_profile_has_no_debug_for_dependencies() {
 
 /// [D] pure (the user, 2026-12-14: "also do the unused units removal in this batch"): the cargo preset names what a pass
 /// removes (the list the job writes, the unit key, the folders), and the two stages that build the whole workspace write
-/// that list from cargo's own report of every unit they used, fresh ones included, and fail with cargo (`pipefail`).
+/// that list through the preset's `used-report` (the pack holds no script of its own): cargo's own report of every unit
+/// they used, fresh ones included, and cargo's exit code (`pipefail`).
 #[test]
 fn drgnx_build_and_clippy_write_the_list_of_units_they_used() {
     let cargo = vordr::preset::builtin("cargo").unwrap();
@@ -794,6 +795,38 @@ fn drgnx_build_and_clippy_write_the_list_of_units_they_used() {
         ] {
             assert!(run.contains(want), "{name}: no {want} in {run}");
         }
+    }
+    // the script is the preset's: the pack's own text names none of it
+    let raw = include_str!("../../../../.drgnx/jobs.toml");
+    assert!(
+        !raw.contains("json-render-diagnostics") && !raw.contains("pipefail"),
+        "the pack carries the report script"
+    );
+    assert!(
+        raw.matches("prune = true").count() >= 2,
+        "build and clippy set `prune = true`"
+    );
+}
+
+/// [D] pure (the user, 2026-12-14: a 904 MiB fetch ran five times in three days, each time after an image change): the
+/// fetches whose data the image cannot change (a pinned commit, a checked sha256) leave the image out of their key.
+#[test]
+fn drgnx_fetches_of_pinned_data_leave_the_image_out_of_their_key() {
+    let p = pack();
+    for name in [
+        "grammar-sources",
+        "ghostty-vt-tarballs",
+        "agents-codex-acp",
+        "agents-dsh-src",
+        "test-models",
+        "deny-data",
+    ] {
+        let r = p.resolve(name).unwrap();
+        assert_eq!(
+            format!("{:?}", r.get("key-toolchain")),
+            "Some(Bool(false))",
+            "{name}"
+        );
     }
 }
 

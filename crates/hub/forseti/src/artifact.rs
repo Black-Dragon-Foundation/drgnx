@@ -829,16 +829,19 @@ mod tests {
     }
 
     #[test]
-    fn a_fetch_is_any_and_an_image_keeps_its_role() {
-        // [D] pure (placement spec §9.1, the user's R-C): a fetch is shared by key; an image and a command stay per role,
-        // and a gate is served only by a gate's build
+    fn a_fetch_and_an_image_are_any_and_a_command_keeps_its_role() {
+        // [D] pure (placement spec §9.1, the user's R-C; an image is shared by key since its build context holds only the
+        // keyed files): a fetch and an image are shared by key; a command stays per role, and a gate is served only by a
+        // gate's build of it
         use crate::Role::{Author, Gate};
         assert_eq!(variant_of("fetch", Gate), Variant::Any);
         assert_eq!(variant_of("fetch", Author), Variant::Any);
-        assert_eq!(variant_of("image", Gate), Variant::Gate);
+        assert_eq!(variant_of("image", Gate), Variant::Any);
+        assert_eq!(variant_of("image", Author), Variant::Any);
         assert_eq!(variant_of("command", Author), Variant::Author);
         assert_eq!(serving("fetch", Gate), [Variant::Any]);
-        assert_eq!(serving("image", Gate), [Variant::Gate]);
+        assert_eq!(serving("image", Gate), [Variant::Any]);
+        assert_eq!(serving("image", Author), [Variant::Any]);
         assert_eq!(serving("command", Author), [Variant::Gate, Variant::Author]);
         let k = ArtifactKey("f".repeat(64));
         assert_eq!(
