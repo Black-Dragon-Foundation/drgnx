@@ -281,7 +281,8 @@ pub fn stage_context(
 ) -> villa::Result<()> {
     let tree = DirTree::read(b, src)?;
     let files = keyed_files(b, &tree, containerfile)?;
-    let io = |p: &std::path::Path, e: std::io::Error| villa::Error::io(format!("{}: {e}", p.display()));
+    let io =
+        |p: &std::path::Path, e: std::io::Error| villa::Error::io(format!("{}: {e}", p.display()));
     if eitri::fs::present(b, dest) {
         eitri::fs::remove_dir_all(b, dest).map_err(|e| io(dest, e))?;
     }
@@ -797,8 +798,8 @@ mod tests {
             eitri::replace_file(b, &dest.join("old"), b"old").unwrap();
             stage_context(b, &src, CONTAINERFILE, &dest).unwrap();
             let staged = DirTree::read(b, &dest).unwrap();
-            let want: Vec<String> = keyed_files(b, &DirTree::read(b, &src).unwrap(), CONTAINERFILE)
-                .unwrap();
+            let want: Vec<String> =
+                keyed_files(b, &DirTree::read(b, &src).unwrap(), CONTAINERFILE).unwrap();
             assert_eq!(want.len(), 6);
             assert_eq!(staged.files_under("."), want);
             assert_eq!(
@@ -839,7 +840,11 @@ mod tests {
     fn a_build_job_builds_from_the_staged_context_not_the_tree() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
-            let (src, dir, cache) = (t.path().join("tree"), t.path().join("job"), t.path().join("c"));
+            let (src, dir, cache) = (
+                t.path().join("tree"),
+                t.path().join("job"),
+                t.path().join("c"),
+            );
             synced(b, &src);
             eitri::fs::create_dir_all(b, &dir).unwrap();
             let build = forseti::ArtifactBuild {
@@ -870,7 +875,10 @@ mod tests {
                 argv[n - 1],
                 staged.join("test/container").to_string_lossy().as_ref()
             );
-            assert!(eitri::fs::present(b, staged.join("test/container/nidhogg.sh")));
+            assert!(eitri::fs::present(
+                b,
+                staged.join("test/container/nidhogg.sh")
+            ));
             assert!(!eitri::fs::present(b, staged.join("README.md")));
         })
         .unwrap();
