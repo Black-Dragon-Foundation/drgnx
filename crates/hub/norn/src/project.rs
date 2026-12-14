@@ -794,6 +794,9 @@ impl Door {
     /// folder the table holds, and a repository, are answered as `identify` does.
     pub async fn identify_repo(&self, dir: &Path) -> villa::Result<Option<Identity>> {
         let looked = self.look(dir).await?;
+        if looked.known.is_none() && matches!(looked.seen, Seen::Folder { .. }) {
+            return Ok(None);
+        }
         match self.settle(looked).await? {
             Placed::In(who) => Ok(Some(who)),
             Placed::Ambiguous(ids) => Err(villa::Error::conflict(
