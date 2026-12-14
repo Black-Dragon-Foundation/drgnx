@@ -300,6 +300,7 @@ layers = ["vscode"]
                 "search.",
                 "streams.",
                 "work.",
+                "workbench.",
             ]
             .iter()
             .any(|area| n.starts_with(area))

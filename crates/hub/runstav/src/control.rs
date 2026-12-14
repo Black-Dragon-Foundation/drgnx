@@ -152,13 +152,17 @@ pub fn markdown_table() -> String {
     let mut out =
         String::from("| Name | Kind | Params | Result | What it does |\n|---|---|---|---|---|\n");
     for r in ROWS {
-        let kind = match r.kind {
-            Kind::Method => "control method",
-            Kind::Tool => "MCP tool (bridge)",
+        let (kind, shown) = match r.kind {
+            Kind::Method => ("control method", r.name.to_owned()),
+            // the bridge's one tool `hub` has an op for each row
+            Kind::Tool => (
+                "MCP tool (bridge)",
+                format!("hub op={}", r.name.trim_start_matches("hub_")),
+            ),
         };
         out.push_str(&format!(
-            "| `{}` | {kind} | `{}` | `{}` | {} |\n",
-            r.name, r.params, r.result, r.doc
+            "| `{shown}` | {kind} | `{}` | `{}` | {} |\n",
+            r.params, r.result, r.doc
         ));
     }
     out
