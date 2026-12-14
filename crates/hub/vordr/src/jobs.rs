@@ -88,7 +88,7 @@ const STAGE_ONLY: &[&str] = &[
     "progress",
 ];
 const ARTIFACT_ONLY: &[&str] = &[
-    "kind", "keep", "retain", "path", "pins", "config", "tree", "refresh", "pinned",
+    "kind", "keep", "retain", "path", "pins", "config", "tree", "refresh", "pinned", "closure",
 ];
 const TOOLCHAIN: &[&str] = &["image", "env"];
 const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib", "stats"];
@@ -180,6 +180,9 @@ pub struct Use {
     pub how: String,
     /// Where under the job's tree the artifact is mounted (`at`); none: its own place.
     pub at: Option<String>,
+    /// Whether the used artifact's key is an input of the entry's key (`key = false` says it is not: the entry's
+    /// `closure` is its key, and the artifact must only be there to run).
+    pub keyed: bool,
 }
 
 /// A stage or an artifact: the typed fields the hub reads, and the whole entry as data under TOML's names (`raw`).
@@ -219,6 +222,9 @@ pub struct Entry {
     pub tree: Vec<String>,
     pub refresh: Option<String>,
     pub pinned: Option<String>,
+    /// An artifact's `closure`: the packages (of its preset's lock) that it builds. Its key holds their external
+    /// packages and not the whole lock ([`crate::closure`]).
+    pub closure: Vec<String>,
     /// The entry as the file wrote it.
     pub raw: Canon,
     /// The line it starts on.
@@ -624,6 +630,7 @@ fn entry(
                     | "tree"
                     | "refresh"
                     | "pinned"
+                    | "closure"
                     | "deps"
                     | "stats"
             )
@@ -826,6 +833,7 @@ fn entry(
         tree: list(cx, "tree"),
         refresh: t.get("refresh").and_then(str_of).map(String::from),
         pinned: t.get("pinned").and_then(str_of).map(String::from),
+        closure: list(cx, "closure"),
         raw: like_canon(cx, t),
         line: cx.line(span),
     };
@@ -974,14 +982,25 @@ fn uses_of(cx: &mut Cx, item: &Item) -> Vec<Use> {
     };
     let mut out = vec![];
     for v in arr.iter() {
-        let (artifact, how, at) = match v {
-            Value::String(s) => (Some(s.value().as_str()), Some("ro"), None),
+        let (artifact, how, at, keyed) = match v {
+            Value::String(s) => (Some(s.value().as_str()), Some("ro"), None, true),
             Value::InlineTable(t) => (
                 t.get("artifact").and_then(|a| a.as_str()),
                 Some(t.get("use").and_then(|a| a.as_str()).unwrap_or("ro")),
                 t.get("at").and_then(|a| a.as_str()),
+                match t.get("key") {
+                    None => true,
+                    Some(k) if k.as_bool() == Some(false) => false,
+                    Some(k) => {
+                        cx.err(
+                            k.span(),
+                            "`key` of a use is `false` (the artifact's key is not an input): leave it out otherwise",
+                        );
+                        true
+                    }
+                },
             ),
-            _ => (None, None, None),
+            _ => (None, None, None, true),
         };
         if let Some(at) = at
             && (at.is_empty()
@@ -998,6 +1017,7 @@ fn uses_of(cx: &mut Cx, item: &Item) -> Vec<Use> {
                 artifact: a.to_string(),
                 how: h.to_string(),
                 at: at.map(String::from),
+                keyed,
             }),
             (Some(_), Some(h)) => cx.err(
                 v.span(),
@@ -1639,6 +1659,7 @@ check = ["unit", "fuzz-smoke"]
                 artifact: "build".into(),
                 how: "ro".into(),
                 at: None,
+                keyed: true,
             }]
         );
         assert_eq!(p.pipelines[0].stages, ["unit", "fuzz-smoke"]);
@@ -2120,7 +2141,8 @@ max-age = { everything = "24h" }
             [Use {
                 artifact: "pull".into(),
                 how: "cow".into(),
-                at: Some("vendor".into())
+                at: Some("vendor".into()),
+                keyed: true,
             }]
         );
     }
@@ -2198,6 +2220,51 @@ max-age = { everything = "24h" }
         assert!(refused(&pinned).is_empty());
     }
 
+    /// The pack `hello_c` with the command artifact `g` (extra lines EXTRA), on the `gcc` toolchain.
+    fn with_artifact(extra: &str) -> String {
+        hello_c()
+            + &format!(
+                "\n[[artifact]]\nname = \"g\"\nkind = \"command\"\ntoolchain = \"gcc\"\nsteps = [[\"make\"]]\n{extra}\n"
+            )
+    }
+
+    /// [D] pure: an artifact's `closure` needs a preset whose `[fetch.closure]` says how its lock is a graph; a use with
+    /// `key = false` needs a `closure`; an empty `closure` and a `closure` on a stage are refused
+    #[test]
+    fn a_closure_needs_its_presets_lock_graph_and_a_use_without_key_needs_a_closure() {
+        let ok = with_artifact(
+            "preset = \"cargo\"\nclosure = [\"app\"]\nuses = [{ artifact = \"dep\", key = false }]\n\
+             [[artifact]]\nname = \"dep\"\nkind = \"command\"\ntoolchain = \"gcc\"\nsteps = [[\"make\"]]\n",
+        );
+        assert_eq!(refused(&ok), vec![], "a closure of a cargo artifact");
+        let loaded = load(&ok, FILE).unwrap();
+        let g = loaded.entry("g").unwrap();
+        assert_eq!(g.closure, ["app"]);
+        assert!(!g.uses[0].keyed);
+
+        let no_preset = with_artifact("closure = [\"app\"]");
+        let e = refused(&no_preset);
+        assert!(e.iter().any(|l| l.msg.contains("`closure`")), "{e:?}");
+
+        let no_graph = with_artifact("preset = \"gcc\"\nclosure = [\"app\"]");
+        let e = refused(&no_graph);
+        assert!(e.iter().any(|l| l.msg.contains("[fetch.closure]")), "{e:?}");
+
+        let key_only = with_artifact(
+            "uses = [{ artifact = \"dep\", key = false }]\n\
+             [[artifact]]\nname = \"dep\"\nkind = \"command\"\ntoolchain = \"gcc\"\nsteps = [[\"make\"]]\n",
+        );
+        let e = refused(&key_only);
+        assert!(e.iter().any(|l| l.msg.contains("`key = false`")), "{e:?}");
+
+        let empty = with_artifact("preset = \"cargo\"\nclosure = []");
+        let e = refused(&empty);
+        assert!(
+            e.iter().any(|l| l.msg.contains("names no package")),
+            "{e:?}"
+        );
+    }
+
     /// [D] pure: every field a table takes is in `FIELDS`, the list the key's property row walks
     #[test]
     fn the_allowed_keys_are_in_the_fields_list() {
@@ -2272,7 +2339,8 @@ max-age = { everything = "24h" }
                 [Use {
                     artifact: "deps-cargo".into(),
                     how: "cow".into(),
-                    at: None
+                    at: None,
+                    keyed: true,
                 }],
                 "{name}"
             );

@@ -116,6 +116,9 @@ pub struct FetchDecl {
     /// (its lock is stale: that is why it runs). Empty: the preset has no such stage.
     pub lock_files: Vec<String>,
     pub resolve_steps: Vec<Vec<String>>,
+    /// How the lock file is a graph of records: an entry's `closure` is a walk of it ([`crate::closure`]). None: the
+    /// preset has no such lock, and no entry may name a `closure`.
+    pub closure: Option<crate::closure::ClosureDecl>,
 }
 
 /// A bind mount of a borrowed folder.
@@ -153,6 +156,10 @@ const FETCH: &[&str] = &[
     "pinned",
     "lock-files",
     "resolve-steps",
+    "closure",
+];
+const FETCH_CLOSURE: &[&str] = &[
+    "file", "array", "name", "version", "edges", "external", "identity",
 ];
 const FETCH_USE: &[&str] = &["mode", "at"];
 const OUTPUT: &[&str] = &["path", "point", "mtime", "reuse", "trim"];
@@ -391,7 +398,37 @@ fn fetch_decl(cx: &mut Cx, item: &Item) -> Option<FetchDecl> {
             .get("resolve-steps")
             .map(|i| argvs(cx, i, "resolve-steps"))
             .unwrap_or_default(),
+        closure: t.get("closure").and_then(|c| closure_decl(cx, c)),
     })
+}
+
+/// A preset's `[fetch.closure]`: every key but `identity` is one word, `identity` is a list of words.
+fn closure_decl(cx: &mut Cx, item: &Item) -> Option<crate::closure::ClosureDecl> {
+    let t = item.as_table_like()?;
+    cx.keys(t, &[FETCH_CLOSURE], "`[fetch.closure]`");
+    let word = |cx: &mut Cx, k: &str| match t.get(k).and_then(|v| v.as_str()) {
+        Some(w) if !w.is_empty() => w.to_string(),
+        _ => {
+            cx.err(
+                t.get(k).and_then(|v| v.span()).or(item.span()),
+                format!("`[fetch.closure]` needs `{k}`, a word"),
+            );
+            String::new()
+        }
+    };
+    let d = crate::closure::ClosureDecl {
+        file: word(cx, "file"),
+        array: word(cx, "array"),
+        name: word(cx, "name"),
+        version: word(cx, "version"),
+        edges: word(cx, "edges"),
+        external: word(cx, "external"),
+        identity: t
+            .get("identity")
+            .map(|i| strings(cx, i, "identity"))
+            .unwrap_or_default(),
+    };
+    Some(d)
 }
 
 fn output(cx: &mut Cx, name: &str, item: &Item) -> Option<OutputDecl> {

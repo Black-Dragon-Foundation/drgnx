@@ -117,6 +117,7 @@ pub const FIELDS: &[&str] = &[
     "refresh",
     "pinned",
     "deps",
+    "closure",
     "stats",
 ];
 

@@ -63,3 +63,15 @@ use = { mode = "cow" }
 use-env = { CARGO_HOME = "{art}", CARGO_NET_OFFLINE = "true" }
 prepare = [["sh", "-c", 'sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml"', "{art}"]]
 pinned = "cargo"
+
+# An entry's `closure = ["PACKAGE", ...]` is a walk of this lock from those packages: its key holds the external packages
+# that it reaches (their source and checksum), not the whole lock. A record with a `source` is external; a member of the
+# tree has none, and an edge reads `NAME`, `NAME VERSION` or `NAME VERSION (SOURCE)`.
+[fetch.closure]
+file = "Cargo.lock"
+array = "package"
+name = "name"
+version = "version"
+edges = "dependencies"
+external = "source"
+identity = ["source", "checksum"]

@@ -329,6 +329,33 @@ with no `--locked`, on its own copy of the tree, for the root workspace and each
 makes the lock can start. Its key holds the manifests (`**/Cargo.toml`) as well as the locks, so a changed manifest
 makes a new fetch. Every other stage keeps `deps-PRESET` with `--locked`.
 
+### A closure of packages: `closure` and `key = false`
+
+A fetch artifact such as `deps-cargo` holds every package of the lock, so each change of the lock makes a new one, and
+each artifact that uses it would get a new key with it. An artifact that builds only some of the packages names them:
+
+```toml
+[[artifact]]
+name = "hub-grammars"
+kind = "command"
+preset = "cargo"
+closure = ["ratatoskr"]
+uses = [{ artifact = "deps-cargo", use = "cow", key = false }]
+```
+
+- `closure` is a list of packages of the preset's lock. The preset says how its lock is a graph of records
+  (`[fetch.closure]`: the file, the array of records, the fields of a name, a version and the edges, the field that
+  makes a record external, and the fields that fix its content; `cargo` reads `Cargo.lock`). The key then holds the
+  external packages (name, version, source, checksum) that a walk of the edges from those packages reaches. A member of
+  the tree is walked but not listed: its code is the tree's. A lock change outside the closure keeps the key.
+- `key = false` on a use says that the used artifact's key is not an input of the key: the artifact must be there when
+  the job runs, but the `closure` is what fixes its sources. The artifact still has the whole lock for the resolve, and
+  the tool checks each package against the lock's checksum, so a wrong view is a red build, not a wrong result.
+  `key = false` needs a `closure` in the same entry.
+- A root that the lock has no record of is a refusal that names it. The preset must be a built-in one with a
+  `[fetch.closure]` table (a preset of the project's own cannot name a closure, as it cannot name `deps`). A stage has no
+  `closure`: a stage's key holds its tree files, which change with every commit.
+
 A stage with `deps` has no `hosts`: the network belongs to the fetch. `deps` needs a `preset` and a `toolchain`. A preset
 of your own under `.drgnx/presets/` has no `[fetch]` use: the pack is read before the project's presets are known, so
 a `deps` is refused unless the preset is built-in. (It is stricter on purpose: the set of hosts a stage may reach then

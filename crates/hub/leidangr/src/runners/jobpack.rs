@@ -214,6 +214,28 @@ pub fn key_inputs(
     })
 }
 
+/// Adds the closure of the entry NAME to KI's blobs: for each external package that its `closure` reaches in the preset's
+/// lock (read through TEXT_OF, the tree's file by path), one `(closure:NAME VERSION, source checksum)`. An entry with no
+/// `closure` keeps KI. A lock change outside the closure then keeps the key.
+pub fn add_closure(
+    _ki: &mut KeyInputs,
+    _found: &Found,
+    _name: &str,
+    _text_of: &dyn Fn(&str) -> Option<String>,
+) -> villa::Result<()> {
+    Ok(())
+}
+
+/// The keys of the artifacts that the entry NAME used (KEYS, in the order of its `uses`) that its key holds: a use with
+/// `key = false` is left out (the artifact must be there to run, but its key is not an input).
+pub fn keyed_uses(
+    _found: &Found,
+    _name: &str,
+    keys: Vec<ArtifactKey>,
+) -> villa::Result<Vec<ArtifactKey>> {
+    Ok(keys)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -602,6 +624,113 @@ steps = [["get"]]
             };
             let err = discover(b, Role::Author, &src).unwrap_err().to_string();
             assert!(err.contains("presets/mine.toml"), "{err}");
+        })
+        .unwrap();
+    }
+
+    const SRC: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+    /// A lock: members `app` (needs `liba`) and `tool` (needs `libb`), external `liba` and `libb`; EXTRA is more records.
+    fn lock(liba_sum: &str, extra: &str) -> String {
+        format!(
+            "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"liba\"]\n\n\
+             [[package]]\nname = \"tool\"\nversion = \"0.1.0\"\ndependencies = [\"libb\"]\n\n\
+             [[package]]\nname = \"liba\"\nversion = \"1.0.0\"\nsource = \"{SRC}\"\nchecksum = \"{liba_sum}\"\n\n\
+             [[package]]\nname = \"libb\"\nversion = \"1.0.0\"\nsource = \"{SRC}\"\nchecksum = \"bbbb\"\n{extra}"
+        )
+    }
+
+    fn closure_pack() -> String {
+        format!(
+            r#"jobs = 1
+project = "p"
+
+[toolchains.gcc]
+image = "registry.example/fedora:45@sha256:{D}"
+
+[[artifact]]
+name = "deps-cargo"
+kind = "fetch"
+toolchain = "gcc"
+hosts = ["crates.io:443"]
+pins = ["Cargo.lock"]
+steps = [["get"]]
+
+[[artifact]]
+name = "grammars"
+kind = "command"
+toolchain = "gcc"
+preset = "cargo"
+inputs = ["scripts/**"]
+closure = ["app"]
+uses = [{{ artifact = "deps-cargo", use = "cow", key = false }}]
+steps = [["make"]]
+keep = {{ from = "{{build}}", paths = ["out"] }}
+"#
+        )
+    }
+
+    /// The key of `grammars` over the lock LOCK.
+    fn grammars_key(b: &saman::Blocking, lock: &str) -> forseti::ArtifactKey {
+        let src = Fixed {
+            tree: Some(closure_pack()),
+            base: None,
+            overlay: None,
+        };
+        let found = discover(b, Role::Author, &src).unwrap().unwrap();
+        let mut ki = key_inputs(&found, "grammars", &[], None, "d", vec![], &[]).unwrap();
+        let text = lock.to_string();
+        add_closure(&mut ki, &found, "grammars", &|p| {
+            (p == "Cargo.lock").then(|| text.clone())
+        })
+        .unwrap();
+        forseti::artifact_key(&ki)
+    }
+
+    // [D] pure (real path: the pack, the preset's declaration, the key): two locks that differ only outside the closure
+    // of `grammars` give it one key; a package in the closure that changes gives another
+    #[test]
+    fn a_lock_change_outside_the_closure_keeps_the_key() {
+        saman::entry(|b| {
+            let base = grammars_key(b, &lock("aaaa", ""));
+            let outside = format!(
+                "\n[[package]]\nname = \"newbie\"\nversion = \"9.9.9\"\nsource = \"{SRC}\"\nchecksum = \"9999\"\n"
+            );
+            assert_eq!(base, grammars_key(b, &lock("aaaa", &outside)));
+            assert_ne!(base, grammars_key(b, &lock("a0a0", "")));
+            let tool_only = lock("aaaa", "").replace("bbbb", "cccc");
+            assert_eq!(
+                base,
+                grammars_key(b, &tool_only),
+                "`libb` is not in the closure of `app`"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] pure: a use with `key = false` is left out of the keys the entry's key holds; any other use stays
+    #[test]
+    fn a_use_with_key_false_is_not_a_key_input() {
+        saman::entry(|b| {
+            let src = Fixed {
+                tree: Some(closure_pack()),
+                base: None,
+                overlay: None,
+            };
+            let found = discover(b, Role::Author, &src).unwrap().unwrap();
+            let k = ArtifactKey("k1".into());
+            assert!(keyed_uses(&found, "grammars", vec![k]).unwrap().is_empty());
+            let keyed = Fixed {
+                tree: Some(closure_pack().replace(", key = false", "")),
+                base: None,
+                overlay: None,
+            };
+            let found = discover(b, Role::Author, &keyed).unwrap().unwrap();
+            let k = ArtifactKey("k1".into());
+            assert_eq!(
+                keyed_uses(&found, "grammars", vec![k.clone()]).unwrap(),
+                vec![k]
+            );
         })
         .unwrap();
     }

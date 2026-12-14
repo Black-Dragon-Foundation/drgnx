@@ -213,6 +213,7 @@ fn artifact(w: &Wanted) -> Entry {
         tree,
         refresh,
         pinned: none.then(|| "none".to_string()),
+        closure: vec![],
         raw: Canon::Plist(raw),
         line: w.line,
     }
@@ -342,6 +343,7 @@ pub(crate) fn expand(cx: &mut Cx, stages: &mut [Entry], artifacts: &mut Vec<Entr
             artifact: aname.clone(),
             how: decl.use_mode.clone(),
             at: at.clone(),
+            keyed: true,
         });
         let sub = |t: &str| t.replace("{art}", &format!("{{art:{aname}}}"));
         if let Canon::Plist(kv) = &mut s.raw {
