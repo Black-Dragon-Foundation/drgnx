@@ -44,12 +44,15 @@ fn block_name(b: &saman::Blocking, sys: &Sys, node: &str) -> Option<String> {
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|n| n.starts_with("dm-"))
         .find(|n| {
-            eitri::read_string(
-                b,
-                std::path::Path::new(&class.join(n).join("dm/name")),
-                eitri::SMALL_FILE,
-            )
-            .is_ok_and(|name| name.trim() == node)
+            // `/sys/class/block/NAME` is a link into the device tree, which a plain read does not follow
+            eitri::fs::canonicalize(b, class.join(n)).is_ok_and(|dir| {
+                eitri::read_string(
+                    b,
+                    std::path::Path::new(&dir.join("dm/name")),
+                    eitri::SMALL_FILE,
+                )
+                .is_ok_and(|name| name.trim() == node)
+            })
         })
 }
 
