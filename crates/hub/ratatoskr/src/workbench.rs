@@ -44,15 +44,6 @@ fn event_of(source: HookSource, id: String) -> SessionEvent {
     }
 }
 
-/// Why a hook's SOURCE empties the agent's seen ledger: a `/clear` starts a new context, a compaction drops the old one.
-fn reset_of(source: HookSource) -> Option<ResetWhy> {
-    match source {
-        HookSource::Clear => Some(ResetWhy::Clear),
-        HookSource::Compact => Some(ResetWhy::Compact),
-        HookSource::Startup | HookSource::Resume | HookSource::End => None,
-    }
-}
-
 /// `agents/hook-session`: the hook session joins the bridge of its agent process, and the session's worktree is the git
 /// top level of the hook's folder.
 pub async fn hook_session(
@@ -66,19 +57,12 @@ pub async fn hook_session(
         .ok_or_else(|| internal("runtime.db is not open"))?;
     let (kind, session, cwd, pids) = (p.kind.0, p.session.0, p.cwd.0, p.pids);
     let ev = event_of(p.source, format!("{kind}:{session}"));
+    // one transaction: the join (a clear or a compaction empties the ledger of what the agent was sent in it)
     let joined = {
         let (kind, pids) = (kind.clone(), pids.clone());
-        let source = p.source;
-        // one transaction: the join, and (for a clear or a compaction) the emptied ledger of what the agent was sent
-        db.write(move |c| {
-            let key = hefill::session::join(c, &kind, &pids, ev)?;
-            if let (Some(k), Some(why)) = (&key, reset_of(source)) {
-                hefill::seen::transition(c, &k.0, SeenEvent::Reset(why))?;
-            }
-            Ok(key)
-        })
-        .await
-        .map_err(internal)?
+        db.write(move |c| hefill::session::join(c, &kind, &pids, ev))
+            .await
+            .map_err(internal)?
     };
     let Some(key) = joined else {
         return Ok(HookSessionAnswer { key: None });
