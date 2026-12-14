@@ -294,7 +294,7 @@ pub fn reclaim_plan(
             e.item.kind != ItemKind::Unknown
                 && k.style != forseti::disk::policy::Style::Never
                 && now.saturating_sub(e.item.last_used) >= k.min_age_s
-                && ![&pins.active, &pins.queued, &pins.user]
+                && ![&pins.active, &pins.queued, &pins.newest, &pins.user]
                     .iter()
                     .any(|set| forseti::disk::names(set, &e.item.id))
         })
@@ -1016,7 +1016,7 @@ impl Ctx {
         // any other item)
         let items = reg.items();
         let pool = outputs::pool_folders(b2, root, items.iter().map(|i| i.id.as_str()), &pins);
-        pins.queued.extend(pool.kept);
+        pins.newest.extend(pool.kept);
         pins.dead.extend(pool.dead);
         // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one, the
         // newest older one) is never taken, not even at the stop floor

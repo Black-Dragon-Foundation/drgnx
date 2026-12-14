@@ -1307,9 +1307,10 @@ pub fn wait_text(r: &WaitReason) -> String {
             // the quota can't be met by what may go: the pass removes nothing for it, and this holds the rest
             if let Some(h) = quota_holder {
                 text.push_str(&format!(
-                    "; the owner's quota is not met and nothing was removed for it: {} ({:.1} GB) stays: a running job uses it",
+                    "; the owner's quota is not met and nothing was removed for it: {} ({:.1} GB) stays: {}",
                     h.id,
-                    h.bytes as f64 / 1e9
+                    h.bytes as f64 / 1e9,
+                    h.by.words()
                 ));
             }
             text

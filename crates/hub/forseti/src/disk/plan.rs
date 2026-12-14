@@ -224,7 +224,7 @@ pub fn plan_noted(
         run.step1(&cands);
     }
     if let Some(quota) = p.quota {
-        run.step2(&cands, quota, items);
+        run.step2(&cands, quota, items, pins);
     }
     if starts_below_f_low {
         run.step3(&cands);
@@ -326,7 +326,8 @@ impl<'a> Cand<'a> {
             per_gb: value(e, now, &k, ratio).per_gb,
             expected: ratios.expected(e.item.kind, e.item.bytes),
             user: names(&pins.user, &e.item.id),
-            queued: names(&pins.queued, &e.item.id),
+            // the newest pool folder of a stage yields as a queued job's pin does
+            queued: names(&pins.queued, &e.item.id) || names(&pins.newest, &e.item.id),
             dead: names(&pins.dead, &e.item.id),
             young: age < k.min_age_s,
             newest: newest.contains(e.item.id.as_str()),
@@ -351,6 +352,28 @@ impl<'a> Cand<'a> {
     /// May go by steps 3 to 6: no pin, not `never`, not used within its `min-age`.
     fn steady(&self) -> bool {
         !self.user && !self.queued && !self.never() && !self.young
+    }
+}
+
+/// What holds item E out of step 2, from the pins and the candidates: the order is the plan's own (a running job's use
+/// first, then the user's pin, the newest folder of its stage, a queued job's pin, the blob store, its `min-age`). An item
+/// that none of these holds is not in the plan's way: it never reaches here.
+fn held_by(e: &Entry, pins: &PlanPins, cands: &[Cand]) -> HeldBy {
+    let id = &e.item.id;
+    if names(&pins.active, id) {
+        HeldBy::Running
+    } else if names(&pins.user, id) {
+        HeldBy::UserPin
+    } else if names(&pins.newest, id) {
+        HeldBy::NewestOfStage
+    } else if names(&pins.queued, id) {
+        HeldBy::QueuedJob
+    } else if e.item.kind == ItemKind::Blobs {
+        HeldBy::BlobStore
+    } else if cands.iter().any(|c| c.id() == id && c.young) {
+        HeldBy::Young
+    } else {
+        HeldBy::Running
     }
 }
 
@@ -584,7 +607,7 @@ impl<'p> Run<'p> {
     /// Step 2: over the owner's quota: everything not active or pinned, `never` last. A queued job's pin goes only at
     /// step 1, a user's pin never. A quota that all of these together cannot meet takes nothing (a [`Shortfall`] says
     /// so): what a pass removes for a quota it cannot meet is lost for nothing, and the next job needs it.
-    fn step2(&mut self, cands: &[Cand], quota: u64, items: &[Entry]) {
+    fn step2(&mut self, cands: &[Cand], quota: u64, items: &[Entry], pins: &PlanPins) {
         let mut list: Vec<&Cand> = cands
             .iter()
             .filter(|c| !c.young && !c.user && !c.queued && self.open(c))
@@ -606,7 +629,7 @@ impl<'p> Run<'p> {
                 .map(|e| Holder {
                     id: e.item.id.clone(),
                     bytes: e.item.bytes,
-                    by: HeldBy::Running,
+                    by: held_by(e, pins, cands),
                 });
             self.short = Some(Shortfall {
                 over: over - removable,
