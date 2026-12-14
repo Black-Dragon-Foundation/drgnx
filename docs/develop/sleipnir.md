@@ -1551,8 +1551,8 @@ on its own cap no longer stops a machine with 25 GB available (proof run 10j2). 
 runner it pauses the lowest-priority long builds at `pressure` and lets them go on below it; a paused or evicted job
 is marked `disturbed` first.
 
-**Other programs' load** (job-sizing design §5.5). `forseti::ladder::step` evicts a job only when it is above its
-reservation; with none above, the memory is short for another program's sake, and it freezes the job that uses most
+**Other programs' load** (job-sizing design §5.5). `forseti::ladder::step` evicts (on a workstation, kills) a job only when
+it is above its reservation; with none above, the memory is short for another program's sake, and it freezes the job that uses most
 (`Action::Pause`, `podman pause`, the cgroup freezer) with the reason `LadderWhy::ExternalLoad`. The runner marks the
 attempt (`frozen-for-load`, `jobexec::frozen_for_load`): its time box keeps running, and if the box ends while it is
 frozen, `judge_run` ends it `infra: external-load`, never `timeout` (the mark goes when the job is let go on,

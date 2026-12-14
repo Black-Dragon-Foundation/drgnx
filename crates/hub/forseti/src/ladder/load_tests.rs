@@ -101,6 +101,48 @@ fn a_job_above_its_reserve_is_still_the_victim() {
     );
 }
 
+/// [D] pure (the user's ruling, 2026-12-14: on a desktop the user uses, our jobs give way): on a workstation the memory is
+/// short for others' sake and no job of ours is above its reservation. The ladder freezes the largest job; it never kills
+/// one within its reservation. A job above its reservation is still killed.
+#[test]
+fn a_workstation_freezes_a_job_within_its_reserve_and_never_kills_it() {
+    let lim = Limits::for_profile(Profile::Workstation, 32768, 16);
+    let s = SizingSettings::default();
+    let go = |jobs: &[LadderJob]| {
+        let mut m = machine(Profile::Workstation);
+        m.mem_available_mib = 500;
+        m.running = jobs.iter().map(|j| j.job.clone()).collect();
+        let at = |now: u64, st: &Ladder| {
+            step(
+                st,
+                &LadderIn {
+                    m: &m,
+                    limits: &lim,
+                    s: &s,
+                    signals: Signals::default(),
+                    jobs,
+                    now,
+                },
+            )
+        };
+        let (st, _) = at(1000, &Ladder::default());
+        at(1030, &st).1
+    };
+    let out = go(&[lj("a", 6000, 3000), lj("b", 4000, 1000)]);
+    assert!(
+        matches!(
+            out.act,
+            Some((Action::Pause(ref id), LadderWhy::ExternalLoad { .. })) if id.0 == "a"
+        ),
+        "{out:?}"
+    );
+    let out = go(&[lj("a", 6000, 9000), lj("b", 4000, 1000)]);
+    assert!(
+        matches!(out.act, Some((Action::Kill(ref id), _)) if id.0 == "a"),
+        "{out:?}"
+    );
+}
+
 /// [D] pure: every step names the signal that set the level and the numbers it read: the machine's available memory, the
 /// floor, the fall, the wait and the pressure. The text names them for the log, the event and `jobs why`.
 #[test]

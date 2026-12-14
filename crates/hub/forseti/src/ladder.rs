@@ -423,13 +423,15 @@ pub fn step(state: &Ladder, i: &LadderIn) -> (Ladder, StepOut) {
     let deficit = (base + 1024)
         .saturating_sub(i.m.mem_available_mib)
         .max(1024);
-    // others' load never evicts a job within its reservation (design §5.5): on a dedicated machine only a job above its
+    // others' load never evicts or kills a job within its reservation (design §5.5), on a dedicated machine and on a
+    // workstation alike (the user, 2026-12-14: on a desktop the user uses, our jobs give way): only a job above its
     // reservation is a victim. With none above it, the memory is short for another program's sake: the largest job is
-    // frozen (it stays, and its time box keeps running) and the machine says whose load it is.
+    // frozen (it stays, and its time box keeps running) and the machine says whose load it is. The kernel's OOM, with
+    // our jobs as its first choice, is the last resort.
     let above: Vec<LadderJob> = i
         .jobs
         .iter()
-        .filter(|j| workstation || j.job.current_mib > j.job.reserve_mib)
+        .filter(|j| j.job.current_mib > j.job.reserve_mib)
         .cloned()
         .collect();
     if above.is_empty() {

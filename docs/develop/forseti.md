@@ -343,7 +343,8 @@ machine's budget; `a_job_is_evicted_at_most_once` checks the eviction limit over
 evicted a build twice with 24 GB available:
 - A fall of `MemAvailable` (`Signal::MemFall`) asks danger only when the memory is short (under the floor plus
   `FALL_HEADROOM_MIB`) or the system's memory `some` is over its bar.
-- On a dedicated machine only a job above its reservation is a victim. With none above, the step is `Action::Pause` of the
+- On a dedicated machine and on a workstation only a job above its reservation is a victim (an eviction, on a
+  workstation a kill). With none above, the step is `Action::Pause` of the
   job that uses most, for `LadderWhy::ExternalLoad {available_mib, floor_mib, ours_mib, others_mib}`.
   `split_load(m)` gives ours (the running jobs' used memory) and the others' (total less available less ours).
 - `StepOut.detail` is a `CauseDetail`: the signal with the numbers it read. `why::ladder_line` shows its `text()`.
