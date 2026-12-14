@@ -16,6 +16,7 @@ eitri = { path = "../eitri", version = "0.1.0" }
 norn = { path = "../norn", version = "0.1.0" }  # work.db's store, which the writer (coord) writes through
 runstav = { path = "../runstav", version = "0.1.0" }  # the caller's class and a method's error (coord)
 mimir = { path = "../mimir", version = "0.1.0" }  # BoxFuture (coord::RecordsTool)
+hefill = { path = "../hefill", version = "0.1.0" }  # the agent session's table, made by its step 13
 tokio.workspace = true  # what a write wakes (coord::Signals)
 villa.workspace = true
 annall.workspace = true

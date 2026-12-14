@@ -122,4 +122,36 @@ mod tests {
             assert!(e.contains("not for an MCP tool"), "{method}: {e}");
         }
     }
+
+    /// The `code` tool (norn) and its answers (kvedja) name the same ops, and each op's search tool is served.
+    #[test]
+    fn the_code_ops_of_the_tool_are_the_ops_the_search_tools_answer() {
+        let ops: Vec<&str> = CODE_OPS.iter().map(|(o, _)| *o).collect();
+        assert_eq!(ops, norn::tools::code::OPS);
+        let list = tools();
+        let served: Vec<&str> = list.iter().map(|t| t.name()).collect();
+        for (op, tool) in CODE_OPS {
+            assert!(served.contains(&tool), "{op}: {tool} is not served");
+        }
+    }
+
+    /// A question that names no op, or one the `code` tool lacks, is an error text and no call to the index.
+    #[test]
+    fn a_code_op_that_is_none_is_refused_before_the_index_is_asked() {
+        let rt = saman::Executor::new(1).unwrap();
+        let ctx = SearchCtx {
+            root: "/".into(),
+            backend: std::sync::Arc::new(HubBackend(Weak::new())),
+        };
+        let list = tools();
+        match rt.block_on(code_op(&ctx, &list, "delete", json!({}))) {
+            mimir::ToolResult::Err(e) => assert!(e.contains("no op delete"), "{e}"),
+            _ => panic!("an op that is none was answered"),
+        }
+        // the hub is ending (the backend's front is gone): the answer says so, from the tool
+        match rt.block_on(code_op(&ctx, &list, "symbols", json!({"query": "x"}))) {
+            mimir::ToolResult::Err(e) => assert!(!e.is_empty()),
+            _ => panic!("an answer with no hub"),
+        }
+    }
 }

@@ -14,7 +14,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
 {"do": "send", "conn": "e", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}}
 {"do": "expect", "conn": "e", "json": {"id": 901, "result": {"seq": "$number"}}}
-{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "call:record_decision {\"kind\": \"build\", \"subject\": \"use the shared parser\", \"reason\": \"one parser\", \"seen_version\": 0}"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "call:work op=decide args={\"kind\": \"build\", \"subject\": \"use the shared parser\", \"reason\": \"one parser\", \"seen_version\": 0}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$sid", "entries": {"$contains": [["$any", {"type": "agent", "text": "call: drgnx refused mcp__drgnx__record_decision; the rule hub-tools said: «no hub tools»"}]]}}}, "within_ms": 30000}
 {"do": "sql_expect", "path": "$DATA/work.db", "sql": "select count(*) from decision where subject like '%shared parser%'", "rows": [[0]]}

@@ -12,9 +12,11 @@ use urdr::graph::{ReadPool, WriterHandle};
 use crate::deny::{DenyList, SharedDeny};
 use crate::store::CoordDb;
 
+pub mod code;
 pub mod comment;
 pub mod debug;
 pub mod extensions;
+pub mod facade;
 pub mod gitfacts;
 pub mod graph;
 pub mod guard;
@@ -36,7 +38,7 @@ pub mod report;
 pub mod reports;
 pub mod research;
 pub mod settings;
-pub mod streams;
+pub mod surface;
 pub mod table;
 pub mod tracker;
 
@@ -221,6 +223,23 @@ pub trait Hub: Send + Sync {
     /// hub): none.
     fn session_role(&self, _sid: &str) -> Option<crate::matrix::Role> {
         None
+    }
+
+    /// The question OP of the `code` tool (`search`, `symbols`, `outline`, …) with ARGS, about the project at ROOT, the
+    /// folder the caller works in: the hub's index answers it. The default (no hub): refused.
+    fn code(
+        &self,
+        _root: PathBuf,
+        _op: String,
+        _args: serde_json::Value,
+    ) -> BoxFuture<'_, mimir::ToolResult> {
+        Box::pin(async { mimir::ToolResult::Err("the code index is the hub's: none here".into()) })
+    }
+
+    /// Whether only the manager writes the loop's records (`work.loop-records-need-manager`), read now. The default (no
+    /// hub): no.
+    fn loop_records_need_manager(&self) -> bool {
+        false
     }
 
     /// Session SID escalated (`escalate`): the hub may open a huddle about a clash it is in.  The default: nothing.
@@ -455,6 +474,7 @@ pub fn tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
     all.extend(tracker::tools());
     all.extend(graph::tools());
     all.extend(settings::tools());
+    all.extend(code::tools());
     all
 }
 
@@ -477,7 +497,7 @@ pub const CORE_TOOLS: [&str; 11] = [
 
 /// The tools the outside agent's bridge answers itself, in every tier, from the hub's control socket (`mimir::bridge::
 /// Local`): they work while the hub is stalled, so the hub never serves them (`runstav::control` holds their rows).
-pub const BRIDGE_TOOLS: &[&str] = &["hub_stacks", "hub_status"];
+pub const BRIDGE_TOOLS: &[&str] = &["hub"];
 
 /// Every tool name a bound outside agent gets on top of [`tools`] at the process tier: the `process` rows of
 /// [`table::TOOL_TABLE`] (the plans, the records, the queue, the lanes, the memory, the loop and the streams).
@@ -579,6 +599,7 @@ pub fn session_tools(sets: ToolSets, role: crate::matrix::Role) -> Vec<Box<dyn m
     }
     all.extend(records::conflict_tools());
     all.extend(records::session_area_tools());
+    all.extend(code::tools());
     all
 }
 
@@ -638,7 +659,16 @@ mod core_tests {
     /// at any tier (the bridge adds them to every tier's list).
     #[test]
     fn the_bridge_tools_are_in_every_tier() {
-        assert_eq!(runstav::control::tool_names(), BRIDGE_TOOLS);
+        assert_eq!(BRIDGE_TOOLS, ["hub"]);
+        let ops: Vec<&str> = runstav::control::tool_names()
+            .iter()
+            .map(|n| n.trim_start_matches("hub_"))
+            .collect();
+        assert_eq!(
+            ops,
+            ["stacks", "status"],
+            "the ops of `hub` are the control rows"
+        );
         let guide = include_str!("../../../../../docs/guide/outside-agents.md");
         for tier in [ToolTier::Core, ToolTier::Process, ToolTier::Full] {
             let served = tools_for_tier(tier);

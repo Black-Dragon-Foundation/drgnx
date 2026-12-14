@@ -19,17 +19,17 @@ that the merge is queued, and that the next agent knows what you learned.
 
 ## Steps
 
-1. **Check the state.** Call `work_next` with the task's id. The stage is finish, and no gate is missing. If a gate is
+1. **Check the state.** Call `work op=next` with the task's id. The stage is finish, and no gate is missing. If a gate is
    missing, go back to the skill of the stage. Do not say that the gate is met.
 2. **Check the head.** The green run must be at the head that lands. If you made a commit after the last green run, run
    the full check again in the worktree. A green run proves only the tree that it ran on.
-3. **Check the queue.** Call `queue_read`. Find the entry for the branch: its target, its head and what it waits for.
-   - If there is no entry, the task's record does not name the branch or the target. Call `note_add` on the task with
+3. **Check the queue.** Call `tools op=load args={tool: "queue"}` once, then `queue op=read`. Find the entry for the branch: its target, its head and what it waits for.
+   - If there is no entry, the task's record does not name the branch or the target. Call `work op=note` on the task with
      the repository, the branch, the head and the target that you expect, and tell the user. Do not merge by hand.
    - If the entry is refused, read the reason. Fix the cause in the worktree, or tell the user.
 4. **Confirm the target.** The target is the branch that the work started from, as the plan or the task says. If you
    are not sure, ask the user. A merge into the wrong branch costs much to undo.
-5. **Write the recap.** Call `recap_write` for the task: the objective, what you verified, the changes, the dead ends
+5. **Write the recap.** Call `memory op=recap` for the task: the objective, what you verified, the changes, the dead ends
    and what remains.
 6. **Record what you learned.** Use `drgnx-remember` for each durable fact, decision or trap.
 7. **List the rulings.** If you were the controller, give the user every ruling that you made, in order, each with its

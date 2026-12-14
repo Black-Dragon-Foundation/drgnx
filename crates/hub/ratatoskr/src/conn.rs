@@ -10,8 +10,7 @@
 //! `kall::Outbox`; this file is the shell that does the I/O and feeds the core every event.
 //!
 //! After `mcp/attach` is answered (an outside agent's bridge), the connection is MCP's: the answer and any call in
-//! flight are written, and the bytes after the attach line go to [`crate::sessions::Sessions::serve_outside`]. After
-//! `mcp/search-attach` they go to [`crate::sessions::Sessions::serve_search`].
+//! flight are written, and the bytes after the attach line go to [`crate::sessions::Sessions::serve_outside`].
 
 #[cfg(test)]
 mod tests;
@@ -227,15 +226,11 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
         return;
     };
     let rest = std::io::Cursor::new(reader.buf.to_vec());
-    match a {
-        Handoff::Agent(a) => {
-            front
-                .mcp
-                .serve_outside(a.who, a.guard, a.tier, rest.chain(r), w)
-                .await;
-        }
-        Handoff::Search(root) => front.mcp.serve_search(root, rest.chain(r), w).await,
-    }
+    let Handoff::Agent(a) = a;
+    front
+        .mcp
+        .serve_outside(a.who, a.guard, a.tier, rest.chain(r), w)
+        .await;
 }
 
 /// The read loop under the sequencer (test-hooks): the socket is read when the sequencer asks (each readable socket

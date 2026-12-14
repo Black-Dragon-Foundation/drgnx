@@ -139,6 +139,7 @@ muninn = { path = "../muninn", version = "0.1.0" }  # the search index, the embe
 stjorn = { path = "../stjorn", version = "0.1.0" }  # the control layer: plan runs, records, budgets, the matrix, plugins (`runner`, `records`, … re-export it; `Front` is its `Host`)
 starf = { path = "../starf", version = "0.1.0" }  # the work facts and the timeline (`work::*`, `timeline` re-export it; `Front` is its `Host`)
 fylgja = { path = "../fylgja", version = "0.1.0" }  # what goes with a session: past sessions, identity, trust, grants, the queue, transcripts (`agents::*` re-export it)
+hefill = { path = "../hefill", version = "0.1.0" }  # the agent workbench's core: the agent session (`workbench`)
 einherjar = { path = "../einherjar", version = "0.1.0" }  # the agent sessions, the pair door, the follow feed, the web door (`agents::*`, `pair`, `editor::follow`, `browser::web` re-export it; `Front` is its `Host`)
 http-body-util.workspace = true  # a plugin's download body (plugins::hub_io)
 http = { workspace = true }               # the gateway's and a plugin's requests (already in the tree through hyper)

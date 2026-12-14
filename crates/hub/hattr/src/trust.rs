@@ -238,6 +238,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "decides who may close the user's tasks",
     ),
     (
+        "work.loop-records-need-manager",
+        D,
+        "decides who may write the loop's records",
+    ),
+    (
         "work.integration-branches",
         A,
         "a team's choice of the branches its merges land in",

@@ -155,6 +155,9 @@ pub async fn serve(
         Params::AgentsDo(p) => arm!(answer(agents::session::do_op(f, c, p).await)),
         Params::AgentsMove(p) => arm!(answer(agents::session::move_to(f, c, p).await)),
         Params::AgentsProbe(p) => arm!(answer(agents::probe::probe(f, c, p).await)),
+        Params::AgentsHookSession(p) => {
+            arm!(answer(crate::workbench::hook_session(f, c, p).await))
+        }
         Params::MessagesRetract(p) => arm!(answer(agents::deliver::retract(f, c, p).await)),
         Params::AgentsRole(p) => arm!(answer(manager::role(f, c, p).await)),
         Params::AgentsSlice(p) => arm!(answer(manager::slice(f, c, p).await)),

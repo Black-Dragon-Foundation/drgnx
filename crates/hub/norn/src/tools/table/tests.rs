@@ -33,7 +33,12 @@ fn every_served_tool_has_one_row() {
     let served = served();
     for n in &served {
         let rows = TOOL_TABLE.iter().filter(|r| r.name == n).count();
-        assert_eq!(rows, 1, "{n} has {rows} rows");
+        // a body that serves many ops (`code`) has one row for each of its ops, and no other body does
+        if n == "code" {
+            assert_eq!(rows, crate::tools::code::OPS.len(), "{n} has {rows} rows");
+        } else {
+            assert_eq!(rows, 1, "{n} has {rows} rows");
+        }
         assert!(!BRIDGE_TOOLS.contains(&n.as_str()), "{n} is the bridge's");
     }
     for r in TOOL_TABLE {
@@ -44,7 +49,8 @@ fn every_served_tool_has_one_row() {
         );
         assert!(!r.why.is_empty(), "{} says no why", r.name);
     }
-    assert_eq!(TOOL_TABLE.len(), served.len());
+    let bodies: BTreeSet<&str> = TOOL_TABLE.iter().map(|r| r.name).collect();
+    assert_eq!(bodies.len(), served.len());
 }
 
 #[test]
@@ -60,7 +66,12 @@ fn the_tiers_are_the_tables_rows() {
                 })
             })
             .map(|r| r.name.to_owned())
-            .collect();
+            .fold(Vec::new(), |mut v: Vec<String>, n| {
+                if !v.contains(&n) {
+                    v.push(n);
+                }
+                v
+            });
         assert!(!want.is_empty(), "{tier:?} has no row");
         assert_eq!(tools_for_tier(tier), want, "{tier:?}");
     }
@@ -70,6 +81,68 @@ fn the_tiers_are_the_tables_rows() {
     core.sort();
     today.sort();
     assert_eq!(core, today);
+}
+
+#[test]
+fn an_op_above_the_callers_tier_is_refused_with_its_tier() {
+    let e = op_at(ToolTier::Core, "work", "plan_write")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("plan_write") && e.contains("process"), "{e}");
+    let e = op_at(ToolTier::Process, "debug", "probe")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("probe") && e.contains("full"), "{e}");
+    let row = op_at(ToolTier::Process, "work", "plan_write").unwrap();
+    assert_eq!(row.name, "plan_write");
+    assert_eq!(row.writes, Writes::BoundNotChat);
+}
+
+#[test]
+fn an_op_the_tool_lacks_is_refused_with_the_ops_there_are() {
+    let e = op_at(ToolTier::Full, "work", "no_such_op")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("no_such_op") && e.contains("plan_write"), "{e}");
+    assert!(op_row("work", "").is_none(), "an empty op names no row");
+    assert!(
+        op_row("job_start", "").is_none(),
+        "a hub-only tool has no op"
+    );
+}
+
+#[test]
+fn each_op_has_one_row_and_a_core_caller_has_the_core_ops_only() {
+    for r in TOOL_TABLE.iter().filter(|r| !r.op.is_empty()) {
+        let same = TOOL_TABLE
+            .iter()
+            .filter(|x| x.tool == r.tool && x.op == r.op)
+            .count();
+        assert_eq!(same, 1, "{} op {} has {same} rows", r.tool, r.op);
+    }
+    let core = ops_at(ToolTier::Core, "work");
+    assert!(
+        core.contains(&"task_write") && core.contains(&"hello"),
+        "{core:?}"
+    );
+    assert!(
+        !core.contains(&"plan_write") && !core.contains(&"dispatch"),
+        "{core:?}"
+    );
+    assert!(ops_at(ToolTier::Process, "memory").contains(&"recall"));
+    assert!(ops_at(ToolTier::Core, "memory").is_empty());
+    assert!(ops_at(ToolTier::Core, "debug").is_empty());
+    // a higher tier has every tool of a lower one
+    let (core, process) = (tools_at(ToolTier::Core), tools_at(ToolTier::Process));
+    assert!(core.iter().all(|t| process.contains(t)));
+    assert!(core.len() < process.len());
+}
+
+#[test]
+fn the_loop_records_are_bound_not_chat_until_the_setting_makes_them_the_managers() {
+    for n in LOOP_RECORDS {
+        assert_eq!(row_of(n).unwrap().writes, Writes::BoundNotChat, "{n}");
+    }
 }
 
 #[test]
@@ -120,75 +193,5 @@ fn the_guide_table_is_the_tool_table() {
         lines.len(),
         TOOL_TABLE.len(),
         "the guide names a tool with no row"
-    );
-}
-
-/// The `tools/list` answers of a conformance case (TEXT): each expected list's length, in the case's order.
-fn listed_counts(text: &str) -> Vec<usize> {
-    text.lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter_map(|step| step["json"]["result"]["tools"].as_array().map(Vec::len))
-        .collect()
-}
-
-/// A worker session's list with the tracker tools ON or off, as the hub serves it (no debugger: nothing to debug).
-fn session_count(tracker: bool) -> usize {
-    session_tools(
-        ToolSets {
-            tracker,
-            debug: false,
-        },
-        Role::Worker,
-    )
-    .len()
-}
-
-/// The cases that count a hub session's or an outside bridge's `tools/list` expect the table's count: a tool added to a session's list (a row,
-/// an area's tools) fails here, at the table, not later in a conformance run (the three cases fell behind when the
-/// stream tools joined the session list).
-#[test]
-fn the_cases_that_count_a_sessions_tools_count_the_tables() {
-    let (on, off) = (session_count(true), session_count(false));
-    assert!(on > off, "the tracker tools add to the list");
-    for (name, text, want) in [
-        (
-            "tracker-tools-on-by-default",
-            include_str!(
-                "../../../../../../test/conformance/mcp/tracker-tools-on-by-default.jsonl"
-            ),
-            vec![on],
-        ),
-        (
-            "a-session-without-tracker-tools-lists-59",
-            include_str!(
-                "../../../../../../test/conformance/mcp/a-session-without-tracker-tools-lists-59.jsonl"
-            ),
-            vec![off],
-        ),
-        (
-            "a-task-override-beats-the-profile",
-            include_str!(
-                "../../../../../../test/conformance/mcp/a-task-override-beats-the-profile.jsonl"
-            ),
-            vec![on, off],
-        ),
-    ] {
-        assert_eq!(listed_counts(text), want, "mcp/{name}");
-    }
-    // an outside bridge's list at each tier, with the bridge's own tools (the project has nothing to debug); an unbound
-    // bridge gets the core list: in the case's order, the unbound one, the manager's at full, a core and a process one
-    let bridge = |tier| crate::tools::outside_tools_at(tier, false).len() + BRIDGE_TOOLS.len();
-    let (core, process, full) = (
-        bridge(ToolTier::Core),
-        bridge(ToolTier::Process),
-        bridge(ToolTier::Full),
-    );
-    assert!(core < process && process < full, "each tier adds tools");
-    assert_eq!(
-        listed_counts(include_str!(
-            "../../../../../../test/conformance/work/outside-roles.jsonl"
-        )),
-        [core, full, core, process],
-        "work/outside-roles"
     );
 }

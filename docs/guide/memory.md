@@ -6,18 +6,18 @@ You still read them, search them and commit them like any file.
 
 ## What an agent can do
 
-An agent bound to a role has these tools:
+An agent bound to a role has the tool `memory` (`memory op=NAME args={...}`) with these ops:
 
-| Tool | What it does |
+| Op | What it does |
 |---|---|
-| `memory_write` | Saves a memory: a name, a one-line description, a body that stands alone, and a type. |
-| `memory_forget` | Forgets a memory (it keeps its history and is not recalled), or drops a candidate. It needs a reason. |
-| `memory_read` | Reads one memory or the list. Confirming a candidate is yours, not the agent's. |
-| `memory_recall` | Recalls memories for a question: rules, facts and a task's dead ends, each with its authority. |
-| `recap_write`, `dead_end_add` | A task's recap, and an approach that was tried and rejected. |
-| `entity_write` | Names a thing memories talk about, with its aliases, so a description finds it. |
-| `research_write`, `source_add`, `finding_add` | A research with numbered sources, and graded findings that cite them. |
-| `research_recall`, `why` | Findings for a question with their grade and sources; what a record rests on. |
+| `write` | Saves a memory: a name, a one-line description, a body that stands alone, and a type. |
+| `forget` | Forgets a memory (it keeps its history and is not recalled), or drops a candidate. It needs a reason. |
+| `read` | Reads one memory or the list. Confirming a candidate is yours, not the agent's. |
+| `recall` | Recalls memories for a question: rules, facts and a task's dead ends, each with its authority. |
+| `recap`, `dead_end` | A task's recap, and an approach that was tried and rejected. |
+| `entity` | Names a thing memories talk about, with its aliases, so a description finds it. |
+| `memory op=research_write`, `source`, `finding` | A research with numbered sources, and graded findings that cite them. |
+| `research`, `why` | Findings for a question with their grade and sources; what a record rests on. |
 
 An agent's memory is a fact. A rule needs your own words, and only you can forget or replace a rule. A body that leans
 on outside context ("as noted above", "it works") is refused: a memory must make sense alone. A secret in any field is
@@ -26,7 +26,7 @@ refused.
 ## Candidates
 
 When you correct an agent, its stop hook asks it, once for each correction, to propose what lasts as a candidate
-(`memory_write` with `candidate`). A candidate is never recalled until you confirm it.
+(`memory op=write` with `candidate`). A candidate is never recalled until you confirm it.
 
 ```
 ratatoskr memory candidates          # what waits for you

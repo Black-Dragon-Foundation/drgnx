@@ -902,6 +902,12 @@ impl Settings {
         self.values_for(None).work_only_user_closes
     }
 
+    /// Whether only the manager writes the loop's records (`work.loop-records-need-manager`): the user's own value,
+    /// read from the settings in memory at each call.
+    pub fn loop_records_need_manager(&self) -> bool {
+        self.values_for(None).work_loop_records_need_manager
+    }
+
     /// Set whether only the user closes tasks: at the `user` level, or in the project-local file of FOLDER's project.
     pub fn set_only_user_closes(
         &self,

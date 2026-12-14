@@ -33,21 +33,23 @@ What each CLI gets:
 | Zed, project | `.zed/settings.json` (`context_servers`) | none (Zed has no hooks) | `.agents/skills/drgnx-*/SKILL.md` | `AGENTS.md` |
 | Zed, `--user` | `~/.config/zed/settings.json` | none | `~/.agents/skills/` | none (Zed keeps your rules in its Rules Library) |
 
-- **Servers.** `drgnx-search` serves the project's folder (with `--user`, the folder the agent starts in). Each
-  repository inside the project that the hub serves gets a `drgnx-code` server, named `drgnx-code-NAME` when there are
-  several. `drgnx-work` is the hub's work tools (`ratatoskr mcp-bridge --outside`).
-- **After a hub update the servers keep working.** Your agent starts each MCP server once and never starts it again,
-  so a server of the old build runs after `ratatoskr update`. Both kinds are relays: `drgnx-work` and the search
-  servers (`ratatoskr search mcp [ROOT]`) hand every line to the hub, and the hub runs the tools. The relay decodes no
-  answer, so a hub of a newer build changes nothing for it. While the hub restarts, a call waits a few seconds, then
-  answers "drgnx hub restarting; retry". You do not run `/mcp` or restart the agent.
+- **One server.** Setup writes one MCP server, `drgnx` (`ratatoskr mcp-bridge --outside`). Its tool `code` answers about
+  the code of the folder the agent works in (a linked worktree asks its project's index): the `op` is `search`,
+  `files`, `symbols`, `outline`, `map`, `usages`, `commits`, `commit`, `index`, `status`, `why`, `at`, `bases` or
+  `searches`, and `args` are the arguments of that question. A setup that finds the servers of an older one
+  (`drgnx-search`, `drgnx-code`, `drgnx-work`) takes them out. There is no `ratatoskr search mcp`.
+- **After a hub update the server keeps working.** Your agent starts each MCP server once and never starts it again,
+  so a server of the old build runs after `ratatoskr update`. It is a relay: `drgnx` hands every line to the hub, and
+  the hub runs the tools. The relay decodes no answer, so a hub of a newer build changes nothing for it. While the hub
+  restarts, a call waits a few seconds, then answers "drgnx hub restarting; retry". You do not run `/mcp` or restart
+  the agent.
 - **The rules** are five texts shipped with drgnx: `drgnx-search-and-read`, `drgnx-edit`, `drgnx-wait`,
   `drgnx-knowledge` and `drgnx-design`.
 - **The work loop's skills** are eight more: `drgnx-next`, `drgnx-brainstorm`, `drgnx-plan`, `drgnx-build`,
   `drgnx-debug`, `drgnx-review`, `drgnx-finish` and `drgnx-remember`. Each is a folder in the open skill format
   (`SKILL.md`, and for `drgnx-build` and `drgnx-review` the briefs for the agents they dispatch). The block lists every
   skill by name and description; it never pastes a body. The session-start hook puts a short bootstrap (call
-  `work_next`, read the skill it names) and the memory index into the agent's context.
+  `work op=next`, read the skill it names) and the memory index into the agent's context.
 - opencode and Zed both read `AGENTS.md` and `.agents/skills`, so they share one block and one set of skill files
   (`<!-- drgnx:begin agents, for opencode and Zed … -->`) with the same text from either setup. Setting up the second
   changes nothing in them, and `--remove` for one leaves them while the other is still set up.
@@ -77,8 +79,8 @@ changed entry as drift.
 | `post-bash` | after a shell command | reports to the hub the files it changed outside the tools (`records/edited`), with a note when it was source |
 | `post-edit` | after an Edit or Write | reports the file (`records/edited`) |
 | `stop` | when the agent stops | asks the agents `agents.hook-stop-decisions` names, once after each of the user's messages, to record what the user decided |
-| `session-end` | when the session ends | releases the session's claims (`records/release`) |
-| `session-start` | when the session starts | prints the memory brief into the agent's context (see [memory](memory.md)) |
+| `session-end` | when the session ends | releases the session's claims (`records/release`) and ends the hook session's link to the agent (see [the workbench](workbench.md)) |
+| `session-start` | when the session starts | joins the hook session to the agent's bridge (`agents/hook-session`), and prints the memory brief into the agent's context (see [memory](memory.md)) |
 | `prompt` | when the user sends a prompt | prints what memory recalls for it |
 | `pre-compact` | before the agent compacts | records the transcript's end as the next recap's boundary |
 
@@ -94,18 +96,18 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 
 | The command | Refused as | The refusal names |
 |---|---|---|
-| a name or an exact string grepped over code (`grep -rn 'create_dir_all' crates`) | `deny-name` | `find_usages` and `symbols` for a name, `search` for a string; a count or a file list (`grep -c`, `-l`) is allowed |
-| a definition by grep (`grep 'fn dial'`, `'struct A\|struct B'`) | `deny-def` | `symbols name="dial" match=exact`, or `names=["A","B"]` |
-| a body through grep context (`-A`, `-B`, `-C`) | `deny-body` | `symbols` or `outline`, then a Read with offset and limit |
-| a regex search over the project's files | `deny-regex` | `search` with a question |
-| a markdown file's headings (`grep '^#' x.md`) | `deny-headings` | `outline` with the file's path |
-| a project file read through a pipe (`cat F \| grep`, `git show REV:F \| …`) | `deny-pipe` | Read, `outline` |
+| a name or an exact string grepped over code (`grep -rn 'create_dir_all' crates`) | `deny-name` | `code op=usages` and `code op=symbols` for a name, `code op=search` for a string; a count or a file list (`grep -c`, `-l`) is allowed |
+| a definition by grep (`grep 'fn dial'`, `'struct A\|struct B'`) | `deny-def` | `code op=symbols args={name: "dial", match: "exact"}`, or `args={names: ["A","B"]}` |
+| a body through grep context (`-A`, `-B`, `-C`) | `deny-body` | `code op=symbols` or `code op=outline`, then a Read with offset and limit |
+| a regex search over the project's files | `deny-regex` | `code op=search` with a question |
+| a markdown file's headings (`grep '^#' x.md`) | `deny-headings` | `code op=outline` with the file's path |
+| a project file read through a pipe (`cat F \| grep`, `git show REV:F \| …`) | `deny-pipe` | Read, `code op=outline` |
 | sed, awk or perl reading a project file | `deny-read` | Read |
 | sed or perl editing one in place | `deny-edit` | Read, then Edit |
 | a heredoc written into one | `deny-heredoc` | Edit or Write |
 | a loop that sleeps, an `until` loop, a `while` loop that reads no stream, `read -t` as a timer, an interpreter's wait loop, `timeout … tail`, `tail --pid=$(pgrep …)`, a check started detached, `gh run watch` outside Monitor, a `sleep` chain | `deny-wait` | the check as the one `run_in_background` command, and Monitor for progress |
 | a build, a test or a compiler run on a machine that does not build (`agents.local-builds = "deny"`) | `deny-build` | the project's check command (`agents.check-command`) |
-| an Edit or Write of a mirror of the hub's records | `deny-mirror` | `task_write`, `records/write` or `plans/write` |
+| an Edit or Write of a mirror of the hub's records | `deny-mirror` | `work op=task_write`, `work op=records_write` or `work op=plan_write` |
 
 - **Allowed:** names and exact strings in docs, kb and plans, and a count or a file list over code. A command over files
   no root covers is allowed too: only the project's folder and the repositories the hub serves (with their git

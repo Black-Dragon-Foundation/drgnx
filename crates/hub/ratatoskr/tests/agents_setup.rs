@@ -106,7 +106,7 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
     let shown = setup::render(&setup::plan(b, &s).unwrap());
     assert!(
         shown.contains(".mcp.json")
-            && shown.contains("drgnx-search")
+            && shown.contains("add the MCP server drgnx")
             && shown.contains("CLAUDE.md"),
         "the plan names each file and what changes: {shown}"
     );
@@ -114,19 +114,14 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
     let m = json_of(b, &mcp);
     assert_eq!(m["mcpServers"]["mine"], json!({"command": "x"}));
     let proj = p.proj.display().to_string();
-    let app = p.proj.join("app").display().to_string();
+    // one server: the outside bridge; the older search and code servers are none
     assert_eq!(
-        m["mcpServers"]["drgnx-search"],
-        json!({"command": BIN, "args": ["search", "mcp", proj]})
-    );
-    assert_eq!(
-        m["mcpServers"]["drgnx-code"],
-        json!({"command": BIN, "args": ["search", "mcp", app]})
-    );
-    assert_eq!(
-        m["mcpServers"]["drgnx-work"],
+        m["mcpServers"]["drgnx"],
         json!({"command": BIN, "args": ["mcp-bridge", "--outside", "--kind", "claude"]})
     );
+    let mut names: Vec<&String> = m["mcpServers"].as_object().unwrap().keys().collect();
+    names.sort();
+    assert_eq!(names, ["drgnx", "mine"], "{m}");
     let st = json_of(b, &settings);
     assert_eq!(st["permissions"], json!({"allow": ["Bash(ls:*)"]}));
     let hooks: Vec<String> = st["hooks"]["PreToolUse"]
@@ -211,7 +206,7 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
     let moved = project(&p, Kind::Claude, "/new/bin/ratatoskr");
     let again = setup::plan(b, &moved).unwrap();
     assert!(
-        setup::render(&again).contains("drgnx-search"),
+        setup::render(&again).contains("update the MCP server drgnx"),
         "{}",
         setup::render(&again)
     );
@@ -249,6 +244,38 @@ fn a_project_with_nothing_of_its_own_is_left_with_nothing() {
     .unwrap();
 }
 
+/// The servers an older setup wrote (`drgnx-search`, `drgnx-work`, `drgnx-code…`) go when the one server comes, and the
+/// user's own stay; a second setup changes nothing.
+#[test]
+fn a_setup_takes_out_the_servers_of_an_older_one() {
+    saman::entry(|b| {
+        let p = place(b);
+        let mcp = p.proj.join(".mcp.json");
+        write(
+            b,
+            &mcp,
+            r#"{"mcpServers": {"mine": {"command": "x"},
+                "drgnx-search": {"command": "old", "args": ["search", "mcp"]},
+                "drgnx-code": {"command": "old", "args": ["search", "mcp", "/p/app"]},
+                "drgnx-work": {"command": "old", "args": ["mcp-bridge"]}}}"#,
+        );
+        let s = project(&p, Kind::Claude, BIN);
+        let shown = setup::render(&setup::plan(b, &s).unwrap());
+        for old in ["drgnx-search", "drgnx-code", "drgnx-work"] {
+            assert!(
+                shown.contains(&format!("remove the older MCP server {old}")),
+                "{shown}"
+            );
+        }
+        run(b, &s);
+        let m = json_of(b, &mcp);
+        let mut names: Vec<&String> = m["mcpServers"].as_object().unwrap().keys().collect();
+        names.sort();
+        assert_eq!(names, ["drgnx", "mine"], "{m}");
+    })
+    .unwrap();
+}
+
 #[test]
 fn the_user_scope_serves_every_folder() {
     saman::entry(|b| {
@@ -271,11 +298,12 @@ fn the_user_scope_serves_every_folder() {
         assert_eq!(m["numStartups"], 3);
         assert_eq!(m["mcpServers"]["mine"], json!({"command": "x"}));
         assert_eq!(
-            m["mcpServers"]["drgnx-search"],
-            json!({"command": BIN, "args": ["search", "mcp"]}),
+            m["mcpServers"]["drgnx"],
+            json!({"command": BIN, "args": ["mcp-bridge", "--outside", "--kind", "claude"]}),
             "the folder the agent starts in"
         );
         assert!(m["mcpServers"].get("drgnx-code").is_none());
+        assert!(m["mcpServers"].get("drgnx-search").is_none());
         let st = json_of(b, &p.home.join(".claude/settings.json"));
         assert_eq!(
             st["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
@@ -313,10 +341,9 @@ fn opencode_gets_its_servers_plugin_and_instructions() {
     let c = json_of(b2, &conf);
     assert_eq!(c["model"], "x/y");
     assert_eq!(c["mcp"]["mine"], json!({"type": "local", "command": ["x"]}));
-    let proj = p.proj.display().to_string();
     assert_eq!(
-        c["mcp"]["drgnx-search"],
-        json!({"type": "local", "command": [BIN, "search", "mcp", proj], "enabled": true})
+        c["mcp"]["drgnx"],
+        json!({"type": "local", "command": [BIN, "mcp-bridge", "--outside", "--kind", "opencode"], "enabled": true})
     );
     assert_eq!(c["instructions"], json!(["docs/mine.md"]), "the user's own");
     let plugin = read(b2, &p.proj.join(".opencode/plugin/drgnx-hook.js"));
@@ -366,10 +393,9 @@ fn zed_gets_its_context_servers_and_the_rules_in_its_instructions() {
         run(b2, &s);
         let c = json_of(b2, &conf);
         assert_eq!(c["theme"], "One Dark");
-        let proj = p.proj.display().to_string();
         assert_eq!(
-            c["context_servers"]["drgnx-search"],
-            json!({"source": "custom", "command": BIN, "args": ["search", "mcp", proj]})
+            c["context_servers"]["drgnx"],
+            json!({"source": "custom", "command": BIN, "args": ["mcp-bridge", "--outside", "--kind", "zed"]})
         );
         let agents = read(b2, &p.proj.join("AGENTS.md"));
         let b = block(&agents);

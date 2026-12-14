@@ -453,9 +453,12 @@ Ratatoskr gives it a connection.
 - **Two protocol eras** (`version`):
   - **`initialize`** (2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25): `negotiate` echoes the client's version when
     it is one of these, else answers `2025-11-25`. The answer is `{protocolVersion, capabilities: {tools:
-    {listChanged: false}}, serverInfo}`; `serve_live` (a list that changes) answers `listChanged: true`, takes a
-    change between two answers, never during one, and then sends `notifications/tools/list_changed` once the client
-    has been answered anything. Before `initialize`, a request other than `initialize`, `ping` or
+    {listChanged: false}}, serverInfo}`; `serve_dynamic` (a `Provider` that makes the tools at each request)
+    answers `listChanged: true`, takes a change between two answers, never during one, and sends
+    `notifications/tools/list_changed` once the client has been answered anything and its list is another than the one
+    it saw: after a change the provider announces, and after a call that changed it (`tools op=load`). The provider also
+    refuses a call before any tool sees it (`Provider::refuse`): a tool error with its code, never `-32602` for a name
+    the table knows. Before `initialize`, a request other than `initialize`, `ping` or
     `server/discover` is `-32600` "initialize first": an error, never silence, since a client's discovery probe falls
     back only after an error or a timeout.
   - **Stateless 2026-07-28**: a request whose `params._meta["io.modelcontextprotocol/protocolVersion"]` is set is
@@ -2258,11 +2261,9 @@ hub's clock) without one, and started again, once, when it dies inside a request
   project. The question then goes to the hub with that worktree as its root, and `Project::view_for` answers from its
   overlay ("Worktrees in the hub"); the lag line (or a structural answer's last line) says `worktree: N files differ
   from the base`. Without it the tool answers as before.
-  The agent's `mcpServers` list them as `drgnx-search`. `ratatoskr search mcp [ROOT]` serves the same tools on stdio
-  for an agent outside drgnx. It is a bridge (`kvedja::bridge::Search`, `mimir::bridge`): a user connection (the cap's
-  proof both ways), then `mcp/search-attach {root}`, after which the hub runs the tools pinned to ROOT
-  (`Sessions::serve_search`, `HubBackend`). The process decodes no answer of the hub's, so an agent's old process works
-  with a hub of a newer build, and it redials and replays its handshake over a hub restart. `ratatoskr search
+  An agent outside drgnx asks the same questions through the `code` tool of the one server `drgnx` (its `op` names the
+  tool above: `files`, `symbols`, `outline`, `map`, `usages`, `commits`, `commit`, `index`, `status`, `why`, `at`,
+  `bases`, `searches`, `search`); `ratatoskr search mcp` and `mcp/search-attach` are gone. `ratatoskr search
   index|query|symbols|outline` are
   terminal clients of the `search/*` methods, and `search list|status|pause|resume|stop|delete` manage every root's
   index (`delete` asks first unless `--yes`). The tools `index_list` and `index_status` (no arguments) read every

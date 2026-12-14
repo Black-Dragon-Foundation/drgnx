@@ -1,0 +1,17 @@
+{"scenario": "mcp/the-surface-is-computed-from-the-caller", "requires": ["v1"], "doc": "`tools/surface` answers what a caller is served, computed now from its kind, tier, role, sets and loaded tools: a rare tool is served but not listed until it is loaded, a lower tier has fewer ops, and a caller that is not bound has the core tools. It writes nothing."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "tools/surface", "params": {"kind": "bound", "tier": "process"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"tools": {"$contains": [{"name": "work", "listed": true, "ops": {"$contains": ["hello", "plan_write"]}}, {"name": "code", "listed": true}, {"name": "tools", "listed": true, "ops": ["help", "list", "load"]}, {"name": "queue", "listed": false}]}}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "tools/surface", "params": {"kind": "bound", "tier": "process", "loaded": ["queue"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"tools": {"$contains": [{"name": "queue", "listed": true}]}}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "tools/surface", "params": {"kind": "bound", "tier": "core"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"tools": {"$contains": [{"name": "work", "listed": true, "ops": {"$contains": ["hello"]}}]}}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "tools/surface", "params": {"kind": "unbound"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"tools": {"$contains": [{"name": "work", "listed": true}, {"name": "tools", "listed": true}]}}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "tools/surface", "params": {"kind": "hub", "role": "manager"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"tools": {"$contains": [{"name": "agent_start", "listed": true}]}}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "tools/surface", "params": {"kind": "hub", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"tools": {"$contains": [{"name": "work", "listed": true}]}}}}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "tools/surface", "params": {"kind": "nope"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "error": "$any"}}

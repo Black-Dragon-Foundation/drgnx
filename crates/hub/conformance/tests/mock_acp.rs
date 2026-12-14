@@ -703,7 +703,7 @@ fn call_and_decide_go_through_the_mcp_bridge() {
         a.prompt(
             b,
             &sid,
-            "call:read_decisions {\"since\":0}\ndecide use sqlite",
+            "call:read_decisions args={\"since\":0}\ndecide use sqlite",
         );
         let said = a.said();
         assert_eq!(said.matches("call: ok:seen").count(), 2, "{said}");

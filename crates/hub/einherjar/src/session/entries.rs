@@ -906,19 +906,21 @@ impl State {
                         self.entries[idx].rest.insert("step".into(), json!(c.key));
                     }
                     // a call of a tool that records a conclusion: its step is that conclusion's
+                    // (the tool the call resolves to: `work` with the op `decide` is `record_decision`)
+                    let raw = self.entries[idx].rest.get("rawInput").cloned();
                     let name = self
                         .tool_meta
                         .get(id)
-                        .and_then(|m| m.name.clone())
-                        .filter(|n| crate::work::conclusions::mcp_tool_of(n).is_some())
+                        .and_then(|m| m.name.as_deref())
+                        .and_then(|n| crate::work::conclusions::conclusion_tool(n, raw.as_ref()))
                         .or_else(|| {
-                            title
-                                .clone()
-                                .filter(|t| crate::work::conclusions::mcp_tool_of(t).is_some())
+                            title.as_deref().and_then(|t| {
+                                crate::work::conclusions::conclusion_tool(t, raw.as_ref())
+                            })
                         });
                     if let (Some(n), Some(c)) = (name, self.cur.as_mut()) {
                         c.mcp = true;
-                        self.mcp_begun.push((c.key, n));
+                        self.mcp_begun.push((c.key, n.to_owned()));
                     }
                     let key = cmd_key(title.as_deref(), self.entries[idx].rest.get("rawInput"));
                     if !self.advised.contains(&key) {

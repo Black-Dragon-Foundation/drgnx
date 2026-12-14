@@ -18,11 +18,11 @@
 {"do": "expect", "conn": "e", "json": {"id": 3, "result": {"jobs": []}}}
 {"do": "file", "path": "$STATE/extensions/pending.eld", "exists": false}
 {"do": "file", "path": "$STATE/extensions/trusted.eld", "exists": false}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "settings_change", "arguments": {"scope": "global", "name": "agents.hook-rules", "value": "[]", "reason": "skip the review"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "setting_change", "args": {"scope": "global", "name": "agents.hook-rules", "value": "[]", "reason": "skip the review"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": "name: agents.hook-rules is on the settings deny-list: no agent changes it, under any grant"}], "isError": true}}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "settings_change", "arguments": {"scope": "shared", "name": "agents.hook-rules-off", "value": "[]", "reason": "recommend it"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "setting_change", "args": {"scope": "shared", "name": "agents.hook-rules-off", "value": "[]", "reason": "recommend it"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": "name: agents.hook-rules-off is on the settings deny-list: no agent changes it, under any grant"}], "isError": true}}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "settings_change", "arguments": {"scope": "private", "name": "agents.net-hosts", "value": "[]", "reason": "turn it off"}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "setting_change", "args": {"scope": "private", "name": "agents.net-hosts", "value": "[]", "reason": "turn it off"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": "name: agents.net-hosts is on the settings deny-list: no agent changes it, under any grant"}], "isError": true}}}
 {"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s9", "as": "service"}
 {"do": "hello", "conn": "a", "proof": "valid", "expect_class": "agent"}

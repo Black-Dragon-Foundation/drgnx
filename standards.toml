@@ -79,6 +79,7 @@ leidangr = { clean = true, state = true }
 stjorn = { clean = true, state = true }
 starf = { clean = true, state = true }
 fylgja = { clean = true, state = true }
+hefill = { clean = true, state = true }
 einherjar = { clean = true, state = true }
 vegvisir = { clean = true, state = true }
 hrafn-embed = { clean = true, state = true }
@@ -737,6 +738,18 @@ migrations = ["crates/hub/vitni/src/runtime_db.rs"]
 version = "the row id"
 restart = "read from the file; a session of a gone client is closed"
 
+# the agent workbench (plan 2026-12-13-agent-workbench): one row per agent process, named by its bridge identity
+[[store]]
+name = "agent-sessions"
+owner = "hefill"
+class = "live"
+db = "runtime.db"
+tables = ["agent_session"]
+writers = ["crates/hub/hefill/src/session.rs"]
+migrations = ["crates/hub/vitni/src/runtime_db.rs"]
+version = "the bridge identity (one row per agent process)"
+restart = "read from the file; a session whose process is gone ends with a reason, and an ended row goes at the next start"
+
 [[store]]
 name = "registrations"
 owner = "ratatoskr"
@@ -1096,6 +1109,13 @@ dev = true
 [[layer]]
 crate = "einherjar"
 may_not_depend = ["ratatoskr"]
+dev = true
+
+# hefill (the agent workbench's core, plan 2026-12-13-agent-workbench) sits under vitni, which makes its table: it uses
+# urdr and the standards only, and never a crate above them.
+[[layer]]
+crate = "hefill"
+may_not_depend = ["ratatoskr", "vitni", "norn", "kvedja", "stjorn", "starf", "fylgja", "einherjar"]
 dev = true
 
 # kvedja (the command-line client, docs/plans/drgnx/2026-12-08-cli-registry.md Task 6) sits under ratatoskr and beside

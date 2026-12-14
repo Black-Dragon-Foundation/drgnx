@@ -22,10 +22,10 @@ its plan until the user approves the spec (the gate `spec_approved`).
 
 Read before your first message. Never ask what the project already answers. Never open again what the user decided.
 
-1. Call `work_next`, or `task_read` with the task's id, for the task and its links.
-2. Call `memory_recall` with the subject. Rules and facts from earlier sessions come first.
-3. Call `research_recall` for research and findings on the subject.
-4. Call `read_decisions` for decisions that touch the subject.
+1. Call `work op=next`, or `work op=task` with the task's id, for the task and its links.
+2. Call `memory op=recall` with the subject. Rules and facts from earlier sessions come first.
+3. Call `memory op=research` for research and findings on the subject.
+4. Call `work op=decisions` for decisions that touch the subject.
 5. Read the code with Hrafn's code tools (search, symbols, outline, find usages). Read until you can say how the parts
    work today and what the change touches.
 
@@ -67,15 +67,15 @@ If only one way makes sense, say so, and say why the others do not fit.
 
 When the design rests on outside facts (a library, a protocol, a paper), record them so that the next agent does not
 read them again:
-- `source_add` for each source that you read;
-- `finding_add` for each claim, with its evidence and its grade;
-- `research_write` for the research as a whole.
+- `memory op=source` for each source that you read;
+- `memory op=finding` for each claim, with its evidence and its grade;
+- `memory op=research_write` for the research as a whole.
 
 Cite the findings in the spec.
 
 ## The spec
 
-Write the spec as a record with `records_write`. Write it so that a good builder can plan from it without the user.
+Write the spec as a record with `work op=records_write`. Write it so that a good builder can plan from it without the user.
 It holds:
 - the intent and the why;
 - goals, non-goals and anti-goals;
@@ -106,7 +106,7 @@ projects, and the build skill. Reading and research are not building.
 
 Ask the user to approve the spec with `ratatoskr task approve TASK spec` (TASK is the task's id). Then the hub records
 the gate `spec_approved` and moves the task on to its plan by itself. No agent can approve: do not record the approval
-yourself, and do not change the spec's status to say that the user approved it. Call `work_next`: the next skill is
+yourself, and do not change the spec's status to say that the user approved it. Call `work op=next`: the next skill is
 `drgnx-plan`.
 
 If the user opts out of the questions ("just do it"), say your main decision in one line and stop this skill. Tell the
@@ -114,12 +114,12 @@ user that the task's kind stays design until the user changes it.
 
 ## When to stop
 
-Stop and call `ask_user` when:
+Stop and call `work op=ask` when:
 - the request holds two goals that cannot both be true;
 - the project and the request do not agree, and the choice changes what gets built;
 - the work is several separate projects. Propose an order and do one at a time.
 
-Stop and call `escalate` when an approved decision is in conflict with what you found.
+Stop and call `work op=escalate` when an approved decision is in conflict with what you found.
 
 ## What people think, and the rule
 

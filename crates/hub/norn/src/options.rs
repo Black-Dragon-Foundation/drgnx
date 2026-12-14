@@ -283,6 +283,7 @@ pub mod deny {
         "search.vram-limit",
         "streams.mirror-remote",
         "streams.retention-days",
+        "work.loop-records-need-manager",
         "work.only-user-closes",
     ];
 

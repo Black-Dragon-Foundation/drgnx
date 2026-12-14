@@ -1007,6 +1007,50 @@ pub struct ProbeResult {
     pub stderr_tail: Option<String>,
 }
 
+/// How an agent CLI's hook session came or went: `SessionStart`'s `source`, or `end` for `SessionEnd`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HookSource {
+    Startup,
+    Resume,
+    /// `/clear`: a new hook session in the same agent process.
+    Clear,
+    Compact,
+    End,
+}
+
+/// A hook session of an outside agent CLI starts or ends (the hook's `session-start` and `session-end`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HookSessionParams {
+    /// The agent CLI's kind (`claude`, `codex`, …).
+    pub kind: Bounded<String, 32>,
+    /// The CLI's own session id.
+    pub session: Bounded<String, 128>,
+    pub source: HookSource,
+    /// The folder the hook ran in.
+    pub cwd: Bounded<String, 4096>,
+    /// The hook's process and its ancestors, nearest first (at most 8): the hub joins the first that is the agent process
+    /// of a live bridge of this kind.
+    pub pids: Vec<u32>,
+}
+
+/// The agent session the hook session joined.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HookSessionAnswer {
+    /// The bridge identity (`ext:KIND:PID-HASH`); none when no ancestor is the agent process of a live bridge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+fn check_hook_session(p: &HookSessionParams) -> Result<(), crate::wire::Error> {
+    if p.pids.is_empty() || p.pids.len() > 8 {
+        return Err(invalid("pids", "1 to 8 process ids"));
+    }
+    Ok(())
+}
+
 fn check_probe(p: &ProbeParams) -> Result<(), crate::wire::Error> {
     match p.wait_s {
         Some(n) if !(1..=60).contains(&n) => Err(invalid("wait_s", "1 to 60 seconds")),
@@ -1149,6 +1193,12 @@ pub(crate) fn methods() -> Vec<Method> {
             classes: [User], writes: false,
             doc: "whether a profile's agent starts and answers initialize (it is started in its sandbox, asked, and ended; no session is made)",
             check: check_probe,
+        ),
+        method!(
+            "agents/hook-session", AgentsHookSession(HookSessionParams) -> HookSessionAnswer,
+            classes: [User], writes: true,
+            doc: "an outside agent CLI's hook session starts or ends (a hook's session-start and session-end): the hub joins it to the bridge of the agent process, the first of the hook's ancestors that is the agent of a live bridge of that kind; the answer is the bridge identity, or none",
+            check: check_hook_session,
         ),
         method!(
             "agents/background-cancel", AgentsBackgroundCancel(BackgroundCancelParams) -> bool,

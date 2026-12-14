@@ -1816,11 +1816,14 @@ mod tools {
     }
 
     #[test]
-    fn default_session_lists_23() {
-        // the 23, the four job tools (Task 15), `report_submit` and the two plan tools (Task 21), `extensions_suggest`,
-        // `huddle_reply`, `comment_reply`, `procedure_get`, `records_read`, `records_write` and `my_grants`
-        assert_eq!(tools_for(ToolSets::default()).len(), 37);
-        assert_eq!(tools().len(), 24);
+    fn default_session_lists_its_bodies_and_the_code_tool() {
+        // the session tools (no count of its own: `tools/surface` says what a caller is served), and the `code` tool
+        // (the questions about the project's code) beside the tools of the tracker's own bodies
+        let bodies = tools_for(ToolSets::default());
+        assert!(bodies.iter().any(|t| t.name() == "task_read"));
+        assert!(!bodies.iter().any(|t| t.name() == "code"));
+        let all = tools();
+        assert!(all.iter().any(|t| t.name() == "code"));
     }
 
     /// The six debugger tools come only with the debug set (a session whose project debugs).

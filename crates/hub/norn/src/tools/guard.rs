@@ -179,7 +179,14 @@ pub(crate) async fn role_checked(
 ) -> Result<Identity, String> {
     use super::table::Writes;
     use crate::matrix::Role;
-    let writes = super::table::row_of(tool).map_or(Writes::None, |r| r.writes);
+    let mut writes = super::table::row_of(tool).map_or(Writes::None, |r| r.writes);
+    // the loop's records are the manager's when the user set it so (`work.loop-records-need-manager`), read now
+    if writes == Writes::BoundNotChat
+        && super::table::LOOP_RECORDS.contains(&tool)
+        && coord.hub().loop_records_need_manager()
+    {
+        writes = Writes::Manager;
+    }
     // the role, read once for this call
     let (who, role) = match who {
         // a hub session the hub does not name a role for is a worker
@@ -425,6 +432,56 @@ mod tests {
             Box::pin(async { None::<Vec<SessionRow>> })
         }
         fn notify(&self) {}
+    }
+
+    /// A hub whose setting `work.loop-records-need-manager` is ON, and whose sessions are workers.
+    struct LoopHub(bool);
+
+    impl Hub for LoopHub {
+        fn sessions(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>> {
+            Box::pin(async { None::<Vec<SessionRow>> })
+        }
+        fn notify(&self) {}
+        fn session_role(&self, _sid: &str) -> Option<crate::matrix::Role> {
+            Some(crate::matrix::Role::Worker)
+        }
+        fn loop_records_need_manager(&self) -> bool {
+            self.0
+        }
+    }
+
+    #[test]
+    fn the_setting_makes_the_loop_records_the_managers_and_no_other_row() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let who = Identity::Session {
+                agent: "s-1".into(),
+                sid: "s1".into(),
+                profile: None,
+                job: None,
+                task: None,
+                home: PathBuf::from("/w"),
+            };
+            for (on, dispatch_ok) in [(false, true), (true, false)] {
+                let coord = Coord::new(
+                    crate::store::tests::coord_at(dir.path().join(format!("work{on}.db"))).await,
+                    Arc::new(LoopHub(on)),
+                );
+                for name in ["dispatch", "ruling_add"] {
+                    let r = role_checked(&coord, &who, name).await;
+                    assert_eq!(
+                        r.is_ok(),
+                        dispatch_ok,
+                        "{name} with the setting {on}: {r:?}"
+                    );
+                    if !dispatch_ok {
+                        assert!(r.unwrap_err().contains(MANAGERS_ONLY), "{name}");
+                    }
+                }
+                // a row that is not the loop's is the setting's no matter what
+                assert!(role_checked(&coord, &who, "plan_write").await.is_ok());
+            }
+        })
     }
 
     /// A tool whose schema lists `agent` (no coordination tool's does): only the guard stands in the way.

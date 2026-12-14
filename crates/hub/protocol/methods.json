@@ -9050,6 +9050,94 @@
       "classes": [
         "user"
       ],
+      "doc": "an outside agent CLI's hook session starts or ends (a hook's session-start and session-end): the hub joins it to the bridge of the agent process, the first of the hook's ancestors that is the agent of a live bridge of that kind; the answer is the bridge identity, or none",
+      "name": "agents/hook-session",
+      "params": {
+        "$defs": {
+          "HookSource": {
+            "description": "How an agent CLI's hook session came or went: `SessionStart`'s `source`, or `end` for `SessionEnd`.",
+            "oneOf": [
+              {
+                "enum": [
+                  "startup",
+                  "resume",
+                  "compact",
+                  "end"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "clear",
+                "description": "`/clear`: a new hook session in the same agent process.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "A hook session of an outside agent CLI starts or ends (the hook's `session-start` and `session-end`).",
+        "properties": {
+          "cwd": {
+            "description": "The folder the hook ran in.",
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "kind": {
+            "description": "The agent CLI's kind (`claude`, `codex`, …).",
+            "maxLength": 32,
+            "type": "string"
+          },
+          "pids": {
+            "description": "The hook's process and its ancestors, nearest first (at most 8): the hub joins the first that is the agent process\nof a live bridge of this kind.",
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "session": {
+            "description": "The CLI's own session id.",
+            "maxLength": 128,
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/$defs/HookSource"
+          }
+        },
+        "required": [
+          "kind",
+          "session",
+          "source",
+          "cwd",
+          "pids"
+        ],
+        "title": "HookSessionParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "The agent session the hook session joined.",
+        "properties": {
+          "key": {
+            "description": "The bridge identity (`ext:KIND:PID-HASH`); none when no ancestor is the agent process of a live bridge.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "HookSessionAnswer",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "a huddle's record: its clash, the two sessions, its state, the replies (agent text), the agreement's proposal and the user's decision",
       "name": "agents/huddle/get",
       "params": {
@@ -36904,52 +36992,6 @@
       "classes": [
         "user"
       ],
-      "doc": "the search tools (search, files, symbols, outline, repo_map, find_usages, the history tools) for an agent's `ratatoskr search mcp`: the connection carries MCP after the answer, pinned to the root, and the hub answers every call with its own build",
-      "name": "mcp/search-attach",
-      "params": {
-        "$defs": {
-          "AbsPath": {
-            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
-            "maxLength": 4096,
-            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
-            "type": "string"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "`mcp/search-attach`: the search tools for a client of the user's, pinned to ROOT.",
-        "properties": {
-          "root": {
-            "$ref": "#/$defs/AbsPath",
-            "description": "The project root every tool of the connection answers for (a worktree of it is named per call)."
-          }
-        },
-        "required": [
-          "root"
-        ],
-        "title": "SearchAttachParams",
-        "type": "object"
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "description": "`mcp/search-attach`'s answer: the root the tools are pinned to; MCP lines follow it.",
-        "properties": {
-          "root": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "root"
-        ],
-        "title": "SearchAttachAnswer",
-        "type": "object"
-      },
-      "writes": false
-    },
-    {
-      "classes": [
-        "user"
-      ],
       "doc": "the coordination tools on a session's own mcp.sock (the socket is the identity), kept in runtime.db with its profile and tool sets, and closed with its owner; the tracker tools unless the session's task or its profile turns them off",
       "name": "mcp/session",
       "params": {
@@ -60569,6 +60611,167 @@
           }
         },
         "title": "Timeline",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "what a caller is served, computed now from its kind, tier, role, sets and loaded tools: the one answer the tool list, the refusals, the hooks and the guide read",
+      "name": "tools/surface",
+      "params": {
+        "$defs": {
+          "Role": {
+            "description": "A session's role: what its matrix column is.",
+            "enum": [
+              "manager",
+              "worker",
+              "chat"
+            ],
+            "type": "string"
+          },
+          "SurfaceKind": {
+            "description": "What kind of caller a surface is asked for.",
+            "oneOf": [
+              {
+                "const": "hub",
+                "description": "A session the hub started.",
+                "type": "string"
+              },
+              {
+                "const": "bound",
+                "description": "An outside agent the user bound to a project.",
+                "type": "string"
+              },
+              {
+                "const": "unbound",
+                "description": "An outside agent no one bound.",
+                "type": "string"
+              }
+            ]
+          },
+          "ToolTier": {
+            "description": "How many of the outside tools a bridge serves (`mcp-bridge --tier`): the tool list's size is the agent's context.",
+            "oneOf": [
+              {
+                "const": "core",
+                "description": "The reads, the notes and the reports.",
+                "type": "string"
+              },
+              {
+                "const": "process",
+                "description": "Core and the process tools: the plans, the records, the loop, the queue, the memory and the research.",
+                "type": "string"
+              },
+              {
+                "const": "full",
+                "description": "Every tool the agent's role gets.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`tools/surface`'s params: a caller as plain data (what changes its tools, and nothing else).",
+        "properties": {
+          "debug": {
+            "default": false,
+            "description": "The caller's project has something to debug.",
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/$defs/SurfaceKind"
+          },
+          "loaded": {
+            "description": "The rare tools the caller loaded.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Role"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hub session's role (`worker` when left out)."
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ToolTier"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A bound caller's tier (`process` when left out)."
+          },
+          "tracker": {
+            "description": "A hub session: the tracker tools are on (on when left out).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "SurfaceParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "SurfaceTool": {
+            "additionalProperties": false,
+            "description": "One tool of a surface.",
+            "properties": {
+              "listed": {
+                "description": "In the tool list now (a rare tool is served from the start and listed once loaded).",
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              },
+              "ops": {
+                "description": "The ops it has now.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "listed",
+              "ops"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`tools/surface`'s answer: the tools the caller is served, in table order, and the tools it lists.",
+        "properties": {
+          "tools": {
+            "items": {
+              "$ref": "#/$defs/SurfaceTool"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tools"
+        ],
+        "title": "SurfaceAnswer",
         "type": "object"
       },
       "writes": false

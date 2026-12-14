@@ -383,7 +383,7 @@ Run the setup command in the folder of your project, or with `--user` for every 
 ratatoskr agents setup --kind claude
 ```
 
-This writes the MCP servers (`drgnx-search`, `drgnx-code` and `drgnx-work`), the rules and the hook for the agent CLI.
+This writes the one MCP server `drgnx` (its tools are `code`, `work`, `memory` and `tools`), the rules and the hook for the agent CLI.
 Use `--kind opencode` or `--kind zed` for those CLIs. Check the result with `ratatoskr doctor` or with
 `ratatoskr agents setup --check`. To take drgnx's entries out again, use `--remove`. For an agent that you start
 yourself, put `drgnx coord mcp --kind KIND` in its MCP configuration. See [your agent's

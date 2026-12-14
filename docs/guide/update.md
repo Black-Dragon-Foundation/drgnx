@@ -82,9 +82,8 @@ The steps, in order:
 ## Your agents after an update
 
 An agent CLI starts its MCP servers once and keeps them. After step 6 the hub of the new build runs, and the servers
-of your agent are still the old binary. This does not break them: `drgnx-work` (`ratatoskr mcp-bridge`) and
-`drgnx-search` and `drgnx-code` (`ratatoskr search mcp`) pass every line to the hub, and the hub runs the tools, so the
-old process decodes no answer of the new hub. They connect again when the hub is back (a call that comes while the hub
+of your agent are still the old binary. This does not break them: `drgnx` (`ratatoskr mcp-bridge`) passes every line to
+the hub, and the hub runs the tools, so the old process decodes no answer of the new hub. They connect again when the hub is back (a call that comes while the hub
 is away waits, then answers "drgnx hub restarting; retry"). You do not run `/mcp` and you do not restart the agent.
 
 ## runtime.db step 9

@@ -22,7 +22,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"id": "$capture:mgr", "name": "$string"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/role", "params": {"id": "$mgr", "role": "manager"}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": true}, "within_ms": 30000}
-{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/send", "params": {"id": "$mgr", "text": "call:agent_start {\"profile\": \"mock-claude\", \"task\": \"$job#1\"}\ncall:agent_start {\"profile\": \"mock-gemini\", \"task\": \"$job#2\"}\ncall:agent_start {\"profile\": \"mock-gw\", \"task\": \"$job#3\"}\ncall:agent_start {\"profile\": \"mock-codex\"}"}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/send", "params": {"id": "$mgr", "text": "call:agent_start args={\"profile\": \"mock-claude\", \"task\": \"$job#1\"}\ncall:agent_start args={\"profile\": \"mock-gemini\", \"task\": \"$job#2\"}\ncall:agent_start args={\"profile\": \"mock-gw\", \"task\": \"$job#3\"}\ncall:agent_start args={\"profile\": \"mock-codex\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$capture:wc", "session": {"profile": "mock-claude", "role": "worker", "parent": "$mgr"}}}, "within_ms": 30000}
 {"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$capture:wg", "session": {"profile": "mock-gemini", "role": "worker", "parent": "$mgr", "permissions": {"$contains": [{"id": "$capture:req", "options": "$any"}]}}}}, "within_ms": 30000}
@@ -34,7 +34,7 @@
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/permission", "params": {"id": "$wg", "request": "$req", "option": "allow_once"}}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "result": true}}
 {"do": "file", "path": "$ROOT/g.log", "contains": "\"answer\":\"allow_once\"", "within_ms": 20000}
-{"do": "send", "conn": "c", "json": {"id": 9, "method": "agents/send", "params": {"id": "$mgr", "text": "call:agent_message {\"id\": \"$wc\", \"text\": \"Fetch https://example.invalid/spec and use it.\"}"}}}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "agents/send", "params": {"id": "$mgr", "text": "call:agent_message args={\"id\": \"$wc\", \"text\": \"Fetch https://example.invalid/spec and use it.\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 9, "result": true}}
 {"do": "file", "path": "$ROOT/c.log", "contains": "\"answer\":\"reject_once\"", "within_ms": 30000}
 {"do": "sql_expect", "sql": "select count(*) from card where kind not in ('proposal', 'matrix')", "rows": [[0]]}

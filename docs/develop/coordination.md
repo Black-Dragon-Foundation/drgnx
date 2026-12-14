@@ -422,9 +422,8 @@ reports what it does with four more tools. Their events feed the Work space:
 | `report_test {command, passed?, failed?, summary?}` | a `test` event, data `{command, passed?, failed?}`. The counts must be whole numbers, 0 or more. With no summary, the summary is `N passed, M failed: COMMAND` |
 | `ask_user {question, options?, task?}` | a message to `user` starting `[escalation]`, sent as a question, so its event is a `question` and it is open until answered. Options are an array of strings (best; `items` declared) or one per line, at most 20; an option holding a `\|` (the separator drgnx writes them with) is refused. Any line of the question starting `Options:` is dropped: that line is drgnx's to write. For one of drgnx's agents, a task it holds (`task`, else its session's) goes to `needs-input`. The answer comes back as a message (`read_inbox`) |
 
-**Edit tools.** An agent outside drgnx edits text through its stream, not the disk, with three tools
-(`OUTSIDE_STREAM_TOOLS` in `norn`): `stream_read` (`streams/text`), `stream_edit` and `stream_write` (`streams/edit`).
-The writer is the agent's session id (kind `outside` for an `ext:` id, else `agent`; machine `hub`) and the events carry
+**Edit tools.** The MCP server serves no edit tool (`stream_read`, `stream_edit` and `stream_write` are gone): an agent's
+edit goes through its own editor tools or the stream methods (`streams/text`, `streams/edit`). The writer is the agent's session id (kind `outside` for an `ext:` id, else `agent`; machine `hub`) and the events carry
 the stream's task. A path must be one the task declared (exact name, `*` inside one name, or a trailing `/` for a
 folder); an absolute name or one with `..` names nothing. A refusal is a `refused` error saying what is declared. A write
 made on the disk outside these tools is restored, with a notice and a hook note ([streams.md](streams.md), "Worktrees
@@ -492,14 +491,20 @@ of the bridge's own kind wins over it, and no bridge has the kind `any` (`Identi
   outside agent's `ext:` id (`tools::plan::actor`). The hub side resolves it with `outside::who_for` (a session's columns,
   or an outside agent's binding read now with the caps) and `manager::gate_in`; `debug::agent::tool` and the
   record-conflict door (`records::tool_call`) take both. `norn::tools::session_tools(sets, role)` is the one list a hub
-  session is served (`Sessions::list_for` calls it); the unit test
+  session is served (`Sessions::caller_for` makes the caller it is served from); the unit test
   `a_session_list_is_the_outside_full_list_plus_the_hub_only_tools` keeps it equal to `tools_for_tier(Full)` plus
   `HUB_ONLY_TOOLS` and the role's own tools, so a new tool is placed on purpose. The full tier adds the debugger's six
   tools and the conflict tools (`OUTSIDE_FULL_TOOLS`). The debugger's six (`OUTSIDE_DEBUG_TOOLS`) follow the hub
   sessions' rule: a `full` bridge gets them only when `Sessions::debug_wanted` holds for its home folder
-  (`norn::tools::outside_tools_at(tier, debug)`). The bridge is served a live list (`mimir::serve_live`) and holds a
-  seat in `Sessions`' table of live bridges (`Sessions::outside_watch`); `Sessions::debug_seen` adds the six to a seat
-  whose folder begins to debug, and its client is told `tools/list_changed`. A tool is never taken back mid-connection.
+  (`norn::tools::outside_tools_at(tier, debug)`). What a caller is served has one owner, `norn::tools::surface`:
+  `Surface::of(&Caller)` is a pure function of the caller's state (kind, tier, role, tracker, debug, loaded rare tools)
+  and the table, computed at each request and never stored. `Surface::resolve` answers a call with its body or a
+  `Refusal` (one type, one text, one wire shape: a tool result with `isError`), `facade::render` makes the tool list
+  from it, and the read-only wire method `tools/surface` and the conformance matcher `$surface:NAME` read the same
+  function. The bridge is served through `mimir::serve_dynamic` and holds a seat in `Sessions`' table of live bridges
+  (`Sessions::outside_watch`), whose state is a `watch` channel of its `Caller`; `Sessions::debug_seen` gives a seat
+  whose folder begins to debug the debugger, and its client is told `tools/list_changed`. A tool is never taken back
+  mid-connection.
 - **The folder is checked** (`outside::folder_check`): the bridge process (the connection's peer pid) must work in
   the folder its hello named, both as truenames (symlinks resolved). The hub reads that process's working directory
   (`peer::cwd_of`: `/proc/PID/cwd` on Linux and Android, `proc_pidinfo(PROC_PIDVNODEPATHINFO)` on macOS). A mismatch
@@ -696,7 +701,7 @@ same guard: `norn::tools::tools_for(ToolSets { tracker })` lists 22 tools, or th
 `debug_hypothesis` and `debug_fix` are in the list of a session whose project debugs (`ToolSets { debug }`): its folder
 or one above has `.vscode/launch.json`, or the hub has a live debug session or a recorded run there. A project that
 starts debugging gives them to its running sessions at once (`Debug::on_state` → `Sessions::debug_seen`, which
-re-lists them through `mimir::serve_live`: the agent gets `notifications/tools/list_changed`); they stay until the
+changes the session's `Caller`, and its connections make the tools again through `mimir::serve_dynamic`: the agent gets `notifications/tools/list_changed`); they stay until the
 session ends, so an agent mid-investigation never loses one between two calls. They take no identity: the session's
 is passed to the hub's `Hub::debug`, which gates each call by the matrix's `debug.*` rows ([debugging.md](debugging.md#debugging-with-an-agent-spec-195)).
 

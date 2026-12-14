@@ -346,6 +346,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "Whether only the user closes tasks: an agent's `done` is proposed to the user (per project in the project-local file).",
     ),
     setting(
+        "work.loop-records-need-manager",
+        S,
+        "Whether only the manager writes the loop's records (`dispatch`, `ruling_add`); off: any bound agent that is not a chat.",
+    ),
+    setting(
         "work.integration-branches",
         L,
         "The branches a merge of the queue lands in (the ref watcher, a ledger's merged branch; per project).",
@@ -712,6 +717,8 @@ pub struct RuntimeValues {
     pub records_adopt: bool,
     /// Whether only the user closes tasks (an agent's `done` is proposed to the user).
     pub work_only_user_closes: bool,
+    /// Whether only the manager writes the loop's records (`dispatch` and `ruling_add`); off by default.
+    pub work_loop_records_need_manager: bool,
     /// The branches a merge of the queue lands in (per project).
     pub work_integration_branches: Vec<String>,
     /// How many green runs after a fix prove a flake fixed.

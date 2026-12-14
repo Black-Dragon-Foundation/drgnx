@@ -97,6 +97,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `recordings.root` | no | a folder outside the project |
 | `records.adopt` | yes | a team's choice about its own record files |
 | `work.only-user-closes` | no | decides who may close your tasks |
+| `work.loop-records-need-manager` | no | decides who may write the loop's records |
 | `work.integration-branches` | yes | a team's choice of the branches its merges land in |
 | `work.flake-proof-runs` | yes | how many green runs prove a flake fixed |
 | `merge.coarse-above` | yes | a team's choice of the size above which a merge is judged by lines |
@@ -147,6 +148,9 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
 `project`: the hub skips it.
 
 ## Two settings worth knowing
+
+- **`work.loop-records-need-manager`** (default `false`): when it is on, only a manager writes the loop's records
+  (`dispatch`, `ruling_add`); a worker's call is refused. It is yours only: a repository cannot set it.
 
 - **`work.only-user-closes`** (default `false`): when it is on, an agent's `done` on a task is only a proposal; you
   close it. Set it for every project at the `user` level, or for one project in its project-local file (a project's

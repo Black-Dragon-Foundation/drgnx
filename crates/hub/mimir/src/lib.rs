@@ -14,7 +14,7 @@ pub mod server;
 pub mod tool;
 pub mod version;
 
-pub use server::{End, Limits, ServerInfo, serve, serve_live};
+pub use server::{End, Limits, Provider, ServerInfo, serve, serve_dynamic};
 pub use tool::{ArgsError, BoxFuture, Tool, ToolResult, Typed, typed};
 
 /// Test hook (`test-hooks` builds only): the hub dies here, at once, when `DRGNX_TEST_DIE_AT` names POINT, so a row

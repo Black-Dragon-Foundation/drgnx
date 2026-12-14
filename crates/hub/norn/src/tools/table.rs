@@ -1,7 +1,11 @@
-//! The one owner of "which tool, which tier, who may write" for the tools the hub serves (the coordination server): one
-//! row per tool ([`TOOL_TABLE`]). The tiers ([`super::tools_for_tier`]), the hub-only list ([`hub_only_tools`]) and the
-//! guard's role check ([`super::guard`]) are read from it, and `docs/guide/outside-agents.md` has its table. The
-//! bridge's own tools ([`super::BRIDGE_TOOLS`]) and the search server's tools are other servers with their own lists.
+//! The one owner of "which tool, which op, which tier, who may write" for the tools the hub serves (the coordination
+//! server): one row per op ([`TOOL_TABLE`]). The tiers ([`super::tools_for_tier`]), the hub-only list
+//! ([`hub_only_tools`]) and the guard's role check ([`super::guard`]) are read from it, and
+//! `docs/guide/outside-agents.md` has its table. The bridge's own tools ([`super::BRIDGE_TOOLS`]) are another list.
+//!
+//! A row has the name of the body that runs it (`name`, the key of the guard and the pools) and the place an agent
+//! sees it: a served tool (`work`, `memory`, `queue`, …) and one of its ops. A hub-only tool is served by its own
+//! name and has no op.
 //!
 //! The role changes what a call may do, never which tools are listed: the list depends on the tier only.
 
@@ -35,10 +39,15 @@ impl Writes {
     }
 }
 
-/// One tool of the coordination server.
+/// One op of a served tool, or one hub-only tool.
 #[derive(Clone, Copy, Debug)]
 pub struct ToolRow {
+    /// The name of the body that runs the op (the guard's and the pools' key).
     pub name: &'static str,
+    /// The tool an agent calls (`work`, `memory`, …); a hub-only tool's own name.
+    pub tool: &'static str,
+    /// The op an agent names in that tool; empty for a hub-only tool.
+    pub op: &'static str,
     /// The lowest outside tier that serves it; `None`: hub sessions only (the reason is `why`).
     pub tier: Option<ToolTier>,
     /// Who may call it with an effect.
@@ -47,18 +56,44 @@ pub struct ToolRow {
     pub why: &'static str,
 }
 
-const fn row(
+impl ToolRow {
+    /// How an agent names the row: `work op=plan_write`; a hub-only tool: its own name.
+    pub fn served_as(&self) -> String {
+        if self.op.is_empty() {
+            self.tool.to_owned()
+        } else {
+            format!("{} op={}", self.tool, self.op)
+        }
+    }
+}
+
+/// A row of the op OP of the served tool TOOL, run by the body NAME.
+const fn op(
     name: &'static str,
+    tool: &'static str,
+    op: &'static str,
     tier: Option<ToolTier>,
     writes: Writes,
     why: &'static str,
 ) -> ToolRow {
     ToolRow {
         name,
+        tool,
+        op,
         tier,
         writes,
         why,
     }
+}
+
+/// A row of a hub-only tool, served by its own name.
+const fn hub(name: &'static str, writes: Writes, why: &'static str) -> ToolRow {
+    op(name, name, "", HUB, writes, why)
+}
+
+/// A row of the op OP of `code`: a read of the project's index, in every tier. The body is the tool `code` itself.
+const fn code_op(op_name: &'static str, why: &'static str) -> ToolRow {
+    op("code", "code", op_name, CORE, Writes::None, why)
 }
 
 const CORE: Option<ToolTier> = Some(ToolTier::Core);
@@ -66,411 +101,615 @@ const PROCESS: Option<ToolTier> = Some(ToolTier::Process);
 const FULL: Option<ToolTier> = Some(ToolTier::Full);
 const HUB: Option<ToolTier> = None;
 
-/// Every tool the hub serves, one row each.
+/// The bodies of the loop's records. With the setting `work.loop-records-need-manager` on, their rule is
+/// [`Writes::Manager`]; off, the row's own (`BoundNotChat`). The guard asks the hub for the setting at each call.
+pub const LOOP_RECORDS: [&str; 2] = ["dispatch", "ruling_add"];
+
+/// Every op the hub serves, one row each, and every hub-only tool.
 pub const TOOL_TABLE: &[ToolRow] = &[
-    // core: reads, reports, asks, messages and the task tools
-    row(
+    // code: the questions about the project's code (one tool, `code`, is the body of every op)
+    code_op("search", "ranked answers from the index"),
+    code_op("files", "file names ranked for words"),
+    code_op("symbols", "where a name is defined"),
+    code_op("outline", "a file's definitions"),
+    code_op("map", "the project's map"),
+    code_op("usages", "where a name is used"),
+    code_op("commits", "the project's history"),
+    code_op("commit", "one commit"),
+    code_op("index", "the indexes and their state"),
+    code_op("status", "one index's state and what lags"),
+    code_op("why", "why a file is or is not indexed"),
+    code_op("at", "the definition around a line"),
+    code_op("bases", "the bases of the branch scope"),
+    code_op("searches", "the recent and saved searches"),
+    // core: reads, reports, asks, messages, the task tools and the memory reads
+    op(
+        "hello",
+        "work",
         "hello",
         CORE,
         Writes::None,
         "registers the caller and reads its brief",
     ),
-    row(
+    op(
         "list_agents",
+        "work",
+        "agents",
         CORE,
         Writes::None,
         "every agent sees who works",
     ),
-    row(
+    op(
         "read_inbox",
+        "work",
+        "inbox",
         CORE,
         Writes::None,
         "the caller's own messages",
     ),
-    row(
+    op(
+        "ack",
+        "work",
         "ack",
         CORE,
         Writes::None,
         "marks the caller's own inbox only",
     ),
-    row(
+    op(
         "read_decisions",
+        "work",
+        "decisions",
         CORE,
         Writes::None,
         "the decisions that touch the work",
     ),
-    row("task_status", CORE, Writes::None, "a task's state"),
-    row(
+    op(
+        "task_status",
+        "work",
+        "task_status",
+        CORE,
+        Writes::None,
+        "a task's state",
+    ),
+    op(
         "work_status",
+        "work",
+        "status",
         CORE,
         Writes::None,
         "the plans and their progress",
     ),
-    row("task_read", CORE, Writes::None, "the tracker's tasks"),
-    row("graph_read", CORE, Writes::None, "the work graph"),
-    row("my_grants", CORE, Writes::None, "the caller's own grants"),
-    row("settings_get", CORE, Writes::None, "the settings in force"),
-    row(
+    op(
+        "task_read",
+        "work",
+        "task",
+        CORE,
+        Writes::None,
+        "the tracker's tasks",
+    ),
+    op(
+        "graph_read",
+        "work",
+        "graph",
+        CORE,
+        Writes::None,
+        "the work graph",
+    ),
+    op(
+        "my_grants",
+        "work",
+        "grants",
+        CORE,
+        Writes::None,
+        "the caller's own grants",
+    ),
+    op(
+        "settings_get",
+        "work",
+        "setting",
+        CORE,
+        Writes::None,
+        "the settings in force",
+    ),
+    op(
+        "report_edit",
+        "work",
         "report_edit",
         CORE,
         Writes::Any,
         "a claim about the caller's own work; the rate guard limits it",
     ),
-    row(
+    op(
+        "report_test",
+        "work",
         "report_test",
         CORE,
         Writes::Any,
         "a claim about the caller's own run; the rate guard limits it",
     ),
-    row("ask_user", CORE, Writes::Any, "asking changes no record"),
-    row(
+    op(
+        "ask_user",
+        "work",
+        "ask",
+        CORE,
+        Writes::Any,
+        "asking changes no record",
+    ),
+    op(
         "send_message",
+        "work",
+        "send",
         CORE,
         Writes::Any,
         "telling changes no record",
     ),
-    row("escalate", CORE, Writes::Any, "telling changes no record"),
-    row(
+    op(
+        "escalate",
+        "work",
+        "escalate",
+        CORE,
+        Writes::Any,
+        "telling changes no record",
+    ),
+    op(
         "note_add",
+        "work",
+        "note",
         CORE,
         Writes::Any,
         "a note is the caller's own words",
     ),
-    row(
+    op(
         "access_request",
+        "work",
+        "access",
         CORE,
         Writes::Any,
         "asks the user for a grant: a card, never a change",
     ),
-    row(
+    op(
         "settings_change",
+        "work",
+        "setting_change",
         CORE,
         Writes::Bound,
         "always a card; the deny-list is refused outright",
     ),
-    row(
+    op(
+        "task_write",
+        "work",
         "task_write",
         CORE,
         Writes::BoundNotChat,
         "a task change is graph.change",
     ),
-    row(
+    op(
         "claim_task",
+        "work",
+        "claim",
         CORE,
         Writes::BoundNotChat,
         "graph.change, and the claim overlap check",
     ),
-    row("update_task", CORE, Writes::BoundNotChat, "graph.change"),
-    row(
+    op(
+        "update_task",
+        "work",
+        "update",
+        CORE,
+        Writes::BoundNotChat,
+        "graph.change",
+    ),
+    op(
         "complete_task",
+        "work",
+        "complete",
         CORE,
         Writes::BoundNotChat,
         "task.done is an ask at most: a card",
     ),
-    row(
+    op(
         "record_decision",
+        "work",
+        "decide",
         CORE,
         Writes::BoundNotChat,
         "a proposal; only a manager records the user's words",
     ),
-    // process: plans, records, the queue, lanes, memory, the loop, streams
-    row(
+    // process: plans, records, the queue, lanes, the memory, the loop, streams
+    op(
+        "memory_recall",
+        "memory",
+        "recall",
+        PROCESS,
+        Writes::None,
+        "recall in layers",
+    ),
+    op(
+        "memory_read",
+        "memory",
+        "read",
+        PROCESS,
+        Writes::None,
+        "recall",
+    ),
+    op(
+        "research_recall",
+        "memory",
+        "research",
+        PROCESS,
+        Writes::None,
+        "recall in layers",
+    ),
+    op(
+        "why",
+        "memory",
+        "why",
+        PROCESS,
+        Writes::None,
+        "why a record is what it is",
+    ),
+    op(
         "plan_read",
+        "work",
+        "plan",
         PROCESS,
         Writes::None,
         "the plans of the caller's project",
     ),
-    row(
+    op(
+        "plan_write",
+        "work",
         "plan_write",
         PROCESS,
         Writes::BoundNotChat,
         "graph.change; another's plan is an ask",
     ),
-    row(
+    op(
         "records_read",
+        "work",
+        "records",
         PROCESS,
         Writes::None,
         "the records of the caller's project",
     ),
-    row(
+    op(
+        "records_write",
+        "work",
         "records_write",
         PROCESS,
         Writes::BoundNotChat,
         "graph.change; another's record is an ask",
     ),
-    row(
+    op(
         "queue_read",
+        "queue",
+        "read",
         PROCESS,
         Writes::None,
         "the merge queue is shared work state",
     ),
-    row(
+    op(
         "queue_write",
+        "queue",
+        "write",
         PROCESS,
         Writes::Manager,
         "the queue's order is the manager's",
     ),
-    row("lane_read", PROCESS, Writes::None, "resume briefs"),
-    row(
+    op(
+        "lane_read",
+        "lane",
+        "read",
+        PROCESS,
+        Writes::None,
+        "resume briefs",
+    ),
+    op(
         "lane_write",
+        "lane",
+        "write",
         PROCESS,
         Writes::BoundNotChat,
         "a lane is the caller's own branch state",
     ),
-    row("flake_read", PROCESS, Writes::None, "the flake register"),
-    row(
+    op(
+        "flake_read",
+        "lane",
+        "flake",
+        PROCESS,
+        Writes::None,
+        "the flake register",
+    ),
+    op(
         "memory_write",
+        "memory",
+        "write",
         PROCESS,
         Writes::BoundNotChat,
         "a record of the project's memory",
     ),
-    row(
+    op(
         "memory_forget",
+        "memory",
+        "forget",
         PROCESS,
         Writes::BoundNotChat,
         "a record of the project's memory",
     ),
-    row("memory_read", PROCESS, Writes::None, "recall"),
-    row(
+    op(
         "recap_write",
+        "memory",
+        "recap",
         PROCESS,
         Writes::BoundNotChat,
         "a record of the project's memory",
     ),
-    row(
+    op(
         "dead_end_add",
+        "memory",
+        "dead_end",
         PROCESS,
         Writes::BoundNotChat,
         "a record of the project's memory",
     ),
-    row(
+    op(
         "entity_write",
+        "memory",
+        "entity",
         PROCESS,
         Writes::BoundNotChat,
         "a record of the project's memory",
     ),
-    row("memory_recall", PROCESS, Writes::None, "recall in layers"),
-    row("research_recall", PROCESS, Writes::None, "recall in layers"),
-    row("why", PROCESS, Writes::None, "why a record is what it is"),
-    row(
+    op(
         "source_add",
+        "memory",
+        "source",
         PROCESS,
         Writes::BoundNotChat,
         "a record of the project's research",
     ),
-    row(
+    op(
+        "research_write",
+        "memory",
         "research_write",
         PROCESS,
         Writes::BoundNotChat,
         "a record of the project's research",
     ),
-    row(
+    op(
         "finding_add",
+        "memory",
+        "finding",
         PROCESS,
         Writes::BoundNotChat,
         "a record of the project's research",
     ),
-    row(
+    op(
         "work_next",
+        "work",
+        "next",
         PROCESS,
         Writes::None,
         "the next step of the loop",
     ),
-    row(
+    op(
+        "dispatch",
+        "work",
         "dispatch",
         PROCESS,
         Writes::BoundNotChat,
         "the loop as records; a stage moves only through its owner",
     ),
-    row(
+    op(
+        "impl_report",
+        "work",
         "impl_report",
         PROCESS,
         Writes::BoundNotChat,
         "the loop as records",
     ),
-    row(
+    op(
         "review_finding_add",
+        "work",
+        "finding",
         PROCESS,
         Writes::BoundNotChat,
         "the loop as records",
     ),
-    row(
+    op(
+        "review_done",
+        "work",
         "review_done",
         PROCESS,
         Writes::BoundNotChat,
         "the loop as records",
     ),
-    row(
+    op(
         "ruling_add",
+        "work",
+        "ruling",
         PROCESS,
         Writes::BoundNotChat,
         "the loop as records",
     ),
-    row(
-        "stream_read",
-        PROCESS,
-        Writes::None,
-        "a file of the caller's stream",
-    ),
-    row(
-        "stream_edit",
-        PROCESS,
-        Writes::BoundNotChat,
-        "the caller's own writer on its task's paths",
-    ),
-    row(
-        "stream_write",
-        PROCESS,
-        Writes::BoundNotChat,
-        "the caller's own writer on its task's paths",
-    ),
     // full: the debugger and the record conflicts (large schemas). A debugger call changes no record of the project:
     // the matrix's `debug.*` cells decide for every role, a chat too (the partner agent of the user's own debug
     // session, graphical debugging spec D4)
-    row(
+    op(
         "debug_read",
+        "debug",
+        "read",
         FULL,
         Writes::None,
         "listed only where there is something to debug",
     ),
-    row("debug_probe", FULL, Writes::Bound, "an ask at most: a card"),
-    row("debug_fork", FULL, Writes::Bound, "an ask at most: a card"),
-    row("debug_live", FULL, Writes::Bound, "an ask at most: a card"),
-    row(
-        "debug_hypothesis",
+    op(
+        "debug_probe",
+        "debug",
+        "probe",
         FULL,
         Writes::Bound,
         "an ask at most: a card",
     ),
-    row("debug_fix", FULL, Writes::Bound, "an ask at most: a card"),
-    row(
+    op(
+        "debug_fork",
+        "debug",
+        "fork",
+        FULL,
+        Writes::Bound,
+        "an ask at most: a card",
+    ),
+    op(
+        "debug_live",
+        "debug",
+        "live",
+        FULL,
+        Writes::Bound,
+        "an ask at most: a card",
+    ),
+    op(
+        "debug_hypothesis",
+        "debug",
+        "hypothesis",
+        FULL,
+        Writes::Bound,
+        "an ask at most: a card",
+    ),
+    op(
+        "debug_fix",
+        "debug",
+        "fix",
+        FULL,
+        Writes::Bound,
+        "an ask at most: a card",
+    ),
+    op(
         "record_conflict_read",
+        "conflict",
+        "read",
         FULL,
         Writes::None,
         "a conflicted record's two texts",
     ),
-    row(
+    op(
         "record_conflict_resolve",
+        "conflict",
+        "resolve",
         FULL,
         Writes::BoundNotChat,
         "graph.change on another's record is an ask",
     ),
     // hub sessions only
-    row(
+    hub(
         "job_start",
-        HUB,
         Writes::Any,
         "a job ends the session's turn and wakes it with the result",
     ),
-    row("job_result", HUB, Writes::Any, "a job of a hub session"),
-    row("job_log", HUB, Writes::Any, "a job of a hub session"),
-    row("job_stop", HUB, Writes::Any, "a job of a hub session"),
-    row("report_submit", HUB, Writes::Any, "it ends a job's task"),
-    row(
+    hub("job_result", Writes::Any, "a job of a hub session"),
+    hub("job_log", Writes::Any, "a job of a hub session"),
+    hub("job_stop", Writes::Any, "a job of a hub session"),
+    hub("report_submit", Writes::Any, "it ends a job's task"),
+    hub(
         "procedure_get",
-        HUB,
         Writes::None,
         "the rule pack frozen with a job",
     ),
-    row(
+    hub(
         "extensions_suggest",
-        HUB,
         Writes::Any,
         "its card ends with the suggesting session",
     ),
-    row(
+    hub(
         "huddle_reply",
-        HUB,
         Writes::Any,
         "the hub opens huddles between sessions it runs",
     ),
-    row(
+    hub(
         "comment_reply",
-        HUB,
         Writes::Any,
         "the hub steers a comment to the session that wrote the record",
     ),
-    row(
+    hub(
         "agent_start",
-        HUB,
         Writes::Manager,
         "the manager owns hub-run workers by its session",
     ),
-    row(
+    hub(
         "agent_message",
-        HUB,
         Writes::Manager,
         "the manager owns hub-run workers by its session",
     ),
-    row(
+    hub(
         "agent_pause",
-        HUB,
         Writes::Manager,
         "the manager owns hub-run workers by its session",
     ),
-    row(
+    hub(
         "agent_stop",
-        HUB,
         Writes::Manager,
         "the manager owns hub-run workers by its session",
     ),
-    row(
+    hub(
         "agent_move",
-        HUB,
         Writes::Manager,
         "the manager owns hub-run workers by its session",
     ),
-    row(
+    hub(
         "report_read",
-        HUB,
         Writes::Manager,
         "the manager reads its workers' reports",
     ),
-    row(
+    hub(
         "transcript_slice",
-        HUB,
         Writes::Manager,
         "the manager reads its workers' transcripts",
     ),
-    row(
+    hub(
         "trial_merge",
-        HUB,
         Writes::Manager,
         "merges go to the manager session's branch",
     ),
-    row(
+    hub(
         "merge",
-        HUB,
         Writes::Manager,
         "merges go to the manager session's branch",
     ),
-    row(
+    hub(
         "read_file",
-        HUB,
         Writes::None,
         "a pair chat reads through its session's editor port",
     ),
-    row(
+    hub(
         "edit_file",
-        HUB,
         Writes::Any,
         "a pair chat writes through its session's editor port",
     ),
-    row(
+    hub(
         "write_file",
-        HUB,
         Writes::Any,
         "a pair chat writes through its session's editor port",
     ),
 ];
 
-/// The row of the tool NAME.
+/// The row of the body NAME.
 pub fn row_of(name: &str) -> Option<&'static ToolRow> {
     TOOL_TABLE.iter().find(|r| r.name == name)
 }
 
+/// The row of the op OP of the served tool TOOL.
+pub fn op_row(tool: &str, op: &str) -> Option<&'static ToolRow> {
+    TOOL_TABLE
+        .iter()
+        .find(|r| r.tool == tool && !r.op.is_empty() && r.op == op)
+}
+
+/// How an agent names the body NAME: `work op=plan_write`; a hub-only tool: its own name; no row: NAME.
+pub fn served_as(name: &str) -> String {
+    row_of(name).map_or_else(|| name.to_owned(), ToolRow::served_as)
+}
+
 /// Whether tier A is at most tier B.
-fn at_most(a: ToolTier, b: ToolTier) -> bool {
+pub(crate) fn at_most(a: ToolTier, b: ToolTier) -> bool {
     let rank = |t: ToolTier| match t {
         ToolTier::Core => 0,
         ToolTier::Process => 1,
@@ -479,22 +718,57 @@ fn at_most(a: ToolTier, b: ToolTier) -> bool {
     rank(a) <= rank(b)
 }
 
-/// The names of the rows whose tier is at most TIER, in table order.
+/// The words of a tier, as the guide's table and a refusal say them.
+pub fn tier_word(tier: Option<ToolTier>) -> &'static str {
+    match tier {
+        Some(ToolTier::Core) => "core",
+        Some(ToolTier::Process) => "process",
+        Some(ToolTier::Full) => "full",
+        None => "hub",
+    }
+}
+
+/// Why a bridge of TIER may not call the op OP of TOOL, or the row it may call. An op the tier lacks is refused with
+/// the op's name and its tier (`plan_write is in the process tier`); an op that is none is refused with the ops there are.
+pub fn op_at(tier: ToolTier, tool: &str, op: &str) -> villa::Result<&'static ToolRow> {
+    match op_row(tool, op) {
+        Some(r) if r.tier.is_some_and(|t| at_most(t, tier)) => Ok(r),
+        Some(r) => Err(villa::Error::refused(format!(
+            "{op} is in the {} tier; this bridge serves the {} tier (`ratatoskr outside bind`, `mcp-bridge --tier`)",
+            tier_word(r.tier),
+            tier_word(Some(tier)),
+        ))),
+        None => Err(villa::Error::invalid(format!(
+            "{tool} has no op {op}; its ops are {}",
+            ops_at(tier, tool).join(", ")
+        ))),
+    }
+}
+
+/// The bodies of the rows whose tier is at most TIER, in table order.
 pub fn names_at(tier: ToolTier) -> Vec<&'static str> {
     TOOL_TABLE
         .iter()
         .filter(|r| r.tier.is_some_and(|t| at_most(t, tier)))
         .map(|r| r.name)
-        .collect()
+        .fold(Vec::new(), once)
 }
 
-/// The names of the rows of exactly TIER, in table order.
+/// The bodies of the rows of exactly TIER, in table order.
 pub fn names_of(tier: ToolTier) -> Vec<&'static str> {
     TOOL_TABLE
         .iter()
         .filter(|r| r.tier == Some(tier))
         .map(|r| r.name)
-        .collect()
+        .fold(Vec::new(), once)
+}
+
+/// NAME added to NAMES unless it is there (a body that serves many ops has many rows).
+fn once(mut names: Vec<&'static str>, name: &'static str) -> Vec<&'static str> {
+    if !names.contains(&name) {
+        names.push(name);
+    }
+    names
 }
 
 /// The rows without a tier: the tools of hub sessions only (the role's own among them).
@@ -504,6 +778,27 @@ pub fn tierless() -> Vec<&'static str> {
         .filter(|r| r.tier.is_none())
         .map(|r| r.name)
         .collect()
+}
+
+/// The ops of the served tool TOOL that a bridge of TIER has, in table order.
+pub fn ops_at(tier: ToolTier, tool: &str) -> Vec<&'static str> {
+    TOOL_TABLE
+        .iter()
+        .filter(|r| r.tool == tool && !r.op.is_empty())
+        .filter(|r| r.tier.is_some_and(|t| at_most(t, tier)))
+        .map(|r| r.op)
+        .collect()
+}
+
+/// The served tools that have an op at TIER, in table order, each once.
+pub fn tools_at(tier: ToolTier) -> Vec<&'static str> {
+    let mut seen: Vec<&'static str> = Vec::new();
+    for r in TOOL_TABLE.iter().filter(|r| !r.op.is_empty()) {
+        if r.tier.is_some_and(|t| at_most(t, tier)) && !seen.contains(&r.tool) {
+            seen.push(r.tool);
+        }
+    }
+    seen
 }
 
 #[cfg(test)]

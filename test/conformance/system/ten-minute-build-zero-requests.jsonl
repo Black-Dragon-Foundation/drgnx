@@ -13,7 +13,7 @@
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "worker"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
-{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "call:job_start {\"argv\": [\"sh\", \"-c\", \"cat $ROOT/gate\"]}"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "call:job_start args={\"argv\": [\"sh\", \"-c\", \"cat $ROOT/gate\"]}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
 {"do": "poll", "conn": "c", "json": {"id": 9, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 9, "result": {"session": {"status": "waiting", "waiting-on": "$string"}}}, "within_ms": 20000, "every_ms": 100}
 {"do": "file", "path": "$ROOT/llm.log", "contains": "\"request\"", "count": 1, "at_most": 1, "within_ms": 15000}

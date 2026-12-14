@@ -12,24 +12,24 @@ record is lost at the end of the session or at the next compaction.
 
 | What | Tool |
 |---|---|
-| A durable fact, a rule from the user, a reference | `memory_write` |
-| A thing that memories talk about (a crate, a service, a tool) | `entity_write` |
-| Progress, a finding, a question or a hand-off about a task | `note_add` |
-| An approach to a task that you tried and that failed | `dead_end_add` |
-| Where a task stands now | `recap_write` |
-| A decision inside your own task | `record_decision` |
-| A source that you read, a claim from it, a piece of research | `source_add`, `finding_add`, `research_write` |
+| A durable fact, a rule from the user, a reference | `memory op=write` |
+| A thing that memories talk about (a crate, a service, a tool) | `memory op=entity` |
+| Progress, a finding, a question or a hand-off about a task | `work op=note` |
+| An approach to a task that you tried and that failed | `memory op=dead_end` |
+| Where a task stands now | `memory op=recap` |
+| A decision inside your own task | `work op=decide` |
+| A source that you read, a claim from it, a piece of research | `memory op=source`, `memory op=finding`, `memory op=research_write` |
 
 Do not write memory into a file by hand. The hub writes the file copy of each memory record.
 
 ## Before you write
 
-Call `memory_recall` with the subject. If a memory on it exists, update that memory with the same name. Do not make a
+Call `memory op=recall` with the subject. If a memory on it exists, update that memory with the same name. Do not make a
 copy. If the old memory is wrong, correct it.
 
 ## A memory
 
-Call `memory_write` with:
+Call `memory op=write` with:
 - **name:** lower case, short, the subject: letters, digits, hyphens. It is also the name of the file copy.
 - **description:** one line that recall finds. Write what the memory is about, not "a note".
 - **body:** the fact. It must stand alone: the next agent does not have this conversation. Do not write "as above", "this
@@ -50,7 +50,7 @@ own words make a fact, never a rule. Do not write a rule from what you think the
 If you think that something is a rule but the user did not say it, write it as a candidate. The user confirms it before
 it is recalled.
 
-Only the user forgets a rule. To forget a fact that is wrong, call `memory_forget` with the reason. The memory keeps its
+Only the user forgets a rule. To forget a fact that is wrong, call `memory op=forget` with the reason. The memory keeps its
 history.
 
 ## What to record
@@ -75,10 +75,10 @@ Do not record:
 
 ## At the end of a session, and before a compaction
 
-1. Call `recap_write` for each task that you worked on.
-2. Call `dead_end_add` for each approach that failed.
-3. Call `note_add` for each hand-off that the next agent needs.
-4. Call `memory_write` for each durable fact that you learned.
+1. Call `memory op=recap` for each task that you worked on.
+2. Call `memory op=dead_end` for each approach that failed.
+3. Call `work op=note` for each hand-off that the next agent needs.
+4. Call `memory op=write` for each durable fact that you learned.
 
 If the hub asks what was decided, answer from the facts that you have. Do not make up a decision. If you do not know,
 say so.

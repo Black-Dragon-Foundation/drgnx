@@ -596,6 +596,42 @@ impl Hub for ToolHub {
         self.front()?.agents().who(sid)?.role
     }
 
+    /// The `code` tool's question: the search tool of the op, run for the folder the caller works in. The tools are built
+    /// at each call (the list is 14 small values), so no copy of the list can be old.
+    fn code(
+        &self,
+        root: std::path::PathBuf,
+        op: String,
+        args: serde_json::Value,
+    ) -> BoxFuture<'_, mimir::ToolResult> {
+        let front = self.front();
+        Box::pin(async move {
+            let Some(f) = front else {
+                return mimir::ToolResult::Err("the hub is starting".into());
+            };
+            // the index is the project's: a caller in a linked worktree asks the main worktree's root, as that worktree
+            let (root, worktree) = crate::search::mcp::code_root(root).await;
+            let mut args = args;
+            // the questions take a `worktree`; the two that list the indexes do not
+            let asks = !matches!(op.as_str(), "index" | "status");
+            if let (true, Some(w), Some(o)) = (asks, worktree, args.as_object_mut()) {
+                o.entry("worktree").or_insert(serde_json::Value::String(w));
+            }
+            let ctx = crate::search::mcp::SearchCtx {
+                root,
+                backend: std::sync::Arc::new(crate::search::mcp::HubBackend(
+                    std::sync::Arc::downgrade(&f),
+                )),
+            };
+            let tools = crate::search::mcp::tools();
+            crate::search::mcp::code_op(&ctx, &tools, &op, args).await
+        })
+    }
+
+    fn loop_records_need_manager(&self) -> bool {
+        self.settings.loop_records_need_manager()
+    }
+
     fn escalated(&self, sid: &str) {
         if let Some(f) = self.front() {
             f.core.huddles.escalated(&f.host(), sid);

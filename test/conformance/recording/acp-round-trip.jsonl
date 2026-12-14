@@ -12,7 +12,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
 {"do": "send", "conn": "e", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}}
 {"do": "expect", "conn": "e", "json": {"id": 901, "result": {"seq": "$number"}}}
-{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "tool:edit hello.txt\nask:permission edit\ncall:record_decision {\"kind\": \"build\", \"subject\": \"smoke ok\", \"reason\": \"the smoke\", \"seen_version\": 0}\ncommit smoke"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "tool:edit hello.txt\nask:permission edit\ncall:work op=decide args={\"kind\": \"build\", \"subject\": \"smoke ok\", \"reason\": \"the smoke\", \"seen_version\": 0}\ncommit smoke"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"permissions": {"$contains": [{"id": "$capture:req", "options": "$any"}]}}}}, "within_ms": 15000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/permission", "params": {"id": "$sid", "request": "$req", "option": "allow_once"}}}
@@ -23,7 +23,7 @@
 {"do": "file", "path": "$ROOT/rec/acp/1.jsonl", "contains": "\"dir\":\"in\""}
 {"do": "file", "path": "$ROOT/rec/acp/1.jsonl", "contains": "\"dir\":\"out\""}
 {"do": "file", "path": "$ROOT/rec/acp/1.jsonl", "contains": "\"dir\":\"mcp\"", "count": 1, "at_most": 1}
-{"do": "file", "path": "$ROOT/rec/acp/1.jsonl", "contains": "\"tool\":\"record_decision\"", "count": 1, "at_most": 1}
+{"do": "file", "path": "$ROOT/rec/acp/1.jsonl", "contains": "\"tool\":\"work\",\"args\":{\"op\":\"decide\"", "count": 1, "at_most": 1}
 {"do": "file", "path": "$ROOT/rec/acp/1.jsonl", "contains": "\"dir\":\"effect\"", "count": 2, "at_most": 2}
 {"do": "file", "path": "$ROOT/rec/manifest.json", "json": {"connections": [{"n": 1, "profile": "mock-claude", "opens_with": "session/new"}]}}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "ls $ROOT/rec/effects/*/files/hello.txt && ls $ROOT/rec/effects/*/commits.bundle && git -C $ROOT/work rev-parse HEAD > $ROOT/live-head && git -C $ROOT/work log --format=%s -1 | grep -qx smoke"], "expect_code": 0}
@@ -43,7 +43,7 @@
 {"do": "expect", "conn": "r", "json": {"id": 1, "result": {"id": "$capture:sid2", "name": "$string"}}}
 {"do": "send", "conn": "f", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid2"}}}
 {"do": "expect", "conn": "f", "json": {"id": 901, "result": {"seq": "$number"}}}
-{"do": "send", "conn": "r", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid2", "text": "tool:edit hello.txt\nask:permission edit\ncall:record_decision {\"kind\": \"build\", \"subject\": \"smoke ok\", \"reason\": \"the smoke\", \"seen_version\": 0}\ncommit smoke"}}}
+{"do": "send", "conn": "r", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid2", "text": "tool:edit hello.txt\nask:permission edit\ncall:work op=decide args={\"kind\": \"build\", \"subject\": \"smoke ok\", \"reason\": \"the smoke\", \"seen_version\": 0}\ncommit smoke"}}}
 {"do": "expect", "conn": "r", "json": {"id": 2, "result": true}}
 {"do": "expect", "conn": "f", "json": {"event": "agent", "data": {"id": "$sid2", "session": {"permissions": {"$contains": [{"id": "$capture:req2", "options": "$any"}]}}}}, "within_ms": 15000}
 {"do": "send", "conn": "r", "json": {"id": 3, "method": "agents/permission", "params": {"id": "$sid2", "request": "$req2", "option": "allow_once"}}}

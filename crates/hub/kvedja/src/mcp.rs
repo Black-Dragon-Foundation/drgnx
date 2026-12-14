@@ -1,6 +1,6 @@
 //! The MCP search tools (runtime design §5.8): a session's `search.sock` serves them, outside the sandbox and pinned to
-//! the job's root, and `mcp/search-attach` serves them to `ratatoskr search mcp [ROOT]`, a bridge on stdio for an agent
-//! outside drgnx (the hub runs the tools in both cases). Each tool is a
+//! the job's root, and the `code` tool of the outside bridge runs them for an agent outside drgnx ([`code_op`]; the hub
+//! runs the tools in both cases). Each tool is a
 //! front method with the root fixed: the agent names no root, so it cannot ask about another project, and the paths it
 //! names are relative and stay inside it. `search` is `search/query`; `symbols`, `outline`, `repo_map` and
 //! `find_usages` are `search/symbols`, `search/outline`, `search/map` and `search/usages`, which answer from the index
@@ -1989,6 +1989,84 @@ pub fn tools() -> Arc<[Box<dyn Tool<SearchCtx>>]> {
         Box::new(Searches),
     ];
     list.into()
+}
+
+/// The search tool each op of the hub's `code` tool runs (`norn::tools::code::OPS` lists the ops; a test in `ratatoskr` keeps
+/// the two lists equal).
+pub const CODE_OPS: [(&str, &str); 14] = [
+    ("search", "search"),
+    ("files", "files"),
+    ("symbols", "symbols"),
+    ("outline", "outline"),
+    ("map", "repo_map"),
+    ("usages", "find_usages"),
+    ("commits", "commits"),
+    ("commit", "commit"),
+    ("index", "index_list"),
+    ("status", "index_status"),
+    ("why", "why"),
+    ("at", "symbol_at"),
+    ("bases", "scope_bases"),
+    ("searches", "searches"),
+];
+
+/// The project root and the worktree a question about DIR is asked with: the main worktree that `git worktree list` names
+/// first, and the toplevel of DIR as the `worktree` when it is another one of them (the hub answers with that worktree's
+/// view over the root's index). A folder that is no git work tree is its own root, with no worktree.
+pub async fn code_root(dir: PathBuf) -> (PathBuf, Option<String>) {
+    let fallback = dir.clone();
+    let found = eykt::clock::blocking(move |b| {
+        let git = |args: &[&str]| -> Option<String> {
+            let out = stofn::proc::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(args)
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .output(b)
+                .ok()?;
+            out.status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let top = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?.trim());
+        let list = git(&["worktree", "list", "--porcelain"])?;
+        let main = list
+            .lines()
+            .find_map(|l| l.strip_prefix("worktree "))
+            .map(PathBuf::from)?;
+        let same = |a: &Path, b2: &Path| {
+            matches!((eitri::fs::canonicalize(b, a), eitri::fs::canonicalize(b, b2)), (Ok(x), Ok(y)) if x == y)
+        };
+        Some(if same(&top, &main) {
+            (main, None)
+        } else {
+            (main, Some(top.display().to_string()))
+        })
+    })
+    .await
+    .ok()
+    .flatten();
+    found.unwrap_or((fallback, None))
+}
+
+/// The op OP of the `code` tool with ARGS, answered by the search tool it names on CTX: the arguments are checked as the
+/// tool checks them, and the answer is the tool's.
+pub async fn code_op(
+    ctx: &SearchCtx,
+    tools: &[Box<dyn Tool<SearchCtx>>],
+    op: &str,
+    args: Value,
+) -> ToolResult {
+    let Some((_, name)) = CODE_OPS.iter().find(|(o, _)| *o == op) else {
+        return ToolResult::Err(format!("code has no op {op}"));
+    };
+    let Some(tool) = tools.iter().find(|t| t.name() == *name) else {
+        return ToolResult::Err(format!("code op {op}: the tool {name} is not served"));
+    };
+    if let Err(e) = tool.check(&args) {
+        return ToolResult::Err(e.to_string());
+    }
+    tool.call(ctx, args).await
 }
 
 #[cfg(test)]

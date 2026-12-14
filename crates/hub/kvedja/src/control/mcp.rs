@@ -49,21 +49,58 @@ fn tool(name: &str, doc: &str) -> Value {
     })
 }
 
+/// The ops of the tool `hub`: the control socket's tool rows, named without their `hub_` prefix (`status`, `stacks`).
+fn ops() -> Vec<&'static str> {
+    runstav::control::ROWS
+        .iter()
+        .filter(|r| r.kind == runstav::control::Kind::Tool)
+        .filter_map(|r| r.name.strip_prefix("hub_"))
+        .collect()
+}
+
 impl Local for HubTools {
+    /// One tool, `hub`, with an op for each of the control socket's tool rows.
     fn tools(&self) -> Vec<Value> {
-        runstav::control::ROWS
+        let docs: Vec<String> = runstav::control::ROWS
             .iter()
             .filter(|r| r.kind == runstav::control::Kind::Tool)
-            .map(|r| tool(r.name, r.doc))
-            .collect()
+            .map(|r| format!("{}: {}", r.name.trim_start_matches("hub_"), r.doc))
+            .collect();
+        let mut hub = tool(
+            "hub",
+            &format!(
+                "The hub, from its control socket (no runtime needed). {}",
+                docs.join(" ")
+            ),
+        );
+        hub["inputSchema"] = json!({
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": ops()},
+                "args": {"type": "object"}
+            },
+            "required": ["op"],
+            "additionalProperties": false
+        });
+        vec![hub]
     }
 
-    fn call(&self, name: &str, _args: &Value) -> Option<BoxFuture<'static, Value>> {
+    fn call(&self, name: &str, args: &Value) -> Option<BoxFuture<'static, Value>> {
+        if name != "hub" {
+            return None;
+        }
         let ctl = self.ctl.clone();
-        match name {
-            "hub_status" => Some(Box::pin(async move { status(&ctl).await })),
-            "hub_stacks" => Some(Box::pin(async move { stacks(&ctl).await })),
-            _ => None,
+        match args["op"].as_str() {
+            Some("status") => Some(Box::pin(async move { status(&ctl).await })),
+            Some("stacks") => Some(Box::pin(async move { stacks(&ctl).await })),
+            other => {
+                let said = format!(
+                    "hub has no op {}; its ops are {}",
+                    other.unwrap_or("(none)"),
+                    ops().join(", ")
+                );
+                Some(Box::pin(async move { text(said, true) }))
+            }
         }
     }
 }

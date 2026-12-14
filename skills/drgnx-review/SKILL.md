@@ -16,9 +16,9 @@ A review is a gate. Do not skip it because the change is small. A review of your
 ## What the hub does
 
 - It keeps each finding as a record, with its severity, its place, its verdict and its evidence.
-- A critical or important finding sends the task to its fix round. `review_done` is refused while one is open. A minor
+- A critical or important finding sends the task to its fix round. `work op=review_done` is refused while one is open. A minor
   finding stays a note: it starts no fix round, and it stays open for the final review and the user.
-- When the task goes into its review, it makes the review package from its own runs: `work_next` gives it in `package`.
+- When the task goes into its review, it makes the review package from its own runs: `work op=next` gives it in `package`.
 - It counts the rounds. Rounds one to three go to the same implementer. Rounds four and five go to a fresh implementer,
   one tier up. It refuses a dispatch that breaks this.
 - It refuses a sixth round. The task waits for the controller's ruling.
@@ -39,7 +39,7 @@ A review is a gate. Do not skip it because the change is small. A review of your
 ## The controller: the fix loop
 
 When the review records a critical or important finding, the task goes to its fix round.
-1. Call `dispatch` with the task, the implementer's session, the tier and the round that `work_next` gives. Rounds one to
+1. Call `work op=dispatch` with the task, the implementer's session, the tier and the round that `work op=next` gives. Rounds one to
    three: the same implementer. Rounds four and five: a fresh implementer, one tier up. Tell a fresh one: "An earlier
    implementer tried this task N times. You own it now. Read the task's notes and dead ends."
 2. When the implementer reports, start a re-reviewer with `re-reviewer.md`, the task's id and the round. A small fix
@@ -49,7 +49,7 @@ When the review records a critical or important finding, the task goes to its fi
 Do not fix findings yourself. Your fix gets no review.
 
 A finding that conflicts with the plan's text is yours to rule on. Weigh it against the spec, which is the authority.
-Record the ruling with `ruling_add` before you act. Do not drop the finding because the plan says so.
+Record the ruling with `work op=ruling` before you act. Do not drop the finding because the plan says so.
 
 ## The controller: the ruling after round five
 
@@ -59,10 +59,10 @@ After the fifth round, the hub waits for your ruling. For each open finding:
 - **Real, and later work builds on it, or it shows a plan defect:** rule on the smallest change that lets the later
   work go on. Carry the ruling into the next task's brief.
 
-Record each with `ruling_add`: the task, what you decided, why, and what it costs if it is wrong. A ruling with no
+Record each with `work op=ruling`: the task, what you decided, why, and what it costs if it is wrong. A ruling with no
 reason is refused. Rule only at the cap: a ruling before the cap, to end a loop, is a judgment before the review.
 
-Stop and call `ask_user` only when the defect makes every path forward a guess.
+Stop and call `work op=ask` only when the defect makes every path forward a guess.
 
 ## The final review
 
@@ -84,7 +84,7 @@ is a decision made in secret.
 Follow `reviewer.md` or `re-reviewer.md`. In short:
 - **Do not trust the report.** The implementer's words are claims. Read the code and the hub's run records.
 - Review in two parts: first the spec (missing, extra, misunderstood), then the quality.
-- Record each finding with `review_finding_add`:
+- Record each finding with `work op=finding`:
   - the task;
   - the severity: critical, important or minor;
   - the place, as file and line;
@@ -92,7 +92,7 @@ Follow `reviewer.md` or `re-reviewer.md`. In short:
     not a problem);
   - the evidence: a run, a test, a line;
   - what is wrong.
-- When you find nothing more to record, call `review_done`. If no critical or important finding is open, the task goes
+- When you find nothing more to record, call `work op=review_done`. If no critical or important finding is open, the task goes
   on.
 
 ## The implementer: when you receive findings
@@ -103,9 +103,9 @@ Read all the findings before you change anything.
 2. Check each one against the code. Is it correct for this code? Does it break something that works? Is there a reason
    for the current code?
 3. If a finding is correct, fix it. Then test it.
-4. If a finding is wrong, do not fix it. Write the technical reason in your `impl_report` concerns, with the code or the
+4. If a finding is wrong, do not fix it. Write the technical reason in your `work op=impl_report` concerns, with the code or the
    test that shows it. The controller rules on it.
-5. If a finding is in conflict with a decision of the user, stop and call `ask_user`.
+5. If a finding is in conflict with a decision of the user, stop and call `work op=ask`.
 
 Fix in this order: what breaks (a crash, security), then the simple fixes, then the complex ones. Test each fix.
 
@@ -122,7 +122,7 @@ it, propose to remove it.
 | "Close enough to the spec." | A gap in the spec is not done. Fix it, or rule on it at the cap. |
 | "I will fix it myself. A dispatch is overhead." | A fix by the controller gets no review. Send a fix round. |
 | "One more round will fix it." | After the cap, rounds do not converge. The hub stops them. Rule. |
-| "This finding is wrong. I will drop it." | Rule only at the cap, with `ruling_add`. A silent drop is forbidden. |
+| "This finding is wrong. I will drop it." | Rule only at the cap, with `work op=ruling`. A silent drop is forbidden. |
 | "The fix was small. Skip the re-review." | A fix with no review is how regressions land. |
 | "The implementer says that the tests pass." | Do not trust the report. Read the hub's run records. |
 | "The report explains why it is simple on purpose." | A reason in the report is the implementer's opinion of its own work. Judge the code. |

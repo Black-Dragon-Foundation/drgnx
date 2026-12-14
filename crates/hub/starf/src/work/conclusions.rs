@@ -13,7 +13,10 @@
 use crate::coord::Writer;
 use crate::dispatch::Caller;
 use crate::host::Host;
+use norn::matrix::Role;
 use norn::store::{CoordError, Tx};
+use norn::tools::ToolSets;
+use norn::tools::surface::{Caller as Served, Surface};
 use norn::write::work::{Source, StepDetail};
 use runstav::methods::work as wire;
 use serde_json::Value;
@@ -23,15 +26,33 @@ use std::sync::Mutex;
 /// The drgnx MCP tools that record a conclusion.
 pub const TOOLS: &[&str] = &["record_decision", "note_add"];
 
-/// The drgnx MCP tool a provider's tool name or title names: Claude's `mcp__drgnx__note_add`, Codex's
-/// `drgnx.note_add`, Gemini's `note_add (drgnx MCP Server)`, or the bare name.
-pub fn mcp_tool_of(name: &str) -> Option<&'static str> {
-    TOOLS.iter().copied().find(|t| {
-        name == *t
-            || name == format!("mcp__drgnx__{t}")
-            || name == format!("drgnx.{t}")
-            || name.starts_with(&format!("{t} (drgnx"))
-    })
+/// The tool of the drgnx server that a provider's name or title names: Claude's `mcp__drgnx__work`, Codex's
+/// `drgnx.work`, Gemini's `work (drgnx MCP Server)`, or the bare name. A tool of another server is none.
+fn served_tool(name: &str) -> Option<&str> {
+    if let Some(rest) = name.strip_prefix("mcp__") {
+        let (server, tool) = rest.split_once("__")?;
+        return (server == "drgnx").then_some(tool);
+    }
+    if let Some(tool) = name.strip_prefix("drgnx.") {
+        return Some(tool);
+    }
+    if let Some((tool, _)) = name.split_once(" (drgnx") {
+        return Some(tool);
+    }
+    name.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        .then_some(name)
+}
+
+/// The body of [`TOOLS`] that a provider's call records: NAME is the tool as the provider names it and RAW the call's
+/// `rawInput` (`{op, args}`). The call is resolved by the one owner of what a caller is served, so the op that records a
+/// conclusion is the table's, and a tool the surface no longer has records nothing.
+pub fn conclusion_tool(name: &str, raw: Option<&Value>) -> Option<&'static str> {
+    let tool = served_tool(name)?;
+    let op = raw?.get("op")?.as_str()?;
+    let surface = Surface::of(&Served::hub(Role::Worker, ToolSets::default()));
+    let body = surface.resolve(tool, op).ok()?.body;
+    TOOLS.iter().copied().find(|t| *t == body)
 }
 
 /// What the stamp core is told.
@@ -123,7 +144,8 @@ impl StampCore {
                 tool_name,
                 ..
             } => {
-                let Some(tool) = mcp_tool_of(&tool_name) else {
+                // the step's tool is the body its call resolved to (`conclusion_tool`); any other is no conclusion's
+                let Some(tool) = TOOLS.iter().copied().find(|t| *t == tool_name) else {
                     return Vec::new();
                 };
                 let s = self.sessions.entry(session).or_default();

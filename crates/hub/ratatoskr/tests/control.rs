@@ -278,16 +278,14 @@ fn hub_status_answers_while_every_worker_is_blocked() {
         let (hub, socket, ctl) = started(b, &root);
         let mut bridge = Bridge::start(b, &root);
         let tools = bridge.handshake(b);
-        for n in ["hub_status", "hub_stacks"] {
-            assert!(tools.iter().any(|t| t == n), "{n} is not in {tools:?}");
-        }
+        assert!(tools.iter().any(|t| t == "hub"), "hub is not in {tools:?}");
         block_workers(b, &socket, 6000);
         stale_status(b, &ctl);
         bridge.send(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-        "params": {"name": "hub_status", "arguments": {}}}));
+        "params": {"name": "hub", "arguments": {"op": "status"}}}));
         let answer = bridge
             .answer(b, 3, Duration::from_secs(1))
-            .expect("hub_status answers within a second of real time");
+            .expect("hub op=status answers within a second of real time");
         let text = tool_text(&answer);
         let status: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
         assert_eq!(status["stalled"], json!(true), "{text}");
@@ -307,10 +305,10 @@ fn hub_stacks_returns_a_dump_path_during_a_stall() {
         block_workers_until_dump(b, &socket, 30_000);
         stale_status(b, &ctl);
         bridge.send(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-        "params": {"name": "hub_stacks", "arguments": {}}}));
+        "params": {"name": "hub", "arguments": {"op": "stacks"}}}));
         let answer = bridge
             .answer(b, 4, Duration::from_secs(15))
-            .expect("hub_stacks answers");
+            .expect("hub op=stacks answers");
         let text = tool_text(&answer);
         let path = text.lines().next().unwrap_or_default();
         assert!(

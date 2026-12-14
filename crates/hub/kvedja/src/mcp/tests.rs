@@ -376,17 +376,21 @@ fn files_keeps_to_the_pinned_root_and_its_worktrees() {
     assert!(checks("files", json!({"query": "x", "worktree": "rel"})).is_err());
 }
 
-/// [Doc A §7] Every tool of the search server is named in the guide's search page.
+/// [Doc A §7] Every op of the `code` tool is named in the guide's search page, and each answers with a search tool.
 #[test]
-fn the_search_tools_are_the_guides_search_list() {
+fn the_code_ops_are_the_guides_search_list() {
     let guide = include_str!("../../../../../docs/guide/search.md");
     let all = tools();
     assert_eq!(all.len(), 14);
-    for t in all.iter() {
+    assert_eq!(super::CODE_OPS.len(), all.len());
+    for (op, tool) in super::CODE_OPS {
         assert!(
-            guide.contains(&format!("`{}`", t.name())),
-            "docs/guide/search.md does not name {}",
-            t.name()
+            guide.contains(&format!("`{op}`")),
+            "docs/guide/search.md does not name the op {op}"
+        );
+        assert!(
+            all.iter().any(|t| t.name() == tool),
+            "the op {op} names no search tool: {tool}"
         );
     }
 }

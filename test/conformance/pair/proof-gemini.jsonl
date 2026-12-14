@@ -21,7 +21,7 @@
 {"do": "send", "conn": "e", "json": {"id": 3, "method": "pair/answer", "params": {"write": "$w", "result": "applied", "version": 5, "saved": true}}}
 {"do": "expect", "conn": "e", "json": {"id": 3, "result": true}}
 {"do": "poll", "conn": "c", "json": {"id": 3, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 3, "result": {"session": {"status": "idle"}, "entries": {"$contains": [{"type": "tool", "status": "completed", "kind": "edit"}]}}}, "within_ms": 20000}
-{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "call:edit_file {\"path\": \"$ROOT/project/README\", \"old\": \"unsaved\", \"new\": \"saved\"}"}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "call:edit_file args={\"path\": \"$ROOT/project/README\", \"old\": \"unsaved\", \"new\": \"saved\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "pair-apply", "data": {"write": "$capture:w2", "edits": [{"kind": "replace", "old": "unsaved", "new": "saved"}]}}, "within_ms": 10000}
 {"do": "send", "conn": "e", "json": {"id": 4, "method": "pair/answer", "params": {"write": "$w2", "result": "applied", "version": 6, "saved": true}}}

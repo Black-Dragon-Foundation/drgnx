@@ -59,44 +59,120 @@ fn no_skill_names_a_personal_path() {
     assert!(!problems("drgnx-x", &leaky).is_empty());
 }
 
+/// The text between the backticks of SOURCE, in order.
+fn backticked(source: &str) -> impl Iterator<Item = &str> {
+    source
+        .split('`')
+        .enumerate()
+        .filter_map(|(i, p)| (i % 2 == 1).then_some(p))
+}
+
 #[test]
-fn each_skill_names_only_tools_the_process_tier_serves() {
-    let listed = norn::tools::tools();
-    let served: BTreeSet<&str> = norn::tools::outside_tool_names()
-        .into_iter()
-        .chain(norn::tools::CORE_TOOLS)
-        .chain(listed.iter().map(|t| t.name()))
-        .collect();
+fn each_skill_names_only_ops_the_process_tier_serves() {
+    let process = norn::tools::surface::Surface::of(&norn::tools::surface::Caller::bound(
+        norn::tools::ToolTier::Process,
+        false,
+    ));
     let all = PROCESS
         .iter()
         .map(|t| (t.name, t.source))
         .chain(EXTRAS.iter().map(|(n, _, s)| (*n, *s)));
     for (name, source) in all {
-        // a tool is a snake_case word in backticks
-        for (i, part) in source.split('`').enumerate() {
-            let is_tool = i % 2 == 1
-                && part.contains('_')
-                && part
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit());
-            // words of the loop that are not tools: the statuses of a report, the gates and the fields of `work_next`
-            let word = matches!(
-                part,
-                "done_with_concerns"
-                    | "needs_context"
-                    | "spec_approved"
-                    | "plan_approved"
-                    | "findings_closed"
-                    | "branch_green"
-                    | "gate_waiting"
-                    | "last_run"
-            );
-            if is_tool && !word {
-                assert!(
-                    served.contains(part),
-                    "{name} names the tool {part}, the tier does not serve it"
-                );
+        // a call is `TOOL op=OP`, with its args after it
+        for part in backticked(source) {
+            let Some((tool, rest)) = part.split_once(" op=") else {
+                continue;
+            };
+            let op: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            // the ops of `tools` are its own (help, list, load)
+            // the surface of a process bridge says whether it serves the call; a rare tool not loaded yet is served
+            if let Err(e) = process.resolve(tool, &op)
+                && e.why != norn::tools::surface::Why::NotServedNow
+            {
+                panic!("{name} names `{part}`, the process tier does not serve it: {e}");
             }
         }
     }
+}
+
+/// The names the hub served before its tools had ops: a text that tells an agent what to call says `tool op=NAME`.
+fn old_tool_names() -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = norn::tools::table::TOOL_TABLE
+        .iter()
+        // a body with an op is called through its tool now; a hub-only tool keeps its name
+        .filter(|r| !r.op.is_empty() && r.name != r.tool && r.name.contains('_'))
+        .map(|r| r.name.to_owned())
+        .collect();
+    for n in [
+        "find_usages",
+        "repo_map",
+        "symbol_at",
+        "index_list",
+        "index_status",
+        "scope_bases",
+        "stream_read",
+        "stream_edit",
+        "stream_write",
+        "hub_status",
+        "hub_stacks",
+    ] {
+        names.insert(n.to_owned());
+    }
+    names
+}
+
+#[test]
+fn no_shipped_text_names_an_old_tool() {
+    use ratatoskr::agents_kit::events::{ASK, BOOTSTRAP, CAPTURE_ASK};
+    let old = old_tool_names();
+    let skills = PROCESS
+        .iter()
+        .map(|t| (t.name, t.source))
+        .chain(EXTRAS.iter().map(|(n, _, s)| (*n, *s)));
+    let texts = [
+        ("BOOTSTRAP", BOOTSTRAP),
+        ("CAPTURE_ASK", CAPTURE_ASK),
+        ("ASK", ASK),
+        (
+            "agents/kit/search-and-read.md",
+            include_str!("../../../../agents/kit/search-and-read.md"),
+        ),
+        (
+            "agents/kit/knowledge.md",
+            include_str!("../../../../agents/kit/knowledge.md"),
+        ),
+        (
+            "docs/guide/memory.md",
+            include_str!("../../../../docs/guide/memory.md"),
+        ),
+        (
+            "docs/guide/agents.md",
+            include_str!("../../../../docs/guide/agents.md"),
+        ),
+    ];
+    let mut hits: Vec<String> = Vec::new();
+    for (name, source) in skills.chain(texts) {
+        // a word after `op=` is an op that has its body's name (`work op=plan_write`), not an old tool
+        let mut at = 0;
+        for word in source.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            let start = source[at..].find(word).map_or(at, |i| at + i);
+            at = start + word.len();
+            if old.contains(word) && !source[..start].ends_with("op=") {
+                hits.push(format!("{name}: {word}"));
+            }
+        }
+        for server in [
+            "mcp__drgnx-search__",
+            "mcp__drgnx-code__",
+            "mcp__drgnx-work__",
+        ] {
+            if source.contains(server) {
+                hits.push(format!("{name}: {server}"));
+            }
+        }
+    }
+    assert!(hits.is_empty(), "{hits:#?}");
 }
