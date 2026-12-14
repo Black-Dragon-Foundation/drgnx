@@ -1332,6 +1332,15 @@ async fn head_of(home: Option<&Path>) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
+/// What a refused `about` says: what it takes. A branch name and a plan's file path are no entity; a file is named
+/// `file:PATH`.
+fn about_refusal(about: &str) -> String {
+    format!(
+        "no such entity: {about}. about takes an entity id you can see (a task, decision, plan or note: see task_read), \
+         file:PATH (a file, a plan's document too) or sym:NAME. A branch name is no entity: write it in the note's text"
+    )
+}
+
 async fn note_add(coord: &Coord, who: &Identity, a: NoteAddArgs) -> Result<Answer, String> {
     who.me()?;
     if let Some(r) = &a.req
@@ -1408,6 +1417,7 @@ async fn note_add(coord: &Coord, who: &Identity, a: NoteAddArgs) -> Result<Answe
                         },
                     )?
                 }
+                Err(WriteError::Refused(_)) => return Err(tracker::refused(about_refusal(&about))),
                 Err(e) => return Err(e),
             };
             let id = tracker::new_id(tx, "note", c2.project)?;
