@@ -20,7 +20,7 @@ match stund::timeout(Duration::from_secs(5), reply).await {
   waiting, never that the thing failed), the same `Elapsed` passed up, another wait, or a retry. It is never turned into
   `not_found`, `unavailable`, `io`, a `false`, a `None`, an `Ok` default, a state change (job failed, runner lost, file
   absent) or a verdict about a peer. Liveness (is the hub up, did the worker die, is the job still running) comes only
-  from a beat (`saman::Beat`, read through `hub_status` and `debug stacks`: `Idle`, `Busy`, `Slow`, `Dead`, each with its
+  from a beat (`saman::Beat`, read through `hub op=status` and `debug stacks`: `Idle`, `Busy`, `Slow`, `Dead`, each with its
   age) or from the process's exit; a caller that needs an answer after an expiry reads that, and a `Slow` beat is not a
   dead one. A test that fails because a reply was late is wrong too: tests move the virtual clock, they never judge
   by wall time.

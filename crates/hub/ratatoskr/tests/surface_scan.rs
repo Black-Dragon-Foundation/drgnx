@@ -7,6 +7,9 @@
 //!   `tools` and `.len()`, and compares with a digit), because a type-free scan cannot tell a hub list from another list.
 //!   `mimir`'s own tests are out of its reach: they count the fixture tools of the server library, not what the hub serves.
 //!
+//! - a doc of `docs/develop`, `docs/guide` or the README names a retired tool only as an op or a body (`work op=plan_write`,
+//!   the body `plan_write`): `norn::tools::table::retired_names` is the list.
+//!
 //! test-pattern: pure (A). Files in, a list of problems out.
 
 use serde_json::Value;
@@ -107,6 +110,72 @@ fn no_row_or_fixture_calls_a_tool_as_tool_bang_op() {
             .filter(|p| has_bang_call(&eitri::fs::read_to_string(b, p).unwrap()))
             .map(|p| p.display().to_string())
             .collect();
+        assert!(hits.is_empty(), "{hits:#?}");
+    })
+    .unwrap();
+}
+
+/// The retired tool names that TEXT writes as the name of a tool: a mention is fine after `op=` (an op that has its body's
+/// name), after `op ` (`the op `task_write``), after `body ` (`the body `task_write``) and after `::` (a Rust path) and
+/// after `mcp:` (the label of a write's `tx` row, which names the body).
+fn retired_in(text: &str, retired: &std::collections::BTreeSet<String>) -> Vec<String> {
+    let mut hits = Vec::new();
+    let mut at = 0;
+    for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        let start = text[at..].find(word).map_or(at, |i| at + i);
+        at = start + word.len();
+        // Claude's spelling of a tool of the drgnx server is a tool position, whatever comes before it
+        if !retired.contains(word.strip_prefix("mcp__drgnx__").unwrap_or(word)) {
+            continue;
+        }
+        let before = text[..start].trim_end_matches('`');
+        if ["op=", "::", "mcp:"]
+            .iter()
+            .any(|p| text[..start].ends_with(p))
+            || ["op", "body", "bodies"]
+                .iter()
+                .any(|p| before.ends_with(&format!(" {p} ")) || before.ends_with(&format!(" {p}")))
+        {
+            continue;
+        }
+        let line = text[..start].matches('\n').count() + 1;
+        hits.push(format!("line {line}: {word}"));
+    }
+    hits
+}
+
+#[test]
+fn a_retired_name_is_told_as_an_op_or_a_body() {
+    let retired = norn::tools::table::retired_names();
+    assert!(retired_in("call `task_write` now", &retired).len() == 1);
+    assert!(retired_in("`mcp__drgnx__task_write`", &retired).len() == 1);
+    assert!(retired_in("work op=task_write", &retired).is_empty());
+    assert!(retired_in("the op `task_write` runs", &retired).is_empty());
+    assert!(retired_in("the body `task_write` runs", &retired).is_empty());
+    assert!(retired_in("map::repo_map(store)", &retired).is_empty());
+    assert!(retired_in("find_usages", &retired).len() == 1);
+}
+
+#[test]
+fn no_doc_tells_an_agent_a_retired_tool_name() {
+    saman::entry(|b| {
+        let mut docs = Vec::new();
+        files(b, &root().join("docs/develop"), "md", &mut docs);
+        files(b, &root().join("docs/guide"), "md", &mut docs);
+        docs.push(root().join("README.md"));
+        assert!(docs.len() > 20, "{} docs", docs.len());
+        let retired = norn::tools::table::retired_names();
+        let mut hits = Vec::new();
+        for path in docs {
+            // the guide's table of rows names every body on purpose
+            if path.ends_with("docs/guide/outside-agents.md") {
+                continue;
+            }
+            let text = eitri::fs::read_to_string(b, &path).unwrap();
+            for hit in retired_in(&text, &retired) {
+                hits.push(format!("{}: {hit}", path.display()));
+            }
+        }
         assert!(hits.is_empty(), "{hits:#?}");
     })
     .unwrap();

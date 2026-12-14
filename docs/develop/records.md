@@ -171,7 +171,7 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   (a reason always needs the line). `parse_spec` and `render_spec` do the same for a spec or decision (`approved`,
   `accepted`, `adopted`, `final` are `done`; `proposed`, `draft` `open`; `superseded`, `rejected` `dropped`). Every
   word they cannot map is a `ParseProblem` (`FILE:LINE: task N: "wibble" is no status …`), and the file is refused.
-  Set it with `ratatoskr plan status PLAN TASK STATUS [--reason TEXT]`, or `plan_write` with `status` and `reason`.
+  Set it with `ratatoskr plan status PLAN TASK STATUS [--reason TEXT]`, or `work op=plan_write` with `status` and `reason`.
   `ratatoskr task status ID STATUS [--reason TEXT]` writes the reason as a note on a tracker task.
 - **Reading an imported file: `Mirrors::sync(path)`.** One way only: it reads the file, parses it, keeps the graph's
   id for a piece the graph knows by an older id with the same text (`align`: records adopted before the ids were
@@ -180,8 +180,8 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   written, and its text wins. A mirror is never read this way (the walker lists it as it is).
 - **When it runs.** The mirrors' task (`ratatoskr::records::watch`) runs a pass (`stjorn::records::pass`) 300 ms after
   the last write of the front's methods: every imported file is read one way; `records/status` and an import read too.
-- **Resolving.** `records/resolve {id, keep: file|graph}` (the user) or the tool `record_conflict_resolve` (a manager
-  or worker, under the matrix's `graph.change`, only for files under its own project's root; `record_conflict_read` /
+- **Resolving.** `records/resolve {id, keep: file|graph}` (the user) or the tool `conflict op=resolve` (a manager
+  or worker, under the matrix's `graph.change`, only for files under its own project's root; `conflict op=read` /
   `records/conflict` show both versions) answers a held mirror's piece conflict. `file`: the file's text becomes the
   record's (its status read from it); `graph`: the record's text stays and the mirror is rendered again. An agent
   never keeps a file's change to a user-only field (`saga::user_only::USER_ONLY_FIELDS`, now `matrix`); the user may.
@@ -227,7 +227,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   pieces' stamps read in one snapshot). The text goes to a swap file beside the mirror, which is exchanged with it
   (`eitri::exchange`), so the bytes it displaced are never lost: bytes other than the ones the row expected are a
   save that raced the render and are seen as an edit. Then `clean`, with the last 32 render digests.
-- **Who edits a mirror.** The user, by hand; agents never (they use `task_write`, `plans/write`, `records/write`).
+- **Who edits a mirror.** The user, by hand; agents never (they use `work op=task_write`, `plans/write`, `records/write`).
   The mirrors' one task (`ratatoskr::records::watch`) hears the OS (`notify` on the mirrors' folders, not recursive,
   no poll; an overflow is a rescan of every mirror; when a folder's watch begins, its mirrors are looked at once,
   because the OS tells only of changes after that, and an edit saved in place while the pass after an adoption read it
@@ -280,7 +280,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
 
 ## Overlap, lanes and flakes
 
-- **Overlap** (`starf::work::overlap`; the tool `graph_read op=overlap start=A end=B [path=REPO]`). A side is a plan
+- **Overlap** (`starf::work::overlap`; the tool `work op=graph op=overlap start=A end=B [path=REPO]`). A side is a plan
   (`plan:…`), a lane (`lane:…`) or a branch (`branch:NAME`, of the repository `path`). Each side touches paths
   **now** (its branch's diff against its base, `git diff --name-only BASE...BRANCH`, a branch side's base being the
   repository's `HEAD`, and a lane's uncommitted files) and in the **future** (the `files` of its plan's tasks not yet
@@ -294,12 +294,12 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   waits_for, state}`, its status `working | waiting | paused | idle | closed` and `data.state` the state's fields
   (`task` while working, `on` while waiting, `why` while paused or closed: merged, abandoned with a reason, or its
   worktree gone). Only the lane's agent, the user or the hub moves it; a waiting or paused lane says why (`reason`), and
-  a closed one takes no more changes (name a new lane). The outside tool `lane_write` (a bound agent; its own identity
+  a closed one takes no more changes (name a new lane). The outside tool `lane op=write` (a bound agent; its own identity
   is the lane's agent) creates or updates one; a new lane names its branch, worktree and base, and owns what the plan's
   `Owns` table gives its name unless it says otherwise. On every git event the ref watcher refreshes each open lane's
   `head` and `uncommitted` count, and closes a lane whose worktree folder is gone; a git that cannot answer changes
-  nothing. `lanes/list {plan?}` and `lane_read {plan}` list them; `lanes/brief {lane}` and
-  `lane_read {lane}` answer the **resume brief** (`starf::work::brief`): the lane, its plan and wave, branch,
+  nothing. `lanes/list {plan?}` and `lane op=read {plan}` list them; `lanes/brief {lane}` and
+  `lane op=read {lane}` answer the **resume brief** (`starf::work::brief`): the lane, its plan and wave, branch,
   worktree, base and head, the uncommitted count, what it owns, its current task and next step, its last run with
   the run's verdict, what it waits for, and the last notes about it. CLI: `ratatoskr lane list [--plan P]`,
   `ratatoskr lane brief LANE`.
@@ -313,12 +313,12 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   `{op: fixed, test, commit}` and `{op: wontfix, test, reason}` (the user) take it on; after a fix only a passing run
   whose lane worktree has the fix commit counts, and `work.flake-proof-runs` (3) of them prove it. A fix with no
   proving run in 14 days goes back to its owner, as does a failure after the fix; a failure after it was proved opens
-  it again. `flakes/list` and the outside tool `flake_read` list them; CLI: `ratatoskr flake list|own TEST OWNER|fixed
+  it again. `flakes/list` and the outside tool `lane op=flake` list them; CLI: `ratatoskr flake list|own TEST OWNER|fixed
   TEST COMMIT|wontfix TEST REASON`.
 
 ## Wait points and the merge queue
 
-- **A wait point** is a `blocks` link, in or across plans (adopted tasks link like tracker tasks): `task_write op=link
+- **A wait point** is a `blocks` link, in or across plans (adopted tasks link like tracker tasks): `work op=task_write op=link
   kind=blocks src=B2 dst=A3 wait=in-review` stores `data {wait: "status", status: "in-review"}`, `wait=landed` stores
   `{wait: "landed"}`. The ready query (`norn::tracker::ready_sql`) clears a status wait when the blocker reaches that
   status or closes, and a landed wait only when a `merge` that carries the blocker is `landed`; a plain `blocks` waits
@@ -333,7 +333,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   merge at a time. `ready` needs a `run` with `verdict = "pass"` on the merge's head; a new head sends a merge back to
   queued; a gating or ready merge not landed in 24 h is refused (timeout). Landing or refusing a merge tells the tasks
   that wait on it. Doors: `queue/list`, `queue/write {op: add|order|gating|ready|refuse}` (the user; `add` names its
-  `repo`, `ratatoskr queue list|add [--repo DIR]|order|refuse`), and the outside tools `queue_read`, `queue_write` (a
+  `repo`, `ratatoskr queue list|add [--repo DIR]|order|refuse`), and the outside tools `queue op=read`, `queue op=write` (a
   bound manager; `repo` defaults to the agent's home folder). A merge into a target that is not one of
   `work.integration-branches` is refused at once (target not watched).
 - **The ref watcher** (`stjorn::refs`): a reader of the project's watcher; on a git event it checks each open merge
@@ -417,8 +417,8 @@ A merge-gate check that ended and a recording that finished each become one `run
   or task whose ledger names the check's worktree.
 - **Writing twice is writing once.** The id is `run:rec-<hash of source and key>`: a check's id, a recording's
   directory name. A write of the same run with the same fields and links makes no tx; a changed field updates the run.
-- **Finding them.** `task_read` with `{op: "find", kind: "run"}` lists them (words search their titles);
-  `graph_read` `neighbors` of a commit shows the runs that ran for it.
+- **Finding them.** `work op=task` with `{op: "find", kind: "run"}` lists them (words search their titles);
+  `work op=graph` `neighbors` of a commit shows the runs that ran for it.
 - **Their life.** The nightly timer, after the copy of `work.db`, drops the `stages` of runs that ended more than 90
   days ago (`stages_dropped: true`); the run, its verdict and its links stay. A run that is linked (`ran_for`) to a
   task that is not closed keeps its stages.
@@ -430,7 +430,7 @@ A test stage of a run keeps its rows: each test's `name` and `verdict` (`pass`, 
 `tag` (`mut:m34` tells the run of a mutation). A stage with no rows keeps none.
 
 The process gates of a task are the hub's facts, read by `records/process_gates.rs` from the runs linked to the task, with
-the pure rules in `vordr::process`. A report (`report_test`) never meets a gate: with no `run` it is stored as a claim,
+the pure rules in `vordr::process`. A report (`work op=report_test`) never meets a gate: with no `run` it is stored as a claim,
 and a `run` that is not a run record is refused (`no such run`).
 
 - `red`: every red row of the task's plan (its `**Tests:**`) ran and failed on an assertion in one run. A compile error
@@ -441,7 +441,7 @@ and a `run` that is not a run record is refused (`no such run`).
 
 `stage_gates` on the task keeps each gate met and the run that met it. Only the hub writes a gate (`Refused::NotOwner`
 for an agent). `lifecycle::stage` is the one writer of `data.stage`; `lifecycle::finding` is the one writer of a
-`review_finding`. The loop tools (`work_next`, `dispatch`, `impl_report`, `review_finding_add`, `review_done`,
+`review_finding`. The loop tools (`work op=next`, `dispatch`, `work op=impl_report`, `work op=finding`, `work op=review_done`,
 `ruling_add`) record the loop and move the stage only through them: a dispatch needs a model tier and the right round
 (rounds four and five go to a fresh session, one tier up); a sixth round needs a ruling; two dispatched tasks of one wave
 may not own a path in common (`data.owned`, `data.wave`, set at import); a `Done` report with no green run is refused.
@@ -450,7 +450,7 @@ implementer's words.
 
 ## Writing specs and decisions
 
-`records/write` (tool `records_write`) and `records/read` (`records_read`) take a spec or decision by section. A read
+`records/write` (tool `work op=records_write`) and `records/read` (`work op=records`) take a spec or decision by section. A read
 answers the head, every section (`key`, `id`, `heading`, `body`, `conflict`), the links and the `version` (the highest
 `updated_tx` of the file's live pieces). A write is `{record?, kind, project?, path?, title?, status?, sections:
 [{key?, heading, body, after?}], remove?: [key], base_version}`:
@@ -471,7 +471,7 @@ answers the head, every section (`key`, `id`, `heading`, `body`, `conflict`), th
   (`matrix: …`) is refused. An agent reaches the records of files under its own project root only: a piece of no
   project (an imported or `records/write` record keeps `project` null) is its project's when its `data.records.file`
   lies under that root (`effects::Scope::allows_ent`). The scope is checked before the matrix, so a record outside it
-  makes no card. Every session has `records_read` and `records_write`.
+  makes no card. Every session has `work op=records` and `work op=records_write`.
 - **Outside agents** (bound by the user: [coordination.md](coordination.md), "Binding an outside agent") write as
   their own `ext:…` actor. Rewriting a record whose pieces they did not all create is `graph.change` at most Ask: a
   card, and nothing is written until the user answers; they never approve one.
@@ -481,7 +481,7 @@ answers the head, every section (`key`, `id`, `heading`, `body`, `conflict`), th
   steps), so the mirror is rendered with it, and a hand edit of another task in the file is applied first.
 - **Agents and files:** an agent's file edit of a mirror is refused (the hub's own agents by `mirror_refusal`, outside
   agents by the org's hook), and a shell command's change under its claim is held. Agents write through
-  `records_write` and `plan_write`.
+  `work op=records_write` and `work op=plan_write`.
 
 ## Templates and the review gate
 
@@ -504,7 +504,7 @@ review. Approval stays the user's (above). Specs with no template, and every oth
 
 ## Decisions as mirrors
 
-Every live decision (`decision:N`, as `record_decision` made it) is rendered as a file under the org folder:
+Every live decision (`decision:N`, as `work op=decide` made it) is rendered as a file under the org folder:
 `docs/decisions/<repo>/NNNN-<slug>.md` (`stjorn::records::render::render_decision`), where `<repo>` is the repository
 under the org folder the decision's `paths` name first, else the org folder's own name. The file holds the title, the
 status, kind, origin, author, task and paths, the reason, and the sources (the user's words quoted). The pass
@@ -547,7 +547,7 @@ A memory (`kb/memory/<name>.md`) and a research (`docs/research/<repo>/<file>.md
 
 ## Estimates and actuals
 
-`work_status` adds four fields per plan (`norn::read::actuals`):
+`work op=status` adds four fields per plan (`norn::read::actuals`):
 - `estimate_days`: the sum of its tasks' `data.estimate_days` (absent when none has one);
 - `actual_days`: the time spent so far, in days of wall time: each lane version that was `working` with the task as
   its `current`, from that version's tx to the next one's (the current version to now), plus each run `ran_for` the

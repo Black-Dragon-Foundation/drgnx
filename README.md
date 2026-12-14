@@ -143,7 +143,7 @@ unless you say so.
 Every answer is exact, or it says that it lags. Before an answer, Hrafn reads the git state of the project and of
 your worktree and brings the index up to it. An agent that works in a git worktree passes `worktree` to a search tool
 and gets the answer for that worktree, with its uncommitted changes. The tools are `search`, `files`, `symbols`,
-`outline`, `repo_map`, `find_usages` and more. Symbols need the language grammars. Build them once:
+`outline`, `code op=map`, `code op=usages` and more. Symbols need the language grammars. Build them once:
 
 ```sh
 ratatoskr packs install

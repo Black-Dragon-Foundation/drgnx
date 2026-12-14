@@ -29,7 +29,7 @@ A file that changed after the snapshot is searched in the bytes it has now. Past
 rest are named in `changed since the index read them, past the read budget, not searched`, and the answer is not
 complete.
 
-`outline`, `symbols` and `find_usages` do the same for a file that was saved and is not parsed yet: they parse it from
+`outline`, `symbols` and `code op=usages` do the same for a file that was saved and is not parsed yet: they parse it from
 its bytes as they are on disk at that moment, so its definitions are in the answer at the lines they have now. At most
 32 such files and 150 ms of parsing go into one answer; a file past that is left out of the answer, and the lag
 `saved files are not parsed yet` names it.
@@ -39,10 +39,10 @@ its bytes as they are on disk at that moment, so its definitions are in the answ
 `search` takes `include` and `exclude`, lists of up to 20 globs. A glob without a `/` matches at any depth (`*.rs`), one
 with a trailing `/` is everything below that folder (`src/`), `*` stays in one folder level and `**` crosses them, and
 one string may hold several globs, comma-separated. A file stays when it matches an `include` (any file, when there is
-none) and no `exclude`. `find_usages` takes the same two lists for the files that use a name.
+none) and no `exclude`. `code op=usages` takes the same two lists for the files that use a name.
 
 `git_scope` keeps only the files git sees as `changed` (modified, added or untracked), `staged`, or changed on the
-`branch` since its merge base with `git_base` (the upstream, else `main`, else `master`). The `scope_bases` tool lists the
+`branch` since its merge base with `git_base` (the upstream, else `main`, else `master`). The `code op=bases` tool lists the
 current branch, its upstream and the recent branches. The globs and the git scope cut the exact modes (`text`, `regex`,
 `name`, `pattern`) before they read, so the answer is still complete for the files in scope. The ranked hits are the top
 100 of the fused list, cut to the files in scope, then to `k`. A `git_base` without `git_scope: branch`, and a base
@@ -51,14 +51,14 @@ that is no branch, are refused on `git_base`.
 More read-only tools: `files` finds a file by its name (the paths that hold every word of `query`, a name that starts
 with the first word first, at most 100; the same files and ignore rules as the Explorer, with no dot path and no
 secret-looking name); `why` says which layer (built-in, repo, user) and which rule decide whether a file is indexed;
-`symbol_at` names the definition around a line of a file (read from disk, up to 2 MB); `scope_bases`, above; `searches`
+`code op=at` names the definition around a line of a file (read from disk, up to 2 MB); `code op=bases`, above; `searches`
 lists the searches you ran (`recent`) or saved (`kind: saved`, with the project's own) in the Search view;
-`index_list` and `index_status` show the state of the indexes. No tool saves, deletes or runs a replacement, and none
+`code op=index` and `code op=status` show the state of the indexes. No tool saves, deletes or runs a replacement, and none
 pauses, stops or deletes an index: those stay yours.
 
 ## Symbols need the language grammars
 
-`symbols`, `outline` and `find_usages` read code through tree-sitter grammars. Without them every file reads as text:
+`symbols`, `outline` and `code op=usages` read code through tree-sitter grammars. Without them every file reads as text:
 words and vectors still answer, but symbols say "no definitions", and `ratatoskr doctor` prints `pack rust not built`
 for each one missing. Build them once with `ratatoskr packs install` (it needs git, the network and a C compiler, and
 takes a few minutes). It tells a running hub to read them (no restart); a hub that is not running reads them when it
@@ -73,7 +73,7 @@ kind `heading` by their text, so `symbols name="Task 23" match=prefix scope=docs
 
 ## Several names in one call
 
-`symbols` and `find_usages` take `names`, a list of up to 20, instead of `name`: each is answered under its own name, in
+`symbols` and `code op=usages` take `names`, a list of up to 20, instead of `name`: each is answered under its own name, in
 the order given, and one with no definition says `not found`. For `symbols` the match is exact unless `match` says
 otherwise. `match=regex` with `^(a|b|c)$` works too, as one list of hits.
 
@@ -116,16 +116,16 @@ with the next indexing pass, a moment later; until then the other modes (`name`,
 new version, and the answer's view line says `lags: saved files not parsed yet: ...`. How it works:
 [Hrafn's exact index and snapshot](../develop/hrafn-index.md).
 
-`find_usages` pages: `k` is the page size, and an answer with more says `next`, a cursor for the next page. A cursor
+`code op=usages` pages: `k` is the page size, and an answer with more says `next`, a cursor for the next page. A cursor
 is of the index as it was; once a file changed, it is refused, and the first page is asked again.
 
 In Rust, every segment of a path is a use: `Params::Variant` in a pattern, an expression or a type uses both names.
-`find_usages` also counts a call through a path (`tools::names()`), a call inside a macro (`assert!(f())`), a
+`code op=usages` also counts a call through a path (`tools::names()`), a call inside a macro (`assert!(f())`), a
 constant or static used as a value (an upper-case name), a function passed as a value (`Some(on_hold)`, `on_hold as Callback`), a struct
 field (read, set in a literal, matched in a pattern), and a type (a parameter, a return type, a literal, a generic
 argument, or a path's qualifier such as `TreeSpec` in `TreeSpec::main()` or `KeepWarm` in `engine::KeepWarm::Always`); `symbols` lists a struct's named fields as
 kind `field`. A method call is one use; a name used inside its own definition (a recursive call, a method that calls
-`Self::` of the same name) is not. `find_usages name="TreeSpec::main"` gives `main`'s definition inside `TreeSpec` (an
+`Self::` of the same name) is not. `code op=usages name="TreeSpec::main"` gives `main`'s definition inside `TreeSpec` (an
 impl, a trait or a module, also one written `impl crate::x::TreeSpec`) and only the uses written through that path,
 not every `main`; `flakes::on_hold` gives the one at the top of `flakes.rs` (or `flakes/mod.rs`).
 

@@ -356,7 +356,7 @@ channel, session, message_id?}`) and `asked` links from it to specs, plans, task
 
 ### Conclusions
 
-`work::conclusions` stamps each conclusion (a `record_decision` decision, a `note_add` finding) with the timeline step
+`work::conclusions` stamps each conclusion (a `work op=decide` decision, a `work op=note` finding) with the timeline step
 it was recorded in, and computes the steps it rests on. `work/conclusions {session}` answers them.
 
 - **The stamp.** The step is the session's tool step of that MCP call; the agent's own `step` argument is ignored (not
@@ -364,8 +364,8 @@ it was recorded in, and computes the steps it rests on. `work/conclusions {sessi
   `ToolStep`, `StepClosed`, `TurnEnd`) pairs them per session and tool, first with first, and stamps once the step is
   written. A call with no tool step by its turn's end is "step unknown" (`step` absent): an adapter that reports no
   MCP calls, or the fenced `drgnx-conclusion` block (origin `from-text`), which has no call at all.
-- **Where the events come from.** A session's reader sends `ToolStep` when a tool step of `record_decision` or
-  `note_add` begins (Claude `mcp__drgnx__…`, Codex `drgnx.…`, Gemini `… (drgnx MCP Server)`, by tool name, else title);
+- **Where the events come from.** A session's reader sends `ToolStep` when a tool step of `work op=decide` or
+  `work op=note` begins (Claude `mcp__drgnx__…`, Codex `drgnx.…`, Gemini `… (drgnx MCP Server)`, by tool name, else title);
   its step writer sends `StepClosed` with the step's id once the row is written, and `TurnEnd` after the turn's last
   step. The asks shell (above) reads the decisions and findings a session's transaction made from the log at the end
   of every tool call and sends `McpCall`: before the call answers, so before the agent can report the step complete.

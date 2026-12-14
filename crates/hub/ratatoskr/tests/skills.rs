@@ -4,7 +4,6 @@
 //! test-pattern: pure (A). Texts built into the binary in, a list of problems out.
 
 use ratatoskr::agents_kit::process::{EXTRAS, MAX_BYTES, PROCESS, problems};
-use std::collections::BTreeSet;
 
 #[test]
 fn each_skill_is_under_20000_bytes_and_its_description_starts_use_when() {
@@ -98,36 +97,10 @@ fn each_skill_names_only_ops_the_process_tier_serves() {
     }
 }
 
-/// The names the hub served before its tools had ops: a text that tells an agent what to call says `tool op=NAME`.
-fn old_tool_names() -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = norn::tools::table::TOOL_TABLE
-        .iter()
-        // a body with an op is called through its tool now; a hub-only tool keeps its name
-        .filter(|r| !r.op.is_empty() && r.name != r.tool && r.name.contains('_'))
-        .map(|r| r.name.to_owned())
-        .collect();
-    for n in [
-        "find_usages",
-        "repo_map",
-        "symbol_at",
-        "index_list",
-        "index_status",
-        "scope_bases",
-        "stream_read",
-        "stream_edit",
-        "stream_write",
-        "hub_status",
-        "hub_stacks",
-    ] {
-        names.insert(n.to_owned());
-    }
-    names
-}
-
 #[test]
 fn no_shipped_text_names_an_old_tool() {
     use ratatoskr::agents_kit::events::{ASK, BOOTSTRAP, CAPTURE_ASK};
-    let old = old_tool_names();
+    let old = norn::tools::table::retired_names();
     let skills = PROCESS
         .iter()
         .map(|t| (t.name, t.source))
