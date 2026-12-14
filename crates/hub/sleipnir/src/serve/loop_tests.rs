@@ -506,6 +506,17 @@ fn a_live_attempt_takes_a_pump_pass_only_when_its_folder_changes() {
         });
         assert_eq!(first, (0, b"hello from the fake\n".to_vec()));
         let mut n = 0;
+        // the folder's own words (what `serve` wrote there while it started the attempt) come from the watch's thread, which
+        // the loop's ping does not wait for: a word still on its way would start a pass in the middle of the count below.
+        // A file made here is the last of them: the kernel gives an inotify descriptor its events in the order they
+        // happened, so when the thread has told the loop of this file, it has told it every word before it, and the pings
+        // that follow end after the loop has taken them
+        let dir = saman::lock(&calls).dirs[0].clone();
+        eitri::replace_file(b, &dir.join("fence"), b"x").unwrap();
+        assert!(
+            super::watch::heard(&root, "fence", std::time::Duration::from_secs(20)),
+            "the watch never told the loop of the fence"
+        );
         let rest = settled(b, &hub, &root, &mut n);
         // many events, nothing changed: no pass
         for _ in 0..30 {
@@ -518,7 +529,6 @@ fn a_live_attempt_takes_a_pump_pass_only_when_its_folder_changes() {
             "a pass started with no change to read"
         );
         // one line written: one pass, which sends it
-        let dir = saman::lock(&calls).dirs[0].clone();
         let mut f = eitri::open_append(b, &dir.join(attempts::LOG), None).unwrap();
         io::Write::write_all(&mut f, b"second line\n").unwrap();
         drop(f);

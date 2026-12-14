@@ -109,7 +109,7 @@ mod linux {
             // up to the next whole millisecond, so a bound never ends a little early and comes back at once
             let ms = within
                 .as_millis()
-                .saturating_add(u128::from(within.subsec_nanos() % 1_000_000 != 0))
+                .saturating_add(u128::from(!within.subsec_nanos().is_multiple_of(1_000_000)))
                 .min(libc::c_int::MAX as u128) as libc::c_int;
             // SAFETY: poll(2) on a live array of two pollfd, its length as given; both descriptors are open (this value owns them).
             let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };

@@ -306,6 +306,13 @@ The unit runs `sleipnir job-exec <attempt folder>`, which reads the folder's `jo
 command **inside its own service**, so the podman client and conmon land there too, at job-exec's OOM score. The
 containers sit beside it in the job slice at 1000.
 
+- **What the wait loop waits on** (`linux::jobwait`). Not a 100 ms tick: the command's end (a pidfd), a file made in the
+  attempt's folder (the scheduler's `kill_reason`) and a write of the slice's `memory.events` (an OOM kill counted) wake
+  it, through one `poll`. Each wake it reads what it always read, so a missed word costs one bound, never a verdict.
+  The bounds with no event: the time box (a deadline the spec sets), the progress guard's reading (`period_s`; a stalled
+  job writes nothing) and a look at the job's memory every second (`PEAK_EVERY`; the kernel says no word when
+  `memory.current` grows). Where there is no pidfd (a kernel before 5.3), the loop looks every 100 ms and says so once.
+
 - **Why 900 and not 1000.** The job slice holds the service and the containers side by side, and systemd has no slice
   property for `memory.oom.group`, so the job is not one OOM group. At equal scores the kernel picks by size, and it
   has killed job-exec first, which then never writes a verdict. At 900 job-exec is still above every process of the
