@@ -627,17 +627,17 @@ fn path_closure(
             for (name, v) in t.iter() {
                 let own = v.get("path").and_then(|p| p.as_str());
                 let via = v.get("workspace").and_then(|w| w.as_bool()) == Some(true);
+                // a path of the member's own manifest is relative to the member; the workspace table's is to the root
                 let path = match (own, via) {
-                    (Some(p), _) => Some(p.to_string()),
+                    (Some(p), _) => Some(std::path::Path::new(&d).join(p)),
                     (None, true) => top["workspace"]["dependencies"]
                         .get(name)
                         .and_then(|w| w.get("path"))
                         .and_then(|p| p.as_str())
-                        .map(str::to_string),
+                        .map(std::path::PathBuf::from),
                     _ => None,
                 };
-                if let Some(p) = path {
-                    let abs = std::path::Path::new(&d).join(p);
+                if let Some(abs) = path {
                     let mut parts: Vec<String> = vec![];
                     for c in abs.components() {
                         match c.as_os_str().to_str().unwrap() {
