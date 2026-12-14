@@ -215,13 +215,25 @@ pub fn key_of_hook(c: &urdr::Connection, hook_id: &str) -> urdr::Result<Option<A
 
 /// The hook session ID of an agent of KIND starts (or ends) in a process that has ANCESTORS (its own parent chain, nearest
 /// first): it joins the first ancestor that is the agent process of a live bridge of KIND. The key it joined, or none
-/// when no ancestor is one (the hook ran outside any attached agent).
+/// when no ancestor is one (the hook ran outside any attached agent). A `clear` or a compaction of the agent's context
+/// empties its seen ledger in the same transaction: what it was sent is no longer in its context.
 pub fn join(
     c: &urdr::Connection,
     kind: &str,
     ancestors: &[u32],
     ev: SessionEvent,
 ) -> urdr::Result<Option<AgentId>> {
+    let reset = match &ev {
+        SessionEvent::Hook {
+            source: StartSource::Clear,
+            ..
+        } => Some(crate::seen::ResetWhy::Clear),
+        SessionEvent::Hook {
+            source: StartSource::Compact,
+            ..
+        } => Some(crate::seen::ResetWhy::Compact),
+        _ => None,
+    };
     let bridges: Vec<AgentId> = rows(c)?
         .into_iter()
         .filter_map(|(key, state)| match state {
@@ -232,6 +244,9 @@ pub fn join(
     for pid in ancestors {
         if let Some(key) = bridges.iter().find(|k| k.pid() == Some(*pid)) {
             transition(c, key, ev)?;
+            if let Some(why) = reset {
+                crate::seen::transition(c, &key.0, crate::seen::SeenEvent::Reset(why))?;
+            }
             return Ok(Some(key.clone()));
         }
     }
@@ -267,6 +282,12 @@ pub fn restore(
             running.push(key);
         } else {
             transition(c, &key, SessionEvent::Restart)?;
+            // an agent that is gone has no ledger of what it was sent
+            crate::seen::transition(
+                c,
+                &key.0,
+                crate::seen::SeenEvent::Reset(crate::seen::ResetWhy::SessionGone),
+            )?;
         }
     }
     Ok(running)

@@ -361,6 +361,10 @@ loop-records-need-manager = false
 integration-branches = ["rel/0.1.0", "main"]
 flake-proof-runs = 3
 
+[workbench]
+# calls after which `code read` sends a range it sent before in full again (the agent's context may have lost it)
+seen-max-calls = 40
+
 [merge]
 # bytes (8 MiB): a file above this is judged by lines when two streams merge
 coarse-above = 8388608

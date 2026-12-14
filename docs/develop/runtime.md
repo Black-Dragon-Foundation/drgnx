@@ -883,7 +883,7 @@ proves passes while the hub is merely slow.
 - `acp --as claude|codex|gemini [--script FILE] [--log FILE] [--llm URL] [--refuse-mode MODE] [--state DIR]` is a scripted ACP agent on stdio
   (`conformance/src/mock_acp/`, the stand-in for the outside agents' CLIs; wire of `agent-client-protocol-schema
   =1.12.0`). A prompt's lines are its program: `tool:read|edit PATH`, `tool:exec CMD`, `tool:run CMD` (pending first, so the call lasts as long as CMD), `tool:write N` (a Write of N bytes of input), `ask:permission KIND`,
-  `call:MCPTOOL JSON` (through the first stdio server of `mcpServers`), `decide TEXT` (`record_decision`),
+  `call:MCPTOOL JSON` (through the first stdio server of `mcpServers`), `decide TEXT` (`work op=decide`),
   `commit MSG`, `sleep-loop` (asks to run `sleep 30; pgrep …`), `silent N` (a `session/cancel` ends it),
   `crash` (exit 3); anything else is echoed. `--script` gives the n-th prompt its n-th line. Every answer carries
   `_meta.turnId` (`t1`, …); chunks carry `messageId`; the terminal capability is never used. Personalities: claude
@@ -1054,7 +1054,7 @@ Rows with `"requires": ["v1"]` (all of them) run against Ratatoskr:
 | `lifecycle/` (Task 16) | `ensure-starts-once` (two `ensure`s at once with no supervisor: one hub), `stop-ends-it`, `kill-9-then-ensure-restarts`, `stop-ends-a-non-dumpable-hub` (`test-hooks`: `--test-ignore-shutdown`, so `stop` reaches its SIGTERM through the listener's pidfd; `drop_ptrace`), `stop-never-signals-a-forged-argv0` (`test-hooks`, `linux`: the lock's text rewritten to name a `sleep` started as `exec -a ratatoskr`, with its true start time; `stop` exits 1 and both live), `stop-with-a-stale-lock-signals-nothing` (a lock file naming a live `sleep` that nobody holds: not running, no signal) |
 | `restart/` | `the-restart-method-exits-75`, `a-self-detached-hub-re-execs`; with `test-hooks` (`--idle-tick-ms 200`; a running turn of a mock agent is what keeps the hub): `a-changed-binary-sends-the-notice`, `a-busy-session-delays-it`, `a-missing-or-broken-new-binary-never-restarts` |
 | `reaper/` | `a-recorded-orphan-is-killed-at-start` (`linux`: the row plants a `runtime.db` record for a live process of its own group, as an older hub's Emacs child left one; the next hub kills it within 4 s and logs it), `a-row-without-a-pid-is-dropped-and-kills-nothing` (NULL rows in `runtime.db`: removed, nothing signalled) |
-| `mcp/` | the coordination tools on session sockets and outside bridges ([hub.md](hub.md#sessions-and-their-sockets)): `the-session-directory-is-private`, `a-gone-owners-sessions-are-closed` (a `spawn`ed owner killed), `a-closed-session-is-gone`, `an-unknown-tool-is-32602`, `a-fifth-connection-is-closed`, `a-session-socket-is-its-identity` (an `agent` argument changes nothing), `an-outside-bridge-is-ext-and-unverified`, `sessions-come-back-after-a-restart`, `bad-argument-is-a-tool-error-with-its-path`, `modern-and-legacy-handshakes`, `tool-writes-are-broadcast-as-events`, `drgnx-agent-in-the-environment-is-ignored`, `search-tools-read-the-index-only` (a session's `search.sock`: fourteen tools, `index_list` and `index_status` answer, a pause or delete tool is unknown), `search-files-answers-rows` (the `files` tool and `search/files` with no view answer the ranked paths; a `view` argument is refused); with `test-hooks`: `attach-needs-service-or-gets-not-allowed` |
+| `mcp/` | the coordination tools on session sockets and outside bridges ([hub.md](hub.md#sessions-and-their-sockets)): `the-session-directory-is-private`, `a-gone-owners-sessions-are-closed` (a `spawn`ed owner killed), `a-closed-session-is-gone`, `an-unknown-tool-is-32602`, `a-fifth-connection-is-closed`, `a-session-socket-is-its-identity` (an `agent` argument changes nothing), `an-outside-bridge-is-ext-and-unverified`, `sessions-come-back-after-a-restart`, `bad-argument-is-a-tool-error-with-its-path`, `modern-and-legacy-handshakes`, `tool-writes-are-broadcast-as-events`, `drgnx-agent-in-the-environment-is-ignored`, `search-tools-read-the-index-only` (a session's `search.sock`: fourteen tools, `code op=index` and `code op=status` answer, a pause or delete tool is unknown), `search-files-answers-rows` (the `files` tool and `search/files` with no view answer the ranked paths; a `view` argument is refused); with `test-hooks`: `attach-needs-service-or-gets-not-allowed` |
 | `bridge/` | `ratatoskr mcp-bridge` ([hub.md](hub.md#the-mcp-bridge)), a copy of the hub under test (`install_bin`) run by `spawn_conn`: `outside-refuses-an-untrusted-directory` (the socket's directory at 0755: exit 1, the reason on stderr); more: `survives-a-hub-restart` and `survives-a-hub-restart-modern` (the gate rows: a TERM, a start on the same root, the next call works; both eras), `an-in-flight-call-is-an-error-never-a-retry` (a call to a STOPped hub, then KILL: the went-away tool error, one event after the restart), `a-call-while-away-waits-then-errors`, `tools-list-from-the-cache-while-away`, `drgnx-agent-in-the-environment-is-ignored`, `outside-is-service-class-and-ext`, `stdin-eof-ends-it`; with `test-hooks` (`--bridge-backoff-ms`, `--bridge-give-up-ms`): `gives-up` |
 | `panel/` | what the agent panel reads from the hub: `tool-output-pages` (a 600000-byte output reaches the editor as head, tail and `outputBytes`; `agents/tool-output` pages it, 256 KiB at most, `truncated` only when the answer is short) |
 
@@ -1125,7 +1125,7 @@ budgets (a recorded baseline, not a regression gate); the `agents-*` rows check 
 | `start` | starting the hub to its first answered `ping` on a proven connection | 1 |
 | `hello-round-trip` | `ping` and its answer on a proven connection | 100 |
 | `a-1-mib-request-line` | an `env/set` line of about 1 MiB read and decoded: its 16 values of 32 KiB re-encoded, answered by the front, a 500 KB unknown key dropped | 20 |
-| `mcp-tool-call` | `tools/call read_inbox` over a session socket (initialized, `hello` called once before) | 100 |
+| `mcp-tool-call` | `tools/call work op=inbox` over a session socket (initialized, `hello` called once before) | 100 |
 | `coord-write` | `events/add` through the main socket, answered with the new id | 100 |
 | `gateway-added-latency` | an agent's `POST /v1/messages` to the mock provider, head read: `direct-first-byte` against the mock, `gateway-first-byte` through the gateway with an agent token (the difference is the gateway's) | 50 each |
 | `gateway-editor-fim-latency` | the editor's FIM-sized request, a 2 KiB `POST /completions` with a 64-token answer: `direct-fim` against the mock, `gateway-fim` as `/p/mock/completions` with the editor token; compare the median and p95 | 100 each |
@@ -2186,7 +2186,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   pinned commit (`USAGES_PIN`), each with its definitions and the files that use it, read from the code: types,
   constants, statics, fields, `Self::` and path calls, trait methods, generics, `impl` heads, macros, `Type::name`
   and exact texts. The row `usage_golden::every_listed_usage_is_found_at_the_pin` reads the files at the pin from the
-  checkout's git, indexes them and asks `find_usages` (a text: the search); every listed definition and site must be
+  checkout's git, indexes them and asks `code op=usages` (a text: the search); every listed definition and site must be
   found, and a miss prints per kind with every answer. A pattern the reference queries miss fails this row rather than
   an agent's search; a new pattern gets a case here. Move the pin only by rewriting the cases' lines and sites at it.
 - **The hand-written set (`hrafn::eval::hand`, `eval/drgnx/hand.jsonl`).** Fifty questions about drgnx's own code, written
@@ -2253,7 +2253,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   `outline` (`path`, `docs`), pinned to the session's `cwd`; the paths a tool takes are relative and stay inside it.
   The history tools `commits` and `commit`, and `search` with `scope: history`, are `search/commits` and `search/commit`
   ("The history index").
-  **`worktree`:** every question tool (`search`, `symbols`, `outline`, `repo_map`, `find_usages`, `commits`, `commit`)
+  **`worktree`:** every question tool (`search`, `symbols`, `outline`, `code op=map`, `code op=usages`, `commits`, `commit`)
   takes an optional
   absolute `worktree`, and its description says "pass your worktree when you work in one". It is accepted only when
   `git worktree list` of the pinned root names it (`mcp::view_root`; a path with `..`, a relative one, another
@@ -2267,7 +2267,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   `bases`, `searches`, `search`); `ratatoskr search mcp` and `mcp/search-attach` are gone. `ratatoskr search
   index|query|symbols|outline` are
   terminal clients of the `search/*` methods, and `search list|status|pause|resume|stop|delete` manage every root's
-  index (`delete` asks first unless `--yes`). The tools `index_list` and `index_status` (no arguments) read every
+  index (`delete` asks first unless `--yes`). The tools `code op=index` and `code op=status` (no arguments) read every
   root's state and the session folder's; the MCP tools may call only `mcp::MCP_METHODS` (reading, `list`, `status`):
   pausing, resuming, stopping and deleting are the user's, and no tool does them.
 - **Servers as embedders (`embed.rs`, `Gate::embedders`).** The providers of kind `tei` and `ollama` with the `embed`
@@ -2379,8 +2379,8 @@ runs each binary as `cargo fuzz run` does (`-artifact_prefix=crates/hub/hrista/a
 | `jsonrpc_parse` | a line through `jsonrpc::parse` and mimir's `lenient_id`: an error is `-32700` (only for non-JSON) or `-32600`; a parsed request or result has the id `lenient_id` reads |
 | `text_one_line` | text (and a length limit and the `header` flag from the first two bytes) through `text::one_line`, `coord_line` and `cut`: no `CONTROL` character (`one_line`: no newline, tab or CR either), never over the limit |
 | `put_parsed` | bytes as `graph/put-parsed` params: the registry's decode, then `parsed::dirs` and `put` on an in-memory schema 7 in a tx that is dropped; nothing may panic |
-| `task_write_args` | JSON (`@T` is a seeded task's id) as `task_write`'s arguments over a schema-7 store: check, typed decode and run of every op; a refusal is an answer |
-| `graph_read_args` | the same for `graph_read` (neighbors, path, history, who_touched) |
+| `task_write_args` | JSON (`@T` is a seeded task's id) as `work op=task_write`'s arguments over a schema-7 store: check, typed decode and run of every op; a refusal is an answer |
+| `graph_read_args` | the same for `work op=graph` (neighbors, path, history, who_touched) |
 | `trust_fence` | text, author and project (split at NUL) through `trust::fence`: exactly one opening tag at the start and one closing tag at the end, ASCII case ignored |
 | `sqlro_sql` | SQL through `graph/sql`'s runner on a WAL store with a pending WAL: the database file and the WAL stay byte for byte as they were (no write, no checkpoint), and the answer comes within the 50 ms deadline plus 100 ms |
 | `sse_usage` | bytes through `bifrost::usage::Scanner`, whole, byte by byte and in pieces of sizes the first two bytes pick: the same `Usage` every way, no panic |

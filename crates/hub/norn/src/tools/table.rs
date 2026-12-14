@@ -112,6 +112,10 @@ pub const TOOL_TABLE: &[ToolRow] = &[
     code_op("files", "file names ranked for words"),
     code_op("symbols", "where a name is defined"),
     code_op("outline", "a file's definitions"),
+    code_op(
+        "read",
+        "a range of a file, with its handle; what the session was sent before is not sent again",
+    ),
     code_op("map", "the project's map"),
     code_op("usages", "where a name is used"),
     code_op("commits", "the project's history"),
@@ -701,6 +705,33 @@ pub fn op_row(tool: &str, op: &str) -> Option<&'static ToolRow> {
     TOOL_TABLE
         .iter()
         .find(|r| r.tool == tool && !r.op.is_empty() && r.op == op)
+}
+
+/// The names the hub served as tools before its tools had ops: the bodies of the ops (the ones with an `_`; a body that
+/// is its own tool keeps its name) and the retired search, stream and hub-status tools. A text that tells an agent
+/// what to call says `tool op=NAME` and never one of these.
+pub fn retired_names() -> std::collections::BTreeSet<String> {
+    let mut names: std::collections::BTreeSet<String> = TOOL_TABLE
+        .iter()
+        .filter(|r| !r.op.is_empty() && r.name != r.tool && r.name.contains('_'))
+        .map(|r| r.name.to_owned())
+        .collect();
+    for n in [
+        "find_usages",
+        "repo_map",
+        "symbol_at",
+        "index_list",
+        "index_status",
+        "scope_bases",
+        "stream_read",
+        "stream_edit",
+        "stream_write",
+        "hub_status",
+        "hub_stacks",
+    ] {
+        names.insert(n.to_owned());
+    }
+    names
 }
 
 /// How an agent names the body NAME: `work op=plan_write`; a hub-only tool: its own name; no row: NAME.

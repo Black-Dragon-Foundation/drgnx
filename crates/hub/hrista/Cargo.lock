@@ -3144,6 +3144,8 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sha2 0.11.1",
+ "similar",
  "urdr",
  "villa",
 ]
@@ -3902,6 +3904,7 @@ dependencies = [
  "forseti",
  "gleipnir",
  "hattr",
+ "hefill",
  "hlaup",
  "huginn",
  "hulda",

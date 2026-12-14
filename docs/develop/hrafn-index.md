@@ -87,7 +87,7 @@ never inside a pass's last batch.
 
 **The structural answers close their gap at read time.** A saved file has its row at once (its text is searched at once)
 and its symbols and references come with the next pass: its row is *owed* (`file.owed`). `outline`, `symbols` and
-`find_usages` read the index alone, so an owed file would be missing from them, or show the lines of the version before
+`code op=usages` read the index alone, so an owed file would be missing from them, or show the lines of the version before
 the save. `hrafn::live::read` takes the owed files of the view, reads their bytes under the view's root (pinned, bounded
 by the index's file size limit; a path the hub's deny-list refuses is never read and never named) and parses them with
 the index's own parser. `symbols::outline_in`, `symbols::find_in` and `map::usages_in` then answer from the rows of every

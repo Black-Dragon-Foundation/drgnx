@@ -96,7 +96,8 @@
     "streams.mirror-remote",
     "streams.retention-days",
     "work.loop-records-need-manager",
-    "work.only-user-closes"
+    "work.only-user-closes",
+    "workbench.seen-max-calls"
   ],
   "prefixes": [
     ":",

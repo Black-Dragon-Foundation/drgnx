@@ -226,10 +226,12 @@ pub trait Hub: Send + Sync {
     }
 
     /// The question OP of the `code` tool (`search`, `symbols`, `outline`, …) with ARGS, about the project at ROOT, the
-    /// folder the caller works in: the hub's index answers it. The default (no hub): refused.
+    /// folder the caller works in: the hub's index answers it. SESSION names the caller for its seen ledger (an outside
+    /// agent's bridge identity, or `session:SID`); none: no ledger. The default (no hub): refused.
     fn code(
         &self,
         _root: PathBuf,
+        _session: Option<String>,
         _op: String,
         _args: serde_json::Value,
     ) -> BoxFuture<'_, mimir::ToolResult> {

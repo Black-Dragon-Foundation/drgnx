@@ -372,7 +372,7 @@ own daily and weekly copies; the register only removes what is old and unneeded 
      entity (an entity target), or wrote a blanked version (a tx target), and for the target tx. So do the txs that
      name the target without versioning it: a tx that wrote a link at an excised entity, the txs of the events,
      notices and cards a blanker blanks as about it (`Blanker::txs_about`), and every tx whose answer or note holds
-     one of the needles (a keyed `task_write` that echoed the target while versioning another). A repeat of a keyed
+     one of the needles (a keyed `work op=task_write` that echoed the target while versioning another). A repeat of a keyed
      request answers `Refused("this answer was excised; read the entity")`, never the old text.
   5. **Blankers.** Each `Blanker` (norn's: events, messages, cards) gets `Excised { entities, txs, marker }` and
      blanks its copies in the same tx; a blanker's error fails the whole excise.
@@ -584,9 +584,9 @@ stays the truth for a setting; the store records its history as entities of kind
     nothing: workspace trust decides what the file's values do;
   - an outside agent, the hub and an import (`Class::Ext`, `Class::System` with another tool): refused ("settings
     are the user's").
-  - `options::may_write(conn, &caller, target, now)` is the same check without a write (the hub's `settings_change`
+  - `options::may_write(conn, &caller, target, now)` is the same check without a write (the hub's `work op=setting_change`
     asks it before it records a proposed tx; [hub.md](hub.md#agents-change-settings)).
-  - `options::may_read(conn, &caller, scope, now)` is `settings_get`'s: the user always; anyone else under an active
+  - `options::may_read(conn, &caller, scope, now)` is `work op=setting`'s: the user always; anyone else under an active
     grant of its own `who` that is an `options` grant of the scope or a `read` grant covering it (`*`, or its own
     project for private and shared; `NO_READ_GRANT` otherwise). `options::option_id(scope, project, name)` is the
     id of an agent's plain setting (never a dir or mode section; `NO_PROJECT` for a project scope with none).
@@ -594,7 +594,7 @@ stays the truth for a setting; the store records its history as entities of kind
   `test/fixtures/settings-deny.json` (drgnx's and Emacs's security settings, `eval` and `mode`, `drgnx-trust-*`,
   `safe-local-variable-*`, Emacs's risky endings and design §4.4's program endings, case folded), and every name
   no variable has (`options::deny::is_not_a_name`: a keyword such as `:eval`, `nil`, `t`, whitespace, a control
-  character or one of the file's `characters`, which the editor refuses too; `settings_change` and `settings_get`
+  character or one of the file's `characters`, which the editor refuses too; `work op=setting_change` and `work op=setting`
   refuse such a name before any grant or card). The test `options::tests::deny_table` keeps the Rust lists equal
   to the file and runs its cases, and the editor's `drgnx-settings-agents/the-shared-deny-table` runs them against
   its check, which adds what only Lisp knows (`:agents never`, `:workspace code`).

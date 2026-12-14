@@ -15,6 +15,7 @@ args={tool: "code", op: "symbols"}` shows an op's arguments.
 | You want | Use |
 |---|---|
 | a file's sections or definitions (a doc's headings too) | `code op=outline args={path}` |
+| part of a file | `code op=read args={path, lines: "A-B"}`, `args={symbol}` or `args={handle}` (every hit ends with its handle); a range you were sent and that did not change answers one line, and `fresh: true` asks for the text again |
 | a definition | `code op=symbols args={name, match: "exact"}`; several at once: `args={names: ["a","b"]}` |
 | where something lives, how it works | `code op=search args={query}` (a question or a name) |
 | who calls it | `code op=usages args={name}` |

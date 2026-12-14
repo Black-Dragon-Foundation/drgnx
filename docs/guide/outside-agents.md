@@ -148,6 +148,7 @@ gets an error that names the op and its tier.
 | `code` | core | - | op `files`: file names ranked for words |
 | `code` | core | - | op `symbols`: where a name is defined |
 | `code` | core | - | op `outline`: a file's definitions |
+| `code` | core | - | op `read`: a range of a file, with its handle; what the session was sent before is not sent again |
 | `code` | core | - | op `map`: the project's map |
 | `code` | core | - | op `usages`: where a name is used |
 | `code` | core | - | op `commits`: the project's history |

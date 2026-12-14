@@ -1076,19 +1076,19 @@ outside agent is refused: "the debugger's tools are for agents drgnx runs"). The
 with the manager's `gate` (an Ask makes a card and the call answers "X needs the user's yes (card N)"; Never answers
 its reason), then dispatches:
 
-- `debug_read` (`debug.read`): the sessions, a session's stop, a recorded run's summary or one stop (`Runs::capture`),
+- `debug op=read` (`debug.read`): the sessions, a session's stop, a recorded run's summary or one stop (`Runs::capture`),
   a fork's view, or (`heap`) a stopped session's heap graph from an expression (`heap::read`, the default limits; not
-  recorded, and with the stop's epoch for a later `debug_live`). `history/*` stays the user's: no tool reads the edit history.
-- `debug_probe` (`debug.probe`): adds a probe or breakpoint marked with the agent's session (`Probe.agent`,
+  recorded, and with the stop's epoch for a later `debug op=live`). `history/*` stays the user's: no tool reads the edit history.
+- `debug op=probe` (`debug.probe`): adds a probe or breakpoint marked with the agent's session (`Probe.agent`,
   `Bp.agent`; `Probes::mark`, `Debug::mark_breakpoint`) and removes only its own. `debug-probes` tells the editors.
-- `debug_fork` (`debug.fork`): a value or replay what-if, marked as the agent's (`Forks::mark`, the view's `agent`).
-  A code what-if is refused here: code goes through `debug_fix`.
-- `debug_live` (`debug.live-eval` for `evaluate`, `debug.drive` for steps): carries the `epoch` of the stop the agent
+- `debug op=fork` (`debug.fork`): a value or replay what-if, marked as the agent's (`Forks::mark`, the view's `agent`).
+  A code what-if is refused here: code goes through `debug op=fix`.
+- `debug op=live` (`debug.live-eval` for `evaluate`, `debug.drive` for steps): carries the `epoch` of the stop the agent
   read. `still_at` checks it before and again right before the control op, so a step the user took first wins.
-- `debug_hypothesis`: an Urdr record of kind `debug_hypothesis` (`norn::write::debug::hypothesis`; open, confirmed or
+- `debug op=hypothesis`: an Urdr record (`norn::write::debug::hypothesis`; open, confirmed or
   rejected, with evidence), written as `agent:SID` and changed only by the agent that made it; `debug-investigation`
   `{root, hypothesis}` tells the editors.
-- `debug_fix` (`debug.fork`): `Forks::check_fix` makes a fresh tree from the run's launch snapshot, writes the files
+- `debug op=fix` (`debug.fork`): `Forks::check_fix` makes a fresh tree from the run's launch snapshot, writes the files
   (relative paths inside the tree only), runs the run's configuration in it (`run_in`, `FIX_LIMIT` 120 s) and drops the
   tree. The fix is offered (`debug-investigation` `{root, fix}`) only when the predicate passes: a clean exit with no
   stop on the failure's `watch` text (`Predicate`).

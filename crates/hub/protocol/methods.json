@@ -52986,6 +52986,95 @@
       "classes": [
         "user"
       ],
+      "doc": "lines of a file of a project's view, a symbol or a handle, as text with line numbers and the range's handle; for an agent session (its seen ledger), a range it was sent and that did not change answers one line, and a changed one its diff",
+      "name": "search/read",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`search/read`: lines of one file of a view, a symbol it defines or a handle, answered as the agent SESSION is to be told\n(what it was sent before is not sent again). One of PATH (with LINES, or alone: the file's first lines), SYMBOL (with\nPATH to name its file) or HANDLE.",
+        "properties": {
+          "fresh": {
+            "description": "The full text whatever the ledger says (the client lost an earlier answer).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "handle": {
+            "description": "A handle (`H:…`) of an earlier answer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lines": {
+            "description": "`A-B`: the lines of PATH (1-based, both in).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "A file, relative to ROOT and inside it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "$ref": "#/$defs/AbsPath",
+            "description": "The view's root: the project's root, or a worktree of it."
+          },
+          "session": {
+            "description": "The agent whose seen ledger answers (a bridge identity, or `session:SID`); none: the full text, no ledger.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "symbol": {
+            "description": "A definition's name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "root"
+        ],
+        "title": "ReadParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "What `search/read` answers: the text an agent reads.",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "ReadAnswer",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "a project's recent searches, newest first (the last 50): each search that stood past the typing pause and was not empty, with its mode, toggles, replacement, scope and globs",
       "name": "search/recent",
       "params": {

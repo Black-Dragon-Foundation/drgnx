@@ -285,6 +285,7 @@ pub mod deny {
         "streams.retention-days",
         "work.loop-records-need-manager",
         "work.only-user-closes",
+        "workbench.seen-max-calls",
     ];
 
     /// Name prefixes of the same set; `:` is a keyword, never a variable; `disk.` is the user's disk budget (every

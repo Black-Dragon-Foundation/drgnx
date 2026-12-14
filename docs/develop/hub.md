@@ -32,7 +32,7 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
 | `stjorn` | the control layer: plan runs (`runner`: jobs, their git and merge gate, clashes, reviews, huddles, predictions, fallbacks), orchestration (`orch`), the records importer and their views (`records`), the graph's stores and backups (`graph`, `store`, `backup_timer`, `history_backup`: the edit histories' nightly copies), forecasts, budgets and the subscriptions' pace (`forecast`, `budget`, `budget_detail`), planning with the user (`say`), briefs (`brief`), the manager role (`manager`), the supervisor (`supervisor`), the permissions matrix (`matrix_gate`), outside agents (`outside`), the hook points, plugins and abilities (`hook_points`, `plugins`, `abilities`), worktree bases (`bases`), the checkout a file is in (`checkout`) and the proxy's pinned names (`pins`); the hub reaches each under its old path. Its code takes a `host::Host` (the hub's parts at or below it) and reaches what is above it through ports: `Agents` and `AgentSession` (the sessions), `Timeline`, `History` (a merge's record, the base commits predictions read), and the closure `records::Views::set_reanchor` (the comments' re-anchoring); `ratatoskr::Front` implements them (`front/hosts.rs`). The tests that build a front stay in `ratatoskr` beside the re-exports (`runner`, `runner::{effects, huddle, predict}`, `records::{disk, write}`, `forecast`, `budget`, `say`, `brief`, `matrix_gate`, `outside`, `abilities`); feature `test-support` gives them `records::fixture` | `brokkr`, `dromi`, `eitri`, `eykt`, `forseti`, `gleipnir`, `hattr`, `hrafn`, `huginn`, `kall`, `kanna`, `las`, `leidangr`, `mimir`, `norn`, `runstav`, `saga`, `saman`, `sleipnir`, `spegill`, `stig`, `stofn`, `urdr`, `villa`, `vitni`, `vordr` |
 | `starf` | the work facts: the asks behind each step (`work::asks`), paragraph comments (`work::comments`), the conclusions' steps (`work::conclusions`), a step's detail and the lines an edit names (`work::detail`, `work::edit_lines`), the machines (`work::machines`), presence (`work::presence`), the files a shell command names and those its processes opened (`work::shell_read`, `work::trace`), specs and subagents (`work::specs`, `work::subagents`), the effects of a change on the tasks (`work::task_effects`), and the timeline of every session's steps with what a revert cannot undo (`timeline`, `timeline::effects`); the hub reaches each under its old path. Its code takes a `host::Host` (stjorn's, plus `timelines`, `machines`, `asks`, `stamps`, `presence`, `traces` and `me`), and reaches the sessions and the edit history through stjorn's ports (`AgentSession::{is_free, steps_written, open_shell_command, conclusion_recorded}`, `Agents::recorded`, `History::{newest_write, edited_files}`); `ratatoskr::Front` implements them. What reads the edit history stays in `ratatoskr` (`work::{changes, edits, target}`, `timeline::snapshot`), with the tests that build a front (`timeline::effects`, `work::comments`); feature `test-support` gives them `timeline::Snap::for_test` | `eykt`, `gleipnir`, `hattr`, `kall`, `leidangr`, `norn`, `runstav`, `saga`, `saman`, `stig`, `stjorn`, `stofn`, `urdr`, `vegvisir`, `villa`, `vitni` |
 | `fylgja` | what goes with every agent session and outlives it: other CLIs' past sessions, found, read read-only and indexed (`past`), who an agent is on screen (`identity`), the folders the user trusted (`trust`), the mode and model switches inside the lock and the facts behind the panel's chips (`config`, `explain`), a session's Always ledger (`grants`), its prompt queue (`queue`) and its transcript on disk (`transcript`); the hub reaches each under `agents::`. It takes no front: the `agents/history/*` methods stay in `ratatoskr` (`agents/past.rs`, with the resume rows that build a front; feature `test-support` gives them `past::fixture`) | `eykt`, `hattr`, `huginn`, `las`, `minni`, `runstav`, `saman`, `stjorn`, `stofn`, `urdr`, `villa` |
-| `hefill` | the agent workbench's core, with no front (docs/guide/workbench.md): the agent session (`session`: one agent process, named by its bridge identity `ext:KIND:PID-HASH`, which joins the agent CLI's hook sessions to its bridge by the agent's process and ends with that process; one state type, one `transition`, the `agent_session` table of `runtime.db` made by that file's step 13) | `serde`, `serde_json`, `urdr`, `villa` |
+| `hefill` | the agent workbench's core, with no front (docs/guide/workbench.md): the agent session (`session`: one agent process, named by its bridge identity `ext:KIND:PID-HASH`, which joins the agent CLI's hook sessions to its bridge by the agent's process and ends with that process; one state type, one `transition`, the `agent_session` table of `runtime.db` made by that file's step 13; `handle`, `ledger`, `read` (pure: a range's handle, the parts of a read judged against what the session was sent, the text of an answer) and `seen`, the seen ledger's store, made by step 14) | `serde`, `serde_json`, `sha2`, `similar`, `urdr`, `villa` |
 | `einherjar` | the agent sessions: the hub's session table (`Hub`), each session's ACP connection, launch, turns and their pure core, steps, wheel, rows and panel (`session`, `wheel`), the rewind and the fork (`rewind`), the hand-off summary (`handoff`), the delivery of messages and the wake at a job's end (`deliver`, `wake`), the provider proxy (`net`), the probe (`probe`), the `before_tool` tool (`before_tool_tool`), the pair door (`pair`), the follow feed (`follow`, was `editor::follow`) and each browser session's web proxy (`web`, was `browser::web`); the hub reaches each under its old path. Its code takes a `host::Host` (starf's, plus `agent_hub`, `mcp`, `pair`, `follows`, `shell_env`, `provider_key_envs`, the hub cell the hooks reach the hub through, the gateway's registrations, the history's watch and pending reverts) and reaches what stays above it through ports: `host::Mcp` (the sessions' MCP sockets, `sessions::Sessions`) and `history::{EditHistory, TreeHistory}` (a step's claim, its anchor, a hold's boundary and changes, an agent's write recorded; `history::wire::Histories`). A session is stjorn's `AgentSession` here (`port`). The tests that build a front stay in `ratatoskr` beside the re-exports (`agents::{session, handoff, rewind, wake}`, `browser::web`); feature `test-support` gives them the unsandboxed test launch | `dromi`, `draugr`, `eitri`, `eykt`, `fylgja`, `gleipnir`, `hattr`, `hermod`, `kall`, `kanna`, `las`, `leidangr`, `mimir`, `norn`, `rodd`, `runstav`, `saman`, `spegill`, `starf`, `stig`, `stjorn`, `stofn`, `urdr`, `villa`, `vitni` |
 | `kvedja` | the command-line client of the hub (Task 6 of the CLI registry plan moves it in steps): the one hub per data dir (`lock`), the blocking client (`client`), the control socket's client and the bridge's two local tools (`control::{client, mcp}`), `ensure` and `stop` (`supervise`), the file the idle watch looks at (`idle`), the MCP search tools and their `Backend` trait (`mcp`; the hub's `HubBackend` stays in `ratatoskr::search::mcp`), the numbers `version` prints (`version`; the build id is `ratatoskr`'s, passed in), `update`, and the command files (`agents_cli`, `agents_kit`, `agents_run`, `door_cli`, `embed_serve::run`, `graph_cli`, `job_cli`, `jobs_log`, `machines_cli`, `outside_cli`, `packs_cli`, `plugins_cli`, `recording_cli`, `runner_cli`, `search_cli`, `settings_cli`, `setups_cli`, `stacks_cli`, `jobs_cli`, `store_cli`), `bridge` (`mcp-bridge`) and the command line (`cli`, with `run`: `kvedja::run_client` runs every command it owns and gives the hub-side ones back to the binary: `serve`, `status`, `doctor`, `restart`, the sandbox helpers, Hrafn's workers and the test-hooks mocks); `ratatoskr` re-exports each under its old path | `annall`, `draugr`, `eitri`, `eykt`, `hattr`, `hlaup`, `huginn`, `kanna`, `leidangr`, `mimir`, `muninn`, `norn`, `runstav`, `skald`, `sleipnir`, `spurn`, `stig`, `stjorn`, `stofn`, `stund`, `urdr`, `villa`, `vitni` |
 
@@ -328,7 +328,7 @@ that does not answer is named ("no answer within N ms"), and the other parts are
   never as an empty entry: it waits on a future tokio cannot see, or its poll recorded none.
 
 - the hub's own work ("own work"): the hold of the runtime that the hub itself makes now (cause and age), and how many
-  holds each cause made since the start (see below). `hub_status` shows the same as `own_work`.
+  holds each cause made since the start (see below). `hub op=status` shows the same as `own_work`.
 
 **The task dump is the hub's own work, and it never makes a stall.** tokio's `Handle::dump` pauses the workers and
 re-polls every task, so it makes the canaries late. Three rules keep the diagnosis of a stall from being a stall:
@@ -916,8 +916,8 @@ socket never serves these methods, and the registry lists the main socket's meth
 | `stacks` | control method | `{}` | `{path: string}` | Ask for one dump of the hub's threads and beats. Answers at once with the path the dump will have. |
 | `status` | control method | `{}` | `{pid: integer, uptime_ms: integer, build: string, beats: Beat[], runners_queue: integer, sessions: integer, fds: integer, fd_limit: integer}` | What the owners publish: pid, uptime, build, each beat's age, label and state, the queue length, the session count, the open fds and the fd limit. |
 | `stop` | control method | `{}` | `{stopping: true}` | Stop the hub (exit 0). When the normal stop does not end within 10 s, the forced end runs. |
-| `hub_stacks` | MCP tool (bridge) | `{}` | `text: the path and the dump` | Ask the hub for one dump of its threads and beats; answers the path and, when the file is written within 5 s, its text. Read-only. |
-| `hub_status` | MCP tool (bridge) | `{}` | `text: the status as JSON` | The control plane's status (each beat's age, label and state; the queue, the sessions, the fds). Answers while the hub is stalled. Read-only. |
+| `hub op=stacks` | MCP tool (bridge) | `{}` | `text: the path and the dump` | Ask the hub for one dump of its threads and beats; answers the path and, when the file is written within 5 s, its text. Read-only. |
+| `hub op=status` | MCP tool (bridge) | `{}` | `text: the status as JSON` | The control plane's status (each beat's age, label and state; the queue, the sessions, the fds). Answers while the hub is stalled. Read-only. |
 <!-- hub-control:end -->
 
 **Beats.** Each owner (the accept loop, the runners queue, the control thread, two canary tasks on the runtime's
@@ -1545,12 +1545,12 @@ truth: the hub never writes one, and nothing it records applies a value.
 
 ### Agents change settings
 
-The tools `settings_get` and `settings_change` (`crates/hub/norn/src/tools/settings.rs`; design §13) are every
+The tools `work op=setting` and `work op=setting_change` (`crates/hub/norn/src/tools/settings.rs`; design §13) are every
 agent's. The hub never writes a settings file: it asks the editor, through two events to the subscribers (every
 subscriber is a user's connection; none is no editor; `crates/hub/kall/src/editors.rs`), and the editor
 answers with two methods.
 
-- **`settings_change {scope, name, value, reason}`**: `scope` is `global`, `private` or `shared`; the id is
+- **`work op=setting_change {scope, name, value, reason}`**: `scope` is `global`, `private` or `shared`; the id is
   `option:global:<name>` or the session's project's `option:private/<project>:<name>` / `option:shared/…`
   (`norn::options::option_id`: a plain variable, never a dir or mode section). The checks, in order: `value` read as
   one JSON value (data, never evaluated; a refusal names `value`), and, for one of the hub's own settings, decoded by
@@ -1570,10 +1570,10 @@ answers with two methods.
   connection only refuses) check the request again and make, in the settle's tx, an `options` grant of the card's one
   setting for its session (`session`: a day; `once`: 60 s, revoked as soon as the change is proposed, and bound to the
   card: it covers only the tx whose request key is `settings-card:CARD`, the hub's proposal of the card's value, so
-  the agent's own next `settings_change` gets a card of its own); then the change is proposed as above without
+  the agent's own next `work op=setting_change` gets a card of its own); then the change is proposed as above without
   waiting (the editor that settled the card answers it). A name holding `*` is refused
   (a grant would read it as a glob).
-- **`settings_get {scope, names?}`**: an `options` grant of the scope or a `read` grant covering it (`*`; its own
+- **`work op=setting {scope, names?}`**: an `options` grant of the scope or a `read` grant covering it (`*`; its own
   project for `private` and `shared`; `norn::options::may_read`). The event **`settings/explain {req, scope, names?,
   root?}`**, and the editor's **`settings/explained {req, settings: [object]}`** → `true` when the tool still waits
   (2 s). Without an editor the hub's own runtime settings (`settings.el`, the shipped defaults, the global overrides)
@@ -1947,6 +1947,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/packs-reload` | user | `{}` | `boolean` | yes |
 | `search/pause` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
 | `search/query` | user | `{base?: boolean, case?: "sensitive" \| "smart" \| "insensitive", exclude?: [string], git_base?: string, git_scope?: "changed" \| "staged" \| "branch", include?: [string], include_ignored?: boolean, k?: natnum, lang?: string, mode?: "auto" \| "text" \| "regex" \| "name" \| "pattern" \| "meaning", root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code", text: Prompt, word?: boolean}` | `QueryAnswer` | no |
+| `search/read` | user | `{fresh?: boolean, handle?: string, lines?: string, path?: string, root: AbsPath, session?: string, symbol?: string}` | `{text: string}` | no |
 | `search/recent` | user | `{root: AbsPath}` | `{recent: [SearchSpec]}` | no |
 | `search/resume` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
 | `search/saved/delete` | user | `{name: string, root: AbsPath}` | `boolean` | yes |
@@ -2100,8 +2101,8 @@ result is (`event(NAME).check`):
 | `gateway/keys-changed` | the gateway | `{providers: [Id]}`: the ids whose key the hub holds, sent when that set changes (`gateway/keys`, a registration's `keys`); never a key ([The editor's token](#the-editors-token)) |
 | `challenge` | the front, on accept | `{nonce}` |
 | `notice` | the front | tidindi's `Notice`: `{source, level, key?, life, title?, text, command?, actions?: [{id, label?}], clear?}` |
-| `settings/proposed` | the front (`settings_change`) | `{tx, scope, name, value, root?, agent, reason}`: the editor checks it, writes the file, answers `settings/confirm` ([Agents change settings](#agents-change-settings)) |
-| `settings/explain` | the front (`settings_get`) | `{req, scope, names?, root?}`: the editor answers `settings/explained` with the same `req` |
+| `settings/proposed` | the front (`work op=setting_change`) | `{tx, scope, name, value, root?, agent, reason}`: the editor checks it, writes the file, answers `settings/confirm` ([Agents change settings](#agents-change-settings)) |
+| `settings/explain` | the front (`work op=setting`) | `{req, scope, names?, root?}`: the editor answers `settings/explained` with the same `req` |
 | `agent-step` | sessions (the front) | `{session, step: Step}`: a step opened or closed, with its class, the hub's stamps and its anchors; a tool step names its tool call (`call`, the transcript tool entry's `id`), which the editor files the step's hook rows under |
 | `exec-done` | jobs (the front) | `{id, session?, status, exit?, summary: {exit?, failing, lines, log}}` |
 | `exec-progress` | jobs (the front) | `{id, file, plan}` or `{id, file, step}`: a `--progress` job's plan or step file changed ([Jobs](#jobs-exec), "Progress") |
@@ -3544,7 +3545,7 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
   its `.drgnx/packs/` and the vectors only it held (`VectorCache::drop_holder`: a key another store holds stays) go;
   `runtime.db`'s `kv` records it (`search.deleted.<id>`: the root, the reason, when, what was freed). `confirm` must be
   true: the CLI asks (`[y/N]`, a terminal only) unless `--yes`.
-- **Agents.** An agent reads the index with the MCP tools `index_list` (`search/list`) and `index_status`
+- **Agents.** An agent reads the index with the MCP tools `code op=index` (`search/list`) and `code op=status`
   (`search/status` of the session's folder); no tool pauses, resumes, stops or deletes. The MCP search tools call only
   `search/query`, `symbols`, `outline`, `map`, `usages`, `results`, `list` and `status` (`mcp::MCP_METHODS`); both MCP
   backends refuse anything else ("… is not for an MCP tool"). On the wire every verb here is the user's class only.
@@ -4002,7 +4003,7 @@ steps draw as their own groups only while the run is open: `look.rows` for its f
 - **Explored.** Consecutive `read` and `search` tool calls fold into one block. Any other block, or a turn's end,
   breaks the run; thoughts, usage and plan entries break nothing. `secs` is the run's steps' seconds (from their
   timeline steps), summed, then rounded.
-- **Findings.** A `record_decision` or `note_add` call of the drgnx MCP server (any provider's spelling,
+- **Findings.** A `work op=decide` or `work op=note` call of the drgnx MCP server (any provider's spelling,
   `work::conclusions::mcp_tool_of`) is a `Finding`: `decision` with "subject: reason", or `finding` with its text, and
   the sources its call named.
 - **Edits.** A tool call of kind `edit`, or one carrying `diff` content, is an `Edit`: its path, the lines added and
@@ -4073,7 +4074,7 @@ an identity from the agent: not from a tool's arguments, and never from `DRGNX_A
   hex digits of the SHA-1 of its start time in whole seconds. A parent that is init (pid 1) is refused (`not-allowed`,
   "an outside agent needs a parent process"). After the answer line the same connection carries MCP, with
   `hello`'s `cwd` as the tools' home; whatever the bridge sent after `mcp/attach` is read as MCP. An outside identity
-  is unverified: it may report, but a job's tools (`claim_task`, `update_task`, `complete_task`, `record_decision`)
+  is unverified: it may report, but a job's tools (`work op=claim`, `work op=update`, `work op=complete`, `work op=decide`)
   are a tool error for it.
 - **What `status` says.** `mcp: {sessions, outside}`: the session sockets bound and the outside bridges attached.
 
@@ -4289,7 +4290,7 @@ stdio server that died (anthropics/claude-code#82746), so the bridge outlives th
   `drgnx hub restarting; retry` and anything else `-32603`.
 - **A call caught by the drop is never sent again.** A write has no request key before schema 7, so a resend could
   write twice: a `tools/call` in flight when the socket dropped gets a tool error that says the hub went away and the
-  effect is unknown (check `read_inbox`, `task_status` or `read_decisions` before a retry); the agent decides. Any
+  effect is unknown (check `work op=inbox`, `work op=task_status` or `work op=decisions` before a retry); the agent decides. Any
   other request in flight gets `-32603`.
 - **Lines.** An agent line over 1 MiB is answered `-32600` on its id (dropped without one) and the bridge goes on; a
   hub line over 16 MiB drops the connection (and the bridge redials).
@@ -6030,7 +6031,7 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   group into its stream, and records the new position in the same commit as the events. A hub that ended between two groups
   reads the earlier group again, and the store drops what it has. The hub never writes a journal.
 - **Edit methods.** `streams/text` and `streams/edit` called as the agent (the MCP server no longer serves
-  `stream_read`, `stream_edit` and `stream_write`): the events are the events of the agent's own writer (kind `outside` for
+  the three stream tools): the events are the events of the agent's own writer (kind `outside` for
   an `ext:` session, `agent` otherwise, machine `hub`) with the task of the stream, taken as `TakeFrom::Tool`. A path that
   the task's `files` do not name is refused (`not-allowed`) and writes no event. `OUTSIDE_STREAM_METHODS` is the streams'
   slice of the outside methods.

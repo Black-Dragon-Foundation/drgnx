@@ -12,6 +12,8 @@ struct Rec {
     answers: Vec<(&'static str, Value)>,
     seen: Mutex<Vec<(String, Value)>>,
     queries: Mutex<Vec<w::QueryParams>>,
+    /// The ranges the tools asked hashes of.
+    asked: Mutex<Vec<(String, u32, u32)>>,
 }
 
 impl Rec {
@@ -20,11 +22,30 @@ impl Rec {
             answers,
             seen: Mutex::new(Vec::new()),
             queries: Mutex::new(Vec::new()),
+            asked: Mutex::new(Vec::new()),
         })
     }
 }
 
 impl Backend for Rec {
+    /// The hash of a range is its two lines' numbers in hex: `2-4` is `0000000007d4`.
+    fn hashes<'a>(
+        &'a self,
+        _root: &'a Path,
+        ranges: Vec<(String, u32, u32)>,
+    ) -> BoxFuture<'a, Hashes> {
+        Box::pin(async move {
+            saman::lock(&self.asked).extend(ranges.iter().cloned());
+            ranges
+                .into_iter()
+                .map(|(p, s, e)| {
+                    let h = format!("{:012x}", u64::from(s) * 1000 + u64::from(e));
+                    ((p, s, e), h)
+                })
+                .collect()
+        })
+    }
+
     fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, String>> {
         Box::pin(async move {
             saman::lock(&self.queries).push(p);
@@ -54,6 +75,8 @@ fn run(b: &Arc<Rec>, name: &str, args: Value) -> ToolResult {
         root: PathBuf::from("/p"),
         home: None,
         backend: b.clone(),
+        handles: false,
+        session: None,
     };
     let all = tools();
     let tool = all
@@ -362,7 +385,8 @@ fn the_files_tool_ranks_names_without_a_view() {
 #[test]
 fn search_files_is_an_mcp_method() {
     assert!(mcp_may_call("search/files"));
-    assert_eq!(MCP_METHODS.len(), 15, "{MCP_METHODS:?}");
+    // 15 search methods, and `search/read` of the `code` tool
+    assert_eq!(MCP_METHODS.len(), 16, "{MCP_METHODS:?}");
 }
 
 /// [Doc A §5] `files` answers for the pinned root or a worktree that `git worktree list` names for it: any other path
@@ -381,8 +405,8 @@ fn files_keeps_to_the_pinned_root_and_its_worktrees() {
 #[test]
 fn the_code_ops_are_the_guides_search_list() {
     let guide = include_str!("../../../../../docs/guide/search.md");
-    let all = tools();
-    assert_eq!(all.len(), 14);
+    let all = code_tools();
+    assert_eq!(all.len(), 15);
     assert_eq!(super::CODE_OPS.len(), all.len());
     for (op, tool) in super::CODE_OPS {
         assert!(
@@ -394,4 +418,219 @@ fn the_code_ops_are_the_guides_search_list() {
             "the op {op} names no search tool: {tool}"
         );
     }
+}
+
+/// Tool NAME of the `code` tool run with ARGS over B, for the agent SESSION, with or without handles.
+fn run_code(
+    b: &Arc<Rec>,
+    name: &str,
+    args: Value,
+    handles: bool,
+    session: Option<&str>,
+) -> ToolResult {
+    let ctx = SearchCtx {
+        root: PathBuf::from("/p"),
+        home: None,
+        backend: b.clone(),
+        handles,
+        session: session.map(str::to_owned),
+    };
+    let all = code_tools();
+    let tool = all
+        .iter()
+        .find(|t| t.name() == name)
+        .unwrap_or_else(|| panic!("no tool {name}"));
+    saman::Executor::new(1)
+        .unwrap()
+        .block_on(tool.call(&ctx, args))
+}
+
+fn checks_code(name: &str, args: Value) -> Result<(), ArgsError> {
+    code_tools()
+        .iter()
+        .find(|t| t.name() == name)
+        .unwrap_or_else(|| panic!("no tool {name}"))
+        .check(&args)
+}
+
+fn view() -> Value {
+    json!({"differing_files": 0, "state": "base"})
+}
+
+#[test]
+fn read_sends_the_session_and_what_it_names_to_the_hub() {
+    let b = Rec::new(vec![("search/read", json!({"text": "3: fn alpha() {\n"}))]);
+    let r = run_code(
+        &b,
+        "read",
+        json!({"path": "src/a.rs", "lines": "3-9", "fresh": true}),
+        true,
+        Some("ext:codex:42-ab"),
+    );
+    assert_eq!(text(r), "3: fn alpha() {\n");
+    let (method, params) = only(&b);
+    assert_eq!(method, "search/read");
+    assert_eq!(params["root"], json!("/p"), "{params}");
+    assert_eq!(params["session"], json!("ext:codex:42-ab"), "{params}");
+    assert_eq!(params["path"], json!("src/a.rs"), "{params}");
+    assert_eq!(params["lines"], json!("3-9"), "{params}");
+    assert_eq!(params["fresh"], json!(true), "{params}");
+    // with no agent, no session is sent
+    let b = Rec::new(vec![("search/read", json!({"text": "x"}))]);
+    drop(run_code(
+        &b,
+        "read",
+        json!({"handle": "H:a:1-2@0123456789ab"}),
+        true,
+        None,
+    ));
+    let (_, params) = only(&b);
+    assert!(params.get("session").is_none(), "{params}");
+    assert_eq!(params["handle"], json!("H:a:1-2@0123456789ab"), "{params}");
+}
+
+#[test]
+fn read_names_one_target_and_refuses_the_rest() {
+    for args in [
+        json!({"path": "a.rs"}),
+        json!({"path": "a.rs", "lines": "1-5"}),
+        json!({"symbol": "alpha"}),
+        json!({"symbol": "alpha", "path": "a.rs"}),
+        json!({"handle": "H:a.rs:1-2@0123456789ab"}),
+        json!({"path": "a.rs", "fresh": false, "worktree": "/p"}),
+    ] {
+        assert!(checks_code("read", args.clone()).is_ok(), "{args}");
+    }
+    for args in [
+        json!({}),
+        json!({"lines": "1-5"}),
+        json!({"path": "a.rs", "symbol": "alpha", "lines": "1-5"}),
+        json!({"handle": "H:a.rs:1-2@0123456789ab", "path": "a.rs"}),
+        json!({"handle": "not a handle"}),
+        json!({"path": "a.rs", "lines": "9-3"}),
+        json!({"path": "a.rs", "lines": "0-3"}),
+        json!({"path": "a.rs", "lines": "a-b"}),
+        json!({"path": "a.rs", "lines": "7"}),
+        json!({"path": "/etc/passwd"}),
+        json!({"path": "../x"}),
+        json!({"path": "a.rs", "extra": 1}),
+    ] {
+        assert!(checks_code("read", args.clone()).is_err(), "{args}");
+    }
+}
+
+#[test]
+fn a_symbol_hit_ends_with_a_handle_that_read_accepts() {
+    let answer = json!({
+        "matched": "exact",
+        "symbols": [{"path": "src/widget.rs", "name": "make_widget", "kind": "function", "line_start": 2,
+                     "line_end": 4, "sig": "pub fn make_widget() -> Widget", "doc1": "Makes a widget.", "class": "code"}],
+        "fresh": {"files_pending": 0, "view": view()}
+    });
+    let b = Rec::new(vec![("search/symbols", answer)]);
+    let t = text(run_code(
+        &b,
+        "symbols",
+        json!({"name": "make_widget"}),
+        true,
+        None,
+    ));
+    let first = t.lines().next().unwrap();
+    assert_eq!(
+        first,
+        "src/widget.rs:2-4  function  make_widget  — Makes a widget.  H:src/widget.rs#make_widget:2-4@0000000007d4"
+    );
+    // the handle is the text form that `read` takes back
+    let token = first.rsplit(' ').next().unwrap();
+    let h = hefill::handle::Handle::parse(token).expect("a handle");
+    assert_eq!(
+        (h.path.as_str(), h.symbol.as_deref(), h.start, h.end),
+        ("src/widget.rs", Some("make_widget"), 2, 4)
+    );
+    assert_eq!(
+        saman::lock(&b.asked).clone(),
+        [("src/widget.rs".to_owned(), 2, 4)]
+    );
+    // a tool that is not asked for handles asks for no hash and prints none
+    let b = Rec::new(vec![(
+        "search/symbols",
+        json!({
+            "matched": "exact",
+            "symbols": [{"path": "src/widget.rs", "name": "make_widget", "kind": "function", "line_start": 2,
+                         "line_end": 4, "sig": "", "class": "code"}],
+            "fresh": {"files_pending": 0, "view": view()}
+        }),
+    )]);
+    let t = text(run_code(
+        &b,
+        "symbols",
+        json!({"name": "make_widget"}),
+        false,
+        None,
+    ));
+    assert!(!t.contains("H:"), "{t}");
+    assert!(saman::lock(&b.asked).is_empty());
+}
+
+#[test]
+fn an_outline_entry_a_usage_and_a_ranked_hit_end_with_their_handles() {
+    let outline = json!({
+        "path": "src/widget.rs", "lang": "rust",
+        "entries": [{"name": "make_widget", "kind": "function", "line_start": 2, "line_end": 4,
+                     "sig": "pub fn make_widget() -> Widget", "depth": 0}],
+        "fresh": {"files_pending": 0, "view": view()}
+    });
+    let b = Rec::new(vec![("search/outline", outline)]);
+    let t = text(run_code(
+        &b,
+        "outline",
+        json!({"path": "src/widget.rs"}),
+        true,
+        None,
+    ));
+    assert!(
+        t.contains("\n2-4  function  pub fn make_widget() -> Widget  H:src/widget.rs#make_widget:2-4@0000000007d4\n"),
+        "{t}"
+    );
+    let usages = json!({
+        "defined": [],
+        "usages": [{"path": "src/user.rs", "line": 2, "lines": [2], "n": 1, "enclosing": "use_widget", "rank": 1.0}],
+        "fresh": {"files_pending": 0, "view": view()}
+    });
+    let b = Rec::new(vec![("search/usages", usages)]);
+    let t = text(run_code(
+        &b,
+        "find_usages",
+        json!({"name": "make_widget"}),
+        true,
+        None,
+    ));
+    assert!(
+        t.contains(
+            "\nsrc/user.rs:2  in use_widget  ×1  [lines 2]  H:src/user.rs:2-2@0000000007d2\n"
+        ),
+        "{t}"
+    );
+    // a ranked hit of `search`
+    let answer: w::QueryAnswer = serde_json::from_value(json!({
+        "hits": [{"path": "src/widget.rs", "line_start": 2, "line_end": 4, "symbol": "make_widget", "score": 1.0,
+                  "preview": "pub fn make_widget() -> Widget", "routes": ["symbol"], "reanchored": false}],
+        "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+        "lag_line": "vectors: none", "view": view(), "epoch": 1, "complete": true
+    }))
+    .unwrap();
+    let mut hashes = Hashes::new();
+    hashes.insert(
+        ("src/widget.rs".to_owned(), 2, 4),
+        "0123456789ab".to_owned(),
+    );
+    let t = render_at(&answer, &hashes);
+    assert!(
+        t.starts_with(
+            "src/widget.rs:2-4  make_widget  [symbol]  H:src/widget.rs#make_widget:2-4@0123456789ab\n"
+        ),
+        "{t}"
+    );
+    // with no hash for a range, the line is as it was
+    assert_eq!(render_at(&answer, &Hashes::new()), render(&answer));
 }

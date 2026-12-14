@@ -100,6 +100,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `work.loop-records-need-manager` | no | decides who may write the loop's records |
 | `work.integration-branches` | yes | a team's choice of the branches its merges land in |
 | `work.flake-proof-runs` | yes | how many green runs prove a flake fixed |
+| `workbench.seen-max-calls` | no | how many calls the hub trusts what it told an agent |
 | `merge.coarse-above` | yes | a team's choice of the size above which a merge is judged by lines |
 | `streams.retention-days` | no | how long the hub keeps the logs of merged and closed streams |
 | `streams.mirror-remote` | no | the one remote the stream mirror branches are pushed to |
@@ -150,7 +151,7 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
 ## Two settings worth knowing
 
 - **`work.loop-records-need-manager`** (default `false`): when it is on, only a manager writes the loop's records
-  (`dispatch`, `ruling_add`); a worker's call is refused. It is yours only: a repository cannot set it.
+  (`dispatch`, `work op=ruling`); a worker's call is refused. It is yours only: a repository cannot set it.
 
 - **`work.only-user-closes`** (default `false`): when it is on, an agent's `done` on a task is only a proposal; you
   close it. Set it for every project at the `user` level, or for one project in its project-local file (a project's
@@ -168,6 +169,11 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
 
 - **`work.flake-proof-runs`** (default `3`): how many green runs after `ratatoskr flake fixed TEST COMMIT` prove a
   flake fixed. A failure before then opens it again.
+
+- **`workbench.seen-max-calls`** (default `40`): the hub tells each agent which ranges of code it sent, so that a second
+  `code op=read` of a range that did not change answers one short line. An agent's context may drop old answers with
+  no sign. So a range that was sent this many calls ago (or more) is sent in full again. Every short answer also says
+  how to ask for the full text (`fresh=true`).
 
 - **`merge.coarse-above`** (default `8388608`, 8 MiB): the size in bytes above which two streams' merge of a file is
   judged by whole lines, not by chars. The merge then tells you so in its notice. A stream may set its own value.
