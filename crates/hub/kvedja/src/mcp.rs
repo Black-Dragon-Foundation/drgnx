@@ -11,8 +11,10 @@
 //! - **Arguments:** `query` (a question or a name), `scope` (`code` by default, `tests`, `docs`, `all`), `k` (1 to 50,
 //!   10 by default).
 //! - **`worktree`** (every question tool): the absolute path of a worktree `git worktree list` names for the pinned
-//!   root. The question then goes to that worktree, whose view the hub answers from. Any other path is refused, so the
-//!   agent still cannot ask about another project.
+//!   root. The question then goes to that worktree, whose view the hub answers from. The `code` tool of an outside agent
+//!   also takes the main checkout or a worktree of a project the hub indexes (`search/list`) whose main checkout lies
+//!   inside the agent's folder ([`SearchCtx::home`]); `path` and every other op then resolve against it. Any other path is
+//!   refused, so the agent still cannot ask about another project or read outside its folder.
 //!
 //! - **The text answer** lists each hit as `path:first-last  symbol  [routes]` with a few lines of the chunk, and ends
 //!   with the view line ("worktree w at 9f863b6: 3 files differ from the base at a96363f; exact", or what lags with the
@@ -134,6 +136,10 @@ pub fn render_status(s: &w::StatusAnswer) -> String {
 /// What the tool runs with: the root it is pinned to, and where its questions go.
 pub struct SearchCtx {
     pub root: PathBuf,
+    /// The folder an outside agent works in (the `code` tool): a `worktree` may also name the main checkout or a
+    /// worktree of a registered project whose main checkout lies inside it ([`view_root`]). None for a session's own
+    /// socket, which serves its root and that root's worktrees only.
+    pub home: Option<PathBuf>,
     pub backend: Arc<dyn Backend>,
 }
 
@@ -234,7 +240,7 @@ impl ToolScope {
 
 /// The `worktree` argument every tool takes, for its schema.
 fn worktree_schema() -> Value {
-    json!({"type": "string", "maxLength": 500, "description": "pass your worktree when you work in one: the absolute path of a worktree `git worktree list` names for this project; the answer is that worktree's, its uncommitted and branch changes over the base"})
+    json!({"type": "string", "maxLength": 500, "description": "pass your worktree when you work in one: the absolute path of a worktree `git worktree list` names for this project, or (in `code`) of the main checkout or a worktree of a registered project nested in your folder; the answer is that worktree's, its uncommitted and branch changes over the base"})
 }
 
 /// The shape of a `worktree` argument: an absolute path with no `..` part, 1 to 500 characters. Whether this project
@@ -254,8 +260,7 @@ fn worktree_ok(w: &Option<String>) -> Result<(), ArgsError> {
     }
 }
 
-const WORKTREE_RULE: &str =
-    "an absolute path (no ..) of a worktree that `git worktree list` names for this project";
+const WORKTREE_RULE: &str = "an absolute path (no ..) of a worktree that `git worktree list` names for this project, or (for the `code` tool) of the main checkout or a worktree of a registered project inside your folder (the hub indexes it: `code op=index`)";
 
 /// The worktree of PINNED that `git worktree list` names and GIVEN is, as git names it; None when it names none (another
 /// repository, a plain folder, a folder that is gone).
@@ -287,17 +292,96 @@ fn listed_worktree(
         .find(|p| eitri::fs::canonicalize(b, p).is_ok_and(|c| c == want)))
 }
 
-/// The root a tool answers for: the pinned root, or WORKTREE when `git worktree list` of the pinned root names it (an
-/// agent still cannot ask about another project). The hub gives a linked worktree's questions its overlay's view.
+/// The main checkout of the repository that GIVEN is a worktree of, and GIVEN as git names it; None when GIVEN is no
+/// worktree of a repository (a plain folder, a subfolder, a folder that is gone) or its main checkout is not inside HOME.
+fn nested_worktree(
+    b: &saman::Blocking,
+    home: &Path,
+    given: &Path,
+) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    let out = stofn::proc::Command::new("git")
+        .arg("-C")
+        .arg(given)
+        .args(["worktree", "list", "--porcelain"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output(b);
+    // not a repository (or gone): no worktree, not an error
+    let Ok(out) = out else { return Ok(None) };
+    if !out.status.success() {
+        return Ok(None);
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let Some(main) = text
+        .lines()
+        .find_map(|l| l.strip_prefix("worktree "))
+        .map(PathBuf::from)
+    else {
+        return Ok(None);
+    };
+    let (Ok(inside), Ok(home)) = (
+        eitri::fs::canonicalize(b, &main),
+        eitri::fs::canonicalize(b, home),
+    ) else {
+        return Ok(None);
+    };
+    if !inside.starts_with(&home) {
+        return Ok(None);
+    }
+    Ok(listed_worktree(b, &main, given)?.map(|w| (main, w)))
+}
+
+/// Whether the hub indexes the project whose main checkout is MAIN (`search/list` names it): asked at each call, never
+/// kept.
+async fn indexed(ctx: &SearchCtx, main: PathBuf) -> Result<bool, String> {
+    let list = ctx.backend.call("search/list", json!({})).await?;
+    let roots: Vec<PathBuf> = list["roots"]
+        .as_array()
+        .map(|r| {
+            r.iter()
+                .filter_map(|r| r["root"].as_str().map(PathBuf::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    eykt::clock::blocking(move |b| {
+        let Ok(want) = eitri::fs::canonicalize(b, &main) else {
+            return false;
+        };
+        roots
+            .iter()
+            .any(|r| eitri::fs::canonicalize(b, r).is_ok_and(|c| c == want))
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// The root a tool answers for: the pinned root, or WORKTREE when `git worktree list` of the pinned root names it, or
+/// (the `code` tool: [`SearchCtx::home`]) when it is the main checkout or a worktree of a project the hub indexes whose
+/// main checkout lies inside the agent's folder. This is the one place that says which roots a session may read: an
+/// agent still cannot ask about another project or a folder outside its own. The hub gives a linked worktree's
+/// questions its overlay's view.
 async fn view_root(ctx: &SearchCtx, worktree: Option<&str>) -> Result<PathBuf, String> {
     let Some(w) = worktree else {
         return Ok(ctx.root.clone());
     };
     let (pinned, given) = (ctx.root.clone(), PathBuf::from(w));
-    let listed = eykt::clock::blocking(move |b| listed_worktree(b, &pinned, &given))
+    let own = given.clone();
+    let listed = eykt::clock::blocking(move |b| listed_worktree(b, &pinned, &own))
         .await
         .map_err(|e| e.to_string())??;
-    listed.ok_or_else(|| arg_err("worktree", WORKTREE_RULE).to_string())
+    if let Some(listed) = listed {
+        return Ok(listed);
+    }
+    if let Some(home) = ctx.home.clone() {
+        let found = eykt::clock::blocking(move |b| nested_worktree(b, &home, &given))
+            .await
+            .map_err(|e| e.to_string())??;
+        if let Some((main, worktree)) = found
+            && indexed(ctx, main).await?
+        {
+            return Ok(worktree);
+        }
+    }
+    Err(arg_err("worktree", WORKTREE_RULE).to_string())
 }
 
 fn decode(args: &Value) -> Result<Args, ArgsError> {

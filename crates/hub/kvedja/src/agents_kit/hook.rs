@@ -1087,8 +1087,10 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
     let t = target(v, cx);
     let server = t.map_or("drgnx-search", |s| s.server.as_str());
     let code = server != "drgnx-search";
+    // a repository inside the project is not the session's own: `code` asks it by its root as the `worktree` (the project's
+    // own folder is the session's, and takes none)
     let wt_path = match t {
-        Some(s) if s.worktree => Some(s.root.display().to_string()),
+        Some(s) if s.worktree || s.server != "drgnx-search" => Some(s.root.display().to_string()),
         _ => None,
     };
     let wt = wt_path.as_deref();

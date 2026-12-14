@@ -2258,7 +2258,8 @@ hub's clock) without one, and started again, once, when it dies inside a request
   absolute `worktree`, and its description says "pass your worktree when you work in one". It is accepted only when
   `git worktree list` of the pinned root names it (`mcp::view_root`; a path with `..`, a relative one, another
   repository or a plain folder is refused with `worktree: …` and the rule), so an agent still cannot ask about another
-  project. The question then goes to the hub with that worktree as its root, and `Project::view_for` answers from its
+  project. The `code` tool of an outside agent also takes the main checkout or a worktree of a project the hub indexes
+  (`search/list`) whose main checkout lies inside the agent's folder (`SearchCtx::home`); nothing outside the folder. The question then goes to the hub with that worktree as its root, and `Project::view_for` answers from its
   overlay ("Worktrees in the hub"); the lag line (or a structural answer's last line) says `worktree: N files differ
   from the base`. Without it the tool answers as before.
   An agent outside drgnx asks the same questions through the `code` tool of the one server `drgnx` (its `op` names the

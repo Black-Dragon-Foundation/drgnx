@@ -1,0 +1,29 @@
+{"scenario": "mcp/code-serves-a-nested-project", "requires": ["v1"], "doc": "The `code` tool of the one server serves a project nested in the folder the bridge works in (the org folder holds the gitignored repository `d`). With `worktree` = the main checkout or a linked worktree of a project the hub indexes (`search/list` names it) whose main checkout lies inside the folder, every op answers for that worktree: `path` is relative to it, and a linked worktree's uncommitted file is found. A repository inside the folder that the hub does not index, and a repository outside the folder (even one the hub indexes), are refused with the rule: an outside agent reads nothing outside its folder. Without `worktree` the folder's own repository answers, as before."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "G='git -c user.name=t -c user.email=t@t'; mkdir -p $ROOT/o && cd $ROOT/o && git init -q && printf 'fn org_only() {}\\n' > o.rs && printf 'd/\\ne/\\n' > .gitignore && git add -A && $G commit -q -m init && mkdir -p d/src && cd d && git init -q && printf 'fn nested_alpha() {}\\n' > src/lib.rs && git add -A && $G commit -q -m init && git worktree add -q -b topic $ROOT/o/d/.claude/worktrees/w1 && printf 'fn nested_beta_only() {}\\n' > $ROOT/o/d/.claude/worktrees/w1/b.rs && mkdir -p $ROOT/o/e && cd $ROOT/o/e && git init -q && printf 'fn unregistered_e() {}\\n' > e.rs && git add -A && $G commit -q -m init && mkdir -p $ROOT/x && cd $ROOT/x && git init -q && printf 'fn outside_gamma() {}\\n' > g.rs && git add -A && $G commit -q -m init"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "search/status", "params": {"root": "$ROOT/o/d"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": "$any"}, "within_ms": 20000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "search/status", "params": {"root": "$ROOT/x"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": "$any"}, "within_ms": 20000}
+{"do": "install_bin", "to": "$ROOT/bin/ratatoskr"}
+{"do": "spawn_conn", "conn": "b", "argv": ["$ROOT/bin/ratatoskr", "mcp-bridge", "--outside", "--kind", "claude", "--cwd", "$ROOT/o"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "symbols", "args": {"name": "nested_alpha", "worktree": "$ROOT/o/d"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["src/lib.rs"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "outline", "args": {"path": "src/lib.rs", "worktree": "$ROOT/o/d"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["nested_alpha"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "search", "args": {"query": "nested_beta_only", "scope": "all", "worktree": "$ROOT/o/d/.claude/worktrees/w1"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["b.rs", "worktree"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "symbols", "args": {"name": "org_only"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["o.rs"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "symbols", "args": {"name": "unregistered_e", "worktree": "$ROOT/o/e"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "result": {"content": [{"type": "text", "text": {"$text": ["worktree: ", "registered project"]}}], "isError": true}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "symbols", "args": {"name": "outside_gamma", "worktree": "$ROOT/x"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": {"$text": ["worktree: ", "registered project"]}}], "isError": true}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "symbols", "args": {"name": "nested_alpha", "worktree": "$ROOT/o/d/../e"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 8, "result": {"content": [{"type": "text", "text": {"$text": ["worktree: ", "registered project"]}}], "isError": true}}}

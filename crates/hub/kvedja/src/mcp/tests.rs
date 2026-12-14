@@ -52,6 +52,7 @@ impl Backend for Rec {
 fn run(b: &Arc<Rec>, name: &str, args: Value) -> ToolResult {
     let ctx = SearchCtx {
         root: PathBuf::from("/p"),
+        home: None,
         backend: b.clone(),
     };
     let all = tools();
