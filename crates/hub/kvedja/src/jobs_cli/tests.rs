@@ -449,10 +449,49 @@ fn state(stages: &[(&str, &str, Option<&str>)]) -> CheckState {
                 state: (*st).into(),
                 rc: rc.map(String::from),
                 log: None,
+                outputs: None,
             })
             .collect(),
         ended: None,
     }
+}
+
+/// [D] (the flip: a stage that makes files reaches the caller's OUT; the write-back stages `scenes` and `xtask-bin` are
+/// these) an ended stage's outputs folder is copied to `OUT/<stage>/`, with its subfolders, next to its log; a stage
+/// with none, and a stage still running, leave no folder
+#[test]
+fn an_ended_stages_outputs_are_in_out_next_to_its_log() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let outputs = d.path().join("job").join("outputs");
+        eitri::fs::create_dir_all(b, outputs.join("shots")).unwrap();
+        eitri::fs::write(b, outputs.join("shots").join("a-s1.png"), "png").unwrap();
+        eitri::fs::write(b, outputs.join("facts.json"), "{}").unwrap();
+        let mut s = state(&[
+            ("scenes", "pass", Some("0")),
+            ("lock", "pass", Some("0")),
+            ("fix", "running on local", None),
+        ]);
+        s.done = false;
+        s.stages[0].outputs = Some(outputs.display().to_string());
+        s.stages[2].outputs = Some(outputs.display().to_string());
+        let out = d.path().join("out");
+        let mut written = vec![];
+        write_ended_logs(b, &s, &out, &mut written).unwrap();
+        let png = eitri::fs::read_to_string(b, out.join("scenes").join("shots").join("a-s1.png"));
+        assert_eq!(png.unwrap_or_default(), "png", "the nested output");
+        let facts = eitri::fs::read_to_string(b, out.join("scenes").join("facts.json"));
+        assert_eq!(facts.unwrap_or_default(), "{}", "the top output");
+        assert!(
+            !eitri::fs::present(b, out.join("lock")),
+            "a stage with no outputs has no folder"
+        );
+        assert!(
+            !eitri::fs::present(b, out.join("fix")),
+            "a running stage has none yet"
+        );
+    })
+    .unwrap();
 }
 
 /// [D] (the org hub's step 9: the rust build was red in 27 s while the lint waited, and `--out` stayed empty) a stage's

@@ -220,6 +220,7 @@ impl Queue {
                     ),
                     rc: Some(super::check::rc_text(s.verdict, None)),
                     log: s.log.clone().or_else(|| self.job_log(b, &s.job)),
+                    outputs: None,
                 })
                 .collect(),
             ended: Some(e.clone()),
@@ -242,6 +243,7 @@ impl Queue {
                         rc: Some(super::check::rc_text(row.verdict, None)),
                         // an ended stage's log is readable while the check goes on (`--out` copies it at once)
                         log: row.log,
+                        outputs: None,
                     };
                 }
                 let state = match live(&s.job) {
@@ -262,6 +264,7 @@ impl Queue {
                     state,
                     rc: None,
                     log: None,
+                    outputs: None,
                 }
             })
             .collect();
