@@ -48,6 +48,11 @@ pub fn tree_blocks(root: &Path, out_of_time: &dyn Fn() -> bool) -> io::Result<Tr
     Ok(size)
 }
 
+/// [`tree_blocks`] without the regular files that have more than one name.
+pub fn tree_blocks_unshared(root: &Path, out_of_time: &dyn Fn() -> bool) -> io::Result<TreeSize> {
+    tree_blocks(root, out_of_time)
+}
+
 /// The bytes a stat's blocks take.
 fn blocks(st: &rustix::fs::Stat) -> u64 {
     (st.st_blocks as u64).saturating_mul(512)

@@ -88,3 +88,31 @@ fn sparse_files_count_their_blocks() {
     })
     .unwrap();
 }
+
+#[test]
+fn a_file_with_another_name_is_left_to_its_other_owner() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (own, store) = (dir.path().join("own"), dir.path().join("store"));
+        std::fs::create_dir(&own).unwrap();
+        std::fs::create_dir(&store).unwrap();
+        std::fs::write(own.join("alone"), vec![1u8; 1 << 20]).unwrap();
+        std::fs::write(store.join("shared"), vec![2u8; 1 << 20]).unwrap();
+        std::fs::hard_link(store.join("shared"), own.join("shared")).unwrap();
+        // the walk that counts every name counts the shared file under both folders
+        let all = tree_blocks(b, &own, &|| false).unwrap();
+        assert_eq!(
+            all.bytes,
+            blocks(&own) + blocks(&own.join("alone")) + blocks(&own.join("shared"))
+        );
+        // the unshared walk leaves it out: the folder and the file with one name stay
+        let got = eitri::tree_blocks_unshared(b, &own, &|| false).unwrap();
+        assert!(got.complete);
+        assert_eq!(got.bytes, blocks(&own) + blocks(&own.join("alone")));
+        // a file that has had a second name and lost it counts again
+        std::fs::remove_file(store.join("shared")).unwrap();
+        let back = eitri::tree_blocks_unshared(b, &own, &|| false).unwrap();
+        assert_eq!(back.bytes, all.bytes);
+    })
+    .unwrap();
+}

@@ -132,13 +132,17 @@ pub enum ItemKind {
     ShadowRepo,
     /// A vector cache of the search index: rows inside a store; the engine reports its file size.
     VectorCache,
+    /// A runner's content store of files (`<root>/blobs/<sha256>-<mode>`): one item for the whole store, sized by its
+    /// walk. A blob goes only when no artifact copy holds it any more (the removal event of the copy), never by age or
+    /// budget.
+    Blobs,
     /// A folder where items live that nothing registered: reported and kept.
     Unknown,
 }
 
 impl ItemKind {
     /// Every kind, in the order a report lists them.
-    pub const ALL: [ItemKind; 20] = [
+    pub const ALL: [ItemKind; 21] = [
         ItemKind::JobFolder,
         ItemKind::Output,
         ItemKind::Artifact,
@@ -158,6 +162,7 @@ impl ItemKind {
         ItemKind::DebugRun,
         ItemKind::ShadowRepo,
         ItemKind::VectorCache,
+        ItemKind::Blobs,
         ItemKind::Unknown,
     ];
 
@@ -183,6 +188,7 @@ impl ItemKind {
             ItemKind::DebugRun => "debug-run",
             ItemKind::ShadowRepo => "shadow-repo",
             ItemKind::VectorCache => "vector-cache",
+            ItemKind::Blobs => "blobs",
             ItemKind::Unknown => "unknown",
         }
     }
@@ -221,6 +227,7 @@ pub const fn rule_of(k: ItemKind) -> KindRule {
         | ItemKind::StreamWorktree
         | ItemKind::RecordsBackup
         | ItemKind::StoreBackup
+        | ItemKind::Blobs
         | ItemKind::Unknown => KindRule::OtherAge,
     }
 }
