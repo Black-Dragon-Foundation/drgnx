@@ -195,8 +195,9 @@ mod tests {
     fn the_hub_backend_hashes_the_asked_ranges_of_the_files_as_they_are() {
         let dir = tempfile::tempdir().unwrap();
         saman::entry(|b| {
-            eitri::fs::write(b, &dir.path().join("a.rs"), "one\ntwo\nthree\n").unwrap();
-        });
+            eitri::fs::write(b, dir.path().join("a.rs"), "one\ntwo\nthree\n").unwrap();
+        })
+        .unwrap();
         let rt = saman::Executor::new(1).unwrap();
         let hub = HubBackend(Weak::new());
         let ranges = vec![
