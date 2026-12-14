@@ -19,12 +19,27 @@ pub trait BusyHub {
 /// (the hub sends nothing when it stays busy), and it is not a tick: between two events nothing looks at the hub. NOW is
 /// the clock that sets it.
 pub fn until_idle(
-    _hub: &mut dyn BusyHub,
-    _wait: Duration,
-    _now: &mut dyn FnMut() -> stund::real::Instant,
-    _told: &mut dyn FnMut(&[String]),
+    hub: &mut dyn BusyHub,
+    wait: Duration,
+    now: &mut dyn FnMut() -> stund::real::Instant,
+    told: &mut dyn FnMut(&[String]),
 ) -> villa::Result<Result<(), Vec<String>>> {
-    Ok(Ok(()))
+    let end = now() + wait;
+    let mut first = true;
+    loop {
+        let busy = hub.busy()?;
+        if busy.is_empty() {
+            return Ok(Ok(()));
+        }
+        if first {
+            first = false;
+            told(&busy);
+        }
+        let left = end.duration_since(now());
+        if left.is_zero() || !hub.changed(left)? {
+            return Ok(Err(busy));
+        }
+    }
 }
 
 #[cfg(test)]

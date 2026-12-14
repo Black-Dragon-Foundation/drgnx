@@ -68,7 +68,9 @@ The steps, in order:
    yes at the terminal) the update stops with 2 and changes nothing.
 5. Wait until the hub is idle, up to `--wait` (30 minutes): no session is in a turn, and no job of the job store is
    queued, held or running (a gate or a build that you started with `jobs check` is such a job; a runner's own health
-   canary is not). If something is still busy, the update exits with 4 and names it (`job:ID` for a job). Until here the
+   canary is not). The update waits on the hub's events (the change bus of the job store, and the hub's session
+   events): it reads `status` once, and again after each event, and never on a tick. `--wait` is its one deadline. If
+   something is still busy at the deadline, the update exits with 4 and names it (`job:ID` for a job). Until here the
    install is as it was.
 6. Stop the hub, and wait for its lock on the stores. A hub runs when its lock is held, whatever its `status` says: a
    hub of an older build, whose `status` this build cannot read, is stopped too.
