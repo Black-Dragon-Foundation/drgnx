@@ -746,6 +746,26 @@ fn drgnx_dev_stages_build_one_variant_of_each_crate() {
     assert!(run.contains("ferja/test-hooks"), "conformance: {run}");
 }
 
+/// [D] pure (the user, 2026-12-14: "set debug false for dependencies"): the workspace's dev profile gives no debug
+/// information to the crates that are not its members (a package override wins over the stages' `CARGO_PROFILE_DEV_DEBUG`),
+/// and the one stage that builds the nested workspaces only runs clippy there (metadata, no debug information), so they
+/// need no setting.
+#[test]
+fn drgnx_dev_profile_has_no_debug_for_dependencies() {
+    let root = include_str!("../../../../Cargo.toml");
+    let at = root
+        .find("[profile.dev.package.\"*\"]")
+        .expect("the dependencies' profile table");
+    let table: String = root[at..].lines().take(2).collect::<Vec<_>>().join("\n");
+    assert!(table.contains("debug = false"), "{table}");
+    let run = format!("{:?}", pack().resolve("workspaces").unwrap().get("run"));
+    assert!(run.contains("cargo clippy"), "{run}");
+    assert!(
+        !run.contains("cargo build") && !run.contains("cargo test"),
+        "{run}"
+    );
+}
+
 /// [D] pure (the user, 2026-12-14: "also do the unused units removal in this batch"): the cargo preset names what a pass
 /// removes (the list the job writes, the unit key, the folders), and the two stages that build the whole workspace write
 /// that list from cargo's own report of every unit they used, fresh ones included, and fail with cargo (`pipefail`).
