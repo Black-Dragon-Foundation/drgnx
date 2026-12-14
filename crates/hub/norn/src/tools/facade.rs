@@ -145,10 +145,36 @@ impl Tool<Ctx> for Facade {
                 Err(e) => return ToolResult::Err(e.to_string()),
             };
             match self.body(op) {
-                Ok(body) => body.call(ctx, args).await,
+                Ok(body) => with_structure(body.call(ctx, args).await),
                 Err(e) => ToolResult::Err(e.to_string()),
             }
         })
+    }
+}
+
+/// A success of a facade carries structured content, as the output schema it declares says (a client refuses a success
+/// without it): an op that answers text only gets `{"text": TEXT}`.
+fn with_structure(r: ToolResult) -> ToolResult {
+    match r {
+        ToolResult::Ok {
+            text,
+            structured: None,
+        } => ToolResult::Ok {
+            structured: Some(json!({ "text": text })),
+            text,
+        },
+        ToolResult::Rich {
+            text,
+            structured: None,
+            content,
+            meta,
+        } => ToolResult::Rich {
+            structured: Some(json!({ "text": text })),
+            text,
+            content,
+            meta,
+        },
+        other => other,
     }
 }
 
