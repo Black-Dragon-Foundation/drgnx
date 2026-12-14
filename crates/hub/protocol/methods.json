@@ -33385,6 +33385,57 @@
             ],
             "type": "string"
           },
+          "NeedsUser": {
+            "description": "One thing a waiting stage needs from the user.",
+            "oneOf": [
+              {
+                "description": "An entry its project's CLASS allow-list lacks: `drgnx jobs allow` COMMAND adds it. ENTRY is `CLASS VALUE`.",
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  },
+                  "entry": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "allow",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "entry",
+                  "command"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A machine that refuses it until the user acts: COMMAND ends the refusal, TEXT says why.",
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "refused",
+                    "type": "string"
+                  },
+                  "machine": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "machine",
+                  "command",
+                  "text"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "StageEnded": {
             "additionalProperties": false,
             "description": "One stage's end, as `runners/check-ended` carries it.",
@@ -33492,6 +33543,13 @@
                   "string",
                   "null"
                 ]
+              },
+              "needs_user": {
+                "description": "What an unfinished stage waits for that only the user ends, each with the command that ends it; empty: it waits for\nno one, or it ended. `jobs check --wait` ends when every unfinished stage has one.",
+                "items": {
+                  "$ref": "#/$defs/NeedsUser"
+                },
+                "type": "array"
               },
               "outputs": {
                 "description": "The folder on the hub that holds the files its declared `outputs` made (`outputs/` of its job's folder); none: the\nstage made none. `jobs check --out` copies it to `OUT/<stage>/`.",
@@ -45828,6 +45886,41 @@
             ],
             "type": "object"
           },
+          "HeldBy": {
+            "description": "What holds the biggest item that stays over an unmet quota.",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "A running job uses it.",
+                "type": "string"
+              },
+              {
+                "const": "queued-job",
+                "description": "A queued job needs it.",
+                "type": "string"
+              },
+              {
+                "const": "newest-of-stage",
+                "description": "It is the newest pool folder of its stage.",
+                "type": "string"
+              },
+              {
+                "const": "user-pin",
+                "description": "The user pinned it.",
+                "type": "string"
+              },
+              {
+                "const": "young",
+                "description": "It was used within its kind's `min-age`.",
+                "type": "string"
+              },
+              {
+                "const": "blob-store",
+                "description": "It is the blob store, which goes by its sweep only.",
+                "type": "string"
+              }
+            ]
+          },
           "MachineDisk": {
             "additionalProperties": false,
             "description": "One machine's disk, as its runner last reported it (bytes; GB is 10⁹).",
@@ -45955,6 +46048,10 @@
             "additionalProperties": false,
             "description": "A quota that no removal can meet (bytes): OVER stay above it although everything that may go would go.",
             "properties": {
+              "held_by": {
+                "$ref": "#/$defs/HeldBy",
+                "description": "What holds it."
+              },
               "holder": {
                 "description": "The biggest item that stays (its disk register id), and its size.",
                 "type": "string"
@@ -45973,7 +46070,8 @@
             "required": [
               "over",
               "holder",
-              "holder_bytes"
+              "holder_bytes",
+              "held_by"
             ],
             "type": "object"
           }
