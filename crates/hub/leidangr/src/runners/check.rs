@@ -972,7 +972,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         artifacts,
         expect,
         outputs: e.outputs.clone(),
-        writes: vec![],
+        writes: strs(&canon, "writes"),
         mem_mib: int_pair(&canon, "mem"),
         cores: int_pair(&canon, "cores").map(|(a, b)| (a as u32, b as u32)),
         timeout_s: seconds(&canon, "timebox").or_else(|| wall_min(&canon)),

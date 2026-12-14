@@ -37,6 +37,8 @@ snapshot, whatever you edit meanwhile.
   never reported) and one log per stage into `--out` (default `.claude/tmp/check/TAG/`). A stage's log is there as soon
   as the stage ends, so a red stage's log can be read while the others still run, or after you stop the check. It
   exits 0 when every stage passed, 1 when one failed and 75 when one had no result. `--detach` starts and returns.
+  The files a stage's `outputs` made (job-packs.md, "Stages that change the tree or make files") are copied to
+  `OUT/STAGE/` as soon as the stage ends, with its log.
 - `--wait` ends only with the check's own result. It never gives up on a clock: a hub that is busy (it makes an
   artifact, it freezes a tree) answers late, and the command waits for as long as the hub's watchdog holds the hub
   alive. If the hub goes away, the command ends with exit 75 (no result) and says so; the check is in the hub's store.

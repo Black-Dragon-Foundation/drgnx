@@ -5653,6 +5653,9 @@ only and `memory.swap.max` 0).
 returns is checked before it reaches anyone. The runner's side is docs/develop/sleipnir.md, "What comes back"; the
 hub's:
 
+- **Declaring.** A pack stage's `writes` and `outputs` go into its `PackJob`; `exec/check.rs` puts `writes` in the job's
+  placement (`place.writes`), `check::apply` puts `outputs` in the spec. `jobs/check-state` names, for an ended stage,
+  the job folder's `outputs/` (`StageState.outputs`), and `jobs check --out` copies it to `OUT/STAGE/`.
 - **Arriving.** The queue sets `spec.writes_tree` for a job that declares `writes` or `outputs`. A `returned` frame of
   the job's current attempt (`frame_ok` is `Some(false)`; a late attempt's is dropped) is written by
   `Queue::returned_piece` at its offset into the job folder's `returned.WHAT.part` (`queue::returned_file`); the first
