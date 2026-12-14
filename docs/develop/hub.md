@@ -5919,9 +5919,10 @@ Tests: `runners::telemetry::` and `runner_cli::` [D]; `runstav` `telemetry_tests
 `job_presence`, which it dropped). `artifact::store` is their one writer: `apply` runs the copy's `transition` and
 writes the rows in one transaction; nothing else writes them (the scanner's store `runner-artifacts`).
 
-- **Variants** (`forseti::artifact::Variant`, the user's R-C): a `fetch` is `any`, shared by key; an `image` or a
-  `command` keeps its role. A gate uses only a gate's build; an author either, the gate's first
-  (`forseti::artifact::serving`).
+- **Variants** (`forseti::artifact::Variant`, the user's R-C): a `fetch` and an `image` are `any`, shared by
+  key (an image is built from a context folder that holds only the files its key names, `image::stage_context`, so one
+  key is one content for every role); a `command` keeps its role. A gate uses only a gate's build of a command; an
+  author either, the gate's first (`forseti::artifact::serving`).
 - **A copy's state** (`artifact::CopyState`): `wanted`, `building`, `copying`, `present {since, verified, digest}`,
   `evicting`, `stopping`, `gone {why}`. The events are the runner's frames, the build job's end, the relay's end and the
   queue's wants; a restart keeps a `present` copy and asks a build's job store for the rest (`on_restart`). The property
@@ -6724,7 +6725,7 @@ artifact. A consumer's entry makes the rows of the artifacts it uses (`Queue::en
 builds and copies start when placement holds the consumer on a machine.
 
 - **Variants**: a gate consumer takes only a gate's build; an author consumer either, the gate's first
-  (`forseti::artifact::serving`); a `fetch` is `any`. A build job takes its consumer's role and project, always (the
+  (`forseti::artifact::serving`); a `fetch` and an `image` are `any`. A build job takes its consumer's role and project, always (the
   runner files the artifact under the build's project and variant).
 - **A build that fails** makes its copy `gone` (build failed) and the consumers held for it are let go to end so; a
   build the hub lost at a restart ends with it (the store's restart story). A build job's id is fixed per `(project,

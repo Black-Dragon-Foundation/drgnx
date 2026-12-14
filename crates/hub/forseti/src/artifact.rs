@@ -316,8 +316,9 @@ fn segment(p: &[u8], s: &[u8]) -> bool {
 }
 
 /// Which build of a key an artifact is (artifact placement spec §9.1, the user's R-C): a `fetch` is shared by key
-/// (`any`: its output is checked against pins inside the build); an `image` or a `command` is kept per role, so a gate's
-/// result never rests on an author's build.
+/// (`any`: its output is checked against pins inside the build); so is an `image` (it is built from a context folder that
+/// holds only the files its key names, so the key is its content); a `command` is kept per role, so a gate's result never
+/// rests on an author's build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Variant {
@@ -347,10 +348,10 @@ impl Variant {
     }
 }
 
-/// The variant a build of KIND in ROLE makes (R-C): `any` for a `fetch`, the role for an `image` or a `command`.
+/// The variant a build of KIND in ROLE makes (R-C): `any` for a `fetch` or an `image`, the role for a `command`.
 pub fn variant_of(kind: &str, role: crate::Role) -> Variant {
     match (kind, role) {
-        ("fetch", _) => Variant::Any,
+        ("fetch" | "image", _) => Variant::Any,
         (_, crate::Role::Gate) => Variant::Gate,
         (_, crate::Role::Author) => Variant::Author,
     }
@@ -360,7 +361,7 @@ pub fn variant_of(kind: &str, role: crate::Role) -> Variant {
 /// only a gate's build, an author either, the gate's first.
 pub fn serving(kind: &str, role: crate::Role) -> &'static [Variant] {
     match (kind, role) {
-        ("fetch", _) => &[Variant::Any],
+        ("fetch" | "image", _) => &[Variant::Any],
         (_, crate::Role::Gate) => &[Variant::Gate],
         (_, crate::Role::Author) => &[Variant::Gate, Variant::Author],
     }

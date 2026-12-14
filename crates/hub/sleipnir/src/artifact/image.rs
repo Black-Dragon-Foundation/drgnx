@@ -199,11 +199,53 @@ fn tag_at(
 /// each file a `COPY` or `ADD` takes (a folder gives all its files). They are the files the key names, so an image
 /// built from only these has the key's content and no other ([`stage_context`]). Sorted, each once.
 pub fn keyed_files(
-    _b: &saman::Blocking,
-    _tree: &dyn TreeFiles,
-    _containerfile: &str,
+    b: &saman::Blocking,
+    tree: &dyn TreeFiles,
+    containerfile: &str,
 ) -> villa::Result<Vec<String>> {
-    Ok(vec![])
+    let mut out = std::collections::BTreeSet::new();
+    keyed_at(b, tree, containerfile, 0, &mut out).map_err(villa::Error::invalid)?;
+    Ok(out.into_iter().collect())
+}
+
+/// [`keyed_files`] for one Containerfile and its bases: the same walk as [`tag_at`].
+fn keyed_at(
+    b: &saman::Blocking,
+    tree: &dyn TreeFiles,
+    containerfile: &str,
+    depth: u8,
+    out: &mut std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    if depth > 8 {
+        return Err(format!("{containerfile}: bases nest too deep"));
+    }
+    let text = tree
+        .text(b, containerfile)
+        .ok_or_else(|| format!("{containerfile} is not in the tree"))?;
+    out.insert(containerfile.to_string());
+    let ctx = dirname(containerfile);
+    if let Some(base) = base_file(&text) {
+        let path = join(ctx, &base);
+        if tree.text(b, &path).is_none() {
+            return Err(format!(
+                "{containerfile} names the base {base}, which is not in {ctx}"
+            ));
+        }
+        keyed_at(b, tree, &path, depth + 1, out)?;
+    }
+    for src in sources(&text) {
+        let path = join(ctx, src.trim_end_matches('/'));
+        if tree.is_dir(&path) {
+            out.extend(tree.files_under(&path).iter().map(|f| join(&path, f)));
+        } else if tree.sha256(b, &path).is_some() {
+            out.insert(path);
+        } else {
+            return Err(format!(
+                "{containerfile} copies {src}, which is not in {ctx}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A folder of files on disk, read once, as [`TreeFiles`] (the tree a runner synced for a job).
@@ -507,8 +549,8 @@ pub fn built_id(b: &saman::Blocking, iidfile: &std::path::Path) -> villa::Result
 }
 
 /// The `podman` arguments (without the program) of image artifact B's job, the one builder for a runner's `serve` and
-/// the hub's own machine: a pull by digest (checked against the recipe's allow-list), or a build of the tree SRC
-/// labelled with the key, the runner's package CACHE (made here) and its iidfile (`DIR/image.id`), with the network
+/// the hub's own machine: a pull by digest (checked against the recipe's allow-list), or a build of the keyed files of
+/// the tree SRC ([`stage_context`], under `DIR/keyed`; one image for each key, for every role), labelled with the key, the runner's package CACHE (made here) and its iidfile (`DIR/image.id`), with the network
 /// only when RA allows `build-net`, and FROM (its base input's image ID here) as its base.
 #[cfg(feature = "linux")]
 pub fn job_argv(
@@ -542,10 +584,16 @@ pub fn job_argv(
             strings(podman::pull_argv(&reference).map_err(|r| bad(r.message))?)
         }
         None => {
+            // the build sees the files its key names and no other: one image per key, for every role
+            let staged = dir.join(STAGED);
+            stage_context(b2, src, &i.containerfile, &staged)?;
+            let context = staged.join(&i.context);
+            eitri::fs::create_dir_all(b2, &context)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", context.display())))?;
             let req = BuildReq {
                 key: b.key.clone(),
-                containerfile: src.join(&i.containerfile),
-                context: src.join(&i.context),
+                containerfile: staged.join(&i.containerfile),
+                context,
                 cache: cache.to_path_buf(),
                 iidfile: dir.join(IIDFILE),
                 net: ra.allowed.contains(&podman::Feature::BuildNet),
