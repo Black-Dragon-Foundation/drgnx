@@ -43,6 +43,7 @@ gleipnir = { path = "../gleipnir", version = "0.1.0" }  # the sandbox helpers' a
 straumr = { path = "../straumr", version = "0.1.0" }
 vordr = { path = "../vordr", version = "0.1.0" }  # `jobs`: job rows and failure classes
 hattr = { path = "../hattr", version = "0.1.0" }
+hefill = { path = "../hefill", version = "0.1.0" }  # a hit's handle, and the range it names (`mcp`)
 hlaup = { path = "../hlaup", version = "0.1.0" }  # files written and then run
 norn = { path = "../norn", version = "0.1.0" }
 skald = { path = "../skald", version = "0.1.0" }  # `packs check`

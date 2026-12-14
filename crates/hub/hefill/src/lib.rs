@@ -7,4 +7,13 @@
 //!   (`ext:KIND:PID-HASH`). It joins the agent CLI's hook sessions to that bridge by the agent's process, and it ends when
 //!   the agent process ends.
 
+//! - [`handle`]: a handle names a range of a file's text with a hash of its bytes (pure).
+//! - [`ledger`]: what to answer for a read, given what the session was sent (pure).
+//! - [`read`]: `code op=read`: the answer for a range of a file, given what the session was sent.
+//! - [`seen`]: the seen ledger's store: the ranges sent to each agent, one state type, one `transition`.
+
+pub mod handle;
+pub mod ledger;
+pub mod read;
+pub mod seen;
 pub mod session;

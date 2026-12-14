@@ -15,6 +15,7 @@ fn db() -> (tempfile::TempDir, urdr::Connection) {
     let dir = tempfile::tempdir().expect("a folder");
     let c = urdr::open_fixture(&dir.path().join("session.db")).expect("a scratch store");
     urdr::run_script(&c, CREATE).expect("the table");
+    urdr::run_script(&c, crate::seen::CREATE).expect("the ledger's tables");
     (dir, c)
 }
 

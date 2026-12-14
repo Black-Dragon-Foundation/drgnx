@@ -361,6 +361,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "How many green runs of a flake's test after its fix prove it fixed (the flake register).",
     ),
     setting(
+        "workbench.seen-max-calls",
+        S,
+        "How many calls an agent's `code read` trusts what it sent earlier: a range sent that many calls ago is sent in full again (the agent's context may have lost it).",
+    ),
+    setting(
         "merge.coarse-above",
         S,
         "The size in bytes above which a file's merge is judged by lines (per project, and per stream).",
@@ -723,6 +728,8 @@ pub struct RuntimeValues {
     pub work_integration_branches: Vec<String>,
     /// How many green runs after a fix prove a flake fixed.
     pub work_flake_proof_runs: u32,
+    /// `workbench.seen-max-calls`: the calls after which an agent's seen range is sent in full again.
+    pub workbench_seen_max_calls: u32,
     /// `merge.coarse-above`: the bytes above which a file's merge is judged by lines (per project, and per stream).
     pub merge_coarse_above: u64,
     /// `streams.retention-days`: the days a merged or closed stream is kept before its log is compacted.

@@ -267,6 +267,12 @@ pub fn restore(
             running.push(key);
         } else {
             transition(c, &key, SessionEvent::Restart)?;
+            // an agent that is gone has no ledger of what it was sent
+            crate::seen::transition(
+                c,
+                &key.0,
+                crate::seen::SeenEvent::Reset(crate::seen::ResetWhy::SessionGone),
+            )?;
         }
     }
     Ok(running)

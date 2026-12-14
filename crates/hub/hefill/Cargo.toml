@@ -11,6 +11,8 @@ publish = false
 urdr = { path = "../urdr", version = "0.1.0" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true  # a handle's content hash
+similar = { workspace = true }  # the diff of a changed range
 villa.workspace = true
 
 [dev-dependencies]

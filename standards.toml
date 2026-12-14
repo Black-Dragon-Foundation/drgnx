@@ -750,6 +750,18 @@ migrations = ["crates/hub/vitni/src/runtime_db.rs"]
 version = "the bridge identity (one row per agent process)"
 restart = "read from the file; a session whose process is gone ends with a reason, and an ended row goes at the next start"
 
+# what the hub sent to each agent (plan Task 7): the state of its ledger, the ranges sent and their text by hash
+[[store]]
+name = "agent-seen"
+owner = "hefill"
+class = "live"
+db = "runtime.db"
+tables = ["seen", "seen_blob", "seen_state"]
+writers = ["crates/hub/hefill/src/seen.rs"]
+migrations = ["crates/hub/vitni/src/runtime_db.rs"]
+version = "the agent's key and the call number of its last send (one row per agent, one per range sent)"
+restart = "read from the file; the rows stay (the session goes on), and a lost last row only means that a range is sent in full again; the end of the session deletes them"
+
 [[store]]
 name = "registrations"
 owner = "ratatoskr"

@@ -36,6 +36,7 @@ pub const MCP_METHODS: &[&str] = &[
     "search/files",
     "search/symbols",
     "search/outline",
+    "search/read",
     "search/map",
     "search/usages",
     "search/commits",
@@ -74,7 +75,20 @@ pub trait Backend: Send + Sync {
         method: &'static str,
         params: Value,
     ) -> BoxFuture<'a, Result<Value, String>>;
+
+    /// The hash of the text of each of RANGES (a path relative to ROOT, its first and last line) as the files are now:
+    /// a range of a file that cannot be read has none. A backend that does not read files answers none.
+    fn hashes<'a>(
+        &'a self,
+        _root: &'a Path,
+        _ranges: Vec<(String, u32, u32)>,
+    ) -> BoxFuture<'a, Hashes> {
+        Box::pin(async { Hashes::new() })
+    }
 }
+
+/// The hash of the text of each range of a file, by path, first line and last line (`hefill::handle::hash_of`).
+pub type Hashes = std::collections::BTreeMap<(String, u32, u32), String>;
 
 /// Roots, one a line: the state (and why it waits), the counts, the root.
 pub fn render_roots(roots: &[w::RootInfo]) -> String {
@@ -141,6 +155,10 @@ pub struct SearchCtx {
     /// socket, which serves its root and that root's worktrees only.
     pub home: Option<PathBuf>,
     pub backend: Arc<dyn Backend>,
+    /// Whether each hit of an answer ends with its handle (the `code` tool's answers do; a search socket's do not).
+    pub handles: bool,
+    /// The agent the questions are asked for (its ledger of what it was sent); none: no agent, no ledger.
+    pub session: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -562,6 +580,26 @@ impl Tool<SearchCtx> for Search {
             }
         })
     }
+}
+
+/// [`render`] with each ranked hit ending in its handle, where HASHES has the hash of its lines.
+pub fn render_at(a: &w::QueryAnswer, _hashes: &Hashes) -> String {
+    render(a)
+}
+
+/// [`render_symbols`] with each definition's first line ending in its handle.
+pub fn render_symbols_at(a: &w::SymbolsAnswer, _hashes: &Hashes) -> String {
+    render_symbols(a)
+}
+
+/// [`render_outline`] with each definition's line ending in its handle.
+pub fn render_outline_at(a: &w::OutlineAnswer, _hashes: &Hashes) -> String {
+    render_outline(a)
+}
+
+/// [`render_usages`] with each using file's line ending in the handle of that line.
+pub fn render_usages_at(name: &str, a: &w::UsagesAnswer, _hashes: &Hashes) -> String {
+    render_usages(name, a)
 }
 
 /// The last line of a structural answer: the view line (the commits, and `exact` or what lags), then the files tier 1
@@ -2056,7 +2094,11 @@ impl Tool<SearchCtx> for Searches {
 /// `commits` and `commit`, the index's `index_list` and `index_status` (read only: no tool pauses, stops or deletes an
 /// index), and `why`, `symbol_at`, `scope_bases` and `searches`.
 pub fn tools() -> Arc<[Box<dyn Tool<SearchCtx>>]> {
-    let list: Vec<Box<dyn Tool<SearchCtx>>> = vec![
+    search_tools().into()
+}
+
+fn search_tools() -> Vec<Box<dyn Tool<SearchCtx>>> {
+    vec![
         Box::new(Search),
         Box::new(FilesTool),
         Box::new(Symbols),
@@ -2071,17 +2113,89 @@ pub fn tools() -> Arc<[Box<dyn Tool<SearchCtx>>]> {
         Box::new(SymbolAt),
         Box::new(ScopeBasesTool),
         Box::new(Searches),
-    ];
+    ]
+}
+
+/// What `read` asks (`code op=read`): a file's lines, or a symbol, or a handle; never two of them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadArgs {
+    path: Option<String>,
+    lines: Option<String>,
+    symbol: Option<String>,
+    handle: Option<String>,
+    fresh: Option<bool>,
+    worktree: Option<String>,
+}
+
+fn decode_read(_args: &Value) -> Result<ReadArgs, ArgsError> {
+    Ok(ReadArgs {
+        path: None,
+        lines: None,
+        symbol: None,
+        handle: None,
+        fresh: None,
+        worktree: None,
+    })
+}
+
+/// The `read` tool of `code`: a range of a file's text, with its handle, or what changed in it since the agent was sent it.
+struct Read;
+
+impl Tool<SearchCtx> for Read {
+    fn name(&self) -> &'static str {
+        "read"
+    }
+
+    fn description(&self) -> &'static str {
+        "Read lines of a file, a symbol or a handle. The answer ends with the range's handle; a range the session has \
+         seen and that did not change answers one line, a changed one its diff."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "a file, relative to the project"},
+                "lines": {"type": "string", "description": "A-B: the lines of the file (with `path`)"},
+                "symbol": {"type": "string", "description": "a definition's name (with `path` to name its file)"},
+                "handle": {"type": "string", "description": "a handle (H:…) of an earlier answer"},
+                "fresh": {"type": "boolean", "description": "the full text, whatever the session was sent"},
+                "worktree": worktree_schema()
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn check(&self, args: &Value) -> Result<(), ArgsError> {
+        decode_read(args).map(drop)
+    }
+
+    fn call<'a>(&'a self, _ctx: &'a SearchCtx, args: Value) -> BoxFuture<'a, ToolResult> {
+        Box::pin(async move {
+            match decode_read(&args) {
+                Ok(_) => ToolResult::Err("read is not made yet".into()),
+                Err(e) => ToolResult::Err(e.to_string()),
+            }
+        })
+    }
+}
+
+/// The tools of the `code` tool: the search tools and `read`.
+pub fn code_tools() -> Arc<[Box<dyn Tool<SearchCtx>>]> {
+    let mut list = search_tools();
+    list.push(Box::new(Read));
     list.into()
 }
 
 /// The search tool each op of the hub's `code` tool runs (`norn::tools::code::OPS` lists the ops; a test in `ratatoskr` keeps
 /// the two lists equal).
-pub const CODE_OPS: [(&str, &str); 14] = [
+pub const CODE_OPS: [(&str, &str); 15] = [
     ("search", "search"),
     ("files", "files"),
     ("symbols", "symbols"),
     ("outline", "outline"),
+    ("read", "read"),
     ("map", "repo_map"),
     ("usages", "find_usages"),
     ("commits", "commits"),

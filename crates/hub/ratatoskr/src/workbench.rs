@@ -11,8 +11,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use hefill::seen::{ResetWhy, SeenEvent};
 use hefill::session::{AgentId, SessionEvent, StartSource};
 use runstav::methods::agents::{HookSessionAnswer, HookSessionParams, HookSource};
+use runstav::methods::search::{ReadAnswer, ReadParams};
 use runstav::wire::{Error, ErrorCode};
 
 use crate::dispatch::Caller;
@@ -42,6 +44,15 @@ fn event_of(source: HookSource, id: String) -> SessionEvent {
     }
 }
 
+/// Why a hook's SOURCE empties the agent's seen ledger: a `/clear` starts a new context, a compaction drops the old one.
+fn reset_of(source: HookSource) -> Option<ResetWhy> {
+    match source {
+        HookSource::Clear => Some(ResetWhy::Clear),
+        HookSource::Compact => Some(ResetWhy::Compact),
+        HookSource::Startup | HookSource::Resume | HookSource::End => None,
+    }
+}
+
 /// `agents/hook-session`: the hook session joins the bridge of its agent process, and the session's worktree is the git
 /// top level of the hook's folder.
 pub async fn hook_session(
@@ -57,9 +68,17 @@ pub async fn hook_session(
     let ev = event_of(p.source, format!("{kind}:{session}"));
     let joined = {
         let (kind, pids) = (kind.clone(), pids.clone());
-        db.write(move |c| hefill::session::join(c, &kind, &pids, ev))
-            .await
-            .map_err(internal)?
+        let source = p.source;
+        // one transaction: the join, and (for a clear or a compaction) the emptied ledger of what the agent was sent
+        db.write(move |c| {
+            let key = hefill::session::join(c, &kind, &pids, ev)?;
+            if let (Some(k), Some(why)) = (&key, reset_of(source)) {
+                hefill::seen::transition(c, &k.0, SeenEvent::Reset(why))?;
+            }
+            Ok(key)
+        })
+        .await
+        .map_err(internal)?
     };
     let Some(key) = joined else {
         return Ok(HookSessionAnswer { key: None });
@@ -75,6 +94,11 @@ pub async fn hook_session(
         .map_err(internal)?;
     }
     Ok(HookSessionAnswer { key: Some(key.0) })
+}
+
+/// `search/read`: lines, a symbol or a handle, as the agent's seen ledger says they are to be told.
+pub async fn read(_f: &Front, _p: ReadParams) -> Result<ReadAnswer, Error> {
+    Err(internal("read is not made yet"))
 }
 
 /// The bridge of the agent KEY attached: its session lives (made when it is new), and the hub waits for the process.
@@ -127,8 +151,12 @@ async fn watch(s: &Sessions, db: urdr::Handle, key: AgentId) {
             leidangr::exec::wait_gone(pid, start).await;
         }
         let k = key.clone();
+        // one transaction: the session ends, and the ledger of what it was sent goes with it
         if let Err(e) = db
-            .write(move |c| hefill::session::transition(c, &k, SessionEvent::ProcessEnded))
+            .write(move |c| {
+                hefill::session::transition(c, &k, SessionEvent::ProcessEnded)?;
+                hefill::seen::transition(c, &k.0, SeenEvent::Reset(ResetWhy::SessionGone))
+            })
             .await
         {
             tracing::warn!(key = key.0, "the agent session did not end: {e}");

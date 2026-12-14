@@ -253,6 +253,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "how many green runs prove a flake fixed",
     ),
     (
+        "workbench.seen-max-calls",
+        D,
+        "how many calls the hub trusts what it told an agent; a repository's file never sets it",
+    ),
+    (
         "merge.coarse-above",
         A,
         "a team's choice of the size above which a merge is judged by lines",

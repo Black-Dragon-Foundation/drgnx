@@ -2188,8 +2188,48 @@ pub struct ImportAnswer {
     pub already_had: u64,
 }
 
+/// `search/read`: lines of one file of a view, a symbol it defines or a handle, answered as the agent SESSION is to be told
+/// (what it was sent before is not sent again). One of PATH (with LINES, or alone: the file's first lines), SYMBOL (with
+/// PATH to name its file) or HANDLE.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadParams {
+    /// The view's root: the project's root, or a worktree of it.
+    pub root: AbsPath,
+    /// The agent whose seen ledger answers (a bridge identity, or `session:SID`); none: the full text, no ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// A file, relative to ROOT and inside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// `A-B`: the lines of PATH (1-based, both in).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<String>,
+    /// A definition's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    /// A handle (`H:…`) of an earlier answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    /// The full text whatever the ledger says (the client lost an earlier answer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<bool>,
+}
+
+/// What `search/read` answers: the text an agent reads.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadAnswer {
+    pub text: String,
+}
+
 pub(crate) fn methods() -> Vec<Method> {
     vec![
+        method!(
+            "search/read", SearchRead(ReadParams) -> ReadAnswer,
+            classes: [User], writes: false,
+            doc: "lines of a file of a project's view, a symbol or a handle, as text with line numbers and the range's handle; for an agent session (its seen ledger), a range it was sent and that did not change answers one line, and a changed one its diff",
+        ),
         method!(
             "search/query", SearchQuery(QueryParams) -> QueryAnswer,
             classes: [User], writes: false,

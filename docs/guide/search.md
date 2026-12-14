@@ -5,7 +5,7 @@ indexes on the CPU unless you say so.
 
 ## Agents that work in a worktree
 
-An agent's search ops (the tool `code` with `op` `search`, `files`, `symbols`, `outline`, `map`, `usages`, `commits`, `commit`,
+An agent's search ops (the tool `code` with `op` `search`, `files`, `symbols`, `outline`, `read`, `map`, `usages`, `commits`, `commit`,
 `index`, `status`, `why`, `at`, `bases` or `searches`) answer for the project folder the agent
 started in. An agent that works in a git worktree of that project passes `worktree` (the worktree's absolute path)
 to get answers from the worktree: its uncommitted and branch changes over the base. Only a worktree that `git worktree list` names for the project is accepted; any other path

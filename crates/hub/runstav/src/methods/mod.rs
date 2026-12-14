@@ -416,6 +416,7 @@ params! {
     SearchSymbols(search::SymbolsParams),
     SearchOutline(search::OutlineParams),
     SearchWhy(search::WhyParams),
+    SearchRead(search::ReadParams),
     SearchMap(search::MapParams),
     SearchUsages(search::UsagesParams),
     SearchCommits(search::CommitsParams),

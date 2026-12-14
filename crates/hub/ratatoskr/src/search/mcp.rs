@@ -46,6 +46,10 @@ impl HubBackend {
                 let p = serde_json::from_value(params).map_err(|e| e.to_string())?;
                 s.why(&front, p).await.map(|a| json!(a))
             }
+            "search/read" => {
+                let p = serde_json::from_value(params).map_err(|e| e.to_string())?;
+                crate::workbench::read(&front, p).await.map(|a| json!(a))
+            }
             "search/symbol-at" => {
                 let p = serde_json::from_value(params).map_err(|e| e.to_string())?;
                 s.symbol_at(p).await.map(|a| json!(a))
@@ -128,7 +132,7 @@ mod tests {
     fn the_code_ops_of_the_tool_are_the_ops_the_search_tools_answer() {
         let ops: Vec<&str> = CODE_OPS.iter().map(|(o, _)| *o).collect();
         assert_eq!(ops, norn::tools::code::OPS);
-        let list = tools();
+        let list = code_tools();
         let served: Vec<&str> = list.iter().map(|t| t.name()).collect();
         for (op, tool) in CODE_OPS {
             assert!(served.contains(&tool), "{op}: {tool} is not served");
@@ -143,6 +147,8 @@ mod tests {
             root: "/".into(),
             home: None,
             backend: std::sync::Arc::new(HubBackend(Weak::new())),
+            handles: false,
+            session: None,
         };
         let list = tools();
         match rt.block_on(code_op(&ctx, &list, "delete", json!({}))) {

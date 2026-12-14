@@ -316,6 +316,7 @@
   "search/symbols": ["user"],
   "search/outline": ["user"],
   "search/why": ["user"],
+  "search/read": ["user"],
   "search/map": ["user"],
   "search/usages": ["user"],
   "search/commits": ["user"],

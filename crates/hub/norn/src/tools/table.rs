@@ -112,6 +112,10 @@ pub const TOOL_TABLE: &[ToolRow] = &[
     code_op("files", "file names ranked for words"),
     code_op("symbols", "where a name is defined"),
     code_op("outline", "a file's definitions"),
+    code_op(
+        "read",
+        "a range of a file, with its handle; what the session was sent before is not sent again",
+    ),
     code_op("map", "the project's map"),
     code_op("usages", "where a name is used"),
     code_op("commits", "the project's history"),

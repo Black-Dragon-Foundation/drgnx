@@ -601,6 +601,7 @@ impl Hub for ToolHub {
     fn code(
         &self,
         root: std::path::PathBuf,
+        session: Option<String>,
         op: String,
         args: serde_json::Value,
     ) -> BoxFuture<'_, mimir::ToolResult> {
@@ -624,8 +625,10 @@ impl Hub for ToolHub {
                 backend: std::sync::Arc::new(crate::search::mcp::HubBackend(
                     std::sync::Arc::downgrade(&f),
                 )),
+                handles: true,
+                session,
             };
-            let tools = crate::search::mcp::tools();
+            let tools = crate::search::mcp::code_tools();
             crate::search::mcp::code_op(&ctx, &tools, &op, args).await
         })
     }

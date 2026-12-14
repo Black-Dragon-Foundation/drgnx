@@ -9,8 +9,8 @@ use super::{Ctx, Identity};
 
 /// The ops of `code`, in the order the schema lists them. `kvedja::mcp::CODE_OPS` names the search tool of each (a test in
 /// `ratatoskr` keeps the two lists equal).
-pub const OPS: [&str; 14] = [
-    "search", "files", "symbols", "outline", "map", "usages", "commits", "commit", "index",
+pub const OPS: [&str; 15] = [
+    "search", "files", "symbols", "outline", "read", "map", "usages", "commits", "commit", "index",
     "status", "why", "at", "bases", "searches",
 ];
 
@@ -26,13 +26,23 @@ fn root_of(who: &Identity) -> Option<std::path::PathBuf> {
     }
 }
 
+/// The key of a caller's seen ledger: an outside agent's bridge identity, a hub session's id as `session:SID`; none for no
+/// identity.
+fn session_of(who: &Identity) -> Option<String> {
+    match who {
+        Identity::Session { sid, .. } => Some(format!("session:{sid}")),
+        Identity::Outside { id, .. } => Some(id.clone()),
+        Identity::None => None,
+    }
+}
+
 impl Tool<Ctx> for Code {
     fn name(&self) -> &str {
         "code"
     }
 
     fn description(&self) -> &str {
-        "Ask about this project's code. op: search, files, symbols, outline, map, usages, commits, commit, index, status, why, at, bases, searches."
+        "Ask about this project's code. op: search, files, symbols, outline, read, map, usages, commits, commit, index, status, why, at, bases, searches."
     }
 
     fn input_schema(&self) -> Value {
@@ -62,7 +72,10 @@ impl Tool<Ctx> for Code {
                     "code is about the folder you work in, and this call has none".to_string(),
                 );
             };
-            ctx.0.hub().code(root, op.to_string(), args).await
+            ctx.0
+                .hub()
+                .code(root, session_of(&ctx.1), op.to_string(), args)
+                .await
         })
     }
 }

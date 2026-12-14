@@ -2862,6 +2862,7 @@ pub async fn serve(
         Params::SearchSymbols(a) => arm!(hub.symbols(front, a).await.map(|s| json!(s))),
         Params::SearchOutline(a) => arm!(hub.outline(front, a).await.map(|o| json!(o))),
         Params::SearchWhy(a) => arm!(hub.why(front, a).await.map(|o| json!(o))),
+        Params::SearchRead(a) => arm!(crate::workbench::read(front, a).await.map(|o| json!(o))),
         Params::SearchMap(a) => arm!(hub.map(front, a).await.map(|m| json!(m))),
         Params::SearchUsages(a) => arm!(hub.usages(front, a).await.map(|u| json!(u))),
         Params::SearchCommits(a) => arm!(hub.commits(front, a).await.map(|c| json!(c))),
