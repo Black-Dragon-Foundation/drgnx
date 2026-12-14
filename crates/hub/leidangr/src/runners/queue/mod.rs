@@ -2249,7 +2249,7 @@ impl Queue {
             Ok(c) => c,
             Err(e) => {
                 let login = match &e {
-                    LinkError::HostKeyChanged => Some(Login::HostKeyChanged),
+                    LinkError::HostKeyChanged(_) => Some(Login::HostKeyChanged),
                     LinkError::NeedsLogin(l) => Some(l.clone()),
                     _ => None,
                 };

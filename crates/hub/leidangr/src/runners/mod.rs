@@ -32,6 +32,7 @@ pub mod graph;
 pub mod green;
 pub mod health;
 pub mod here;
+pub mod hostkey;
 pub mod images;
 pub mod job;
 pub mod jobpack;
@@ -71,6 +72,10 @@ pub struct RunnerCfg {
     /// A cloud machine's own agent, certificate and pinned host key. `None` for an SSH runner, which is reached
     /// through the user's own ssh config.
     pub cloud: Option<CloudSsh>,
+    /// The host keys the user confirmed at `add` (the runner record's `host_keys`): when there are any, the ssh config
+    /// names a `known_hosts` file of the runner's folder that holds only them, rendered from this list each time. None:
+    /// the user's own `known_hosts` decides.
+    pub pinned: Vec<cloud::ca::pin::HostKey>,
     /// What each of the three sessions runs on the runner.
     pub remote: Remote,
 }
@@ -124,6 +129,11 @@ impl RunnerCfg {
                 "the host {h:?} must be a host as ssh knows it: no spaces, not starting with `-`"
             )));
         }
+        if !self.pinned.is_empty() && h.contains(['*', '?', '!', ',']) {
+            return Err(villa::Error::invalid(format!(
+                "the host {h:?} of a pinned runner must be one name: no `*`, `?`, `!` or `,` (ssh would read it as a pattern)"
+            )));
+        }
         if let Some(c) = &self.cloud {
             for p in [
                 &c.identity_agent,
@@ -170,6 +180,7 @@ mod tests {
             host: host.into(),
             linger: true,
             cloud: None,
+            pinned: vec![],
             remote: Remote {
                 control: vec!["sleipnir".into(), "serve".into()],
                 bulk_in: vec!["cat".into()],

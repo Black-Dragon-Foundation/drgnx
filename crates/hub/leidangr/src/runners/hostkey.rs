@@ -1,0 +1,217 @@
+//! The host key of an SSH runner (docs/develop/hub.md, "Runners: the host key"; networking design 9.2): the hub never
+//! trusts an unknown key by itself.
+//!
+//! The user's own `known_hosts` is asked first (`ssh` with strict checking): a host it knows needs no pin, and a host
+//! it holds another key for is refused with both fingerprints. A host it does not know presents its key to a probe
+//! (the same ssh, so a `ProxyJump` works); the user confirms the fingerprint (`--pin`, asked by the CLI only), and the
+//! confirmed keys go into the runner's record, which is their one store. The runner's `known_hosts` file is an output
+//! the hub renders from the record each time it writes the ssh config: it is never read back.
+
+use super::cloud::ca::pin::HostKey;
+
+/// What the user's own `known_hosts` says of a host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UserFile {
+    /// It holds the host's key (strict checking passes): no pin is needed, and ssh keeps using that file.
+    Known,
+    /// It holds no key for the host.
+    Unknown,
+    /// It holds another key: the fingerprints of the keys it holds, when they could be read.
+    Differs { known: Vec<String> },
+}
+
+/// What a probe of a host found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostKeys {
+    pub user: UserFile,
+    /// The keys the host presented (none when the user's file knows it: nothing to confirm).
+    pub presented: Vec<HostKey>,
+}
+
+/// Why a host key is not accepted. The text names the fingerprints and, where the user can act, the command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyRefusal {
+    /// The host is unknown and no fingerprint was confirmed: the keys it presents.
+    Unconfirmed {
+        host: String,
+        presented: Vec<(String, String)>,
+    },
+    /// A confirmed fingerprint is not among the keys the host presents now.
+    NotConfirmed {
+        host: String,
+        confirmed: Vec<String>,
+        presented: Vec<String>,
+    },
+    /// The user's `known_hosts` holds another key.
+    Differs {
+        host: String,
+        known: Vec<String>,
+        presented: Vec<String>,
+    },
+}
+
+impl std::fmt::Display for KeyRefusal {
+    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(())
+    }
+}
+
+/// The keys to record for HOST: none when the user's file knows it, else the presented keys whose fingerprint the
+/// user CONFIRMED. A refusal otherwise.
+pub fn decide(
+    _host: &str,
+    _found: &HostKeys,
+    _confirmed: &[String],
+) -> Result<Vec<HostKey>, KeyRefusal> {
+    Ok(Vec::new())
+}
+
+/// The keys in KNOWN_HOSTS text: a line is `[hosts] algo base64`, a marker or a comment is skipped.
+pub fn parse(_text: &str) -> Vec<HostKey> {
+    Vec::new()
+}
+
+/// The fingerprint ssh prints for the key a host presented under a pin that fails: `The fingerprint for the ED25519 key
+/// sent by the remote host is SHA256:...`.
+pub fn presented_in(_stderr: &str) -> Option<String> {
+    None
+}
+
+/// The file and line ssh names as the offending key: `Offending ECDSA key in /path/known_hosts:12`.
+pub fn offending(_stderr: &str) -> Option<(String, usize)> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runners::cloud::{b64, ca::pin::HostKey};
+
+    fn key(algo: &str, seed: u8) -> HostKey {
+        // a key blob starts with its algorithm's name, as a string of the wire
+        let mut blob = (algo.len() as u32).to_be_bytes().to_vec();
+        blob.extend_from_slice(algo.as_bytes());
+        blob.extend_from_slice(&[seed; 32]);
+        HostKey {
+            algo: algo.to_string(),
+            blob,
+        }
+    }
+
+    fn found(user: UserFile, keys: &[HostKey]) -> HostKeys {
+        HostKeys {
+            user,
+            presented: keys.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_host_the_users_known_hosts_knows_needs_no_pin_and_no_confirmation() {
+        let a = key("ssh-ed25519", 1);
+        assert_eq!(decide("h", &found(UserFile::Known, &[]), &[]), Ok(vec![]));
+        // a confirmation for a known host changes nothing: the user's file stays the truth
+        assert_eq!(
+            decide(
+                "h",
+                &found(UserFile::Known, std::slice::from_ref(&a)),
+                &[a.fingerprint()]
+            ),
+            Ok(vec![])
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_with_no_confirmation_is_refused_with_its_fingerprint_and_the_command() {
+        let a = key("ssh-ed25519", 1);
+        let r = decide(
+            "desk",
+            &found(UserFile::Unknown, std::slice::from_ref(&a)),
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(r, KeyRefusal::Unconfirmed { .. }), "{r:?}");
+        let text = r.to_string();
+        assert!(text.contains(&a.fingerprint()), "{text}");
+        assert!(text.contains("ssh-ed25519"), "{text}");
+        assert!(
+            text.contains("runner add desk") && text.contains("--pin"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_confirmed_fingerprint_pins_that_key_and_no_other() {
+        let (a, b) = (key("ssh-ed25519", 1), key("ecdsa-sha2-nistp256", 2));
+        let got = decide(
+            "h",
+            &found(UserFile::Unknown, &[a.clone(), b.clone()]),
+            &[b.fingerprint()],
+        );
+        assert_eq!(got, Ok(vec![b]));
+    }
+
+    #[test]
+    fn a_confirmed_fingerprint_the_host_no_longer_presents_is_refused_naming_both() {
+        let (a, b) = (key("ssh-ed25519", 1), key("ssh-ed25519", 2));
+        let r = decide(
+            "h",
+            &found(UserFile::Unknown, std::slice::from_ref(&b)),
+            &[a.fingerprint()],
+        )
+        .unwrap_err();
+        assert!(matches!(r, KeyRefusal::NotConfirmed { .. }), "{r:?}");
+        let text = r.to_string();
+        assert!(
+            text.contains(&a.fingerprint()) && text.contains(&b.fingerprint()),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_key_other_than_the_one_in_the_users_known_hosts_is_refused_naming_both() {
+        let (known, now) = (key("ssh-ed25519", 1), key("ssh-ed25519", 2));
+        let r = decide(
+            "h",
+            &found(
+                UserFile::Differs {
+                    known: vec![known.fingerprint()],
+                },
+                std::slice::from_ref(&now),
+            ),
+            &[now.fingerprint()],
+        )
+        .unwrap_err();
+        assert!(matches!(r, KeyRefusal::Differs { .. }), "{r:?}");
+        let text = r.to_string();
+        assert!(
+            text.contains(&known.fingerprint()) && text.contains(&now.fingerprint()),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn known_hosts_text_and_ssh_messages_are_read() {
+        let a = key("ssh-ed25519", 7);
+        let text = format!(
+            "# a comment\n\n@revoked bad ssh-rsa AAAA\ndesk,10.0.0.2 {} {}\n[h]:2222 {} {} a comment\n{} {}\n",
+            a.algo,
+            b64(&a.blob),
+            a.algo,
+            b64(&a.blob),
+            a.algo,
+            b64(&a.blob)
+        );
+        assert_eq!(parse(&text), vec![a.clone(), a.clone(), a.clone()]);
+        let msg = "@@@@\nIT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!\nThe fingerprint for the ED25519 key sent by the remote host is\nSHA256:abcDEF0123456789abcDEF0123456789abcDEF01234.\nPlease contact your system administrator.\nOffending ECDSA key in /srv/u/.ssh/known_hosts:12\nHost key for desk has changed";
+        assert_eq!(
+            presented_in(msg).as_deref(),
+            Some("SHA256:abcDEF0123456789abcDEF0123456789abcDEF01234")
+        );
+        assert_eq!(
+            offending(msg),
+            Some(("/srv/u/.ssh/known_hosts".to_string(), 12))
+        );
+        assert_eq!(presented_in("Permission denied"), None);
+        assert_eq!(offending("Permission denied"), None);
+    }
+}

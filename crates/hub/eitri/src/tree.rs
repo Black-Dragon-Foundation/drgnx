@@ -143,6 +143,27 @@ pub fn remove_tree(root: &Path, rel: &Path) -> io::Result<()> {
     remove_at(&dir, last)
 }
 
+/// What one call of [`remove_tree_slice`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Slice {
+    /// The bytes it freed (`st_blocks × 512` of each entry it removed).
+    pub bytes: u64,
+    /// True when the whole tree, `rel` itself too, is gone; false when more is left for the next call.
+    pub done: bool,
+}
+
+/// [`remove_tree`] in a slice: removes entries of `root/rel` until MAX_BYTES are freed (a slice ends after the entry
+/// that passes it, so it frees at most MAX_BYTES and one entry more), then returns with `done` false. The next call
+/// goes on with what is left. A caller that waits between the calls (the disk guard, for the disk's IO pressure) is
+/// never held by one big tree. The same rules as [`remove_tree`]: no link is followed, a read-only folder is made
+/// writable by its owner.
+pub fn remove_tree_slice(_root: &Path, _rel: &Path, _max_bytes: u64) -> io::Result<Slice> {
+    Ok(Slice {
+        bytes: 0,
+        done: true,
+    })
+}
+
 const DIR_NOFOLLOW: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)

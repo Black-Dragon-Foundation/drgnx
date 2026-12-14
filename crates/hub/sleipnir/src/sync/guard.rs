@@ -203,7 +203,24 @@ pub fn carry_out(
                     // what the filesystem gives back is the `df` delta around the removal, not the item's measured
                     // size (on btrfs `st_blocks` counts shared extents twice)
                     let before = last.take().or_else(|| (m.df)().ok());
-                    match remove_one(b2, reg, &e.id, e, &|id| remove_image(b2, id)) {
+                    // a big tree goes in slices, and the wait for IO pressure of steps 2 to 6 runs between them too
+                    let mut between = || {
+                        if (2..=6).contains(&e.step) {
+                            pace(m.io_full10, policy);
+                        }
+                    };
+                    let mut slicing = Slicing {
+                        slice: policy.slice_bytes.max(1),
+                        between: Some(&mut between),
+                    };
+                    match remove_one_sliced(
+                        b2,
+                        reg,
+                        &e.id,
+                        e,
+                        &|id| remove_image(b2, id),
+                        &mut slicing,
+                    ) {
                         Ok(()) => {
                             let after = (m.df)().ok();
                             freed = before
@@ -363,6 +380,35 @@ pub fn remove_one(
     evict: &fplan::Evict,
     rm_image: &dyn Fn(&str) -> io::Result<()>,
 ) -> io::Result<()> {
+    remove_one_sliced(b, reg, id, evict, rm_image, &mut Slicing::whole())
+}
+
+/// How a tree removal is cut: each slice frees SLICE bytes (and one entry more), and BETWEEN runs after each slice that
+/// leaves more to do (the disk guard waits for IO pressure there).
+pub struct Slicing<'a> {
+    pub slice: u64,
+    pub between: Option<&'a mut dyn FnMut()>,
+}
+
+impl Slicing<'_> {
+    /// No cut: the tree goes in one piece, nothing between.
+    pub fn whole() -> Self {
+        Slicing {
+            slice: u64::MAX,
+            between: None,
+        }
+    }
+}
+
+/// [`remove_one`] with its folder removal cut as SLICING says.
+pub fn remove_one_sliced(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    id: &str,
+    evict: &fplan::Evict,
+    rm_image: &dyn Fn(&str) -> io::Result<()>,
+    slicing: &mut Slicing<'_>,
+) -> io::Result<()> {
     let Some((item, _)) = reg.get(id) else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -378,7 +424,7 @@ pub fn remove_one(
         {
             tracing::warn!(id, image = %img, error = %e, "the guard: an artifact's image stays");
         }
-        return empty(b, reg, id);
+        return empty_sliced(b, reg, id, slicing);
     }
     doom(b, reg, id, evict)?;
     match rm_image(id.strip_prefix("image:").unwrap_or("")) {
@@ -577,6 +623,16 @@ fn remove_tree(b: &saman::Blocking, root: &Path, rel: &Path) -> io::Result<()> {
 /// The second half: item ID's trash folder emptied (the podman-unshare fallback for another uid's tree), then `Gone`.
 /// A slot's build dir item goes with it.
 pub fn empty(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Result<()> {
+    empty_sliced(b, reg, id, &mut Slicing::whole())
+}
+
+/// [`empty`] with the trash folder's removal cut as SLICING says.
+pub fn empty_sliced(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    id: &str,
+    _slicing: &mut Slicing<'_>,
+) -> io::Result<()> {
     let Some(ItemState::Trashed { trash, .. }) = reg.state(id) else {
         return Err(io::Error::other(format!("{id} is not in the trash")));
     };
@@ -2060,6 +2116,53 @@ mod tests {
             );
             assert_eq!(stund::now(), Duration::from_secs(63));
             assert!(!eitri::fs::present(b, t.path().join("jobs/jobs_b.1")));
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (C22 7c: one tree removal ran whole, and the wait for IO pressure was only between items) A tree
+    // larger than the policy's slice is removed in slices, and the wait for a quiet disk runs between them, so one big
+    // folder never holds the pass for as long as its removal takes; one under the floor goes without a wait
+    #[test]
+    fn a_tree_larger_than_a_slice_is_removed_in_slices_with_the_io_wait_between_them() {
+        saman::entry(|b| {
+            let (t, mut reg) = folder(b, &[item("jobs/a.1", ItemKind::JobFolder, 9 * DAY)]);
+            for f in 0..6 {
+                eitri::fs::write(
+                    b,
+                    t.path().join(format!("jobs/jobs_a.1/x/f{f}")),
+                    vec![1u8; 16 * 1024],
+                )
+                .unwrap();
+            }
+            let mut policy = pol();
+            policy.slice_bytes = 32 * 1024;
+            let reads = Cell::new(0);
+            let mut calm_counted = || {
+                reads.set(reads.get() + 1);
+                0.0
+            };
+            let done = carry_out(
+                b,
+                &mut reg,
+                &[evict("jobs/a.1", 4)],
+                &|_| false,
+                &mut Means {
+                    b,
+                    df: &mut || Ok(low()),
+                    io_full10: &mut calm_counted,
+                    policy: &policy,
+                    log: &mut |_| {},
+                },
+            );
+            assert_eq!(done[0].refused, None);
+            assert!(!eitri::fs::present(b, t.path().join("jobs/jobs_a.1")));
+            // one read before the item, then one after each slice but the last: 6 files of 16 KiB in slices of 32 KiB
+            assert!(
+                (3..=8).contains(&reads.get()),
+                "the IO pressure was read {} times",
+                reads.get()
+            );
         })
         .unwrap();
     }

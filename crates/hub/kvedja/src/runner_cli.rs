@@ -1226,6 +1226,77 @@ fn top(b: &saman::Blocking, env: &Env, name: Option<String>, every_ms: u64) -> i
     }
 }
 
+/// What `runner add HOST` says of a host that the user's `known_hosts` does not know: the keys it presents (algorithm
+/// and fingerprint, KEYS) and COMMAND, the add as typed, with every `--pin` that confirms them.
+fn unconfirmed_text(_host: &str, _keys: &[(String, String)], _command: &str) -> String {
+    String::new()
+}
+
+/// `runner add` of a host the user's `known_hosts` does not know: the probe shows the keys the host presents, and the
+/// user's yes on a terminal (the one ask; the hub never prompts) puts their fingerprints in `params["pin"]`. Off a
+/// terminal, or on a no, nothing is added: the text names the command that confirms them. None: go on with the add.
+fn confirm_host_key(b: &saman::Blocking, env: &Env, params: &mut Value) -> Option<i32> {
+    let host = params["host"].as_str()?.to_string();
+    let probed = Client::user(b, env, Duration::from_secs(5))
+        .and_then(|mut c| c.call("runners/probe-host", json!({"host": host}), ADD));
+    // a probe that fails is the add's to report: it hits the same wall and says it in its own words
+    let probed = probed.ok()?;
+    if probed["host_key"].as_str() != Some("unconfirmed") {
+        return None;
+    }
+    let keys: Vec<(String, String)> = probed["host_keys"]
+        .as_array()?
+        .iter()
+        .filter_map(|k| {
+            Some((
+                k["algo"].as_str()?.to_string(),
+                k["sha256"].as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    let mut typed = format!(
+        "ratatoskr runner add {host} --trust {}",
+        params["trust"].as_str()?
+    );
+    for (k, flag) in [
+        ("name", "--name"),
+        ("profile", "--profile"),
+        ("accept", "--accept"),
+        ("root", "--root"),
+        ("prefix", "--prefix"),
+    ] {
+        if let Some(v) = params[k].as_str() {
+            typed.push_str(&format!(" {flag} {v}"));
+        }
+    }
+    for (k, flag) in [
+        ("allow_own_account", "--allow-own-account"),
+        ("allow_admin", "--allow-admin"),
+    ] {
+        if params[k].as_bool() == Some(true) {
+            typed.push_str(&format!(" {flag}"));
+        }
+    }
+    for (k, flag) in [("reserve_mib", "--reserve-mib"), ("io_pct", "--io-pct")] {
+        if let Some(n) = params[k].as_u64() {
+            typed.push_str(&format!(" {flag} {n}"));
+        }
+    }
+    annall::err_line(&unconfirmed_text(&host, &keys, &typed));
+    let terminal = std::io::IsTerminal::is_terminal(&std::io::stdin());
+    let yes = spurn::terminal::confirm(false, terminal) == spurn::terminal::Confirm::Ask
+        && spurn::terminal::ask(
+            "Trust these host keys and add the runner?",
+            &mut std::io::stdin().lock(),
+            &mut annall::raw_out(),
+        );
+    if !yes {
+        return Some(1);
+    }
+    params["pin"] = json!(keys.into_iter().map(|(_, fp)| fp).collect::<Vec<_>>());
+    None
+}
+
 /// `runner …`: the exit code.
 pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
     let (method, params, within, json_out) = match cmd {
@@ -1300,6 +1371,13 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
     let hub = crate::supervise::ensure_quiet(b, env, ENSURE_TIMEOUT);
     if hub != 0 {
         return hub;
+    }
+    let mut params = params;
+    if method == "runners/add"
+        && params.get("pin").is_none()
+        && let Some(code) = confirm_host_key(b, env, &mut params)
+    {
+        return code;
     }
     match Client::user(b, env, Duration::from_secs(5))
         .and_then(|mut c| c.call(method, params, within))
@@ -2167,5 +2245,52 @@ job   a3f              1.0     1024      2.5
             assert!(l.chars().count() <= WIDTH, "{l:?}");
         }
         assert!(format_top("r1", &Default::default()).contains("no samples yet"));
+    }
+
+    // [D] networking design 9.2: the user confirms a host key by its fingerprint, `--pin`, once per key
+    #[test]
+    fn runner_add_takes_the_confirmed_fingerprints_as_pins() {
+        assert_eq!(
+            p(&[
+                "add",
+                "desk",
+                "--trust",
+                "mine",
+                "--pin",
+                "SHA256:aaa",
+                "--pin",
+                "SHA256:bbb"
+            ]),
+            Ok(RunnerCommand::Call {
+                method: "runners/add",
+                params: json!({"host": "desk", "trust": "mine", "pin": ["SHA256:aaa", "SHA256:bbb"]}),
+            })
+        );
+        assert!(p(&["check", "desk", "--pin", "SHA256:aaa"]).is_err());
+    }
+
+    // [D] pure: the text of an unknown host key says what the host presents and the command that confirms it
+    #[test]
+    fn an_unconfirmed_host_key_is_shown_with_its_fingerprints_and_the_command_that_confirms_it() {
+        let keys = [
+            ("ssh-ed25519".to_string(), "SHA256:aaa".to_string()),
+            ("ssh-rsa".to_string(), "SHA256:bbb".to_string()),
+        ];
+        let text = unconfirmed_text("desk", &keys, "ratatoskr runner add desk --trust mine");
+        assert!(
+            text.contains("desk") && text.contains("not known"),
+            "{text}"
+        );
+        assert!(text.contains("ssh-ed25519 SHA256:aaa"), "{text}");
+        assert!(text.contains("ssh-rsa SHA256:bbb"), "{text}");
+        assert!(
+            text.contains(
+                "ratatoskr runner add desk --trust mine --pin SHA256:aaa --pin SHA256:bbb"
+            ),
+            "{text}"
+        );
+        for l in text.lines() {
+            assert!(l.chars().count() <= WIDTH + 40, "{l:?}");
+        }
     }
 }

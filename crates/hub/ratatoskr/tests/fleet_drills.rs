@@ -351,6 +351,7 @@ impl Drill {
             host: self.runner.clone(),
             linger: true,
             cloud: None,
+            pinned: vec![],
             remote: Remote {
                 control,
                 bulk_in: vec!["cat".into()],
@@ -1468,7 +1469,7 @@ mod drill {
                 eitri::fs::write_async(&known, &changed).await.unwrap();
                 // the hub's dial, as the registry's: refused, and the runner waits for the user
                 match d.q.dial(&*d.t, &d.cfg(), d.remote()).await {
-                    Err(LinkError::HostKeyChanged) => {}
+                    Err(LinkError::HostKeyChanged(_)) => {}
                     Err(e) => panic!("{e}"),
                     Ok(()) => panic!("a changed host key was accepted"),
                 }

@@ -375,8 +375,9 @@ pub trait Wake {
     fn wake(&mut self, pid: Option<u32>, within: Duration) -> bool;
 }
 
-/// The OS's wake: a pidfd for the process and an inotify watch of the socket's folder (Linux); where the OS gives neither
-/// (a Mac), the wait is a short bound alone ([`sleipnir::linux::jobwait::Wait`]).
+/// The OS's wake: a pidfd for the process and an inotify watch of the socket's folder (Linux), or a kqueue's
+/// `EVFILT_PROC` and `EVFILT_VNODE` (a Mac) ([`sleipnir::linux::jobwait::Wait`]); where the OS gives none of them, the
+/// wait is a short bound alone.
 pub struct OsWake<'a> {
     b: &'a saman::Blocking,
     /// The folder of the hub's socket.
@@ -402,8 +403,8 @@ impl Wake for OsWake<'_> {
             Ok(w) => w,
             // no such process: it ended, which is the word
             Err(e) if pid.is_some() && e.raw_os_error() == Some(libc::ESRCH) => return true,
-            // no pidfd or inotify here: the bound alone, at the pace the job-exec wait has where it has none (no event
-            // source is written for this OS yet)
+            // no pidfd, inotify or kqueue here (an OS other than Linux and macOS, or a kernel before 5.3): the bound alone, at
+            // the pace the job-exec wait has where it has none
             Err(_) => {
                 stund::real::sleep_blocking(within.min(NO_PIDFD_EVERY));
                 return false;
@@ -483,9 +484,9 @@ pub fn choose(b: &saman::Blocking, env: &Env) -> Mode {
     if !manager {
         return Mode::SelfDetach(Some("no systemd user manager".into()));
     }
-    match program(b, &["/usr/bin/systemd-run", "/bin/systemd-run"]) {
-        Some(p) => Mode::Systemd(p),
-        None => Mode::SelfDetach(Some("no root-owned systemd-run".into())),
+    match draugr::places::trusted_program(b, "systemd-run") {
+        Ok(p) => Mode::Systemd(p),
+        Err(_) => Mode::SelfDetach(Some("no root-owned systemd-run".into())),
     }
 }
 
@@ -541,7 +542,7 @@ fn start(
             let args = systemd_args(&unit, exe, &present(env));
             let sd = RealSystemd {
                 run: prog,
-                ctl: program(b, &["/usr/bin/systemctl", "/bin/systemctl"]),
+                ctl: draugr::places::trusted_program(b, "systemctl").ok(),
             };
             systemd_start(
                 b,
@@ -1216,7 +1217,7 @@ mod tests {
         ]);
         let args = systemd_args(
             "ratatoskr-abcd1234",
-            Path::new("/opt/r/ratatoskr"),
+            Path::new("/srv/r/ratatoskr"),
             &present(&e),
         );
         for n in after_setenv(&args) {
@@ -1236,7 +1237,7 @@ mod tests {
             );
         }
         assert_eq!(args.last().unwrap(), "serve");
-        assert_eq!(args[args.len() - 2], "/opt/r/ratatoskr");
+        assert_eq!(args[args.len() - 2], "/srv/r/ratatoskr");
     }
 
     #[test]
@@ -1327,7 +1328,7 @@ mod tests {
             assert_eq!(label, "org.blackdragonfoundation.ratatoskr.abcd1234");
             let text = launchd_plist(
                 &label,
-                Path::new("/opt/r/ratatoskr"),
+                Path::new("/srv/r/ratatoskr"),
                 &[(stig::HOME_VAR.into(), "/srv/u & <x>".into())],
                 Path::new("/s/launchd.log"),
             );

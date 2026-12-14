@@ -497,7 +497,11 @@ pub async fn list(f: &Front, _: &Caller, _: Empty) -> Result<Runners, Error> {
 
 #[cfg(all(unix, not(target_os = "android")))]
 pub async fn probe_host(f: &Front, _: &Caller, p: ProbeParams) -> Result<Probed, Error> {
-    reg!(f).probe_host(p.host.as_str()).await.map_err(on::map)
+    let pin: Vec<String> = p.pin.iter().map(|s| s.as_str().to_string()).collect();
+    reg!(f)
+        .probe_host(p.host.as_str(), &pin)
+        .await
+        .map_err(on::map)
 }
 
 #[cfg(all(unix, not(target_os = "android")))]

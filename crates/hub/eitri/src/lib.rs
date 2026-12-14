@@ -46,7 +46,7 @@ pub use token::{
     exchange, exchange_async, open_path, open_path_async, read_regular, read_regular_async,
     remove_beneath, remove_beneath_async,
 };
-pub use tree::TreeSize;
+pub use tree::{Slice, TreeSize};
 pub use trusted::TrustedProgram;
 
 use token::on_fs;
@@ -474,6 +474,16 @@ pub async fn rename_socket_async(from: &Path, to: &Path) -> Result<(), FsError> 
 /// link.
 pub fn remove_tree(_b: &Blocking, root: &Path, rel: &Path) -> io::Result<()> {
     tree::remove_tree(root, rel)
+}
+
+/// [`remove_tree`] in a slice of at most MAX_BYTES (and one entry): call it again until `done` ([`Slice`]).
+pub fn remove_tree_slice(
+    _b: &Blocking,
+    root: &Path,
+    rel: &Path,
+    max_bytes: u64,
+) -> io::Result<Slice> {
+    tree::remove_tree_slice(root, rel, max_bytes)
 }
 
 /// [`remove_tree`] for an async caller.

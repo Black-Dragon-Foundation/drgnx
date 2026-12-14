@@ -179,6 +179,7 @@ async fn start_on(b: &saman::Blocking, name: &str, market: Market) -> Machine {
             certificate,
             known_hosts,
         }),
+        pinned: vec![],
         remote: Remote {
             control: cat.clone(),
             bulk_in: cat.clone(),
@@ -234,7 +235,10 @@ impl Machine {
             b,
             self.runtime.path(),
             &self.cfg.name,
-            &ssh_config::render(&self.cfg),
+            &ssh_config::render(
+                &self.cfg,
+                &ssh_config::dir(self.runtime.path(), &self.cfg.name),
+            ),
         )
         .unwrap()
     }
@@ -443,7 +447,7 @@ mod ca {
                 // the machine's sshd restarts with new host keys (the knob returns once it has)
                 knob(b, "rotate-hostkey", &format!("{{\"id\": \"{}\"}}", m.id));
                 match t.open(&m.cfg).await {
-                    Err(LinkError::HostKeyChanged) => {}
+                    Err(LinkError::HostKeyChanged(_)) => {}
                     Err(e) => panic!("a changed host key must be refused as one, not {e:?}"),
                     Ok(_) => panic!("a host key that is not the pinned one was accepted"),
                 }

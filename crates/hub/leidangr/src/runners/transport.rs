@@ -12,6 +12,7 @@
 //! [`LinkError::HostKeyChanged`] and is never accepted.
 
 use super::RunnerCfg;
+use super::hostkey::{HostKeys, UserFile};
 use mimir::BoxFuture;
 #[cfg(all(unix, not(target_os = "android")))]
 use std::path::Path;
@@ -55,8 +56,16 @@ pub enum LinkError {
     Lost,
     /// The user must log in first; no redial until they have.
     NeedsLogin(Login),
-    /// The runner's host key changed. Never accepted automatically.
-    HostKeyChanged,
+    /// The runner's host key changed. Never accepted automatically. The fingerprint of the key it presents now, when
+    /// ssh printed it.
+    HostKeyChanged(Option<String>),
+    /// The host key of a runner the user pinned at `add` changed: the pinned fingerprints and the one presented now
+    /// (when ssh printed it). Nothing re-pins by itself: the user removes the runner and adds it again with the new
+    /// fingerprint.
+    PinChanged {
+        old: Vec<String>,
+        new: Option<String>,
+    },
     /// Refused for a reason that a redial won't change, in ssh's or our own words.
     Refused(String),
 }
@@ -66,7 +75,11 @@ impl std::fmt::Display for LinkError {
         match self {
             LinkError::Lost => f.write_str("the link is lost"),
             LinkError::NeedsLogin(l) => write!(f, "needs a login: {l:?}"),
-            LinkError::HostKeyChanged => f.write_str("the runner's host key changed"),
+            LinkError::HostKeyChanged(None) => f.write_str("the runner's host key changed"),
+            LinkError::HostKeyChanged(Some(now)) => {
+                write!(f, "the runner's host key changed: it presents {now}")
+            }
+            LinkError::PinChanged { .. } => f.write_str("the runner's host key changed"),
             LinkError::Refused(why) => write!(f, "refused: {why}"),
         }
     }
@@ -145,7 +158,9 @@ const LOST: [&str; 12] = [
 /// unreachable), or a refusal in ssh's words.
 pub fn link_error(stderr: &str) -> LinkError {
     match classify_stderr(stderr) {
-        Some(Login::HostKeyChanged) => LinkError::HostKeyChanged,
+        Some(Login::HostKeyChanged) => {
+            LinkError::HostKeyChanged(super::hostkey::presented_in(stderr))
+        }
         Some(l) => LinkError::NeedsLogin(l),
         None if LOST.iter().any(|p| stderr.contains(p)) => LinkError::Lost,
         None => LinkError::Refused(stderr.trim().to_string()),
@@ -157,7 +172,7 @@ pub fn link_error(stderr: &str) -> LinkError {
 pub fn for_runner(r: &RunnerCfg, e: LinkError) -> LinkError {
     match (&r.cloud, e) {
         (Some(_), LinkError::NeedsLogin(Login::UnknownHostKey | Login::HostKeyChanged)) => {
-            LinkError::HostKeyChanged
+            LinkError::HostKeyChanged(None)
         }
         (Some(_), LinkError::NeedsLogin(l)) => {
             LinkError::Refused(format!("a cloud machine asked for a login ({l:?})"))
@@ -309,6 +324,17 @@ pub trait Transport: Send + Sync {
     fn replace_master<'a>(&'a self, r: &'a str) -> BoxFuture<'a, Result<(), LinkError>>;
     /// Stops R's master listening and forgets R.
     fn stop<'a>(&'a self, r: &'a str) -> BoxFuture<'a, ()>;
+    /// What the user's own `known_hosts` says of R's host, and the keys the host presents when it says nothing (a
+    /// probe through the same ssh, so a `ProxyJump` applies). A transport with no host key of its own (a test's)
+    /// has nothing to confirm: the default is a known host.
+    fn host_keys<'a>(&'a self, _r: &'a RunnerCfg) -> BoxFuture<'a, Result<HostKeys, LinkError>> {
+        Box::pin(async {
+            Ok(HostKeys {
+                user: UserFile::Known,
+                presented: Vec::new(),
+            })
+        })
+    }
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
@@ -624,7 +650,11 @@ mod openssh_impl {
                 continue;
             };
             match classify_stderr(&log) {
-                Some(Login::HostKeyChanged) => return Some(LinkError::HostKeyChanged),
+                Some(Login::HostKeyChanged) => {
+                    return Some(LinkError::HostKeyChanged(
+                        super::super::hostkey::presented_in(&log),
+                    ));
+                }
                 Some(l) => return Some(LinkError::NeedsLogin(l)),
                 None => {}
             }
@@ -831,7 +861,7 @@ mod openssh_impl {
         let (dir, name, text) = (
             runtime_dir.to_path_buf(),
             r.name.clone(),
-            ssh_config::render(r),
+            ssh_config::render(r, &ssh_config::dir(runtime_dir, &r.name)),
         );
         clock::blocking(move |b| ssh_config::write(b, &dir, &name, &text))
             .await
@@ -1012,7 +1042,7 @@ mod tests {
                        Host key for desktop has changed and you have requested strict checking.\n\
                        Host key verification failed.\n";
         assert_eq!(classify_stderr(changed), Some(Login::HostKeyChanged));
-        assert_eq!(link_error(changed), LinkError::HostKeyChanged);
+        assert_eq!(link_error(changed), LinkError::HostKeyChanged(None));
         // a cloud machine's keys are pinned: one ssh doesn't know is a changed one, and no login is ever asked for
         let mut cloud = crate::runners::tests::ssh_runner("c1", "runner@10.0.0.9");
         cloud.cloud = Some(crate::runners::CloudSsh {
@@ -1024,7 +1054,7 @@ mod tests {
         let unknown = LinkError::NeedsLogin(Login::UnknownHostKey);
         assert_eq!(
             for_runner(&cloud, unknown.clone()),
-            LinkError::HostKeyChanged
+            LinkError::HostKeyChanged(None)
         );
         assert!(matches!(
             for_runner(&cloud, LinkError::NeedsLogin(Login::Passphrase)),
@@ -1033,9 +1063,10 @@ mod tests {
         let ssh = crate::runners::tests::ssh_runner("desktop", "desktop");
         assert_eq!(for_runner(&ssh, unknown.clone()), unknown);
         // the file never lets ssh learn or replace a key on its own
-        let text = super::super::ssh_config::render(&crate::runners::tests::ssh_runner(
-            "desktop", "desktop",
-        ));
+        let text = super::super::ssh_config::render(
+            &crate::runners::tests::ssh_runner("desktop", "desktop"),
+            Path::new("/r"),
+        );
         assert!(text.contains("\nStrictHostKeyChecking yes\n"));
         assert!(text.contains("\nUpdateHostKeys no\n"));
         // and the master is started with strict checking on its command line too
@@ -1050,6 +1081,46 @@ mod tests {
             assert!(b.contains("config_file: Some(\"/r/ssh_config\")"), "{b}");
             assert!(b.contains("control_dir: Some(\"/r\")"), "{b}");
         }
+    }
+
+    // [D] pure: a pinned runner whose host presents another key fails with both fingerprints and never re-pins
+    #[test]
+    fn a_pinned_runners_changed_key_names_the_old_and_the_new_fingerprint() {
+        use crate::runners::cloud::ca::pin::HostKey;
+        let mut blob = 11u32.to_be_bytes().to_vec();
+        blob.extend_from_slice(b"ssh-ed25519");
+        blob.extend_from_slice(&[9; 32]);
+        let key = HostKey {
+            algo: "ssh-ed25519".into(),
+            blob,
+        };
+        let new = "SHA256:abcDEF0123456789abcDEF0123456789abcDEF01234";
+        let stderr = format!(
+            "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\n\
+             The fingerprint for the ED25519 key sent by the remote host is\n{new}.\n\
+             Host key verification failed.\n"
+        );
+        let mut pinned = crate::runners::tests::ssh_runner("desktop", "desktop");
+        pinned.pinned = vec![key.clone()];
+        let e = for_runner(&pinned, link_error(&stderr));
+        assert_eq!(
+            e,
+            LinkError::PinChanged {
+                old: vec![key.fingerprint()],
+                new: Some(new.to_string()),
+            }
+        );
+        let text = e.to_string();
+        assert!(
+            text.contains(&key.fingerprint()) && text.contains(new),
+            "{text}"
+        );
+        // a runner with no pin keeps ssh's own verdict (the user's known_hosts decides), and says what it was shown
+        let plain = crate::runners::tests::ssh_runner("desktop", "desktop");
+        assert_eq!(
+            for_runner(&plain, link_error(&stderr)),
+            LinkError::HostKeyChanged(Some(new.to_string()))
+        );
     }
 
     // [D] pure

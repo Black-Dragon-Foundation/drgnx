@@ -75,6 +75,11 @@ pub struct AddParams {
     /// (default the profile's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub io_pct: Option<u64>,
+    /// The host key fingerprints the user confirmed (`--pin SHA256:...`, from `runners/probe-host`'s `host_keys`): the
+    /// hub records the presented keys that match, and refuses when the host presents none of them. Needed only for a
+    /// host that the user's own `known_hosts` does not know; the hub never prompts for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pin: Vec<Bounded<String, 64>>,
 }
 
 /// `runners/probe-host`'s params.
@@ -82,6 +87,10 @@ pub struct AddParams {
 #[serde(deny_unknown_fields)]
 pub struct ProbeParams {
     pub host: Bounded<String, 255>,
+    /// The host key fingerprints the user confirmed, as in [`AddParams::pin`]: the probe then goes on past the host key
+    /// to the host's facts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pin: Vec<Bounded<String, 64>>,
 }
 
 /// A runner by name (`runners/check`, `bench`, `unbench`).
@@ -179,6 +188,34 @@ pub struct Probed {
     pub facts: Option<HostFacts>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub missing: Vec<Missing>,
+    /// Where the host's key stands (none for a runner that does not use the user's ssh).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key: Option<HostKeyState>,
+    /// The keys an unknown host presented, to check and confirm with `--pin` (the host's facts are not read before).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_keys: Vec<HostKeyFp>,
+}
+
+/// Where a host's key stands at `runners/probe-host`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum HostKeyState {
+    /// The user's own `known_hosts` holds the host's key: nothing to confirm.
+    Known,
+    /// The host is unknown: its keys are in `host_keys`, and `add` needs `pin`.
+    Unconfirmed,
+    /// The confirmed fingerprints match what the host presents: `add` records those keys.
+    Pinned,
+}
+
+/// A host key as the user checks it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HostKeyFp {
+    /// The key's algorithm, for example `ssh-ed25519`.
+    pub algo: String,
+    /// `SHA256:` and the key's hash, as `ssh-keygen -l` prints it.
+    pub sha256: String,
 }
 
 /// Where a runner stands in the queue: one state, its data and the times it needs. The words a person reads are
@@ -1710,8 +1747,18 @@ fn check_io_pct(io_pct: Option<u64>) -> Result<(), Error> {
     }
 }
 
+/// Each pin is a fingerprint as `ssh-keygen -l` prints a SHA-256 one: `SHA256:` and 43 base64 characters, at most 16.
+fn check_pin(_pin: &[Bounded<String, 64>]) -> Result<(), Error> {
+    Ok(())
+}
+
 fn check_add(p: &AddParams) -> Result<(), Error> {
-    check_io_pct(p.io_pct)
+    check_io_pct(p.io_pct)?;
+    check_pin(&p.pin)
+}
+
+fn check_probe_host(p: &ProbeParams) -> Result<(), Error> {
+    check_pin(&p.pin)
 }
 
 fn check_set(p: &SetParams) -> Result<(), Error> {
@@ -1739,12 +1786,13 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "runners/probe-host", RunnersProbeHost(ProbeParams) -> Probed,
             classes: [User], writes: false,
-            doc: "what applies to a host's connection (ssh -G under the generated config) and what the host is, or everything the runner contract finds missing, each with its fix; the host is not recorded",
+            doc: "what applies to a host's connection (ssh -G under the generated config) and what the host is, or everything the runner contract finds missing, each with its fix; the host is not recorded. A host that the user's known_hosts does not know answers its host keys (host_keys, host_key unconfirmed) and nothing more until the user confirms a fingerprint with pin; a key that differs from the user's known_hosts is refused with both fingerprints",
+            check: check_probe_host,
         ),
         method!(
             "runners/add", RunnersAdd(AddParams) -> Runner,
             classes: [User], writes: true,
-            doc: "a host made a runner: probe and the contract, the bundle for its architecture copied, images pulled, benched, recorded; the hub's own machine is refused",
+            doc: "a host made a runner: probe and the contract, the bundle for its architecture copied, images pulled, benched, recorded; the hub's own machine is refused. A host key that the user's known_hosts does not know is refused until the user confirms its fingerprint with pin; the confirmed keys are recorded and pinned (the hub never asks)",
             check: check_add,
         ),
         method!(
@@ -2049,5 +2097,45 @@ mod telemetry_tests {
         }
         assert!(RunnerStatus::Ready.is_ready());
         assert!(!RunnerStatus::Sleeping.is_ready());
+    }
+
+    /// [D] pure: a pin of `runners/add` and `runners/probe-host` is a SHA-256 fingerprint, `SHA256:` and 43 base64
+    /// characters, at most 16 of them
+    #[test]
+    fn a_pin_is_a_sha256_fingerprint() {
+        let good = format!("SHA256:{}", "aB3/+".repeat(8) + "xyz");
+        assert_eq!(good.len(), 7 + 43);
+        let add = |pins: Vec<String>| {
+            serde_json::from_value::<AddParams>(
+                serde_json::json!({"host": "desktop", "trust": "mine", "pin": pins}),
+            )
+            .unwrap()
+        };
+        let probe = |pins: Vec<String>| {
+            serde_json::from_value::<ProbeParams>(
+                serde_json::json!({"host": "desktop", "pin": pins}),
+            )
+            .unwrap()
+        };
+        assert!(check_add(&add(vec![good.clone()])).is_ok());
+        assert!(check_probe_host(&probe(vec![good.clone()])).is_ok());
+        assert!(check_add(&add(vec![])).is_ok());
+        for bad in [
+            String::new(),
+            "SHA256:".into(),
+            "SHA256:short".into(),
+            "MD5:aa:bb:cc".into(),
+            format!("{good}x"),
+            good.replace("SHA256:", "sha256:"),
+            format!("SHA256:{}", "!".repeat(43)),
+        ] {
+            let e = check_add(&add(vec![bad.clone()])).unwrap_err();
+            assert!(format!("{e:?}").contains("pin"), "{bad:?}: {e:?}");
+            assert!(
+                check_probe_host(&probe(vec![bad.clone()])).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(check_add(&add(vec![good.clone(); 17])).is_err());
     }
 }

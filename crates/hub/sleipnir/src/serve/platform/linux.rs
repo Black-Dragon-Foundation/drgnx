@@ -943,6 +943,10 @@ impl Platform for LinuxPlatform {
         self.quota_unreadable.clone()
     }
 
+    fn io_pressure_missing(&self, b: &saman::Blocking) -> bool {
+        !eitri::fs::present(b, "/proc/pressure/io")
+    }
+
     fn artifact_done(
         &self,
         b: &saman::Blocking,
