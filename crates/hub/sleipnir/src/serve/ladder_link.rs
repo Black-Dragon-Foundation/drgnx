@@ -129,8 +129,12 @@ impl<W: Write + 'static> Serve<W> {
                 Action::Evict(id) => (id, jobexec::EVICTED.to_string()),
                 Action::Kill(id) => (id, format!("infra: {}", infra::KILLED)),
                 // a long build pauses (dedicated only); it is disturbed, so its red is suspect. A job frozen for another
-                // program's load keeps its time box running: the mark tells job-exec to end it `external-load` there.
-                Action::Pause(id) if self.cfg.profile == Profile::Dedicated => {
+                // program's load (on a workstation too: our jobs give way) keeps its time box running: the mark tells
+                // job-exec to end it `external-load` there.
+                Action::Pause(id)
+                    if self.cfg.profile == Profile::Dedicated
+                        || matches!(why, forseti::LadderWhy::ExternalLoad { .. }) =>
+                {
                     if matches!(why, forseti::LadderWhy::ExternalLoad { .. }) {
                         annall::eline!(
                             "sleipnir serve: the ladder at {level:?}: {why:?}, froze {} by {cause}",
