@@ -176,6 +176,7 @@ fn the_workers_of_an_outside_manager_end_when_its_process_ends() {
                 worker_lives(&fx, &hub_managers),
                 "a hub manager's worker stays"
             );
+            fx.front.core.agents.shutdown().await;
             fx.front.end_now().await;
         })
     })
@@ -201,6 +202,7 @@ fn at_start_the_workers_of_a_gone_outside_manager_end() {
             );
             live.kill().unwrap();
             live.wait().unwrap();
+            fx.front.core.agents.shutdown().await;
             fx.front.end_now().await;
         })
     })

@@ -572,7 +572,14 @@ pub fn tools_for_tier(tier: ToolTier) -> Vec<String> {
 /// The tools a bound outside agent is served at TIER ([`tools_for_tier`]'s names, built).
 pub fn outside_tools_for_tier(tier: ToolTier) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
     let mut all = tools();
-    all.extend(records::pick(tools_for_tier(tier)));
+    let names = tools_for_tier(tier);
+    // the manager's nine are `full` rows (an outside manager has them; the hub checks its role and the setting)
+    all.extend(
+        manager_tools()
+            .into_iter()
+            .filter(|t| names.iter().any(|n| n == t.name())),
+    );
+    all.extend(records::pick(names));
     all
 }
 

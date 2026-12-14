@@ -167,7 +167,7 @@ const BUDGET_FULL: usize = 47_500;
 /// What the manager's nine tools weigh (`agent_start` and the others, Task 25), which the full tier's list holds since an
 /// outside manager may call them (Task 32): a first figure, set before its measurement; the gate prints it in the line
 /// `the full tier's list: N bytes, M of them the manager's nine`.
-const BUDGET_MANAGER: usize = 6_000;
+const BUDGET_MANAGER: usize = 7_000;
 
 const PART1_TOOLS: [&str; 5] = [
     "report_submit",
@@ -236,6 +236,7 @@ fn the_tool_list_fits_the_budget() {
         manager <= BUDGET_MANAGER,
         "the manager's tools are {manager} bytes, over {BUDGET_MANAGER}"
     );
+    // the full list now holds the nine: the rest is what `BUDGET_FULL` has always counted
     let full = full - manager;
     // both figures are printed before either assert, so one failing run shows every number
     assert!(

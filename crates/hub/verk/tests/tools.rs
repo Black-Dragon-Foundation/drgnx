@@ -2045,6 +2045,8 @@ fn a_hello_waits_for_git_and_answers_when_it_does() {
 async fn call_raw(coord: &Arc<Coord>, who: &Identity, name: &str, args: Value) -> (bool, String) {
     let mut all = tools();
     all.extend(verk::records::outside_pool());
+    // the manager's nine are in the full tier (Task 32)
+    all.extend(verk::manager_tools());
     let tool = all
         .iter()
         .find(|t| t.name() == name)
