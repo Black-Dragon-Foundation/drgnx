@@ -97,13 +97,22 @@ fn the_public_project_file_names_no_machine() {
     assert!(TEXT.contains("{island}"));
 }
 
-/// [D] pure: what `tooling/drgnx-check.sh` offered each has its stage here (`conformance` and `wincheck` come with the
-/// gate's own tasks)
+/// [D] pure: what `tooling/drgnx-check.sh` offered each has its stage here, except the stages that write into the
+/// worktree (`fix`, `lock`, `schema`, `xtask-bin`, `scenes`): a stage's tree is read-only, so those stay with the shell
 #[test]
 fn every_drgnx_check_stage_has_a_stage() {
     let p = pack();
     for stage in [
-        "fmt", "clippy", "build", "nextest", "doctest", "deny", "xtask", "measure",
+        "fmt",
+        "clippy",
+        "build",
+        "check",
+        "nextest",
+        "doctest",
+        "deny",
+        "xtask",
+        "measure",
+        "workspaces",
     ] {
         assert!(p.entry(stage).is_some(), "no stage `{stage}`");
     }
@@ -440,16 +449,29 @@ fn gitlinks_equal_the_packs_grammar_pins() {
     assert_eq!(have, want);
 }
 
-/// [D] pure: drgnx's `[gate]` is `tooling/drgnx-green.sh`'s list: the shell asks for `fmt clippy build nextest conformance
-/// deny`, and `deny` counts for 24 hours. `conformance` is the one stage of the shell's list the file does not have yet
-/// (it comes with the stage words' task, which appends it to the gate: a `[gate]` cannot name a stage the file lacks).
+/// [D] pure: drgnx's `[gate]` is `tooling/drgnx-green.sh`'s list: the shell asks for `fmt clippy build nextest offline
+/// ship conformance deny workflows`, and `deny` counts for 24 hours. The shell's `offline` stage is one test
+/// (`ghostty-vt-sys` `builds_offline`) that its `nextest` left out; this file's `nextest` stage runs it, so the gate's
+/// `nextest` covers it.
 #[test]
 fn drgnx_gate_lists_drgnx_greens_stages() {
     let p = pack();
     let gate = p.gate.as_ref().expect("drgnx's file has a [gate]");
     let mut names: Vec<&str> = gate.stages.iter().map(String::as_str).collect();
     names.sort_unstable();
-    assert_eq!(names, ["build", "clippy", "deny", "fmt", "nextest"]);
+    assert_eq!(
+        names,
+        [
+            "build",
+            "clippy",
+            "conformance",
+            "deny",
+            "fmt",
+            "nextest",
+            "ship",
+            "workflows"
+        ]
+    );
     assert_eq!(gate.max_age, [("deny".to_string(), 24 * 3600)]);
 }
 
