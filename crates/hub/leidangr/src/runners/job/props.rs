@@ -331,6 +331,7 @@ impl Run {
                     deadline: d,
                     ..
                 }) = &now
+                    && !matches!(&was, Some(Phase::Frozen { .. }))
                 {
                     assert!(
                         matches!(

@@ -283,7 +283,16 @@ pub enum FrozenWhy {
 impl FrozenWhy {
     /// The reason as `jobs why` shows it.
     pub fn text(&self) -> String {
-        String::new()
+        match self {
+            FrozenWhy::ExternalLoad {
+                available_mib,
+                floor_mib,
+                ours_mib,
+                others_mib,
+            } => format!(
+                "other programs' load: {available_mib} MiB of memory available (the floor is {floor_mib} MiB); our jobs use {ours_mib} MiB and the rest of the machine {others_mib} MiB"
+            ),
+        }
     }
 }
 

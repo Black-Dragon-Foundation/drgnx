@@ -3,8 +3,139 @@
 //! has; a `room` frame changes no figure read here), never on a timer.
 
 use super::*;
+use crate::runners::job::phase::FrozenWhy;
 
 impl Queue {
+    /// The jobs the store holds frozen on this machine.
+    pub(super) fn frozen_here(st: &Core) -> std::collections::BTreeSet<String> {
+        st.store
+            .live()
+            .into_iter()
+            .filter(|j| {
+                matches!(
+                    j.phase,
+                    Phase::Frozen {
+                        site: Site::Local,
+                        ..
+                    }
+                )
+            })
+            .map(|j| j.id)
+            .collect()
+    }
+
+    /// This machine's ladder proposed to freeze FREEZE (each with the numbers it read): each that runs here is frozen by
+    /// the store's writer, its time box ending at its start plus its limit; its effect freezes the unit.
+    pub(super) fn freeze_here(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        freeze: Vec<(String, FrozenWhy)>,
+        now: u64,
+        out: &mut Vec<Outcome>,
+    ) {
+        for (id, why) in freeze {
+            let Some(j) = st.store.get(&id) else {
+                continue;
+            };
+            let Some(room) = j.room else {
+                continue;
+            };
+            let deadline = room.since.saturating_add(j.spec.timeout_s);
+            let fx = st.apply(&id, jb::Event::Froze { why, deadline }, now);
+            self.carry(b, st, fx, None, now, out);
+        }
+    }
+
+    /// The jobs frozen here go on when this machine's look READING (available memory and the floor) shows it calm, the
+    /// settle having passed ([`forseti::ladder::thaw_due`]).
+    pub(super) fn thaw_here(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        reading: Option<(u64, u64)>,
+        now: u64,
+        out: &mut Vec<Outcome>,
+    ) {
+        let Some((available, floor)) = reading else {
+            return;
+        };
+        let frozen: Vec<(String, u64)> = st
+            .store
+            .live()
+            .into_iter()
+            .filter_map(|j| match &j.phase {
+                Phase::Frozen {
+                    site: Site::Local,
+                    since,
+                    ..
+                } => Some((j.id.clone(), *since)),
+                _ => None,
+            })
+            .collect();
+        for (id, since) in frozen {
+            let Some(q) = st.job(&id) else {
+                continue;
+            };
+            let settle = st
+                .basis_on(&q.spec, q.place.sizing.as_ref(), LOCAL, q.evictions)
+                .settings
+                .danger_settle_s;
+            if forseti::ladder::thaw_due(since, now, settle, available, floor) {
+                let fx = st.apply(&id, jb::Event::Thawed, now);
+                self.carry(b, st, fx, None, now, out);
+            }
+        }
+    }
+
+    /// Every job the store holds frozen on a runner whose last `ready` shows the memory calm again, the settle having
+    /// passed since it was frozen ([`forseti::ladder::thaw_due`]): the store's writer lets it go on (`Event::Thawed`), and
+    /// the effect tells the runner with a `thaw` frame. The wake sources are the runner's `ready` and the queue's own
+    /// look at its deadlines (the tick); no timer of its own.
+    pub(super) fn thaw_frozen(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        now: u64,
+        out: &mut Vec<Outcome>,
+    ) {
+        let frozen: Vec<(String, String, u64, u64)> = st
+            .store
+            .live()
+            .into_iter()
+            .filter_map(|j| match &j.phase {
+                Phase::Frozen {
+                    site: Site::Runner(on),
+                    since,
+                    why: FrozenWhy::ExternalLoad { floor_mib, .. },
+                    ..
+                } => Some((j.id.clone(), on.clone(), *since, *floor_mib)),
+                _ => None,
+            })
+            .collect();
+        for (id, runner, since, floor_mib) in frozen {
+            let Some(available) = st
+                .runners
+                .get(&runner)
+                .and_then(|r| r.ready.as_ref())
+                .map(|r| r.available_mib)
+            else {
+                continue;
+            };
+            let Some(q) = st.job(&id) else {
+                continue;
+            };
+            let settle = st
+                .basis_on(&q.spec, q.place.sizing.as_ref(), &runner, q.evictions)
+                .settings
+                .danger_settle_s;
+            if forseti::ladder::thaw_due(since, now, settle, available, floor_mib) {
+                let fx = st.apply(&id, jb::Event::Thawed, now);
+                self.carry(b, st, fx, None, now, out);
+            }
+        }
+    }
+
     /// Every job the store holds frozen on a runner that another runner has room for: its attempt there is
     /// cancelled and the job goes back to the queue pinned to the runner that has room (`forseti::ladder::moves`). A runner
     /// takes it only if it may (`refusal_on`: trust, accept, OS, features). What ended comes back as outcomes into OUT.

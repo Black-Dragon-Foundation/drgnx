@@ -823,6 +823,35 @@ impl Queue {
                 Self::put_attempts(st, &job);
                 return;
             }
+            // the runner's ladder froze the attempt at once (a safety step, no round trip) and says so: a fact the job store's
+            // one writer records as the phase `Frozen`; an attempt the hub does not hold as running there changes nothing
+            Frame::Froze {
+                r,
+                available_mib,
+                floor_mib,
+                ours_mib,
+                others_mib,
+                box_left_s,
+            } => {
+                if st.attempts.frame_ok(runner, &r) == Some(false) {
+                    let why = crate::runners::job::phase::FrozenWhy::ExternalLoad {
+                        available_mib,
+                        floor_mib,
+                        ours_mib,
+                        others_mib,
+                    };
+                    let fx = st.apply(
+                        &r.job,
+                        jb::Event::Froze {
+                            why,
+                            deadline: now.saturating_add(box_left_s),
+                        },
+                        now,
+                    );
+                    self.carry(b, st, fx, None, now, out);
+                }
+                return;
+            }
             Frame::Ready {
                 free_mib,
                 mem_available_mib,
@@ -862,7 +891,9 @@ impl Queue {
                         others_mib,
                     });
                 }
-                // another runner that has room, and a job this one froze for other programs' load: it goes there
+                // the memory this runner reports may let a job frozen on it go on (the thaw is the store's decision), and
+                // another runner that has room takes a job another froze for other programs' load
+                self.thaw_frozen(b, st, now, out);
                 self.move_frozen(b, st, now, out);
                 // the machine's sample only: an attempt ends by an event of its own (`finished`, `refuse`, the link's end, a
                 // `hello-ok` that does not name it), never by what this frame lacks. Its `running` list is not read: a

@@ -488,6 +488,9 @@ pub enum Outcome {
     },
     /// The job's runner is gone and the job isn't restartable.
     Lost { id: String },
+    /// The job store froze (FROZEN) or let go on (not) the job's unit here for other programs' memory load: the job layer
+    /// carries it out on the unit's cgroup (the store is the one truth; the freezer follows it).
+    Freeze { id: String, frozen: bool },
     /// A late attempt's result, kept as that attempt's, never applied.
     Late {
         id: String,

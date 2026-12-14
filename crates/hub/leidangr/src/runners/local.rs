@@ -91,11 +91,49 @@ pub fn ladder_on(
     (next, ids, out)
 }
 
+/// What this machine's ladder decided at one look: the jobs to stop and requeue, the jobs it proposes to freeze for other
+/// programs' load (the job store's writer decides, [`ladder_freezes`]), and the machine as it read it (available memory
+/// and the floor the thaw rule reads), none when it read nothing.
+#[derive(Debug, Default)]
+pub struct LocalLadder {
+    pub evict: Vec<String>,
+    pub freeze: Vec<(String, crate::runners::job::phase::FrozenWhy)>,
+    pub reading: Option<(u64, u64)>,
+}
+
 /// The ids of our jobs the ladder step OUT proposes to freeze for other programs' memory load: the store's writer decides
 /// the freeze (`Event::Froze`), and its effect freezes the job's unit here.
 pub fn ladder_freezes(out: &forseti::StepOut) -> Vec<String> {
-    let _stub = out;
-    vec![]
+    ladder_froze(out).into_iter().map(|(id, _)| id).collect()
+}
+
+/// [`ladder_freezes`], each with the typed reason the job store keeps (the numbers the ladder read).
+pub fn ladder_froze(
+    out: &forseti::StepOut,
+) -> Vec<(String, crate::runners::job::phase::FrozenWhy)> {
+    out.act
+        .iter()
+        .filter_map(|(a, why)| match (a, why) {
+            (
+                forseti::Action::Pause(id),
+                forseti::LadderWhy::ExternalLoad {
+                    available_mib,
+                    floor_mib,
+                    ours_mib,
+                    others_mib,
+                },
+            ) => Some((
+                id.0.clone(),
+                crate::runners::job::phase::FrozenWhy::ExternalLoad {
+                    available_mib: *available_mib,
+                    floor_mib: *floor_mib,
+                    ours_mib: *ours_mib,
+                    others_mib: *others_mib,
+                },
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The memory ladder's state as `jobs --once` shows it under the machine: its level and how many of our jobs run.
@@ -437,26 +475,33 @@ impl LocalRunner {
         running: &[RunningJob],
         last: LastStart,
         now: u64,
-    ) -> Vec<String> {
+    ) -> LocalLadder {
         #[cfg(target_os = "linux")]
         if let (Admission::Live, Some(p)) = (self.admission, &self.probe) {
             let cores = p.cpus_usable(b).map(|c| c.len() as u32).unwrap_or(1);
             let Ok(mem) = p.memory(b) else {
-                return vec![];
+                return LocalLadder::default();
             };
             let limits = self.limits(mem.total_mib, cores);
             let Ok(mut m) = p.machine(b, now, &limits) else {
-                return vec![];
+                return LocalLadder::default();
             };
             m.running = running.to_vec();
             m.last_start = last.at;
             let mut state = saman::lock(&self.ladder_state);
-            let (next, ids, _) = ladder_on(&state, &m, &limits, &self.sizing, now);
+            let (next, ids, out) = ladder_on(&state, &m, &limits, &self.sizing, now);
             *state = next;
-            return ids;
+            return LocalLadder {
+                evict: ids,
+                freeze: ladder_froze(&out),
+                reading: Some((
+                    m.mem_available_mib,
+                    limits.reserve_user_mib + limits.floor_mib,
+                )),
+            };
         }
         let _only_when_used_elsewhere = (&running, &last, &now, &self.ladder_state);
-        vec![]
+        LocalLadder::default()
     }
 
     /// The disk guard here at NOW with PINS: the register over the jobs' folder reconciled and sized, a pass, and the
