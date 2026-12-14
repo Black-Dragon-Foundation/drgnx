@@ -984,10 +984,6 @@ mod reconnect {
         .unwrap();
     }
 
-    fn fds(b: &saman::Blocking) -> usize {
-        eitri::fs::read_dir(b, "/proc/self/fd").unwrap().count()
-    }
-
     /// The open descriptors as `FD -> TARGET` lines, sorted by number: what each one is (`socket:[inode]`, `pipe:[inode]`,
     /// `anon_inode:[eventfd]`, a file, `/memfd:NAME (deleted)`). The listing's own directory descriptor is among them.
     fn fd_lines(b: &saman::Blocking) -> Vec<String> {
