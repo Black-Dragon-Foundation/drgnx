@@ -16,7 +16,7 @@
 //! | `provider:edit-stream PATH OLD NEW` (Claude) | an `Edit`: the path first, then `rawInput` field by field, then completed with a `Diff` (quote an argument to keep its spaces) |
 //! | `provider:pending-edit PATH OLD NEW` | `session/request_permission` for an edit whose content is the `Diff`; when allowed the edit is reported and completed; says `permission: OPTION` |
 //! | `provider:diff-hunks PATH OLD NEW [OLD NEW ...]` (Codex) | one edit call whose content has one `Diff` per hunk |
-//! | `provider:whole-diff PATH` (Antigravity CLI) | `fs/read_text_file`, an edit call with the whole file as old and new text (no `rawInput`), `fs/write_text_file`, completed |
+//! | `provider:whole-diff PATH` (Antigravity CLI) | `fs/read_text_file`, an edit call with the whole file as old and new text, `fs/write_text_file`, completed |
 //! | `provider:native-edit PATH` | the personality's own edit tool is tried: pending, then failed (nothing is written) |
 //! | `moves N [SECONDS]` | one read call whose `locations` line advances N times per second for SECONDS (default 1) |
 //! | `tool:write N` | a tool call (pending, then completed) whose raw input is a Write of N bytes (nothing is written) |

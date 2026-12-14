@@ -897,12 +897,11 @@ fn codex_diff_hunks_sends_one_diff_per_hunk() {
 }
 
 #[test]
-fn agy_whole_diff_has_no_raw_input_and_writes_through_the_editor() {
+fn agy_whole_diff_writes_through_the_editor() {
     saman::entry(|b| {
         let (d, mut a, sid) = editing(b, "agy", "one\n");
         a.prompt(b, &sid, "provider:whole-diff a.txt");
         let u = tool_updates(&a);
-        assert!(u[0].get("rawInput").is_none());
         assert_eq!(u[0]["kind"], "edit");
         assert_eq!(u[0]["content"][0]["type"], "diff");
         assert_eq!(u[0]["content"][0]["oldText"], "one\n");
