@@ -902,6 +902,8 @@ fn agy_whole_diff_writes_through_the_editor() {
         let (d, mut a, sid) = editing(b, "agy", "one\n");
         a.prompt(b, &sid, "provider:whole-diff a.txt");
         let u = tool_updates(&a);
+        // Antigravity CLI's edit call carries its raw input (the path) beside the whole-file diff
+        assert_eq!(u[0]["rawInput"], json!({"path": "a.txt"}));
         assert_eq!(u[0]["kind"], "edit");
         assert_eq!(u[0]["content"][0]["type"], "diff");
         assert_eq!(u[0]["content"][0]["oldText"], "one\n");
