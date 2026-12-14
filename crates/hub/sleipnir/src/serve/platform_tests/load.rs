@@ -40,7 +40,7 @@ fn a_workstation_freezes_an_attempt_within_its_reserve_at_critical() {
         assert_eq!(saman::lock(&calls).paused, vec!["j1".to_string()]);
         assert!(saman::lock(&calls).killed.is_empty());
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
-        assert!(dir.join(crate::linux::jobexec::FROZEN_FOR_LOAD).exists());
+        assert!(eitri::exists(b, dir.join(crate::linux::jobexec::FROZEN_FOR_LOAD)).unwrap());
     })
     .unwrap();
 }
