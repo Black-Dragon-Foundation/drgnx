@@ -161,9 +161,26 @@ pub fn parse(cwd: &Path, args: impl Iterator<Item = std::ffi::OsString>) -> vill
     Ok(a)
 }
 
+/// DIR as the user typed it, read from the folder CWD the command runs in (eitri takes absolute paths only): a build
+/// folder named `install-build` in a job's own folder is that folder's.
+fn from_cwd(cwd: &Path, dir: &Path) -> PathBuf {
+    cwd.join(dir)
+}
+
 /// `version --manifest DIR`: write DIR/manifest.json from this binary's numbers and the files under `DIR/bin` and
-/// `DIR/bundle`. BUILD_ID is the binary's. Exit 0, or 1 with the reason.
+/// `DIR/bundle`. A relative DIR is the folder you run the command in's. BUILD_ID is the binary's. Exit 0, or 1 with the
+/// reason.
 pub fn run_manifest(b: &saman::Blocking, dir: &Path, build_id: &str) -> i32 {
+    let dir = match std::env::current_dir() {
+        Ok(cwd) => from_cwd(&cwd, dir),
+        Err(e) => {
+            annall::err_line(&format!(
+                "ratatoskr version --manifest: the folder the command runs in: {e}"
+            ));
+            return 1;
+        }
+    };
+    let dir = dir.as_path();
     match manifest::Manifest::compute(b, dir, build_id).and_then(|m| m.write(b, dir)) {
         Ok(()) => 0,
         Err(e) => {
@@ -1051,4 +1068,25 @@ fn back(
         Err(e) => return refused(Step::Check, 1, format!("the check failed: {e}")),
     }
     finish(b, host, env, layout, args, 0)
+}
+
+#[cfg(test)]
+mod manifest_dir {
+    use super::*;
+
+    // [D] pure (the install proof run of 2026-12-14: the stage passes `--install install-build`, and `version --manifest`
+    // refused "open_path needs an absolute path"): a relative DIR is read from the folder the command runs in, an absolute
+    // one is kept
+    #[test]
+    fn a_relative_manifest_folder_is_the_folder_the_command_runs_ins() {
+        let cwd = Path::new("/work");
+        assert_eq!(
+            from_cwd(cwd, Path::new("install-build")),
+            Path::new("/work/install-build")
+        );
+        assert_eq!(
+            from_cwd(cwd, Path::new("/elsewhere/dir")),
+            Path::new("/elsewhere/dir")
+        );
+    }
 }

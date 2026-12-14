@@ -103,7 +103,8 @@ jobs from `runtime.db`, and then compacts the file while the hub is stopped. The
 
 A build may hold the editor too: `bin/drgnx`, and its icons in `share/icons/hicolor/NxN/apps/drgnx.png` (16 to 1024
 px). The manifest lists them like every other file, so `ratatoskr version --manifest` hashes them. A build with no
-`bin/drgnx` is a hub-only build, and the steps below do nothing for it.
+`bin/drgnx` is a hub-only build, and the steps below do nothing for it. `version --manifest DIR` takes a relative `DIR`
+from the folder you run the command in, as `update --from DIR` does.
 
 - After the hub's own check, the update runs `drgnx --self-check` of the new version (15 s at most). It needs no window
   and no hub. It finds a face for each text role and reads a built-in theme. It exits 0, or exits 1 and says in one line
