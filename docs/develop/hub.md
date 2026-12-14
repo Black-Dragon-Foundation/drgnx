@@ -1947,6 +1947,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/packs-reload` | user | `{}` | `boolean` | yes |
 | `search/pause` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
 | `search/query` | user | `{base?: boolean, case?: "sensitive" \| "smart" \| "insensitive", exclude?: [string], git_base?: string, git_scope?: "changed" \| "staged" \| "branch", include?: [string], include_ignored?: boolean, k?: natnum, lang?: string, mode?: "auto" \| "text" \| "regex" \| "name" \| "pattern" \| "meaning", root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code", text: Prompt, word?: boolean}` | `QueryAnswer` | no |
+| `search/read` | user | `{fresh?: boolean, handle?: string, lines?: string, path?: string, root: AbsPath, session?: string, symbol?: string}` | `{text: string}` | no |
 | `search/recent` | user | `{root: AbsPath}` | `{recent: [SearchSpec]}` | no |
 | `search/resume` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
 | `search/saved/delete` | user | `{name: string, root: AbsPath}` | `boolean` | yes |

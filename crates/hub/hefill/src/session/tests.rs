@@ -97,6 +97,78 @@ fn a_clear_makes_the_new_hook_session_the_only_one_and_the_end_of_the_old_one_ch
     assert_eq!(key_of_hook(&c, "claude:s2").unwrap(), Some(agent));
 }
 
+/// An agent with a bridge, a hook session `claude:s1` and one range in its seen ledger.
+fn agent_with_a_ledger() -> (tempfile::TempDir, urdr::Connection, AgentId) {
+    use crate::seen::{Put, SeenEvent};
+    let (dir, c) = db();
+    let agent = key("ext:claude:4242-ab");
+    transition(&c, &agent, SessionEvent::Bridge).unwrap();
+    join(
+        &c,
+        "claude",
+        &[4242],
+        hook("claude:s1", StartSource::Startup),
+    )
+    .unwrap();
+    let put = Put {
+        handle: crate::handle::Handle::of("a.rs", None, "x\n", 1, 1),
+        text: "x\n".to_owned(),
+    };
+    crate::seen::transition(
+        &c,
+        &agent.0,
+        SeenEvent::Sent {
+            entries: vec![put],
+            keep: 40,
+        },
+    )
+    .unwrap();
+    (dir, c, agent)
+}
+
+#[test]
+fn a_clear_or_a_compaction_of_the_agent_empties_its_ledger() {
+    use crate::seen::{ResetWhy, SeenState, ledger_of, state_of};
+    for (source, why) in [
+        (StartSource::Clear, ResetWhy::Clear),
+        (StartSource::Compact, ResetWhy::Compact),
+    ] {
+        let (_dir, c, agent) = agent_with_a_ledger();
+        join(&c, "claude", &[4242], hook("claude:s2", source)).unwrap();
+        assert!(ledger_of(&c, &agent.0).unwrap().is_empty(), "{source:?}");
+        assert_eq!(
+            state_of(&c, &agent.0).unwrap(),
+            Some(SeenState::Reset { why, calls: 1 }),
+            "{source:?}"
+        );
+    }
+}
+
+#[test]
+fn a_start_a_resume_and_the_end_of_a_hook_session_keep_the_ledger() {
+    use crate::seen::ledger_of;
+    for ev in [
+        hook("claude:s2", StartSource::Startup),
+        hook("claude:s2", StartSource::Resume),
+        SessionEvent::HookEnd {
+            id: "claude:s1".into(),
+        },
+    ] {
+        let (_dir, c, agent) = agent_with_a_ledger();
+        join(&c, "claude", &[4242], ev.clone()).unwrap();
+        assert_eq!(ledger_of(&c, &agent.0).unwrap().len(), 1, "{ev:?}");
+    }
+}
+
+#[test]
+fn a_clear_in_a_process_that_is_no_attached_agent_empties_no_ledger() {
+    use crate::seen::ledger_of;
+    let (_dir, c, agent) = agent_with_a_ledger();
+    let joined = join(&c, "claude", &[9000], hook("claude:s9", StartSource::Clear)).unwrap();
+    assert_eq!(joined, None);
+    assert_eq!(ledger_of(&c, &agent.0).unwrap().len(), 1);
+}
+
 #[test]
 fn the_agent_process_end_makes_the_session_gone() {
     let (_dir, c) = db();
