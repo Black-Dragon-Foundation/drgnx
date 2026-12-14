@@ -148,6 +148,27 @@ where
     }
 }
 
+/// What a server answers `initialize` with PARAMS: the client's version when it is served, the server INFO, and whether
+/// the tool list can change (`live`: [`serve_dynamic`]). Nothing else is in the answer, so a bridge that knows INFO and
+/// `live` of the hub's server answers it itself ([`crate::bridge::Greeting`]).
+pub fn initialize_result(
+    params: Option<&Value>,
+    info: &ServerInfo,
+    live: bool,
+) -> Result<Value, ErrorObject> {
+    let requested = params
+        .and_then(|p| p.get("protocolVersion"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            ErrorObject::new(INVALID_PARAMS, "initialize needs params.protocolVersion")
+        })?;
+    Ok(json!({
+        "protocolVersion": version::negotiate(requested),
+        "capabilities": {"tools": {"listChanged": live}},
+        "serverInfo": {"name": info.name, "version": info.version},
+    }))
+}
+
 /// [`serve`], with the tools PROVIDER makes at each request: a request is served the tools as they are then, and the
 /// client is told (`notifications/tools/list_changed`) once it has been answered anything and the list is another than
 /// it was told of: after a change PROVIDER announces, and after a call that changed it (`tools op=load`). An answer is
@@ -430,18 +451,9 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
     }
 
     fn initialize(&mut self, params: Option<&Value>) -> Result<Value, ErrorObject> {
-        let requested = params
-            .and_then(|p| p.get("protocolVersion"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                ErrorObject::new(INVALID_PARAMS, "initialize needs params.protocolVersion")
-            })?;
+        let result = initialize_result(params, &self.info, self.live)?;
         self.legacy = true;
-        Ok(json!({
-            "protocolVersion": version::negotiate(requested),
-            "capabilities": {"tools": {"listChanged": self.live}},
-            "serverInfo": {"name": self.info.name, "version": self.info.version},
-        }))
+        Ok(result)
     }
 
     /// A stateless (2026-07-28) request: its version must be served and its client capabilities present, and its
@@ -878,6 +890,12 @@ mod tests {
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "drgnx", "version": CRATE_VERSION},
                 }})
+            );
+            // what a bridge answers for the server it knows is what the server answers
+            let params = json!({"protocolVersion": "2025-06-18"});
+            assert_eq!(
+                initialize_result(Some(&params), &ServerInfo::default(), false).unwrap(),
+                a[0]["result"]
             );
             let a = session(&[init("2099-01-01")]).await;
             assert_eq!(a[0]["result"]["protocolVersion"], "2025-11-25");

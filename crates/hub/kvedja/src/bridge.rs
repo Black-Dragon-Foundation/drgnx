@@ -348,6 +348,20 @@ mod tests {
         .unwrap();
     }
 
+    /// An outside bridge knows what the hub answers `initialize` with (`mcp/attach` serves it `serve_dynamic`, the
+    /// hub's `ServerInfo::default()`), so it answers its agent's `initialize` itself.
+    #[test]
+    fn an_outside_bridge_greets_as_the_hub_serves_it() {
+        let conn = outside(PathBuf::from("/x/hub.sock"));
+        assert_eq!(
+            conn.greeting(),
+            Some(mimir::bridge::Greeting {
+                info: mimir::server::ServerInfo::default(),
+                live: true,
+            })
+        );
+    }
+
     async fn dial(c: &Outside) -> Prelude {
         let (r, w) = c.connect().await?;
         c.prelude(BufReader::new(r), w).await

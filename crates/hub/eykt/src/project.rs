@@ -31,6 +31,23 @@ pub async fn project_of(db: &CoordDb, dir: &Path) -> villa::Result<Option<Found>
     let who = Door::new(db.clone()).identify(dir).await.map_err(|e| {
         villa::Error::new(e.kind(), format!("the project of {}: {e}", dir.display()))
     })?;
+    found(who, dir)
+}
+
+/// [`project_of`] for a caller that answers `None` for a folder that is no repository anyway (an outside agent's attach):
+/// such a folder is never written to the table, so the answer waits for no commit.
+pub async fn repo_of(db: &CoordDb, dir: &Path) -> villa::Result<Option<Found>> {
+    let who = Door::new(db.clone())
+        .identify_repo(dir)
+        .await
+        .map_err(|e| {
+            villa::Error::new(e.kind(), format!("the project of {}: {e}", dir.display()))
+        })?;
+    who.map_or(Ok(None), |who| found(who, dir))
+}
+
+/// The answer for WHO, the door's identity of DIR.
+fn found(who: norn::project::Identity, dir: &Path) -> villa::Result<Option<Found>> {
     // a place the table knows keeps its project while git is slow, but a project's hooks can be guards: never an answer
     // from a git that did not answer
     if let Some(why) = &who.git_error {
