@@ -2457,3 +2457,40 @@ fn a_send_while_the_hub_ends_waits_in_the_queue() {
     );
     assert_eq!(c.queue().texts(), ["a"]);
 }
+
+/// Whether EFFECTS start a turn whose prompt is TEXT.
+fn starts(fx: &[TurnEffect], text: &str) -> bool {
+    fx.iter()
+        .any(|e| matches!(e, TurnEffect::StartTurn { item, .. } if item.text == text))
+}
+
+/// Pure (D). Hypothesis 3 of the own-edit mirror row: a steer the hub queues while a turn runs is the prompt of the
+/// turn that follows it (the agent is told when its turn ends).
+#[test]
+fn a_steer_queued_during_a_turn_runs_when_the_turn_ends() {
+    let mut c = TurnCore::new();
+    c.ready();
+    c.step(send("a"));
+    let fx = c.step(TurnEvent::QueueEdited(QueueEdit::SteerIn("notice".into())));
+    assert!(!starts(&fx, "notice"), "the turn runs: {fx:?}");
+    let fx = c.step(TurnEvent::PromptDone {
+        turn: 1,
+        cancelled: false,
+        jobs: true,
+    });
+    assert!(starts(&fx, "notice"), "{fx:?}");
+}
+
+/// Pure (D). Hypothesis 3, the late case: a steer the hub queues when no turn runs (the after-edit hook task ends after
+/// the turn did) reaches the agent too; a queue that waits on an idle, unheld session is a stall.
+#[test]
+fn a_steer_queued_while_idle_is_not_left_waiting() {
+    let mut c = TurnCore::new();
+    c.ready();
+    let fx = c.step(TurnEvent::QueueEdited(QueueEdit::SteerIn("notice".into())));
+    assert!(
+        starts(&fx, "notice"),
+        "idle and not held, but {:?} waits: {fx:?}",
+        c.queue().texts()
+    );
+}

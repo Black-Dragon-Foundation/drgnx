@@ -535,10 +535,7 @@ impl Session {
     /// An edit the agent made itself just completed: the hooks may only note or deny it. Off the turn, in a task of
     /// its own. A deny is steered to the agent and marks the step refused; the file stays.
     pub(super) fn hook_own_edits(self: &Arc<Self>, update: &Value) {
-        if update.get("sessionUpdate") != Some(&json!("tool_call_update"))
-            || update.get("status") != Some(&json!("completed"))
-            || self.front().is_none()
-        {
+        if self.front().is_none() {
             return;
         }
         let id = update
@@ -546,22 +543,7 @@ impl Session {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let edits: Vec<(PathBuf, String)> = update
-            .get("content")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|c| c.get("type") == Some(&json!("diff")))
-            .filter_map(|c| {
-                let path = c.get("path")?.as_str()?;
-                let new = c.get("newText").and_then(Value::as_str).unwrap_or("");
-                let old = c.get("oldText").and_then(Value::as_str).unwrap_or("");
-                let diff = similar::TextDiff::from_lines(old, new)
-                    .unified_diff()
-                    .to_string();
-                Some((PathBuf::from(path), diff))
-            })
-            .collect();
+        let edits = own_edits_of(update);
         if edits.is_empty() {
             return;
         }
@@ -658,6 +640,32 @@ impl Session {
     }
 }
 
+/// The edits of an agent's own edit tool that UPDATE reports done: a `tool_call_update` with status `completed` and a
+/// `diff` content item per hunk, as `(the path as reported, the hunk as a unified diff)`.  Any other update has none.
+pub(super) fn own_edits_of(update: &Value) -> Vec<(PathBuf, String)> {
+    if update.get("sessionUpdate") != Some(&json!("tool_call_update"))
+        || update.get("status") != Some(&json!("completed"))
+    {
+        return Vec::new();
+    }
+    update
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|c| c.get("type") == Some(&json!("diff")))
+        .filter_map(|c| {
+            let path = c.get("path")?.as_str()?;
+            let new = c.get("newText").and_then(Value::as_str).unwrap_or("");
+            let old = c.get("oldText").and_then(Value::as_str).unwrap_or("");
+            let diff = similar::TextDiff::from_lines(old, new)
+                .unified_diff()
+                .to_string();
+            Some((PathBuf::from(path), diff))
+        })
+        .collect()
+}
+
 /// CONTENT as the whole of the file REAL: written to a temporary file in its folder and renamed over it (its mode
 /// kept, 0o644 for a new file), so the file is never seen empty or half written.  A step's claim, the watcher and a
 /// rescan read the file while the write is under way (the history recorded it first); an in-place truncating write
@@ -749,5 +757,34 @@ mod write_tests {
             write_whole(f.clone(), "x\n".to_owned()).await.unwrap();
             assert_eq!(eitri::fs::read_to_string_async(&f).await.unwrap(), "x\n");
         })
+    }
+}
+
+#[cfg(test)]
+mod own_edit_tests {
+    use super::*;
+
+    /// Hypothesis 1 of the own-edit mirror row: `hook_own_edits` takes the frame the mock Claude sends when an `Edit`
+    /// completes (`completed_diffs`): the path as reported and the hunk, and nothing from any other update.
+    // test-pattern: D
+    #[test]
+    fn the_frame_of_a_completed_own_edit_gives_its_path_and_hunk() {
+        let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "tc-1-0", "status": "completed",
+            "content": [{"type": "diff", "path": "/r/org/docs/plans/drgnx/p.md", "oldText": "review", "newText": "done"}]});
+        let got = own_edits_of(&done);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].0, PathBuf::from("/r/org/docs/plans/drgnx/p.md"));
+        assert!(
+            got[0].1.contains("-review") && got[0].1.contains("+done"),
+            "{}",
+            got[0].1
+        );
+        // the streamed updates before it carry raw input only, and a pending call has no end
+        let step = json!({"sessionUpdate": "tool_call_update", "toolCallId": "tc-1-0",
+            "rawInput": {"file_path": "/r/org/p.md", "old_string": "review"}, "_meta": {"claudeCode": {"toolName": "Edit"}}});
+        assert!(own_edits_of(&step).is_empty());
+        let pending = json!({"sessionUpdate": "tool_call", "toolCallId": "tc-1-0", "status": "pending",
+            "content": done["content"]});
+        assert!(own_edits_of(&pending).is_empty());
     }
 }
