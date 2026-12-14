@@ -175,6 +175,23 @@ pub fn presented_in(stderr: &str) -> Option<String> {
         .map(|w| w.trim_end_matches(['.', ',']).to_string())
 }
 
+/// The host a failed key check names, in ssh's words: `No ED25519 host key is known for HOST and you have requested
+/// strict checking` or `Host key for HOST has changed and you have requested strict checking`. The name is the one ssh
+/// looked up (the `HostKeyAlias` of a pinned runner), without the `[ ]:port` of a port other than 22.
+pub fn named_host(stderr: &str) -> Option<String> {
+    ["host key is known for ", "Host key for "]
+        .iter()
+        .find_map(|p| {
+            let at = stderr.find(p)? + p.len();
+            let word = stderr[at..].split_whitespace().next()?;
+            let host = word
+                .strip_prefix('[')
+                .and_then(|w| w.split_once(']'))
+                .map_or(word, |(h, _)| h);
+            Some(host.trim_end_matches([',', '.']).to_string())
+        })
+}
+
 /// The file and line ssh names as the offending key: `Offending ECDSA key in /path/known_hosts:12`.
 pub fn offending(stderr: &str) -> Option<(String, usize)> {
     let at = stderr.find("Offending ")?;
@@ -316,5 +333,20 @@ mod tests {
         );
         assert_eq!(presented_in("Permission denied"), None);
         assert_eq!(offending("Permission denied"), None);
+    }
+
+    #[test]
+    fn the_host_a_failed_key_check_names_is_read_from_ssh_s_words() {
+        assert_eq!(
+            named_host("No ED25519 host key is known for jump.example and you have requested strict checking.")
+                .as_deref(),
+            Some("jump.example")
+        );
+        assert_eq!(
+            named_host("Host key for [jump.example]:2222 has changed and you have requested strict checking.")
+                .as_deref(),
+            Some("jump.example")
+        );
+        assert_eq!(named_host("Permission denied"), None);
     }
 }

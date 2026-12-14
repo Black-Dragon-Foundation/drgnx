@@ -5911,7 +5911,12 @@ then gives the keys to pin, or a typed refusal:
 - `NotConfirmed`: a `pin` fingerprint does not match a presented key.
 - `Differs`: the user's `known_hosts` has another key; both fingerprints are in the reason.
 
-A pinned key that changes later gives `LinkError::PinChanged {old, new}`; nothing pins again by itself. The wire carries
+A pinned key that changes later gives `LinkError::PinChanged {old, new}`; nothing pins again by itself. `Queue::dial`
+puts the runner in `needs login` with a card that names both fingerprints and the commands (`runner remove NAME --yes`,
+then `runner add HOST --trust T --pin NEW`), so a job never fails with it in a log. For a pinned runner ssh files its own
+key under the `HostKeyAlias`, so a key failure that names another host is a jump host's (`LinkError::JumpHostKey`): the
+card says `ssh JUMP true`, and nothing of the runner is called changed (`link_error_named` and `for_runner`). A runner
+with no pin has no alias, so ssh's name for it may be its `HostName` and a jump host cannot be told from it there. The wire carries
 `pin` (fingerprints `SHA256:` + 43 characters) on `runners/add` and `runners/probe-host`, and `Probed.host_key`
 (`known`, `unconfirmed`, `pinned`) with `Probed.host_keys`. Conformance:
 `test/conformance/runners/runner-pin-is-a-sha256-fingerprint`. The fleet row `a_runner_behind_a_jump_host_…`

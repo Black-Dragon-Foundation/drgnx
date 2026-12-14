@@ -21,6 +21,7 @@ mod never_hold;
 mod old_protocol;
 mod owner_end;
 mod owner_tests;
+mod pin_card;
 mod probe_hold;
 mod pure;
 mod retention;

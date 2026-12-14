@@ -66,6 +66,16 @@ pub enum LinkError {
         old: Vec<String>,
         new: Option<String>,
     },
+    /// The key of a jump host on the way to a pinned runner is unknown or changed (CHANGED). Its own `known_hosts` is the
+    /// user's, so the user checks it with `ssh HOST true`; nothing of the runner is pinned or changed.
+    JumpHostKey { host: String, changed: bool },
+    /// A host key check failed for HOST, which ssh named: the runner or a jump host. [`for_runner`] knows which and
+    /// turns it into another variant; it never leaves [`open_link`].
+    KeyOf {
+        host: String,
+        changed: bool,
+        new: Option<String>,
+    },
     /// Refused for a reason that a redial won't change, in ssh's or our own words.
     Refused(String),
 }
@@ -84,6 +94,16 @@ impl std::fmt::Display for LinkError {
                 "the runner's host key changed: pinned {}, it presents {}; nothing re-pins by itself (remove the runner and add it again with `--pin` of the new fingerprint)",
                 old.join(", "),
                 new.as_deref().unwrap_or("another key")
+            ),
+            LinkError::JumpHostKey { host, changed } => write!(
+                f,
+                "the jump host {host}'s host key is {}, not the runner's; check it yourself with `ssh {host} true`",
+                if *changed { "changed" } else { "unknown" }
+            ),
+            LinkError::KeyOf { host, changed, .. } => write!(
+                f,
+                "the host key of {host} is {}",
+                if *changed { "changed" } else { "unknown" }
             ),
             LinkError::Refused(why) => write!(f, "refused: {why}"),
         }
@@ -172,10 +192,43 @@ pub fn link_error(stderr: &str) -> LinkError {
     }
 }
 
+/// [`link_error`] for a connect that may run over a jump host: a key failure that names its host is a
+/// [`LinkError::KeyOf`], so [`for_runner`] can tell the runner's key from a jump host's.
+fn link_error_named(stderr: &str) -> LinkError {
+    match (link_error(stderr), super::hostkey::named_host(stderr)) {
+        (LinkError::HostKeyChanged(new), Some(host)) => LinkError::KeyOf {
+            host,
+            changed: true,
+            new,
+        },
+        (LinkError::NeedsLogin(Login::UnknownHostKey), Some(host)) => LinkError::KeyOf {
+            host,
+            changed: false,
+            new: None,
+        },
+        (e, _) => e,
+    }
+}
+
 /// E as it applies to R. A cloud machine has no login a terminal could do: its host keys are pinned from its console,
 /// so a key ssh doesn't know is a changed one, never accepted, and any other login ssh asks for is a refusal.
 pub fn for_runner(r: &RunnerCfg, e: LinkError) -> LinkError {
     match (&r.cloud, e) {
+        // a pinned SSH runner's own key is filed under its alias, so a key failure that names another host is a hop
+        // before it (a jump host), whose key is the user's own business
+        (None, LinkError::KeyOf { host, changed, .. })
+            if !r.pinned.is_empty() && host != super::ssh_config::alias(&r.name) =>
+        {
+            LinkError::JumpHostKey { host, changed }
+        }
+        (_, LinkError::KeyOf { changed, new, .. }) => for_runner(
+            r,
+            if changed {
+                LinkError::HostKeyChanged(new)
+            } else {
+                LinkError::NeedsLogin(Login::UnknownHostKey)
+            },
+        ),
         (Some(_), LinkError::NeedsLogin(Login::UnknownHostKey | Login::HostKeyChanged)) => {
             LinkError::HostKeyChanged(None)
         }
@@ -718,7 +771,7 @@ mod openssh_impl {
             return Ok(start.elapsed());
         }
         let stderr = String::from_utf8_lossy(&out.stderr);
-        Err(match link_error(&stderr) {
+        Err(match link_error_named(&stderr) {
             // a failed `true` that ssh says nothing about is the runner's shell refusing us
             LinkError::Refused(s) if s.is_empty() => {
                 LinkError::Refused(format!("`true` exited with {}", out.status))
@@ -761,7 +814,7 @@ mod openssh_impl {
     /// connection is a lost link.
     fn from_ssh(e: openssh::Error) -> LinkError {
         match e {
-            openssh::Error::Connect(io) => link_error(&io.to_string()),
+            openssh::Error::Connect(io) => link_error_named(&io.to_string()),
             openssh::Error::Disconnected
             | openssh::Error::RemoteProcessTerminated
             | openssh::Error::SshMux(_)
@@ -1286,6 +1339,45 @@ mod tests {
             for_runner(&plain, link_error(&stderr)),
             LinkError::HostKeyChanged(Some(new.to_string()))
         );
+    }
+
+    // [D] pure: a key failure that names a jump host is the jump host's, never the runner's, and no pin is called changed
+    #[test]
+    fn a_jump_hosts_key_failure_names_the_jump_host_and_not_the_runner() {
+        use crate::runners::cloud::ca::pin::HostKey;
+        let mut blob = 11u32.to_be_bytes().to_vec();
+        blob.extend_from_slice(b"ssh-ed25519");
+        blob.extend_from_slice(&[9; 32]);
+        let mut pinned = crate::runners::tests::ssh_runner("desktop", "desktop");
+        pinned.pinned = vec![HostKey {
+            algo: "ssh-ed25519".into(),
+            blob,
+        }];
+        let jump_unknown = "No ED25519 host key is known for jump.example and you have requested strict checking.\n\
+                            Host key verification failed.\n";
+        let jump_changed = "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\n\
+                            Host key for jump.example has changed and you have requested strict checking.\n";
+        for (text, changed) in [(jump_unknown, false), (jump_changed, true)] {
+            let e = for_runner(&pinned, link_error_named(text));
+            assert_eq!(
+                e,
+                LinkError::JumpHostKey {
+                    host: "jump.example".into(),
+                    changed
+                },
+                "{text}"
+            );
+            assert!(e.to_string().contains("jump host jump.example"), "{e}");
+        }
+        // the runner's own key (filed under its alias) is still the pin's
+        let own = format!(
+            "Host key for {} has changed and you have requested strict checking.\n",
+            crate::runners::ssh_config::alias("desktop")
+        );
+        assert!(matches!(
+            for_runner(&pinned, link_error_named(&own)),
+            LinkError::PinChanged { .. }
+        ));
     }
 
     // [D] pure
