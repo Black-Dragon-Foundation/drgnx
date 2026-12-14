@@ -17,6 +17,9 @@ fn ready_battery(q: &Queue, name: &str, on_battery: bool, now: u64) {
         images: vec![],
         on_battery,
         sampled_ms: 0,
+        ours_mib: 0,
+        others_mib: 0,
+        frozen: vec![],
     };
     frame(q, name, f, now);
 }

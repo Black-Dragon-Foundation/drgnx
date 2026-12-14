@@ -43746,6 +43746,37 @@
             ],
             "type": "object"
           },
+          "MemLoad": {
+            "additionalProperties": false,
+            "description": "A runner's memory load as its ladder reads it (MiB), and the jobs it froze because other programs use the memory.",
+            "properties": {
+              "frozen": {
+                "default": [],
+                "description": "The jobs the ladder froze for that load.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "others_mib": {
+                "description": "What the rest of the machine uses.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ours_mib": {
+                "description": "What our jobs use (their used memory, never their page cache).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ours_mib",
+              "others_mib"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -44130,6 +44161,17 @@
             ],
             "default": null,
             "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
+          },
+          "load": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MemLoad"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What its ladder read at its last report: how much memory our jobs use there and how much the rest of the machine\nuses, and the jobs it froze for other programs' load. Absent until the runner has reported."
           },
           "mem_mib": {
             "format": "uint64",
@@ -44458,6 +44500,37 @@
             ],
             "type": "object"
           },
+          "MemLoad": {
+            "additionalProperties": false,
+            "description": "A runner's memory load as its ladder reads it (MiB), and the jobs it froze because other programs use the memory.",
+            "properties": {
+              "frozen": {
+                "default": [],
+                "description": "The jobs the ladder froze for that load.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "others_mib": {
+                "description": "What the rest of the machine uses.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ours_mib": {
+                "description": "What our jobs use (their used memory, never their page cache).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ours_mib",
+              "others_mib"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -44842,6 +44915,17 @@
             ],
             "default": null,
             "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
+          },
+          "load": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MemLoad"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What its ladder read at its last report: how much memory our jobs use there and how much the rest of the machine\nuses, and the jobs it froze for other programs' load. Absent until the runner has reported."
           },
           "mem_mib": {
             "format": "uint64",
@@ -45037,6 +45121,37 @@
             ],
             "type": "object"
           },
+          "MemLoad": {
+            "additionalProperties": false,
+            "description": "A runner's memory load as its ladder reads it (MiB), and the jobs it froze because other programs use the memory.",
+            "properties": {
+              "frozen": {
+                "default": [],
+                "description": "The jobs the ladder froze for that load.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "others_mib": {
+                "description": "What the rest of the machine uses.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ours_mib": {
+                "description": "What our jobs use (their used memory, never their page cache).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ours_mib",
+              "others_mib"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -45421,6 +45536,17 @@
             ],
             "default": null,
             "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
+          },
+          "load": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MemLoad"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What its ladder read at its last report: how much memory our jobs use there and how much the rest of the machine\nuses, and the jobs it froze for other programs' load. Absent until the runner has reported."
           },
           "mem_mib": {
             "format": "uint64",
@@ -46266,6 +46392,37 @@
             ],
             "type": "object"
           },
+          "MemLoad": {
+            "additionalProperties": false,
+            "description": "A runner's memory load as its ladder reads it (MiB), and the jobs it froze because other programs use the memory.",
+            "properties": {
+              "frozen": {
+                "default": [],
+                "description": "The jobs the ladder froze for that load.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "others_mib": {
+                "description": "What the rest of the machine uses.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ours_mib": {
+                "description": "What our jobs use (their used memory, never their page cache).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ours_mib",
+              "others_mib"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -46650,6 +46807,17 @@
             ],
             "default": null,
             "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
+          },
+          "load": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MemLoad"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What its ladder read at its last report: how much memory our jobs use there and how much the rest of the machine\nuses, and the jobs it froze for other programs' load. Absent until the runner has reported."
           },
           "mem_mib": {
             "format": "uint64",
@@ -47049,6 +47217,37 @@
             ],
             "type": "object"
           },
+          "MemLoad": {
+            "additionalProperties": false,
+            "description": "A runner's memory load as its ladder reads it (MiB), and the jobs it froze because other programs use the memory.",
+            "properties": {
+              "frozen": {
+                "default": [],
+                "description": "The jobs the ladder froze for that load.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "others_mib": {
+                "description": "What the rest of the machine uses.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ours_mib": {
+                "description": "What our jobs use (their used memory, never their page cache).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ours_mib",
+              "others_mib"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -47127,6 +47326,17 @@
                 ],
                 "default": null,
                 "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
+              },
+              "load": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MemLoad"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What its ladder read at its last report: how much memory our jobs use there and how much the rest of the machine\nuses, and the jobs it froze for other programs' load. Absent until the runner has reported."
               },
               "mem_mib": {
                 "format": "uint64",
@@ -48117,6 +48327,37 @@
             ],
             "type": "object"
           },
+          "MemLoad": {
+            "additionalProperties": false,
+            "description": "A runner's memory load as its ladder reads it (MiB), and the jobs it froze because other programs use the memory.",
+            "properties": {
+              "frozen": {
+                "default": [],
+                "description": "The jobs the ladder froze for that load.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "others_mib": {
+                "description": "What the rest of the machine uses.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ours_mib": {
+                "description": "What our jobs use (their used memory, never their page cache).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ours_mib",
+              "others_mib"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -48501,6 +48742,17 @@
             ],
             "default": null,
             "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
+          },
+          "load": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MemLoad"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What its ladder read at its last report: how much memory our jobs use there and how much the rest of the machine\nuses, and the jobs it froze for other programs' load. Absent until the runner has reported."
           },
           "mem_mib": {
             "format": "uint64",
@@ -49044,6 +49296,37 @@
             ],
             "type": "object"
           },
+          "MemLoad": {
+            "additionalProperties": false,
+            "description": "A runner's memory load as its ladder reads it (MiB), and the jobs it froze because other programs use the memory.",
+            "properties": {
+              "frozen": {
+                "default": [],
+                "description": "The jobs the ladder froze for that load.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "others_mib": {
+                "description": "What the rest of the machine uses.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ours_mib": {
+                "description": "What our jobs use (their used memory, never their page cache).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ours_mib",
+              "others_mib"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -49428,6 +49711,17 @@
             ],
             "default": null,
             "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
+          },
+          "load": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MemLoad"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What its ladder read at its last report: how much memory our jobs use there and how much the rest of the machine\nuses, and the jobs it froze for other programs' load. Absent until the runner has reported."
           },
           "mem_mib": {
             "format": "uint64",
@@ -49623,6 +49917,37 @@
             ],
             "type": "object"
           },
+          "MemLoad": {
+            "additionalProperties": false,
+            "description": "A runner's memory load as its ladder reads it (MiB), and the jobs it froze because other programs use the memory.",
+            "properties": {
+              "frozen": {
+                "default": [],
+                "description": "The jobs the ladder froze for that load.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "others_mib": {
+                "description": "What the rest of the machine uses.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ours_mib": {
+                "description": "What our jobs use (their used memory, never their page cache).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ours_mib",
+              "others_mib"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -50007,6 +50332,17 @@
             ],
             "default": null,
             "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
+          },
+          "load": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MemLoad"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What its ladder read at its last report: how much memory our jobs use there and how much the rest of the machine\nuses, and the jobs it froze for other programs' load. Absent until the runner has reported."
           },
           "mem_mib": {
             "format": "uint64",

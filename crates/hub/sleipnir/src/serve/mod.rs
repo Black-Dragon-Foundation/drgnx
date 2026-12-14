@@ -1195,6 +1195,9 @@ impl<W: Write + 'static> Serve<W> {
                     images: vec![],
                     on_battery: false,
                     sampled_ms,
+                    ours_mib: 0,
+                    others_mib: 0,
+                    frozen: vec![],
                 });
             }
         };
@@ -1207,6 +1210,8 @@ impl<W: Write + 'static> Serve<W> {
             .map(|l| l.meta.r.clone())
             .collect();
         self.ladder(b2, &m, s.pressure);
+        let (ours_mib, others_mib) = forseti::ladder::split_load(&m);
+        let frozen = self.frozen_for_load(b2);
         self.grow(s.candidates, &m.running);
         self.jobserver_tick(&m, &b);
         self.weigh(&m.running, &s.units);
@@ -1224,6 +1229,9 @@ impl<W: Write + 'static> Serve<W> {
             images,
             on_battery: !m.on_ac,
             sampled_ms,
+            ours_mib,
+            others_mib,
+            frozen,
         }) == Next::Stop
         {
             return Next::Stop;
@@ -1244,7 +1252,10 @@ impl<W: Write + 'static> Serve<W> {
     /// Lets job ID go on after a pause.
     fn unpause(&mut self, b: &saman::Blocking, id: &str) {
         match self.platform.unpause(b, id) {
-            Ok(()) => self.mark(id, "resumed", ""),
+            Ok(()) => {
+                self.unfreeze_mark(b, id);
+                self.mark(id, "resumed", "")
+            }
             Err(e) => annall::eline!("sleipnir serve: {e}"),
         }
     }
@@ -1275,6 +1286,29 @@ impl<W: Write + 'static> Serve<W> {
         }
     }
 
+    /// A job let go on is no longer frozen for another program's load: its mark ([`jobexec::FROZEN_FOR_LOAD`]) goes, so a
+    /// later end of its time box is a `timeout` again.
+    fn unfreeze_mark(&self, b: &saman::Blocking, id: &str) {
+        if let Some(l) = self.live.values().find(|l| l.meta.r.job == id) {
+            let mark = l.dir.join(jobexec::FROZEN_FOR_LOAD);
+            if eitri::fs::present(b, &mark) {
+                note("frozen mark", eitri::fs::remove_file(b, &mark));
+            }
+        }
+    }
+
+    /// The attempts the ladder froze for other programs' load and holds frozen now: paused, and marked so.
+    fn frozen_for_load(&self, b: &saman::Blocking) -> Vec<JobRef> {
+        self.live
+            .values()
+            .filter(|l| {
+                self.paused.contains(&l.meta.r.job)
+                    && eitri::fs::present(b, l.dir.join(jobexec::FROZEN_FOR_LOAD))
+            })
+            .map(|l| l.meta.r.clone())
+            .collect()
+    }
+
     /// Lets job ID go on after a pause, on the control class (the ladder's resume).
     fn unpause_call(&mut self, id: &str) {
         let (platform, job) = (self.platform.clone(), id.to_string());
@@ -1285,9 +1319,12 @@ impl<W: Write + 'static> Serve<W> {
             move |b| platform.unpause(b, &job),
             {
                 let id = id.to_string();
-                move |s, _b, done| {
+                move |s, b, done| {
                     match done.and_then(|u| u) {
-                        Ok(()) => s.mark(&id, "resumed", ""),
+                        Ok(()) => {
+                            s.unfreeze_mark(b, &id);
+                            s.mark(&id, "resumed", "")
+                        }
                         Err(e) => annall::eline!("sleipnir serve: {e}"),
                     }
                     Next::Go

@@ -245,6 +245,8 @@ pub const REFUSED: &str = "refused";
 pub const WAITED: &str = "refused: waits";
 /// The reason a requeue for the user's move carries.
 pub const MOVED: &str = "moved by you";
+/// The reason a requeue for a job frozen for other programs' load, which another runner has room for, carries.
+pub const MOVED_FROZEN: &str = "moved: frozen on its runner for another program's load";
 /// Why a job a whole-machine run's drain evicted goes back to the queue (design §5.6).
 pub const EVICTED: &str = "evicted for a whole-machine run";
 

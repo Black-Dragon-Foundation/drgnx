@@ -87,6 +87,82 @@ pub enum LadderWhy {
     AboveReserve { over_mib: u64 },
     /// An eviction by priority, growth or age; it frees `frees_mib`.
     Order { frees_mib: u64 },
+    /// Another program's memory is short, and no job of ours is above its reservation: the job is frozen, never evicted.
+    /// The numbers are the machine's now: what it has available, the floor it keeps, what our jobs use and what the rest
+    /// of the machine uses.
+    ExternalLoad {
+        available_mib: u64,
+        floor_mib: u64,
+        ours_mib: u64,
+        others_mib: u64,
+    },
+}
+
+/// The signal that set a step's level, with the numbers it read, so the log, `jobs why` and the `evicted` event name
+/// the cause and never the level alone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CauseDetail {
+    pub signal: Signal,
+    /// `MemAvailable`, MiB.
+    pub available_mib: u64,
+    /// The memory the machine keeps (the floor, and a workstation's reserve for the user), MiB.
+    pub floor_mib: u64,
+    /// How fast `MemAvailable` fell over the last 3 s, MiB per second.
+    pub fall_mib_s: f64,
+    /// The wait after a step for this signal, seconds.
+    pub settle_s: u64,
+    /// The memory PSI reading the signal read, percent (`some` for the system, `full` for our slice).
+    pub psi: f64,
+}
+
+impl CauseDetail {
+    /// The cause as one line: the signal and its numbers.
+    pub fn text(&self) -> String {
+        format!(
+            "{} (available {} MiB, floor {} MiB, fall {:.0} MiB/s, memory pressure {:.1} %, settle {} s)",
+            self.signal.name(),
+            self.available_mib,
+            self.floor_mib,
+            self.fall_mib_s,
+            self.psi,
+            self.settle_s
+        )
+    }
+}
+
+/// What our jobs use, and what the rest of the machine uses, MiB: `(ours, others)`. Ours is the sum of the running
+/// jobs' used memory (never the page cache); the others' is the machine's total less what is available less ours.
+pub fn split_load(m: &MachineState) -> (u64, u64) {
+    let ours: u64 = m.running.iter().map(|j| j.current_mib).sum();
+    let others = m
+        .mem_total_mib
+        .saturating_sub(m.mem_available_mib)
+        .saturating_sub(ours);
+    (ours, others)
+}
+
+/// A job a ladder froze for another program's load, and the memory it needs to run: its reservation, MiB.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frozen {
+    pub job: JobId,
+    pub reserve_mib: u64,
+}
+
+/// Where each frozen job may go on: the first of RUNNERS (name, memory free for jobs, MiB) that has room for its
+/// reservation, in the order given; a runner's room is taken by the jobs sent to it. A job no runner has room for stays.
+pub fn moves(frozen: &[Frozen], runners: &[(String, u64)]) -> Vec<(JobId, String)> {
+    let mut room: Vec<(&str, u64)> = runners
+        .iter()
+        .map(|(n, free)| (n.as_str(), *free))
+        .collect();
+    let mut out = vec![];
+    for f in frozen {
+        if let Some(r) = room.iter_mut().find(|(_, free)| *free >= f.reserve_mib) {
+            r.1 -= f.reserve_mib;
+            out.push((f.job.clone(), r.0.to_string()));
+        }
+    }
+    out
 }
 
 /// What one tick decides.
@@ -100,6 +176,8 @@ pub struct StepOut {
     pub shrink_pool: bool,
     /// At most one step: the action and its reason.
     pub act: Option<(Action, LadderWhy)>,
+    /// The signal that set the level, with the numbers it read; none at normal.
+    pub detail: Option<CauseDetail>,
 }
 
 /// The inputs of a tick.
@@ -114,6 +192,10 @@ pub struct LadderIn<'a> {
 
 /// The memory above the floor (`base`) under which the machine is short: where `MemAvailable` itself turns tight.
 pub const TIGHT_HEADROOM_MIB: u64 = 2048;
+
+/// The memory above the floor under which a fall of the available memory counts as a fall: twice the tight headroom.
+/// Above it the machine has room for the fall, and only memory pressure confirms it.
+pub const FALL_HEADROOM_MIB: u64 = 2 * TIGHT_HEADROOM_MIB;
 
 /// A trigger's reading in WINDOW.
 fn reading(p: &Psi3, w: Window) -> f64 {
@@ -146,7 +228,14 @@ fn asked(sig: Signal, i: &LadderIn, workstation: bool, base: u64) -> Level {
         }
         Signal::MemFall => {
             let ahead = (i.signals.fall_mib_s.max(0.0) * i.s.settle_s as f64) as u64;
-            if i.signals.fall_mib_s > 0.0 && avail.saturating_sub(ahead) <= base {
+            // a projection alone is no fact: the fall counts when the memory is short already, or the machine stalls on
+            // memory (the system's `some` over its admission bar). 24 GB available with a fast fall asks no danger.
+            let short = avail < base + FALL_HEADROOM_MIB;
+            let stalled = i.m.psi.mem_some10.max(i.signals.some.avg10) > i.limits.psi.mem_some10;
+            if i.signals.fall_mib_s > 0.0
+                && avail.saturating_sub(ahead) <= base
+                && (short || stalled)
+            {
                 Level::Danger
             } else {
                 Level::Normal
@@ -276,6 +365,22 @@ pub fn step(state: &Ladder, i: &LadderIn) -> (Ladder, StepOut) {
         stop_admitting: level >= Level::Tight && short,
         shrink_pool: level >= Level::Pressure,
         act: None,
+        detail: cause.map(|signal| CauseDetail {
+            signal,
+            available_mib: i.m.mem_available_mib,
+            floor_mib: base,
+            fall_mib_s: i.signals.fall_mib_s,
+            settle_s: settle_for(cause, i, workstation),
+            psi: match signal {
+                Signal::PsiFull => i.signals.full.avg10,
+                Signal::AppPsi => i
+                    .signals
+                    .app_some
+                    .map_or(0.0, |p| p.avg10)
+                    .max(i.m.psi.app_mem_some10.unwrap_or(0.0)),
+                _ => i.signals.some.avg10.max(i.m.psi.mem_some10),
+            },
+        }),
     };
     if !acts {
         return (next, out);
@@ -318,7 +423,40 @@ pub fn step(state: &Ladder, i: &LadderIn) -> (Ladder, StepOut) {
     let deficit = (base + 1024)
         .saturating_sub(i.m.mem_available_mib)
         .max(1024);
-    if let Some(id) = victim(i.jobs, deficit, i.s, now) {
+    // others' load never evicts or kills a job within its reservation (design §5.5), on a dedicated machine and on a
+    // workstation alike (the user, 2026-12-14: on a desktop the user uses, our jobs give way): only a job above its
+    // reservation is a victim. With none above it, the memory is short for another program's sake: the largest job is
+    // frozen (it stays, and its time box keeps running) and the machine says whose load it is. The kernel's OOM, with
+    // our jobs as its first choice, is the last resort.
+    let above: Vec<LadderJob> = i
+        .jobs
+        .iter()
+        .filter(|j| j.job.current_mib > j.job.reserve_mib)
+        .cloned()
+        .collect();
+    if above.is_empty() {
+        let frozen = i.jobs.iter().filter(|j| !j.paused).max_by(|a, b| {
+            a.job
+                .current_mib
+                .cmp(&b.job.current_mib)
+                .then(b.job.id.cmp(&a.job.id))
+        });
+        if let Some(j) = frozen {
+            let (ours_mib, others_mib) = split_load(i.m);
+            next.settling = Some((Step::Pause, now, wait));
+            out.act = Some((
+                Action::Pause(j.job.id.clone()),
+                LadderWhy::ExternalLoad {
+                    available_mib: i.m.mem_available_mib,
+                    floor_mib: base,
+                    ours_mib,
+                    others_mib,
+                },
+            ));
+        }
+        return (next, out);
+    }
+    if let Some(id) = victim(&above, deficit, i.s, now) {
         let j = i.jobs.iter().find(|j| j.job.id == id);
         let over = j.map_or(0, |j| j.job.current_mib.saturating_sub(j.job.reserve_mib));
         let frees = j.map_or(0, |j| j.job.current_mib);
@@ -366,6 +504,9 @@ pub fn victim(jobs: &[LadderJob], deficit_mib: u64, s: &SizingSettings, now: u64
         })
         .map(|j| j.job.id.clone())
 }
+
+#[cfg(test)]
+mod load_tests;
 
 #[cfg(test)]
 mod tests {

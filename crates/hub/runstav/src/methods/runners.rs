@@ -366,6 +366,23 @@ pub struct Runner {
     /// How its link is now: always written, `null` until the hub heard the runner and read its clock.
     #[serde(default)]
     pub link: Option<LinkHealth>,
+    /// What its ladder read at its last report: how much memory our jobs use there and how much the rest of the machine
+    /// uses, and the jobs it froze for other programs' load. Absent until the runner has reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<MemLoad>,
+}
+
+/// A runner's memory load as its ladder reads it (MiB), and the jobs it froze because other programs use the memory.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemLoad {
+    /// What our jobs use (their used memory, never their page cache).
+    pub ours_mib: u64,
+    /// What the rest of the machine uses.
+    pub others_mib: u64,
+    /// The jobs the ladder froze for that load.
+    #[serde(default)]
+    pub frozen: Vec<String>,
 }
 
 /// A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the

@@ -1264,8 +1264,12 @@ mod tests {
         let mut m = laptop(1000);
         let mut old = running("old");
         old.started = 10;
+        // both use more than they reserved: only such a job is stopped, never one within its reservation (the user's
+        // ruling, 2026-12-14)
+        old.current_mib = 2000;
         let mut new = running("new");
         new.started = 20;
+        new.current_mib = 2000;
         m.running = vec![old, new];
         let s = forseti::SizingSettings::default();
         let at =

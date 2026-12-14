@@ -318,9 +318,11 @@ containers sit beside it in the job slice at 1000.
   macOS CI.
 
 - **Why 900 and not 1000.** The job slice holds the service and the containers side by side, and systemd has no slice
-  property for `memory.oom.group`, so the job is not one OOM group. At equal scores the kernel picks by size, and it
-  has killed job-exec first, which then never writes a verdict. At 900 job-exec is still above every process of the
-  user's, and a container goes first.
+  property for `memory.oom.group`. At equal scores the kernel picks by size, and it has killed job-exec first, which
+  then never writes a verdict. At 900 job-exec is still above every process of the user's, and a container goes first.
+  The job slice is one OOM group all the same: `slices::start_whole_kill` starts the slice and writes
+  `memory.oom.group` into its cgroup (a failure is told and the job starts), so when the kernel's OOM acts in the
+  slice it ends the whole job, never one process of it, and never a program of the user's.
 - **An OOM takes the whole job.** job-exec watches the job slice's `memory.events`; when `oom_kill` (or
   `oom_group_kill`) grows, it writes the verdict `oom` and then stops the whole job slice, with the job's other
   containers and itself in it. The timeout does the same with `timeout`. conmon goes with the slice, so podman's
@@ -1547,7 +1549,21 @@ on its own cap no longer stops a machine with 25 GB available (proof run 10j2). 
 `danger` the scheduler holding the most memory (`forseti::ladder_acts`: every scheduler, ours included, counted by
 Σ `max(reserve, current)`) evicts (dedicated) or kills our newest (workstation), writing `evicted` or `infra: killed` before it kills the container. On a dedicated
 runner it pauses the lowest-priority long builds at `pressure` and lets them go on below it; a paused or evicted job
-is marked `disturbed` first. After the ladder, `ready` grows the jobs near their caps and sets the CPU weights (live
+is marked `disturbed` first.
+
+**Other programs' load** (job-sizing design §5.5). `forseti::ladder::step` evicts (on a workstation, kills) a job only when
+it is above its reservation; with none above, the memory is short for another program's sake, and it freezes the job that uses most
+(`Action::Pause`, `podman pause`, the cgroup freezer) with the reason `LadderWhy::ExternalLoad`. The runner marks the
+attempt (`frozen-for-load`, `jobexec::frozen_for_load`): its time box keeps running, and if the box ends while it is
+frozen, `judge_run` ends it `infra: external-load`, never `timeout` (the mark goes when the job is let go on,
+`Serve::unfreeze_mark`). Each job slice has `MemoryLow` equal to its reservation (`slices::job_props`; the root and work
+slices have `MemoryLow=infinity`, in `ensure_tree`). A fall of `MemAvailable` asks danger only when the memory is short
+or the system's memory `some` is over its bar. Every `ready` carries `ours_mib`, `others_mib` (`forseti::ladder::split_load`)
+and `frozen` (the attempts frozen for the load); the hub shows them as `load` in `runners/list`, and moves a frozen job
+to another runner that has room when that runner's `ready` arrives (`queue::frozen::move_frozen`, one
+cancel and a requeue pinned to it).
+
+After the ladder, `ready` grows the jobs near their caps and sets the CPU weights (live
 resizing, above).
 
 **The cleanup**, at start, at every job end, at every `done` and every ten minutes (`CLEANUP_EVERY`), removes only what is this hub's

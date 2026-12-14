@@ -26,7 +26,8 @@ pub struct Basis {
     pub has_jobs: bool,
     /// After an `oom` at this `{jobs}` with no pass since.
     pub oom_jobs: Option<u32>,
-    /// The evictions of this job so far (`jobs why` shows them; the hub ends the job at `evict-max`).
+    /// The evictions of this job so far (`jobs why` shows them). At `evict-max` the next attempt is a probe: it reserves
+    /// its whole cap and waits for that room.
     pub evictions: u32,
     /// The machine's settings, as the hub resolved them.
     pub settings: SizingSettings,
@@ -156,11 +157,21 @@ pub fn size_for(
         Some(b) => (b.settings.clone(), b.estimate.clone()),
         None => fallback,
     };
+    // after `evict-max` evictions the next attempt is a probe (design §5.5): the whole cap, reserved, so no other
+    // program's load can leave the job above its reservation; it waits for that room. The estimate is not trusted here.
+    let probe = basis.is_some_and(|b| b.evictions >= b.settings.evict_max);
+    let estimate = if probe {
+        Estimate::Unknown {
+            why: crate::estimate::UnknownWhy::NoRows,
+        }
+    } else {
+        estimate
+    };
     let ctx = SizeCtx {
         key: key.to_string(),
         mem: spec.mem_mib,
         cores: spec.cores,
-        heavy: spec.heavy(),
+        heavy: probe || spec.heavy(),
         unit_mib: basis.and_then(|b| b.unit_mib),
         has_jobs: basis.is_some_and(|b| b.has_jobs),
         budget_mem_mib: budget.mem_mib,

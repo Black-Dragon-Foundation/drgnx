@@ -29,6 +29,8 @@ pub struct Calls {
     pub launched: Vec<(String, PathBuf)>,
     /// The attempts killed.
     pub killed: Vec<String>,
+    /// The memory every running attempt uses, MiB, as the fake reads it (none: 10).
+    pub used_mib: Option<u64>,
     /// The jobs the ladder paused and let go on, in order.
     pub paused: Vec<String>,
     /// The jobs the ladder let go on.
@@ -273,7 +275,7 @@ impl Platform for Fake {
         Ok(7)
     }
     fn current_mib(&self, _b: &saman::Blocking, _job: &str) -> Option<u64> {
-        Some(10)
+        Some(saman::lock(&self.calls).used_mib.unwrap_or(10))
     }
     fn list_units(
         &self,

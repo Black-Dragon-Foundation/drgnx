@@ -337,6 +337,20 @@ each admission).
 every interleaving of two schedulers' admissions under the lock) check that what both reserve stays within one
 machine's budget; `a_job_is_evicted_at_most_once` checks the eviction limit over repeated rounds.
 
+## The ladder and other programs' load (`ladder`)
+
+`ladder::step` is one tick of the memory ladder (pure). Three rules came from the proof runs of 2026-12-14, where the ladder
+evicted a build twice with 24 GB available:
+- A fall of `MemAvailable` (`Signal::MemFall`) asks danger only when the memory is short (under the floor plus
+  `FALL_HEADROOM_MIB`) or the system's memory `some` is over its bar.
+- On a dedicated machine and on a workstation only a job above its reservation is a victim (an eviction, on a
+  workstation a kill). With none above, the step is `Action::Pause` of the
+  job that uses most, for `LadderWhy::ExternalLoad {available_mib, floor_mib, ours_mib, others_mib}`.
+  `split_load(m)` gives ours (the running jobs' used memory) and the others' (total less available less ours).
+- `StepOut.detail` is a `CauseDetail`: the signal with the numbers it read. `why::ladder_line` shows its `text()`.
+`moves(frozen, runners)` is the hub's rule for a job frozen for the load: the first runner with room for its reservation,
+each runner's room taken by the jobs sent to it. `grant::size_for` makes the attempt after `evict-max` evictions a probe.
+
 ## Memory safety (`safety`)
 
 The pure half of jobq §5.5's four layers; the shell writes the top slice's `MemoryHigh` and `MemoryMax` every 2 s
