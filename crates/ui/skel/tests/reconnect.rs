@@ -1005,6 +1005,25 @@ mod reconnect {
             .collect()
     }
 
+    /// The targets of descriptors that open and close again while this thread looks, over `looks` listings: the passing
+    /// ones another thread of the process makes (a listing's own directory descriptor and what a listing cannot read,
+    /// `gone`, are not among them). Named in a failure, so the failure says whose they are.
+    fn passing_fds(b: &saman::Blocking, from: u64, looks: usize) -> Vec<String> {
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..looks {
+            for l in fd_lines(b) {
+                let Some((n, to)) = l.split_once(" -> ") else {
+                    continue;
+                };
+                let high = n.parse::<u64>().is_ok_and(|n| n >= from);
+                if high && !to.ends_with("/fd") {
+                    seen.insert(to.to_string());
+                }
+            }
+        }
+        seen.into_iter().collect()
+    }
+
     /// The descriptors of LINES by kind, the numbers and inodes taken out (a new connection has new ones): what must be
     /// the same set at every cycle.
     fn fd_kinds(lines: &[String]) -> Vec<String> {
@@ -1077,7 +1096,10 @@ mod reconnect {
             assert_eq!(
                 fd_kinds(&lines20),
                 fd_kinds(&lines5),
-                "descriptors: at 20 {lines20:#?}, at 5 {lines5:#?}"
+                "descriptors: at 20 {lines20:#?}, at 5 {lines5:#?}, descriptors above number {} that pass \
+                 while this thread looks: {:#?}",
+                lines5.len(),
+                passing_fds(b, lines5.len() as u64, 3000)
             );
             assert_eq!(task20, task5, "threads");
             assert!(
