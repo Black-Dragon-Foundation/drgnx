@@ -91,6 +91,12 @@ const fn hub(name: &'static str, writes: Writes, why: &'static str) -> ToolRow {
     op(name, name, "", HUB, writes, why)
 }
 
+/// A row of one of the manager's nine tools: served by its own name from the `full` tier, and the manager's alone to call
+/// with an effect. An outside manager also needs the setting `agents.outside-manager` (the hub checks it at the call).
+const fn manager_tool(name: &'static str, why: &'static str) -> ToolRow {
+    op(name, name, "", FULL, Writes::Manager, why)
+}
+
 /// A row of the op OP of `code`: a read of the project's index, in every tier. The body is the tool `code` itself.
 const fn code_op(op_name: &'static str, why: &'static str) -> ToolRow {
     op("code", "code", op_name, CORE, Writes::None, why)
@@ -633,50 +639,41 @@ pub const TOOL_TABLE: &[ToolRow] = &[
         Writes::Any,
         "the hub steers a comment to the session that wrote the record",
     ),
-    hub(
+    manager_tool(
         "agent_start",
-        Writes::Manager,
-        "the manager owns hub-run workers by its session",
+        "a bound manager owns hub-run workers (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "agent_message",
-        Writes::Manager,
-        "the manager owns hub-run workers by its session",
+        "a bound manager owns hub-run workers (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "agent_pause",
-        Writes::Manager,
-        "the manager owns hub-run workers by its session",
+        "a bound manager owns hub-run workers (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "agent_stop",
-        Writes::Manager,
-        "the manager owns hub-run workers by its session",
+        "a bound manager owns hub-run workers (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "agent_move",
-        Writes::Manager,
-        "the manager owns hub-run workers by its session",
+        "a bound manager owns hub-run workers (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "report_read",
-        Writes::Manager,
-        "the manager reads its workers' reports",
+        "a bound manager reads its workers' reports (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "transcript_slice",
-        Writes::Manager,
-        "the manager reads its workers' transcripts",
+        "a bound manager reads its workers' transcripts (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "trial_merge",
-        Writes::Manager,
-        "merges go to the manager session's branch",
+        "merges go to the manager's own branch (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "merge",
-        Writes::Manager,
-        "merges go to the manager session's branch",
+        "merges go to the manager's own branch (setting agents.outside-manager)",
     ),
     hub(
         "read_file",

@@ -58,11 +58,15 @@ pub struct MergeArgs {
     pub branch: Bounded<String, 256>,
 }
 
-/// The session calling: only a session the hub runs has a manager's tools.
+/// The caller: a manager session the hub runs, or a bound outside agent (its `ext:` id; the hub checks its binding's
+/// role and the setting `agents.outside-manager` at the call).
 fn session(who: &Identity) -> Result<&str, String> {
     match who {
         Identity::Session { sid, .. } => Ok(sid),
-        _ => Err("only a manager session the hub runs has these tools".into()),
+        _ => who
+            .outside_kind()
+            .and(who.id())
+            .ok_or_else(|| "only a manager has these tools".into()),
     }
 }
 

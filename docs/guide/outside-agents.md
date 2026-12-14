@@ -227,19 +227,36 @@ gets an error that names the op and its tier.
 | `extensions_suggest` | hub | any | its card ends with the suggesting session |
 | `huddle_reply` | hub | any | the hub opens huddles between sessions it runs |
 | `comment_reply` | hub | any | the hub steers a comment to the session that wrote the record |
-| `agent_start` | hub | manager | the manager owns hub-run workers by its session |
-| `agent_message` | hub | manager | the manager owns hub-run workers by its session |
-| `agent_pause` | hub | manager | the manager owns hub-run workers by its session |
-| `agent_stop` | hub | manager | the manager owns hub-run workers by its session |
-| `agent_move` | hub | manager | the manager owns hub-run workers by its session |
-| `report_read` | hub | manager | the manager reads its workers' reports |
-| `transcript_slice` | hub | manager | the manager reads its workers' transcripts |
-| `trial_merge` | hub | manager | merges go to the manager session's branch |
-| `merge` | hub | manager | merges go to the manager session's branch |
+| `agent_start` | full | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
+| `agent_message` | full | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
+| `agent_pause` | full | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
+| `agent_stop` | full | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
+| `agent_move` | full | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
+| `report_read` | full | manager | a bound manager reads its workers' reports (setting agents.outside-manager) |
+| `transcript_slice` | full | manager | a bound manager reads its workers' transcripts (setting agents.outside-manager) |
+| `trial_merge` | full | manager | merges go to the manager's own branch (setting agents.outside-manager) |
+| `merge` | full | manager | merges go to the manager's own branch (setting agents.outside-manager) |
 | `read_file` | hub | - | a pair chat reads through its session's editor port |
 | `edit_file` | hub | any | a pair chat writes through its session's editor port |
 | `write_file` | hub | any | a pair chat writes through its session's editor port |
 <!-- end tool table -->
+
+## An outside manager
+
+An agent you bound as `manager` can start and steer hub-run workers with the manager tools (`agent_start`,
+`agent_message`, `agent_pause`, `agent_stop`, `agent_move`, `report_read`, `transcript_slice`, `trial_merge` and
+`merge`). It is on by default; the setting `agents.outside-manager` (yours only) turns it off, and then each of these
+tools answers: "an outside manager may not start or steer workers: the setting agents.outside-manager is off". An agent
+bound as `worker` or `chat` is refused with the role's reason, whatever the setting.
+
+- The workers belong to the binding, not to the agent's process: a new session of the same agent steers the workers
+  that the old one started. Their merges go to the branch `job/` and the binding id with `:` changed to `-`, never to
+  `main`.
+- `agents.start` is an ask at most for an outside agent: the first `agent_start` makes a card, and the call that follows
+  your answer starts the worker.
+- What the workers spend comes out of the project's budget, not out of a session's.
+- The hub cannot start an outside agent's turn, so there is no wake. What changed since the manager's last look (reports,
+  cards, job ends, task changes) is in the answer of `work op=inbox`, once, when the manager asks.
 
 ## Answering and closing from a terminal
 

@@ -502,6 +502,18 @@ impl Hub for ToolHub {
         })
     }
 
+    /// An outside manager's digest for its inbox (Task 32), made now: what changed since its last look.
+    fn inbox_digest(&self, sid: &str) -> BoxFuture<'_, Option<String>> {
+        let sid = sid.to_owned();
+        Box::pin(async move {
+            if !crate::outside::is_ext(&sid) {
+                return None;
+            }
+            let front = self.front()?;
+            crate::manager::outside_digest(&*front, &sid).await
+        })
+    }
+
     /// A debugger tool (D4): the hub's side checks the matrix's `debug.*` rows and acts.
     fn debug(
         &self,
