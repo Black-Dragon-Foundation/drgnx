@@ -311,6 +311,14 @@ tree = [...] }` to replace those lists, or `deps = false` to turn it off) gets, 
 - when the preset has a `prepare`, the stage's `run` is wrapped so that the preparation runs before it, and the stage
   needs a `run`.
 
+**A stage that writes the preset's lock file** gets a resolving fetch instead. A preset's `[fetch]` table may name
+`lock-files` (cargo: `Cargo.lock`) and `resolve-steps`. A stage whose `writes` has a glob that ends in one of those file
+names (`Cargo.lock`, `**/Cargo.lock`) uses the artifact `deps-PRESET-resolve`, not `deps-PRESET`. For cargo, the plain
+fetch runs `cargo vendor --locked` and fails on a lock that is stale; the resolving fetch runs the same `cargo vendor`
+with no `--locked`, on its own copy of the tree, for the root workspace and each workspace below it, so the stage that
+makes the lock can start. Its key holds the manifests (`**/Cargo.toml`) as well as the locks, so a changed manifest
+makes a new fetch. Every other stage keeps `deps-PRESET` with `--locked`.
+
 A stage with `deps` has no `hosts`: the network belongs to the fetch. `deps` needs a `preset` and a `toolchain`. A preset
 of your own under `.drgnx/presets/` has no `[fetch]` use: the pack is read before the project's presets are known, so
 a `deps` is refused unless the preset is built-in. (It is stricter on purpose: the set of hosts a stage may reach then
