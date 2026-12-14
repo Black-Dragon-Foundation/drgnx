@@ -2441,6 +2441,44 @@ mod tests {
         .unwrap();
     }
 
+    // [D] (item 7, 2026-12-14: the unread-days trim never matched cargo's `debug/` folders, and it read access times, which
+    // the user does not trust) A folder is trimmed by its cap and its drop order, and the units a pass did not use go by
+    // the used-units list. A file that nobody read for days stays: no age of a file decides.
+    #[test]
+    fn a_file_unread_for_days_is_not_trimmed_by_its_age() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 1);
+            let now = epoch_s();
+            let t = TrimDecl {
+                unread_days: 7,
+                dirs: vec!["deps".into()],
+                ..TrimDecl::default()
+            };
+            let k = key(Role::Author, None);
+            let d = decl("target", true, t.clone());
+            let (src, tree) = source(b, &[("a.rs", "1")]);
+            let l = p.borrow(b, &k, &d, src.path(), "w1", &tree).unwrap();
+            write(b, &l.path, "deps/old", "x");
+            set_times(&l.path.join("deps/old"), (now - 30 * DAY) as i64);
+            let (n, path) = (l.n, l.path.clone());
+            p.release(b, l, "w1", &tree).unwrap();
+            let how = TrimPass {
+                b,
+                rule: &t,
+                cap: u64::MAX,
+                unread_days: Some(1),
+                now,
+            };
+            p.trim(b, &k, n, &how).unwrap();
+            assert!(
+                eitri::fs::present(b, path.join("deps/old")),
+                "a file's access time removed it"
+            );
+        })
+        .unwrap();
+    }
+
     /// A rule that removes the units under `debug/deps` and `debug/.fingerprint` that the list `used-units` does not name.
     fn pruning() -> TrimDecl {
         TrimDecl {

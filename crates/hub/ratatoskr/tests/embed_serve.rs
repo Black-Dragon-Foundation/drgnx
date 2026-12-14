@@ -384,16 +384,21 @@ fn token_never_in_logs() {
 #[test]
 fn plain_http_refused_on_a_public_address() {
     saman::block_on_current(async move {
+        // the link is trusted, never the address: only a loopback address is a link the host itself owns. A range that a
+        // VPN or an overlay uses (100.64.0.0/10 and the like) is any network's address space: plain HTTP there is TLS's
+        // job (the certificate's sha256 is pinned), whichever tool carries the packets.
         for (ip, ok) in [
             ("127.0.0.1", true),
+            ("127.1.2.3", true),
             ("::1", true),
-            ("100.94.36.51", true),
-            ("100.64.0.1", true),
-            ("100.127.255.254", true),
-            ("fd7a:115c:a1e0::5", true),
+            ("::ffff:127.0.0.1", true),
+            ("100.64.0.1", false),
+            ("100.127.255.254", false),
+            ("fd7a:115c:a1e0::5", false),
             ("100.128.0.1", false),
             ("100.63.255.255", false),
             ("192.168.1.10", false),
+            ("10.0.0.5", false),
             ("8.8.8.8", false),
             ("0.0.0.0", false),
             ("fd7a:115c:a1e1::5", false),
@@ -418,6 +423,10 @@ fn plain_http_refused_on_a_public_address() {
         .await;
         let err = refused.err().expect("plain on 0.0.0.0 is refused");
         assert!(err.to_string().contains("plain"), "{err}");
+        assert!(
+            !err.to_string().to_lowercase().contains("tailscale"),
+            "the refusal names one tool's network: {err}"
+        );
         assert!(
             !eitri::fs::present_async(&state.path().join("embed-serve/token.sha256")).await,
             "refused before a token"

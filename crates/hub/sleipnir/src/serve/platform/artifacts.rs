@@ -672,13 +672,7 @@ fn image_job(
         id: at.id,
         outputs_dir: &outputs_dir,
     };
-    let specs = [SuiteCache {
-        name: IMAGE_BUILD_CACHE.into(),
-        inside: BUILD_CACHE_INSIDE.into(),
-        sharing: forseti::Sharing::Shared,
-        budget_bytes: None,
-        size_env: None,
-    }];
+    let specs = [image_build_cache()];
     let mounts = cache::mounts_for(&job, &[], &specs);
     let host = &mounts[0].host;
     eitri::fs::create_dir_all(b2, host)
@@ -725,6 +719,18 @@ fn image_job(
 
 /// The name of an image build's package cache (a folder of the runner's cache tree).
 const IMAGE_BUILD_CACHE: &str = "image-build";
+
+/// The image build's package cache as the register holds it. A cache that has a budget is one its owner sized, which the
+/// disk guard takes after every cheaper kind of item (`forseti::disk::plan`): the guard knows no cache by name.
+fn image_build_cache() -> SuiteCache {
+    SuiteCache {
+        name: IMAGE_BUILD_CACHE.into(),
+        inside: BUILD_CACHE_INSIDE.into(),
+        sharing: forseti::Sharing::Shared,
+        budget_bytes: None,
+        size_env: None,
+    }
+}
 
 /// An artifact build ended: PASSED (the job's verdict) commits what it made into the store, else drops it. A key the
 /// store holds already answers [`super::ArtifactEnd::AlreadyPresent`] and leaves the store as it is.
@@ -1240,6 +1246,19 @@ mod tests {
             stats: None,
         }];
         spec
+    }
+
+    /// [D] pure (the user, 2026-12-12: the guard removed the image-build cache under "quota"): the image build's cache
+    /// is registered with a budget, which is what makes the disk guard take it after every cheaper item. The guard names
+    /// no cache.
+    #[test]
+    fn the_image_build_cache_is_registered_with_a_budget() {
+        let c = image_build_cache();
+        assert_eq!(c.name, IMAGE_BUILD_CACHE);
+        assert!(
+            c.budget_bytes.is_some_and(|b| b > 0),
+            "no budget: the guard would treat it as any cache: {c:?}"
+        );
     }
 
     /// [D] tmpfs root (runner disk spec §5.3): a container job's env sets each cache's `size-env` to its budget in MiB.

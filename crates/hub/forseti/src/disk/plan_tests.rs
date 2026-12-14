@@ -37,6 +37,12 @@ fn named(mut x: Entry, name: &str) -> Entry {
     x
 }
 
+/// A cache its owner sized (a declared budget): what costs the most to fill again, whatever the pack calls it.
+fn budgeted(mut x: Entry) -> Entry {
+    x.item.budget_bytes = Some(15 * GB);
+    x
+}
+
 /// A policy on a 100 GB disk: S 2, F_low 8, F_high 12, total 50, reserve 5; shares output 45 %, artifact 20 %,
 /// cache 15 %, image 15 %, work 5 % (22.5, 10, 7.5, 7.5 and 2.5 GB).
 fn pol() -> DiskPolicy {
@@ -277,10 +283,10 @@ fn over_the_quota_what_is_cheap_to_make_again_goes_first() {
     let mut p = pol();
     p.quota = Some(GB);
     let items = [
-        named(
+        budgeted(named(
             e("cache:image-build", ItemKind::Cache, 1000, OLD, 0.1),
             "image-build",
-        ),
+        )),
         e("artifact:gate:p:k", ItemKind::Artifact, 1000, OLD, 0.2),
         e("out1", ItemKind::Output, 1000, OLD, 50.0),
         e("out2", ItemKind::Output, 1000, OLD, 60.0),
@@ -288,6 +294,83 @@ fn over_the_quota_what_is_cheap_to_make_again_goes_first() {
     let got = run(&pass(90, true), &items, &pins(&[], &[], &[]), &p);
     assert_eq!(ids(&got), ["out1", "out2", "artifact:gate:p:k"]);
     assert!(got.iter().all(|x| x.why == Why::Quota), "{got:?}");
+}
+
+/// [D] pure (the user, 2026-12-12: the guard took sccache, 7.3 GB, and the image-build cache and kept 155 GiB of idle
+/// outputs): a cache with a declared budget is a cache its owner sized, and it goes after every other cache and every
+/// image, whatever its name and whatever its value says. The plan knows no cache by name.
+#[test]
+fn a_cache_with_a_budget_goes_last_over_the_quota_whatever_it_is_called() {
+    let mut p = pol();
+    p.quota = Some(GB);
+    let items = [
+        budgeted(named(
+            e("cache:objects", ItemKind::Cache, 1000, OLD, 0.1),
+            "objects",
+        )),
+        named(e("cache:pkgs", ItemKind::Cache, 1000, OLD, 5.0), "pkgs"),
+        e("artifact:gate:p:k", ItemKind::Artifact, 1000, OLD, 0.2),
+        e("out1", ItemKind::Output, 1000, OLD, 50.0),
+    ];
+    let got = run(&pass(90, true), &items, &pins(&[], &[], &[]), &p);
+    assert_eq!(
+        ids(&got),
+        ["out1", "cache:pkgs", "artifact:gate:p:k"],
+        "the budgeted cache stays; it is the last of four"
+    );
+}
+
+/// [D] pure (runner disk guard, step 1): below the stop floor the order is the cost to make again as well: outputs, then
+/// other caches, then the cache with a budget, whatever the value of each says.
+#[test]
+fn below_s_what_is_cheap_to_make_again_goes_first_too() {
+    let items = [
+        budgeted(named(
+            e("cache:objects", ItemKind::Cache, 250, OLD, 0.1),
+            "objects",
+        )),
+        named(e("cache:pkgs", ItemKind::Cache, 250, OLD, 5.0), "pkgs"),
+        e("out1", ItemKind::Output, 250, OLD, 500.0),
+    ];
+    let got = run(&pass(0, true), &items, &pins(&[], &[], &[]), &pol());
+    assert_eq!(ids(&got), ["out1", "cache:pkgs", "cache:objects"]);
+    assert!(got.iter().all(|x| x.step == 1), "{got:?}");
+}
+
+/// [D] pure (runner disk guard, step 3): below `F_low` with the cache class over its share, the cache without a budget
+/// goes before the one with a budget, though the value of the second is lower.
+#[test]
+fn below_f_low_the_budgeted_cache_stays_when_another_one_is_enough() {
+    // the caches hold 10 GB of a 7.5 GB share; `keep` holds the reserve, so only the caches can go
+    let items = [
+        budgeted(named(
+            e("cache:objects", ItemKind::Cache, 4000, OLD, 0.1),
+            "objects",
+        )),
+        named(e("cache:pkgs", ItemKind::Cache, 6000, OLD, 4.0), "pkgs"),
+        e("keep", ItemKind::Output, 5000, OLD, 1e9),
+    ];
+    let got = run(&pass(6, true), &items, &PlanPins::default(), &pol());
+    assert_eq!(ids(&got), ["cache:pkgs"], "{got:?}");
+    assert_eq!(
+        (got[0].step, &got[0].why),
+        (3, &Why::Budget(ItemKind::Cache))
+    );
+}
+
+/// [D] pure (runner disk guard, step 3): below `F_low` with every class in budget, what is cheap to make again goes
+/// first: an output before a cache, though the cache is the cheaper by value.
+#[test]
+fn below_f_low_in_budget_the_cheap_class_goes_first() {
+    // `keep` holds the reserve: it is the item of the highest value, and it never leaves drgnx under 5 GB
+    let items = [
+        e("o1", ItemKind::Output, 4000, OLD, 900.0),
+        named(e("cache:pkgs", ItemKind::Cache, 1000, OLD, 0.1), "pkgs"),
+        e("keep", ItemKind::Output, 6000, OLD, 1e9),
+    ];
+    let got = run(&pass(6, true), &items, &PlanPins::default(), &pol());
+    assert_eq!(ids(&got), ["o1", "cache:pkgs"], "{got:?}");
+    assert!(got.iter().all(|x| x.step == 3), "{got:?}");
 }
 
 /// [D] pure (runner disk guard): a quota that could not be read is none, not zero: step 2 does not run, and the steps

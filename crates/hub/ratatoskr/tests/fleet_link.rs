@@ -408,7 +408,7 @@ mod transport {
             saman::block_on_current(async move {
                 let h = Harness::new(b, "");
                 let t = OpensshTransport::for_fleet_row(h.runtime());
-                let want = LinkError::NeedsLogin(Login::TailscaleCheck {
+                let want = LinkError::NeedsLogin(Login::Interactive {
                     url: Some("https://login.example.invalid/a/0123abcd".into()),
                 });
                 match t.open(&runner(&["cat"], &["cat"], &["cat"])).await {
@@ -469,7 +469,7 @@ exec sleep 600
                 let r = runner(&["cat"], &["cat"], &["cat"]);
                 let opened = stund::real::timeout(Duration::from_secs(60), t.open(&r)).await;
                 unsafe { std::env::set_var("PATH", &old) };
-                let want = LinkError::NeedsLogin(Login::TailscaleCheck {
+                let want = LinkError::NeedsLogin(Login::Interactive {
                     url: Some("https://login.example.invalid/a/0123abcd".into()),
                 });
                 match opened {
