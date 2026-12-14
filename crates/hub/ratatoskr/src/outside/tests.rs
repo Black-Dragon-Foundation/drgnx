@@ -2566,6 +2566,8 @@ fn only_a_manager_binding_has_the_managers_nine_in_its_list() {
         saman::Executor::new(2).unwrap().block_on(async move {
             use norn::tools::{MANAGER_TOOLS, ToolTier};
             let w = world().await;
+            // the hub's start gives the sessions the front (its settings)
+            w.f.mcp.bind_search(&w.f);
             w.bind("claude", &w.root, "worker").await;
             let worker = w.attach(b, &w.root).await;
             w.bind("codex", &w.root, "manager").await;
@@ -2613,6 +2615,8 @@ fn a_role_change_tells_the_live_bridge_its_list_changed() {
         saman::Executor::new(2).unwrap().block_on(async move {
             use norn::tools::ToolTier;
             let w = world().await;
+            // the hub's start gives the sessions the front (its settings)
+            w.f.mcp.bind_search(&w.f);
             w.bind("claude", &w.root, "worker").await;
             let a = w.attach(b, &w.root).await;
             let (_seat, mut rx) = w.watch(&a.who, ToolTier::Full).await;
