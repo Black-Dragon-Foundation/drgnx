@@ -503,7 +503,15 @@ impl TurnCore {
                             return vec![E::NoSuchItem];
                         }
                     }
-                    QueueEdit::SteerIn(text) => self.queue.push(text, Origin::Hub, true),
+                    QueueEdit::SteerIn(text) => {
+                        self.queue.push(text, Origin::Hub, true);
+                        // an idle, unheld session starts the steer's own turn: nothing else would (a hook that ends
+                        // after the turn did has no turn to join); a running or held one keeps it queued
+                        let mut fx = vec![E::Persist];
+                        fx.extend(self.start_next());
+                        fx.push(E::Announce);
+                        return fx;
+                    }
                     QueueEdit::Resume(item) => {
                         // the user's give: the wheel's hold and the user's go (a budget's stays for its raise)
                         self.holds.retain(|h| !matches!(h, Hold::Wheel { .. }));

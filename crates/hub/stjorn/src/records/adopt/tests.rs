@@ -313,11 +313,10 @@ fn an_agent_write_to_a_mirror_is_refused_with_the_tools() {
     })
 }
 
-/// Pattern D. Hypothesis 2 of the own-edit mirror row: the hub resolves the path an agent reports (`resolve_async`)
-/// before it asks `mirror_refusal`, so a plan adopted through a symlinked org folder is refused at its real path too, and
-/// at the path of the link.
+/// Pattern D. A plan reached through a link is not adopted ("links are never followed"), so a mirror's path is always a
+/// real one: the hub's `resolve_async` of an agent's path (before `mirror_refusal`) meets it.
 #[test]
-fn a_mirror_adopted_through_a_symlinked_root_is_refused_at_its_real_path() {
+fn a_plan_reached_through_a_symlinked_root_is_not_adopted() {
     saman::block_on_current(async move {
         let f = fixed().await;
         let real = put(&f, "docs/plans/drgnx/w.md", SMALL).await;
@@ -334,11 +333,15 @@ fn a_mirror_adopted_through_a_symlinked_root_is_refused_at_its_real_path() {
         )
         .await
         .unwrap();
-        assert_eq!(r.adopted.len(), 1, "{r:?}");
-        let at_real = mirror_refusal(&f.db, &real).await.unwrap();
-        let at_link = mirror_refusal(&f.db, &via).await.unwrap();
-        assert!(at_link.is_some(), "the link path is a mirror");
-        assert!(at_real.is_some(), "the real path is the same mirror");
+        assert!(r.adopted.is_empty(), "{r:?}");
+        assert!(
+            r.problems
+                .iter()
+                .any(|p| p.message.contains("a link in the path")),
+            "{r:?}"
+        );
+        assert_eq!(mirror_refusal(&f.db, &real).await.unwrap(), None);
+        assert_eq!(mirror_refusal(&f.db, &via).await.unwrap(), None);
     })
 }
 
