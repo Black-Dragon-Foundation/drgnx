@@ -48,6 +48,8 @@ inputs = [
 name = "grammar-sources"
 kind = "fetch"
 toolchain = "ci-rust"
+# git at pinned commits: the same files with any image (so for each fetch below that says it)
+key-toolchain = false
 pins = [".gitlinks"]
 hosts = ["github.com:443"]
 steps = [["sh", "-c", '''
@@ -64,11 +66,13 @@ done < .gitlinks
 ''', "{out}"]]
 
 # The advisory database is not pinned by anything in the tree, so the fetch is new after a day (the gate counts a `deny`
-# record for a day too).
+# record for a day too). The image only holds the tool that clones it: the data is the same with any image, so the image
+# is not in the key (a new image did not fetch it again).
 [[artifact]]
 name = "deny-data"
 kind = "fetch"
 toolchain = "ci-rust"
+key-toolchain = false
 pins = ["deny.toml"]
 hosts = ["github.com:443"]
 refresh = "24h"
@@ -105,6 +109,8 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 name = "ghostty-vt-tarballs"
 kind = "fetch"
 toolchain = "ci-rust"
+# fetch.sh checks the sha256 of each file against its pin: the image cannot change them
+key-toolchain = false
 pins = ["crates/hub/ghostty-vt-sys/pin.toml", "crates/hub/ghostty-vt-sys/fetch.sh"]
 hosts = ["release.files.ghostty.org:443"]
 steps = [["bash", "crates/hub/ghostty-vt-sys/fetch.sh", "{out}"]]
@@ -116,6 +122,8 @@ steps = [["bash", "crates/hub/ghostty-vt-sys/fetch.sh", "{out}"]]
 name = "agents-codex-acp"
 kind = "fetch"
 toolchain = "ci-rust"
+# the pinned Node and the locked packages, each download checked against its pin: the image cannot change them
+key-toolchain = false
 pins = ["etc/agents/tools/fetch.sh", "etc/agents/tools/node.toml", "etc/agents/tools/codex-acp/package.json", "etc/agents/tools/codex-acp/package-lock.json"]
 hosts = ["nodejs.org:443", "registry.npmjs.org:443"]
 steps = [["bash", "etc/agents/tools/fetch.sh", "codex-acp", "{out}"]]
@@ -124,6 +132,8 @@ steps = [["bash", "etc/agents/tools/fetch.sh", "codex-acp", "{out}"]]
 name = "agents-dsh-src"
 kind = "fetch"
 toolchain = "ci-rust"
+# the fork at its pinned commit and the pinned Node: the image cannot change them
+key-toolchain = false
 pins = ["etc/agents/tools/fetch.sh", "etc/agents/tools/node.toml", "etc/agents/tools/dsh/pin.toml"]
 hosts = ["nodejs.org:443", "github.com:443", "registry.npmjs.org:443"]
 steps = [["bash", "etc/agents/tools/fetch.sh", "dsh-src", "{out}"]]
@@ -144,6 +154,8 @@ name = "test-models"
 kind = "fetch"
 toolchain = "ci-rust"
 preset = "files"
+# the runner downloads the files itself and checks each sha256 against the list: the image is not in it
+key-toolchain = false
 pins = [".github/ci/models.files"]
 # the file's host, and the hosts it hands the download to (a redirect to a storage host is a second CONNECT)
 hosts = ["huggingface.co:443", "*.huggingface.co:443", "*.hf.co:443"]
@@ -168,14 +180,9 @@ units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-# cargo's report of every unit it used goes to `used-units` (see the `build` stage)
-run = [
-  "bash", "-c",
-  '''set -o pipefail; u="${CARGO_TARGET_DIR:-target}/used-units"; : > "$u"
-x='[0-9a-f]'; re="-$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x"
-k='select(.reason == "compiler-artifact" or .reason == "build-script-executed") | ((.filenames // [])[], (.out_dir // empty)) | scan($re)'
-cargo clippy --locked --workspace --all-targets -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks --message-format json-render-diagnostics -- -D warnings | jq -r --arg re "$re" "$k" >> "$u"''',
-]
+# every pass builds the whole workspace here: the units it did not use are removed from the folder (the cargo preset)
+prune = true
+run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
 parser = "exit"
 caches = ["sccache"]
 # the ceiling is the peak that `jobs history clippy` measured (proof 10e, one cold run: 3736 MiB) times the
@@ -196,15 +203,11 @@ units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-# cargo's report of every unit the two builds used (a fresh one too) goes to `used-units` in the output folder: the runner
-# removes the other units from the folder when the job passes (the cargo preset's `trim.prune`). `pipefail` keeps cargo's exit.
+# every pass builds the whole workspace here: the units it did not use are removed from the folder (the cargo preset)
+prune = true
 run = [
   "bash", "-c",
-  '''set -o pipefail; u="${CARGO_TARGET_DIR:-target}/used-units"; : > "$u"
-x='[0-9a-f]'; re="-$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x"
-k='select(.reason == "compiler-artifact" or .reason == "build-script-executed") | ((.filenames // [])[], (.out_dir // empty)) | scan($re)'
-cargo build --locked --workspace --lib --bins -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks --message-format json-render-diagnostics | jq -r --arg re "$re" "$k" >> "$u" &&
-cargo build --locked --workspace --all-targets -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks --message-format json-render-diagnostics | jq -r --arg re "$re" "$k" >> "$u"''',
+  'cargo build --locked --workspace --lib --bins -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks',
 ]
 parser = "exit"
 caches = ["sccache"]

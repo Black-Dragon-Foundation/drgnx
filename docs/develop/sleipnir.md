@@ -850,7 +850,7 @@ only) takes one bundle on stdin and announces `at OFFSET` after every chunk, for
 An artifact is a build output a later job uses; the runner builds it itself and the hub only schedules the job.
 
 - **The store** (`artifact::store`): `<root>/artifacts/<project>@<variant>@<kind>@<key>` (the variant: `gate`,
-  `author`, or `any` for a `fetch`; artifact placement spec §9.1). A build writes
+  `author` for a `command`, or `any` for a `fetch` and an `image`; artifact placement spec §9.1). A build writes
   `<name>.part`; `commit` makes the files read-only and renames it, so a part is never visible as an artifact and a
   committed key is never written again. A commit registers a `DiskItem` (`artifact:<variant>:<project>:<key>`, kind
   `Artifact`, private-keys trust) with the disk register, and its content digest (`content_digest`: `sha256:` over a

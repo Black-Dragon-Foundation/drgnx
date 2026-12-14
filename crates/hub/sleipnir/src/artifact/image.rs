@@ -195,6 +195,150 @@ fn tag_at(
     Ok(sha_hex(manifest.as_bytes())[..16].to_string())
 }
 
+/// Every file of TREE that the tag rule reads for CONTAINERFILE: the Containerfile, the Containerfiles of its bases, and
+/// each file a `COPY` or `ADD` takes (a folder gives all its files). They are the files the key names, so an image
+/// built from only these has the key's content and no other ([`stage_context`]). Sorted, each once.
+pub fn keyed_files(
+    b: &saman::Blocking,
+    tree: &dyn TreeFiles,
+    containerfile: &str,
+) -> villa::Result<Vec<String>> {
+    let mut out = std::collections::BTreeSet::new();
+    keyed_at(b, tree, containerfile, 0, &mut out).map_err(villa::Error::invalid)?;
+    Ok(out.into_iter().collect())
+}
+
+/// [`keyed_files`] for one Containerfile and its bases: the same walk as [`tag_at`].
+fn keyed_at(
+    b: &saman::Blocking,
+    tree: &dyn TreeFiles,
+    containerfile: &str,
+    depth: u8,
+    out: &mut std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    if depth > 8 {
+        return Err(format!("{containerfile}: bases nest too deep"));
+    }
+    let text = tree
+        .text(b, containerfile)
+        .ok_or_else(|| format!("{containerfile} is not in the tree"))?;
+    out.insert(containerfile.to_string());
+    let ctx = dirname(containerfile);
+    if let Some(base) = base_file(&text) {
+        let path = join(ctx, &base);
+        if tree.text(b, &path).is_none() {
+            return Err(format!(
+                "{containerfile} names the base {base}, which is not in {ctx}"
+            ));
+        }
+        keyed_at(b, tree, &path, depth + 1, out)?;
+    }
+    for src in sources(&text) {
+        let path = join(ctx, src.trim_end_matches('/'));
+        if tree.is_dir(&path) {
+            out.extend(tree.files_under(&path).iter().map(|f| join(&path, f)));
+        } else if tree.sha256(b, &path).is_some() {
+            out.insert(path);
+        } else {
+            return Err(format!(
+                "{containerfile} copies {src}, which is not in {ctx}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A folder of files on disk, read once, as [`TreeFiles`] (the tree a runner synced for a job).
+pub struct DirTree {
+    root: std::path::PathBuf,
+    files: std::collections::BTreeSet<String>,
+    dirs: std::collections::BTreeSet<String>,
+}
+
+impl DirTree {
+    /// The files and folders under ROOT.
+    pub fn read(b: &saman::Blocking, root: &std::path::Path) -> villa::Result<DirTree> {
+        let mut t = DirTree {
+            root: root.to_path_buf(),
+            files: Default::default(),
+            dirs: Default::default(),
+        };
+        for (rel, _, e) in super::store::entries(b, root)? {
+            if matches!(e, super::store::Entry::Dir) {
+                t.dirs.insert(rel);
+            } else {
+                t.files.insert(rel);
+            }
+        }
+        Ok(t)
+    }
+
+    fn bytes(&self, b: &saman::Blocking, path: &str) -> Option<Vec<u8>> {
+        if !self.files.contains(path) {
+            return None;
+        }
+        eitri::fs::read(b, self.root.join(path)).ok()
+    }
+}
+
+impl TreeFiles for DirTree {
+    fn sha256(&self, b: &saman::Blocking, path: &str) -> Option<String> {
+        self.bytes(b, path).map(|x| sha_hex(&x))
+    }
+
+    fn text(&self, b: &saman::Blocking, path: &str) -> Option<String> {
+        String::from_utf8(self.bytes(b, path)?).ok()
+    }
+
+    fn is_dir(&self, path: &str) -> bool {
+        let p = path.trim_end_matches('/');
+        p.is_empty() || p == "." || self.dirs.contains(p)
+    }
+
+    fn files_under(&self, dir: &str) -> Vec<String> {
+        let d = dir.trim_end_matches('/');
+        let prefix = if d.is_empty() || d == "." {
+            String::new()
+        } else {
+            format!("{d}/")
+        };
+        self.files
+            .iter()
+            .filter_map(|p| p.strip_prefix(&prefix).map(String::from))
+            .collect()
+    }
+}
+
+/// The folder in a job's folder that holds the files an image is built from ([`stage_context`]).
+pub const STAGED: &str = "keyed";
+
+/// The keyed files of CONTAINERFILE ([`keyed_files`]) of the tree SRC, copied under DEST (made new) at their paths in the
+/// tree. The build context is this folder, so the image holds what its key names and nothing else a tree may hold: two
+/// trees with one key give one image, and a copy of it is safe for every role.
+pub fn stage_context(
+    b: &saman::Blocking,
+    src: &std::path::Path,
+    containerfile: &str,
+    dest: &std::path::Path,
+) -> villa::Result<()> {
+    let tree = DirTree::read(b, src)?;
+    let files = keyed_files(b, &tree, containerfile)?;
+    let io =
+        |p: &std::path::Path, e: std::io::Error| villa::Error::io(format!("{}: {e}", p.display()));
+    if eitri::fs::present(b, dest) {
+        eitri::fs::remove_dir_all(b, dest).map_err(|e| io(dest, e))?;
+    }
+    eitri::fs::create_dir_all(b, dest).map_err(|e| io(dest, e))?;
+    for f in files {
+        let to = dest.join(&f);
+        if let Some(parent) = to.parent() {
+            eitri::fs::create_dir_all(b, parent).map_err(|e| io(parent, e))?;
+        }
+        eitri::fs::copy(b, src.join(&f), &to).map_err(|e| io(&to, e))?;
+    }
+    Ok(())
+}
+
 /// The key of the image E at TAG ([`image_tag`]) with INPUTS (`(path, sha256)` of the tree's files that match
 /// `tag_inputs`): it changes when the tag does, when any of those files does, and with the repository.
 pub fn image_key(e: &ImageEntry, tag: &str, inputs: &[(String, String)]) -> ArtifactKey {
@@ -405,8 +549,8 @@ pub fn built_id(b: &saman::Blocking, iidfile: &std::path::Path) -> villa::Result
 }
 
 /// The `podman` arguments (without the program) of image artifact B's job, the one builder for a runner's `serve` and
-/// the hub's own machine: a pull by digest (checked against the recipe's allow-list), or a build of the tree SRC
-/// labelled with the key, the runner's package CACHE (made here) and its iidfile (`DIR/image.id`), with the network
+/// the hub's own machine: a pull by digest (checked against the recipe's allow-list), or a build of the keyed files of
+/// the tree SRC ([`stage_context`], under `DIR/keyed`; one image for each key, for every role), labelled with the key, the runner's package CACHE (made here) and its iidfile (`DIR/image.id`), with the network
 /// only when RA allows `build-net`, and FROM (its base input's image ID here) as its base.
 #[cfg(feature = "linux")]
 pub fn job_argv(
@@ -440,10 +584,16 @@ pub fn job_argv(
             strings(podman::pull_argv(&reference).map_err(|r| bad(r.message))?)
         }
         None => {
+            // the build sees the files its key names and no other: one image per key, for every role
+            let staged = dir.join(STAGED);
+            stage_context(b2, src, &i.containerfile, &staged)?;
+            let context = staged.join(&i.context);
+            eitri::fs::create_dir_all(b2, &context)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", context.display())))?;
             let req = BuildReq {
                 key: b.key.clone(),
-                containerfile: src.join(&i.containerfile),
-                context: src.join(&i.context),
+                containerfile: staged.join(&i.containerfile),
+                context,
                 cache: cache.to_path_buf(),
                 iidfile: dir.join(IIDFILE),
                 net: ra.allowed.contains(&podman::Feature::BuildNet),
@@ -640,5 +790,145 @@ mod tests {
         // a single manifest has no `manifests`: its digest is what the registry gave, not read here
         assert_eq!(platform_digest(r#"{"layers":[]}"#, "linux", "amd64"), None);
         assert_eq!(platform_digest("not json", "linux", "amd64"), None);
+    }
+
+    const CONTAINERFILE: &str = "test/container/Containerfile.rust";
+
+    /// FIXTURE written under a new folder, and files the key does not name beside them.
+    fn synced(b: &saman::Blocking, t: &Path) {
+        for (p, c) in fixture().into_iter().chain([
+            ("test/container/notes.txt", "not copied\n"),
+            ("crates/big/src/lib.rs", "// the rest of the tree\n"),
+            ("README.md", "readme\n"),
+        ]) {
+            let f = t.join(p);
+            eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
+            eitri::replace_file(b, Path::new(&f), AsRef::<[u8]>::as_ref(&c)).unwrap();
+        }
+    }
+
+    // [D] pure
+    #[test]
+    fn the_keyed_files_are_what_the_tag_rule_reads_and_no_other() {
+        saman::entry(|b| {
+            let mut files = fixture();
+            files.push(("test/container/notes.txt", "not copied\n"));
+            files.push(("README.md", "readme\n"));
+            let got = keyed_files(b, &tree(&files), CONTAINERFILE).unwrap();
+            assert_eq!(
+                got,
+                [
+                    "test/container/Containerfile.rust",
+                    "test/container/base/a.cfg",
+                    "test/container/base/dev.txt",
+                    "test/container/base/z/b.cfg",
+                    "test/container/nidhogg.sh",
+                    "test/container/rust-packages.sh",
+                ]
+            );
+            // a source the tree lacks is an error, as for the tag
+            files.retain(|(p, _)| *p != "test/container/nidhogg.sh");
+            assert!(keyed_files(b, &tree(&files), CONTAINERFILE).is_err());
+        })
+        .unwrap();
+    }
+
+    // [D] pure
+    #[test]
+    fn the_staged_context_holds_the_keyed_files_and_nothing_else() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let src = t.path().join("tree");
+            synced(b, &src);
+            let dest = t.path().join("job").join(STAGED);
+            // a leftover of an earlier attempt is gone
+            eitri::fs::create_dir_all(b, &dest).unwrap();
+            eitri::replace_file(b, &dest.join("old"), b"old").unwrap();
+            stage_context(b, &src, CONTAINERFILE, &dest).unwrap();
+            let staged = DirTree::read(b, &dest).unwrap();
+            let want: Vec<String> =
+                keyed_files(b, &DirTree::read(b, &src).unwrap(), CONTAINERFILE).unwrap();
+            assert_eq!(want.len(), 6);
+            assert_eq!(staged.files_under("."), want);
+            assert_eq!(
+                eitri::fs::read_to_string(b, dest.join("test/container/nidhogg.sh")).unwrap(),
+                "echo nidhogg\n"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] pure (two trees with one key build one image: the context is the key's files, not the tree)
+    #[test]
+    fn two_trees_that_differ_outside_the_key_stage_one_context() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (one, two) = (t.path().join("one"), t.path().join("two"));
+            synced(b, &one);
+            synced(b, &two);
+            eitri::replace_file(b, &two.join("README.md"), b"another branch\n").unwrap();
+            eitri::replace_file(b, &two.join("test/container/notes.txt"), b"edited\n").unwrap();
+            let (a, c) = (t.path().join("a"), t.path().join("c"));
+            stage_context(b, &one, CONTAINERFILE, &a).unwrap();
+            stage_context(b, &two, CONTAINERFILE, &c).unwrap();
+            let (da, dc) = (DirTree::read(b, &a).unwrap(), DirTree::read(b, &c).unwrap());
+            let files = da.files_under(".");
+            assert_eq!(files, dc.files_under("."));
+            assert!(!files.is_empty());
+            for f in files {
+                assert_eq!(da.sha256(b, &f), dc.sha256(b, &f), "{f}");
+            }
+        })
+        .unwrap();
+    }
+
+    // [D] pure
+    #[cfg(feature = "linux")]
+    #[test]
+    fn a_build_job_builds_from_the_staged_context_not_the_tree() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (src, dir, cache) = (
+                t.path().join("tree"),
+                t.path().join("job"),
+                t.path().join("c"),
+            );
+            synced(b, &src);
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            let build = forseti::ArtifactBuild {
+                kind: "image".into(),
+                key: ArtifactKey("a".repeat(64)),
+                name: "ci".into(),
+                steps: vec![],
+                keep: None,
+                image: Some(forseti::ImageBuild {
+                    containerfile: CONTAINERFILE.into(),
+                    context: "test/container".into(),
+                    repo: "registry.example/ci".into(),
+                    digest: None,
+                    index: None,
+                    allow: vec![],
+                }),
+            };
+            let ra = crate::linux::podman::RunnerArgs::local("abcd1234");
+            let argv = job_argv(b, &build, &src, &cache, &dir, &ra, None).unwrap();
+            let n = argv.len();
+            let staged = dir.join(STAGED);
+            assert_eq!(argv[n - 3], "-f");
+            assert_eq!(
+                argv[n - 2],
+                staged.join(CONTAINERFILE).to_string_lossy().as_ref()
+            );
+            assert_eq!(
+                argv[n - 1],
+                staged.join("test/container").to_string_lossy().as_ref()
+            );
+            assert!(eitri::fs::present(
+                b,
+                staged.join("test/container/nidhogg.sh")
+            ));
+            assert!(!eitri::fs::present(b, staged.join("README.md")));
+        })
+        .unwrap();
     }
 }

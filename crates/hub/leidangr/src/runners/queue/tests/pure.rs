@@ -966,10 +966,10 @@ fn a_cycle_is_refused_at_submit() {
     .unwrap();
 }
 
-/// The id of the build that makes `p`'s image artifact of key C (64 times the letter) for an author on MACHINE.
+/// The id of the build that makes `p`'s image artifact of key C (64 times the letter) on MACHINE (an image is `any`).
 fn image_build_on(c: char, machine: &str) -> String {
     let k = c.to_string().repeat(64);
-    artifact_build_id("p", &k, forseti::artifact::Variant::Author, machine)
+    artifact_build_id("p", &k, forseti::artifact::Variant::Any, machine)
 }
 
 /// Consumer ID of project `p` in the tree `/w/tree`, running in the image artifact of key KEY (64 times the
@@ -1007,9 +1007,9 @@ fn image_consumer(id: &str, key: char) -> (Submit, String) {
     (s, k.0)
 }
 
-/// Runner RUNNER commits `p`'s image artifact of key K (an author's build) at NOW.
+/// Runner RUNNER commits `p`'s image artifact of key K (an image is `any`: one build for every role) at NOW.
 fn image_committed(q: &Queue, runner: &str, k: &str, now: u64) {
-    let f = super::artifact_copies::committed("p", k, forseti::artifact::Variant::Author, "image");
+    let f = super::artifact_copies::committed("p", k, forseti::artifact::Variant::Any, "image");
     frame(q, runner, f, now);
 }
 
@@ -1239,7 +1239,7 @@ fn a_rebuild_under_the_same_id_has_no_old_end() {
                 let c = crate::runners::artifact::CopyId {
                     project: "p".into(),
                     key: k,
-                    variant: forseti::artifact::Variant::Author,
+                    variant: forseti::artifact::Variant::Any,
                     machine: LOCAL.into(),
                 };
                 astore::copy(&st.store, &c).map(|c| c.name())
