@@ -18,20 +18,23 @@ pub const MAX_NAME: usize = 128;
 /// How a dialect names a selection, so selections of one shape share a history ([`Dialect::class`]).
 pub const CLASSES: &[&str] = &["all", "package", "test-set", "units", "other"];
 
-/// A row name a dialect may render: `[A-Za-z0-9._:/+-]`, at most [`MAX_NAME`] bytes, no leading `-`, no `..` segment.
+/// A row name a dialect may render: `[A-Za-z0-9._:/+*?-]`, at most [`MAX_NAME`] bytes, no leading `-`, no `..` segment.
+/// `*` and `?` make a glob (`conformance=GROUP/*`): a name is one argv item, never read by a shell, and an expression is
+/// a different row ([`rows_of`]), so they break nothing out.
 pub fn check_name(name: &str) -> villa::Result<()> {
     let ok = !name.is_empty()
         && name.len() <= MAX_NAME
         && !name.starts_with('-')
         && name.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'+' | b'-')
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'.' | b'_' | b':' | b'/' | b'+' | b'-' | b'*' | b'?')
         })
         && !name.split('/').any(|seg| seg == "..");
     if ok {
         Ok(())
     } else {
         Err(villa::Error::invalid(format!(
-            "the row name {name:?} cannot go into a selector (letters, digits and . _ : / + -, at most {MAX_NAME} bytes, \
+            "the row name {name:?} cannot go into a selector (letters, digits and . _ : / + - * ?, at most {MAX_NAME} bytes, \
              no leading -, no .. segment)"
         )))
     }
@@ -104,11 +107,17 @@ pub fn by_name_for(s: &str, classes: &BTreeMap<String, String>) -> villa::Result
     }
 }
 
-/// The rows a stage word's selector names (`STAGE=SELECTOR`): the names split at commas, or, when it starts with `expr:`,
-/// the one expression after it (an expression may hold commas, spaces, `|` and `(`).
+/// The rows a stage word's selector names (`STAGE=SELECTOR`): the names split at commas, or one expression whole (it may
+/// hold commas, spaces, `|` and `(`): a selector that starts with `expr:`, or that holds a predicate call, a `(`, which no
+/// test, unit or group name has (`nextest='test(/a|b/) & package(x)'` is a filterset as `cargo nextest run -E` reads it).
+/// The expression is one argv item, never shell text.
 pub fn rows_of(select: &str) -> Vec<String> {
-    if select.trim_start().starts_with(EXPR) {
-        return vec![select.trim().to_string()];
+    let s = select.trim();
+    if s.starts_with(EXPR) {
+        return vec![s.to_string()];
+    }
+    if s.contains('(') {
+        return vec![format!("{EXPR}{s}")];
     }
     select
         .split(',')

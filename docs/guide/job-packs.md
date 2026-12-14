@@ -47,12 +47,16 @@ whole name as `{test}`; the template drops the text it wants left out for such a
 stays only when `{P}` is not empty (`--filterset={?class:binary_id(={class}) & :?}test(={test})` selects `test(=NAME)`
 alone for an unseen test, and `binary_id(=B) & test(=NAME)` for a listed one; a row's name is never split to find a
 class, so name an unseen test by its path inside its binary, as nextest lists it (`dialect::tests::a_row`), never with
-the binary in front). A row **names** a test, so it holds letters, digits and `. _ : / + -` only. To select by an
-expression (nextest's filterset: `|`, `&`, `(`, `*`, spaces), write the one row `STAGE=expr:EXPRESSION`: it is one row,
+the binary in front). A row **names** a test (or a group of rows with a glob), so it holds letters, digits and `. _ : / + - * ?` only
+(`conformance=runners/*`). A test is named by its full path as nextest lists it, `dialect::tests::a_row`: a bare `a_row`
+selects nothing. To select by an
+expression (nextest's filterset: `|`, `&`, `(`, spaces), write the word as the filterset itself,
+`STAGE='test(/a|b/) & package(x)'` (any word that holds a `(` is one expression), or with the prefix `STAGE=expr:EXPRESSION`:
+it is one row,
 never split at a comma, and `{expr}` is replaced by the expression whole, as part of one argv item, never read by a
 shell (quote the word for your own shell). Only a template with `{expr}` takes it; the expression is not empty, at most
 1024 bytes, with no control character and no leading `-`. drgnx's nextest stage takes it:
-`nextest=expr:'test(~sched) | package(=forseti)'` runs `--filterset=test(~sched) | package(=forseti)`;
+`nextest='test(~sched) | package(=forseti)'` runs `--filterset=test(~sched) | package(=forseti)`;
 the tool's own exact-match flag goes in the stage's `run` before the argv item `{rows}`). An `args:` select only fills
 `{rows}` in the command, so it works with any parser, `exit` too (`STAGE=A,B` runs the command with `A` and `B` as its
 rows); a stage with the `exit` parser and no `select` takes no rows. The old `libtest-exact` and `nextest` dialects are refused the same way.
