@@ -73,7 +73,7 @@ notify = "8"
 # hook or fsmonitor is ever run, and submodules are never opened. MIT OR Apache-2.0, MSRV 1.88
 gix = { version = "=0.90.0", default-features = false, features = ["sha1", "index", "dirwalk"] }
 inotify = { version = "0.11", default-features = false }
-rustix = { version = "1.1", features = ["fs", "process", "net", "thread"] }
+rustix = { version = "1.1", features = ["fs", "process", "net", "thread", "param"] }
 libc = "0.2"
 # eykt's stall line names the frames of a held thread (`eykt::stall::frames`); already in the lock through tokio's task dump
 backtrace = "0.3"

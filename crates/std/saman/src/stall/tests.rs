@@ -193,6 +193,29 @@ fn the_pc_is_read_from_a_thread_blocked_in_no_call() {
     assert_eq!(parse_pc("-1 0x1\n"), None);
 }
 
+/// A pagemap entry says the page is present by bit 63 alone: the swap bit and the frame number (zero without the
+/// privilege) say nothing of it, and a page of the running code reads present.
+#[test]
+fn a_pagemap_entry_is_present_by_bit_63_alone() {
+    assert!(entry_present(1 << 63));
+    assert!(entry_present((1 << 63) | 0x1234));
+    assert!(!entry_present(0));
+    assert!(!entry_present(1 << 62));
+    assert!(!entry_present(0x7fff_ffff_ffff_ffff));
+}
+
+/// The page of a function that runs is present (Linux reads its own `pagemap`); off Linux nothing is known.
+#[test]
+fn the_page_of_code_that_runs_is_present() {
+    let here = the_page_of_code_that_runs_is_present as *const () as usize as u64;
+    let present = pc_present(here);
+    if cfg!(target_os = "linux") {
+        assert_eq!(present, Some(true));
+    } else {
+        assert_eq!(present, None);
+    }
+}
+
 /// The mappings of a process: the binary and the libraries are code; a store the hub maps is a data file, and devices,
 /// memory files and anonymous ranges are none.
 #[test]

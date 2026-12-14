@@ -57,6 +57,7 @@ fn poll(task: &str, ms: u128, wait: Option<(&str, &str)>) -> HeldPoll {
         wait: wait.map(|(s, w)| (s.to_owned(), w.to_owned())),
         call: None,
         pc: None,
+        pc_present: None,
     }
 }
 
@@ -160,6 +161,54 @@ fn a_page_wait_is_held_when_the_hub_maps_a_data_file_or_its_pc_is_in_no_image_or
         Verdict::Held(_)
     ));
     let v = judged_in(55, &[page_wait_at(PC_IN_BINARY)], ev(), None);
+    assert!(matches!(v, Verdict::Held(_)), "{v:?}");
+}
+
+/// A page wait with the pc's own page absent is a wait for the code itself (a page of the binary that no thread ran
+/// before, read from a loaded disk), whatever else the hub maps: a hub always maps its stores, so the files it maps
+/// cannot tell this wait from a fault in a store (the stall of `server::every_snapshot_the_hub_builds_passes_the_registry_check`:
+/// a worker in `conn` for 341 ms, in no call, the disk's pressure 23).
+#[test]
+fn a_page_wait_for_the_page_of_the_pc_itself_is_the_disks_though_the_hub_maps_a_store() {
+    let ev = || read(vec![worker(0, 0)], Some(0), Some((0.0, 23.1)));
+    let maps = maps_with("7f8dd0000000-7f8dd0800000 rw-s 00000000 00:2a 99 /data/hub/runtime.db\n");
+    let cold = HeldPoll {
+        pc_present: Some(false),
+        ..page_wait_at(PC_IN_BINARY)
+    };
+    let v = judged_in(214, &[cold], ev(), Some(&maps));
+    let Verdict::Late(line) = v else {
+        panic!("{v:?}")
+    };
+    assert!(line.contains("page of its own code"), "{line}");
+    assert!(line.contains("in no call"), "{line}");
+}
+
+/// The other side: the pc's page is mapped (the thread runs code it has run and waits for a page of DATA), or not known:
+/// with a store mapped it stays a hold, naming the file. A pc in no code of the binary stays a hold, present or not.
+#[test]
+fn a_page_wait_of_a_thread_that_runs_is_held_when_the_hub_maps_a_store() {
+    let ev = || read(vec![worker(0, 0)], Some(0), Some((0.0, 23.1)));
+    let maps = maps_with("7f8dd0000000-7f8dd0800000 rw-s 00000000 00:2a 99 /data/hub/runtime.db\n");
+    for present in [Some(true), None] {
+        let p = HeldPoll {
+            pc_present: present,
+            ..page_wait_at(PC_IN_BINARY)
+        };
+        let v = judged_in(214, &[p], ev(), Some(&maps));
+        let Verdict::Held(lines) = v else {
+            panic!("{present:?}: {v:?}")
+        };
+        assert!(
+            lines.last().unwrap().contains("/data/hub/runtime.db"),
+            "{lines:?}"
+        );
+    }
+    let heap = HeldPoll {
+        pc_present: Some(false),
+        ..page_wait_at(0x7f8d_c000_1000)
+    };
+    let v = judged_in(214, &[heap], ev(), Some(&maps));
     assert!(matches!(v, Verdict::Held(_)), "{v:?}");
 }
 

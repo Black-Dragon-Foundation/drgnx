@@ -13,6 +13,18 @@ fn the_threshold_is_the_variable_else_the_default_and_never_on_the_virtual_clock
     assert_eq!(threshold(Some("400"), true), None);
 }
 
+/// A stall's line holds the judge's reason too, for a hold that names its poll: the file call, the files the hub maps, the
+/// evidence. Without it the stall file cannot say which rule of the judge held the hub (the stall of
+/// `server::every_snapshot_the_hub_builds_passes_the_registry_check` could not be told from a fault in a store).
+#[test]
+fn a_stall_line_keeps_the_judges_reason_for_a_named_hold() {
+    let reason = "the process maps data files: /data/hub/runtime.db";
+    let now = "w in conn for 341 ms (state D (disk sleep), wchan folio_wait_bit_common)";
+    let line = stall_head(now.to_owned(), reason);
+    assert!(line.starts_with(now), "{line}");
+    assert!(line.contains(reason), "{line}");
+}
+
 #[test]
 fn a_late_beat_or_a_held_poll_is_a_stall() {
     saman::entry(|b| {

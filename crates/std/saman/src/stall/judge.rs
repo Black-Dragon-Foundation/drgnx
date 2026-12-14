@@ -9,8 +9,10 @@
 //!   more while the machine shows no load. This is a stall and fails a test. A worker asleep in the disk's wait inside a
 //!   file call (`openat`, `read`, …: `/proc/<pid>/task/<tid>/syscall`) is the hub's own file call made on a worker: held
 //!   and named, whatever the load of the disk. The same sleep in no call at all is a page fault: the machine's
-//!   ([`Verdict::Late`]) only when the worker's program counter is in the hub's binary or a library and the process maps no
-//!   data file; a data file the hub maps (a store, an index) is read by the hub's own code, so it is held, naming the files.
+//!   ([`Verdict::Late`]) when the page of the worker's program counter is not mapped (it waits to run code it has not run:
+//!   the page of its own code, in the hub's binary or a library), whatever the hub maps; else only when the program counter
+//!   is in the hub's binary or a library and the process maps no data file. A data file the hub maps (a store, an index) is
+//!   read by the hub's own code, so a wait of a worker that runs is held, naming the files.
 //! - [`Verdict::Late`]: the machine made the lateness: a worker waited on a run queue for half of it, the container was
 //!   throttled, or the pressure of the CPU or the disk is over its bound. Also the evidence that cannot be read
 //!   ([`Evidence::Unavailable`]): not proven, so it is a warning, never a fail. Recorded, never a stall.
@@ -96,6 +98,9 @@ pub struct HeldPoll {
     pub call: Option<super::Syscall>,
     /// The program counter of a thread blocked in no call; none otherwise.
     pub pc: Option<u64>,
+    /// Whether the page of `pc` is mapped in the process now (`/proc/self/pagemap`, bit 63): a thread that waits for the
+    /// page it executes in has none; one that executes and waits for a page of data has it. None when it cannot be read.
+    pub pc_present: Option<bool>,
 }
 
 impl HeldPoll {
@@ -372,6 +377,21 @@ pub fn judge(look: &Look<'_>) -> Verdict {
                     .join("; ")
             };
             match look.maps {
+                // the page of the pc itself is not mapped: the thread waits to run code it has not run (a page of the binary
+                // read from the disk), which the stores the hub maps do not change
+                Some(maps)
+                    if look.held.iter().all(|p| {
+                        p.pc_present == Some(false)
+                            && p.pc.is_some_and(|pc| super::pc_in_image(pc, maps))
+                    }) =>
+                {
+                    return Verdict::Late(format!(
+                        "late {} ms; held by the disk (every held worker waits for the page of its own code, which is not mapped yet, in no call): {}; {}",
+                        ms(look.late),
+                        lines(),
+                        evidence_line(&look.evidence)
+                    ));
+                }
                 Some(maps)
                     if look
                         .held
