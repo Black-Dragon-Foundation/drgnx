@@ -21,6 +21,11 @@ pub(crate) type Then<R> =
 /// [`Then`] with its result bound: what [`Msg::FileDone`] runs on the owner, with the owner thread's token.
 pub(crate) type Done = Box<dyn FnOnce(&saman::Blocking, &Queue, &mut Core) -> Vec<Outcome> + Send>;
 
+/// What puts job J's returned data BACK (its patch applied or kept with a card, its outputs unpacked), run on the file
+/// thread: the job layer's, [`Queue::on_returned`].
+pub(crate) type Returner =
+    Arc<dyn Fn(&saman::Blocking, &crate::runners::job::Job, returned::Back) + Send + Sync>;
+
 /// The thread that does the queue's file work, in order.
 pub(crate) struct Files {
     /// None once the queue's stop closed it.
@@ -64,6 +69,12 @@ impl Files {
 }
 
 impl Queue {
+    /// F puts a runner's returned data back: a job that has some is not ended in the store until F has run for it
+    /// (`ended_there`), so no reader sees its end before its patch and its outputs are in place.
+    pub fn on_returned(&self, f: Returner) {
+        *saman::lock(&self.returner) = Some(f);
+    }
+
     /// WORK, file work WHAT, runs on the queue's file thread after the ack of the batch this turn ends with. THEN, when
     /// given, takes its result on the owner (`Msg::FileDone`): the transition that needs the file's answer. WORK gets the
     /// file thread's token.

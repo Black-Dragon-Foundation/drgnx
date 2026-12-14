@@ -16,6 +16,14 @@ ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--
   terminal, setup needs it.
 - A second run changes nothing. `--check` only says whether the kit is current, and exits 1 when it is not (for
   example after the binary moved). `--remove` takes drgnx's entries out again.
+- The MCP server and every hook command run the install's stable path, `<data folder>/bin/ratatoskr` (by default
+  `~/.local/share/drgnx/bin/ratatoskr`), never the path of one version: `ratatoskr update` deletes old versions. An
+  entry that names a version's path is out of date, and `ratatoskr agents setup` rewrites it.
+- The server entry runs `mcp-bridge --outside --kind KIND`. The bridge serves the `process` tier of tools by default.
+  `agents setup --tier core|process|full` writes that tier into the entry (`full` serves every tool your role gets).
+  Without the flag, setup keeps the tier that is already on the entry (also one you added by hand) each time it
+  rewrites the entry, and `--check` does not count it as a difference. `--check --tier T` calls an entry with another
+  tier out of date.
 - Only drgnx's own entries are touched: the `drgnx-*` MCP servers, the hook whose command runs `ratatoskr agents hook`,
   the `drgnx-*` skills and the block between `<!-- drgnx:begin … -->` and `<!-- drgnx:end -->`. Your own servers,
   hooks, skills and text stay as they are. A file that held only drgnx's entries is removed.
@@ -34,7 +42,8 @@ What each CLI gets:
 | Zed, `--user` | `~/.config/zed/settings.json` | none | `~/.agents/skills/` | none (Zed keeps your rules in its Rules Library) |
 
 - **One server.** Setup writes one MCP server, `drgnx` (`ratatoskr mcp-bridge --outside`). Its tool `code` answers about
-  the code of the folder the agent works in (a linked worktree asks its project's index): the `op` is `search`,
+  the code of the folder the agent works in (a linked worktree asks its project's index; a repository nested in the
+  folder, which the hub indexes, is asked with its root or a worktree as `worktree`, an absolute path): the `op` is `search`,
   `files`, `symbols`, `outline`, `map`, `usages`, `commits`, `commit`, `index`, `status`, `why`, `at`, `bases` or
   `searches`, and `args` are the arguments of that question. A setup that finds the servers of an older one
   (`drgnx-search`, `drgnx-code`, `drgnx-work`) takes them out. There is no `ratatoskr search mcp`.
@@ -125,8 +134,9 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
   the hub tell a human edit from an agent's. With no hub, nothing is claimed and the work goes on.
 - **A path the hook cannot know** (`$VAR`, a command's output) is allowed (`allow-unknown`), and so is a line the
   shell would not parse (`allow-unparsed`).
-- **Worktrees.** A refusal about a file in a git worktree adds `worktree="…"` to the call, so the answer is that
-  worktree's, its uncommitted changes included.
+- **Worktrees.** A refusal about a file in a git worktree, or in a repository nested in the project's folder, adds
+  `worktree="…"` to the call, so the answer is that worktree's, its uncommitted changes included. The hook refuses only
+  what `code` can answer: the same repositories and worktrees.
 - **Exempt paths.** `agents.hook-exempt` lists globs the hook never refuses. A glob with no `/` matches a file or
   folder name at any depth (`*.log`, `logs`), one starting with `/` an absolute path, and any other a path's tail
   (`.claude/tmp`). `*` is any run within a name and `**` any run of folders. A folder that matches covers everything in

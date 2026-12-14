@@ -1189,6 +1189,7 @@ mod tests {
             pins: vec!["Cargo.lock".into(), "Cargo.toml".into()],
             tree: vec!["src/lib.rs".into()],
             config: vec![".cargo/config.toml".into()],
+            list: None,
         }
     }
 

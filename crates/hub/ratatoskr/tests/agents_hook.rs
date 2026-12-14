@@ -336,9 +336,19 @@ fn a_refusal_names_the_exact_call() {
         &cx,
     );
     assert!(
-        one.contains("mcp__drgnx__code op=symbols args={\"name\":\"alpha\",\"match\":\"exact\"}")
-            && !one.contains("worktree"),
-        "the base checkout takes no worktree: {one}"
+        one.contains(&format!(
+            "mcp__drgnx__code op=symbols args={{\"name\":\"alpha\",\"match\":\"exact\",\"worktree\":\"{ORG}/drgnx\"}}"
+        )),
+        "a repository inside the project is not the session's own: the call names it as the worktree: {one}"
+    );
+    // the project's own folder is the session's own repository: no worktree
+    let own = message(
+        &judge("grep -n 'fn alpha' docs/x.rs", Path::new(ORG), &cx),
+        &cx,
+    );
+    assert!(
+        own.contains("args={\"name\":\"alpha\",\"match\":\"exact\"}") && !own.contains("worktree"),
+        "{own}"
     );
     let docs = message(&judge("grep -rn 'why.*TEI' kb", Path::new(ORG), &cx), &cx);
     assert!(docs.contains("mcp__drgnx__code op=search"), "{docs}");

@@ -50,6 +50,27 @@ pub fn disk_quota_gb(text: &str) -> Option<u64> {
     conf_number(text, "disk", "quota_gb")
 }
 
+/// What a `runner.conf` says of the owner's cap: no line, a number of GB, or a line that is no number (its value as
+/// written). The cap is none in the last case too, and the runner says it does not know it: a quota that cannot be read
+/// is never a guess and never "no quota" in silence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuotaReading {
+    Unset,
+    Gb(u64),
+    Unreadable(String),
+}
+
+/// [`QuotaReading`] of TEXT.
+pub fn disk_quota_reading(text: &str) -> QuotaReading {
+    match conf_value(text, "disk", "quota_gb") {
+        None => QuotaReading::Unset,
+        Some(v) => v.parse().map_or_else(
+            |_| QuotaReading::Unreadable(v.to_string()),
+            QuotaReading::Gb,
+        ),
+    }
+}
+
 /// How many instances of one slot family the runner's own `runner.conf` allows: `max_slots = N` under `[slots]`;
 /// [`crate::sync::slot::DEFAULT_MAX_SLOTS`] without it.
 pub fn max_slots(text: &str) -> u32 {
@@ -122,6 +143,11 @@ pub fn io_device_mbps(text: &str) -> Option<f64> {
 /// The number KEY is set to under `[SECTION]` of a `runner.conf` (a TOML subset: `key = N` lines under a table header);
 /// anything else is ignored.
 fn conf_number(text: &str, section: &str, key: &str) -> Option<u64> {
+    conf_value(text, section, key)?.parse().ok()
+}
+
+/// What KEY is set to under `[SECTION]` of a `runner.conf`, as written (trimmed); none: no such line.
+fn conf_value<'t>(text: &'t str, section: &str, key: &str) -> Option<&'t str> {
     let header = format!("[{section}]");
     let mut inside = false;
     for line in text.lines().map(str::trim) {
@@ -133,7 +159,7 @@ fn conf_number(text: &str, section: &str, key: &str) -> Option<u64> {
                 .map(str::trim_start)
                 .and_then(|r| r.strip_prefix('='))
         {
-            return v.trim().parse().ok();
+            return Some(v.trim());
         }
     }
     None
@@ -315,6 +341,11 @@ pub trait Platform: Send + Sync {
     }
     /// The machine owner's cap on what drgnx keeps here, GB (`runner.conf` `[disk] quota_gb`); none: no cap of its own.
     fn disk_quota_gb(&self) -> Option<u64> {
+        None
+    }
+    /// The value of a `quota_gb` line of `runner.conf` that is no number (none: the line is absent or a number): the
+    /// quota is unknown then, and the policy's notices say so.
+    fn disk_quota_unreadable(&self) -> Option<String> {
         None
     }
     /// The most instances one slot family may have here (`runner.conf` `[slots] max_slots`).

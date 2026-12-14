@@ -111,6 +111,94 @@ fn a_failed_fetch_artifact_job_answers_why_with_its_reason_and_log_tail() {
     .unwrap();
 }
 
+// [D] pure (the user, 2026-12-14: `update --wait` did not wait for a running gate): a job that has not ended, queued or
+// running, is what a restart of the hub would cut short; one that has ended is not. Read from the job store, so the hub's
+// `status` says it with no list of its own.
+#[test]
+fn a_live_job_is_busy_and_an_ended_one_is_not() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            // the test queue's own `xbusy` holds its local slot, so the list is not empty: the fetch is what is not in it
+            let before = q.unended_jobs().await.unwrap();
+            assert!(
+                !before.contains(&format!("job:{}", fetch_id())),
+                "the fetch is not started yet: {before:?}"
+            );
+            let r = fetch_on_r1(&q);
+            let live = q.unended_jobs().await.unwrap();
+            assert!(
+                live.contains(&format!("job:{}", fetch_id())),
+                "the running job is named: {live:?}"
+            );
+            let result = json!({"verdict": "Pass"});
+            frame(&q, "r1", Frame::Finished { r, result }, 102);
+            let after = q.unended_jobs().await.unwrap();
+            assert!(
+                !after.contains(&format!("job:{}", fetch_id())),
+                "the ended job is not: {after:?}"
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (the user, 2026-12-14: a failed `cargo fetch --locked` read `infra: no machine can take it`): a consumer whose
+// input's download failed ends naming the input and the last error line of the download's output, never "no machine"
+#[test]
+fn a_consumer_whose_input_download_failed_ends_naming_the_input_and_the_error() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = fetch_on_r1(&q);
+            let result = json!({
+                "verdict": "Red",
+                "step": {
+                    "index": 1, "of": 1, "exit": 101, "signal": null,
+                    "tail": ["Updating index", "error: the lock file needs to be updated but --locked was passed"],
+                },
+            });
+            frame(&q, "r1", Frame::Finished { r, result }, 102);
+            q.tick(103);
+            let end = stored(&q, "use")
+                .await
+                .phase
+                .ended()
+                .cloned()
+                .expect("the consumer ended");
+            assert!(
+                matches!(
+                    &end.how,
+                    crate::runners::job::How::InputFailed { input, job, last }
+                        if input == "deny-data"
+                            && *job == fetch_id()
+                            && last.as_deref() == Some("error: the lock file needs to be updated but --locked was passed")
+                ),
+                "{:?}",
+                end.how
+            );
+            assert!(
+                matches!(&end.verdict, forseti::Verdict::Infra(t) if t.contains("deny-data") && !t.contains("no machine")),
+                "{:?}",
+                end.verdict
+            );
+            assert_eq!(
+                end_reason(&end),
+                EndReason::InputFailed {
+                    input: "deny-data".into(),
+                    job: fetch_id(),
+                    last: Some(
+                        "error: the lock file needs to be updated but --locked was passed".into()
+                    ),
+                }
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (the cross-path row that failed twice under load, 2026-12-13): a runner's `ready` that lacks a started job
 // (a runner that could not read its machine sends it empty, between `started` and `finished`) changes nothing: the
 // attempt ends by its own `finished`, never by what `ready` lacks, so the job's history is the same as when no `ready`
@@ -150,6 +238,78 @@ fn a_ready_that_lacks_a_started_job_changes_nothing() {
                 "it ran to its end: {end:?}"
             );
             assert_eq!(end.verdict, forseti::Verdict::Pass);
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (the flip's write-back proof, 2026-12-14: `jobs check --wait` came back before the patch was applied and the
+// outputs were unpacked) a runner's returned data is put back before its job's end is decided: while the job layer's
+// hook puts it back the job is still running in the store, and only after it does the end follow, with nothing left for
+// the job layer to put back
+#[test]
+fn a_runners_returned_data_is_put_back_before_its_job_ends() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let mut s = job("w1", Priority::P3, 64);
+            s.spec.outputs = vec!["out/".into()];
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            let r = current(&q, "w1");
+            admitted(&q, "r1", &r, 256, 101);
+            started(&q, "r1", &r, 101);
+            let bound = std::time::Duration::from_secs(10);
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel::<String>();
+            let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+            let go_rx = std::sync::Mutex::new(go_rx);
+            q.on_returned(Arc::new(move |b, j, _back| {
+                entered_tx.send(j.id.clone()).unwrap();
+                // held until the test has looked at the store
+                saman::recv_timeout(b, &saman::lock(&go_rx), bound).unwrap();
+            }));
+            let mut outs = q.take_out().expect("the queue's output");
+            let mut out = frame(
+                &q,
+                "r1",
+                Frame::Finished {
+                    r,
+                    result: json!({"verdict": "Pass"}),
+                },
+                102,
+            );
+            let id = saman::recv_timeout(b, &entered_rx, bound)
+                .expect("the returned data was handed to the hook");
+            assert_eq!(id, "w1");
+            let job = stored(&q, "w1").await;
+            assert!(
+                matches!(job.phase, Phase::Running { .. }),
+                "the job is not ended while its returned data is put back: {:?}",
+                job.phase
+            );
+            while let Ok(o) = outs.try_recv() {
+                out.extend(o.fx.outcomes);
+            }
+            assert!(
+                !out.iter().any(|o| matches!(o, Outcome::Done { .. })),
+                "no end is told yet: {out:?}"
+            );
+            go_tx.send(()).unwrap();
+            q.settle(b);
+            while let Ok(o) = outs.try_recv() {
+                out.extend(o.fx.outcomes);
+            }
+            let job = stored(&q, "w1").await;
+            assert!(job.phase.ended().is_some(), "ended: {:?}", job.phase);
+            assert!(
+                out.iter()
+                    .any(|o| matches!(o, Outcome::Done { id, back: None, .. } if id == "w1")),
+                "the end is told, with nothing left to put back: {out:?}"
+            );
         })
     })
     .unwrap();
@@ -195,7 +355,10 @@ fn a_reconnect_closes_the_attempt_of_a_job_that_ended_at_its_stop_wait() {
                 q.core(|st| {
                     st.attempts
                         .attempts()
-                        .filter(|(_, a)| a.runner == "r1" && a.state.open())
+                        // the artifact job's attempts: the link's health check offers its own canary there too
+                        .filter(|((job, _), a)| {
+                            *job == fetch_id() && a.runner == "r1" && a.state.open()
+                        })
                         .count()
                 })
             };

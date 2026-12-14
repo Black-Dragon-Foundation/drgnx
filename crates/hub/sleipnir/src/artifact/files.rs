@@ -88,6 +88,20 @@ pub fn fetch(
     hosts: &[String],
     get: &dyn Get,
 ) -> villa::Result<FilesReport> {
+    fetch_with_store(b, list, out, hosts, get, None)
+}
+
+/// [`fetch`] that asks the runner's content store (the folder STORE: the runner root, `blobs/` under it) first: a line
+/// whose SHA-256 the store holds (verified by hash) is a hard link of that blob at its NAME and makes no request; the
+/// others are downloaded as [`fetch`] does. None: no store.
+pub fn fetch_with_store(
+    b: &saman::Blocking,
+    list: &str,
+    out: &Path,
+    hosts: &[String],
+    get: &dyn Get,
+    store: Option<&Path>,
+) -> villa::Result<FilesReport> {
     let allowed: Vec<AllowEntry> = hosts
         .iter()
         .map(|h| parse_allow(h))
@@ -127,6 +141,16 @@ pub fn fetch(
                     .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
             }
             remove(b, &part);
+            // the store first: a blob of this sum (verified by hash) is linked, and nothing is requested. A link that
+            // cannot be made (another file system) is a download.
+            if let Some(root) = store
+                && let Some(blob) = super::blobs::find(b, root, &l.sha256)?
+                && eitri::fs::hard_link(b, &blob, &part).is_ok()
+            {
+                let size = eitri::fs::symlink_metadata(b, &part).map_or(0, |m| m.len());
+                parts.push((part, to, size));
+                continue;
+            }
             let file = eitri::fs::append(b, &part, true)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", part.display())))?;
             // listed before it is written, so that a failure removes it
@@ -177,6 +201,11 @@ pub struct Job<'a> {
     /// The tree the job reads: its lists are the files that match PINS (globs, `/`-separated, relative to it).
     pub src: &'a Path,
     pub pins: &'a [String],
+    /// The list itself (the hub made it from the lock files, `derived.fetch.list`): when set, it is the job's list and no
+    /// pin is read.
+    pub list: Option<&'a str>,
+    /// The runner's folder, whose `blobs/` the download asks first ([`fetch_with_store`]); none: no store.
+    pub store: Option<&'a Path>,
     pub out: &'a Path,
     /// The entry's `hosts`: what the job's proxy allows.
     pub hosts: &'a [String],
@@ -191,7 +220,7 @@ pub struct Job<'a> {
 /// Runs JOB: its lists are read, a proxy of the job's own (the allow-list, on a loopback port) is started for its
 /// life, and [`fetch`] downloads through it.
 pub fn run_job(b: &saman::Blocking, job: &Job) -> villa::Result<FilesReport> {
-    let list = lists_of(b, job.src, job.pins)?;
+    let list = list_of(b, job)?;
     let allow = crate::net::allow_list(&job.hosts.join("\n"))?;
     let mut cfg = crate::net::proxy_config(allow);
     cfg.pinned = job.pinned.clone();
@@ -221,13 +250,21 @@ pub fn run_job(b: &saman::Blocking, job: &Job) -> villa::Result<FilesReport> {
         Ok::<_, villa::Error>((proxy, port, events))
     })?;
     let made = ProxyGet::new(&format!("http://127.0.0.1:{port}"))
-        .and_then(|get| fetch(b, &list, job.out, job.hosts, &get));
+        .and_then(|get| fetch_with_store(b, &list, job.out, job.hosts, &get, job.store));
     // the proxy ends, its event channel with it, and every line it said is written before the job reports
     drop(proxy);
     if let Err(e) = runtime.drive(events) {
         annall::eline!("sleipnir files-fetch: the proxy's events: {e}");
     }
     made
+}
+
+/// The list of JOB: the list the hub made when it has one, else the lists its pins name in its source.
+fn list_of(b: &saman::Blocking, job: &Job) -> villa::Result<String> {
+    match job.list {
+        Some(list) => Ok(list.to_string()),
+        None => lists_of(b, job.src, job.pins),
+    }
 }
 
 /// The text of the files under SRC whose path (relative, `/`-separated) matches one of PINS, in path order, one after the
@@ -422,6 +459,133 @@ mod tests {
                 eitri::fs::read(b, t.path().join("tool-1.2.tar.gz")).unwrap(),
                 body
             );
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (runner content store): a listed file whose sum the store holds makes no request and is a hard link of
+    /// the blob (one inode, so its bytes are on the disk once); a file the store lacks is downloaded; a blob whose bytes
+    /// are not its name's sum is not used (the file is downloaded, the blob stays as it was).
+    #[test]
+    fn a_listed_file_in_the_store_makes_no_request_and_is_one_inode() {
+        use std::os::unix::fs::MetadataExt;
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, out) = (t.path().join("runner"), t.path().join("out"));
+            let (held, fresh, damaged) = (b"held crate", b"fresh crate", b"damaged crate");
+            let blobs = root.join("blobs");
+            eitri::fs::create_dir_all(b, &blobs).unwrap();
+            eitri::fs::create_dir_all(b, &out).unwrap();
+            let blob = blobs.join(format!("{}-444", sha(held)));
+            eitri::replace_file(b, &blob, held).unwrap();
+            eitri::replace_file(b, &blobs.join(format!("{}-444", sha(damaged))), b"not it")
+                .unwrap();
+            let (u_held, u_fresh, u_dam) = (
+                "https://dl.example.org/held.crate",
+                "https://dl.example.org/fresh.crate",
+                "https://dl.example.org/damaged.crate",
+            );
+            let list = format!(
+                "{u_held} {} held.crate\n{u_fresh} {} fresh.crate\n{u_dam} {} damaged.crate\n",
+                sha(held),
+                sha(fresh),
+                sha(damaged)
+            );
+            let get = Fake {
+                bodies: [
+                    (u_fresh.to_string(), fresh.to_vec()),
+                    (u_dam.to_string(), damaged.to_vec()),
+                ]
+                .into(),
+                asked: Cell::new(0),
+            };
+            let r = fetch_with_store(b, &list, &out, &hosts(), &get, Some(&root)).unwrap();
+            assert_eq!(r.files.len(), 3, "{r:?}");
+            assert_eq!(get.asked.get(), 2, "the held file is not asked for");
+            assert_eq!(eitri::fs::read(b, out.join("held.crate")).unwrap(), held);
+            assert_eq!(eitri::fs::read(b, out.join("fresh.crate")).unwrap(), fresh);
+            assert_eq!(
+                eitri::fs::read(b, out.join("damaged.crate")).unwrap(),
+                damaged
+            );
+            let (a, c) = (
+                eitri::fs::symlink_metadata(b, out.join("held.crate")).unwrap(),
+                eitri::fs::symlink_metadata(b, &blob).unwrap(),
+            );
+            assert_eq!((a.dev(), a.ino()), (c.dev(), c.ino()), "one inode");
+            assert_eq!(c.nlink(), 2);
+            let d = eitri::fs::symlink_metadata(b, out.join("damaged.crate")).unwrap();
+            assert_eq!(
+                d.nlink(),
+                1,
+                "a downloaded file is not linked to the bad blob"
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (runner content store): a list line off the entry's hosts is refused even when the store holds the
+    /// file (the host check comes first, as for a download).
+    #[test]
+    fn a_stored_file_off_the_hosts_is_refused_all_the_same() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, out) = (t.path().join("runner"), t.path().join("out"));
+            let body = b"held crate";
+            eitri::fs::create_dir_all(b, root.join("blobs")).unwrap();
+            eitri::fs::create_dir_all(b, &out).unwrap();
+            eitri::replace_file(
+                b,
+                &root.join("blobs").join(format!("{}-444", sha(body))),
+                body,
+            )
+            .unwrap();
+            let list = format!(
+                "https://evil.example.net/held.crate {} held.crate\n",
+                sha(body)
+            );
+            let get = Fake {
+                bodies: BTreeMap::new(),
+                asked: Cell::new(0),
+            };
+            let e = fetch_with_store(b, &list, &out, &hosts(), &get, Some(&root)).unwrap_err();
+            assert!(e.to_string().contains("evil.example.net"), "{e}");
+            assert!(
+                eitri::fs::read_dir(b, &out).unwrap().next().is_none(),
+                "nothing written"
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (two-phase fetch): a job that has the hub's list downloads that list and reads no pin: a source
+    /// with no list file, and no pin, is no failure.
+    #[test]
+    fn a_job_with_the_hubs_list_reads_no_pin() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let src = t.path().join("src");
+            eitri::fs::create_dir_all(b, &src).unwrap();
+            // a list file that a pin would read, and that must not be read
+            eitri::replace_file(b, &src.join("other.txt"), b"https://x y z\n").unwrap();
+            let pins = vec!["other.txt".to_string()];
+            let mut job = Job {
+                src: &src,
+                pins: &pins,
+                list: Some("# the hub's list\nhttps://dl.example.org/a.crate abc a.crate\n"),
+                store: None,
+                out: t.path(),
+                hosts: &hosts(),
+                reached: None,
+                refused: None,
+                pinned: vec![],
+            };
+            assert_eq!(
+                list_of(b, &job).unwrap(),
+                "# the hub's list\nhttps://dl.example.org/a.crate abc a.crate\n"
+            );
+            job.list = None;
+            assert_eq!(list_of(b, &job).unwrap(), "https://x y z\n\n");
         })
         .unwrap();
     }
@@ -655,6 +819,8 @@ mod tests {
                 &Job {
                     src: &src,
                     pins: &pins,
+                    list: None,
+                    store: None,
                     out: &out,
                     hosts: &hosts,
                     reached: Some(&reached),
@@ -681,6 +847,8 @@ mod tests {
                 &Job {
                     src: &src,
                     pins: &pins,
+                    list: None,
+                    store: None,
                     out: &out2,
                     hosts: &hosts,
                     reached: None,

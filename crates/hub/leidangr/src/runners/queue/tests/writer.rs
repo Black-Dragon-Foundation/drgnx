@@ -74,6 +74,8 @@ fn one_runner(
     let (heard, answer) = add_heard(&q, "r1");
     hello(&q, "r1", true, 100);
     ready(&q, "r1", 8000, &[], &[], 100);
+    // the link's check (due at every hello) has passed: its probe and canary are no frames of the job these tests watch
+    q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 0);
     (q, heard, answer)
 }
 

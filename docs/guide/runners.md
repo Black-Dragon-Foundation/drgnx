@@ -49,7 +49,9 @@ keeps its old bundle and takes jobs again. Stopping the command (Ctrl-C) puts th
 A runner you just added, or one with a new bundle, takes no job until its health check passes: the check runs at
 once, and the list shows `unproven: its health check runs` meanwhile. When the check fails, the list says why
 (`unproven: its health check failed: …`); fix it and run `drgnx runner check NAME`, or wait for the next check five
-minutes later.
+minutes later. A runner that passed is checked again only on an event: a new link, a failed job that counts as a strike
+against it, `drgnx runner check NAME`, or (for this machine's own runner) `runner switch --jobs on`. This machine's
+runner with jobs off is not checked.
 
 ## Disk
 

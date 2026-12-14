@@ -1815,6 +1815,84 @@ mod tools {
         .unwrap()
     }
 
+    /// A note's `about` takes an entity id, `file:PATH` or `sym:NAME`. A branch name or a plan's file path is none of
+    /// them: the refusal names what `about` takes, with `file:PATH` as the way to name a plan file.
+    #[test]
+    fn a_note_about_a_branch_or_a_path_says_what_about_takes() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let w = World::new(b).await;
+                let h = w.place(b, "pa");
+                let a = w.agent("a1", &h);
+                create(&w, &a, "registers the project").await;
+                for about in [
+                    "fix/mcp-nested-projects",
+                    "docs/plans/drgnx/2026-12-14-x.md",
+                ] {
+                    let o = w
+                        .call(&a, "note_add", json!({"about": about, "text": "n"}))
+                        .await;
+                    assert!(o.err, "{about}: {}", o.text);
+                    assert!(
+                        o.text.contains(about)
+                            && o.text.contains("an entity id")
+                            && o.text.contains("file:PATH")
+                            && o.text.contains("sym:NAME"),
+                        "{about}: {}",
+                        o.text
+                    );
+                }
+                // a file: path is taken, as before
+                let o = w
+                    .call(
+                        &a,
+                        "note_add",
+                        json!({"about": "file:docs/plans/drgnx/x.md", "text": "n"}),
+                    )
+                    .await;
+                assert!(!o.err, "{}", o.text);
+            })
+        })
+        .unwrap()
+    }
+
+    /// A tool that declares an output schema answers every success with structured content (the client refuses an
+    /// answer without it): `work op=report_test` answers text, and the facade, which declared the open schema, gives it
+    /// the structure.
+    #[test]
+    fn a_facade_answer_has_structured_content_when_the_facade_declares_a_schema() {
+        use norn::tools::ToolTier;
+        use norn::tools::facade::list_for;
+        use norn::tools::surface::Caller;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let w = World::new(b).await;
+                let h = w.place(b, "pa");
+                let a = w.agent("a1", &h);
+                create(&w, &a, "registers the project").await;
+                let list = list_for(
+                    &Caller::bound(ToolTier::Process, false),
+                    &Arc::default(),
+                    |t| t,
+                );
+                let work = list.iter().find(|t| t.name() == "work").unwrap();
+                assert!(work.output_schema().is_some());
+                let args = json!({"op": "report_test", "args": {"command": "make"}});
+                work.check(&args).unwrap();
+                match work.call(&(w.coord.clone(), a.clone()), args).await {
+                    ToolResult::Ok { structured, .. } | ToolResult::Rich { structured, .. } => {
+                        assert!(
+                            structured.is_some_and(|s| s.is_object()),
+                            "report_test answered no structured content"
+                        );
+                    }
+                    ToolResult::Err(e) => panic!("report_test: {e}"),
+                }
+            })
+        })
+        .unwrap()
+    }
+
     #[test]
     fn default_session_lists_its_bodies_and_the_code_tool() {
         // the session tools (no count of its own: `tools/surface` says what a caller is served), and the `code` tool

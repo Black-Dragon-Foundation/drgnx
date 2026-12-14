@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use runstav::paths::Env;
 
+use crate::agents_cli::SetupOpts;
 use crate::agents_kit::setup::{self, Kind, Scope};
 
 pub const USAGE: &str = "usage: ratatoskr setups apply drgnx-process --outside [--project DIR | --user] [--kind claude|opencode|zed]… [--yes]";
@@ -84,9 +85,7 @@ pub fn run(b: &saman::Blocking, env: &Env, c: SetupsCommand) -> i32 {
     let Some(home) = env.home().filter(|h| h.starts_with('/')) else {
         return fail("HOME is not set to an absolute folder");
     };
-    let Ok(bin) = std::env::current_exe() else {
-        return fail("the program's own path is not known");
-    };
+    let bin = crate::update::links::layout_of(env).stable();
     let scope = match &c.project {
         Some(p) => Scope::Project(crate::agents_cli::absolute(b, p)),
         None => Scope::User,
@@ -106,7 +105,13 @@ pub fn run(b: &saman::Blocking, env: &Env, c: SetupsCommand) -> i32 {
     }
     kinds
         .into_iter()
-        .map(|k| crate::agents_cli::run_setup(b, env, k, c.project.as_deref(), false, false, c.yes))
+        .map(|k| {
+            let opts = SetupOpts {
+                yes: c.yes,
+                ..SetupOpts::default()
+            };
+            crate::agents_cli::run_setup(b, env, k, c.project.as_deref(), opts)
+        })
         .max()
         .unwrap_or(0)
 }

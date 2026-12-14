@@ -186,17 +186,14 @@ pub fn quant_row(key: [u8; 32], v: &WireVec) -> Option<QuantRow> {
     })
 }
 
-/// Whether plain HTTP may be served on IP: loopback, or a Tailscale address (100.64.0.0/10, fd7a:115c:a1e0::/48), where
-/// the tunnel is the encryption (MP-10).
+/// Whether plain HTTP may be served on IP: loopback only (MP-10). No address range says a link is encrypted, whatever
+/// tool carries the packets; any other address needs TLS, and the client trusts the certificate by its pinned sha256.
 pub fn plain_allowed(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            v4.is_loopback() || (o[0] == 100 && (o[1] & 0xC0) == 64)
-        }
+        IpAddr::V4(v4) => v4.is_loopback(),
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => plain_allowed(IpAddr::V4(v4)),
-            None => v6.is_loopback() || v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+            Some(v4) => v4.is_loopback(),
+            None => v6.is_loopback(),
         },
     }
 }
@@ -548,15 +545,15 @@ struct Shared {
 }
 
 /// Starts serving SERVE as SPEC says: the URL, the certificate's sha256 and, the first time (no token kept yet), the
-/// token. Err: plain HTTP on an address that is neither loopback nor Tailscale, or the address cannot be bound.
+/// token. Err: plain HTTP on an address that is not loopback, or the address cannot be bound.
 pub async fn start(
     spec: ServeSpec,
     serve: Arc<dyn Serve>,
 ) -> villa::Result<(Running, Option<String>)> {
     if spec.plain && !plain_allowed(spec.listen.ip()) {
         return Err(villa::Error::invalid(format!(
-            "plain HTTP is served only on loopback or a Tailscale address (100.64.0.0/10, fd7a:115c:a1e0::/48), not {}; \
-             leave out --plain for TLS",
+            "plain HTTP is served only on loopback, not {}; leave out --plain to serve HTTPS (the client pins the \
+             certificate's sha256), or reach a loopback listener through an SSH forward",
             spec.listen.ip()
         )));
     }

@@ -13,6 +13,7 @@ use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use runstav::methods::mcp::ToolTier;
 use runstav::paths::Env;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -27,7 +28,7 @@ pub const USAGE: &str = "usage: ratatoskr agents hook pre-bash|post-bash|pre-edi
     \x20      ratatoskr agents hook record-only --kind kimi|codex --record DIR\n\
     \x20      ratatoskr agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]\n\
     \x20      ratatoskr agents hook stats [--since DAY|Nh|Nd] [--json]\n\
-    \x20      ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]";
+    \x20      ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--tier core|process|full] [--check] [--remove] [--yes]";
 
 /// How long the hook waits to connect to the hub's socket (a connect that cannot be made is no hub).
 const HOOK_WAIT: Duration = Duration::from_secs(1);
@@ -115,6 +116,8 @@ pub enum AgentsCommand {
         check: bool,
         remove: bool,
         yes: bool,
+        /// `--tier`: the tool tier the server entry gets; none keeps the entry's own.
+        tier: Option<ToolTier>,
     },
 }
 
@@ -185,8 +188,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<AgentsCo
         Some("setup") => {
             let (mut kind, mut project, mut user) = (Kind::Claude, None, false);
             let (mut check, mut remove, mut yes) = (false, false, false);
+            let mut tier = None;
             while let Some(arg) = p.next().map_err(e)? {
                 match arg {
+                    Long("tier") => {
+                        let word = value(&mut p)?;
+                        tier = Some(serde_json::from_value(json!(word)).map_err(|_| {
+                            usage(format!("--tier is core, process or full, not {word:?}"))
+                        })?);
+                    }
                     Long("kind") => kind = Kind::parse(&value(&mut p)?)?,
                     Long("project") => project = Some(PathBuf::from(value(&mut p)?)),
                     Long("user") => user = true,
@@ -204,6 +214,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<AgentsCo
                     "--check looks at a setup and --remove takes it out: pick one",
                 ));
             }
+            if remove && tier.is_some() {
+                return Err(usage(
+                    "--tier sets a tier and --remove takes the entry out: pick one",
+                ));
+            }
             Ok(AgentsCommand::Setup {
                 kind,
                 project: if user {
@@ -214,6 +229,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<AgentsCo
                 check,
                 remove,
                 yes,
+                tier,
             })
         }
         Some("run") => {
@@ -264,7 +280,19 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: AgentsCommand) -> i32 {
             check,
             remove,
             yes,
-        } => run_setup(b, env, kind, project.as_deref(), check, remove, yes),
+            tier,
+        } => run_setup(
+            b,
+            env,
+            kind,
+            project.as_deref(),
+            SetupOpts {
+                check,
+                remove,
+                yes,
+                tier,
+            },
+        ),
     }
 }
 
@@ -905,16 +933,30 @@ fn stats(b: &saman::Blocking, env: &Env, since: Option<&str>, as_json: bool) -> 
     0
 }
 
+/// What the user asked of one `setup` run, besides the kind and the place.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SetupOpts {
+    pub check: bool,
+    pub remove: bool,
+    pub yes: bool,
+    /// `--tier`; none keeps the entry's own.
+    pub tier: Option<ToolTier>,
+}
+
 /// `setup`: the plan shown, asked, then written; `--check` only says whether it is current (exit 1 when not).
 pub(crate) fn run_setup(
     b2: &saman::Blocking,
     env: &Env,
     kind: Kind,
     project: Option<&Path>,
-    check: bool,
-    remove: bool,
-    yes: bool,
+    opts: SetupOpts,
 ) -> i32 {
+    let SetupOpts {
+        check,
+        remove,
+        yes,
+        tier,
+    } = opts;
     let fail = |e: &dyn std::fmt::Display| {
         annall::err_line(&format!("ratatoskr agents setup: {e}"));
         1
@@ -922,10 +964,8 @@ pub(crate) fn run_setup(
     let Some(home) = env.home().filter(|h| h.starts_with('/')) else {
         return fail(&"HOME is not set to an absolute folder");
     };
-    let bin = match std::env::current_exe() {
-        Ok(b) => b,
-        Err(e) => return fail(&e),
-    };
+    // the install's stable path, never the running version's (`update` deletes old versions)
+    let bin = crate::update::links::layout_of(env).stable();
     let (scope, code) = match project {
         None => (Scope::User, Vec::new()),
         Some(p) => {
@@ -948,7 +988,7 @@ pub(crate) fn run_setup(
     let planned = if remove {
         setup::plan_remove(b2, &s)
     } else {
-        setup::plan(b2, &s)
+        setup::plan_with(b2, &s, tier)
     };
     let changes = match planned {
         Ok(c) => c,
@@ -1075,7 +1115,8 @@ mod tests {
                 project: Some(".".into()),
                 check: false,
                 remove: false,
-                yes: false
+                yes: false,
+                tier: None
             }
         );
         assert_eq!(
@@ -1085,7 +1126,8 @@ mod tests {
                 project: None,
                 check: false,
                 remove: true,
-                yes: true
+                yes: true,
+                tier: None
             }
         );
         assert_eq!(
@@ -1095,7 +1137,19 @@ mod tests {
                 project: Some("/w/p".into()),
                 check: true,
                 remove: false,
-                yes: false
+                yes: false,
+                tier: None
+            }
+        );
+        assert_eq!(
+            p(&["setup", "--user", "--tier", "full"]).unwrap(),
+            AgentsCommand::Setup {
+                kind: Kind::Claude,
+                project: None,
+                check: false,
+                remove: false,
+                yes: false,
+                tier: Some(ToolTier::Full)
             }
         );
         for bad in [
@@ -1107,6 +1161,8 @@ mod tests {
             &["setup", "--kind", "vim"],
             &["setup", "--user", "--project", "/x"],
             &["setup", "--check", "--remove"],
+            &["setup", "--tier", "huge"],
+            &["setup", "--tier", "full", "--remove"],
             &["frobnicate"],
         ] {
             assert!(p(bad).is_err(), "{bad:?} should not parse");

@@ -47,6 +47,44 @@ fn a_junit_row_reruns_by_its_reported_class_and_test() {
     );
 }
 
+// [D] pure (the flip's write-back proof, 2026-12-14: `fix=A,B` and `scenes=X` ended `infra: pack`, "the placeholder {rows}
+// is unknown") a stage whose parser reads no rows (`exit`) takes rows when it declares `select = "args:…"`: that only
+// fills `{rows}` in the command, whatever the parser. Its requeue runs the whole selection again (it has no results).
+// An `exit` stage with no `select` takes none.
+#[test]
+fn an_exit_stage_with_an_args_select_takes_rows() {
+    let mut spec = blank_spec("x1");
+    spec.command = vec![
+        "sh".into(),
+        "-c".into(),
+        "go".into(),
+        "sh".into(),
+        ROWS.into(),
+    ];
+    let exit = Suite {
+        parser: "exit".into(),
+        dialect: Some("args:{name}".into()),
+        listed: vec!["A".into(), "B".into()],
+        classes: Default::default(),
+    };
+    assert!(selects_rows(&spec, Some(&exit)));
+    let a = attempt_spec(&spec, Some(&exit), None);
+    assert_eq!(a.command, ["sh", "-c", "go", "sh", "A", "B"]);
+    assert_eq!(a.select.as_deref(), Some("A B"));
+    // a requeue: no row has a result, so the whole selection runs again
+    assert_eq!(
+        attempt_spec(&spec, Some(&exit), Some(&Rows::default())).command,
+        a.command
+    );
+    // no `select`: no dialect, no rows
+    let bare = Suite {
+        dialect: None,
+        ..exit
+    };
+    assert!(!selects_rows(&spec, Some(&bare)));
+    assert_eq!(attempt_spec(&spec, Some(&bare), None), spec);
+}
+
 // [D] pure: a first attempt runs every listed row; a requeue only those without a result
 #[test]
 fn a_requeue_runs_only_the_rows_without_a_result() {
@@ -68,23 +106,16 @@ fn a_requeue_runs_only_the_rows_without_a_result() {
     let second = attempt_spec(&spec, Some(&suite), Some(&rows));
     assert_eq!(second.command, ["run", "t2", "t4", "t5"]);
     assert_eq!(second.select.as_deref(), Some("t2 t4 t5"));
-    // the whole job again, as it is: no place for the selector (a placeholder inside an item is no place), a parser
-    // that reads no rows, no dialect, or no suite
+    // the whole job again, as it is: no place for the selector (a placeholder inside an item is no place), no dialect,
+    // or no suite
     let mut no_place = spec.clone();
     no_place.command[1] = format!("all-{ROWS}");
-    let exit = Suite {
-        parser: "exit".into(),
-        dialect: Some("args:{name}".into()),
-        listed: listed.clone(),
-        classes: Default::default(),
-    };
     let no_dialect = Suite {
         dialect: None,
         ..suite.clone()
     };
     for (s, su) in [
         (&no_place, Some(&suite)),
-        (&spec, Some(&exit)),
         (&spec, Some(&no_dialect)),
         (&spec, None),
     ] {
@@ -935,10 +966,10 @@ fn a_cycle_is_refused_at_submit() {
     .unwrap();
 }
 
-/// The id of the build that makes `p`'s image artifact of key C (64 times the letter) for an author on MACHINE.
+/// The id of the build that makes `p`'s image artifact of key C (64 times the letter) on MACHINE (an image is `any`).
 fn image_build_on(c: char, machine: &str) -> String {
     let k = c.to_string().repeat(64);
-    artifact_build_id("p", &k, forseti::artifact::Variant::Author, machine)
+    artifact_build_id("p", &k, forseti::artifact::Variant::Any, machine)
 }
 
 /// Consumer ID of project `p` in the tree `/w/tree`, running in the image artifact of key KEY (64 times the
@@ -976,9 +1007,9 @@ fn image_consumer(id: &str, key: char) -> (Submit, String) {
     (s, k.0)
 }
 
-/// Runner RUNNER commits `p`'s image artifact of key K (an author's build) at NOW.
+/// Runner RUNNER commits `p`'s image artifact of key K (an image is `any`: one build for every role) at NOW.
 fn image_committed(q: &Queue, runner: &str, k: &str, now: u64) {
-    let f = super::artifact_copies::committed("p", k, forseti::artifact::Variant::Author, "image");
+    let f = super::artifact_copies::committed("p", k, forseti::artifact::Variant::Any, "image");
     frame(q, runner, f, now);
 }
 
@@ -1208,7 +1239,7 @@ fn a_rebuild_under_the_same_id_has_no_old_end() {
                 let c = crate::runners::artifact::CopyId {
                     project: "p".into(),
                     key: k,
-                    variant: forseti::artifact::Variant::Author,
+                    variant: forseti::artifact::Variant::Any,
                     machine: LOCAL.into(),
                 };
                 astore::copy(&st.store, &c).map(|c| c.name())

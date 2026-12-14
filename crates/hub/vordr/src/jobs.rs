@@ -85,10 +85,21 @@ const STAGE_ONLY: &[&str] = &[
     "wall-min",
     "tools",
     "deps",
+    "prune",
     "progress",
 ];
 const ARTIFACT_ONLY: &[&str] = &[
-    "kind", "keep", "retain", "path", "pins", "config", "tree", "refresh", "pinned",
+    "kind",
+    "keep",
+    "retain",
+    "path",
+    "pins",
+    "config",
+    "tree",
+    "refresh",
+    "pinned",
+    "closure",
+    "key-toolchain",
 ];
 const TOOLCHAIN: &[&str] = &["image", "env"];
 const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib", "stats"];
@@ -180,6 +191,9 @@ pub struct Use {
     pub how: String,
     /// Where under the job's tree the artifact is mounted (`at`); none: its own place.
     pub at: Option<String>,
+    /// Whether the used artifact's key is an input of the entry's key (`key = false` says it is not: the entry's
+    /// `closure` is its key, and the artifact must only be there to run).
+    pub keyed: bool,
 }
 
 /// A stage or an artifact: the typed fields the hub reads, and the whole entry as data under TOML's names (`raw`).
@@ -219,6 +233,9 @@ pub struct Entry {
     pub tree: Vec<String>,
     pub refresh: Option<String>,
     pub pinned: Option<String>,
+    /// An artifact's `closure`: the packages (of its preset's lock) that it builds. Its key holds their external
+    /// packages and not the whole lock ([`crate::closure`]).
+    pub closure: Vec<String>,
     /// The entry as the file wrote it.
     pub raw: Canon,
     /// The line it starts on.
@@ -624,6 +641,7 @@ fn entry(
                     | "tree"
                     | "refresh"
                     | "pinned"
+                    | "closure"
                     | "deps"
                     | "stats"
             )
@@ -826,10 +844,12 @@ fn entry(
         tree: list(cx, "tree"),
         refresh: t.get("refresh").and_then(str_of).map(String::from),
         pinned: t.get("pinned").and_then(str_of).map(String::from),
+        closure: list(cx, "closure"),
         raw: like_canon(cx, t),
         line: cx.line(span),
     };
     networked_checks(cx, t, &e, artifact);
+    closure_checks(cx, t, &e);
     if e.host && e.toolchain.is_some() {
         cx.err(
             line_of("host", t),
@@ -855,6 +875,37 @@ fn entry(
     Some(e)
 }
 
+/// The rules of a `closure`: it names a package, and its preset (a built-in one, as for `deps`) says how its lock is a
+/// graph of records; a use with `key = false` needs a `closure` in the same entry.
+fn closure_checks(cx: &mut Cx, t: &dyn TableLike, e: &Entry) {
+    let line_of = |k: &str| t.get_key_value(k).and_then(|(key, _)| key.span());
+    if t.get("closure").is_some() && e.closure.is_empty() {
+        cx.err(
+            line_of("closure"),
+            "`closure` names no package: list the packages that the entry builds",
+        );
+    }
+    if !e.closure.is_empty() {
+        let graph = e
+            .preset
+            .as_deref()
+            .and_then(crate::preset::builtin)
+            .is_some_and(|p| p.fetch.is_some_and(|f| f.closure.is_some()));
+        if !graph {
+            cx.err(
+                line_of("closure"),
+                "`closure` needs a `preset` that is built in and has a `[fetch.closure]` table (how its lock is a graph of records)",
+            );
+        }
+    }
+    if e.closure.is_empty() && e.uses.iter().any(|u| !u.keyed) {
+        cx.err(
+            line_of("uses"),
+            "`key = false` on a use needs a `closure` in the same entry: it is what keys the entry then",
+        );
+    }
+}
+
 /// The rules of the network: `hosts` is for a stage and a fetch artifact; the fetch fields are for a fetch artifact; a
 /// networked entry (hosts, or a fetch) holds no key, is not `host = true` and takes no `features`; a fetch has `hosts`
 /// unless its preset is `files`; a data fetch that no pin fixes needs a `refresh`.
@@ -867,10 +918,25 @@ fn networked_checks(cx: &mut Cx, t: &dyn TableLike, e: &Entry, artifact: bool) {
             "only a stage or a fetch artifact may declare `hosts`",
         );
     }
-    for k in ["pins", "config", "tree", "refresh", "pinned"] {
+    for k in [
+        "pins",
+        "config",
+        "tree",
+        "refresh",
+        "pinned",
+        "key-toolchain",
+    ] {
         if !fetch && t.get(k).is_some() {
             cx.err(line_of(k), format!("only a fetch artifact has `{k}`"));
         }
+    }
+    if let Some(v) = t.get("key-toolchain")
+        && v.as_bool().is_none()
+    {
+        cx.err(
+            line_of("key-toolchain"),
+            "`key-toolchain` is `true` or `false`",
+        );
     }
     if let Some(v) = &e.pinned
         && v != "none"
@@ -974,14 +1040,25 @@ fn uses_of(cx: &mut Cx, item: &Item) -> Vec<Use> {
     };
     let mut out = vec![];
     for v in arr.iter() {
-        let (artifact, how, at) = match v {
-            Value::String(s) => (Some(s.value().as_str()), Some("ro"), None),
+        let (artifact, how, at, keyed) = match v {
+            Value::String(s) => (Some(s.value().as_str()), Some("ro"), None, true),
             Value::InlineTable(t) => (
                 t.get("artifact").and_then(|a| a.as_str()),
                 Some(t.get("use").and_then(|a| a.as_str()).unwrap_or("ro")),
                 t.get("at").and_then(|a| a.as_str()),
+                match t.get("key") {
+                    None => true,
+                    Some(k) if k.as_bool() == Some(false) => false,
+                    Some(k) => {
+                        cx.err(
+                            k.span(),
+                            "`key` of a use is `false` (the artifact's key is not an input): leave it out otherwise",
+                        );
+                        true
+                    }
+                },
             ),
-            _ => (None, None, None),
+            _ => (None, None, None, true),
         };
         if let Some(at) = at
             && (at.is_empty()
@@ -998,6 +1075,7 @@ fn uses_of(cx: &mut Cx, item: &Item) -> Vec<Use> {
                 artifact: a.to_string(),
                 how: h.to_string(),
                 at: at.map(String::from),
+                keyed,
             }),
             (Some(_), Some(h)) => cx.err(
                 v.span(),
@@ -1093,6 +1171,7 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
         seen.push(&e.name);
     }
     crate::deps::expand(&mut cx, &mut stages, &mut artifacts);
+    crate::used::expand(&mut cx, &mut stages);
     let mut pipelines = vec![];
     if let Some(p) = root.get("pipelines").and_then(|t| t.as_table_like()) {
         for (n, it) in p.iter() {
@@ -1639,6 +1718,7 @@ check = ["unit", "fuzz-smoke"]
                 artifact: "build".into(),
                 how: "ro".into(),
                 at: None,
+                keyed: true,
             }]
         );
         assert_eq!(p.pipelines[0].stages, ["unit", "fuzz-smoke"]);
@@ -2120,9 +2200,44 @@ max-age = { everything = "24h" }
             [Use {
                 artifact: "pull".into(),
                 how: "cow".into(),
-                at: Some("vendor".into())
+                at: Some("vendor".into()),
+                keyed: true,
             }]
         );
+    }
+
+    /// [D] pure: `key-toolchain` is `true` or `false`, and only a fetch artifact has it: a command artifact and a stage
+    /// refuse it with its line
+    #[test]
+    fn key_toolchain_is_for_a_fetch_artifact_only() {
+        let ok = load(
+            &networked("hosts = [\"crates.io:443\"]\nkey-toolchain = false"),
+            FILE,
+        )
+        .unwrap();
+        assert_eq!(
+            ok.entry("pull").unwrap().raw.get("key-toolchain"),
+            Some(&Canon::Bool(false))
+        );
+        let e = refused(&networked(
+            "hosts = [\"crates.io:443\"]\nkey-toolchain = \"no\"",
+        ));
+        assert!(
+            e.iter().any(|e| e.msg.contains("`true` or `false`")),
+            "{e:?}"
+        );
+        let cmd = hello_c().replace(
+            "kind = \"command\"",
+            "kind = \"command\"\nkey-toolchain = false",
+        );
+        let e = refused(&cmd);
+        assert!(
+            e.iter()
+                .any(|e| e.msg.contains("only a fetch artifact has `key-toolchain`")),
+            "{e:?}"
+        );
+        let stage = hello_c().replace("[[stage]]", "[[stage]]\nkey-toolchain = false");
+        assert!(!refused(&stage).is_empty());
     }
 
     /// [D] pure: a fetch with no `hosts` is refused unless its preset is `files`
@@ -2196,6 +2311,51 @@ max-age = { everything = "24h" }
         assert!(refused(&with).is_empty());
         let pinned = networked("hosts = [\"crates.io:443\"]\npins = [\"Cargo.lock\"]");
         assert!(refused(&pinned).is_empty());
+    }
+
+    /// The pack `hello_c` with the command artifact `g` (extra lines EXTRA), on the `gcc` toolchain.
+    fn with_artifact(extra: &str) -> String {
+        hello_c()
+            + &format!(
+                "\n[[artifact]]\nname = \"g\"\nkind = \"command\"\ntoolchain = \"gcc\"\nsteps = [[\"make\"]]\n{extra}\n"
+            )
+    }
+
+    /// [D] pure: an artifact's `closure` needs a preset whose `[fetch.closure]` says how its lock is a graph; a use with
+    /// `key = false` needs a `closure`; an empty `closure` and a `closure` on a stage are refused
+    #[test]
+    fn a_closure_needs_its_presets_lock_graph_and_a_use_without_key_needs_a_closure() {
+        let ok = with_artifact(
+            "preset = \"cargo\"\nclosure = [\"app\"]\nuses = [{ artifact = \"dep\", key = false }]\n\
+             [[artifact]]\nname = \"dep\"\nkind = \"command\"\ntoolchain = \"gcc\"\nsteps = [[\"make\"]]\n",
+        );
+        assert_eq!(refused(&ok), vec![], "a closure of a cargo artifact");
+        let loaded = load(&ok, FILE).unwrap();
+        let g = loaded.entry("g").unwrap();
+        assert_eq!(g.closure, ["app"]);
+        assert!(!g.uses[0].keyed);
+
+        let no_preset = with_artifact("closure = [\"app\"]");
+        let e = refused(&no_preset);
+        assert!(e.iter().any(|l| l.msg.contains("`closure`")), "{e:?}");
+
+        let no_graph = with_artifact("preset = \"gcc\"\nclosure = [\"app\"]");
+        let e = refused(&no_graph);
+        assert!(e.iter().any(|l| l.msg.contains("[fetch.closure]")), "{e:?}");
+
+        let key_only = with_artifact(
+            "uses = [{ artifact = \"dep\", key = false }]\n\
+             [[artifact]]\nname = \"dep\"\nkind = \"command\"\ntoolchain = \"gcc\"\nsteps = [[\"make\"]]\n",
+        );
+        let e = refused(&key_only);
+        assert!(e.iter().any(|l| l.msg.contains("`key = false`")), "{e:?}");
+
+        let empty = with_artifact("preset = \"cargo\"\nclosure = []");
+        let e = refused(&empty);
+        assert!(
+            e.iter().any(|l| l.msg.contains("names no package")),
+            "{e:?}"
+        );
     }
 
     /// [D] pure: every field a table takes is in `FIELDS`, the list the key's property row walks
@@ -2272,7 +2432,8 @@ max-age = { everything = "24h" }
                 [Use {
                     artifact: "deps-cargo".into(),
                     how: "cow".into(),
-                    at: None
+                    at: None,
+                    keyed: true,
                 }],
                 "{name}"
             );
@@ -2293,6 +2454,60 @@ max-age = { everything = "24h" }
             assert!(
                 field(&s.raw, "deps").is_none(),
                 "{name}: deps is expanded away"
+            );
+        }
+    }
+
+    /// [D] pure (the flip's write-back proof: `lock` could not start, as the locked fetch fails on the stale lock the stage
+    /// exists to write): a stage that `writes` a lock file of its preset gets the resolving fetch `deps-<preset>-resolve`,
+    /// whose command (`cargo vendor`) takes no `--locked`; a stage that does not keeps the locked one, which is the download
+    /// list and the offline unpack (no `cargo vendor`)
+    #[test]
+    fn a_stage_that_writes_a_lock_file_gets_the_resolving_fetch() {
+        let text = with_stages(
+            "\n[[stage]]\nname = \"ta\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = true\nrun = [\"cargo\", \"test\"]\n\
+             \n[[stage]]\nname = \"tl\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = true\nwrites = [\"Cargo.lock\", \"**/Cargo.lock\"]\nrun = [\"cargo\", \"build\"]\n\
+             \n[[stage]]\nname = \"tw\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = true\nwrites = [\"**/*.rs\"]\nrun = [\"cargo\", \"fix\"]\n",
+        );
+        let p = load(&text, FILE).unwrap();
+        let steps = |name: &str| format!("{:?}", field(&p.entry(name).unwrap().raw, "steps"));
+        assert!(
+            steps("deps-cargo").contains("vendor-config.toml")
+                && !steps("deps-cargo").contains("cargo vendor"),
+            "{}",
+            steps("deps-cargo")
+        );
+        let resolve = steps("deps-cargo-resolve");
+        assert!(resolve.contains("cargo vendor"), "{resolve}");
+        assert!(!resolve.contains("--locked"), "{resolve}");
+        let uses = |s: &str| {
+            p.entry(s)
+                .unwrap()
+                .uses
+                .iter()
+                .map(|u| u.artifact.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(uses("ta"), ["deps-cargo"]);
+        assert_eq!(uses("tl"), ["deps-cargo-resolve"]);
+        // a write of other files keeps the locked fetch
+        assert_eq!(uses("tw"), ["deps-cargo"]);
+        // the stage's environment and its prepare name the artifact it uses
+        let env = field(&p.entry("tl").unwrap().raw, "env").unwrap();
+        assert_eq!(
+            field(env, "CARGO_HOME"),
+            Some(&Canon::Str("{art:deps-cargo-resolve}".into()))
+        );
+        // both fetches see the manifests and the locks: a change of either is a new artifact
+        for name in ["deps-cargo", "deps-cargo-resolve"] {
+            let pins = &p.entry(name).unwrap().pins;
+            assert!(
+                pins.contains(&"**/Cargo.toml".to_string()),
+                "{name}: {pins:?}"
+            );
+            assert!(
+                pins.contains(&"**/Cargo.lock".to_string()),
+                "{name}: {pins:?}"
             );
         }
     }

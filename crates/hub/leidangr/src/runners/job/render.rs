@@ -109,6 +109,10 @@ pub fn phase(p: &Phase) -> String {
             How::Cancelled(s) => format!("cancelled by {}", s.by),
             How::Need { job, verdict } => format!("infra: needed job {job} ended {verdict}"),
             How::NoMachine(each) => format!("infra: no machine can take it: {}", machines(each)),
+            How::InputFailed { input, last, .. } => match last {
+                Some(l) => format!("infra: input {input} failed: {l}"),
+                None => format!("infra: input {input} failed"),
+            },
             How::WaitedPast {
                 limit_s,
                 machines: each,

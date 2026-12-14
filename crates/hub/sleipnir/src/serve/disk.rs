@@ -568,6 +568,15 @@ impl Ctx {
             let own = own.saturating_mul(sg::GB);
             p.quota = Some(p.quota.map_or(own, |q| q.min(own)));
         }
+        // a cap that cannot be read is unknown: no quota applies, and the policy says so (never a guess, never silence)
+        if let Some(raw) = self.platform.disk_quota_unreadable() {
+            p.notices.push(forseti::disk::policy::Notice {
+                key: "disk.quota".into(),
+                text: format!(
+                    "the owner's quota is unknown: `quota_gb = {raw}` in runner.conf is not a number of GB, so no quota applies"
+                ),
+            });
+        }
         p
     }
 

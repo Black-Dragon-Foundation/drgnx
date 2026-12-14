@@ -130,7 +130,9 @@ fn every_drgnx_check_stage_has_a_stage() {
     let n = p.entry("nextest").unwrap();
     assert_eq!(
         n.select.as_deref(),
-        Some("args:--filterset=binary_id(={class}) & test(={test})")
+        Some(
+            "args:--filterset={?expr:{expr}:?}{?class:binary_id(={class}) & :?}{?test:test(={test}):?}"
+        )
     );
     assert_eq!(n.parser.as_deref(), Some("junit"));
     assert_eq!(n.class, vordr::jobs::Class::IoHeavy);
@@ -197,6 +199,35 @@ fn the_write_back_stages_say_what_comes_back() {
         assert!(
             e.select.as_deref().is_some_and(|s| s.starts_with("args:")),
             "{stage} takes rows"
+        );
+    }
+    // `lock` writes a stale lock: its crates come from the resolving fetch; every other stage reads the locked one
+    let uses = |s: &str| {
+        p.entry(s)
+            .unwrap()
+            .uses
+            .iter()
+            .map(|u| u.artifact.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        uses("lock").contains(&"deps-cargo-resolve".to_string())
+            && !uses("lock").contains(&"deps-cargo".to_string()),
+        "{:?}",
+        uses("lock")
+    );
+    for stage in [
+        "registry-write",
+        "fix",
+        "schema",
+        "scenes",
+        "xtask-bin",
+        "nextest",
+    ] {
+        assert!(
+            uses(stage).contains(&"deps-cargo".to_string()),
+            "{stage}: {:?}",
+            uses(stage)
         );
     }
     let gate = p.gate.as_ref().unwrap();
@@ -537,6 +568,266 @@ fn drgnx_gate_lists_drgnx_greens_stages() {
         ]
     );
     assert_eq!(gate.max_age, [("deny".to_string(), 24 * 3600)]);
+}
+
+/// [D] pure (R1, the user, 2026-12-14: no slot scripts; "build only needed targets"): `ratatoskr update --commit C` builds
+/// the hub and the runner bundles of the architectures in use with the runners' `install-bundle` stage, whose output
+/// folder is what `update --from` takes. The stage names no architecture: its rows are the ones the update asks for
+/// (`install-bundle=x86_64,aarch64`), each one `--arch=ARCH` for the script. It is no gate stage and no pipeline's: only an
+/// update runs it.
+#[test]
+fn drgnx_has_an_install_stage_for_the_update() {
+    let p = pack();
+    let e = p
+        .entry("install-bundle")
+        .expect("the pack has an `install-bundle` stage");
+    assert_eq!(e.outputs, ["install-build/"]);
+    let run = format!("{:?}", p.resolve("install-bundle").unwrap().get("run"));
+    for needle in [
+        "xtask/runner-bundle.sh",
+        "--install install-build",
+        "{rows}",
+    ] {
+        assert!(run.contains(needle), "no {needle:?} in {run}");
+    }
+    assert!(
+        !run.contains("x86_64") && !run.contains("aarch64"),
+        "the stage names an architecture: {run}"
+    );
+    assert_eq!(
+        format!("{:?}", p.resolve("install-bundle").unwrap().get("select")),
+        "Some(Str(\"args:--arch={name}\"))"
+    );
+    assert!(
+        !p.gate
+            .as_ref()
+            .is_some_and(|g| g.stages.iter().any(|s| s == "install-bundle"))
+    );
+    assert!(
+        !p.pipelines
+            .iter()
+            .any(|pl| pl.stages.iter().any(|s| s == "install-bundle"))
+    );
+}
+
+/// The path dependencies of the manifest at ROOT/DIR/Cargo.toml (normal and build dependencies, as `cargo build -p`
+/// compiles them), as folders relative to ROOT, and theirs in turn; the workspace's own table names the path of a
+/// `x.workspace = true` entry.
+fn path_closure(
+    b: &saman::Blocking,
+    root: &std::path::Path,
+    dir: &str,
+) -> std::collections::BTreeSet<String> {
+    let read = |d: &str| -> toml_edit::DocumentMut {
+        eitri::fs::read_to_string(b, root.join(d).join("Cargo.toml"))
+            .unwrap_or_else(|e| panic!("{d}/Cargo.toml: {e}"))
+            .parse()
+            .unwrap()
+    };
+    let top = read(".");
+    let mut seen = std::collections::BTreeSet::new();
+    let mut todo = vec![dir.to_string()];
+    while let Some(d) = todo.pop() {
+        if !seen.insert(d.clone()) {
+            continue;
+        }
+        let m = read(&d);
+        for table in ["dependencies", "build-dependencies"] {
+            let Some(t) = m.get(table).and_then(|t| t.as_table_like()) else {
+                continue;
+            };
+            for (name, v) in t.iter() {
+                let own = v.get("path").and_then(|p| p.as_str());
+                let via = v.get("workspace").and_then(|w| w.as_bool()) == Some(true);
+                // a path of the member's own manifest is relative to the member; the workspace table's is to the root
+                let path = match (own, via) {
+                    (Some(p), _) => Some(std::path::Path::new(&d).join(p)),
+                    (None, true) => top["workspace"]["dependencies"]
+                        .get(name)
+                        .and_then(|w| w.get("path"))
+                        .and_then(|p| p.as_str())
+                        .map(std::path::PathBuf::from),
+                    _ => None,
+                };
+                if let Some(abs) = path {
+                    let mut parts: Vec<String> = vec![];
+                    for c in abs.components() {
+                        match c.as_os_str().to_str().unwrap() {
+                            "." => {}
+                            ".." => {
+                                parts.pop();
+                            }
+                            s => parts.push(s.to_string()),
+                        }
+                    }
+                    todo.push(parts.join("/"));
+                }
+            }
+        }
+    }
+    seen
+}
+
+/// [D] pure (R2, the user, 2026-12-14): the `xtask-bin` stage is keyed by what its binary is built from: xtask and every
+/// path crate it depends on (the closure of its manifest), the workspace manifest and lock, and the Rust version. A pass
+/// at one key gives its output to `ratatoskr jobs output WORKTREE xtask-bin`, so an input that is missing here is a stale
+/// binary run by the commit hook.
+#[test]
+fn drgnx_xtask_bin_is_keyed_by_its_whole_dependency_closure() {
+    let p = pack();
+    let e = p.entry("xtask-bin").expect("xtask-bin");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    saman::entry(|b| {
+        let closure = path_closure(b, &root, "xtask");
+        assert!(closure.len() > 3, "the closure is read: {closure:?}");
+        for dir in &closure {
+            let glob = format!("{dir}/**");
+            assert!(
+                e.inputs.contains(&glob),
+                "xtask depends on {dir}: `inputs` has no {glob:?}: {:?}",
+                e.inputs
+            );
+        }
+        for f in ["Cargo.toml", "Cargo.lock", ".cargo/**"] {
+            assert!(e.inputs.iter().any(|i| i == f), "no {f} in {:?}", e.inputs);
+        }
+    })
+    .unwrap();
+}
+
+/// [D] pure (the user, 2026-12-14: "the job runs are taking too long just because of cache hit issues"): the stages that
+/// build the workspace in the dev profile build ONE variant of each crate: the same debug setting, the same incremental
+/// setting, the same cargo features and the fingerprint log that tells why a unit was dirty. Two variants of a crate in one
+/// folder are two builds, and two compiler-cache keys for one compile (conformance hit 49 % of its compiles, build 86 %).
+#[test]
+fn drgnx_dev_stages_build_one_variant_of_each_crate() {
+    let p = pack();
+    for name in [
+        "clippy",
+        "build",
+        "check",
+        "nextest",
+        "doctest",
+        "conformance",
+        "xtask",
+    ] {
+        let r = p.resolve(name).unwrap();
+        let env = format!("{:?}", r.get("env"));
+        let run = format!("{:?}", r.get("run"));
+        for want in [
+            "CARGO_PROFILE_DEV_DEBUG",
+            "line-tables-only",
+            "CARGO_INCREMENTAL",
+        ] {
+            assert!(env.contains(want), "{name}: no {want} in env {env}");
+        }
+        // the stages that compile say why a unit was dirty (the stages that run tests do not: a test that runs cargo reads
+        // its output)
+        if !["nextest", "xtask"].contains(&name) {
+            assert!(
+                env.contains("CARGO_LOG")
+                    && env.contains("cargo::core::compiler::fingerprint=debug"),
+                "{name}: no fingerprint log in env {env}"
+            );
+        }
+        // every `--features` of a stage that has one is the same
+        for (i, _) in run.match_indices("--features") {
+            let after = &run[i + "--features".len()..];
+            // (the next word, in the debug text of the list or of a shell line)
+            let next: String = after.chars().take(48).collect();
+            assert!(
+                next.contains("ratatoskr/test-hooks,ferja/test-hooks"),
+                "{name}: features differ: {run}"
+            );
+        }
+    }
+    // conformance builds with features: it names the same ones as the others
+    let run = format!("{:?}", p.resolve("conformance").unwrap().get("run"));
+    assert!(run.contains("ferja/test-hooks"), "conformance: {run}");
+}
+
+/// [D] pure (the user, 2026-12-14: "set debug false for dependencies"): the workspace's dev profile gives no debug
+/// information to the crates that are not its members (a package override wins over the stages' `CARGO_PROFILE_DEV_DEBUG`),
+/// and the one stage that builds the nested workspaces only runs clippy there (metadata, no debug information), so they
+/// need no setting.
+#[test]
+fn drgnx_dev_profile_has_no_debug_for_dependencies() {
+    let root = include_str!("../../../../Cargo.toml");
+    let at = root
+        .find("[profile.dev.package.\"*\"]")
+        .expect("the dependencies' profile table");
+    let table: String = root[at..].lines().take(2).collect::<Vec<_>>().join("\n");
+    assert!(table.contains("debug = false"), "{table}");
+    let run = format!("{:?}", pack().resolve("workspaces").unwrap().get("run"));
+    assert!(run.contains("cargo clippy"), "{run}");
+    assert!(
+        !run.contains("cargo build") && !run.contains("cargo test"),
+        "{run}"
+    );
+}
+
+/// [D] pure (the user, 2026-12-14: "also do the unused units removal in this batch"): the cargo preset names what a pass
+/// removes (the list the job writes, the unit key, the folders), and the two stages that build the whole workspace write
+/// that list through the preset's `used-report` (the pack holds no script of its own): cargo's own report of every unit
+/// they used, fresh ones included, and cargo's exit code (`pipefail`).
+#[test]
+fn drgnx_build_and_clippy_write_the_list_of_units_they_used() {
+    let cargo = vordr::preset::builtin("cargo").unwrap();
+    let prune = cargo.outputs[0].trim.prune.clone().expect("a prune rule");
+    assert_eq!(prune.used, "used-units");
+    assert_eq!(prune.key, "-[0-9a-f]{16}");
+    for d in ["debug/deps", "debug/build", "debug/.fingerprint"] {
+        assert!(
+            prune.dirs.iter().any(|x| x == d),
+            "no {d} in {:?}",
+            prune.dirs
+        );
+    }
+    let p = pack();
+    for name in ["build", "clippy"] {
+        let run = format!("{:?}", p.resolve(name).unwrap().get("run"));
+        for want in [
+            "pipefail",
+            "json-render-diagnostics",
+            "compiler-artifact",
+            "build-script-executed",
+            "used-units",
+        ] {
+            assert!(run.contains(want), "{name}: no {want} in {run}");
+        }
+    }
+    // the script is the preset's: the pack's own text names none of it
+    let raw = include_str!("../../../../.drgnx/jobs.toml");
+    assert!(
+        !raw.contains("json-render-diagnostics") && !raw.contains("pipefail"),
+        "the pack carries the report script"
+    );
+    assert!(
+        raw.matches("prune = true").count() >= 2,
+        "build and clippy set `prune = true`"
+    );
+}
+
+/// [D] pure (the user, 2026-12-14: a 904 MiB fetch ran five times in three days, each time after an image change): the
+/// fetches whose data the image cannot change (a pinned commit, a checked sha256) leave the image out of their key.
+#[test]
+fn drgnx_fetches_of_pinned_data_leave_the_image_out_of_their_key() {
+    let p = pack();
+    for name in [
+        "grammar-sources",
+        "ghostty-vt-tarballs",
+        "agents-codex-acp",
+        "agents-dsh-src",
+        "test-models",
+        "deny-data",
+    ] {
+        let r = p.resolve(name).unwrap();
+        assert_eq!(
+            format!("{:?}", r.get("key-toolchain")),
+            "Some(Bool(false))",
+            "{name}"
+        );
+    }
 }
 
 /// [D] pure: the stages the shell's result cache split per package split per unit here: clippy, build and nextest, with

@@ -306,6 +306,13 @@ The unit runs `sleipnir job-exec <attempt folder>`, which reads the folder's `jo
 command **inside its own service**, so the podman client and conmon land there too, at job-exec's OOM score. The
 containers sit beside it in the job slice at 1000.
 
+- **What the wait loop waits on** (`linux::jobwait`). Not a 100 ms tick: the command's end (a pidfd), a file made in the
+  attempt's folder (the scheduler's `kill_reason`) and a write of the slice's `memory.events` (an OOM kill counted) wake
+  it, through one `poll`. Each wake it reads what it always read, so a missed word costs one bound, never a verdict.
+  The bounds with no event: the time box (a deadline the spec sets), the progress guard's reading (`period_s`; a stalled
+  job writes nothing) and a look at the job's memory every second (`PEAK_EVERY`; the kernel says no word when
+  `memory.current` grows). Where there is no pidfd (a kernel before 5.3), the loop looks every 100 ms and says so once.
+
 - **Why 900 and not 1000.** The job slice holds the service and the containers side by side, and systemd has no slice
   property for `memory.oom.group`, so the job is not one OOM group. At equal scores the kernel picks by size, and it
   has killed job-exec first, which then never writes a verdict. At 900 job-exec is still above every process of the
@@ -843,12 +850,32 @@ only) takes one bundle on stdin and announces `at OFFSET` after every chunk, for
 An artifact is a build output a later job uses; the runner builds it itself and the hub only schedules the job.
 
 - **The store** (`artifact::store`): `<root>/artifacts/<project>@<variant>@<kind>@<key>` (the variant: `gate`,
-  `author`, or `any` for a `fetch`; artifact placement spec §9.1). A build writes
+  `author` for a `command`, or `any` for a `fetch` and an `image`; artifact placement spec §9.1). A build writes
   `<name>.part`; `commit` makes the files read-only and renames it, so a part is never visible as an artifact and a
   committed key is never written again. A commit registers a `DiskItem` (`artifact:<variant>:<project>:<key>`, kind
   `Artifact`, private-keys trust) with the disk register, and its content digest (`content_digest`: `sha256:` over a
   manifest of every entry in path order, its mode, size and file hash); the hub pins the ids its queued jobs (pinned)
   and running jobs (active) use (`forseti::artifact::item_ids`), so the guard never plans them out from under a job.
+- **The blob store** (`artifact::blobs`): `<root>/blobs/<sha256>-<mode octal>`, one file per content and mode, with
+  one writer (`share` and `sweep`). `commit` links each regular file of the part to its blob before the rename (the
+  commit hashes every file already, so no pack names a package): a file whose blob is there becomes a link of it
+  (a new name beside it, renamed over it), a file with no blob becomes the blob (a link named `<blob>.part`, renamed
+  into place). The mode is in the name, as a hard link shares its mode. A failure of the sharing is a warning: the
+  artifact stays whole, not shared. The store is one `Blobs` item of the register (id `blobs`): sized by its walk,
+  pinned, `Style::Never`, never removed by age or budget. A blob goes only by the removal event: `guard::empty` of an
+  `Artifact` item, and the guard's restart, call `sweep`, which removes each store entry with link count 1 (a part
+  that an artifact file holds has count 2, so a sweep never breaks a commit in progress). Each byte is sized once, at the
+  holder that its removal frees (`eitri::tree_blocks_links`): an `Artifact` item counts the files with link count 1 or
+  2 (a copy alone, or a copy and its blob), the `Blobs` item counts the others (link count 3 and up: two copies or more;
+  and a blob no copy holds). So a copy's size is what its eviction frees, and `class_of(Blobs)` is `Artifact`: the
+  store's bytes count in the artifact class budget, and the plan evicts the copies (it never names the store).
+- **The download asks the store first** (`artifact::files::fetch_with_store`, `blobs::find`): a line of the list whose
+  SHA-256 the store holds (a blob of that name whose bytes hash to it) is a hard link of the blob and makes no request;
+  the others are downloaded. A fetch whose preset has `[fetch.list]` has the hub's list in `derived.fetch.list` (made by
+  `vordr::list::list_text` from the frozen tree's lock files, a field of `FetchKeep`): the runner writes it to the
+  attempt's `download-list` file and runs `sleipnir files-fetch --list-file F --store ROOT … -- COMMAND`, where COMMAND
+  is the container's `podman run` of the fetch's `steps`. The download runs through a proxy of its own; when it has
+  passed, the process becomes COMMAND (`draugr::exec`), which has no network. The resolving fetch has no list.
 - **An image artifact is one item**: its folder holds `image.json`, and its podman image is a part of the item
   (`Register::image_of`), removed with it. Its digest is `sha256:<image id>`. Register version 3 made the change: a
   version 2 register is stepped forward at its first open (a `fetch`'s gate and author items fold into one `any` item,
@@ -944,32 +971,50 @@ that an earlier job built in, so the tool rebuilds only what differs. A stage op
 (`Derived::unpooled`); a `private+keys` job always gets fresh folders; a stage that declares no output holds none.
 
 The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/<output>/oK`, K up to the disk policy's
-`max-folders` (6 by default; `runner.conf` no longer sets it) a partition. Each holds `data/` (what the tool sees), `hold` (its lock) and
+`max-folders` (6 by default; `runner.conf` no longer sets it) a stage in a partition. Each holds `data/` (what the tool sees), `hold` (its lock) and
 `meta.json`. Partitions keep a gate away from an author's folders, a toolchain from another's, and a lock-keyed output
 (`reuse = lock`, a `node_modules`) to the same lock files (the hash of their blob ids, `lock_hash`).
 
-`select` takes, in order: the stage's own newest free folder (`Pick::Stage`), a free folder no stage claimed
-(`Free`), a free folder of another stage with the same `outputs-share` (`Share`, `Derived::outputs_share`; warm for
-this stage), a new folder if the partition has room (`New`), and the oldest free folder (`Taken`). The runner's
+`select` takes, in order: the stage's own closest free folder (`Pick::Stage`), a free folder no stage claimed
+(`Free`), and a new folder (`New`, started as a reflink copy of the closest free folder, the same
+`Derived::outputs_share` first; see "Borrow" below). The runner's
 result carries the `lend` fact; the hub keeps it as `Job::lends` (`job::Event::Lent`) so `jobs why` names it after the
 attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its reservation (`grant::probe_reserve`).
 
 - **Borrow.** `<partition>/lock` is taken, briefly, by every borrow and trim. A folder is held while anyone holds a
   shared lock on its `hold` file: `serve` from the borrow, and the job's `job-exec` for its whole life (`hold_for_job`,
   named in the attempt's `pool-hold` file), so a restarted `serve` frees nothing a running job uses. The choice
-  (`Pick`) is by **stage**: the folder the same stage (`JobSpec::name`) borrowed last (`Pick::Stage`; its newest, the
-  same worktree's first), else a folder no stage claimed (`Free`), else a new one while fewer than `max-folders` exist
-  (`New`), else the least recently used folder of another stage (`Taken`). A stage never takes another stage's folder
-  while a new one may be made, so concurrent stages (a `clippy` and a `build`) each keep their own warm folder instead of
-  a new `oK` every run. A job with no stage takes the same worktree's folder, else the least recently used. A new or
-  empty folder is a **cold** borrow, one with earlier work in it a **warm** one (`Lease::borrow`). Several outputs are
-  borrowed in name order, all or none.
+  (`Pick`) is by **stage** (`JobSpec::name`), in this order: the free folder the stage holds whose source is closest to
+  the job's (`Pick::Stage`: the fewest files whose blob differs from the folder's manifest, then the same worktree's,
+  then the newest), a free folder no stage claimed (`Free`), a new folder while the stage holds fewer than
+  `max-folders` (`New`), else the job waits (`OutputBusy`). A stage never takes the folder of another stage: that stage
+  would lose its warm folder, and the taker would build in the other's variants (before this rule, more than a third of
+  the borrows of one machine's day took a folder of another stage). So `max-folders` bounds the folders one stage holds (its jobs that
+  run together), not the partition; a job with no stage takes the same worktree's folder, else the least recently used,
+  and counts the partition. A new folder starts as a reflink copy of the closest free folder of the partition (the same
+  `outputs-share` first): its files keep their times and the copy takes the source's manifest, so the borrow touches only
+  the files that differ and cargo's fingerprints decide what builds. Only a reflink is made, never a copy of bytes, and
+  never of a held folder; where the file system cannot clone, the folder starts empty. A new or empty folder is a **cold**
+  borrow, one with earlier work in it a **warm** one (`Lease::borrow`). Several outputs are borrowed in name order, all
+  or none.
 - **The attempt's fact.** `lend` writes what it did to the attempt's folder (`lend.json`, `outputs::Lend`) and logs it;
   `finish` returns it in the result as `lend`, the hub keeps it on the attempt (`Attempt::lend`, in its row), and `jobs why`
-  prints one line for each attempt that named it (`attempt 2 outputs: target o2 (warm; the folder its stage built in last)`):
+  prints one line for each attempt that named it (`attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source)`, or `target o4 (warm; a new folder, a copy of o2)`):
   `lent` (each folder `oK`, warm or cold, and its `pick`), `not-pooled`
   (`no-outputs`, `opted-out`, `network`, `keys`) or `private` (`busy`, `pool-open`, `io`: the job builds in folders of its
   own, which are gone with it). A cold build always has its reason.
+- **Units a pass did not use.** A preset's `trim.prune = { used, key, dirs }` (`forseti::PruneDecl`) lets a pass clean its
+  folder: the job writes to the file `used` (in the folder) the keys of every unit its tool used, fresh ones too, one a
+  line; at a pass, `Pool::prune_unused` (from `release_pool`) removes every entry under `dirs` whose name holds a match of
+  the regular expression `key` that the list does not name, and counts the bytes (`blocks_bytes`). It runs at the job's own
+  end and reads no age, size or access time. Nothing goes when the job failed or was cancelled, wrote no list or an empty
+  one, or another job still holds the folder; an entry with no key stays; the borrow deletes a list an earlier job left.
+  The cargo preset names `used-units`, `-[0-9a-f]{16}` (cargo's unit hash) and `debug/deps`, `debug/build`,
+  `debug/.fingerprint`, and holds the script that writes the list (`used-report`, [job packs](../guide/job-packs.md)): a
+  stage with `prune = true` runs its own command through it, and a `cargo` in front on PATH reads cargo's own report
+  (`--message-format json-render-diagnostics`: `compiler-artifact` and `build-script-executed` lines). The bytes freed
+  are `pruned_bytes` on the folder's entry of the `lend` fact, and `jobs why` says them (`freed 412 MiB of units it did
+  not use`). A folder that a new stage copied keeps only its own stage's units after its first pass.
 - **Ends that are not a pass or a red.** An evicted, cancelled or infra-ended attempt keeps its folder as the job left
   it (`Pool::release_unfinished`): the manifest stays unknown, the folder counts as used by its stage and worktree. Nothing
   resets a folder.
@@ -991,15 +1036,15 @@ attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its r
   the folder's `hold` exclusively first, so a folder a job holds never goes. At release (`Pool::release_with`) the
   job's cost (`max(cpu_s, wall_s)` of its `result.json`; none for a disturbed job) is recorded in the register's
   `partitions` as a cold or a warm borrow: what a warm folder saves is the value the plan reads. A new folder starts
-  empty (no reflink clone yet). The plan keeps the newest folder of each stage in each partition (`best_per_stage`: a
+  as a reflink copy of a free folder when the file system can clone (see "Borrow"), else empty. The plan keeps the newest folder of each stage in each partition (`best_per_stage`: a
   queued pin, so it goes only at the stop floor); the quota and the budgets take the others first. Each planned folder's
   reason is `Why::Folder`: the kind of reason (the quota) and the rule of the folder order that chose it
   (`forseti::disk::FolderRule`: `empty`, `no-stage`, `not-newest`, from `removal_class`). It is a typed field of the
   `evicted` record and the plan, and the guard logs it.
 - **Trimming.** No timer. When a job releases a folder over the policy's `folder-cap`, the folder is trimmed at once,
-  under the partition's lock and only once no job-exec still holds it: files under the preset's `dirs` unread for
-  `unread_days` go, then the `drop_order` entries in order until it is under the cap (an output with no rule is
-  emptied).
+  under the partition's lock and only once no job-exec still holds it: the `drop_order` entries go in order until it
+  is under the cap (an output with no rule is emptied). No age or access time of a file decides; units that a passing
+  job did not use go by the preset's `prune` list.
 - **The old layout.** `slots-target/<id>` left from before is registered at a guard pass as an idle build dir (last used
   at the epoch) and removed at that pass unless a job holds it. A slot no longer has a build folder.
 
@@ -1242,6 +1287,12 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   can't say (a card with no power sensor) has no series; no library, no driver, no card or `gpu = false` in
   `runner.conf` is no GPU series and no error. The tests give the reader a table of recorded readings
   (`telemetry_nvml::Api`) and fixture trees, so they need no card.
+  **The static runner reads no NVIDIA card.** The runner bundle is a static musl binary, and `dlopen` in a static musl
+  binary cannot load the driver's glibc library, so NVML never loaded there (this was so before this note too). For
+  `target_env = "musl"` the NVML module and the `libloading` dependency are not built at all (`libloading` links `dl`
+  statically on musl, which musl's self-contained set lacks, so the aarch64 link failed); only an amdgpu card's sysfs is
+  read. The hub's own runner (glibc) keeps NVML. Another route to NVIDIA facts for the static runner is a design item of
+  the runner backends (counted GPUs).
 - **Rates** (`runner.conf`, `[telemetry]`, re-read every second and applied at once): `store_ms = 1000`,
   `live_min_ms = 5`, `disk_every_s = 60`, `gpu = true`. With nobody watching the sampler ticks at
   `store_ms`; a viewer asking `every_ms` gets `max(every_ms, live_min_ms)`; several viewers share one sampler at the
@@ -1312,7 +1363,8 @@ they have not used yet (`Offer.disk_unused_gib`).
 
 The owner caps what drgnx keeps on a machine in its `runner.conf`: `[disk] quota_gb = N`
 (`platform::disk_quota_gb`); the hub's quota for the machine, when it sets one, is capped by it
-(`forseti::disk::owners_quota`, the smaller). On a btrfs, `statvfs` can report room the file system cannot allocate,
+(`forseti::disk::owners_quota`, the smaller). A `quota_gb` line that is no number (`platform::disk_quota_reading`) is an
+unknown quota: none applies, and the policy carries the notice `disk.quota` with the raw value. On a btrfs, `statvfs` can report room the file system cannot allocate,
 so the report carries btrfs's unallocated bytes too: the device sizes under `/sys/fs/btrfs/<uuid>/devices/` less the
 `disk_total` of `allocation/{data,metadata,system}`, for the file system that holds the runner root
 (`/proc/self/mountinfo`, the longest mount point).

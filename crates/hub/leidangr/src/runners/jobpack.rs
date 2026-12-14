@@ -204,7 +204,11 @@ pub fn key_inputs(
     };
     Ok(KeyInputs {
         entry: found.pack.resolve(name)?,
-        toolchain: toolchain.to_string(),
+        // a fetch that says `key-toolchain = false`: its image cannot change the data it gets, so a new image keeps its key
+        toolchain: match entry.raw.get("key-toolchain") {
+            Some(forseti::Canon::Bool(false)) => String::new(),
+            _ => toolchain.to_string(),
+        },
         blobs,
         overlay: vec![],
         used,
@@ -212,6 +216,117 @@ pub fn key_inputs(
         recipe_files,
         period: 0,
     })
+}
+
+/// Adds the closure of the entry NAME to KI's blobs: for each external package that its `closure` reaches in the preset's
+/// lock (read through TEXT_OF, the tree's file by path), one `(closure:NAME VERSION, source checksum)`. An entry with no
+/// `closure` keeps KI. A lock change outside the closure then keeps the key.
+pub fn add_closure(
+    ki: &mut KeyInputs,
+    found: &Found,
+    name: &str,
+    text_of: &dyn Fn(&str) -> Option<String>,
+) -> villa::Result<()> {
+    let entry = found.pack.entry(name).ok_or_else(|| {
+        villa::Error::not_found(format!("the pack has no stage or artifact `{name}`"))
+    })?;
+    if entry.closure.is_empty() {
+        return Ok(());
+    }
+    let decl = entry
+        .preset
+        .as_deref()
+        .and_then(vordr::preset::builtin)
+        .and_then(|p| p.fetch)
+        .and_then(|f| f.closure)
+        .ok_or_else(|| {
+            villa::Error::invalid(format!(
+                "`{name}` names a `closure`, and its preset has no `[fetch.closure]`"
+            ))
+        })?;
+    let lock = text_of(&decl.file).ok_or_else(|| {
+        villa::Error::not_found(format!(
+            "the closure of `{name}` reads `{}`, which the tree does not have",
+            decl.file
+        ))
+    })?;
+    ki.blobs
+        .extend(vordr::closure::key_pairs(&lock, &decl, &entry.closure)?);
+    ki.blobs.sort();
+    ki.blobs.dedup();
+    Ok(())
+}
+
+/// The download list of the fetch entry NAME: its preset's `[fetch.list]` read over the lock files of the frozen tree
+/// (LISTING: `(path, blob id)` of its files; TEXT_OF reads one by path), the lines of `vordr::list::list_text`. None: the
+/// entry's preset has no `[fetch.list]`, so the fetch is its pins and its steps as before.
+pub fn list_for(
+    found: &Found,
+    name: &str,
+    listing: &[(String, String)],
+    text_of: &dyn Fn(&str) -> Option<String>,
+) -> villa::Result<Option<String>> {
+    let Some(entry) = found.pack.entry(name) else {
+        return Ok(None);
+    };
+    let Some(preset) = entry.preset.as_deref() else {
+        return Ok(None);
+    };
+    // the resolving fetch writes the lock: no list made from the lock is its
+    if vordr::is_resolving_fetch(name, preset) {
+        return Ok(None);
+    }
+    let Some(decl) = vordr::preset::builtin(preset)
+        .and_then(|p| p.fetch)
+        .and_then(|f| f.list)
+    else {
+        return Ok(None);
+    };
+    let mut paths: Vec<&str> = listing
+        .iter()
+        .map(|(p, _)| p.as_str())
+        .filter(|p| {
+            decl.files
+                .iter()
+                .any(|g| forseti::artifact::glob_match(g, p))
+        })
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    let mut locks = Vec::with_capacity(paths.len());
+    for p in paths {
+        let text = text_of(p).ok_or_else(|| {
+            villa::Error::not_found(format!(
+                "the download list of `{name}` reads `{p}`, which the tree does not have"
+            ))
+        })?;
+        locks.push((p.to_string(), text));
+    }
+    if locks.is_empty() {
+        return Err(villa::Error::not_found(format!(
+            "the download list of `{name}` reads {:?}, and the tree has none of them",
+            decl.files
+        )));
+    }
+    vordr::list::list_text(&locks, &decl).map(Some)
+}
+
+/// The keys of the artifacts that the entry NAME used (KEYS, in the order of its `uses`) that its key holds: a use with
+/// `key = false` is left out (the artifact must be there to run, but its key is not an input).
+pub fn keyed_uses(
+    found: &Found,
+    name: &str,
+    keys: Vec<ArtifactKey>,
+) -> villa::Result<Vec<ArtifactKey>> {
+    let entry = found.pack.entry(name).ok_or_else(|| {
+        villa::Error::not_found(format!("the pack has no stage or artifact `{name}`"))
+    })?;
+    Ok(keys
+        .into_iter()
+        .zip(&entry.uses)
+        .filter(|(_, u)| u.keyed)
+        .map(|(k, _)| k)
+        .collect())
 }
 
 #[cfg(test)]
@@ -466,6 +581,34 @@ steps = [["get"]]
         .unwrap();
     }
 
+    // [D] pure (the user, 2026-12-14: the advisory data was fetched 6 times in a day because its key held the image): a
+    // fetch with `key-toolchain = false` keeps its key when the toolchain's image changes; one without the field, and a
+    // command artifact, change theirs
+    #[test]
+    fn a_fetch_that_says_its_image_cannot_change_the_data_keeps_its_key_over_a_new_image() {
+        saman::entry(|b| {
+            let key = |pack: String, name: &str, image: &str| {
+                let src = Fixed {
+                    tree: Some(pack),
+                    base: None,
+                    overlay: None,
+                };
+                let found = discover(b, Role::Author, &src).unwrap().unwrap();
+                forseti::artifact_key(
+                    &key_inputs(&found, name, &[], None, image, vec![], &[]).unwrap(),
+                )
+            };
+            let with = fetch_pack().replace("steps =", "key-toolchain = false\nsteps =");
+            assert_eq!(key(with.clone(), "pull", "d1"), key(with, "pull", "d2"));
+            assert_ne!(
+                key(fetch_pack(), "pull", "d1"),
+                key(fetch_pack(), "pull", "d2")
+            );
+            assert_ne!(key(pack(""), "build", "d1"), key(pack(""), "build", "d2"));
+        })
+        .unwrap();
+    }
+
     // [D] pure: a gate's fetch key reads `config` from the base: the branch's own change of it is not in the key
     #[test]
     fn a_gates_fetch_key_reads_the_base_config() {
@@ -602,6 +745,173 @@ steps = [["get"]]
             };
             let err = discover(b, Role::Author, &src).unwrap_err().to_string();
             assert!(err.contains("presets/mine.toml"), "{err}");
+        })
+        .unwrap();
+    }
+
+    const SRC: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+    /// A lock: members `app` (needs `liba`) and `tool` (needs `libb`), external `liba` and `libb`; EXTRA is more records.
+    fn lock(liba_sum: &str, extra: &str) -> String {
+        format!(
+            "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"liba\"]\n\n\
+             [[package]]\nname = \"tool\"\nversion = \"0.1.0\"\ndependencies = [\"libb\"]\n\n\
+             [[package]]\nname = \"liba\"\nversion = \"1.0.0\"\nsource = \"{SRC}\"\nchecksum = \"{liba_sum}\"\n\n\
+             [[package]]\nname = \"libb\"\nversion = \"1.0.0\"\nsource = \"{SRC}\"\nchecksum = \"bbbb\"\n{extra}"
+        )
+    }
+
+    fn closure_pack() -> String {
+        format!(
+            r#"jobs = 1
+project = "p"
+
+[toolchains.gcc]
+image = "registry.example/fedora:45@sha256:{D}"
+
+[[artifact]]
+name = "deps-cargo"
+kind = "fetch"
+toolchain = "gcc"
+hosts = ["crates.io:443"]
+pins = ["Cargo.lock"]
+steps = [["get"]]
+
+[[artifact]]
+name = "grammars"
+kind = "command"
+toolchain = "gcc"
+preset = "cargo"
+inputs = ["scripts/**"]
+closure = ["app"]
+uses = [{{ artifact = "deps-cargo", use = "cow", key = false }}]
+steps = [["make"]]
+keep = {{ from = "{{build}}", paths = ["out"] }}
+"#
+        )
+    }
+
+    /// The key of `grammars` over the lock LOCK.
+    fn grammars_key(b: &saman::Blocking, lock: &str) -> forseti::ArtifactKey {
+        let src = Fixed {
+            tree: Some(closure_pack()),
+            base: None,
+            overlay: None,
+        };
+        let found = discover(b, Role::Author, &src).unwrap().unwrap();
+        let mut ki = key_inputs(&found, "grammars", &[], None, "d", vec![], &[]).unwrap();
+        let text = lock.to_string();
+        add_closure(&mut ki, &found, "grammars", &|p| {
+            (p == "Cargo.lock").then(|| text.clone())
+        })
+        .unwrap();
+        forseti::artifact_key(&ki)
+    }
+
+    // [D] pure (real path: the pack, the preset's declaration, the key): two locks that differ only outside the closure
+    // of `grammars` give it one key; a package in the closure that changes gives another
+    #[test]
+    fn a_lock_change_outside_the_closure_keeps_the_key() {
+        saman::entry(|b| {
+            let base = grammars_key(b, &lock("aaaa", ""));
+            let outside = format!(
+                "\n[[package]]\nname = \"newbie\"\nversion = \"9.9.9\"\nsource = \"{SRC}\"\nchecksum = \"9999\"\n"
+            );
+            assert_eq!(base, grammars_key(b, &lock("aaaa", &outside)));
+            assert_ne!(base, grammars_key(b, &lock("a0a0", "")));
+            let tool_only = lock("aaaa", "").replace("bbbb", "cccc");
+            assert_eq!(
+                base,
+                grammars_key(b, &tool_only),
+                "`libb` is not in the closure of `app`"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] pure (real path: the pack, the preset's `[fetch.list]`, the frozen tree's locks): the cargo fetch gets the list of
+    // every lock of the tree (the nested one too, a package once), the resolving fetch and an entry with no preset get none,
+    // and a tree with no lock is refused
+    #[test]
+    fn the_cargo_fetch_gets_the_list_of_the_locks_and_the_resolving_fetch_none() {
+        saman::entry(|b| {
+            let fetch = |name: &str| {
+                format!(
+                    "[[artifact]]\nname = \"{name}\"\nkind = \"fetch\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\n\
+                     hosts = [\"static.crates.io:443\"]\npins = [\"**/Cargo.lock\"]\nsteps = [[\"true\"]]\n\n"
+                )
+            };
+            let text = format!(
+                "jobs = 1\nproject = \"p\"\n\n[toolchains.gcc]\nimage = \"registry.example/fedora:45@sha256:{D}\"\n\n{}{}",
+                fetch("deps-cargo"),
+                fetch("deps-cargo-resolve")
+            );
+            let src = Fixed {
+                tree: Some(text),
+                base: None,
+                overlay: None,
+            };
+            let found = discover(b, Role::Author, &src).unwrap().unwrap();
+            let listing: Vec<(String, String)> = ["Cargo.lock", "sub/Cargo.lock", "src/lib.rs"]
+                .iter()
+                .map(|p| (p.to_string(), "blob".to_string()))
+                .collect();
+            let nested = lock(
+                "aaaa",
+                &format!(
+                    "\n[[package]]\nname = \"extra\"\nversion = \"2.0.0\"\nsource = \"{SRC}\"\nchecksum = \"eeee\"\n"
+                ),
+            );
+            let text_of = |p: &str| match p {
+                "Cargo.lock" => Some(lock("aaaa", "")),
+                "sub/Cargo.lock" => Some(nested.clone()),
+                _ => None,
+            };
+            let list = list_for(&found, "deps-cargo", &listing, &text_of)
+                .unwrap()
+                .expect("a list");
+            assert_eq!(
+                list.lines().count(),
+                3,
+                "liba, libb and extra, once each: {list}"
+            );
+            assert!(
+                list.contains("static.crates.io/crates/extra/extra-2.0.0.crate eeee crates/extra-2.0.0.crate"),
+                "{list}"
+            );
+            assert_eq!(
+                list_for(&found, "deps-cargo-resolve", &listing, &text_of).unwrap(),
+                None
+            );
+            assert_eq!(list_for(&found, "nope", &listing, &text_of).unwrap(), None);
+            assert!(list_for(&found, "deps-cargo", &[], &text_of).is_err());
+        })
+        .unwrap();
+    }
+
+    // [D] pure: a use with `key = false` is left out of the keys the entry's key holds; any other use stays
+    #[test]
+    fn a_use_with_key_false_is_not_a_key_input() {
+        saman::entry(|b| {
+            let src = Fixed {
+                tree: Some(closure_pack()),
+                base: None,
+                overlay: None,
+            };
+            let found = discover(b, Role::Author, &src).unwrap().unwrap();
+            let k = ArtifactKey("k1".into());
+            assert!(keyed_uses(&found, "grammars", vec![k]).unwrap().is_empty());
+            let keyed = Fixed {
+                tree: Some(closure_pack().replace(", key = false", "")),
+                base: None,
+                overlay: None,
+            };
+            let found = discover(b, Role::Author, &keyed).unwrap().unwrap();
+            let k = ArtifactKey("k1".into());
+            assert_eq!(
+                keyed_uses(&found, "grammars", vec![k.clone()]).unwrap(),
+                vec![k]
+            );
         })
         .unwrap();
     }

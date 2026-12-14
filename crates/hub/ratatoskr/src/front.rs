@@ -478,6 +478,13 @@ impl Front {
         };
         let mut status = self.status_with(wal);
         status.embedder = self.search.embedder(self).await;
+        // the jobs that have not ended (a gate, a build): read from the job store at this call. `ratatoskr update` waits
+        // for `busy` to be empty, so a restart never cuts a run short.
+        if let Ok(q) = crate::exec::queue(self)
+            && let Ok(jobs) = q.unended_jobs().await
+        {
+            status.busy.extend(jobs);
+        }
         status
     }
 
@@ -1284,6 +1291,7 @@ impl Front {
             | Params::JobsArtifacts(_)
             | Params::JobsRetire(_)
             | Params::JobsGreen(_)
+            | Params::JobsOutput(_)
             | Params::JobsRecordsPrune(_)
             | Params::RunnersGraph(_)
             | Params::RunnersWhy(_)

@@ -182,6 +182,8 @@ struct Fake {
     interrupt_at: Cell<Option<Step>>,
     /// The commit of the build the last plan was asked of.
     staged: RefCell<String>,
+    /// The folder `build` hands back (the build of the commit the user typed); none: there is no build.
+    built: RefCell<Option<PathBuf>>,
     /// A `runtime.db` that the new hub writes an allow-list into while the check runs (the user's `jobs allow`).
     allow_in_check: RefCell<Option<PathBuf>>,
     layout: Layout,
@@ -209,6 +211,7 @@ impl Fake {
             terminal: Cell::new(false),
             interrupt_at: Cell::new(None),
             staged: RefCell::new(String::new()),
+            built: RefCell::new(None),
             allow_in_check: RefCell::new(None),
             layout,
         }
@@ -255,8 +258,11 @@ impl Host for Fake {
         Ok(self.green.get())
     }
 
-    fn build(&self, _: &str) -> villa::Result<PathBuf> {
-        Err(villa::Error::invalid("no build"))
+    fn build(&self, _: &saman::Blocking, _: &str) -> villa::Result<PathBuf> {
+        self.built
+            .borrow()
+            .clone()
+            .ok_or_else(|| villa::Error::invalid("no build"))
     }
 
     fn version_of(&self, b: &saman::Blocking, bin: &Path) -> villa::Result<Value> {
@@ -333,6 +339,26 @@ impl Host for Fake {
     fn hold_lock(&self, _b: &saman::Blocking) -> villa::Result<()> {
         self.note("hold-lock");
         self.holding.set(true);
+        Ok(())
+    }
+
+    fn wait_idle(
+        &self,
+        _b: &saman::Blocking,
+        _wait: Duration,
+        told: &mut dyn FnMut(&[String]),
+    ) -> Result<(), Vec<String>> {
+        // the played hub is busy with two sessions for as many events as `busy_looks` says: `u32::MAX` is a hub that never
+        // goes idle (the deadline of `--wait` passes), any other number ends at an event, with no time passing
+        if !self.running.get() || self.busy_looks.get() == 0 {
+            return Ok(());
+        }
+        let busy = vec!["s1".to_string(), "s2".to_string()];
+        told(&busy);
+        if self.busy_looks.get() == u32::MAX {
+            return Err(busy);
+        }
+        self.busy_looks.set(0);
         Ok(())
     }
 
@@ -530,10 +556,35 @@ fn not_idle_within_wait_exits_4_and_names_the_busy_sessions() {
             }
             other => panic!("{other:?}"),
         }
-        assert!(fake.paused.get() >= Duration::from_secs(10), "it waited");
+        assert!(
+            fake.said().contains("waiting for 2 running"),
+            "{}",
+            fake.said()
+        );
         assert!(fake.running.get());
         assert_eq!(look(b2, &file), (Some(1), 1));
         assert_eq!(fake.layout.current_id(b2), None);
+    })
+    .unwrap();
+}
+
+// [D] pure: a hub that is busy and then idle lets the update go on, the wait ending on the event and not on a deadline
+#[test]
+fn a_busy_hub_that_goes_idle_lets_the_update_go_on() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        fake.busy_looks.set(3);
+        let b = build(b2, d.path(), "c1");
+        let end = fake.update(b2, &fake.from(&b));
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        assert!(
+            fake.said()
+                .contains("waiting for 2 running turn(s) or job(s)"),
+            "{}",
+            fake.said()
+        );
+        assert_eq!(fake.current_commit(b2), "c1");
     })
     .unwrap();
 }
@@ -1560,6 +1611,114 @@ fn an_offline_runner_is_named_and_gets_no_job_until_upgraded() {
     .unwrap();
 }
 
+// [D] pure (the user, 2026-12-14: no update path names a machine): the runners are what `runner list` says, any number
+// and any names; with none, the update asks nothing of a runner and says nothing of it
+#[test]
+fn an_update_with_no_runner_upgrades_none_and_warns_of_none() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let b = build(b2, d.path(), "c1");
+        let end = fake.update(b2, &fake.from(&b));
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        let calls = fake.called();
+        assert!(calls.contains(&"runners".to_string()), "{calls:?}");
+        assert!(!calls.iter().any(|c| c.starts_with("upgrade")), "{calls:?}");
+        assert!(!fake.said().contains("runner "), "{}", fake.said());
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_update_with_two_runners_of_other_names_upgrades_each_by_its_name() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let mut fake = Fake::new(d.path());
+        fake.runners = vec!["quartz-7".into(), "mac-mini.local".into()];
+        let b = build(b2, d.path(), "c1");
+        let end = fake.update(b2, &fake.from(&b));
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        let upgrades: Vec<String> = fake
+            .called()
+            .into_iter()
+            .filter(|c| c.starts_with("upgrade"))
+            .collect();
+        assert_eq!(upgrades, ["upgrade quartz-7", "upgrade mac-mini.local"]);
+        let said = fake.said();
+        assert!(said.contains("runner quartz-7: bundle copied"), "{said}");
+        assert!(
+            said.contains("runner mac-mini.local: bundle copied"),
+            "{said}"
+        );
+    })
+    .unwrap();
+}
+
+// ---- the commit the hub says
+
+/// The build of FULL, as `update --commit SHORT` gets it from the runners: the manifest names the full commit.
+const FULL: &str = "c1ce9b4650123456789012345678901234567890";
+
+// [D] pure (the update of 2026-12-14 rolled back: the hub said the full sha, the user had typed `c1ce9b465`): the
+// commit as typed is only a name for the build; the check compares the hub's with the build's own, by object id
+#[test]
+fn a_commit_typed_short_is_the_build_the_hub_says_in_full() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        *fake.built.borrow_mut() = Some(build(b2, d.path(), FULL));
+        let args = Args {
+            commit: Some(FULL[..9].to_string()),
+            ..Args::default()
+        };
+        let end = fake.update(b2, &args);
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        assert_eq!(fake.current_commit(b2), FULL);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_commit_typed_in_full_is_the_same_build() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        *fake.built.borrow_mut() = Some(build(b2, d.path(), FULL));
+        let args = Args {
+            commit: Some(FULL.to_string()),
+            ..Args::default()
+        };
+        let end = fake.update(b2, &args);
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+    })
+    .unwrap();
+}
+
+// [D] pure: a build that is of another commit than the one typed is refused at the stage, before the hub is touched
+#[test]
+fn a_build_of_another_commit_than_the_typed_one_is_refused_before_the_hub_stops() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        *fake.built.borrow_mut() = Some(build(b2, d.path(), FULL));
+        let args = Args {
+            commit: Some("deadbee".to_string()),
+            ..Args::default()
+        };
+        match fake.update(b2, &args) {
+            UpdateEnd::Refused { at, code, why } => {
+                assert_eq!((at, code), (Step::Stage, 2), "{why}");
+                assert!(why.contains("deadbee") && why.contains(FULL), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(fake.running.get(), "the hub was never stopped");
+        assert!(!fake.called().contains(&"stop".to_string()));
+        assert_eq!(fake.layout.current_id(b2), None);
+    })
+    .unwrap();
+}
+
 // ---- clean
 
 fn version_dir(b: &saman::Blocking, layout: &Layout, id: &str, age: u64) {
@@ -1804,9 +1963,18 @@ fn a_hub_started_by_ensure_runs_the_stable_path() {
             ratatoskr::supervise::unit_exe(b, &env, &exe),
             layout.stable()
         );
-        // a binary outside the install keeps its own path
+        // a binary outside the install gets the stable path too, whatever binary asked; only a data folder with no install
+        // keeps the path of the binary that runs (a development tree)
         let dev = d.path().join("target/ratatoskr");
-        assert_eq!(ratatoskr::supervise::unit_exe(b, &env, &dev), dev);
+        assert_eq!(
+            ratatoskr::supervise::unit_exe(b, &env, &dev),
+            layout.stable()
+        );
+        let bare = tempfile::tempdir().unwrap();
+        assert_eq!(
+            ratatoskr::supervise::unit_exe(b, &env_in(bare.path()), &dev),
+            dev
+        );
     })
     .unwrap();
 }

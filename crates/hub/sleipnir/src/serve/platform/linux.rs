@@ -42,6 +42,8 @@ pub struct LinuxPlatform {
     build_net_off: bool,
     /// The owner's disk cap its own `runner.conf` sets, GB (`[disk] quota_gb`).
     disk_quota_gb: Option<u64>,
+    /// A `quota_gb` line of `runner.conf` that is no number (its value): the quota is unknown.
+    quota_unreadable: Option<String>,
     /// The most instances one slot family may have (`[slots] max_slots`).
     max_slots: u32,
     /// The kind of storage (`[disk] ephemeral`, `hosted`).
@@ -87,6 +89,10 @@ impl LinuxPlatform {
             kvm_projects: podman::kvm_projects(&conf),
             build_net_off: super::build_net_off(&conf),
             disk_quota_gb: super::disk_quota_gb(&conf),
+            quota_unreadable: match super::disk_quota_reading(&conf) {
+                super::QuotaReading::Unreadable(raw) => Some(raw),
+                _ => None,
+            },
             max_slots: super::max_slots(&conf),
             storage: super::storage(&conf),
             io_device_mbps: super::io_device_mbps(&conf),
@@ -109,6 +115,7 @@ impl LinuxPlatform {
             kvm_projects: vec![],
             build_net_off: false,
             disk_quota_gb: None,
+            quota_unreadable: None,
             max_slots: crate::sync::slot::DEFAULT_MAX_SLOTS,
             storage: super::Storage::default(),
             io_device_mbps: None,
@@ -296,6 +303,24 @@ impl Platform for LinuxPlatform {
                 &ra0,
             )?,
         };
+        // a fetch that has the hub's list downloads first, then runs its steps in the container with no network: the
+        // attempt's one command is the runner's own `files-fetch` (a proxy of its own, the store first), which puts the
+        // container's command in its place when the download has passed
+        let download = match (&plan, meta.spec.derived.fetch.as_ref()) {
+            (super::artifacts::Plan::Run(r), Some(f)) if f.list.is_some() => {
+                r.out.as_ref().map(|out| {
+                    let at = super::artifacts::DownloadAt {
+                        root: &self.root,
+                        exe: &self.exe,
+                        dir,
+                        src: &req.src,
+                    };
+                    super::artifacts::download_argv(b, &at, &meta.spec, &req.net_hosts, out)
+                })
+            }
+            _ => None,
+        }
+        .transpose()?;
         // a stage that uses a cache with `stats` runs the stats command after its own, in the same container (the tool keeps
         // its counts in its server process): the output goes to a folder of the attempt's own, which job-exec reads at the
         // end. An artifact's build has none. (`list_units` plans too, and runs no job: it does not come here.)
@@ -354,7 +379,7 @@ impl Platform for LinuxPlatform {
                 },
             })
         };
-        let hub_allow = if req.net_hosts.is_empty() || files.is_some() {
+        let hub_allow = if req.net_hosts.is_empty() || files.is_some() || download.is_some() {
             None
         } else {
             let text = req.net_hosts.join("\n") + "\n";
@@ -494,6 +519,12 @@ impl Platform for LinuxPlatform {
                         .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
                 );
             }
+        }
+        // the download phase first: its command, then `--` and the container's command
+        if let Some(mut first) = download {
+            first.push("--".to_string());
+            first.append(&mut argv);
+            argv = first;
         }
         let log = dir.join(LOG);
         JobExec {
@@ -908,6 +939,10 @@ impl Platform for LinuxPlatform {
         self.disk_quota_gb
     }
 
+    fn disk_quota_unreadable(&self) -> Option<String> {
+        self.quota_unreadable.clone()
+    }
+
     fn artifact_done(
         &self,
         b: &saman::Blocking,
@@ -948,13 +983,17 @@ impl Platform for LinuxPlatform {
             cgroup: self.probe.manager.clone(),
             folder: self.root.clone(),
         };
-        // NVIDIA's library when the driver has it, else an amdgpu card's sysfs; neither: no GPU series
-        let gpu = crate::serve::telemetry_nvml::Nvml::load()
-            .map(|g| Box::new(g) as Box<dyn crate::serve::telemetry::GpuReader>)
-            .or_else(|| {
-                crate::serve::telemetry::SysfsGpu::find(b, &self.probe.sys_root)
-                    .map(|g| Box::new(g) as Box<dyn crate::serve::telemetry::GpuReader>)
-            });
+        // NVIDIA's library when the driver has it, else an amdgpu card's sysfs; neither: no GPU series. The static (musl)
+        // runner bundle cannot load NVIDIA's glibc library, so it reads the sysfs card only.
+        #[cfg(not(target_env = "musl"))]
+        let nvml = crate::serve::telemetry_nvml::Nvml::load()
+            .map(|g| Box::new(g) as Box<dyn crate::serve::telemetry::GpuReader>);
+        #[cfg(target_env = "musl")]
+        let nvml: Option<Box<dyn crate::serve::telemetry::GpuReader>> = None;
+        let gpu = nvml.or_else(|| {
+            crate::serve::telemetry::SysfsGpu::find(b, &self.probe.sys_root)
+                .map(|g| Box::new(g) as Box<dyn crate::serve::telemetry::GpuReader>)
+        });
         Some((roots, gpu))
     }
 

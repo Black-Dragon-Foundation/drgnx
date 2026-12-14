@@ -248,7 +248,7 @@ fn class_label(class: &str) -> &str {
         "lan" => "your LAN",
         "ula" => "your network (IPv6)",
         "link_local" => "link-local",
-        "cgnat" => "your tailnet (CGNAT)",
+        "cgnat" => "a shared-address network (CGNAT)",
         "loopback" | "host_own" => "this computer",
         other => other,
     }

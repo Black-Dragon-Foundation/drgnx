@@ -142,13 +142,15 @@ pub fn defaults_kind(k: ItemKind) -> KindPolicy {
         _ => 0.0,
     };
     // a version goes by `versions_to_drop` (the running one, newer ones and held ones stay), never by value
-    // a shadow repository and a vector cache are reported only: their owners remove inside them
+    // a shadow repository and a vector cache are reported only: their owners remove inside them; the blob store goes
+    // by the removal event of the artifact copies that hold its files, never by value
     let style = match k {
         ItemKind::StreamLog
         | ItemKind::RecordsBackup
         | ItemKind::StoreBackup
         | ItemKind::ShadowRepo
         | ItemKind::VectorCache
+        | ItemKind::Blobs
         | ItemKind::Version => Style::Never,
         _ => Style::Value,
     };
@@ -176,10 +178,12 @@ pub fn defaults_kind(k: ItemKind) -> KindPolicy {
 }
 
 /// The kind that stands for K's budget class: a job folder, a slot and a build dir share the `work` budget, held
-/// under `JobFolder`; every other kind is its own class.
+/// under `JobFolder`; the blob store shares the `artifact` budget (its bytes are the artifacts' files that two copies or
+/// more hold, so the class budget binds and the plan evicts the copies); every other kind is its own class.
 pub fn class_of(k: ItemKind) -> ItemKind {
     match k {
         ItemKind::Slot | ItemKind::BuildDir => ItemKind::JobFolder,
+        ItemKind::Blobs => ItemKind::Artifact,
         other => other,
     }
 }

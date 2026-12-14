@@ -826,39 +826,52 @@ impl Inner {
     /// its lines go to the job's [`RETURNED`] file, which its summary reads. An applied patch is one history version,
     /// the starting session's (or the runner's, for the user's job).
     async fn take_back(&self, id: &str, back: crate::runners::returned::Back) {
-        let dir = self.dir(id);
         let session = self.meta(id).await.and_then(|m| m.session);
-        let history = self.hooks.history.clone();
-        let (runner, id) = (back.runner.clone(), id.to_owned());
+        let id = id.to_owned();
+        let (dir, history) = (self.dir(&id), self.hooks.history.clone());
         annall::done(
             crate::clock::blocking(move |b| {
-                let record = |tree: &Path, writes: &crate::runners::returned::Writes| {
-                    let Some(history) = &history else {
-                        return Ok(());
-                    };
-                    history.record(b, tree, writes, session.as_deref(), &runner, now())
-                };
-                // a patch that comes while its session's revert runs is kept, and the revert lists it
-                let patch = crate::runners::queue::returned_file(&dir, "patch", "");
-                let held = match (&history, &session) {
-                    (Some(history), Some(sid))
-                        if eitri::fs::metadata(b, &patch).is_ok_and(|m| m.len() > 0) =>
-                    {
-                        history.patch_returned(b, sid, &id)
-                    }
-                    _ => false,
-                };
-                let lines = crate::runners::returned::take_back(b, &dir, &back, held, &record);
-                if !lines.is_empty() {
-                    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-                    if let Err(e) = eitri::fs::write(b, dir.join(RETURNED), text) {
-                        tracing::warn!("{}: {e}", dir.join(RETURNED).display());
-                    }
-                }
+                Self::put_back(b, &dir, history.as_deref(), &id, session, &back);
             })
             .await,
             "crate::clock::blocking",
         );
+    }
+
+    /// What job ID's runner returned, put back on the calling (blocking) thread: [`Inner::take_back`] and the queue's hook
+    /// ([`crate::runners::queue::Queue::on_returned`], which runs it before the job's end is decided).
+    pub(super) fn put_back(
+        b: &saman::Blocking,
+        dir: &Path,
+        history: Option<&dyn ReturnedHistory>,
+        id: &str,
+        session: Option<String>,
+        back: &crate::runners::returned::Back,
+    ) {
+        let runner = back.runner.clone();
+        let record = |tree: &Path, writes: &crate::runners::returned::Writes| {
+            let Some(history) = history else {
+                return Ok(());
+            };
+            history.record(b, tree, writes, session.as_deref(), &runner, now())
+        };
+        // a patch that comes while its session's revert runs is kept, and the revert lists it
+        let patch = crate::runners::queue::returned_file(dir, "patch", "");
+        let held = match (history, &session) {
+            (Some(history), Some(sid))
+                if eitri::fs::metadata(b, &patch).is_ok_and(|m| m.len() > 0) =>
+            {
+                history.patch_returned(b, sid, id)
+            }
+            _ => false,
+        };
+        let lines = crate::runners::returned::take_back(b, dir, back, held, &record);
+        if !lines.is_empty() {
+            let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+            if let Err(e) = eitri::fs::write(b, dir.join(RETURNED), text) {
+                tracing::warn!("{}: {e}", dir.join(RETURNED).display());
+            }
+        }
     }
 
     /// A queued job was admitted here: start it, or end it when it cannot start (stopped while it waited, its spec
@@ -1025,6 +1038,7 @@ pub(super) fn status_of(end: &crate::runners::job::End) -> ExecStatus {
         },
         How::Need { .. }
         | How::NoMachine(_)
+        | How::InputFailed { .. }
         | How::WaitedPast { .. }
         | How::Denied(_)
         | How::Oom(_)

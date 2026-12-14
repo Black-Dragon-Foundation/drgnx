@@ -20,12 +20,15 @@
 //! No clock, no threads, no files: `serde`, `toml_edit` (the pack's text) and `forseti`'s pure types only.
 
 pub mod batch;
+pub mod closure;
 mod deps;
+pub use deps::is_resolving_fetch;
 pub mod evidence;
 pub mod facts;
 pub mod gates;
 pub mod groups;
 pub mod jobs;
+pub mod list;
 pub mod notes;
 pub mod pack;
 pub mod package;
@@ -36,3 +39,4 @@ pub mod redfirst;
 pub mod reruns;
 pub mod rows;
 pub mod units;
+mod used;

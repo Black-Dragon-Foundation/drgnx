@@ -1822,6 +1822,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `jobs/checks` | user, agent | `{limit?: natnum}` | `{at: Cursor, checks?: [CheckLine]}` | no |
 | `jobs/green` | user, agent | `{commit?: string, role?: "author" \| "gate", run?: boolean, tag?: string, worktree?: AbsPath}` | `{missing?: [GreenMissing], ran?: [string]}` | no |
 | `jobs/history` | user, agent | `{job: string}` | `{lines?: [HistoryLine]}` | no |
+| `jobs/output` | user, agent | `{role?: "author" \| "gate", stage: string, worktree: AbsPath}` | `{job: string, path: string}` | no |
 | `jobs/peaks` | user, agent | `{job?: string, over_mib?: natnum, top?: natnum}` | `{lines?: [PeakLine]}` | no |
 | `jobs/pin` | user, agent | `{id?: string, on?: boolean}` | `{pins?: [string]}` | no |
 | `jobs/project-add` | user | `{name?: string, path: AbsPath}` | `{id: string, name: string, origin: string, roots?: [string]}` | yes |
@@ -3556,7 +3557,7 @@ The protocol, the token, TLS and pinning are in [vector-protocol.md](vector-prot
 
 - `embed/serve-start {listen, plain?, no_embed?}` → `{url, cert_sha256?, token?}`: serves this machine's caches and its
   local embedders (the engine, the built-in model); a server already running is replaced. `token` only at the first
-  start. `invalid_params` for an address that is not `ADDR:PORT`, plain HTTP off loopback and Tailscale, or a port that
+  start. `invalid_params` for an address that is not `ADDR:PORT`, plain HTTP off loopback, or a port that
   does not bind.
 - `embed/serve-stop {}` → whether one ran. `embed/serve-token {}` → `{token}`: a new token, the old refused from the
   next request.
@@ -4270,7 +4271,14 @@ stdio server that died (anthropics/claude-code#82746), so the bridge outlives th
   `outline`, `map`, `usages`, `commits`, `commit`, `index`, `status`, `why`, `at`, `bases`, `searches`) and asks the hub
   (`Hub::code`, `ToolHub::code`), which runs the search tool of the op (`kvedja::mcp::code_op`, `CODE_OPS`) for the
   folder the caller works in: a linked worktree asks its project's root with itself as the `worktree` (`code_root`).
-  Test: `mcp/one-server-code-ops`.
+  A project nested in that folder (the org folder holds the gitignored repository `drgnx/`) is asked with its main
+  checkout or one of its worktrees as the `worktree` (`SearchCtx::home`, `mcp::view_root`): accepted when the main
+  checkout lies inside the caller's folder and `search/list` names it, asked at each call and never kept. Then `path` and
+  every other op resolve against that worktree. Any other path is refused with the rule: an outside agent reads nothing
+  outside its own folder. The hook's served set (`agents_kit::hook::served`) is the same set, and its refusals name the
+  call with that root as `worktree`. A facade tool (`work`, `memory`) answers a text-only op with structured content
+  `{"text": …}`, as its output schema says (`facade::with_structure`).
+  Tests: `mcp/one-server-code-ops`, `mcp/code-serves-a-nested-project`.
 - **When the hub goes away.** The bridge dials again after 0.1 s, doubling to 5 s between dials, and gives up after
   10 min without a connection (exit 1, "giving up" on stderr). On each reconnect it replays the agent's cached
   `initialize` under an id of its own (the answer is dropped: the agent has one) and `notifications/initialized`,
@@ -5664,6 +5672,12 @@ hub's:
   piece starts afresh, makes the folder (a job that printed nothing has no log there yet) and writes what was left out
   to `returned.WHAT.left` (or the size to `returned.WHAT.kept`); the last is checked against its total and sha256 and
   renamed `returned.WHAT`. A piece that doesn't follow on, or a whole that doesn't check, is refused and logged.
+- **Before the end.** A job on a runner that declared `writes` or `outputs` is not ended in the store until what it
+  returned is put back: `Queue::ended_there` hands the `Back` to the job layer's hook (`Queue::on_returned`, which runs
+  `Inner::put_back`) on the queue's file thread, and decides the end on the owner after it (`Queue::end_there`). So a
+  reader that sees the stage ended (`jobs/check-state`, the check's `ended`) sees its patch applied or kept with its card
+  and its outputs unpacked; `jobs check --wait` returns after them. Without the hook (a test) `Outcome::Done` carries the
+  `Back`, as below.
 - **At the verdict.** `Queue::apply` gives `Outcome::Done` a `Back` (the job's `writes`, the frozen inputs' worktree,
   the attempt's `JobRef` with its nonce, the runner and its trust) when the job declared `writes` or `outputs`. The
   job layer (`exec::Inner::take_back`, off the runtime's threads) asks `history::revert::patch_returned` first (a
@@ -5729,9 +5743,9 @@ offered straight to the runner (job `health<runner><at>`, letters and digits as 
 kind is refused, "canary is the hub's own kind" (`CANARY_IS_THE_HUBS`, `Queue::check_kind`), priority 1, no grace;
 the machine's own runner has no image, and its `serve` runs this one job, kind canary and command `true`, on the host
 (`artifacts::canary_on_host`); every other job with no image stays refused;
-offered again after a refusal, 2 s later at the soonest: when the runner's `ready` shows another battery state than at
-the refusal, else after `CANARY_HOLD_S` (60 s), so a runner on battery gets at most `CHECK_WAIT_S / CANARY_HOLD_S + 1`
-canaries in a check, not one every 2 s; its verdict never reaches the job layer), and the runner's clock from its last `pong`
+offered again after a refusal, 2 s later at the soonest, only when the runner's `ready` shows another battery state than
+at the refusal (no hold timer: a runner on battery gets one canary in a check, not one every 2 s; its verdict never
+reaches the job layer), and the runner's clock from its last `pong`
 (`LinkEvent::Clock`). The clock is read NTP-style, in ms: the hub's `ping` carries its send time `ms` (t0), the
 runner's `pong` echoes it and adds its own `now_ms`, and the session stamps t1 as it reads the pong (never at a tick
 or when the queue handles the event). The skew is `now_ms - (t0 + t1) / 2`, sure to within `(t1 - t0) / 2`
@@ -5749,8 +5763,18 @@ and returns a benched runner to rotation; a failure of a proven runner is a stri
 is no strike, no bench and no new health. `Strikes::unknown` counts the checks in a row that could not tell: at the
 third (`UNKNOWN_LIMIT`) a proven runner is `RunnerState::Unanswered {since, why}` (the runner list says "health not
 known: …", a job's wait says `WaitReason::Unanswered`, "its runner's health checks got no answer, so its health is
-not known: WHY"; the wait is transient, so a job pinned to it waits and never ends at once), and the checks go on every 300 s; the first check that answers (a pass or a failure) ends it
-(`Strikes::answered`). `Queue::runner(name)` gives the row (`state`, `strikes`, `last`) and
+not known: WHY"; the wait is transient, so a job pinned to it waits and never ends at once), and the checks go on every 300 s (`RETRY_S`) until one answers; the first check that answers (a pass or a failure) ends
+it (`Strikes::answered`).
+
+**A check runs on an event, never on the clock** (the user, 2026-12-13: events, not timers; the hub offered 637 canaries
+a day). `Remote::next_check` is 0 when no check is due. These make one due: a runner's `hello-ok` (every new link, a new
+bundle after an upgrade included), a strike (`Queue::strike_of`), `runner check NAME`, a link that cut a check short, and
+this machine's `runner switch --jobs on`. A pass leaves none due. A check that did not pass (no answer, or a fail) is due
+again after `RETRY_S`: the one timer left, set by that check alone, because a runner that did not answer, or is
+benched, tells nothing when it is well again. `CHECK_WAIT_S` is a one-shot deadline of a check (a peer that does not
+answer sends no event). This machine's own runner with `--jobs off` is never checked and is offered no canary (it
+refuses each one); its due check waits for the switch. The clock skew rides the link's `ping` and `pong` frames, not a
+canary. `Queue::runner(name)` gives the row (`state`, `strikes`, `last`) and
 `Queue::unbench(name)` is the user's override (the `runners/unbench` method is the registry's).
 
 **The time box a time out names.** An offer carries the job's time box capped at three times its p95 on that runner
@@ -5895,9 +5919,10 @@ Tests: `runners::telemetry::` and `runner_cli::` [D]; `runstav` `telemetry_tests
 `job_presence`, which it dropped). `artifact::store` is their one writer: `apply` runs the copy's `transition` and
 writes the rows in one transaction; nothing else writes them (the scanner's store `runner-artifacts`).
 
-- **Variants** (`forseti::artifact::Variant`, the user's R-C): a `fetch` is `any`, shared by key; an `image` or a
-  `command` keeps its role. A gate uses only a gate's build; an author either, the gate's first
-  (`forseti::artifact::serving`).
+- **Variants** (`forseti::artifact::Variant`, the user's R-C): a `fetch` and an `image` are `any`, shared by
+  key (an image is built from a context folder that holds only the files its key names, `image::stage_context`, so one
+  key is one content for every role); a `command` keeps its role. A gate uses only a gate's build of a command; an
+  author either, the gate's first (`forseti::artifact::serving`).
 - **A copy's state** (`artifact::CopyState`): `wanted`, `building`, `copying`, `present {since, verified, digest}`,
   `evicting`, `stopping`, `gone {why}`. The events are the runner's frames, the build job's end, the relay's end and the
   queue's wants; a restart keeps a `present` copy and asks a build's job store for the rest (`on_restart`). The property
@@ -6700,7 +6725,7 @@ artifact. A consumer's entry makes the rows of the artifacts it uses (`Queue::en
 builds and copies start when placement holds the consumer on a machine.
 
 - **Variants**: a gate consumer takes only a gate's build; an author consumer either, the gate's first
-  (`forseti::artifact::serving`); a `fetch` is `any`. A build job takes its consumer's role and project, always (the
+  (`forseti::artifact::serving`); a `fetch` and an `image` are `any`. A build job takes its consumer's role and project, always (the
   runner files the artifact under the build's project and variant).
 - **A build that fails** makes its copy `gone` (build failed) and the consumers held for it are let go to end so; a
   build the hub lost at a restart ends with it (the store's restart story). A build job's id is fixed per `(project,

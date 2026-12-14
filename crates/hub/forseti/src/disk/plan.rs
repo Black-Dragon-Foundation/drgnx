@@ -165,7 +165,11 @@ pub fn plan_noted(
     let held = newest_held(items, p);
     let cands: Vec<Cand> = items
         .iter()
-        .filter(|e| e.item.kind != ItemKind::Unknown && !names(&pins.active, &e.item.id))
+        // the blob store goes by its sweep only (the removal event of the copies that hold its files), never by a plan
+        .filter(|e| {
+            !matches!(e.item.kind, ItemKind::Unknown | ItemKind::Blobs)
+                && !names(&pins.active, &e.item.id)
+        })
         .map(|e| Cand::new(e, pins, p, ratios, &held, pass.now))
         .collect();
     let mut run = Run::new(pass, items, p);
@@ -304,16 +308,14 @@ impl<'a> Cand<'a> {
     }
 }
 
-/// The name of the cache that costs the most to fill again of those drgnx makes itself: the image build's package cache.
-const IMAGE_BUILD_CACHE: &str = "image-build";
-
 /// What an item costs to make again, the cheapest class first: 0 outputs, job folders, build dirs and slots (a job
-/// makes them again), 1 any other kind, 2 caches, 3 images and artifacts (a pinned or queued job names them), 4 the
-/// image-build cache.
+/// makes them again), 1 any other kind, 2 caches, 3 images and artifacts (a pinned or queued job names them), 4 a cache
+/// with a declared budget: its owner sized it (a compiler's object store, the image build's package cache), and it is
+/// what costs the most to fill again. The plan names no cache: the budget is the declaration.
 fn rebuild_class(c: &Cand) -> u8 {
     match c.kind() {
         ItemKind::Output | ItemKind::JobFolder | ItemKind::BuildDir | ItemKind::Slot => 0,
-        ItemKind::Cache if c.e.item.name.as_deref() == Some(IMAGE_BUILD_CACHE) => 4,
+        ItemKind::Cache if c.e.item.budget_bytes.is_some() => 4,
         ItemKind::Cache => 2,
         ItemKind::Image | ItemKind::Artifact => 3,
         _ => 1,
@@ -370,6 +372,8 @@ fn merge<'c, 'a>(list: Vec<&'c Cand<'a>>) -> Vec<&'c Cand<'a>> {
             out.push(c);
         }
     }
+    // what is cheap to make again goes first, the value inside a class (the sort is stable)
+    out.sort_by_key(|c| (c.never(), rebuild_class(c)));
     out
 }
 
@@ -520,6 +524,7 @@ impl<'p> Run<'p> {
             a.never()
                 .cmp(&b.never())
                 .then_with(|| a.queued.cmp(&b.queued))
+                .then_with(|| rebuild_class(a).cmp(&rebuild_class(b)))
                 .then_with(|| by_value(a, b))
         });
         for c in list {

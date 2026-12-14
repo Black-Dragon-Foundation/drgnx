@@ -210,6 +210,8 @@ ratatoskr jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T]
 ratatoskr jobs records prune
 ```
 
+(`jobs output` is below, after this section.)
+
 `green` asks whether every unit of every stage in the project file's `[gate]` has a [pass record](job-packs.md#pass-records)
 at that tree, each within its `max-age`. It prints `MISSING stage unit` for each that does not and exits 0 (green), 1
 (something is missing) or 2 (it could not ask: no hub, no project file, no `[gate]`, or the tree's keys could not be
@@ -225,6 +227,19 @@ the stage's units to rerun but the whole-tree record is then missing until a ful
 of such a stage whose whole-tree record is missing, or older than the stage's `max-age`, runs every unit and writes the record, so `--run` makes what green
 asks for and never loops on `MISSING`. A record is of one architecture:
 green asks for this machine's, and a record a runner of another architecture wrote does not count.
+
+## Output
+
+```
+ratatoskr jobs output WORKTREE STAGE [--path]
+```
+
+`output` prints the folder that holds the files `STAGE` returned (its `outputs`, job-packs.md) in the job whose pass
+answers the stage at the worktree's tree: the same pass a check would reuse. It prints the folder and exits 0. With no
+pass (the stage never ran at this tree, or its job folder is gone) it exits 1 and says which command makes one:
+`ratatoskr jobs check WORKTREE STAGE`. A file the stage made executable stays executable. The stage's pass is keyed by
+its own `inputs` when the project file names them, so an edit outside them keeps the pass. The `xtask-bin` stage of drgnx
+is used so: the commit hook runs `$(ratatoskr jobs output WORKTREE xtask-bin --path)/xtask-out/xtask`.
 
 The pass records are not shared with the shell's result store (`~/drgnx-builder/results`): its keys differ, so the first
 check after the flip runs cold.

@@ -353,10 +353,36 @@ fn the_language_is_detected_and_saved_as_a_document_setting() {
     .unwrap();
 }
 
-/// The packages `skjal` depends on (normal dependencies, transitively), from `cargo metadata`.
+/// The target triple this build runs on (`host:` of `rustc -vV`). The guard checks the graph that the host build has: a
+/// package for another platform (an Android-only crate) is no part of it, and `cargo metadata --offline` needs no copy of
+/// it in the cargo home.
+fn host_triple(b: &saman::Blocking) -> String {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let spec = draugr::spawn::Spec {
+        program: rustc.into(),
+        args: vec!["-vV".into()],
+        env: std::env::vars_os().collect(),
+        cwd: None,
+        stdin_null: true,
+        pass_fds: Vec::new(),
+        new_session: false,
+    };
+    let out =
+        draugr::run::run(b, spec, std::time::Duration::from_secs(30)).expect("rustc -vV runs");
+    assert!(out.status.success(), "rustc -vV: {}", out.stderr_text());
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("host: "))
+        .expect("rustc -vV names its host")
+        .trim()
+        .to_string()
+}
+
+/// The packages `skjal` depends on (normal dependencies, transitively) on the host platform, from `cargo metadata`.
 fn closure(b: &saman::Blocking) -> Vec<String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let host = host_triple(b);
     let spec = draugr::spawn::Spec {
         program: cargo.into(),
         args: [
@@ -365,6 +391,8 @@ fn closure(b: &saman::Blocking) -> Vec<String> {
             "1",
             "--locked",
             "--offline",
+            "--filter-platform",
+            host.as_str(),
             "--manifest-path",
         ]
         .iter()

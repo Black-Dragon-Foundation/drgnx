@@ -99,6 +99,11 @@ pub fn end_reason(e: &End) -> EndReason {
             verdict: verdict_word(verdict),
         },
         How::NoMachine(_) => EndReason::NoMachine,
+        How::InputFailed { input, job, last } => EndReason::InputFailed {
+            input: input.clone(),
+            job: job.clone(),
+            last: last.clone(),
+        },
         How::WaitedPast { limit_s, .. } => EndReason::WaitedPast { limit_s: *limit_s },
         How::Denied(_) => EndReason::Denied,
         How::Lost(runner) => EndReason::RunnerLost {

@@ -145,7 +145,12 @@ fn control_socket_accepts_at_the_fd_limit() {
         let root = Root::new(b);
         let (hub, socket, ctl) = started(b, &root);
         let mut c = Client::open(b, &socket);
-        c.send(json!({"id": 1, "method": "__test_nofile", "params": {"spare": 6}}));
+        // the limit leaves room for what the hub's other threads open meanwhile (a log, a store, a timer): while the
+        // limit is tight, one of them can take the control thread's reserve descriptor with an `accept` that hits the
+        // limit, and the reserve is opened again only at the thread's next turn with a free descriptor. The order that
+        // the row needs is: reserve held, then every descriptor taken. With 64 spare no `accept` meets the limit before
+        // the exhaust, and each status answer below comes from a turn that began with the reserve open.
+        c.send(json!({"id": 1, "method": "__test_nofile", "params": {"spare": 64}}));
         let (answer, _) = c.answer(1);
         let limit = answer["result"]["limit"].as_u64().expect("a limit");
         // the control thread has read the new limit

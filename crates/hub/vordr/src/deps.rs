@@ -24,12 +24,39 @@ struct Wanted {
     line: u32,
     first: String,
     decl: FetchDecl,
+    /// The resolving fetch: for a stage that writes a lock file of the preset.
+    resolve: bool,
 }
 
 /// The name of the fetch artifact of PRESET.
 pub(crate) fn artifact_name(preset: &str) -> String {
     // a plain word: a mount's name has no `:`
     format!("deps-{preset}")
+}
+
+/// Whether NAME is the resolving fetch artifact of PRESET (it writes the lock, so no list made from the lock can be its).
+pub fn is_resolving_fetch(name: &str, preset: &str) -> bool {
+    name == resolve_name(preset)
+}
+
+/// The name of the resolving fetch artifact of PRESET: the one a stage that writes the preset's lock file uses.
+fn resolve_name(preset: &str) -> String {
+    format!("deps-{preset}-resolve")
+}
+
+/// Whether the stage's `writes` globs name a lock file of the preset (the last path segment of a glob is the file's name).
+fn writes_a_lock(stage: &Entry, decl: &FetchDecl) -> bool {
+    if decl.resolve_steps.is_empty() {
+        return false;
+    }
+    let Some(writes) = stage.raw.get("writes").and_then(strs) else {
+        return false;
+    };
+    writes.iter().any(|g| {
+        decl.lock_files
+            .iter()
+            .any(|f| g.rsplit('/').next() == Some(f.as_str()))
+    })
 }
 
 fn bad(cx: &mut Cx, line: u32, msg: String) {
@@ -121,7 +148,16 @@ fn set(kv: &mut Vec<(String, Canon)>, key: &str, v: Canon) {
 /// The fetch artifact of W: its entry as a hand-written `[[artifact]]` would read.
 fn artifact(w: &Wanted) -> Entry {
     let d = &w.decl;
-    let name = artifact_name(&w.preset);
+    let name = if w.resolve {
+        resolve_name(&w.preset)
+    } else {
+        artifact_name(&w.preset)
+    };
+    let steps = if w.resolve {
+        &d.resolve_steps
+    } else {
+        &d.steps
+    };
     let pins = w.over.pins.clone().unwrap_or_else(|| d.pins.clone());
     let config = w.over.config.clone().unwrap_or_else(|| d.config.clone());
     let tree = w.over.tree.clone().unwrap_or_else(|| d.tree.clone());
@@ -138,7 +174,7 @@ fn artifact(w: &Wanted) -> Entry {
         ("tree".to_string(), str_list(&tree)),
         (
             "steps".to_string(),
-            Canon::List(d.steps.iter().map(|s| str_list(s)).collect()),
+            Canon::List(steps.iter().map(|s| str_list(s)).collect()),
         ),
     ];
     if !d.fetch_env.is_empty() {
@@ -182,6 +218,7 @@ fn artifact(w: &Wanted) -> Entry {
         tree,
         refresh,
         pinned: none.then(|| "none".to_string()),
+        closure: vec![],
         raw: Canon::Plist(raw),
         line: w.line,
     }
@@ -260,8 +297,16 @@ pub(crate) fn expand(cx: &mut Cx, stages: &mut [Entry], artifacts: &mut Vec<Entr
             );
             continue;
         }
-        let aname = artifact_name(&pname);
-        match wanted.iter().find(|w| w.preset == pname) {
+        let resolve = writes_a_lock(s, &decl);
+        let aname = if resolve {
+            resolve_name(&pname)
+        } else {
+            artifact_name(&pname)
+        };
+        match wanted
+            .iter()
+            .find(|w| w.preset == pname && w.resolve == resolve)
+        {
             Some(w) => {
                 let differs = if w.toolchain != toolchain {
                     Some("toolchain")
@@ -294,6 +339,7 @@ pub(crate) fn expand(cx: &mut Cx, stages: &mut [Entry], artifacts: &mut Vec<Entr
                 line: s.line,
                 first: s.name.clone(),
                 decl: decl.clone(),
+                resolve,
             }),
         }
         // the stage's use, its environment and its prepare
@@ -302,6 +348,7 @@ pub(crate) fn expand(cx: &mut Cx, stages: &mut [Entry], artifacts: &mut Vec<Entr
             artifact: aname.clone(),
             how: decl.use_mode.clone(),
             at: at.clone(),
+            keyed: true,
         });
         let sub = |t: &str| t.replace("{art}", &format!("{{art:{aname}}}"));
         if let Canon::Plist(kv) = &mut s.raw {
@@ -356,7 +403,11 @@ pub(crate) fn expand(cx: &mut Cx, stages: &mut [Entry], artifacts: &mut Vec<Entr
         }
     }
     for w in &wanted {
-        let name = artifact_name(&w.preset);
+        let name = if w.resolve {
+            resolve_name(&w.preset)
+        } else {
+            artifact_name(&w.preset)
+        };
         if artifacts.iter().any(|a| a.name == name) || stages.iter().any(|s| s.name == name) {
             bad(
                 cx,

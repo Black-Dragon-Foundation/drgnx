@@ -354,6 +354,9 @@ cargo check --workspace
 cargo test --workspace
 ```
 
+A debug build carries no debug information for dependencies (`[profile.dev.package."*"] debug = false` in `Cargo.toml`), so a
+debugger cannot step into their code. To step into one, set `debug = true` for it in a local `[profile.dev.package.NAME]`.
+
 On Linux, the native shell (`crates/ui/skel`) and the test compositor (`crates/ui/ritari`) link the system's Wayland
 client library and libxkbcommon. Install their development packages first: `wayland-devel` and `libxkbcommon-devel` on
 Fedora, or `libwayland-dev` and `libxkbcommon-dev` on Debian and Ubuntu. The terminal engine

@@ -21,6 +21,22 @@ jobs of `Runtime` come back as a workflow of their own), the `sccache` action, a
 Nidhogg editor's integration line and its GitHub App (`NIDHOGG_LINE_APP_ID`, `NIDHOGG_LINE_APP_KEY`). The scripts that
 only those workflows used stay under `.github/ci/` until the local replacements are in.
 
+## The dev profile
+
+Every stage that builds the workspace in the dev profile (clippy, build, check, nextest, doctest, conformance, xtask) builds
+one variant of each crate, so a warm folder of the runners' output pool serves them all: the same `CARGO_PROFILE_DEV_DEBUG`
+(`line-tables-only`), the same incremental setting and the same cargo features. The workspace `Cargo.toml` sets
+`[profile.dev.package."*"] debug = false`: the dependencies (`"*"` covers the crates that are not workspace members) carry no
+debug information, and the debug information of the workspace's own crates is kept in `.dwo` files beside the objects
+(`split-debuginfo = "unpacked"`). A package override wins over the stages' `CARGO_PROFILE_DEV_DEBUG`, so the variable
+never gives a dependency debug information back. A backtrace through a dependency names no line, and a debugger cannot step
+into dependency code; set `debug = true` for the one package in a local, uncommitted `[profile.dev.package.NAME]` when you
+must. A change of this setting changes every dependency unit hash once (one cold build).
+
+The nested workspaces under `crates/` (`hrista`, the plugin fixtures and template, the fuzz crates) keep the profile of their
+own. The `workspaces` stage only runs `cargo clippy` over them, which writes metadata and no debug information, so the setting
+changes nothing there (the pack test `drgnx_dev_profile_has_no_debug_for_dependencies` keeps this true).
+
 ## The workflows check
 
 `tooling/drgnx-check.sh WORKTREE workflows` (a stage of the maintainer's check script; it runs in the check container,

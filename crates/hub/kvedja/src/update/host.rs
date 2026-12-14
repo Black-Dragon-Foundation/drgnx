@@ -21,6 +21,10 @@ const START: Duration = Duration::from_secs(60);
 /// How long `runner upgrade NAME` may take: the drain, the copy and the canary.
 const UPGRADE: Duration = Duration::from_secs(3600);
 
+/// How long the build of a commit may take on the runners (a cold build of the hub and both bundles): the check waits on
+/// the hub's events, so this only bounds a check that never ends.
+const BUILD: Duration = Duration::from_secs(7200);
+
 /// The descriptor number the hub's lock has in the `store apply` child ([`Host::hold_lock`]).
 const LOCK_FD: i32 = 3;
 
@@ -75,6 +79,26 @@ impl RealHost<'_> {
         serde_json::from_slice(&out.stdout).map_err(|e| {
             villa::Error::invalid(format!("{} {}: {e}", bin.display(), args.join(" ")))
         })
+    }
+
+    /// The `(os, arch)` of every runner the hub keeps (`runner list --json`): what its registry holds, not a guess.
+    fn runner_targets(&self, b: &saman::Blocking) -> villa::Result<Vec<(String, String)>> {
+        let v = self.json_of(
+            b,
+            &self.me(b, None),
+            &["runner", "list", "--json"],
+            Duration::from_secs(60),
+            &[0],
+        )?;
+        let text = |r: &Value, k: &str| r.get(k).and_then(Value::as_str).map(str::to_owned);
+        Ok(v.get("runners")
+            .and_then(Value::as_array)
+            .map(|rs| {
+                rs.iter()
+                    .filter_map(|r| Some((text(r, "os")?, text(r, "arch")?)))
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 
     /// `ratatoskr jobs green TARGET` (a commit or a worktree folder): the answer, or why the hub could not say.
@@ -147,10 +171,35 @@ impl Host for RealHost<'_> {
         self.ask_green(b, &top.to_string_lossy())
     }
 
-    fn build(&self, commit: &str) -> villa::Result<PathBuf> {
-        Err(villa::Error::invalid(format!(
-            "a build of {commit} comes from the runners' pack job, which is not ready: name a finished build with --from DIR"
-        )))
+    /// The build of COMMIT: the runners' `install-bundle` stage, run as the `jobs check` the user would type in the worktree
+    /// that holds exactly COMMIT (the same one `green` asks about). The check waits on the hub's events and writes the
+    /// stage's output folder into the product's own state folder; `stage` then checks every file against its manifest.
+    fn build(&self, b: &saman::Blocking, commit: &str) -> villa::Result<PathBuf> {
+        let top = std::env::current_dir()
+            .ok()
+            .and_then(|cwd| clean_worktree_at(b, &cwd, commit))
+            .ok_or_else(|| {
+                villa::Error::invalid(format!(
+                    "a build of {commit} needs a clean worktree at that commit: run the update in one, or name a finished build with --from DIR"
+                ))
+            })?;
+        // only the targets in use are built: this hub's own, and the architecture of each runner the hub keeps
+        let arches = bundle_arches(std::env::consts::ARCH, &self.runner_targets(b)?);
+        let plan = build_check(&top, commit, &paths::state_dir(self.env), &arches);
+        let args: Vec<&str> = plan.args.iter().map(String::as_str).collect();
+        let out = self.output(b, &self.me(b, None), &args, BUILD)?;
+        if !out.status.success() {
+            return Err(villa::Error::invalid(format!(
+                "the build of {commit} did not pass (`ratatoskr {}`, exit {}): see {}\n{}",
+                plan.args.join(" "),
+                out.status
+                    .code()
+                    .map_or("none".to_string(), |c| c.to_string()),
+                plan.out.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        Ok(plan.built)
     }
 
     fn version_of(&self, b: &saman::Blocking, bin: &Path) -> villa::Result<Value> {
@@ -234,6 +283,42 @@ impl Host for RealHost<'_> {
         hub_from(self.status(b).ok(), self.lock_free(b))
     }
 
+    /// The wait is on the hub's events: this connection hears the hub's events (`subscribe`: sessions) and the job store's
+    /// commits (`bus/subscribe`), and reads `status.busy` once at the start and once after each event. No hub, or a hub
+    /// whose `status` is not read, has nothing known to be busy.
+    fn wait_idle(
+        &self,
+        b: &saman::Blocking,
+        wait: Duration,
+        told: &mut dyn FnMut(&[String]),
+    ) -> Result<(), Vec<String>> {
+        let Ok(client) = Client::user(b, self.env, Duration::from_secs(2)) else {
+            return Ok(());
+        };
+        let mut wire = BusyWire {
+            client,
+            heard: false,
+        };
+        // the connection hears the hub's events only once it asked for them; a hub that has no change bus (an older one)
+        // still tells its sessions' events
+        annall::done(
+            wire.ask("subscribe", json!({})).map(drop),
+            "wait for idle: subscribe",
+        );
+        annall::done(
+            wire.ask(
+                "bus/subscribe",
+                json!({"cursors": [{"store": "jobs", "instance_id": "", "version": 0}]}),
+            )
+            .map(drop),
+            "wait for idle: bus/subscribe",
+        );
+        match super::busy::until_idle(&mut wire, wait, &mut eykt::clock::real_now, told) {
+            Ok(done) => done,
+            Err(_) => Ok(()),
+        }
+    }
+
     fn lock_free(&self, b: &saman::Blocking) -> bool {
         let lock = paths::lock_path(&paths::socket_path(b, self.env));
         matches!(
@@ -252,12 +337,18 @@ impl Host for RealHost<'_> {
     fn start(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
         // the files are final: the lock goes, so the hub that starts can take it
         saman::lock(&self.held).take();
-        let out = self.output(
-            b,
-            &self.me(b, Some(layout)),
-            &["ensure", "--timeout", &START.as_secs().to_string()],
-            START + Duration::from_secs(10),
-        )?;
+        // the update holds its lock through this `ensure`: it says whose it is, so that it does not wait for itself, while
+        // every other `ensure` waits for the update to end (`supervise::wait_update`)
+        let bin = self.me(b, Some(layout));
+        let out = stofn::proc::Command::new(&bin)
+            .args(["ensure", "--timeout", &START.as_secs().to_string()])
+            .env(
+                crate::supervise::UPDATE_PID_VAR,
+                std::process::id().to_string(),
+            )
+            .deadline(START + Duration::from_secs(10))
+            .output(b)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", bin.display())))?;
         if out.status.success() {
             Ok(())
         } else {
@@ -374,6 +465,41 @@ impl Host for RealHost<'_> {
     }
 }
 
+/// The hub's connection for the wait for idle ([`Host::wait_idle`]).
+struct BusyWire {
+    client: Client,
+    /// An event came while a call waited for its answer: the next wait for a change returns at once, so that no event
+    /// that raced with the `status` read is lost.
+    heard: bool,
+}
+
+impl BusyWire {
+    /// METHOD with PARAMS; the events that come before the answer are noted.
+    fn ask(&mut self, method: &str, params: Value) -> villa::Result<Value> {
+        let heard = &mut self.heard;
+        self.client
+            .call_keeping(method, params, CALL, &mut |_, _| *heard = true)
+    }
+}
+
+impl super::busy::BusyHub for BusyWire {
+    fn busy(&mut self) -> villa::Result<Vec<String>> {
+        // what comes while the read is under way is read again: the next `changed` says so
+        self.heard = false;
+        let v = self.ask("status", json!({}))?;
+        let st: HubStatus = serde_json::from_value(v)
+            .map_err(|e| villa::Error::invalid(format!("the hub's status is not read: {e}")))?;
+        Ok(st.busy)
+    }
+
+    fn changed(&mut self, within: Duration) -> villa::Result<bool> {
+        if std::mem::take(&mut self.heard) {
+            return Ok(true);
+        }
+        Ok(self.client.event(within)?.is_some())
+    }
+}
+
 /// ASK until it answers, while MORE says there is time left (PAUSE between two tries): the answer, or the reason of the last
 /// try.
 fn answered_within<T>(
@@ -430,6 +556,65 @@ pub fn clean_worktree_at(b: &saman::Blocking, cwd: &Path, commit: &str) -> Optio
     let head = git(&["rev-parse", "HEAD"])?;
     let changed = git(&["status", "--porcelain"])?;
     (wanted == head && changed.is_empty()).then(|| PathBuf::from(top))
+}
+
+/// The name of the pack stage that builds the hub and the runner bundle into one folder (`xtask/runner-bundle.sh
+/// --install`): `update --commit C` runs it on the runners.
+pub const BUILD_STAGE: &str = "install-bundle";
+
+/// What the pack stage's check leaves: the folder the stage's `outputs` entry names, as `update --from` takes it.
+pub const BUILD_OUTPUT: &str = "install-build";
+
+/// The `jobs check` that builds COMMIT in the worktree TOP: its arguments, the folder it writes to (the product's own,
+/// under STATE, never the folder the command runs in) and the build folder inside it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BuildCheck {
+    pub args: Vec<String>,
+    pub out: PathBuf,
+    pub built: PathBuf,
+}
+
+/// The architectures whose bundle an install needs: the hub's own (HOST) first, then the architecture of every runner of
+/// RUNNERS (`(os, arch)` as `runner list` says them) that takes the Linux bundle, each once, in the order they come. An
+/// architecture the bundle is not built for (a Mac runner has no musl bundle) names no build.
+pub fn bundle_arches(host: &str, runners: &[(String, String)]) -> Vec<String> {
+    let norm = |a: &str| match a {
+        "arm64" => "aarch64".to_string(),
+        other => other.to_string(),
+    };
+    let mut out: Vec<String> = vec![];
+    for arch in std::iter::once(norm(host)).chain(
+        runners
+            .iter()
+            .filter(|(os, _)| os == "linux")
+            .map(|(_, a)| norm(a)),
+    ) {
+        if matches!(arch.as_str(), "x86_64" | "aarch64") && !out.contains(&arch) {
+            out.push(arch);
+        }
+    }
+    out
+}
+
+/// [`BuildCheck`] of COMMIT in TOP, with the product's state folder STATE, building the bundles of ARCHES (the stage's
+/// rows: the stage builds no other architecture).
+pub fn build_check(top: &Path, commit: &str, state: &Path, arches: &[String]) -> BuildCheck {
+    let out = state.join("build").join(commit);
+    let tag: String = commit.chars().take(12).collect();
+    BuildCheck {
+        args: [
+            "jobs".to_string(),
+            "check".into(),
+            top.to_string_lossy().into_owned(),
+            format!("tag=install-{tag}"),
+            "--out".into(),
+            out.to_string_lossy().into_owned(),
+            format!("{BUILD_STAGE}={}", arches.join(",")),
+        ]
+        .to_vec(),
+        built: out.join(BUILD_STAGE).join(BUILD_OUTPUT),
+        out,
+    }
 }
 
 /// `update`: the exit code.

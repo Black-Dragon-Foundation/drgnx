@@ -19,7 +19,7 @@ use crate::jobs::{Cx, Entry, JobPack, LintError, env_pairs, env_values, strings}
 mod builtin_files;
 
 /// The output declarations are `forseti`'s: they ride in the job's `Derived` to the runner.
-pub use forseti::{OutputDecl, Point, Reuse, TrimDecl};
+pub use forseti::{OutputDecl, Point, PruneDecl, Reuse, TrimDecl};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheDecl {
@@ -80,6 +80,11 @@ pub struct Preset {
     /// The memory one unit of this toolchain's work takes, MiB, before a peak is measured (`unit-mib`); a stage's own
     /// `unit-mib` wins. Scheduling only: not in the key.
     pub unit_mib: Option<u64>,
+    /// `used-report`: the shell script that makes a stage with `prune = true` write the list its output's `trim.prune`
+    /// reads (`used`): it runs the stage's own command as its arguments (`bash -c SCRIPT bash RUN…`), and the tool's
+    /// report of every unit it used, fresh ones too, ends in that file ([`crate::used`]). Scheduling only: not in the key
+    /// of its own (the wrapped `run` is).
+    pub used_report: Option<String>,
     /// The `[fetch]` table: how a stage with `deps` gets this ecosystem's packages offline (none: no `deps`).
     pub fetch: Option<FetchDecl>,
 }
@@ -110,6 +115,18 @@ pub struct FetchDecl {
     pub prepare: Vec<Vec<String>>,
     /// Who checks the pins (a word for the docs and `jobs pack show`), or `none`.
     pub pinned: Option<String>,
+    /// The names of the files this ecosystem keeps what it resolved in (cargo: `Cargo.lock`), and the fetch's commands
+    /// that may resolve them on the fetch's own copy of the tree (`steps` insist that they are current). A stage whose
+    /// `writes` name such a file gets the artifact of these `resolve-steps`, `deps-<preset>-resolve`, not the locked one
+    /// (its lock is stale: that is why it runs). Empty: the preset has no such stage.
+    pub lock_files: Vec<String>,
+    pub resolve_steps: Vec<Vec<String>>,
+    /// How the lock file is a graph of records: an entry's `closure` is a walk of it ([`crate::closure`]). None: the
+    /// preset has no such lock, and no entry may name a `closure`.
+    pub closure: Option<crate::closure::ClosureDecl>,
+    /// How the lock files are a list of downloads (`[fetch.list]`, [`crate::list`]): the hub makes the fetch's list from
+    /// them, and the runner downloads it before the `steps`. None: the fetch has only its `steps`.
+    pub list: Option<crate::list::ListDecl>,
 }
 
 /// A bind mount of a borrowed folder.
@@ -131,6 +148,7 @@ const TOP: &[&str] = &[
     "results",
     "unit-from-argv",
     "unit-mib",
+    "used-report",
     "fetch",
 ];
 const FETCH: &[&str] = &[
@@ -145,11 +163,22 @@ const FETCH: &[&str] = &[
     "use-env",
     "prepare",
     "pinned",
+    "lock-files",
+    "resolve-steps",
+    "closure",
+    "list",
+];
+const FETCH_CLOSURE: &[&str] = &[
+    "file", "array", "name", "version", "edges", "external", "identity",
+];
+const FETCH_LIST: &[&str] = &[
+    "files", "array", "name", "version", "source", "registry", "checksum", "line",
 ];
 const FETCH_USE: &[&str] = &["mode", "at"];
 const OUTPUT: &[&str] = &["path", "point", "mtime", "reuse", "trim"];
 const POINT: &[&str] = &["env", "flag", "mount"];
-const TRIM: &[&str] = &["unread-days", "dirs", "drop-order"];
+const TRIM: &[&str] = &["drop-order", "prune"];
+const PRUNE: &[&str] = &["used", "key", "dirs"];
 const CACHE: &[&str] = &["kind", "env", "size-env"];
 const UNITS: &[&str] = &["command", "reader", "dialect", "name"];
 const RESULTS: &[&str] = &["parser", "report", "pass-exits", "unit"];
@@ -207,6 +236,10 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
             .get("unit-mib")
             .and_then(|i| i.as_integer())
             .and_then(|n| u64::try_from(n).ok()),
+        used_report: root
+            .get("used-report")
+            .and_then(|i| i.as_str())
+            .map(String::from),
         fetch: None,
     };
     if let Some(t) = root.get("outputs").and_then(|i| i.as_table_like()) {
@@ -378,7 +411,72 @@ fn fetch_decl(cx: &mut Cx, item: &Item) -> Option<FetchDecl> {
             .map(|i| argvs(cx, i, "prepare"))
             .unwrap_or_default(),
         pinned: t.get("pinned").and_then(|p| p.as_str()).map(String::from),
+        lock_files: list(cx, "lock-files"),
+        resolve_steps: t
+            .get("resolve-steps")
+            .map(|i| argvs(cx, i, "resolve-steps"))
+            .unwrap_or_default(),
+        closure: t.get("closure").and_then(|c| closure_decl(cx, c)),
+        list: t.get("list").and_then(|l| list_decl(cx, l)),
     })
+}
+
+/// A preset's `[fetch.list]`: every key is one word but `files`, a list of globs.
+fn list_decl(cx: &mut Cx, item: &Item) -> Option<crate::list::ListDecl> {
+    let t = item.as_table_like()?;
+    cx.keys(t, &[FETCH_LIST], "`[fetch.list]`");
+    let word = |cx: &mut Cx, k: &str| match t.get(k).and_then(|v| v.as_str()) {
+        Some(w) if !w.is_empty() => w.to_string(),
+        _ => {
+            cx.err(
+                t.get(k).and_then(|v| v.span()).or(item.span()),
+                format!("`[fetch.list]` needs `{k}`, a word"),
+            );
+            String::new()
+        }
+    };
+    Some(crate::list::ListDecl {
+        files: t
+            .get("files")
+            .map(|i| strings(cx, i, "files"))
+            .unwrap_or_default(),
+        array: word(cx, "array"),
+        name: word(cx, "name"),
+        version: word(cx, "version"),
+        source: word(cx, "source"),
+        registry: word(cx, "registry"),
+        checksum: word(cx, "checksum"),
+        line: word(cx, "line"),
+    })
+}
+
+/// A preset's `[fetch.closure]`: every key but `identity` is one word, `identity` is a list of words.
+fn closure_decl(cx: &mut Cx, item: &Item) -> Option<crate::closure::ClosureDecl> {
+    let t = item.as_table_like()?;
+    cx.keys(t, &[FETCH_CLOSURE], "`[fetch.closure]`");
+    let word = |cx: &mut Cx, k: &str| match t.get(k).and_then(|v| v.as_str()) {
+        Some(w) if !w.is_empty() => w.to_string(),
+        _ => {
+            cx.err(
+                t.get(k).and_then(|v| v.span()).or(item.span()),
+                format!("`[fetch.closure]` needs `{k}`, a word"),
+            );
+            String::new()
+        }
+    };
+    let d = crate::closure::ClosureDecl {
+        file: word(cx, "file"),
+        array: word(cx, "array"),
+        name: word(cx, "name"),
+        version: word(cx, "version"),
+        edges: word(cx, "edges"),
+        external: word(cx, "external"),
+        identity: t
+            .get("identity")
+            .map(|i| strings(cx, i, "identity"))
+            .unwrap_or_default(),
+    };
+    Some(d)
 }
 
 fn output(cx: &mut Cx, name: &str, item: &Item) -> Option<OutputDecl> {
@@ -425,19 +523,13 @@ fn output(cx: &mut Cx, name: &str, item: &Item) -> Option<OutputDecl> {
     let mut trim = TrimDecl::default();
     if let Some(tr) = t.get("trim").and_then(|x| x.as_table_like()) {
         cx.keys(tr, &[TRIM], "`trim`");
-        trim.unread_days = tr
-            .get("unread-days")
-            .and_then(|d| d.as_integer())
-            .and_then(|d| u32::try_from(d).ok())
-            .unwrap_or(0);
-        trim.dirs = tr
-            .get("dirs")
-            .map(|i| strings(cx, i, "trim.dirs"))
-            .unwrap_or_default();
         trim.drop_order = tr
             .get("drop-order")
             .map(|i| strings(cx, i, "trim.drop-order"))
             .unwrap_or_default();
+        if let Some(pr) = tr.get("prune") {
+            trim.prune = prune(cx, pr);
+        }
     }
     Some(OutputDecl {
         name: name.to_string(),
@@ -446,6 +538,32 @@ fn output(cx: &mut Cx, name: &str, item: &Item) -> Option<OutputDecl> {
         mtime: t.get("mtime").and_then(|m| m.as_bool()).unwrap_or(false),
         reuse,
         trim,
+    })
+}
+
+/// `trim.prune = { used = FILE, key = REGEX, dirs = [..] }`: all three are needed (the runner removes only what a list the
+/// job wrote does not name, so a half-named rule would remove by a guess).
+fn prune(cx: &mut Cx, item: &Item) -> Option<PruneDecl> {
+    let t = item.as_table_like()?;
+    cx.keys(t, &[PRUNE], "`trim.prune`");
+    let used = t.get("used").and_then(|v| v.as_str());
+    let key = t.get("key").and_then(|v| v.as_str());
+    let (Some(used), Some(key)) = (used, key) else {
+        cx.err(item.span(), "`trim.prune` needs `used`, `key` and `dirs`");
+        return None;
+    };
+    let dirs = t
+        .get("dirs")
+        .map(|i| strings(cx, i, "trim.prune.dirs"))
+        .unwrap_or_default();
+    if dirs.is_empty() {
+        cx.err(item.span(), "`trim.prune` needs `used`, `key` and `dirs`");
+        return None;
+    }
+    Some(PruneDecl {
+        used: used.to_string(),
+        key: key.to_string(),
+        dirs,
     })
 }
 

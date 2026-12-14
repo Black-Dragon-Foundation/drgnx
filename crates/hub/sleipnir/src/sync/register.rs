@@ -658,19 +658,34 @@ impl Register {
     /// by a walk that adds up `st_blocks` and never follows a link (never `du`). Returns how many it sized.
     pub fn measure(&mut self, b: &saman::Blocking, budget: Duration) -> usize {
         let start = stund::now();
-        let mut order: Vec<(u64, String, PathBuf)> = self
+        let mut order: Vec<(u64, String, PathBuf, ItemKind)> = self
             .entries
             .values()
             .filter(|e| !e.rel.as_os_str().is_empty())
-            .map(|e| (e.measured, e.item.id.clone(), e.rel.clone()))
+            .map(|e| (e.measured, e.item.id.clone(), e.rel.clone(), e.item.kind))
             .collect();
         order.sort();
         let mut sized: Vec<(String, u64)> = Vec::new();
-        for (_, id, rel) in order {
+        for (_, id, rel, kind) in order {
             if stund::now().saturating_sub(start) >= budget {
                 break;
             }
-            sized.push((id, blocks_bytes(b, &self.root.join(rel))));
+            let at = self.root.join(rel);
+            // each byte is counted once, at the holder that its removal frees (disk budget, option B): a file that a copy
+            // and its blob alone hold (link count 2, or 1) is the copy's; a file of two copies or more (link count 3 and up)
+            // and a blob that no copy holds (link count 1) are the store's. A copy's size is what its removal frees.
+            let bytes = match kind {
+                ItemKind::Artifact => {
+                    eitri::tree_blocks_links(b, &at, &|| false, eitri::Links::UpTo(2))
+                        .map_or(0, |s| s.bytes)
+                }
+                ItemKind::Blobs => {
+                    eitri::tree_blocks_links(b, &at, &|| false, eitri::Links::Except(2))
+                        .map_or(0, |s| s.bytes)
+                }
+                _ => blocks_bytes(b, &at),
+            };
+            sized.push((id, bytes));
         }
         let n = sized.len();
         if n == 0 {

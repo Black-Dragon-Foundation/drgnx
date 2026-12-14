@@ -1373,7 +1373,8 @@ fn a_private_card_offers_widths_for_a_lan_or_ula_literal_only() {
             d["choices"][2]["label"],
             "Allow fd12:3456:789a:1::/64 on port 80 for this session"
         );
-        // a name, the reserved name, a tailnet or link-local literal: one target only
+        // a name, the reserved name, a shared-address (CGNAT) or link-local literal: one target only; the card names the
+        // range, never a tool that uses it
         for (t, addr, class, shown) in [
             ("printer.local:631", "192.168.1.20:631", "lan", "your LAN"),
             (
@@ -1386,7 +1387,7 @@ fn a_private_card_offers_widths_for_a_lan_or_ula_literal_only() {
                 "100.64.0.7:22",
                 "100.64.0.7:22",
                 "cgnat",
-                "your tailnet (CGNAT)",
+                "a shared-address network (CGNAT)",
             ),
             (
                 "169.254.1.2:80",

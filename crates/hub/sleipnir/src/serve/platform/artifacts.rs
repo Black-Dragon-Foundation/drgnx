@@ -239,6 +239,45 @@ pub(super) fn files_job(
             spare
         }
     };
+    let at = DownloadAt {
+        root,
+        exe,
+        dir,
+        src,
+    };
+    Ok(Some(download_argv(b2, &at, spec, net_hosts, &part)?))
+}
+
+/// The attempt's file of the hub's download list (`derived.fetch.list`).
+const LIST_FILE: &str = "download-list";
+
+/// Where a download phase runs: the runner's folder ROOT (the blob store is under it), its binary EXE, the attempt's
+/// folder DIR and the source SRC.
+#[derive(Clone, Copy)]
+pub(super) struct DownloadAt<'a> {
+    pub root: &'a Path,
+    pub exe: &'a Path,
+    pub dir: &'a Path,
+    pub src: &'a Path,
+}
+
+/// The command line of the download phase of a fetch (`EXE files-fetch`): it reads the lists the pins name in SRC, or the
+/// list the hub made from the preset's `[fetch.list]` (`derived.fetch.list`, written to the attempt's folder DIR as a
+/// file the command names with `--list-file`, and then the pins are not read), and writes the files into OUT, the
+/// artifact's part, through a proxy of its own. It runs with the hosts NET_HOSTS and records what it reached in DIR.
+pub(super) fn download_argv(
+    b2: &saman::Blocking,
+    at: &DownloadAt,
+    spec: &JobSpec,
+    net_hosts: &[String],
+    out: &Path,
+) -> villa::Result<Vec<String>> {
+    let DownloadAt {
+        root,
+        exe,
+        dir,
+        src,
+    } = *at;
     let text = |p: &Path| p.display().to_string();
     let mut argv = vec![
         text(exe),
@@ -246,19 +285,30 @@ pub(super) fn files_job(
         "--src".into(),
         text(src),
         "--out".into(),
-        text(&part),
+        text(out),
         "--reached".into(),
         text(&dir.join(crate::net::REACHED_FILE)),
         "--refused".into(),
         text(&dir.join(crate::net::REFUSED_FILE)),
+        "--store".into(),
+        text(root),
     ];
-    for p in spec.derived.fetch.iter().flat_map(|f| &f.pins) {
-        argv.extend(["--pin".to_string(), p.clone()]);
+    let fetch = spec.derived.fetch.as_ref();
+    if let Some(list) = fetch.and_then(|f| f.list.as_deref()) {
+        // the hub's list, in a file of the attempt: the download reads it and no pin
+        let file = dir.join(LIST_FILE);
+        eitri::replace_file(b2, &file, list.as_bytes())
+            .map_err(|e| villa::Error::io(format!("{}: {e}", file.display())))?;
+        argv.extend(["--list-file".to_string(), text(&file)]);
+    } else {
+        for p in fetch.iter().flat_map(|f| &f.pins) {
+            argv.extend(["--pin".to_string(), p.clone()]);
+        }
     }
     for h in net_hosts {
         argv.extend(["--host".to_string(), h.clone()]);
     }
-    Ok(Some(argv))
+    Ok(argv)
 }
 
 /// The host plan of a health check's canary that the hub gave no image (this machine's own runner has none): the
@@ -672,13 +722,7 @@ fn image_job(
         id: at.id,
         outputs_dir: &outputs_dir,
     };
-    let specs = [SuiteCache {
-        name: IMAGE_BUILD_CACHE.into(),
-        inside: BUILD_CACHE_INSIDE.into(),
-        sharing: forseti::Sharing::Shared,
-        budget_bytes: None,
-        size_env: None,
-    }];
+    let specs = [image_build_cache()];
     let mounts = cache::mounts_for(&job, &[], &specs);
     let host = &mounts[0].host;
     eitri::fs::create_dir_all(b2, host)
@@ -725,6 +769,21 @@ fn image_job(
 
 /// The name of an image build's package cache (a folder of the runner's cache tree).
 const IMAGE_BUILD_CACHE: &str = "image-build";
+
+/// The image build's package cache's budget, GiB: what dnf and mise keep between builds.
+const IMAGE_BUILD_BUDGET_GIB: u64 = 8;
+
+/// The image build's package cache as the register holds it. A cache that has a budget is one its owner sized, which the
+/// disk guard takes after every cheaper kind of item (`forseti::disk::plan`): the guard knows no cache by name.
+fn image_build_cache() -> SuiteCache {
+    SuiteCache {
+        name: IMAGE_BUILD_CACHE.into(),
+        inside: BUILD_CACHE_INSIDE.into(),
+        sharing: forseti::Sharing::Shared,
+        budget_bytes: Some(IMAGE_BUILD_BUDGET_GIB << 30),
+        size_env: None,
+    }
+}
 
 /// An artifact build ended: PASSED (the job's verdict) commits what it made into the store, else drops it. A key the
 /// store holds already answers [`super::ArtifactEnd::AlreadyPresent`] and leaves the store as it is.
@@ -998,8 +1057,8 @@ mod tests {
             let id = forseti::artifact::item_id(forseti::artifact::Variant::Gate, "p", &key);
             assert_eq!(
                 items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
-                [id.as_str()],
-                "one item"
+                [id.as_str(), "blobs"],
+                "one item of the artifact (the podman image is part of it), and the blob store its record file is linked to"
             );
             assert_eq!(reg.image_of(&id), Some(rec.id.clone()));
             let dir = store
@@ -1102,6 +1161,52 @@ mod tests {
                 .unwrap()
                 .is_none(),
                 "a stage"
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (two-phase fetch). The download phase of a fetch whose spec holds the hub's list names it as a file of
+    /// the attempt's folder (`--list-file`) that holds the list, and no pin: the fetch's own steps then run in a container
+    /// after it. A spec with no list keeps its pins and no list file.
+    #[test]
+    fn the_download_phase_reads_the_hubs_list_from_a_file_and_no_pin() {
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir, src) = folders(b2, t.path());
+            let exe = t.path().join("sleipnir");
+            let hosts = vec!["static.example.test:443".to_string()];
+            let out = root.join("part");
+            let mut spec = fetch_spec('l');
+            spec.derived.fetch = Some(forseti::FetchKeep {
+                pins: vec!["Cargo.lock".into()],
+                list: Some("https://static.example.test/a.crate abc crates/a.crate\n".into()),
+                ..Default::default()
+            });
+            let at = DownloadAt {
+                root: &root,
+                exe: &exe,
+                dir: &dir,
+                src: &src,
+            };
+            let argv = download_argv(b2, &at, &spec, &hosts, &out).unwrap();
+            assert!(!argv.contains(&"--pin".to_string()), "{argv:?}");
+            let i = argv
+                .iter()
+                .position(|a| a == "--list-file")
+                .unwrap_or_else(|| panic!("--list-file: {argv:?}"));
+            assert_eq!(
+                eitri::read_string(b2, std::path::Path::new(&argv[i + 1]), 1 << 20).unwrap(),
+                "https://static.example.test/a.crate abc crates/a.crate\n"
+            );
+            assert!(std::path::Path::new(&argv[i + 1]).starts_with(&dir));
+            spec.derived.fetch = Some(forseti::FetchKeep {
+                pins: vec!["Cargo.lock".into()],
+                ..Default::default()
+            });
+            let argv = download_argv(b2, &at, &spec, &hosts, &out).unwrap();
+            assert!(
+                argv.contains(&"--pin".to_string()) && !argv.contains(&"--list-file".to_string())
             );
         })
         .unwrap();
@@ -1242,6 +1347,19 @@ mod tests {
         spec
     }
 
+    /// [D] pure (the user, 2026-12-12: the guard removed the image-build cache under "quota"): the image build's cache
+    /// is registered with a budget, which is what makes the disk guard take it after every cheaper item. The guard names
+    /// no cache.
+    #[test]
+    fn the_image_build_cache_is_registered_with_a_budget() {
+        let c = image_build_cache();
+        assert_eq!(c.name, IMAGE_BUILD_CACHE);
+        assert!(
+            c.budget_bytes.is_some_and(|b| b > 0),
+            "no budget: the guard would treat it as any cache: {c:?}"
+        );
+    }
+
     /// [D] tmpfs root (runner disk spec §5.3): a container job's env sets each cache's `size-env` to its budget in MiB.
     #[test]
     fn a_container_job_gets_its_caches_size_vars() {
@@ -1345,6 +1463,8 @@ mod tests {
             let (root, dir_a, src) = folders(b2, t.path());
             let dir_b = t.path().join("job2");
             eitri::fs::create_dir_all(b2, &dir_b).unwrap();
+            // the build's context is made from the tree's keyed files: the recipe's Containerfile must be there
+            eitri::replace_file(b2, &src.join("Containerfile"), b"FROM scratch\n").unwrap();
             let plan = |dir: &Path, c: char, role: Role, id: &str| {
                 let at = Attempt {
                     id,

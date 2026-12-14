@@ -48,6 +48,8 @@ inputs = [
 name = "grammar-sources"
 kind = "fetch"
 toolchain = "ci-rust"
+# git at pinned commits: the same files with any image (so for each fetch below that says it)
+key-toolchain = false
 pins = [".gitlinks"]
 hosts = ["github.com:443"]
 steps = [["sh", "-c", '''
@@ -64,11 +66,13 @@ done < .gitlinks
 ''', "{out}"]]
 
 # The advisory database is not pinned by anything in the tree, so the fetch is new after a day (the gate counts a `deny`
-# record for a day too).
+# record for a day too). The image only holds the tool that clones it: the data is the same with any image, so the image
+# is not in the key (a new image did not fetch it again).
 [[artifact]]
 name = "deny-data"
 kind = "fetch"
 toolchain = "ci-rust"
+key-toolchain = false
 pins = ["deny.toml"]
 hosts = ["github.com:443"]
 refresh = "24h"
@@ -105,6 +109,8 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 name = "ghostty-vt-tarballs"
 kind = "fetch"
 toolchain = "ci-rust"
+# fetch.sh checks the sha256 of each file against its pin: the image cannot change them
+key-toolchain = false
 pins = ["crates/hub/ghostty-vt-sys/pin.toml", "crates/hub/ghostty-vt-sys/fetch.sh"]
 hosts = ["release.files.ghostty.org:443"]
 steps = [["bash", "crates/hub/ghostty-vt-sys/fetch.sh", "{out}"]]
@@ -116,6 +122,8 @@ steps = [["bash", "crates/hub/ghostty-vt-sys/fetch.sh", "{out}"]]
 name = "agents-codex-acp"
 kind = "fetch"
 toolchain = "ci-rust"
+# the pinned Node and the locked packages, each download checked against its pin: the image cannot change them
+key-toolchain = false
 pins = ["etc/agents/tools/fetch.sh", "etc/agents/tools/node.toml", "etc/agents/tools/codex-acp/package.json", "etc/agents/tools/codex-acp/package-lock.json"]
 hosts = ["nodejs.org:443", "registry.npmjs.org:443"]
 steps = [["bash", "etc/agents/tools/fetch.sh", "codex-acp", "{out}"]]
@@ -124,6 +132,8 @@ steps = [["bash", "etc/agents/tools/fetch.sh", "codex-acp", "{out}"]]
 name = "agents-dsh-src"
 kind = "fetch"
 toolchain = "ci-rust"
+# the fork at its pinned commit and the pinned Node: the image cannot change them
+key-toolchain = false
 pins = ["etc/agents/tools/fetch.sh", "etc/agents/tools/node.toml", "etc/agents/tools/dsh/pin.toml"]
 hosts = ["nodejs.org:443", "github.com:443", "registry.npmjs.org:443"]
 steps = [["bash", "etc/agents/tools/fetch.sh", "dsh-src", "{out}"]]
@@ -144,6 +154,8 @@ name = "test-models"
 kind = "fetch"
 toolchain = "ci-rust"
 preset = "files"
+# the runner downloads the files itself and checks each sha256 against the list: the image is not in it
+key-toolchain = false
 pins = [".github/ci/models.files"]
 # the file's host, and the hosts it hands the download to (a redirect to a storage host is a second CONNECT)
 hosts = ["huggingface.co:443", "*.huggingface.co:443", "*.hf.co:443"]
@@ -168,6 +180,8 @@ units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+# every pass builds the whole workspace here: the units it did not use are removed from the folder (the cargo preset)
+prune = true
 run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
 parser = "exit"
 caches = ["sccache"]
@@ -177,7 +191,7 @@ mem = [2048, 4484]
 # clippy writes metadata, not the code the stages below build: it names its own share of the pool's folders
 outputs-share = "metadata"
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [[stage]]
 name = "build"
@@ -189,6 +203,8 @@ units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+# every pass builds the whole workspace here: the units it did not use are removed from the folder (the cargo preset)
+prune = true
 run = [
   "bash", "-c",
   'cargo build --locked --workspace --lib --bins -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks',
@@ -198,7 +214,7 @@ caches = ["sccache"]
 # `jobs history build` (proof 10e, one cold run: 11141 MiB) times the `cap-margin` 1.2, rounded up
 mem = [2048, 13370]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # Every crate's errors in one fast round, for work in the middle of a move: `cargo check --keep-going`, as
 # `drgnx-check.sh`'s `check` stage runs it. Never a gate, and its pass says nothing the clippy stage does not.
@@ -214,7 +230,7 @@ parser = "exit"
 caches = ["sccache"]
 mem = [2048, 4484]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # Clippy over each workspace of its own below crates/ (a Cargo.toml with a `[workspace]` table: hrista, the fuzz
 # targets), as `drgnx-check.sh`'s `workspaces` stage runs it. Their crates come from `deps-cargo` too, so the stage has
@@ -256,7 +272,9 @@ run = [
 ]
 parser = "junit"
 progress = "nextest"
-select = "args:--filterset=binary_id(={class}) & test(={test})"
+# a row a report listed keeps its binary; a test no report has seen (`nextest=PATH`) has no class, so its selector is the
+# name alone; `nextest=expr:FILTERSET` is one nextest filterset expression, passed whole as the one `--filterset` item
+select = "args:--filterset={?expr:{expr}:?}{?class:binary_id(={class}) & :?}{?test:test(={test}):?}"
 class = "io-heavy"
 caches = ["sccache"]
 # `jobs history nextest` (proof 10e, one cold run: 11335 MiB) times the `cap-margin` 1.2, rounded up
@@ -280,7 +298,7 @@ caches = ["sccache"]
 mem = [6144, 8192]
 cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # `cargo deny` reads the crate graph from the vendored crates (`deps = true`, offline) and the advisory database from the
 # `deny-data` artifact, which it copies where cargo-deny looks for it (`cp -R --no-preserve=mode`: the artifact's files are
@@ -311,7 +329,7 @@ caches = ["sccache"]
 mem = [3072, 4096]
 cores = [2, 4]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
-env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # The runner bundle (sleipnir, drgnx-key, drgnx-px) is built for the musl target, as `ratatoskr update --from` and a
 # runner's link need it: a change that breaks that build is red here. The script builds ring's C with zig (in the image)
@@ -327,6 +345,29 @@ parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
 mem = [6144, 12288]
+cores = [4, 8]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# What `ratatoskr update --commit C` installs (docs/guide/update.md): the hub (as the host's musl target builds it) and the
+# runner bundles of the targets in use, with the manifest that names every file's sha256, in `install-build/`. The script
+# is the one the maintainer's `--install DIR` runs; the commit the hub reports is the tree's own (`git = "ro"`: the job's
+# own variable may not start with DRGNX_, so the command exports it). In no gate and no pipeline: only `update` runs it.
+[[stage]]
+name = "install-bundle"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["sh", "-c", 'export DRGNX_BUILD_COMMIT="$(git rev-parse HEAD)"; CARGO_BUILD_JOBS={jobs} exec bash xtask/runner-bundle.sh "$@" --install install-build', "sh", "{rows}"]
+parser = "exit"
+# the architectures to build are this stage's rows (`install-bundle=x86_64,aarch64`): `ratatoskr update` names the ones in use
+# (the hub's own and each runner's); with none the script builds this machine's own
+select = "args:--arch={name}"
+outputs = ["install-build/"]
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+mem = [6144, 16384]
 cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
@@ -363,7 +404,7 @@ key-paths = { records = ["test/conformance/records"] }
 parser = "exit"
 needs = ["build"]
 run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --workspace --features ratatoskr/test-hooks && cargo nextest run --locked --no-fail-fast -p brokkr && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --workspace --features ratatoskr/test-hooks,ferja/test-hooks && cargo nextest run --locked --no-fail-fast -p brokkr && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
   "{art:hub-grammars}", "{art:test-models}", "{rows}",
 ]
 # the `{rows}` item is where a selection of units goes (`units` above); a whole run has none, which `select` says
@@ -381,7 +422,7 @@ uses = [
   { artifact = "test-models", use = "ro" },
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
-env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # What the release build builds, as `drgnx-check.sh`'s `ship` stage runs it: clippy with `-D warnings` over the shipped
 # packages alone (their own feature set, so a path that compiles only there is seen), for both musl targets, no build.
@@ -509,8 +550,11 @@ mem = [2048, 12288]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
-# The release `xtask` binary (the standards scan parses every file it reads, slow in a debug build), as
-# `xtask-out/xtask`. Its file mode does not come back: the caller makes it executable.
+# The release `xtask` binary (the standards scan parses every file it reads, slow in a debug build), as `xtask-out/xtask`
+# (executable). Its pass is keyed by what the binary is built from, and nothing else: xtask and every path crate it
+# depends on (the closure of its manifests: a test of this file checks the list against them), the workspace manifest and
+# lock, and the cargo config (the Rust version is the toolchain image's key). So an edit to any other crate keeps the pass, and `ratatoskr jobs output WORKTREE xtask-bin`
+# gives the folder of the pass that answers this tree (the commit hook runs the binary from there).
 [[stage]]
 name = "xtask-bin"
 toolchain = "ci-rust"
@@ -520,6 +564,27 @@ deps = true
 run = ["sh", "-c", 'cargo build --locked --release -j {jobs} -p xtask && mkdir -p xtask-out && cp "${CARGO_TARGET_DIR:-target}/release/xtask" xtask-out/xtask']
 parser = "exit"
 outputs = ["xtask-out/"]
+inputs = [
+  "xtask/**",
+  "crates/std/vag/**",
+  "crates/std/villa/**",
+  "crates/std/annall/**",
+  "crates/std/stig/**",
+  "crates/std/saman/**",
+  "crates/std/hulda/**",
+  "crates/std/tidindi/**",
+  "crates/hub/stofn/**",
+  "crates/hub/eitri/**",
+  "crates/hub/stund/**",
+  "crates/hub/draugr/**",
+  "crates/hub/runstav/**",
+  "crates/hub/straumr/**",
+  "crates/hub/hlaup/**",
+  "crates/core/rodd/**",
+  "Cargo.toml",
+  "Cargo.lock",
+  ".cargo/**",
+]
 caches = ["sccache"]
 mem = [2048, 8192]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]

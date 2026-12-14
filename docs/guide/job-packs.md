@@ -42,8 +42,20 @@ one, or have a reporter for it) or by a `regex:PATTERN` over its lines; the old 
 refused with this advice. To run only some rows (a requeue after a lost machine), the stage names `select = "args:TEMPLATE"`
 (one argv item per row: `{name}` is the row's whole name; with the `junit` parser a row is `classname::name`, and `{class}`
 is the `classname` the report gave it (nextest's binary id) and `{test}` the testcase name, never a split of the row's name;
-a row with no reported class has an empty `{class}` and the whole name as `{test}`;
-the tool's own exact-match flag goes in the stage's `run` before the argv item `{rows}`). The old `libtest-exact` and `nextest` dialects are refused the same way.
+a row with no reported class (a test no earlier report listed, named as `STAGE=NAME`) has an empty `{class}` and the
+whole name as `{test}`; the template drops the text it wants left out for such a row with `{?P:TEXT:?}` (`P` is `class`, `test` or `expr`), which
+stays only when `{P}` is not empty (`--filterset={?class:binary_id(={class}) & :?}test(={test})` selects `test(=NAME)`
+alone for an unseen test, and `binary_id(=B) & test(=NAME)` for a listed one; a row's name is never split to find a
+class, so name an unseen test by its path inside its binary, as nextest lists it (`dialect::tests::a_row`), never with
+the binary in front). A row **names** a test, so it holds letters, digits and `. _ : / + -` only. To select by an
+expression (nextest's filterset: `|`, `&`, `(`, `*`, spaces), write the one row `STAGE=expr:EXPRESSION`: it is one row,
+never split at a comma, and `{expr}` is replaced by the expression whole, as part of one argv item, never read by a
+shell (quote the word for your own shell). Only a template with `{expr}` takes it; the expression is not empty, at most
+1024 bytes, with no control character and no leading `-`. drgnx's nextest stage takes it:
+`nextest=expr:'test(~sched) | package(=forseti)'` runs `--filterset=test(~sched) | package(=forseti)`;
+the tool's own exact-match flag goes in the stage's `run` before the argv item `{rows}`). An `args:` select only fills
+`{rows}` in the command, so it works with any parser, `exit` too (`STAGE=A,B` runs the command with `A` and `B` as its
+rows); a stage with the `exit` parser and no `select` takes no rows. The old `libtest-exact` and `nextest` dialects are refused the same way.
 
 A stage may also say `progress = "nextest"`. While the stage runs, the runner reads its output as cargo-nextest prints it,
 and the hub shows how far the tests are (`jobs` shows `120/400 tests`; `jobs why` lists the tests that run slow, and the
@@ -195,6 +207,15 @@ A stage takes its own last folder first, then a folder no stage has claimed. Sta
 `outputs-share = "NAME"`: a free folder that a stage of the same NAME built in comes before a new, cold folder (`clippy`
 and `check` share `metadata`). `jobs why` names, for each attempt, the folder its runner lent and the rule that chose it.
 
+**Removing what a pass did not use.** A stage that builds everything it ever builds in its folder sets `prune = true`
+(it needs a built-in `preset` that says how its tool reports the units it used, and a `run`). The stage then runs its own
+command through the preset's `used-report`, so no project pack carries the script. When the job passes, the runner
+removes from the folder the units the tool did not use, counts the bytes (`jobs why`: `freed 412 MiB of units it did not
+use`), and keeps the rest. A job that failed removes nothing. Do not set it on a stage that builds a part of the project
+each time (a row of a split): the next job would find its units gone. The cargo preset does this for `cargo build`,
+`check` and `clippy` (`used-units`, the 16-digit unit hash in `debug/deps`, `debug/build`, `debug/.fingerprint`); a
+command of any other `cargo` subcommand runs as it is.
+
 A job that is a **probe** (heavy, with no recorded peak) reserves its `mem` ceiling at first, and the reservation then
 follows its peak (peak times the hub's `probe-margin`, never under `probe-floor`). A ceiling is the stage's measured
 peak times `cap-margin`, rounded up; the pack's comment names the run it came from.
@@ -258,7 +279,7 @@ reserved: a pack that uses one is refused with "not built yet (after launch)" an
 drgnx builds and tests itself with this file: `.drgnx/jobs.toml` in this repository. Its toolchain is an `image` artifact
 (the container `test/container/Containerfile.rust` builds, keyed by the files its tag hashes), `CARGO_HOME` and sccache
 are named caches, and the stages are `fmt`, `clippy`, `build`, `nextest` (the `junit` parser, its report from nextest's
-`ci` profile in `.config/nextest.toml`, and `select = "args:--filterset=binary_id(={class}) & test(={test})"`),
+`ci` profile in `.config/nextest.toml`, and `select = "args:--filterset={?class:binary_id(={class}) & :?}test(={test})"`),
 `doctest`, `deny`, `xtask`, `bundle` (the runner bundle for the musl target, `xtask/runner-bundle.sh --arch x86_64`: a
 change that breaks that build is red; it is in `full`, not in the gate), `ship` (clippy `-D warnings` over the shipped packages for both musl targets), `registry` (the wire registry's test), `workflows` (the workflow files' check, with its tools from the `workflows-tools` fetch) and `measure` (the timing lane). `full` has every stage but `measure`. Every stage that runs cargo names the `cargo` preset, so its
 `target` folder is a pooled output that stays warm between runs. No stage but `fmt` has a network: the stages that build
@@ -287,6 +308,10 @@ Other keys of a fetch artifact:
 
 - `refresh = "7d"`: the key includes the current period, so the tree is fetched again each period.
 - `pinned = "none"` needs `refresh`.
+- `key-toolchain = false`: the key leaves out the toolchain's image. Say it only when you know that the image cannot
+  change the data the fetch gets (advisory data, a file download); then a new image does not fetch the data again. The
+  default is `true`, because a package fetch that runs the image's own tool (its version) may get other files with
+  another image. Only a fetch artifact has it.
 - A use may say `at = "path"` (mount the tree read-only at that path) or `use = "cow"` (a copy-on-write layer, so a
   build may write into it).
 - The files of an artifact are read-only (their modes too). A step that needs a tool to write in a copy of them makes the
@@ -309,6 +334,57 @@ tree = [...] }` to replace those lists, or `deps = false` to turn it off) gets, 
 - when the preset has a `prepare`, the stage's `run` is wrapped so that the preparation runs before it, and the stage
   needs a `run`.
 
+**A stage that writes the preset's lock file** gets a resolving fetch instead. A preset's `[fetch]` table may name
+`lock-files` (cargo: `Cargo.lock`) and `resolve-steps`. A stage whose `writes` has a glob that ends in one of those file
+names (`Cargo.lock`, `**/Cargo.lock`) uses the artifact `deps-PRESET-resolve`, not `deps-PRESET`. For cargo, the plain
+fetch runs `cargo vendor --locked` and fails on a lock that is stale; the resolving fetch runs the same `cargo vendor`
+with no `--locked`, on its own copy of the tree, for the root workspace and each workspace below it, so the stage that
+makes the lock can start. Its key holds the manifests (`**/Cargo.toml`) as well as the locks, so a changed manifest
+makes a new fetch. Every other stage keeps `deps-PRESET` with `--locked`.
+
+### A closure of packages: `closure` and `key = false`
+
+A fetch artifact such as `deps-cargo` holds every package of the lock, so each change of the lock makes a new one, and
+each artifact that uses it would get a new key with it. An artifact that builds only some of the packages names them:
+
+```toml
+[[artifact]]
+name = "hub-grammars"
+kind = "command"
+preset = "cargo"
+closure = ["ratatoskr"]
+uses = [{ artifact = "deps-cargo", use = "cow", key = false }]
+```
+
+- `closure` is a list of packages of the preset's lock. The preset says how its lock is a graph of records
+  (`[fetch.closure]`: the file, the array of records, the fields of a name, a version and the edges, the field that
+  makes a record external, and the fields that fix its content; `cargo` reads `Cargo.lock`). The key then holds the
+  external packages (name, version, source, checksum) that a walk of the edges from those packages reaches. A member of
+  the tree is walked but not listed: its code is the tree's. A lock change outside the closure keeps the key.
+- `key = false` on a use says that the used artifact's key is not an input of the key: the artifact must be there when
+  the job runs, but the `closure` is what fixes its sources. The artifact still has the whole lock for the resolve, and
+  the tool checks each package against the lock's checksum, so a wrong view is a red build, not a wrong result.
+  `key = false` needs a `closure` in the same entry.
+- A root that the lock has no record of is a refusal that names it. The preset must be a built-in one with a
+  `[fetch.closure]` table (a preset of the project's own cannot name a closure, as it cannot name `deps`). A stage has no
+  `closure`: a stage's key holds its tree files, which change with every commit.
+
+### The download list: `[fetch.list]`
+
+A preset's `[fetch.list]` says how its lock files are a list of downloads (`cargo` has one). The hub reads the lock
+files of the frozen tree (`files`, globs: `Cargo.lock` and the nested ones) and makes one `URL SHA256 NAME` line for each
+external package: `array` is the array of records, `name` and `version` name a record, `source` is the field that a
+fetched record has (a record without it is a member of the tree: no line), `registry` is the one value of `source` that
+`line` can download, `checksum` is the field with the SHA-256, and `line` is the template with `{name}`, `{version}` and
+`{checksum}`. Several locks give one union; a package with two sums, a package of another source (git, another
+registry) and a registry package with no checksum are refused, by the package's name.
+
+The fetch is then two steps in one job: the runner downloads the list itself, through a proxy of its own (the hosts of
+the fetch; a package that the runner's store of files holds already is linked, not downloaded: a lock change fetches
+only the new packages), and then the preset's `steps` run in the container with **no network** (for `cargo`: unpack the
+crates into the vendored folder). The resolving fetch (`deps-cargo-resolve`) has no list: it needs the network for the
+resolver, and runs its own `resolve-steps`.
+
 A stage with `deps` has no `hosts`: the network belongs to the fetch. `deps` needs a `preset` and a `toolchain`. A preset
 of your own under `.drgnx/presets/` has no `[fetch]` use: the pack is read before the project's presets are known, so
 a `deps` is refused unless the preset is built-in. (It is stricter on purpose: the set of hosts a stage may reach then
@@ -316,7 +392,7 @@ never comes from a file of the branch.)
 
 | Preset | Shape | Pins | Hosts |
 |---|---|---|---|
-| `cargo` | `vendor` (`cargo vendor`, a `cow` CARGO_HOME; a workspace of its own below the tree is vendored too, `--sync`) | `**/Cargo.lock`, `**/Cargo.toml` | `index.crates.io`, `static.crates.io` |
+| `cargo` | `vendor` (the crates of every `Cargo.lock` downloaded from the list and unpacked offline, a `cow` CARGO_HOME; the resolving fetch runs `cargo vendor`) | `**/Cargo.lock`, `**/Cargo.toml` | `index.crates.io`, `static.crates.io` |
 | `go` | `vendor` (`go mod vendor`, `-mod=vendor`) | `**/go.mod`, `**/go.sum` | `proxy.golang.org`, `sum.golang.org` |
 | `python` | `vendor` (wheels with `pip download --require-hashes`, `PIP_FIND_LINKS`) | `requirements*.txt` | `pypi.org`, `files.pythonhosted.org` |
 | `npm`, `pnpm`, `yarn` | `cache` of the package manager (`npm ci`, `pnpm fetch`, `yarn install`) | `package.json` files and the lock file | `registry.npmjs.org` (`yarn`: and `registry.yarnpkg.com`) |

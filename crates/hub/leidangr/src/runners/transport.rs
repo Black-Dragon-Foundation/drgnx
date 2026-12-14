@@ -29,8 +29,9 @@ pub const ROUND_TRIP_DEADLINE: Duration = Duration::from_secs(60);
 /// desktop: run `ssh desktop true` in a terminal") and does nothing else: it never opens a URL or answers a prompt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Login {
-    /// Tailscale SSH wants a fresh login; the URL it printed, if any, is shown and never opened.
-    TailscaleCheck { url: Option<String> },
+    /// The host wants a fresh login the user does in a browser (an SSO check, a device code, an overlay's check; the
+    /// Tailscale SSH one is a single example); the URL it printed, if any, is shown and never opened.
+    Interactive { url: Option<String> },
     /// A key wants its passphrase (`BatchMode` never asks).
     Passphrase,
     /// The host's key is not known yet: the user checks and accepts it once in a terminal.
@@ -73,6 +74,34 @@ impl std::fmt::Display for LinkError {
 
 impl std::error::Error for LinkError {}
 
+/// Whether the host's text STDERR asks the user for a login to do in a browser, in any tool's words: a page address and a
+/// phrase of authentication (`authenticat…`, `log in`, `login`, `sign in`), and none of ssh's own failures (a refused key
+/// or connection may print a help URL). The banner of Tailscale SSH ("requires an additional check") is one example, kept
+/// as one phrase beside the others.
+fn asks_for_a_login(stderr: &str) -> bool {
+    const SSH_FAILED: [&str; 4] = [
+        "Permission denied",
+        "Connection refused",
+        "Connection closed",
+        "Connection timed out",
+    ];
+    const PHRASES: [&str; 6] = [
+        "authenticat",
+        "log in",
+        "login",
+        "sign in",
+        "additional check",
+        "verify your identity",
+    ];
+    if SSH_FAILED.iter().any(|f| stderr.contains(f)) {
+        return false;
+    }
+    let lower = stderr.to_lowercase();
+    // the check's text without its URL is still a login (a banner printed in two lines, the second lost)
+    lower.contains("additional check")
+        || (lower.contains("https://") && PHRASES.iter().any(|p| lower.contains(p)))
+}
+
 /// The login ssh's error output STDERR asks for, if any.
 pub fn classify_stderr(stderr: &str) -> Option<Login> {
     if stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
@@ -80,12 +109,12 @@ pub fn classify_stderr(stderr: &str) -> Option<Login> {
     {
         return Some(Login::HostKeyChanged);
     }
-    if stderr.contains("Tailscale SSH requires an additional check") {
+    if asks_for_a_login(stderr) {
         let url = stderr
             .split_whitespace()
-            .find(|w| w.starts_with("https://"))
+            .find_map(|w| w.find("https://").map(|at| &w[at..]))
             .map(|w| w.trim_end_matches(['.', ',', ')', '"', '\'']).to_string());
-        return Some(Login::TailscaleCheck { url });
+        return Some(Login::Interactive { url });
     }
     if stderr.contains("passphrase") {
         return Some(Login::Passphrase);
@@ -899,7 +928,7 @@ mod tests {
     // [D] pure
     #[test]
     fn classify_tailscale_check_is_needs_login_with_url() {
-        let want = Login::TailscaleCheck {
+        let want = Login::Interactive {
             url: Some("https://login.tailscale.com/a/1a2b3c4d5e".into()),
         };
         assert_eq!(classify_stderr(TAILSCALE), Some(want.clone()));
@@ -907,7 +936,7 @@ mod tests {
         // without a URL it is still a login, never a lost link
         assert_eq!(
             classify_stderr("Tailscale SSH requires an additional check.\n"),
-            Some(Login::TailscaleCheck { url: None })
+            Some(Login::Interactive { url: None })
         );
         assert_eq!(
             classify_stderr("Enter passphrase for key 'id_ed25519':"),
@@ -937,6 +966,40 @@ mod tests {
         let denied = "runner@desktop: Permission denied (publickey).";
         assert_eq!(classify_stderr(denied), None);
         assert_eq!(link_error(denied), LinkError::Refused(denied.into()));
+    }
+
+    // [D] pure (the user, 2026-12-14: no tool's own words are assumed): a host that asks for a login in a browser, in any
+    // words, is a login with its URL, never a lost link and never a refusal; ssh's own errors and a plain banner are not
+    #[test]
+    fn any_host_that_asks_for_a_browser_login_is_a_login() {
+        for (text, url) in [
+            (
+                "Please authenticate: visit https://sso.example.invalid/device?code=AB-12CD to continue\n",
+                Some("https://sso.example.invalid/device?code=AB-12CD"),
+            ),
+            (
+                "To log in, open https://idp.example.invalid/login/9f8e7d.\n",
+                Some("https://idp.example.invalid/login/9f8e7d"),
+            ),
+            (
+                "Authentication required: sign in at (https://auth.example.invalid/x)\n",
+                Some("https://auth.example.invalid/x"),
+            ),
+        ] {
+            let want = Login::Interactive {
+                url: url.map(String::from),
+            };
+            assert_eq!(classify_stderr(text), Some(want.clone()), "{text}");
+            assert_eq!(link_error(text), LinkError::NeedsLogin(want), "{text}");
+        }
+        // a URL in a banner that asks nothing of the user is no login, and an ssh error that holds a URL stays itself
+        for text in [
+            "Welcome to the build host. Docs: https://docs.example.invalid/hosts\n",
+            "ssh: connect to host build port 22: Connection refused (see https://help.example.invalid/ssh)\n",
+            "runner@build: Permission denied (publickey). Log in guide: https://help.example.invalid/keys\n",
+        ] {
+            assert_eq!(classify_stderr(text), None, "{text}");
+        }
     }
 
     // [D] pure

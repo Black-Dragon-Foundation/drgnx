@@ -590,7 +590,19 @@ pub fn empty(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Result<()
         reg.remove(b, &format!("build:{sid}"))
             .map_err(io::Error::other)?;
     }
+    // the copy's files are gone: the blobs that only it held have no other name now
+    if kind == Some(ItemKind::Artifact) {
+        sweep_blobs(b, reg.root());
+    }
     Ok(())
+}
+
+/// The blob store swept (removal event: an artifact copy is gone, or the runner starts). A failure leaves the blobs for
+/// the next sweep.
+fn sweep_blobs(b: &saman::Blocking, root: &Path) {
+    if let Err(e) = crate::artifact::blobs::sweep(b, root) {
+        tracing::warn!(error = %e, "the disk guard: the blob store was not swept");
+    }
 }
 
 /// At start (spec §6.4): what each item's state asks, read from the register. `Making` goes into trash, `Doomed` is
@@ -638,6 +650,8 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
             tracing::warn!(id, error = %e, "the disk guard: an item's restart step failed");
         }
     }
+    // a crash between a commit's link and its record leaves blobs that no copy holds
+    sweep_blobs(b, reg.root());
     acted
 }
 
@@ -956,8 +970,8 @@ mod tests {
     }
 
     // [D] tmpfs root (runner disk spec §5.3 step 1): below the stop floor everything not active or user-pinned goes,
-    // lowest value (cost per gigabyte) first, a queued job's pin after every unpinned item; above the floors with no
-    // idle machine, nothing
+    // what is cheap to make again first (job folder, then cache, then artifact), lowest value (cost per gigabyte)
+    // inside a class, a queued job's pin after every unpinned item; above the floors with no idle machine, nothing
     #[test]
     fn below_the_floor_it_evicts_in_the_designs_order() {
         saman::entry(|b| {
@@ -984,7 +998,7 @@ mod tests {
             let p = plan_pass(&reg, &pol(), &pass_at(0, false), &pins);
             assert_eq!(
                 plan_ids(&p),
-                ["artifact:c", "jobs/a.1", "cache:b", "slot:d"],
+                ["jobs/a.1", "cache:b", "artifact:c", "slot:d"],
                 "{p:?}"
             );
             assert!(

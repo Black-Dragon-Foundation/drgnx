@@ -4,6 +4,8 @@
 //! - [`store`]: the folder of committed artifacts. A build writes `<key>.part` and commits by a rename, so a half-made
 //!   artifact is never visible; a committed one is read-only and is an `Artifact` item of the disk register, which the
 //!   guard keeps while a job needs it ([`forseti::artifact::item_id`]).
+//! - [`blobs`]: the runner's content store of files. The commit of an artifact links each of its files to a blob, so one
+//!   file that two artifacts hold costs its bytes once; a blob goes when the last artifact copy that holds it goes.
 //! - [`image`]: the `image` kind. The hub computes an image's key from the files its Containerfile reads, and decides
 //!   whether the registry's image is pulled by digest or the runner builds it. Jobs run the image by ID, and only when
 //!   its label names the key.
@@ -12,6 +14,7 @@
 //! - [`expand`]: the placeholders (`{src}`, `{out}`, `{art:NAME}`, `{jobs}` …) of an argv or an environment, expanded on
 //!   the runner, where the paths are.
 
+pub mod blobs;
 pub mod command;
 pub mod expand;
 pub mod export;

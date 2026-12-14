@@ -133,6 +133,13 @@ pub enum Event {
     /// The artifacts it was held for are present on its machine, or a way to one went and the machines are costed
     /// again: it is placed again.
     InputsReady,
+    /// The artifact INPUT it uses could not be made (its fetch or build job JOB ended red): it ends `infra`, naming the
+    /// input and the last line of the error LAST. No machine is at fault, so no machine is named.
+    InputFailed {
+        input: String,
+        job: String,
+        last: Option<String>,
+    },
 }
 
 impl Event {
@@ -393,6 +400,24 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         (Phase::Held(Held::Inputs { .. }), Event::InputsReady) => {
             Ok((ready(job, Why::New(None), ctx), vec![]))
         }
+        (
+            Phase::Ready { .. },
+            Event::InputFailed {
+                input,
+                job: made_by,
+                last,
+            },
+        ) => Ok(end(
+            Verdict::Infra(match last {
+                Some(l) => format!("input {input} failed: {l}"),
+                None => format!("input {input} failed"),
+            }),
+            How::InputFailed {
+                input: input.clone(),
+                job: made_by.clone(),
+                last: last.clone(),
+            },
+        )),
 
         (
             Phase::Ready {

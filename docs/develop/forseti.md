@@ -132,9 +132,11 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
   spec §5.3: 1 below `S` (everything not active or user-pinned, lowest value first, no `min-age`; the queued jobs' pins
   after every unpinned item, `never` items last of all), 2 over the quota (everything not active or pinned: a queued
   job's pin goes only at step 1, a user's pin never; artifact placement spec §7.2; by what an item costs to make again,
-  cheapest first: outputs, job folders, build dirs and slots; other kinds; caches; images and artifacts; the image-build
-  cache last; by value inside a class; a quota that could not be read is none, so step 2 does not run on it
-  and the free-space steps still do), 3 below `F_low` up to `F_high` (classes over their share first, never under the reserve),
+  cheapest first: outputs, job folders, build dirs and slots; other kinds; caches; images and artifacts; a cache with a
+  budget last (its owner sized it: a compiler cache, the image-build cache; the plan knows no cache by name); by value
+  inside a class; a quota that could not be read is none, so step 2 does not run on it and the free-space steps still
+  do; the policy then carries the notice `disk.quota` ("unknown"), so the guard never hides it), 3 below `F_low` up to
+  `F_high` (classes over their share first, then the same cost order as step 2 and below `S`, never under the reserve),
   4 a kind over its `max`, 5 `total` over (classes over their share first, never under the reserve), 6 what is due by
   `max-age` or `keep`. Steps 4 to 6 wait for an idle machine. Steps 2 to 6 skip an item used within its `min-age`.
   Items of the kind `unknown` and active items are never named. The newest `keep-newest` items per name go last in step

@@ -44,18 +44,34 @@ ratatoskr update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN
 
 The steps, in order:
 
-1. Take the lock. A second update exits with 3 and names the first one's process.
-2. Choose the commit. The default is the one your tree is on. A commit with no green record is refused (exit 2)
+1. Take the lock. A second update exits with 3 and names the first one's process. While the lock is held, the update
+   owns the hub's start and stop: every other `ratatoskr ensure` (a `jobs check`, the MCP bridge, any command that
+   starts the hub) waits for the update to end, up to its own `--timeout`, and then uses the hub the update started. It
+   never starts one under the update. If the update does not end in time, `ensure` exits 1 and names the update's pid.
+2. Choose the commit. The default is the one your tree is on. You may type it short (`--commit c1ce9b465`) or in full:
+   the build's manifest holds the full id, the update compares it with what the hub says, and refuses (exit 2) a
+   build that is of another commit than the one you typed. A commit with no green record is refused (exit 2)
    unless you pass `--force`, which prints a warning. The running hub is asked `jobs green COMMIT`. A hub older than
    this build cannot freeze a commit: it answers for a worktree only. Then the update asks again with the folder it
    runs in, when that folder is a git worktree whose HEAD is the commit and which has no change. Otherwise it stops
    (exit 2) and says to run the update in such a worktree, or to pass `--force`. A hub of this build answers by commit.
 3. Build it and put it in `versions/`, or take `--from DIR`, a folder made by `xtask/runner-bundle.sh --install`.
+   The build is the `install-bundle` stage of the project file, run on the runners as
+   `ratatoskr jobs check WORKTREE tag=install-<12 hex of C> --out STATE/build/C install-bundle=ARCH,ARCH`, in the clean
+   worktree that holds C (the same one step 2 asks about). It makes the hub and the runner bundle only for the targets in
+   use: the architecture of the hub's own machine, and of each Linux runner the hub keeps (`runner list`: `arm64` is
+   `aarch64`; a Mac runner needs no Linux bundle), each once. With no runner of another architecture, only the hub's own
+   is built. The manifest is in the same folder; the update waits on the hub's events, and its log is in
+   `STATE/build/C/install-bundle/`. A build that did not pass stops the update before anything changes (exit 2).
    The files are checked against the manifest. A relative `DIR` is read from the folder you run the command in.
 4. Plan the stores, as `store plan` does. The plan shows a loss of data as a warning. Without `--accept-loss` (or a
    yes at the terminal) the update stops with 2 and changes nothing.
-5. Wait until no session is in a turn, up to `--wait` (30 minutes). If a session is still busy, the update exits with 4
-   and names it. Until here the install is as it was.
+5. Wait until the hub is idle, up to `--wait` (30 minutes): no session is in a turn, and no job of the job store is
+   queued, held or running (a gate or a build that you started with `jobs check` is such a job; a runner's own health
+   canary is not). The update waits on the hub's events (the change bus of the job store, and the hub's session
+   events): it reads `status` once, and again after each event, and never on a tick. `--wait` is its one deadline. If
+   something is still busy at the deadline, the update exits with 4 and names it (`job:ID` for a job). Until here the
+   install is as it was.
 6. Stop the hub, and wait for its lock on the stores. A hub runs when its lock is held, whatever its `status` says: a
    hub of an older build, whose `status` this build cannot read, is stopped too.
 7. Copy the source stores that change to `backup/pre-COMMIT/`. Then migrate them with the new build. A migrated file
@@ -79,6 +95,18 @@ The steps, in order:
     until `drgnx runner upgrade NAME` works. With `--runners later` each runner gets the bundle at its next link.
 12. Clean up (below) and report. A warning count shows at the end.
 
+## What an update never assumes
+
+- **No machine, host or user is named in the update or the install.** The runners are what `ratatoskr runner list`
+  says: any number, any names, none at all. With no runner, steps 3 and 11 ask nothing of a runner (the build is for
+  the hub's own architecture). A machine with its jobs off (a laptop) is a normal case, not an error. Nothing waits for
+  one particular machine.
+- **One start path.** Every start of the hub, by any command, runs the install's stable path (`bin/ratatoskr`), never
+  the version folder of the binary that asked. A client that began before an update, and still runs an old build, starts
+  the current one.
+- **One owner while an update runs.** See step 1: the update lock is the one thing `ensure` waits on; the update keeps
+  no other flag.
+
 ## Your agents after an update
 
 An agent CLI starts its MCP servers once and keeps them. After step 6 the hub of the new build runs, and the servers
@@ -96,7 +124,8 @@ jobs from `runtime.db`, and then compacts the file while the hub is stopped. The
 
 A build may hold the editor too: `bin/drgnx`, and its icons in `share/icons/hicolor/NxN/apps/drgnx.png` (16 to 1024
 px). The manifest lists them like every other file, so `ratatoskr version --manifest` hashes them. A build with no
-`bin/drgnx` is a hub-only build, and the steps below do nothing for it.
+`bin/drgnx` is a hub-only build, and the steps below do nothing for it. `version --manifest DIR` takes a relative `DIR`
+from the folder you run the command in, as `update --from DIR` does.
 
 - After the hub's own check, the update runs `drgnx --self-check` of the new version (15 s at most). It needs no window
   and no hub. It finds a face for each text role and reads a built-in theme. It exits 0, or exits 1 and says in one line

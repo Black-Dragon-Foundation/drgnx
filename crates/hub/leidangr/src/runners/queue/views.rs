@@ -22,10 +22,9 @@ pub(super) struct ChecksRead {
 pub(super) fn lend_line(n: u32, lend: &Value) -> String {
     let word = |v: &Value| v.as_str().unwrap_or("?").to_string();
     let pick = |p: &str| match p {
-        "stage" => "the folder its stage built in last",
+        "stage" => "the folder of its stage closest to its source",
         "free" => "a folder no stage claimed",
         "new" => "a new folder",
-        "taken" => "another stage's least recently used folder",
         _ => "an unknown rule",
     };
     let text = match lend["outcome"].as_str() {
@@ -35,7 +34,7 @@ pub(super) fn lend_line(n: u32, lend: &Value) -> String {
                 fs.iter()
                     .map(|f| {
                         format!(
-                            "{} {} ({}; {})",
+                            "{} {} ({}; {}{})",
                             word(&f["output"]),
                             word(&f["folder"]),
                             if f["warm"].as_bool().unwrap_or(false) {
@@ -43,7 +42,18 @@ pub(super) fn lend_line(n: u32, lend: &Value) -> String {
                             } else {
                                 "cold"
                             },
-                            pick(f["pick"].as_str().unwrap_or(""))
+                            match f["seeded_from"].as_str() {
+                                Some(from) => format!(
+                                    "{}, a copy of {from}",
+                                    pick(f["pick"].as_str().unwrap_or(""))
+                                ),
+                                None => pick(f["pick"].as_str().unwrap_or("")).to_string(),
+                            },
+                            match f["pruned_bytes"].as_u64() {
+                                Some(n) if n > 0 =>
+                                    format!("; freed {} MiB of units it did not use", n >> 20),
+                                _ => String::new(),
+                            }
                         )
                     })
                     .collect::<Vec<_>>()
@@ -652,6 +662,10 @@ impl Queue {
         {
             self.send_rules(st);
         }
+        // jobs on again is an event of this runner's health: it was not checked while they were off
+        if p.jobs == Some(true) {
+            self.check_now_in(st, LOCAL);
+        }
         runstav::methods::runners::Switches {
             battery_ok,
             jobs: self.local.jobs_on(),
@@ -1147,10 +1161,19 @@ mod lend_tests {
         let lent = serde_json::json!({"outcome": "lent", "folders": [
             {"output": "target", "folder": "o2", "warm": true, "pick": "stage"},
             {"output": "deps", "folder": "o1", "warm": false, "pick": "new"},
+            {"output": "doc", "folder": "o4", "warm": true, "pick": "new", "seeded_from": "o2"},
         ]});
         assert_eq!(
             lend_line(2, &lent),
-            "attempt 2 outputs: target o2 (warm; the folder its stage built in last), deps o1 (cold; a new folder)"
+            "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source), deps o1 (cold; a new folder), doc o4 (warm; a new folder, a copy of o2)"
+        );
+        // a pass that removed the units it did not use says how much that freed
+        let pruned = serde_json::json!({"outcome": "lent", "folders": [
+            {"output": "target", "folder": "o2", "warm": true, "pick": "stage", "pruned_bytes": 5 * 1_048_576},
+        ]});
+        assert_eq!(
+            lend_line(2, &pruned),
+            "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source; freed 5 MiB of units it did not use)"
         );
         assert_eq!(
             lend_line(

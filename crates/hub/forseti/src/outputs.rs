@@ -29,13 +29,31 @@ pub enum Reuse {
     Lock(Vec<String>),
 }
 
-/// How a folder is trimmed: files under `dirs` unread for `unread_days` go; over the cap, the `drop_order` entries go
-/// in order.
+/// How a folder is trimmed: over the cap, the `drop_order` entries go in order (a rule with none empties the folder), and
+/// the units a passing job did not use go by `prune`. No age of a file decides: an access time says nothing the
+/// build's own record of what it used does not say better.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrimDecl {
-    pub unread_days: u32,
-    pub dirs: Vec<String>,
     pub drop_order: Vec<String>,
+    /// What the job's tool used, for the removal of what it did not ([`PruneDecl`]); none: nothing is removed at its end.
+    #[serde(default)]
+    pub prune: Option<PruneDecl>,
+}
+
+/// The removal of unused units from a folder when a job that built in it passes (the job's own end, never an age, a size
+/// or an access time). The job writes the keys of every unit it used, fresh ones included, one a line, to `used` (a path
+/// under the folder); the runner removes, under each of `dirs`, every entry whose name holds a match of `key` that is not
+/// among them, and counts the bytes. An entry with no match stays. A job that failed, or wrote no list, removes nothing,
+/// and the list is deleted at every borrow, so no job reads an older one. The runner knows no tool's name: the preset names
+/// the file, the pattern and the folders.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PruneDecl {
+    /// The file the job writes, relative to the folder.
+    pub used: String,
+    /// A regular expression: the part of an entry's name that names its unit (the text it matches is the line in `used`).
+    pub key: String,
+    /// The folders, relative to the folder, whose entries are unit files or unit folders.
+    pub dirs: Vec<String>,
 }
 
 /// One build-output folder of a stage.

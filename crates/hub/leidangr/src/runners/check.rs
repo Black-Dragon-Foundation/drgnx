@@ -575,7 +575,9 @@ fn artifact(
             },
         )
     } else {
-        let used: Vec<ArtifactKey> = uses.iter().map(|u| u.key.clone()).collect();
+        // a use with `key = false` is left out: the entry's `closure` keys it instead
+        let used =
+            jobpack::keyed_uses(cx.found, name, uses.iter().map(|u| u.key.clone()).collect())?;
         let mut ki = jobpack::key_inputs(
             cx.found,
             name,
@@ -585,6 +587,8 @@ fn artifact(
             used,
             cx.facts.overlay,
         )?;
+        let tree = cx.facts.tree;
+        jobpack::add_closure(&mut ki, cx.found, name, &|p| tree.text(b, p))?;
         if let Some(r) = &e.refresh {
             ki.period = forseti::period_index(r, cx.facts.now)?;
         }
@@ -643,6 +647,10 @@ fn artifact(
             pins: e.pins.clone(),
             tree: e.tree.clone(),
             config: e.config.clone(),
+            // the download list of the preset's `[fetch.list]`, made from the frozen tree's locks
+            list: jobpack::list_for(cx.found, name, cx.facts.listing, &|p| {
+                cx.facts.tree.text(b, p)
+            })?,
         });
     }
     spec.artifacts = tc
@@ -815,12 +823,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     let dialect = e.select.clone();
     let parser = e.parser.clone().unwrap_or_else(|| "exit".into());
     let listed: Vec<String> = match &w.select {
-        Some(s) => s
-            .split(',')
-            .map(str::trim)
-            .filter(|x| !x.is_empty())
-            .map(String::from)
-            .collect(),
+        Some(s) => forseti::dialect::rows_of(s),
         None => vec![],
     };
     match (&dialect, listed.is_empty()) {
@@ -1255,11 +1258,17 @@ full = ["after", "unit", "perf"]
         stamp: &str,
         w: &[&str],
     ) -> villa::Result<Vec<Planned>> {
-        let tree = MapTree(BTreeMap::from([(
-            "src/a.c".to_string(),
-            b"int main(){}".to_vec(),
-        )]));
-        let listing = vec![("src/a.c".to_string(), "b1".to_string())];
+        // a lock with one registry package: a fetch of the cargo preset reads it for its download list
+        let lock = "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\n\
+                    source = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"abcd\"\n";
+        let tree = MapTree(BTreeMap::from([
+            ("src/a.c".to_string(), b"int main(){}".to_vec()),
+            ("Cargo.lock".to_string(), lock.as_bytes().to_vec()),
+        ]));
+        let listing = vec![
+            ("src/a.c".to_string(), "b1".to_string()),
+            ("Cargo.lock".to_string(), "b2".to_string()),
+        ];
         let facts = TreeFacts {
             tree_key: "tree-1",
             listing: &listing,
@@ -1296,11 +1305,17 @@ full = ["after", "unit", "perf"]
         image: &str,
         w: &[&str],
     ) -> villa::Result<Vec<Planned>> {
-        let tree = MapTree(BTreeMap::from([(
-            "src/a.c".to_string(),
-            b"int main(){}".to_vec(),
-        )]));
-        let listing = vec![("src/a.c".to_string(), "b1".to_string())];
+        // a lock with one registry package: a fetch of the cargo preset reads it for its download list
+        let lock = "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\n\
+                    source = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"abcd\"\n";
+        let tree = MapTree(BTreeMap::from([
+            ("src/a.c".to_string(), b"int main(){}".to_vec()),
+            ("Cargo.lock".to_string(), lock.as_bytes().to_vec()),
+        ]));
+        let listing = vec![
+            ("src/a.c".to_string(), "b1".to_string()),
+            ("Cargo.lock".to_string(), "b2".to_string()),
+        ];
         let facts = TreeFacts {
             tree_key: "tree-1",
             listing: &listing,
@@ -1794,6 +1809,105 @@ run = ["true"]
                     assert!(asked.is_empty(), "`{}` asks for {asked:?}", e.name);
                 }
             }
+        })
+        .unwrap();
+    }
+
+    /// Runs the cargo preset's `used-report` over `cargo ARGS` with a fake `cargo` (which prints what the real one prints
+    /// with the message format: two units, one fresh, a build script's run, and a line that is no unit) and the real
+    /// `jq`: the exit code, the arguments the fake got, and the lines of `used-units`.
+    fn used_report_run(
+        b: &saman::Blocking,
+        args: &[&str],
+        exit: &str,
+    ) -> (Option<i32>, String, Vec<String>) {
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("bin");
+        let target = d.path().join("target");
+        let seen = d.path().join("seen");
+        eitri::fs::create_dir_all(b, &bin).unwrap();
+        hlaup::write(
+            b,
+            &bin.join("cargo"),
+            "#!/bin/sh\n\
+             echo \"$*\" > \"$FAKE_SEEN\"\n\
+             echo '{\"reason\":\"compiler-artifact\",\"filenames\":[\"/t/debug/deps/liba-0123456789abcdef.rlib\"],\"fresh\":true}'\n\
+             echo '{\"reason\":\"build-script-executed\",\"out_dir\":\"/t/debug/build/b-fedcba9876543210/out\"}'\n\
+             echo '{\"reason\":\"compiler-message\",\"message\":{}}'\n\
+             exit \"$FAKE_EXIT\"\n",
+        )
+        .unwrap();
+        let script = vordr::preset::builtin("cargo")
+            .unwrap()
+            .used_report
+            .unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut argv: Vec<std::ffi::OsString> =
+            vec!["-c".into(), script.into(), "bash".into(), "cargo".into()];
+        argv.extend(args.iter().map(std::ffi::OsString::from));
+        let out = draugr::run(
+            b,
+            draugr::Spec {
+                program: "bash".into(),
+                args: argv,
+                env: draugr::env::build(
+                    &[],
+                    &[],
+                    &[
+                        ("PATH", path.as_ref()),
+                        ("CARGO_TARGET_DIR", target.as_os_str()),
+                        ("FAKE_SEEN", seen.as_os_str()),
+                        ("FAKE_EXIT", exit.as_ref()),
+                    ],
+                ),
+                cwd: None,
+                stdin_null: true,
+                pass_fds: Vec::new(),
+                new_session: false,
+            },
+            std::time::Duration::from_secs(60),
+        )
+        .unwrap();
+        let used = eitri::fs::read_to_string(b, target.join("used-units")).unwrap_or_default();
+        let mut lines: Vec<String> = used.lines().map(String::from).collect();
+        lines.sort();
+        let seen = eitri::fs::read_to_string(b, &seen).unwrap_or_default();
+        (out.status.code(), seen.trim().to_string(), lines)
+    }
+
+    /// [D] (the user, 2026-12-14: the report of the units a tool used is the preset's, not a project's) the cargo preset's
+    /// `used-report` runs the stage's command with a `cargo` in front on PATH: `build`, `check` and `clippy` get the
+    /// message format before a `--`, the hash of every unit cargo reported (a fresh one too, and a build script's run)
+    /// goes to `used-units` in the target folder, cargo's exit code is the stage's, and any other subcommand runs as it is.
+    #[test]
+    fn the_cargo_presets_used_report_lists_every_unit_cargo_used_and_keeps_its_exit_code() {
+        saman::entry(|b| {
+            let (code, seen, used) =
+                used_report_run(b, &["build", "-p", "x", "--", "-D", "warnings"], "0");
+            assert_eq!(code, Some(0));
+            assert_eq!(
+                seen,
+                "build -p x --message-format json-render-diagnostics -- -D warnings"
+            );
+            assert_eq!(used, ["-0123456789abcdef", "-fedcba9876543210"]);
+            // no `--`: the format goes last
+            let (_, seen, _) = used_report_run(b, &["check", "--workspace"], "0");
+            assert_eq!(
+                seen,
+                "check --workspace --message-format json-render-diagnostics"
+            );
+            // cargo's failure is the stage's
+            let (code, _, _) = used_report_run(b, &["build"], "3");
+            assert_eq!(code, Some(3));
+            // a subcommand that is not a build runs as it is, and lists nothing
+            let (code, seen, used) = used_report_run(b, &["test", "-p", "x"], "0");
+            assert_eq!(code, Some(0));
+            assert_eq!(seen, "test -p x");
+            assert!(used.is_empty(), "{used:?}");
         })
         .unwrap();
     }

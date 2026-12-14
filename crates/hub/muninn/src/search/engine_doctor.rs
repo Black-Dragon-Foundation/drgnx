@@ -531,19 +531,21 @@ mod tests {
     #[test]
     fn the_engine_runs_with_its_own_folder_on_the_library_path() {
         saman::entry(|b| {
+            // the engine's folder sits in a folder of the test's own: the library path also names the siblings of the
+            // engine's folder that hold libraries, and the folder above a temp folder is the whole temp area (another
+            // test's folders, with libraries of their own, are siblings there)
             let d = tempfile::tempdir().unwrap();
+            let own = d.path().join("engine");
+            eitri::fs::create_dir_all(b, &own).unwrap();
             let ldd = script(b, d.path(), "ldd", CLEAN_LDD);
             let server = script(
                 b,
-                d.path(),
+                &own,
                 "llama-server",
                 "echo 'Available devices:'; echo \"  Vulkan0: seen via $LD_LIBRARY_PATH\"",
             );
             let r = check(b, &server, "vulkan", &ldd, &gpu_host());
-            assert_eq!(
-                r.devices,
-                [format!("Vulkan0: seen via {}", d.path().display())]
-            );
+            assert_eq!(r.devices, [format!("Vulkan0: seen via {}", own.display())]);
         })
         .unwrap();
     }

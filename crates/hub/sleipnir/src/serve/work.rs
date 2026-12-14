@@ -366,14 +366,17 @@ impl Ctx {
     }
 
     /// The attempt ended with RESULT: a pass or a red leaves its folders' manifests as built; any other end leaves them
-    /// unknown (the next borrow touches them whole).
+    /// unknown (the next borrow touches them whole). A pass also removes from each folder the units its job did not use
+    /// ([`outputs::Pool::prune_unused`]); the result is the bytes that freed, by output name.
     pub(super) fn release_pool(
         &self,
         b: &saman::Blocking,
         p: PoolLent,
         result: &serde_json::Value,
-    ) {
-        let Some(mut pool) = self.pool(b) else { return };
+    ) -> Vec<(String, u64)> {
+        let Some(mut pool) = self.pool(b) else {
+            return vec![];
+        };
         // any other end keeps the folder as the job left it, its manifest unknown, and counts it used by its stage
         if !matches!(result["verdict"].as_str(), Some("Pass" | "Red")) {
             for l in p.leases {
@@ -382,15 +385,31 @@ impl Ctx {
                     pool.release_unfinished(b, l, &p.worktree),
                 );
             }
-            return;
+            return vec![];
         }
         let cost = super::disk::job_cost(result);
+        let passed = result["verdict"].as_str() == Some("Pass");
+        let mut pruned = vec![];
         for l in p.leases {
+            if passed {
+                match pool.prune_unused(b, &l) {
+                    Ok(0) => {}
+                    Ok(bytes) => {
+                        annall::eline!(
+                            "sleipnir serve: {}: freed {bytes} bytes of units the job did not use",
+                            l.id
+                        );
+                        pruned.push((l.output.clone(), bytes));
+                    }
+                    Err(e) => note("the output pool's unused units", Err::<(), _>(&e)),
+                }
+            }
             note(
                 "the output pool",
                 pool.release_with(b, l, &p.worktree, &p.tree, cost),
             );
         }
+        pruned
     }
 
     /// The output a pooled job of SPEC would wait on: every folder of its partition is held and no new one may be
@@ -409,7 +428,7 @@ impl Ctx {
             .outputs
             .iter()
             .filter(|d| d.reuse == forseti::Reuse::Always)
-            .find(|d| pool.busy(b, &outputs::key_of(spec, d, &[])))
+            .find(|d| pool.busy(b, &outputs::key_of(spec, d, &[]), &spec.name))
             .map(|d| d.name.clone())
     }
 

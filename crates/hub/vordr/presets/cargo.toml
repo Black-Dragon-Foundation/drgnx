@@ -7,12 +7,53 @@ jobs-env = "CARGO_BUILD_JOBS"
 # job of the key measured its own units
 unit-mib = 2560
 
+# What a stage with `prune = true` runs through: the stage's own command is the script's arguments. A `cargo` that comes
+# first on PATH adds `--message-format json-render-diagnostics` to `build`, `check` and `clippy` (before a `--`), and writes
+# the unit hash (`-` and 16 hex digits, as in `deps/libx-0123456789abcdef.rlib`) of every `compiler-artifact` and
+# `build-script-executed` line, fresh units too, to `used-units` in the target folder, which the output's `trim.prune` reads
+# when the job passes. The shim keeps cargo's exit code (`pipefail`), and its rendered diagnostics stay on stderr.
+used-report = '''
+set -eu
+t=${CARGO_TARGET_DIR:-target}
+mkdir -p "$t"
+: > "$t/used-units"
+real=$(command -v cargo)
+shim=$(mktemp -d)
+x='[0-9a-f]'
+cat > "$shim/cargo" <<'EOF'
+#!/bin/bash
+set -o pipefail
+sub=$1
+case $sub in
+  build|check|clippy) ;;
+  *) exec "$REAL_CARGO" "$@" ;;
+esac
+shift
+n=$#
+dashed=0
+while [ "$n" -gt 0 ]; do
+  a=$1
+  shift
+  n=$((n - 1))
+  if [ "$a" = -- ] && [ $dashed = 0 ]; then
+    set -- "$@" --message-format json-render-diagnostics
+    dashed=1
+  fi
+  set -- "$@" "$a"
+done
+[ $dashed = 1 ] || set -- "$@" --message-format json-render-diagnostics
+"$REAL_CARGO" "$sub" "$@" | jq -r --arg re "$UNIT_RE" 'select(.reason == "compiler-artifact" or .reason == "build-script-executed") | ((.filenames // [])[], (.out_dir // empty)) | scan($re)' >> "$USED_UNITS"
+EOF
+chmod +x "$shim/cargo"
+PATH="$shim:$PATH" REAL_CARGO="$real" USED_UNITS="$t/used-units" UNIT_RE="-$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x" exec "$@"
+'''
+
 [outputs.target]
 path = "target"
 point = { env = "CARGO_TARGET_DIR" }
 mtime = true
 reuse = "always"
-trim = { unread-days = 14, dirs = ["deps", "build", ".fingerprint", "examples", "incremental"], drop-order = ["release", "debug"] }
+trim = { drop-order = ["release", "debug"], prune = { used = "used-units", key = "-[0-9a-f]{16}", dirs = ["debug/deps", "debug/build", "debug/.fingerprint"] } }
 
 [caches.cargo-home]
 kind = "packages"
@@ -52,8 +93,44 @@ config = [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-to
 # cargo reads which targets a package has from its files: they must exist, and need no content
 tree = ["**/src/lib.rs", "**/src/main.rs", "**/build.rs", "**/src/bin/*.rs"]
 hosts = ["index.crates.io:443", "static.crates.io:443"]
-steps = [["sh", "-c", 'syncs=""; for l in $(find . -mindepth 2 -name Cargo.lock -not -path "./target/*"); do syncs="$syncs --sync $(dirname "$l")/Cargo.toml"; done; CARGO_HOME="$0/.home" cargo vendor --locked --versioned-dirs $syncs "$0/vendor" > "$0/vendor-config.toml" && rm -r "$0/.home"', "{out}"]]
+# The runner downloads the crates of the lock files itself (`[fetch.list]` below, the store of crates first), into
+# `crates/NAME-VERSION.crate`; these steps run after it, with no network: each crate is unpacked into the vendored folder
+# (`vendor/NAME-VERSION/`, with the `.cargo-checksum.json` that cargo reads: no file sums, the package's own sum), and
+# `vendor-config.toml` is the source replacement that `prepare` points at the folder.
+steps = [["sh", "-c", 'set -eu; cd "$0"; mkdir -p vendor; for c in crates/*.crate; do [ -e "$c" ] || continue; n=$(basename "$c" .crate); tar -xzf "$c" -C vendor; printf "\173\"files\":\173\175,\"package\":\"%s\"\175" "$(sha256sum "$c" | cut -d" " -f1)" > "vendor/$n/.cargo-checksum.json"; done; printf "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n" > vendor-config.toml', "{out}"]]
+# A stage that writes a `Cargo.lock` (`writes`) runs because its lock is stale: it gets `deps-cargo-resolve`, the same
+# vendoring without `--locked`, which resolves on the fetch's own copy of the tree what the manifests need (cargo keeps
+# the locked versions and takes a new one only for a new member or dependency, as `cargo update --workspace` does). Every
+# other stage keeps the locked fetch, where a stale lock stays red.
+lock-files = ["Cargo.lock"]
+resolve-steps = [["sh", "-c", 'syncs=""; for l in $(find . -mindepth 2 -name Cargo.lock -not -path "./target/*"); do syncs="$syncs --sync $(dirname "$l")/Cargo.toml"; done; CARGO_HOME="$0/.home" cargo vendor --versioned-dirs $syncs "$0/vendor" > "$0/vendor-config.toml" && rm -r "$0/.home"', "{out}"]]
 use = { mode = "cow" }
 use-env = { CARGO_HOME = "{art}", CARGO_NET_OFFLINE = "true" }
 prepare = [["sh", "-c", 'sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml"', "{art}"]]
 pinned = "cargo"
+
+# An entry's `closure = ["PACKAGE", ...]` is a walk of this lock from those packages: its key holds the external packages
+# that it reaches (their source and checksum), not the whole lock. A record with a `source` is external; a member of the
+# tree has none, and an edge reads `NAME`, `NAME VERSION` or `NAME VERSION (SOURCE)`.
+[fetch.closure]
+file = "Cargo.lock"
+array = "package"
+name = "name"
+version = "version"
+edges = "dependencies"
+external = "source"
+identity = ["source", "checksum"]
+
+# The runner's download of `deps-cargo` is made from the lock files (`Cargo.lock` and the nested ones): each registry
+# package is one `URL SHA256 NAME` line, so the runner asks its store of crates first and downloads only what it lacks.
+# A package from another source (git, another registry) is refused by name. The resolving fetch has no list: it writes
+# the lock it needs.
+[fetch.list]
+files = ["Cargo.lock", "**/Cargo.lock"]
+array = "package"
+name = "name"
+version = "version"
+source = "source"
+registry = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "checksum"
+line = "https://static.crates.io/crates/{name}/{name}-{version}.crate {checksum} crates/{name}-{version}.crate"

@@ -5,6 +5,7 @@
 //! so the steps are tested with the install and the store files real and the processes played. The user starts the
 //! command; the hub, its timers and its start never ask (design §6.5).
 
+pub mod busy;
 pub mod clean;
 pub mod editor;
 pub mod host;
@@ -161,9 +162,26 @@ pub fn parse(cwd: &Path, args: impl Iterator<Item = std::ffi::OsString>) -> vill
     Ok(a)
 }
 
+/// DIR as the user typed it, read from the folder CWD the command runs in (eitri takes absolute paths only): a build
+/// folder named `install-build` in a job's own folder is that folder's.
+fn from_cwd(cwd: &Path, dir: &Path) -> PathBuf {
+    cwd.join(dir)
+}
+
 /// `version --manifest DIR`: write DIR/manifest.json from this binary's numbers and the files under `DIR/bin` and
-/// `DIR/bundle`. BUILD_ID is the binary's. Exit 0, or 1 with the reason.
+/// `DIR/bundle`. A relative DIR is the folder you run the command in's. BUILD_ID is the binary's. Exit 0, or 1 with the
+/// reason.
 pub fn run_manifest(b: &saman::Blocking, dir: &Path, build_id: &str) -> i32 {
+    let dir = match std::env::current_dir() {
+        Ok(cwd) => from_cwd(&cwd, dir),
+        Err(e) => {
+            annall::err_line(&format!(
+                "ratatoskr version --manifest: the folder the command runs in: {e}"
+            ));
+            return 1;
+        }
+    };
+    let dir = dir.as_path();
     match manifest::Manifest::compute(b, dir, build_id).and_then(|m| m.write(b, dir)) {
         Ok(()) => 0,
         Err(e) => {
@@ -198,7 +216,7 @@ pub trait Host {
     /// Does `ratatoskr jobs green COMMIT` call it green?
     fn green(&self, b: &saman::Blocking, commit: &str) -> villa::Result<bool>;
     /// A build of COMMIT made through the hub's runners, in the layout `--from` takes.
-    fn build(&self, commit: &str) -> villa::Result<PathBuf>;
+    fn build(&self, b: &saman::Blocking, commit: &str) -> villa::Result<PathBuf>;
     /// `BIN version --json`.
     fn version_of(&self, b: &saman::Blocking, bin: &Path) -> villa::Result<Value>;
     /// `BIN store plan --json`, EXTRA_BYTES being what the new version takes on the data folder.
@@ -218,6 +236,15 @@ pub trait Host {
     /// the store files' one writer meanwhile, so no `ensure` starts a hub between the backup, the apply, the swap and a
     /// restore. [`Host::apply`] passes the held lock to the build's `store apply`.
     fn hold_lock(&self, b: &saman::Blocking) -> villa::Result<()>;
+    /// Wait until the hub is idle: no session in a turn, no job that has not ended (`status.busy`). The wait is on the hub's
+    /// events ([`busy`]), and WAIT is its one deadline. `Err` holds what the hub was still busy with when WAIT was used up.
+    /// TOLD hears the busy set once, when it is first not empty. No hub is idle.
+    fn wait_idle(
+        &self,
+        b: &saman::Blocking,
+        wait: Duration,
+        told: &mut dyn FnMut(&[String]),
+    ) -> Result<(), Vec<String>>;
     /// Ask the hub to stop and wait until it serves no more.
     fn stop(&self, b: &saman::Blocking) -> villa::Result<()>;
     /// `ratatoskr ensure` through the stable path.
@@ -250,8 +277,6 @@ pub trait Host {
     fn interrupted(&self, at: Step) -> bool;
 }
 
-/// How often the idle wait looks at the hub.
-const IDLE_LOOK: Duration = Duration::from_secs(2);
 /// How long the hub's lock may stay held after `stop` answered.
 const LOCK_WAIT: Duration = Duration::from_secs(60);
 /// How often the lock is looked at.
@@ -534,7 +559,7 @@ fn forward(
     }
     let from = match &args.from {
         Some(d) => d.clone(),
-        None => match host.build(&commit) {
+        None => match host.build(b, &commit) {
             Ok(d) => d,
             Err(e) => return refused(Step::Build, 1, e.to_string()),
         },
@@ -543,10 +568,25 @@ fn forward(
     if let Some(end) = early(host, Step::Stage) {
         return end;
     }
+    // the commit as the user typed it only names the build; the build's manifest holds the object id in full, and that is
+    // what the hub must say once it runs. A typed commit that is not the start of that id is another build.
+    match manifest::Manifest::read(b, &from) {
+        Ok(m) if !names_commit(&commit, &m.commit) => {
+            return refused(
+                Step::Stage,
+                2,
+                format!("the build is of {}, not of {commit}", m.commit),
+            );
+        }
+        Ok(_) => {}
+        Err(e) => return refused(Step::Stage, 1, e.to_string()),
+    }
     let staged = match stage::stage(b, layout, &from, &|bin| host.version_of(b, bin)) {
         Ok(s) => s,
         Err(e) => return refused(Step::Stage, 1, e.to_string()),
     };
+    // from here the commit is the build's own, in full: the check below, the backups' folder and `--back` read the same
+    let commit = staged.commit.clone();
     let old_id = layout.current_id(b);
     if old_id.as_deref() == Some(staged.id.as_str()) {
         host.say(&format!("update: already at {commit}"));
@@ -679,6 +719,16 @@ fn forward(
     finish(b, host, env, layout, args, warnings)
 }
 
+/// Does TYPED, a commit as the user typed it, name the build whose manifest holds FULL? A hex text of four or more
+/// characters names the object ids it starts (a short sha, or the whole one, in any case); any other text is a ref or a
+/// tag, which the build step has already resolved: the manifest is then the only truth, and nothing here can say more.
+fn names_commit(typed: &str, full: &str) -> bool {
+    let hex = typed.len() >= 4 && typed.bytes().all(|c| c.is_ascii_hexdigit());
+    !hex || full
+        .to_ascii_lowercase()
+        .starts_with(&typed.to_ascii_lowercase())
+}
+
 /// What the check says of the new hub: the line for the user, or why it is not the build that was installed.
 fn judged(checked: villa::Result<Checked>, commit: &str, id: &str) -> Result<String, String> {
     let c = checked.map_err(|e| format!("the check failed: {e}"))?;
@@ -711,40 +761,28 @@ fn build_ok(c: &Checked, id: &str) -> bool {
         .is_none_or(|b| id.ends_with(&format!("-{b}")))
 }
 
-/// Wait until no session is in a turn, at most WAIT of the update's own pauses. Some(end) when the wait ran out.
+/// Wait until the hub is idle (no session in a turn, no job that has not ended), at most WAIT ([`Host::wait_idle`]: on
+/// the hub's events). Some(end) when the wait ran out.
 fn wait_idle(b: &saman::Blocking, host: &dyn Host, wait: Duration) -> Option<UpdateEnd> {
-    let mut waited = Duration::ZERO;
-    let mut told = false;
-    loop {
-        // no hub, or none in a turn: nothing to wait for
-        let hub = host.hub(b)?;
-        if hub.busy.is_empty() {
-            return None;
-        }
-        if waited >= wait {
-            return Some(refused(
-                Step::WaitIdle,
-                4,
-                format!(
-                    "the hub is not idle after {} min; busy: {}; nothing changed",
-                    wait.as_secs() / 60,
-                    hub.busy.join(", ")
-                ),
-            ));
-        }
-        if !told {
-            told = true;
-            host.say(&format!(
-                "  waiting for {} running turn(s) to finish (up to {} min)",
-                hub.busy.len(),
-                wait.as_secs() / 60
-            ));
-        }
-        host.pause(IDLE_LOOK);
-        waited += IDLE_LOOK;
-        if host.interrupted(Step::WaitIdle) {
-            return Some(refused(Step::WaitIdle, 130, "interrupted; nothing changed"));
-        }
+    let mut say = |busy: &[String]| {
+        host.say(&format!(
+            "  waiting for {} running turn(s) or job(s) to finish (up to {} min): {}",
+            busy.len(),
+            wait.as_secs() / 60,
+            busy.join(", ")
+        ));
+    };
+    match host.wait_idle(b, wait, &mut say) {
+        Ok(()) => None,
+        Err(busy) => Some(refused(
+            Step::WaitIdle,
+            4,
+            format!(
+                "the hub is not idle after {} min; busy: {}; nothing changed",
+                wait.as_secs() / 60,
+                busy.join(", ")
+            ),
+        )),
     }
 }
 
@@ -1051,4 +1089,25 @@ fn back(
         Err(e) => return refused(Step::Check, 1, format!("the check failed: {e}")),
     }
     finish(b, host, env, layout, args, 0)
+}
+
+#[cfg(test)]
+mod manifest_dir {
+    use super::*;
+
+    // [D] pure (the install proof run of 2026-12-14: the stage passes `--install install-build`, and `version --manifest`
+    // refused "open_path needs an absolute path"): a relative DIR is read from the folder the command runs in, an absolute
+    // one is kept
+    #[test]
+    fn a_relative_manifest_folder_is_the_folder_the_command_runs_ins() {
+        let cwd = Path::new("/work");
+        assert_eq!(
+            from_cwd(cwd, Path::new("install-build")),
+            Path::new("/work/install-build")
+        );
+        assert_eq!(
+            from_cwd(cwd, Path::new("/elsewhere/dir")),
+            Path::new("/elsewhere/dir")
+        );
+    }
 }
