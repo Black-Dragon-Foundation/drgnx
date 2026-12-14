@@ -120,16 +120,19 @@ fn a_live_job_is_busy_and_an_ended_one_is_not() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
-            assert!(q.busy().await.unwrap().is_empty(), "no job, nothing busy");
+            assert!(
+                q.unended_jobs().await.unwrap().is_empty(),
+                "no job, nothing busy"
+            );
             let r = fetch_on_r1(&q);
-            let live = q.busy().await.unwrap();
+            let live = q.unended_jobs().await.unwrap();
             assert!(
                 live.contains(&format!("job:{}", fetch_id())),
                 "the running job is named: {live:?}"
             );
             let result = json!({"verdict": "Pass"});
             frame(&q, "r1", Frame::Finished { r, result }, 102);
-            let after = q.busy().await.unwrap();
+            let after = q.unended_jobs().await.unwrap();
             assert!(
                 !after.contains(&format!("job:{}", fetch_id())),
                 "the ended job is not: {after:?}"

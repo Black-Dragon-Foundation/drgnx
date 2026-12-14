@@ -481,7 +481,7 @@ impl Front {
         // the jobs that have not ended (a gate, a build): read from the job store at this call. `ratatoskr update` waits
         // for `busy` to be empty, so a restart never cuts a run short.
         if let Ok(q) = crate::exec::queue(self)
-            && let Ok(jobs) = q.busy().await
+            && let Ok(jobs) = q.unended_jobs().await
         {
             status.busy.extend(jobs);
         }
