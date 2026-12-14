@@ -381,8 +381,12 @@ impl Queue {
                 frame,
             } => {
                 // an artifact's frame is the copies' ([`Queue::artifact_frame`]); the rest are the jobs' and the runner's
+                let committed = matches!(frame, Frame::Committed { .. });
                 if let Some(f) = self.artifact_frame(b, st, &runner, link, frame, now) {
                     self.frame(b, st, &runner, f, now, &mut out);
+                } else if committed {
+                    // the artifact is on that runner now: the jobs held there for their inputs are looked at at once
+                    self.review_held_on(b, st, Some(&runner), now, &mut out);
                 }
             }
         }
