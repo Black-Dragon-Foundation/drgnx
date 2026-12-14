@@ -4264,6 +4264,12 @@ stdio server that died (anthropics/claude-code#82746), so the bridge outlives th
   only when the bridge process works in that folder (`outside::folder_check`), so a `--cwd` other than the bridge's
   own folder gets no rights.
   A refused `hello` or `mcp/attach` ends the bridge with exit 1; a hub that is not there yet is dialled again.
+  The agent's `initialize` is answered by the bridge itself, at once (`Connector::greeting`, `server::initialize_result`
+  is the one source): its answer holds the version the agent asked for, the server's name and version, and that the
+  tool list can change, and nothing of the hub's state. So a hub that is busy with `mcp/attach` (a disk that is slow to
+  commit) delays no handshake; the bridge sends the `initialize` to the hub when it is connected and drops the hub's
+  answer. A call still waits for the hub. `mcp/attach` writes no project for a folder that is no repository
+  (`Door::identify_repo`); a repository the hub did not know is placed there, as the hub learns the project.
 - **Code: the `code` tool.** There is no second server for the code index: `ratatoskr search mcp` and
   `mcp/search-attach` are gone. The outside bridge's tool `code` takes `{op, args}` (`op`: `search`, `files`, `symbols`,
   `outline`, `map`, `usages`, `commits`, `commit`, `index`, `status`, `why`, `at`, `bases`, `searches`) and asks the hub

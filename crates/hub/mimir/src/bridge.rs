@@ -32,7 +32,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWrite
 use tokio::sync::mpsc;
 
 use crate::jsonrpc_glue as glue;
-use crate::server::{Limits, ServerInfo};
+use crate::server::{Limits, ServerInfo, initialize_result};
 use crate::tool::BoxFuture;
 use crate::version;
 
@@ -219,6 +219,7 @@ where
     );
     let now = Instant::now();
     let mut b = Bridge {
+        greeting: conn.greeting(),
         conn: Arc::new(conn),
         out: stdout,
         opts,
@@ -577,6 +578,8 @@ type Dialed<C> = (BufReader<<C as Connector>::R>, <C as Connector>::W);
 
 struct Bridge<C: Connector, O> {
     conn: Arc<C>,
+    /// What the hub's server answers `initialize` with, when the connector knows it: the bridge answers it itself.
+    greeting: Option<Greeting>,
     out: O,
     opts: BridgeOpts,
     live: Option<Live<C::W>>,
@@ -857,8 +860,34 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         true
     }
 
+    /// Whether LINE is an `initialize` the bridge answered itself: the hub's server answers it from what the connector
+    /// knows ([`Connector::greeting`]), so it waits for no hub. The hub gets the agent's `initialize` when it is
+    /// connected (the replay of `init`), and a request the hub would refuse (no `protocolVersion`) is left to it.
+    async fn greet(&mut self, line: &str) -> Result<bool, BridgeEnd> {
+        let Some(greeting) = &self.greeting else {
+            return Ok(false);
+        };
+        let Msg::Request { id, method, params } = classify(line) else {
+            return Ok(false);
+        };
+        if method != "initialize" {
+            return Ok(false);
+        }
+        let Ok(result) = initialize_result(params.as_ref(), &greeting.info, greeting.live) else {
+            return Ok(false);
+        };
+        self.init = params;
+        // the hub is dialed already, or the first line would not have come; a bridge that is away dials now
+        self.dial();
+        self.say(&glue::result(&id, result)).await?;
+        Ok(true)
+    }
+
     async fn agent_line(&mut self, line: String) -> Result<(), BridgeEnd> {
         if self.local_call(&line) {
+            return Ok(());
+        }
+        if self.live.is_none() && self.greet(&line).await? {
             return Ok(());
         }
         if self.live.is_some() {
@@ -893,9 +922,10 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
                 self.dial();
             }
             Msg::Notification { method } => {
-                // the replay sends it on reconnect
-                let replayed = method == INITIALIZED && self.init.is_some() && self.initialized;
-                if !replayed && self.queue.len() < MAX_WAITING {
+                // the replay sends it on reconnect, after the `initialize` it follows
+                if method == INITIALIZED && self.init.is_some() {
+                    self.initialized = true;
+                } else if self.queue.len() < MAX_WAITING {
                     self.queue.push_back(Queued { line, wait: None });
                 }
             }
