@@ -1007,9 +1007,9 @@ fn image_consumer(id: &str, key: char) -> (Submit, String) {
     (s, k.0)
 }
 
-/// Runner RUNNER commits `p`'s image artifact of key K (an author's build) at NOW.
+/// Runner RUNNER commits `p`'s image artifact of key K (an image is `any`: one build for every role) at NOW.
 fn image_committed(q: &Queue, runner: &str, k: &str, now: u64) {
-    let f = super::artifact_copies::committed("p", k, forseti::artifact::Variant::Author, "image");
+    let f = super::artifact_copies::committed("p", k, forseti::artifact::Variant::Any, "image");
     frame(q, runner, f, now);
 }
 
