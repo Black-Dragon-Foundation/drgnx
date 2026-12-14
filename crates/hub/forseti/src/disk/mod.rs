@@ -212,9 +212,11 @@ pub enum KindRule {
 pub const fn rule_of(k: ItemKind) -> KindRule {
     match k {
         ItemKind::BuildDir | ItemKind::Output => KindRule::BuildAge,
-        ItemKind::StreamLog | ItemKind::Version | ItemKind::ShadowRepo | ItemKind::VectorCache => {
-            KindRule::Pinned
-        }
+        ItemKind::StreamLog
+        | ItemKind::Version
+        | ItemKind::ShadowRepo
+        | ItemKind::VectorCache
+        | ItemKind::Blobs => KindRule::Pinned,
         ItemKind::Recording => KindRule::RecordingAge,
         ItemKind::Telemetry | ItemKind::Mirror | ItemKind::Model | ItemKind::DebugRun => {
             KindRule::OtherAge
@@ -227,7 +229,6 @@ pub const fn rule_of(k: ItemKind) -> KindRule {
         | ItemKind::StreamWorktree
         | ItemKind::RecordsBackup
         | ItemKind::StoreBackup
-        | ItemKind::Blobs
         | ItemKind::Unknown => KindRule::OtherAge,
     }
 }

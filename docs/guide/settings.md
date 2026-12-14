@@ -237,6 +237,11 @@ user file alone.
 - **Step snapshots and the vector cache.** The disk engine lists the shadow repositories of the step snapshots
   (`shadow-repo`) and Hrafn's vector caches (`vector-cache`) with their sizes and never removes one; their owners keep
   them under `agents.checkpoint-cap` and `search.cache-cap`.
+- **The runner's blob store.** A runner keeps each file of its committed artifacts once, in `blobs/` under its folder
+  (`blobs`): an artifact's file is a hard link of its blob, so two artifacts that hold one file hold its bytes once.
+  The one `blobs` item holds the store's size, and a file that is a link of a blob counts under it, not under the
+  artifacts. The engine never removes the store by age or budget: a blob goes when the last artifact copy that holds it
+  goes.
 - **One machine.** `disk.machine` is a table by machine name; its keys are the ones above without `disk.`, and its
   `kinds` table is `kinds.<kind>.<field>`. It wins over the global keys, for that machine only.
 - **A project's share.** In your project-local file, `disk.share` (every kind) or `disk.kinds.<kind>.share` gives the

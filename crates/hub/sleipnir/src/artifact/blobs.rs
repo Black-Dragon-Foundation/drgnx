@@ -11,7 +11,10 @@
 //! - **Atomic.** A blob appears by a rename from `<name>.part`, which is itself a link of the artifact's file, so a
 //!   reader never sees half a file and a `.part` in progress is never alone (link count 2).
 
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+
+use super::store::{Entry, entries, hex};
 
 /// The folder of the store under the runner folder.
 pub const DIR: &str = "blobs";
@@ -53,19 +56,136 @@ pub fn name(sha: &str, mode: u32) -> String {
     format!("{sha}-{:o}", mode & 0o7777)
 }
 
-/// Every regular file under TREE linked to its blob under ROOT.
-pub fn share(_b: &saman::Blocking, _root: &Path, _tree: &Path) -> villa::Result<Shared> {
-    Ok(Shared::default())
+fn io_err(what: &str, p: &Path, e: std::io::Error) -> villa::Error {
+    villa::Error::io(format!("the blob store: {what} {}: {e}", p.display())).with_source(e)
 }
 
-/// Removes each part and each blob under ROOT that no artifact file holds.
-pub fn sweep(_b: &saman::Blocking, _root: &Path) -> villa::Result<Swept> {
-    Ok(Swept::default())
+/// The `sha256` of the file at PATH, as 64 hex digits.
+fn sha_of_file(b: &saman::Blocking, path: &Path) -> villa::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut f = eitri::fs::open(b, path).map_err(|e| io_err("reading", path, e))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = std::io::Read::read(&mut f, &mut buf).map_err(|e| io_err("reading", path, e))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex(&h.finalize()))
+}
+
+/// Every regular file under TREE linked to its blob under ROOT: a file whose content and mode have a blob becomes a
+/// link of it (a new name beside the file, renamed over it, so the file is never missing); one that has none becomes
+/// the blob (a link of it named `<blob>.part`, renamed into place). The tree's bytes and modes do not change.
+pub fn share(b: &saman::Blocking, root: &Path, tree: &Path) -> villa::Result<Shared> {
+    let dir = root.join(DIR);
+    eitri::fs::create_dir_all(b, &dir).map_err(|e| io_err("making", &dir, e))?;
+    let mut done = Shared::default();
+    for (_, path, e) in entries(b, tree)? {
+        let Entry::File { mode, size } = e else {
+            continue;
+        };
+        let blob = dir.join(name(&sha_of_file(b, &path)?, mode));
+        let own = eitri::fs::symlink_metadata(b, &path).map_err(|e| io_err("reading", &path, e))?;
+        match eitri::fs::symlink_metadata(b, &blob) {
+            Ok(held) if held.dev() == own.dev() && held.ino() == own.ino() => {}
+            // the name holds the sha, so a blob of another length is damaged: it is not used
+            Ok(held) if held.len() != size => {
+                tracing::warn!(blob = %blob.display(), "the blob store: a blob of the wrong length is not used");
+            }
+            Ok(_) => {
+                let side = with_suffix(&path, ".drgnx-link");
+                remove_if_there(b, &side)?;
+                eitri::fs::hard_link(b, &blob, &side).map_err(|e| io_err("linking", &side, e))?;
+                eitri::fs::rename(b, &side, &path).map_err(|e| io_err("renaming", &side, e))?;
+                done.linked += 1;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let part = with_suffix(&blob, ".part");
+                remove_if_there(b, &part)?;
+                eitri::fs::hard_link(b, &path, &part).map_err(|e| io_err("linking", &part, e))?;
+                eitri::fs::rename(b, &part, &blob).map_err(|e| io_err("renaming", &part, e))?;
+                done.stored += 1;
+            }
+            Err(e) => return Err(io_err("reading", &blob, e)),
+        }
+    }
+    Ok(done)
+}
+
+/// P with SUFFIX added to its file name.
+fn with_suffix(p: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut n = p.as_os_str().to_owned();
+    n.push(suffix);
+    n.into()
+}
+
+/// The file at P removed; one that is not there is as good.
+fn remove_if_there(b: &saman::Blocking, p: &Path) -> villa::Result<()> {
+    match eitri::fs::remove_file(b, p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_err("removing", p, e)),
+        _ => Ok(()),
+    }
+}
+
+/// The store's own files under ROOT with their status: every regular file of the store folder (none: no store).
+fn store_files(
+    b: &saman::Blocking,
+    root: &Path,
+) -> villa::Result<Vec<(std::path::PathBuf, std::fs::Metadata)>> {
+    let dir = root.join(DIR);
+    let rd = match eitri::fs::read_dir(b, &dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_err("reading", &dir, e)),
+    };
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        if let Ok(m) = eitri::fs::symlink_metadata(b, &p)
+            && m.is_file()
+        {
+            out.push((p, m));
+        }
+    }
+    Ok(out)
+}
+
+/// Removes each entry of the store under ROOT that no artifact file holds (link count 1): a blob of an artifact copy
+/// that is gone, and a part that a crash left. A part that an artifact file still holds (link count 2, a commit in
+/// progress) stays, so a sweep never breaks a commit.
+pub fn sweep(b: &saman::Blocking, root: &Path) -> villa::Result<Swept> {
+    let mut out = Swept::default();
+    for (p, m) in store_files(b, root)? {
+        if m.nlink() > 1 {
+            continue;
+        }
+        remove_if_there(b, &p)?;
+        if p.extension().is_some_and(|x| x == "part") {
+            out.parts += 1;
+        } else {
+            out.blobs += 1;
+        }
+    }
+    Ok(out)
 }
 
 /// What the store under ROOT holds.
-pub fn stats(_b: &saman::Blocking, _root: &Path) -> villa::Result<Stats> {
-    Ok(Stats::default())
+pub fn stats(b: &saman::Blocking, root: &Path) -> villa::Result<Stats> {
+    let mut out = Stats::default();
+    for (p, m) in store_files(b, root)? {
+        if p.extension().is_some_and(|x| x == "part") {
+            continue;
+        }
+        out.count += 1;
+        out.bytes += m.len();
+        if m.nlink() > 1 {
+            out.shared_bytes += m.len();
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

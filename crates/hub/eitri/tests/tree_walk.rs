@@ -90,7 +90,7 @@ fn sparse_files_count_their_blocks() {
 }
 
 #[test]
-fn a_file_with_another_name_is_left_to_its_other_owner() {
+fn the_unshared_walk_leaves_a_blob_held_file_to_the_store() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let (own, store) = (dir.path().join("own"), dir.path().join("store"));

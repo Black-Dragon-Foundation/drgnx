@@ -856,6 +856,17 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   `Artifact`, private-keys trust) with the disk register, and its content digest (`content_digest`: `sha256:` over a
   manifest of every entry in path order, its mode, size and file hash); the hub pins the ids its queued jobs (pinned)
   and running jobs (active) use (`forseti::artifact::item_ids`), so the guard never plans them out from under a job.
+- **The blob store** (`artifact::blobs`): `<root>/blobs/<sha256>-<mode octal>`, one file per content and mode, with
+  one writer (`share` and `sweep`). `commit` links each regular file of the part to its blob before the rename (the
+  commit hashes every file already, so no pack names a package): a file whose blob is there becomes a link of it
+  (a new name beside it, renamed over it), a file with no blob becomes the blob (a link named `<blob>.part`, renamed
+  into place). The mode is in the name, as a hard link shares its mode. A failure of the sharing is a warning: the
+  artifact stays whole, not shared. The store is one `Blobs` item of the register (id `blobs`): sized by its walk,
+  pinned, `Style::Never`, never removed by age or budget. A blob goes only by the removal event: `guard::empty` of an
+  `Artifact` item, and the guard's restart, call `sweep`, which removes each store entry with link count 1 (a part
+  that an artifact file holds has count 2, so a sweep never breaks a commit in progress). The size walk of an
+  `Artifact` item (`eitri::tree_blocks_unshared`) leaves out a file with another name, so a shared file is counted
+  once, under the store.
 - **An image artifact is one item**: its folder holds `image.json`, and its podman image is a part of the item
   (`Register::image_of`), removed with it. Its digest is `sha256:<image id>`. Register version 3 made the change: a
   version 2 register is stepped forward at its first open (a `fetch`'s gate and author items fold into one `any` item,

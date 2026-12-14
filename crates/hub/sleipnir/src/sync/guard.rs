@@ -590,7 +590,19 @@ pub fn empty(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Result<()
         reg.remove(b, &format!("build:{sid}"))
             .map_err(io::Error::other)?;
     }
+    // the copy's files are gone: the blobs that only it held have no other name now
+    if kind == Some(ItemKind::Artifact) {
+        sweep_blobs(b, reg.root());
+    }
     Ok(())
+}
+
+/// The blob store swept (removal event: an artifact copy is gone, or the runner starts). A failure leaves the blobs for
+/// the next sweep.
+fn sweep_blobs(b: &saman::Blocking, root: &Path) {
+    if let Err(e) = crate::artifact::blobs::sweep(b, root) {
+        tracing::warn!(error = %e, "the disk guard: the blob store was not swept");
+    }
 }
 
 /// At start (spec §6.4): what each item's state asks, read from the register. `Making` goes into trash, `Doomed` is
@@ -638,6 +650,8 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
             tracing::warn!(id, error = %e, "the disk guard: an item's restart step failed");
         }
     }
+    // a crash between a commit's link and its record leaves blobs that no copy holds
+    sweep_blobs(b, reg.root());
     acted
 }
 
