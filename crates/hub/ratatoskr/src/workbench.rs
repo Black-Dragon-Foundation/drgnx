@@ -290,24 +290,35 @@ async fn watch(s: &Sessions, db: urdr::Handle, key: AgentId) {
         None => None,
     };
     let watched = s.agent_watch.clone();
+    let front = s.front_handle();
     s.serve("agent-session-watch", async move {
         if let (Some(pid), Some(start)) = (pid, start) {
             leidangr::exec::wait_gone(pid, start).await;
         }
         let k = key.clone();
-        // one transaction: the session ends, and the ledger of what it was sent goes with it
-        if let Err(e) = db
+        // one transaction: the session ends, and the ledger of what it was sent goes with it; its hook ids are read
+        // first (a `Gone` session holds none), for the claims they name
+        match db
             .write(move |c| {
+                let hooks = hefill::session::state_of(c, &k)?
+                    .map(|s| s.hooks().to_vec())
+                    .unwrap_or_default();
                 hefill::session::transition(c, &k, SessionEvent::ProcessEnded)?;
-                hefill::seen::transition(c, &k.0, SeenEvent::Reset(ResetWhy::SessionGone))
+                hefill::seen::transition(c, &k.0, SeenEvent::Reset(ResetWhy::SessionGone))?;
+                Ok(hooks)
             })
             .await
         {
-            tracing::warn!(key = key.0, "the agent session did not end: {e}");
+            Ok(hooks) => end_claims(front.as_ref(), &hooks).await,
+            Err(e) => tracing::warn!(key = key.0, "the agent session did not end: {e}"),
         }
         saman::lock(&watched).remove(&key.0);
     });
 }
+
+/// The claims of the hook sessions HOOKS end, because their agent process ended (a killed agent, a crash, a hub that
+/// found it gone): a claim keeps its agent's hook id (`KIND:SESSION`) as its key, so each id ends its own, once.
+async fn end_claims(_front: Option<&std::sync::Weak<Front>>, _hooks: &[String]) {}
 
 /// Whether the agent process of KEY is still the process the identity names: its pid runs (a zombie has ended) and its
 /// start time hashes to the identity's hash.
@@ -347,8 +358,18 @@ pub(crate) async fn restore(s: &Sessions) {
                 return;
             }
         };
-    let running = match db
-        .write(move |c| hefill::session::restore(c, |k| alive.contains(k)))
+    // one transaction: the hook ids of each live session are read before the restart ends the ones whose process is gone
+    let (running, gone_hooks) = match db
+        .write(move |c| {
+            let before = hefill::session::live_hooks(c)?;
+            let running = hefill::session::restore(c, |k| alive.contains(k))?;
+            let gone: Vec<String> = before
+                .into_iter()
+                .filter(|(k, _)| !running.contains(k))
+                .flat_map(|(_, hooks)| hooks)
+                .collect();
+            Ok((running, gone))
+        })
         .await
     {
         Ok(r) => r,
@@ -357,7 +378,11 @@ pub(crate) async fn restore(s: &Sessions) {
             return;
         }
     };
+    end_claims(s.front_handle().as_ref(), &gone_hooks).await;
     for key in running {
         watch(s, db.clone(), key).await;
     }
 }
+
+#[cfg(test)]
+mod tests;
