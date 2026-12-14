@@ -104,6 +104,37 @@ pub fn by_name_for(s: &str, classes: &BTreeMap<String, String>) -> villa::Result
     }
 }
 
+/// The part opening and closing a template's class-only text: `{?class:TEXT:?}`.
+const CLASS_OPEN: &str = "{?class:";
+const CLASS_CLOSE: &str = ":?}";
+
+/// TEMPLATE with each `{?class:TEXT:?}` part replaced by TEXT when the row's class is KNOWN, and by nothing when it is
+/// not. A row no report has listed has no class, and a selector with an empty class term (`binary_id(=)`) is one the tool
+/// refuses; the template says what to leave out, so the dialect knows no tool.
+fn optional_class(template: &str, known: bool) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find(CLASS_OPEN) {
+        out.push_str(&rest[..at]);
+        let body = &rest[at + CLASS_OPEN.len()..];
+        match body.find(CLASS_CLOSE) {
+            Some(end) => {
+                if known {
+                    out.push_str(&body[..end]);
+                }
+                rest = &body[end + CLASS_CLOSE.len()..];
+            }
+            // an open part with no end is the template's own text
+            None => {
+                out.push_str(&rest[at..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// One argv item per unit or row, from a template with `{name}` and `{dir}` (a unit's), or `{name}`, `{class}` and
 /// `{test}` (a row's: see [`by_name_for`]).
 pub struct Args {
@@ -150,8 +181,7 @@ impl Args {
                         .and_then(|t| t.strip_prefix("::"))
                         .unwrap_or(row)
                 };
-                Ok(self
-                    .template
+                Ok(optional_class(&self.template, !class.is_empty())
                     .replace("{name}", row)
                     .replace("{dir}", row)
                     .replace("{class}", class)
@@ -268,6 +298,28 @@ mod tests {
                 .selector(&v(&["a b"]))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_row_with_no_known_class_selects_by_its_test_name_alone() {
+        // [D] pure: the part `{?class:TEXT:?}` stays only when the row's class is known; a test no report has listed has
+        // none, so its selector holds no class term (a selector with an empty class is one the tool refuses)
+        let t = "--filterset={?class:binary_id(={class}) & :?}test(={test})";
+        let classes: BTreeMap<String, String> = [("pkg::it::foo", "pkg::it")]
+            .into_iter()
+            .map(|(r, c)| (r.to_string(), c.to_string()))
+            .collect();
+        let d = by_name_for(&format!("args:{t}"), &classes).unwrap();
+        assert_eq!(
+            d.selector(&v(&["pkg::it::foo", "bare::x"])).unwrap(),
+            v(&[
+                "--filterset=binary_id(=pkg::it) & test(=foo)",
+                "--filterset=test(=bare::x)",
+            ])
+        );
+        // a template with no such part is unchanged
+        let plain = Args::new("--filter={test}").unwrap();
+        assert_eq!(plain.selector(&v(&["a"])).unwrap(), v(&["--filter=a"]));
     }
 
     #[test]

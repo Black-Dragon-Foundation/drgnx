@@ -130,7 +130,7 @@ fn every_drgnx_check_stage_has_a_stage() {
     let n = p.entry("nextest").unwrap();
     assert_eq!(
         n.select.as_deref(),
-        Some("args:--filterset=binary_id(={class}) & test(={test})")
+        Some("args:--filterset={?class:binary_id(={class}) & :?}test(={test})")
     );
     assert_eq!(n.parser.as_deref(), Some("junit"));
     assert_eq!(n.class, vordr::jobs::Class::IoHeavy);
