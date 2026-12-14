@@ -18,7 +18,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"session": {"id": "$sid", "hooked": {"before_tool": [], "by_adapter": ["execute"], "unhooked": []}}}}, "within_ms": 10000}
 {"do": "send", "conn": "e", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}}
 {"do": "expect", "conn": "e", "json": {"id": 901, "result": {"seq": "$number"}}}
-{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "call:before_tool {\"tool_name\": \"exec_command\", \"tool_input\": {\"cmd\": \"rm -rf x\"}, \"tool_use_id\": \"call-1\"}"}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "call:before_tool args={\"tool_name\": \"exec_command\", \"tool_input\": {\"cmd\": \"rm -rf x\"}, \"tool_use_id\": \"call-1\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$sid", "entries": {"$contains": [["$any", {"type": "agent", "text": "call: {\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"drgnx refused exec_command; the rule no-rm said: «no rm»\"}}"}]]}}}, "within_ms": 30000}
 {"do": "sql_expect", "path": "$DATA/work.db", "sql": "select json_extract(e.data, '$.outcome'), json_extract(e.data, '$.at'), json_extract(e.data, '$.tool') from event e join tx t on t.id = e.tx where t.actor = 'hub:hooks'", "rows": [["deny", "adapter", "exec_command"]]}

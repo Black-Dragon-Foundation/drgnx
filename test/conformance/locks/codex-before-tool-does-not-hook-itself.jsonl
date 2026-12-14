@@ -14,7 +14,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
 {"do": "send", "conn": "e", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}}
 {"do": "expect", "conn": "e", "json": {"id": 901, "result": {"seq": "$number"}}}
-{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "call:before_tool {\"tool_name\": \"exec_command\", \"tool_input\": {\"cmd\": \"ls\"}, \"tool_use_id\": \"call-1\"}"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "call:before_tool args={\"tool_name\": \"exec_command\", \"tool_input\": {\"cmd\": \"ls\"}, \"tool_use_id\": \"call-1\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$sid", "entries": {"$contains": [["$any", {"type": "agent", "text": "call: {}"}]]}}}, "within_ms": 30000}
 {"do": "sql_expect", "path": "$DATA/work.db", "sql": "select count(*) from event e join tx t on t.id = e.tx where t.actor = 'hub:hooks'", "rows": [[0]]}

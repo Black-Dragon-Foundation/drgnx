@@ -9,6 +9,6 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:a"}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/project"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:b"}}}
-{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$a", "text": "call:work!plan {\"plan\": \"plan:none\", \"session\": \"$b\"}\ncall:work!plan {\"plan\": \"plan:none\", \"sid\": \"$b\"}"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$a", "text": "call:work op=plan args={\"plan\": \"plan:none\", \"session\": \"$b\"}\ncall:work op=plan args={\"plan\": \"plan:none\", \"sid\": \"$b\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
-{"do": "poll", "conn": "c", "json": {"id": 4, "method": "agents/get", "params": {"id": "$a"}}, "expect": {"id": 4, "result": {"session": {"id": "$a", "status": "idle", "role": "chat"}, "entries": {"$contains": [{"type": "agent", "text": "call: args.session: tools never take an identitycall: args.sid: tools never take an identity"}]}}}, "within_ms": 20000}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "agents/get", "params": {"id": "$a"}}, "expect": {"id": 4, "result": {"session": {"id": "$a", "status": "idle", "role": "chat"}, "entries": {"$contains": [{"type": "agent", "text": "call: args.session: tools never take an identity"}, {"type": "agent", "text": "call: args.sid: tools never take an identity"}]}}}, "within_ms": 20000}

@@ -10,8 +10,10 @@
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "tools/surface", "params": {"kind": "bound", "tier": "process"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": "$capture:surface"}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"tools": ["$any", "$any", "$any", "$any", "$any"]}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"tools": "$surface:surface"}}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tools", "arguments": {"op": "load", "args": {"tool": "queue"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["listed"]}}], "isError": "$absent"}}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "queue", "arguments": {"op": "read", "args": {}}}}}

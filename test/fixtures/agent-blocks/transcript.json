@@ -70,23 +70,26 @@
    "type": "tool",
    "id": "t6",
    "kind": "other",
-   "title": "mcp__drgnx__note_add",
+   "title": "mcp__drgnx__work",
    "status": "completed",
    "step": 6,
    "rawInput": {
-    "text": "send() has no backoff",
-    "sources": [
-     {
-      "path": "src/fetch.rs",
-      "lines": [
-       1,
-       3
-      ]
-     },
-     {
-      "url": "https://example.org/backoff"
-     }
-    ]
+    "op": "note",
+    "args": {
+     "text": "send() has no backoff",
+     "sources": [
+      {
+       "path": "src/fetch.rs",
+       "lines": [
+        1,
+        3
+       ]
+      },
+      {
+       "url": "https://example.org/backoff"
+      }
+     ]
+    }
    }
   },
   {

@@ -17,7 +17,7 @@
 {"do": "send", "conn": "c", "json": {"id": 10, "method": "agents/huddle/start", "params": {"sessions": ["$a", "$b"]}}}
 {"do": "expect", "conn": "c", "json": {"id": 10, "result": {"id": "$capture:h", "state": "open", "participants": ["$a", "$b"]}}, "within_ms": 10000}
 {"do": "expect", "conn": "e", "json": {"event": "huddle", "data": {"id": "$h", "state": "open"}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 20, "method": "agents/send", "params": {"id": "$c", "text": "call:huddle_reply {\"huddle\": \"$h\", \"text\": \"I want in too.\"}"}}}
+{"do": "send", "conn": "c", "json": {"id": 20, "method": "agents/send", "params": {"id": "$c", "text": "call:huddle_reply args={\"huddle\": \"$h\", \"text\": \"I want in too.\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 20, "result": true}}
 {"do": "poll", "conn": "c", "json": {"id": 21, "method": "agents/get", "params": {"id": "$c"}}, "expect": {"id": 21, "result": {"session": {"status": "idle"}, "entries": {"$contains": [{"type": "agent", "text": "$string"}]}}}, "within_ms": 30000, "every_ms": 100}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'call: you are not in huddle $h' $STATE/hub/transcripts/$c.jsonl || { grep -o 'call:[^\"]*' $STATE/hub/transcripts/$c.jsonl >&2; exit 1; }"], "expect_code": 0}

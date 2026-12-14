@@ -21,8 +21,8 @@
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"tasks": [{"n": 1, "role": "implement", "basis": {"level": "prior", "n": 0}}, {"n": 2, "role": "docs", "basis": {"level": "prior", "n": 0}}]}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/list"}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"sessions": []}}, "within_ms": 5000}
-{"do": "write_file", "path": "$ROOT/w.txt", "text": "tool:edit a.txt\\ncommit claude\\ncall:work!complete {\"task\": \"$job#1\", \"seen_version\": 0}\n"}
-{"do": "write_file", "path": "$ROOT/g.txt", "text": "tool:edit b.txt\\ncommit gateway\\ncall:work!complete {\"task\": \"$job#2\", \"seen_version\": 0}\n"}
+{"do": "write_file", "path": "$ROOT/w.txt", "text": "tool:edit a.txt\\ncommit claude\\ncall:work op=complete args={\"task\": \"$job#1\", \"seen_version\": 0}\n"}
+{"do": "write_file", "path": "$ROOT/g.txt", "text": "tool:edit b.txt\\ncommit gateway\\ncall:work op=complete args={\"task\": \"$job#2\", \"seen_version\": 0}\n"}
 {"do": "write_file", "path": "$ROOT/r.txt", "text": "say **VERDICT: pass**\n"}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "job/approve", "params": {"id": "$job"}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": {"id": "$job", "status": "running"}}, "within_ms": 10000}

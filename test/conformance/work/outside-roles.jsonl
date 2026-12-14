@@ -42,8 +42,10 @@
 {"do": "send", "conn": "none", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "none", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "none", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "c", "json": {"id": 920, "method": "tools/surface", "params": {"kind": "unbound"}}}
+{"do": "expect", "conn": "c", "json": {"id": 920, "result": "$capture:unbound"}}
 {"do": "send", "conn": "none", "json": {"jsonrpc": "2.0", "id": 20, "method": "tools/list"}}
-{"do": "expect", "conn": "none", "json": {"jsonrpc": "2.0", "id": 20, "result": {"tools": ["$any", "$any", "$any", "$any"]}}}
+{"do": "expect", "conn": "none", "json": {"jsonrpc": "2.0", "id": 20, "result": {"tools": "$surface:unbound"}}}
 {"do": "send", "conn": "none", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "create", "title": "an unbound task"}}}}}
 {"do": "expect", "conn": "none", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["ratatoskr outside bind --kind opencode"]}}], "isError": true}}}
 {"do": "spawn_conn", "conn": "wk", "argv": ["$ROOT/bin/ratatoskr", "mcp-bridge", "--outside", "--kind", "claude", "--cwd", "$ROOT/work", "--tier", "full"], "cwd": "$ROOT/work", "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}}
@@ -60,8 +62,10 @@
 {"do": "send", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "mgr", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "c", "json": {"id": 921, "method": "tools/surface", "params": {"kind": "bound", "tier": "full"}}}
+{"do": "expect", "conn": "c", "json": {"id": 921, "result": "$capture:full"}}
 {"do": "send", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 20, "method": "tools/list"}}
-{"do": "expect", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 20, "result": {"tools": ["$any", "$any", "$any", "$any", "$any"]}}}
+{"do": "expect", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 20, "result": {"tools": "$surface:full"}}}
 {"do": "send", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 905, "method": "tools/call", "params": {"name": "tools", "arguments": {"op": "load", "args": {"tool": "queue"}}}}}
 {"do": "expect", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 905, "result": {"content": [{"type": "text", "text": {"$text": ["listed"]}}], "isError": "$absent"}}}
 {"do": "send", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "queue", "arguments": {"op": "write", "args": {"op": "add", "branch": "task/x", "head": "0123456789abcdef0123456789abcdef01234567", "target": "rel/0.1.0"}}}}}
@@ -70,11 +74,15 @@
 {"do": "send", "conn": "core", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "core", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "core", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "c", "json": {"id": 922, "method": "tools/surface", "params": {"kind": "bound", "tier": "core"}}}
+{"do": "expect", "conn": "c", "json": {"id": 922, "result": "$capture:core"}}
 {"do": "send", "conn": "core", "json": {"jsonrpc": "2.0", "id": 20, "method": "tools/list"}}
-{"do": "expect", "conn": "core", "json": {"jsonrpc": "2.0", "id": 20, "result": {"tools": ["$any", "$any", "$any", "$any"]}}}
+{"do": "expect", "conn": "core", "json": {"jsonrpc": "2.0", "id": 20, "result": {"tools": "$surface:core"}}}
 {"do": "spawn_conn", "conn": "proc", "argv": ["$ROOT/bin/ratatoskr", "mcp-bridge", "--outside", "--kind", "claude", "--cwd", "$ROOT/work", "--tier", "process"], "cwd": "$ROOT/work", "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}}
 {"do": "send", "conn": "proc", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "proc", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "proc", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "c", "json": {"id": 923, "method": "tools/surface", "params": {"kind": "bound", "tier": "process"}}}
+{"do": "expect", "conn": "c", "json": {"id": 923, "result": "$capture:process"}}
 {"do": "send", "conn": "proc", "json": {"jsonrpc": "2.0", "id": 20, "method": "tools/list"}}
-{"do": "expect", "conn": "proc", "json": {"jsonrpc": "2.0", "id": 20, "result": {"tools": ["$any", "$any", "$any", "$any", "$any"]}}}
+{"do": "expect", "conn": "proc", "json": {"jsonrpc": "2.0", "id": 20, "result": {"tools": "$surface:process"}}}
