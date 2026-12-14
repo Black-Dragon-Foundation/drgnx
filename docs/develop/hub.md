@@ -5910,9 +5910,10 @@ effect:
   `Outcome::Freeze`).
 - **Thaw.** The store decides it (`Event::Thawed`, effect `Thaw`: a `thaw` frame to a runner, the unit's thaw here). The
   rule is `forseti::ladder::thaw_due`: the settle (`danger_settle_s`) has passed since `since`, and the memory available is at
-  least the floor plus `TIGHT_HEADROOM_MIB`. Its wake sources are no timer of its own: the runner's `ready` (the
-  Ready handler, `queue::frozen::thaw_frozen`), the queue's existing tick (`place.rs tick_in`, which also reads this
-  machine), and the end of a job. The runner never thaws a load freeze by itself (its calm ticks skip it).
+  least the floor plus `TIGHT_HEADROOM_MIB`. Its one wake source for a job on a runner is that runner's `ready` (the
+  Ready handler, `queue::frozen::thaw_frozen`; a fresh reading, never a stored one from before the freeze; a job end also
+  sends one), and for a job of this machine the ladder's own look at the queue's tick (`place.rs tick_in`, `thaw_here`).
+  No timer of its own. The runner never thaws a load freeze by itself (its calm ticks skip it).
 - **Link down.** The job stays frozen. Its deadline is its time box, copied from the runner: the runner's job-exec ends it
   `infra: external-load` (`judge_run`) and the result waits for the link as a fact, like every result; a job of this
   machine ends at the store's `Clock` deadline. This is not a second writer: only `transition` moves the state, and a result

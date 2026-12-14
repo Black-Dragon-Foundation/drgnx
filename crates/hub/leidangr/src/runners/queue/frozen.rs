@@ -88,14 +88,15 @@ impl Queue {
         }
     }
 
-    /// Every job the store holds frozen on a runner whose last `ready` shows the memory calm again, the settle having
-    /// passed since it was frozen ([`forseti::ladder::thaw_due`]): the store's writer lets it go on (`Event::Thawed`), and
-    /// the effect tells the runner with a `thaw` frame. The wake sources are the runner's `ready` and the queue's own
-    /// look at its deadlines (the tick); no timer of its own.
+    /// Every job the store holds frozen on RUNNER, whose `ready` has just arrived and shows the memory calm again, the
+    /// settle having passed since it was frozen ([`forseti::ladder::thaw_due`]): the store's writer lets it go on
+    /// (`Event::Thawed`), and the effect tells the runner with a `thaw` frame. The one wake source is that `ready` (a fresh
+    /// reading; a stored one from before the freeze must never thaw a job), so there is no timer of its own.
     pub(super) fn thaw_frozen(
         &self,
         b: &saman::Blocking,
         st: &mut Core,
+        on_runner: &str,
         now: u64,
         out: &mut Vec<Outcome>,
     ) {
@@ -109,7 +110,7 @@ impl Queue {
                     since,
                     why: FrozenWhy::ExternalLoad { floor_mib, .. },
                     ..
-                } => Some((j.id.clone(), on.clone(), *since, *floor_mib)),
+                } if on == on_runner => Some((j.id.clone(), on.clone(), *since, *floor_mib)),
                 _ => None,
             })
             .collect();

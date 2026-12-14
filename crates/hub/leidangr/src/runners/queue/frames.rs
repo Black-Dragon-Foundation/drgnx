@@ -893,7 +893,7 @@ impl Queue {
                 }
                 // the memory this runner reports may let a job frozen on it go on (the thaw is the store's decision), and
                 // another runner that has room takes a job another froze for other programs' load
-                self.thaw_frozen(b, st, now, out);
+                self.thaw_frozen(b, st, runner, now, out);
                 self.move_frozen(b, st, now, out);
                 // the machine's sample only: an attempt ends by an event of its own (`finished`, `refuse`, the link's end, a
                 // `hello-ok` that does not name it), never by what this frame lacks. Its `running` list is not read: a

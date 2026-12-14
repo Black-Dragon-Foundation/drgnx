@@ -128,7 +128,6 @@ impl Queue {
         }
         self.freeze_here(b, st, looked.freeze, now, &mut t.outcomes);
         self.thaw_here(b, st, looked.reading, now, &mut t.outcomes);
-        self.thaw_frozen(b, st, now, &mut t.outcomes);
         // and its disk, every ten minutes: the runner's guard in process, its report into the register
         if now >= st.local_disk_next {
             st.local_disk_next = now + LOCAL_DISK_EVERY_S;
