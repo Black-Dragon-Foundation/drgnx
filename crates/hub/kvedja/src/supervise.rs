@@ -394,9 +394,24 @@ impl<'a> OsWake<'a> {
 }
 
 impl Wake for OsWake<'_> {
-    fn wake(&mut self, _pid: Option<u32>, within: Duration) -> bool {
-        stund::real::sleep_blocking(within.min(Duration::from_millis(50)));
-        self.dir.as_os_str().is_empty() && eitri::fs::present(self.b, &self.dir)
+    fn wake(&mut self, pid: Option<u32>, within: Duration) -> bool {
+        use sleipnir::linux::jobwait::{NO_PIDFD_EVERY, Wait};
+        // none: this process's own pidfd, readable only when we end, so only the folder wakes the wait
+        let watched = pid.unwrap_or_else(std::process::id);
+        let wait = match Wait::new(watched) {
+            Ok(w) => w,
+            // no such process: it ended, which is the word
+            Err(e) if pid.is_some() && e.raw_os_error() == Some(libc::ESRCH) => return true,
+            // no pidfd or inotify here: the bound alone, at the pace the job-exec wait has where it has none (no event
+            // source is written for this OS yet)
+            Err(_) => {
+                stund::real::sleep_blocking(within.min(NO_PIDFD_EVERY));
+                return false;
+            }
+        };
+        annall::done(wait.watch_made(&self.dir), "watch the socket's folder");
+        let woke = wait.until(self.b, within);
+        woke.exit || woke.changed
     }
 }
 

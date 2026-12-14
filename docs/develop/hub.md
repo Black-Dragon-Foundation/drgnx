@@ -152,7 +152,11 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
 ### Starting, stopping and restarting Ratatoskr
 
 `ratatoskr ensure [--timeout SECS]` (default 5) pings; when nothing answers it starts a hub and waits up to the timeout
-for `ping`. A hub that has stopped serving but still writes its store (its lock marked `stopping`, below) is waited for
+for `ping`. Every wait here (for an update, for a lock, for the started hub, for a stopping hub) wakes on an event, not on
+a clock: the end of the process that holds the lock or that was started (a pidfd), or a file made in the folder of the
+hub's socket (inotify), through `kvedja::supervise::Wake`. The timeout is the one deadline: the command's own bound,
+which no event says. Each wake is followed by a look at the lock and the socket, so a missed word costs the wait up to
+its bound and never a wrong answer. Where the OS has neither pidfd nor inotify, the wait is a short bound. A hub that has stopped serving but still writes its store (its lock marked `stopping`, below) is waited for
 first, within the same timeout: no second hub opens that store until the first has ended, and one that was killed
 meanwhile released its lock with its death, so the start goes on at once. Ended means its process is gone, not only its
 lock: a hub lets go of the lock before its process exits, and a start in between met its systemd unit still there. Only a
