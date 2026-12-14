@@ -1836,6 +1836,12 @@ impl Inner {
             // after the follow-up is counted: the tree is idle only when nothing is left
             inner.live(t, |l| l.jobs = l.jobs.saturating_sub(1));
             inner.idle.send_modify(|n| *n += 1);
+            // the job's write made one more n-gram segment: the owner merges them as an effect after the commit, as after a
+            // save. Here, after the count fell, so a query's gate (`wait_idle`) never waits for it; a step is one small
+            // transaction of the one writer, so a save or a check's write waits for one step at most
+            if let Err(e) = hrafn::maintain(&inner.store).await {
+                tracing::warn!("search: merge after worktree overlay {}: {e}", t.0);
+            }
         });
         {
             let mut j = saman::lock(&self.jobs);

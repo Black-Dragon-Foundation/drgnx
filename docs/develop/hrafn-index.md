@@ -82,8 +82,8 @@ A **fold** turns the delta into a new base off the store thread (`fold_begin`), 
 (`fold_swap`), keeping the delta rows written after the fold's epoch. It changes the representation, not the content, so
 no epoch moves. A worktree's snapshot is read from its rows and kept by its epoch.
 
-`hrafn::maintain` folds when due and runs the merge a step at a time; the owner calls it after a pass and after saves,
-never inside a pass's last batch.
+`hrafn::maintain` folds when due and runs the merge a step at a time; the owner calls it after a pass, after saves and
+after a worktree's overlay job, never inside a pass's last batch and never inside the job (see "Merges").
 
 **The structural answers close their gap at read time.** A saved file has its row at once (its text is searched at once)
 and its symbols and references come with the next pass: its row is *owed* (`file.owed`). `outline`, `symbols` and
@@ -155,6 +155,22 @@ Size-tiered, in steps (`ngram::merge::step`), each one transaction: `begin` pick
 deleting those blobs' rows in the same transaction, so a blob that comes back is indexed afresh under a new id); the swap
 makes it `live` and the inputs `dropped`; later chunks delete the dropped rows. No epoch moves. A `building` segment a
 kill left is deleted at open.
+
+**Who runs the merge.** Every write adds one segment: a pass, a save, and each job of a worktree's overlay (seed, re-diff,
+re-check). So the owner runs `hrafn::maintain` as an effect after each of these commits. For an overlay job
+(`Project::start`) it runs in the job's task after the tree's job count fell to zero and the gate was told, not inside
+the job: a query's gate (`tree_gate`, `wait_idle`) waits for that count only, so a merge never makes an answer wait or
+lag in `Checking`. Without this, a project whose main checkout stays detached (no saves, few passes) kept one segment
+per overlay write, and every plan and write cost more with each.
+
+**Why a merge keeps the answers.** A plan reads the live segments, the posting rows and the blob total in one read
+transaction, so it sees a merge either before or after its swap, never in between; a `building` segment is read by no
+query. Each step is one command of the one writer, so a save or an overlay write waits for one step at most, never the
+whole merge; several `maintain` loops at once are safe, since each step reads the state in its own transaction (one
+`building` segment at a time). A chunk deletes the `ngram_blob` row of a blob that no `file` row of any view names. A
+blob that comes back later (a worktree writes the same content again, or the base reverts) is indexed afresh under a new
+id and a new segment, or, when the write brings no grams, read as a blob the index does not hold; either way a search
+finds it (`tests/overlay.rs`, the merge tests at its end; `tests/merges.rs` for the base).
 
 ## A project's end and its one handle
 
