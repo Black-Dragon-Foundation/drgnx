@@ -1118,6 +1118,9 @@ pub struct Queue {
     keep_machine: Mutex<Option<MachineSink>>,
     /// Told of every check that ends ([`Queue::on_check_ended`]).
     check_cb: Mutex<Vec<CheckEndedCb>>,
+    /// What puts a runner's returned data back, for the job layer ([`Queue::on_returned`]); none: the job layer does it
+    /// after the end ([`Outcome::Done`]'s `back`).
+    returner: Mutex<Option<files::Returner>>,
     /// The last frames, for `debug stacks` ([`Queue::recent_frames`]).
     watch: watch::Watch,
     /// The owner thread `runners-queue`'s mailbox (`owner.rs`).
@@ -1646,6 +1649,7 @@ impl Queue {
             local_use: Mutex::default(),
             keep_machine: Mutex::default(),
             check_cb: Mutex::default(),
+            returner: Mutex::default(),
             watch: watch::Watch::default(),
             mail,
             files: files::Files::start().map_err(|e| {
