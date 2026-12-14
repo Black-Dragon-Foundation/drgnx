@@ -1005,25 +1005,6 @@ mod reconnect {
             .collect()
     }
 
-    /// The targets of descriptors that open and close again while this thread looks, over `looks` listings: the passing
-    /// ones another thread of the process makes (a listing's own directory descriptor and what a listing cannot read,
-    /// `gone`, are not among them). Named in a failure, so the failure says whose they are.
-    fn passing_fds(b: &saman::Blocking, from: u64, looks: usize) -> Vec<String> {
-        let mut seen = std::collections::BTreeSet::new();
-        for _ in 0..looks {
-            for l in fd_lines(b) {
-                let Some((n, to)) = l.split_once(" -> ") else {
-                    continue;
-                };
-                let high = n.parse::<u64>().is_ok_and(|n| n >= from);
-                if high && !to.ends_with("/fd") {
-                    seen.insert(to.to_string());
-                }
-            }
-        }
-        seen.into_iter().collect()
-    }
-
     /// The descriptors of LINES by kind, the numbers and inodes taken out (a new connection has new ones): what must be
     /// the same set at every cycle.
     fn fd_kinds(lines: &[String]) -> Vec<String> {
@@ -1072,35 +1053,27 @@ mod reconnect {
                 restart(b, &rec, r#"{"cmd":"restart","mode":"keep-socket"}"#);
                 until_reconnecting(&mut shell);
                 reconnect_within(&mut shell, 3);
-                // the reader has handled every event of the new connection, the `delete_id` that lets go of the old
-                // generation's ids included: a descriptor freed by one of those events is gone at this point, never
-                // later (a quiet window of real time left one open at a sample under load)
+                // the reader has handled every event of the new connection, then every event those made the recorder
+                // send: the first roundtrip ends after the seat's capabilities, whose handling asks for the keyboard,
+                // and the second after the keyboard's keymap, whose handling builds the compose table (it opens the
+                // locale's Compose file and closes it again, on the reader thread: a descriptor that a sample after
+                // one roundtrip met open, 21 against 20). Each ends in order after what the recorder sent before it
+                sync(b, &shell);
                 sync(b, &shell);
                 if cycle == 5 {
                     at5 = Some((fd_lines(b), tasks(b), rss_kib(b)));
                 }
                 if let Some((lines5, _, _)) = &at5 {
                     let now = fd_lines(b);
-                    if fd_kinds(&now) != fd_kinds(lines5) {
-                        // a second look after another roundtrip says whether the extra descriptor was a passing one
-                        sync(b, &shell);
-                        let later = fd_lines(b);
-                        panic!(
-                            "descriptors at cycle {cycle}: now {now:#?}, after another sync {later:#?}, at cycle 5 {lines5:#?}"
-                        );
-                    }
+                    assert_eq!(
+                        fd_kinds(&now),
+                        fd_kinds(lines5),
+                        "descriptors at cycle {cycle}: now {now:#?}, at cycle 5 {lines5:#?}"
+                    );
                 }
             }
-            let (lines5, task5, rss5) = at5.unwrap();
-            let (lines20, task20, rss20) = (fd_lines(b), tasks(b), rss_kib(b));
-            assert_eq!(
-                fd_kinds(&lines20),
-                fd_kinds(&lines5),
-                "descriptors: at 20 {lines20:#?}, at 5 {lines5:#?}, descriptors above number {} that pass \
-                 while this thread looks: {:#?}",
-                lines5.len(),
-                passing_fds(b, lines5.len() as u64, 3000)
-            );
+            let (_, task5, rss5) = at5.unwrap();
+            let (task20, rss20) = (tasks(b), rss_kib(b));
             assert_eq!(task20, task5, "threads");
             assert!(
                 rss20 < rss5 + 2048,
