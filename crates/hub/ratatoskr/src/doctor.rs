@@ -250,7 +250,7 @@ pub fn report(
             b,
             Path::new(env.home().unwrap_or("/")),
             std::env::current_dir().ok().as_deref(),
-            binary,
+            &crate::update::links::layout_of(env).stable(),
         ),
     });
     if let Some(r) = running {
@@ -1371,6 +1371,40 @@ mod tests {
             let read = |name: &str| eitri::read_string(b, &config.join(name), 1 << 20).unwrap();
             assert_eq!(read("settings.el"), el);
             assert_eq!(read("settings.toml"), toml);
+        })
+        .unwrap();
+    }
+
+    /// The kit is judged against the install's stable path, not against the path of the version that runs the doctor:
+    /// a kit set up with the stable path is current whichever version answers.
+    #[test]
+    fn the_doctor_calls_a_kit_with_the_stable_path_current_from_any_version() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let p = |s: &str| dir.path().join(s).to_string_lossy().into_owned();
+            let env = Env::new(
+                &[
+                    (stig::SYSTEM_RUNTIME_VAR, &p("r")),
+                    ("DRGNX_DATA_DIR", &p("d")),
+                    (stig::Xdg::State.var(), &p("s")),
+                    (stig::HOME_VAR, &p("h")),
+                ],
+                rustix::process::geteuid().as_raw(),
+            );
+            let stable = crate::update::links::layout_of(&env).stable();
+            let s = crate::agents_kit::setup::Setup {
+                kind: crate::agents_kit::setup::Kind::Zed,
+                scope: crate::agents_kit::setup::Scope::User,
+                home: p("h").into(),
+                bin: stable,
+                code: Vec::new(),
+            };
+            let plan = crate::agents_kit::setup::plan(b, &s).unwrap();
+            crate::agents_kit::setup::apply(b, &plan).unwrap();
+            let running_version = Path::new("/data/versions/abc-1/bin/ratatoskr");
+            let v = report(b, &env, running_version, None, &working());
+            let lines = v["agents"].to_string();
+            assert!(lines.contains("zed in your user files: current"), "{lines}");
         })
         .unwrap();
     }
