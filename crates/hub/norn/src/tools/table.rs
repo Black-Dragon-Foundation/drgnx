@@ -709,7 +709,7 @@ pub fn served_as(name: &str) -> String {
 }
 
 /// Whether tier A is at most tier B.
-fn at_most(a: ToolTier, b: ToolTier) -> bool {
+pub(crate) fn at_most(a: ToolTier, b: ToolTier) -> bool {
     let rank = |t: ToolTier| match t {
         ToolTier::Core => 0,
         ToolTier::Process => 1,

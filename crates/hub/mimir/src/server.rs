@@ -14,7 +14,7 @@ use runstav::jsonrpc::{
 };
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 
 use crate::jsonrpc_glue as glue;
 use crate::tool::{Tool, ToolResult, valid_name};
@@ -92,14 +92,28 @@ where
     serve_with(ctx, tools, None, info, r, w, limits).await
 }
 
-/// The tools a live server holds, as they change.
-type Live<Ctx> = watch::Receiver<Arc<[Box<dyn Tool<Ctx>>]>>;
+/// What a dynamic server asks, at each request, for the tools it serves: the tools are never stored by the server, so
+/// they are as fresh as the provider's own state (the owner of what a caller is served computes them from it).
+pub trait Provider<Ctx>: Send + Sync + 'static {
+    /// The tools the connection is served now.
+    fn tools(&self) -> Arc<[Box<dyn Tool<Ctx>>]>;
 
-/// [`serve`] and [`serve_live`]: TOOLS, changed as LIVE says when there is one.
+    /// A call the provider refuses whatever the tools are (an op the caller has no right to, a tool not listed yet):
+    /// the code and the text of a tool error. `None`: the tools decide.
+    fn refuse(&self, _name: &str, _args: &Value) -> Option<(&'static str, String)> {
+        None
+    }
+
+    /// Resolves when the state the tools come from changed (`true`), or when it never will again (`false`: its owner is
+    /// gone). Cancel-safe: the server drops it when a line comes.
+    fn changed(&self) -> crate::BoxFuture<'_, bool>;
+}
+
+/// [`serve`] and [`serve_dynamic`]: TOOLS, or the tools PROVIDER makes at each request.
 async fn serve_with<Ctx, R, W>(
     ctx: Arc<Ctx>,
     tools: Arc<[Box<dyn Tool<Ctx>>]>,
-    live: Option<Live<Ctx>>,
+    provider: Option<Arc<dyn Provider<Ctx>>>,
     info: ServerInfo,
     r: R,
     w: W,
@@ -111,10 +125,11 @@ where
     W: AsyncWrite + Unpin,
 {
     let mut conn = Conn::new(ctx, tools, info);
-    conn.live = live.is_some();
+    conn.live = provider.is_some();
+    conn.provider = provider;
     let (tx, rx) = mpsc::channel(QUEUE);
     let reader = read_lines(BufReader::new(r), tx, limits.max_in);
-    let worker = conn.work(rx, live, w, limits.max_out);
+    let worker = conn.work(rx, w, limits.max_out);
     tokio::pin!(reader);
     tokio::pin!(worker);
     let first = tokio::select! {
@@ -133,12 +148,13 @@ where
     }
 }
 
-/// [`serve`], with the tools TOOLS holds as they change: each change is served from the next line on, and the client is
-/// told (`notifications/tools/list_changed`) once it has been answered anything. An answer is never cut by a change:
-/// a call runs to its end on the tool it started with.
-pub async fn serve_live<Ctx, R, W>(
+/// [`serve`], with the tools PROVIDER makes at each request: a request is served the tools as they are then, and the
+/// client is told (`notifications/tools/list_changed`) once it has been answered anything and the list is another than
+/// it was told of: after a change PROVIDER announces, and after a call that changed it (`tools op=load`). An answer is
+/// never cut by a change: a call runs to its end on the tool it started with.
+pub async fn serve_dynamic<Ctx, R, W>(
     ctx: Arc<Ctx>,
-    tools: watch::Receiver<Arc<[Box<dyn Tool<Ctx>>]>>,
+    provider: Arc<dyn Provider<Ctx>>,
     info: ServerInfo,
     r: R,
     w: W,
@@ -149,8 +165,8 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let now = tools.borrow().clone();
-    serve_with(ctx, now, Some(tools), info, r, w, limits).await
+    let now = provider.tools();
+    serve_with(ctx, now, Some(provider), info, r, w, limits).await
 }
 
 enum First {
@@ -223,10 +239,14 @@ struct Conn<Ctx> {
     listing: Value,
     info: ServerInfo,
     legacy: bool,
-    /// The list can change ([`serve_live`]): `initialize` says so.
+    /// The list can change ([`serve_dynamic`]): `initialize` says so.
     live: bool,
     /// A request was answered: a change of the list is told from then on.
     greeted: bool,
+    /// Where the tools come from at each request ([`serve_dynamic`]); none: they are the ones given at the start.
+    provider: Option<Arc<dyn Provider<Ctx>>>,
+    /// The list the client last saw (`tools/list`'s answer or a notification's list).
+    told: Value,
 }
 
 impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
@@ -240,9 +260,27 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
             legacy: false,
             live: false,
             greeted: false,
+            provider: None,
+            told: Value::Null,
         };
         c.set_tools(tools);
+        c.tell();
         c
+    }
+
+    /// The tools as the provider makes them now; whether the list is another than the client was told of. No provider:
+    /// never.
+    fn refresh(&mut self) -> bool {
+        let Some(tools) = self.provider.as_ref().map(|p| p.tools()) else {
+            return false;
+        };
+        self.set_tools(tools);
+        self.listing != self.told
+    }
+
+    /// The client is told of the list as it is now (an answer to `tools/list`, or the notification).
+    fn tell(&mut self) {
+        self.told = self.listing.clone();
     }
 
     /// Serve TOOLS from now on.
@@ -272,36 +310,32 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
     }
 
     /// Answer every queued line in order, writing each answer before reading the next line.
-    /// A change of the list (LIVE) is taken between answers, never during one.
+    /// A change of the list is taken between answers, never during one: the provider says the state changed, or an answer
+    /// left the list another than the client was told of.
     async fn work<W: AsyncWrite + Unpin>(
         mut self,
         mut rx: mpsc::Receiver<Option<String>>,
-        mut live: Option<Live<Ctx>>,
         mut w: W,
         max_out: usize,
     ) -> Result<(), ErrorKind> {
+        let mut owned = self.provider.is_some();
         loop {
+            let provider = self.provider.clone();
             let line = tokio::select! {
+                biased;
+                changed = async { provider.as_ref().expect("guarded").changed().await }, if owned => {
+                    // the owner went (false): the list stays as it is
+                    owned = changed;
+                    if changed && self.refresh() && self.greeted {
+                        self.tell();
+                        Self::list_changed(&mut w).await?;
+                    }
+                    continue;
+                }
                 l = rx.recv() => match l {
                     Some(l) => l,
                     None => break,
                 },
-                changed = async { live.as_mut().expect("guarded").changed().await }, if live.is_some() => {
-                    match changed {
-                        Ok(()) => {
-                            let tools = live.as_mut().expect("guarded").borrow_and_update().clone();
-                            self.set_tools(tools);
-                            if self.greeted {
-                                let note = json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
-                                w.write_all(format!("{note}\n").as_bytes()).await.map_err(|e| e.kind())?;
-                                w.flush().await.map_err(|e| e.kind())?;
-                            }
-                        }
-                        // the list's owner went: the list stays as it is
-                        Err(_) => live = None,
-                    }
-                    continue;
-                }
             };
             let Some(answer) = self.answer(line).await else {
                 continue;
@@ -319,8 +353,21 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
             text.push('\n');
             w.write_all(text.as_bytes()).await.map_err(|e| e.kind())?;
             w.flush().await.map_err(|e| e.kind())?;
+            // a call may have changed what the caller is served (`tools op=load`): the client is told after the answer
+            if self.refresh() {
+                self.tell();
+                Self::list_changed(&mut w).await?;
+            }
         }
         Ok(())
+    }
+
+    async fn list_changed<W: AsyncWrite + Unpin>(w: &mut W) -> Result<(), ErrorKind> {
+        let note = json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+        w.write_all(format!("{note}\n").as_bytes())
+            .await
+            .map_err(|e| e.kind())?;
+        w.flush().await.map_err(|e| e.kind())
     }
 
     /// The answer to one line; `None` for a notification, or a result or error (this server sends no requests).
@@ -339,6 +386,8 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
                 Some(glue::error(id.as_ref(), &e))
             }
             Ok(Message::Request { id, method, params }) => {
+                // the tools as they are now (the provider's state may have changed since the last line)
+                self.refresh();
                 Some(match self.request(&method, params).await {
                     Ok(result) => glue::result(&id, result),
                     Err(e) => glue::error(Some(&id), &e),
@@ -371,7 +420,10 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
             "server/discover" => Ok(self.discover()),
             // an error, never silence: a client's discovery probe falls back only after an error or a timeout
             _ if !self.legacy => Err(ErrorObject::new(INVALID_REQUEST, "initialize first")),
-            "tools/list" => Ok(json!({"tools": self.listing})),
+            "tools/list" => {
+                self.tell();
+                Ok(json!({"tools": self.listing}))
+            }
             "tools/call" => self.call(params.as_ref()).await,
             _ => Err(method_not_found(method)),
         }
@@ -420,7 +472,10 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
         let mut result = match method {
             "server/discover" => self.discover(),
             "ping" => json!({}),
-            "tools/list" => json!({"tools": self.listing, "ttlMs": TTL_MS, "cacheScope": "public"}),
+            "tools/list" => {
+                self.tell();
+                json!({"tools": self.listing, "ttlMs": TTL_MS, "cacheScope": "public"})
+            }
             "tools/call" => self.call(params.as_ref()).await?,
             _ => return Err(method_not_found(method)),
         };
@@ -459,6 +514,14 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
             Some(a @ Value::Object(_)) => a.clone(),
             Some(_) => return Err(bad()),
         };
+        // a call the provider refuses, whatever the tool is: one text, one shape
+        if let Some((code, text)) = self.provider.as_ref().and_then(|p| p.refuse(name, &args)) {
+            return Ok(json!({
+                "content": [{"type": "text", "text": text}],
+                "isError": true,
+                "_meta": {(ERROR_META): {"code": code}},
+            }));
+        }
         let Some(&i) = self.by_name.get(name) else {
             return Err(ErrorObject::new(
                 INVALID_PARAMS,
@@ -711,8 +774,38 @@ mod tests {
         ctx.0.load(Ordering::SeqCst)
     }
 
+    /// A provider whose state is a switch: one tool when on, the four when off; `nope` is refused whatever the list.
+    #[derive(Default)]
+    struct Switch {
+        one: std::sync::atomic::AtomicBool,
+        said: tokio::sync::Notify,
+    }
+
+    impl Provider<Calls> for Switch {
+        fn tools(&self) -> Arc<[Box<dyn Tool<Calls>>]> {
+            if self.one.load(Ordering::SeqCst) {
+                let one: Vec<Box<dyn Tool<Calls>>> = vec![Box::new(Echo)];
+                Arc::from(one)
+            } else {
+                tools()
+            }
+        }
+
+        fn refuse(&self, name: &str, _: &Value) -> Option<(&'static str, String)> {
+            (name == "nope").then(|| ("not-served-now", "nope is not served now".to_owned()))
+        }
+
+        fn changed(&self) -> BoxFuture<'_, bool> {
+            Box::pin(async move {
+                self.said.notified().await;
+                true
+            })
+        }
+    }
+
     /// A live list: the server says it can change, tells the client when it does, and serves the new list (a tool
-    /// that left is unknown from then on).
+    /// that left is unknown from then on); a call the provider refuses is a tool error with its code, a tool the list
+    /// has not is an unknown tool.
     #[test]
     fn a_live_list_tells_the_client_when_it_changes() {
         saman::block_on_current(async {
@@ -720,12 +813,12 @@ mod tests {
             let (client, server) = tokio::io::duplex(1 << 16);
             let (sr, sw) = tokio::io::split(server);
             let (cr, mut cw) = tokio::io::split(client);
-            let (tx, rx) = watch::channel(tools());
+            let switch = Arc::new(Switch::default());
             let serving = saman::spawn(
                 "mimir-serve-live",
-                serve_live(
+                serve_dynamic(
                     Arc::new(Calls::default()),
-                    rx,
+                    switch.clone(),
                     ServerInfo::default(),
                     sr,
                     sw,
@@ -747,8 +840,8 @@ mod tests {
             );
             send(&mut cw, req(1, "tools/list", json!({}))).await;
             assert_eq!(next().await["result"]["tools"].as_array().unwrap().len(), 4);
-            let one: Vec<Box<dyn Tool<Calls>>> = vec![Box::new(Echo)];
-            tx.send(Arc::from(one)).unwrap();
+            switch.one.store(true, Ordering::SeqCst);
+            switch.said.notify_one();
             assert_eq!(
                 next().await,
                 json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
@@ -764,6 +857,10 @@ mod tests {
                     .contains("Unknown tool"),
                 "{a}"
             );
+            send(&mut cw, call(4, "nope", json!({}))).await;
+            let a = next().await;
+            assert_eq!(a["result"]["isError"], true, "{a}");
+            assert_eq!(a["result"]["_meta"][ERROR_META]["code"], "not-served-now");
             // a write half dropped leaves the duplex open (the read half holds it): end it as a client does
             cw.shutdown().await.unwrap();
             assert_eq!(serving.await.unwrap(), End::ClientClosed);

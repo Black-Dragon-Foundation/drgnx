@@ -177,6 +177,8 @@ pub(super) fn counts(old: &str, new: &str) -> (u32, u32, Vec<HunkRef>) {
 
 /// A conclusion's block from its MCP call's raw input.
 fn finding(tool: &str, input: Option<&Value>) -> Block {
+    // the call is `{op, args}` (the tool `work`): the conclusion's fields are its args
+    let input = input.and_then(|i| i.get("args")).or(input);
     let get = |k: &str| {
         input
             .and_then(|i| i.get(k))
@@ -372,7 +374,8 @@ impl Folder {
                 ),
             );
         }
-        if let Some(tool) = crate::work::conclusions::mcp_tool_of(title) {
+        if let Some(tool) = crate::work::conclusions::conclusion_tool(title, e.rest.get("rawInput"))
+        {
             return Some(self.push(i, finding(tool, e.rest.get("rawInput"))));
         }
         let ds = diffs(e);

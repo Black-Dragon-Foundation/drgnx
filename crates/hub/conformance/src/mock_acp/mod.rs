@@ -26,9 +26,9 @@
 //! | `ask:burst N JSON` | N `session/request_permission` requests for the tool call JSON, all sent before the first answer is read (Claude's parallel tool calls); says `burst: A/N allowed` |
 //! | `ask:announced JSON` | as `ask:tool`, after a pending `tool_call` of that shape (the request keeps its `kind`: Claude, Gemini) |
 //! | `ask:folded JSON` | as `ask:tool`, after a pending `tool_call` of that shape, and the request itself has no `kind` (Kimi Code, DeepSeek Harness) |
-//! | `call:TOOL JSON`, `call:TOOL!OP JSON` | calls the hub's MCP tool TOOL (its op OP, with JSON as `args`) through the first stdio server of `mcpServers`, after `tools op=load` for a rare tool; says `call: TEXT` (`work!decide` and `work!note` also show as a tool call named `mcp__drgnx__record_decision` and `mcp__drgnx__note_add`, so the hub can stamp the step) |
-//! | `callbg:TOOL JSON` | as `call:`, but the agent does not wait for the answer (a thread of the mock waits for it); says `call: started, not waited for`. The word of an agent that goes on while the hub holds its tool call (a `job_start` the hub answers late) |
-//! | `decide TEXT` | `call:record_decision {"text": TEXT}` |
+//! | `call:TOOL op=OP args=JSON`, `call:TOOL args=JSON`, `call:TOOL` | calls the hub's MCP tool TOOL in the text an agent sees (`runstav::call`'s grammar, the surface's own): a tool of ops gets `{op, args}`, a tool without an op gets JSON as its arguments. It goes through the first stdio server of `mcpServers`, after `tools op=load` for a rare tool; says `call: TEXT`, and shows as a tool step of `mcp__drgnx__TOOL` with `rawInput` as sent, so the hub can stamp the step. The mock has no table: the hub's surface resolves or refuses |
+//! | `callbg:TOOL …` | as `call:`, but the agent does not wait for the answer (a thread of the mock waits for it); says `call: started, not waited for`. The word of an agent that goes on while the hub holds its tool call (a `job_start` the hub answers late) |
+//! | `decide TEXT` | `call:record_decision args={"text": TEXT}` |
 //! | `commit MSG` | `git add -A && git commit -m MSG` in the cwd |
 //! | `sleep-loop` | asks permission (execute) to run `sleep 30; pgrep -f ratatoskr-mock-sleep-loop`, runs it when allowed |
 //! | `silent N` | N seconds with no output (a `session/cancel` ends the turn, `cancelled`) |
@@ -1405,12 +1405,7 @@ impl Agent {
                 }
             }
             "decide" => {
-                let r = self.mcp(
-                    b2,
-                    sid,
-                    "record_decision",
-                    &json!({"text": rest}).to_string(),
-                );
+                let r = self.mcp(b2, sid, "record_decision", json!({"text": rest}));
                 self.say(sid, turn, &format!("call: {r}"));
             }
             "commit" => {
@@ -1481,31 +1476,35 @@ impl Agent {
                 std::process::exit(3);
             }
             _ if head.starts_with("callbg:") => {
-                let tool = head[7..].to_owned();
-                let args = if rest.is_empty() { "{}" } else { rest }.to_owned();
+                let Some((tool, arguments, _)) = script_call(&format!("{} {rest}", &head[7..]))
+                else {
+                    self.say(sid, turn, &format!("call: not a call: {line}"));
+                    return false;
+                };
                 let spec = self.sessions[sid].mcp.first().cloned();
                 crate::go(move |b| {
-                    mcp_call(b, spec.as_ref(), &tool, &args);
+                    mcp_call(b, spec.as_ref(), &tool, arguments);
                 });
                 self.say(sid, turn, "call: started, not waited for");
             }
             _ if head.starts_with("call:") => {
-                let tool = &head[5..];
-                let r = self.mcp(b2, sid, tool, if rest.is_empty() { "{}" } else { rest });
-                // a call that records a conclusion is also a tool call of the turn, as the agents show it: the hub
-                // finds the step the conclusion was recorded in from it
-                let recorded = match tool {
-                    "work!decide" => Some("record_decision"),
-                    "work!note" => Some("note_add"),
-                    _ => None,
+                let Some((tool, arguments, folded)) =
+                    script_call(&format!("{} {rest}", &head[5..]))
+                else {
+                    self.say(sid, turn, &format!("call: not a call: {line}"));
+                    return false;
                 };
-                if let Some(recorded) = recorded {
+                let r = self.mcp(b2, sid, &tool, arguments.clone());
+                // a call of a tool of ops is also a tool step of the turn, as a real agent's shows it
+                // (`mcp__drgnx__TOOL` with its `rawInput` `{op, args}`): the hub finds the step a conclusion was
+                // recorded in from it. The mock knows no table; the hub's surface decides what the call is.
+                if folded {
                     self.tool(
                         sid,
                         turn,
                         "other",
-                        &format!("mcp__drgnx__{recorded}"),
-                        json!({}),
+                        &format!("mcp__drgnx__{tool}"),
+                        arguments,
                         &r,
                     );
                 }
@@ -1759,13 +1758,29 @@ impl Agent {
     }
 
     /// Call `tool` on the first stdio server of the session's `mcpServers`; its text, or why not.
-    fn mcp(&mut self, b: &saman::Blocking, sid: &str, tool: &str, args: &str) -> String {
-        mcp_call(b, self.sessions[sid].mcp.first(), tool, args)
+    fn mcp(&mut self, b: &saman::Blocking, sid: &str, tool: &str, arguments: Value) -> String {
+        mcp_call(b, self.sessions[sid].mcp.first(), tool, arguments)
     }
 }
 
-/// Call `tool` with ARGS (JSON text) on the stdio MCP server SPEC (an `mcpServers` entry); its text, or why not.
-fn mcp_call(b2: &saman::Blocking, spec: Option<&Value>, tool: &str, args: &str) -> String {
+/// The call a script line says, in the text an agent sees (`work op=decide args={…}`, `job_start args={…}`; the grammar is
+/// [`runstav::call`]'s, the surface's own): the tool and the `arguments` of the `tools/call` the hub gets. The mock has
+/// no table: a tool of ops takes `{op, args}`, a tool without an op takes the arguments as they are, and the hub's surface
+/// resolves or refuses the call. The third part says the text names an op. `None` when the text is no call.
+fn script_call(text: &str) -> Option<(String, Value, bool)> {
+    let call = runstav::call::parse(text)?;
+    let args: Value = call
+        .args
+        .map_or(Some(json!({})), |a| serde_json::from_str(a).ok())?;
+    let arguments = match call.op {
+        Some(op) => json!({"op": op, "args": args}),
+        None => args,
+    };
+    Some((call.tool.to_owned(), arguments, call.op.is_some()))
+}
+
+/// Call `tool` with `arguments` on the stdio MCP server SPEC (an `mcpServers` entry); its text, or why not.
+fn mcp_call(b2: &saman::Blocking, spec: Option<&Value>, tool: &str, arguments: Value) -> String {
     let Some(spec) = spec else {
         return "no mcpServers".into();
     };
@@ -1799,12 +1814,6 @@ fn mcp_call(b2: &saman::Blocking, spec: Option<&Value>, tool: &str, args: &str) 
             }
         }
     });
-    let args: Value = serde_json::from_str(args).unwrap_or(json!({}));
-    // the server's tools take `{op, args}`: `TOOL!OP` names the op of the tool TOOL
-    let (tool, arguments) = match tool.split_once('!') {
-        Some((t, op)) => (t, json!({"op": op, "args": args})),
-        None => (tool, args),
-    };
     // a server that did not read its requests answers nothing, which the wait below reports
     let mut requests = vec![
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -1930,4 +1939,41 @@ fn post(b: &saman::Blocking, url: &str, auth: &str, body: &str) -> u16 {
         .nth(1)
         .and_then(|c| c.parse().ok())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    // test-pattern: pure (A). A script line in, the call the hub gets out.
+    use super::*;
+
+    #[test]
+    fn a_script_line_in_the_call_text_reaches_the_hub_as_name_and_op_args() {
+        let (tool, arguments, folded) =
+            script_call("work op=decide args={\"kind\": \"build\", \"seen_version\": 0}").unwrap();
+        assert_eq!(tool, "work");
+        assert!(folded);
+        assert_eq!(
+            arguments,
+            json!({"op": "decide", "args": {"kind": "build", "seen_version": 0}})
+        );
+    }
+
+    #[test]
+    fn a_tool_without_an_op_gets_its_arguments_as_they_are() {
+        let (tool, arguments, folded) =
+            script_call("job_start args={\"argv\": [\"true\"]}").unwrap();
+        assert!(!folded);
+        assert_eq!(
+            (tool.as_str(), arguments),
+            ("job_start", json!({"argv": ["true"]}))
+        );
+        let (tool, arguments, _) = script_call("job_list").unwrap();
+        assert_eq!((tool.as_str(), arguments), ("job_list", json!({})));
+    }
+
+    #[test]
+    fn a_line_in_the_old_bang_form_is_no_call() {
+        assert!(script_call("work!decide {}").is_none());
+        assert!(script_call("work op=decide args=not json").is_none());
+    }
 }

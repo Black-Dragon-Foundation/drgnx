@@ -28,6 +28,7 @@ use crate::front::Front;
 use crate::hello::Session;
 use crate::peer;
 use mimir::{Limits, ServerInfo, Tool};
+use norn::tools::surface::{Caller, Loaded};
 use norn::tools::{Coord, Ctx, Identity, ToolTier};
 use runstav::methods::hub::McpStatus;
 use runstav::methods::mcp::{SessionAnswer, SessionParams};
@@ -88,7 +89,16 @@ impl Tool<Ctx> for AfterTool {
             let recorded = crate::recording::is_recording().then(|| args.clone());
             let note = |r: &mimir::ToolResult| {
                 if let (Some(args), Identity::Session { sid, .. }) = (&recorded, &ctx.1) {
-                    crate::recording::mcp(sid, self.0.name(), args, r);
+                    // recorded as the agent calls it (the tool and its `{op, args}`, the call the replayer's mock sends
+                    // as it is), not as the body
+                    let (called, arguments) = match norn::tools::table::row_of(self.0.name()) {
+                        Some(row) if !row.op.is_empty() && row.name != row.tool => (
+                            row.tool.to_owned(),
+                            serde_json::json!({"op": row.op, "args": args}),
+                        ),
+                        _ => (self.0.name().to_owned(), args.clone()),
+                    };
+                    crate::recording::mcp(sid, &called, &arguments, r);
                 }
             };
             let mut args = args;
@@ -143,59 +153,76 @@ impl Tool<Ctx> for AfterTool {
     }
 }
 
-/// RAW, the tools a connection may use as the hub changes them, as the connection lists them: folded into the few tools
-/// that take `{op, args}` ([`norn::tools::facade::fold`]), and folded again when RAW changes or when `tools op=load` lists
-/// a rare tool. The folded list is the receiver; the future keeps it current and never ends, so the caller races it with
-/// its serve (the client is told `tools/list_changed` by the serve).
-pub(crate) fn fold_live(
-    mut raw: tokio::sync::watch::Receiver<ToolList>,
-    tier: ToolTier,
-) -> (
-    tokio::sync::watch::Receiver<ToolList>,
-    impl std::future::Future<Output = std::convert::Infallible>,
-) {
-    let loader: Arc<norn::tools::facade::Loader> = Arc::default();
-    let fold = {
-        let loader = loader.clone();
-        move |list: &ToolList| norn::tools::facade::fold(list.clone(), tier, &loader)
-    };
-    let (tx, rx) = tokio::sync::watch::channel(fold(&raw.borrow()));
-    let refold = async move {
-        loop {
-            tokio::select! {
-                changed = raw.changed() => {
-                    if changed.is_err() {
-                        break;
-                    }
-                }
-                () = loader.changed() => {}
-            }
-            let list = fold(&raw.borrow_and_update());
-            tx.send_replace(list);
+/// What one connection of a coordination socket is served. Nothing is stored here but the two things that have one
+/// writer each: the caller's state (`state`, written by the session table or the bridge's seat, and announced on the
+/// channel itself) and the rare tools the connection loaded ([`Loaded`], written by `tools op=load`). The tools, the
+/// refusals and the notice that the list changed are computed from them at each request by the one owner of what a
+/// caller is served ([`norn::tools::surface`], rendered by [`norn::tools::facade`]).
+struct Offer {
+    state: tokio::sync::watch::Receiver<Caller>,
+    /// Waits for the state to change (one task at a time asks).
+    waiter: tokio::sync::Mutex<tokio::sync::watch::Receiver<Caller>>,
+    loaded: Arc<Loaded>,
+    /// A hub session: its tools run behind [`AfterTool`], and a hooked (Codex) one has `before_tool` too.
+    session: Option<Hooks>,
+}
+
+/// What a hub session's tools run behind.
+#[derive(Clone)]
+struct Hooks {
+    /// The hub's `before_tool` tool, for a session whose agent hooks it.
+    before_tool: Option<std::sync::Weak<Front>>,
+}
+
+impl Offer {
+    fn new(state: tokio::sync::watch::Receiver<Caller>, session: Option<Hooks>) -> Offer {
+        Offer {
+            waiter: tokio::sync::Mutex::new(state.clone()),
+            state,
+            loaded: Arc::default(),
+            session,
         }
-        // the hub dropped the raw list: the connection keeps the last one until its serve ends
-        std::future::pending::<std::convert::Infallible>().await
-    };
-    (rx, refold)
+    }
 }
 
-/// The [`Shape`] of a session's coordination socket: its list folded ([`fold_live`]).
-fn fold_shape(
-    raw: tokio::sync::watch::Receiver<ToolList>,
-) -> (
-    tokio::sync::watch::Receiver<ToolList>,
-    std::pin::Pin<Box<dyn std::future::Future<Output = std::convert::Infallible> + Send>>,
-) {
-    let (rx, keeper) = fold_live(raw, ToolTier::Full);
-    (rx, Box::pin(keeper))
-}
+impl mimir::Provider<Ctx> for Offer {
+    fn tools(&self) -> ToolList {
+        let caller = self.state.borrow().clone();
+        norn::tools::facade::list_for(&caller, &self.loaded, |bodies| match &self.session {
+            None => bodies,
+            Some(hooks) => {
+                let mut list: Vec<Box<dyn Tool<Ctx>>> = bodies
+                    .into_iter()
+                    .map(|t| Box::new(AfterTool(t)) as Box<dyn Tool<Ctx>>)
+                    .collect();
+                if let Some(front) = hooks.before_tool.clone() {
+                    list.push(Box::new(crate::agents::before_tool_tool::BeforeTool {
+                        front,
+                    }));
+                }
+                list
+            }
+        })
+    }
 
-/// LIST, each tool behind [`AfterTool`].
-fn after_each(list: Vec<Box<dyn Tool<Ctx>>>) -> ToolList {
-    list.into_iter()
-        .map(|t| Box::new(AfterTool(t)) as Box<dyn Tool<Ctx>>)
-        .collect::<Vec<_>>()
-        .into()
+    fn refuse(&self, name: &str, args: &serde_json::Value) -> Option<(&'static str, String)> {
+        let caller = self.state.borrow().clone();
+        norn::tools::facade::refusal_for(&caller, &self.loaded, name, args)
+    }
+
+    fn changed(&self) -> mimir::BoxFuture<'_, bool> {
+        // The wait runs on a copy of the waiter, so no lock is held across it; a change the wait saw is marked seen on
+        // the waiter itself after. A wait the server dropped (a line came) marks nothing, so the next wait ends at once
+        // and the server finds the list as it was: never a change lost.
+        Box::pin(async move {
+            let mut copy = self.waiter.lock().await.clone();
+            if copy.changed().await.is_err() {
+                return false;
+            }
+            self.waiter.lock().await.borrow_and_update();
+            true
+        })
+    }
 }
 
 /// A session as `runtime.db` keeps it.
@@ -301,15 +328,11 @@ struct Live {
     path: PathBuf,
     /// Ends its accept loop and its connections (and the gateway socket's).
     cancel: CancellationToken,
-    /// How many tools its `mcp.sock` serves.
-    tools: usize,
-    /// Its `mcp.sock`'s tools, as each connection serves them (a change is told to the connected agents).
-    tools_tx: tokio::sync::watch::Sender<ToolList>,
-    /// It has the debugger's tools: they came with the session or when its project began to debug, and stay until it
-    /// ends (an agent mid-investigation never loses them between two calls).
-    debug: bool,
-    /// It has the manager tools: they came with the session or when it was made a manager.
-    manager: bool,
+    /// What its `mcp.sock` serves, as plain data: the one place a session's role, tracker, debugger and manager state
+    /// live. Its writers are the open, [`Sessions::debug_seen`] (the debugger's tools come with the session or when its
+    /// project begins to debug, and stay until it ends: an agent mid-investigation never loses them between two calls)
+    /// and [`Sessions::manager_tools`]; each change is announced on the channel itself, to every connection.
+    caller: tokio::sync::watch::Sender<Caller>,
     /// Its `gateway.sock`, once a registration asked for it.
     gateway: Option<PathBuf>,
     /// Set once its `gateway.sock` is bound and served (never under the table's lock): one bind for a session; a second
@@ -324,12 +347,13 @@ struct Live {
     changed: Arc<AtomicBool>,
 }
 
-/// A live outside bridge the hub follows: where it works, and its list as each of its lines is served.
+/// A live outside bridge the hub follows: where it works, and what it is served (as plain data, announced on the channel
+/// when the debugger's tools come).
 struct OutsideLive {
     home: Option<PathBuf>,
     /// A bound `full` bridge without the debugger's tools: they come when its project begins to debug.
     awaits_debug: bool,
-    tx: tokio::sync::watch::Sender<ToolList>,
+    caller: tokio::sync::watch::Sender<Caller>,
 }
 
 /// The live outside bridges, by a number of their own.
@@ -352,29 +376,18 @@ impl Drop for OutsideSeat {
 pub struct Sessions {
     uid: u32,
     tools: Arc<Coord>,
-    /// Every tool: an unbound outside bridge's.
-    list: ToolList,
-    /// A bound outside bridge's, by its tier (core, process, full, full with the debugger's):
-    /// `norn::tools::outside_tools_at`.
-    outside_lists: [ToolList; 4],
-    /// The outside bridges connected now, each with its live list ([`Sessions::debug_seen`] adds to a `full` one).
+    /// The outside bridges connected now, each with its state ([`Sessions::debug_seen`] gives a `full` one the debugger).
     outside_live: OutsideTable,
     outside_next: std::sync::atomic::AtomicU64,
-    /// A session's, made when first served, by [`set_index`]: with or without the tracker tools, and the debugger's.
-    by_sets: [OnceLock<ToolList>; 4],
     store: OnceLock<Store>,
     live: Mutex<BTreeMap<String, Live>>,
     /// Sessions made managers (Task 25): their socket also serves the manager tools.
     managers: Mutex<BTreeSet<String>>,
-    /// A manager's list, without the debugger's tools and with them.
-    manager_list: [OnceLock<ToolList>; 2],
     /// Codex sessions whose hooks subscribe to a kind: their socket also serves `before_tool`, which Codex's managed
     /// hook calls ([`crate::agents::before_tool_tool`]).
     before_tool: Mutex<BTreeSet<String>>,
     /// Chats in a project: their socket also serves the pair tools (`read_file`, `edit_file`, `write_file`).
     project_chats: Mutex<BTreeSet<String>>,
-    /// A project chat's list, by [`set_index`].
-    pair_sets: [OnceLock<ToolList>; 4],
     /// Outside bridges connected now.
     outside: Arc<AtomicUsize>,
     /// The hub ends: every outside bridge's connection closes ([`Sessions::end_outside`]).
@@ -673,11 +686,6 @@ async fn rows(db: &urdr::Handle) -> urdr::Result<Vec<Row>> {
     .await
 }
 
-/// The index of SETS in a list cache: the tracker tools (1) and the debugger's (2).
-fn set_index(sets: norn::tools::ToolSets) -> usize {
-    usize::from(sets.tracker) + 2 * usize::from(sets.debug)
-}
-
 /// Whether a session in CWD works on ROOT's project: one is inside the other (a worktree of the project, or the
 /// project inside a session's folder).
 fn related(cwd: &Path, root: &Path) -> bool {
@@ -705,17 +713,9 @@ fn debug_wanted_at(b: &saman::Blocking, front: Option<&crate::front::Front>, cwd
 /// The tools a connection of a socket is served.
 type Tools<C> = Arc<[Box<dyn Tool<C>>]>;
 
-/// How a live socket shapes its list for one connection: the list as the hub changes it in, and out the list the
-/// connection is served and the future that keeps it current (see [`fold_live`]).
-type Shape<C> = Arc<
-    dyn Fn(
-            tokio::sync::watch::Receiver<Tools<C>>,
-        ) -> (
-            tokio::sync::watch::Receiver<Tools<C>>,
-            std::pin::Pin<Box<dyn std::future::Future<Output = std::convert::Infallible> + Send>>,
-        ) + Send
-        + Sync,
->;
+/// What a live socket serves a connection: a provider of its own, made when the connection comes, that makes the tools at
+/// each request from the caller's state ([`Offer`]).
+type Dynamic<C> = Arc<dyn Fn() -> Arc<dyn mimir::Provider<C>> + Send + Sync>;
 
 /// LIST as the tools of every connection of a socket (for [`accept`]).
 fn fixed<C: 'static>(
@@ -733,7 +733,7 @@ async fn accept<C, F, Fut>(
     cancel: CancellationToken,
     uid: u32,
     list: F,
-    live: Option<(tokio::sync::watch::Receiver<Tools<C>>, Shape<C>)>,
+    live: Option<Dynamic<C>>,
 ) where
     C: Send + Sync + 'static,
     F: Fn() -> Fut + Send + Sync + 'static,
@@ -793,22 +793,17 @@ async fn accept<C, F, Fut>(
             let (r, w) = stream.into_split();
             let served = async {
                 match live {
-                    // the session's list as it is now, and each change after it, told to the agent
-                    Some((rx, shape)) => {
-                        // folded into the few `{op, args}` tools, the rare ones listed after `tools op=load`
-                        let (rx, refold) = shape(rx);
-                        let serve = mimir::serve_live(
+                    // the tools as the caller's state makes them at each request; a change is told to the agent
+                    Some(make) => {
+                        mimir::serve_dynamic(
                             ctx,
-                            rx,
+                            make(),
                             ServerInfo::default(),
                             r,
                             w,
                             Limits::default(),
-                        );
-                        tokio::select! {
-                            never = refold => match never {},
-                            end = serve => end,
-                        }
+                        )
+                        .await
                     }
                     None => {
                         let tools = list().await;
@@ -830,31 +825,20 @@ async fn accept<C, F, Fut>(
 impl Sessions {
     /// No session yet, and none until [`Sessions::open_store`] gives it `runtime.db`. The sockets' accept loops are owned
     /// by TREE (the hub's stop tree).
-    pub fn new(
-        uid: u32,
-        tools: Arc<Coord>,
-        list: ToolList,
-        outside_lists: [ToolList; 4],
-        tree: &saman::tree::Tree,
-    ) -> Sessions {
+    pub fn new(uid: u32, tools: Arc<Coord>, tree: &saman::tree::Tree) -> Sessions {
         Sessions {
             uid,
             tools,
-            list,
-            outside_lists,
             outside_live: OutsideTable::default(),
             outside_next: std::sync::atomic::AtomicU64::new(0),
-            by_sets: Default::default(),
             store: OnceLock::new(),
             live: Mutex::new(BTreeMap::new()),
             outside: Arc::new(AtomicUsize::new(0)),
             outside_end: CancellationToken::new(),
             turns: saman::ordered::Ordered::new("sessions-turns"),
             managers: Mutex::new(BTreeSet::new()),
-            manager_list: Default::default(),
             before_tool: Mutex::new(BTreeSet::new()),
             project_chats: Mutex::new(BTreeSet::new()),
-            pair_sets: Default::default(),
             front: OnceLock::new(),
             sockets: crate::clock::Shots::new(tree, "session-sockets"),
             search_tools: OnceLock::new(),
@@ -1143,10 +1127,9 @@ impl Sessions {
         };
         stages.mark("bind");
         let debug = self.debug_wanted(row.cwd.as_deref()).await;
-        let list = self.list_for(&row, debug).await;
+        let caller = self.caller_for(&row, debug).await;
         stages.mark("tools");
-        self.listen(row, dir, path.clone(), listener, list, debug)
-            .await;
+        self.listen(row, dir, path.clone(), listener, caller).await;
         stages.mark("listen");
         Ok(SessionAnswer {
             sid,
@@ -1188,7 +1171,7 @@ impl Sessions {
         let rows: Vec<Row> = saman::lock(&self.live)
             .values()
             .filter(|l| {
-                !l.debug
+                !l.caller.borrow().debug
                     && l.row
                         .cwd
                         .as_deref()
@@ -1197,11 +1180,9 @@ impl Sessions {
             .map(|l| l.row.clone())
             .collect();
         for row in rows {
-            let list = self.list_for(&row, true).await;
-            if let Some(l) = saman::lock(&self.live).get_mut(&row.sid) {
-                l.debug = true;
-                l.tools = list.len();
-                l.tools_tx.send_replace(list);
+            let caller = self.caller_for(&row, true).await;
+            if let Some(l) = saman::lock(&self.live).get(&row.sid) {
+                l.caller.send_replace(caller);
                 tracing::info!(
                     sid = row.sid,
                     "the debugger's tools came to a running session"
@@ -1209,7 +1190,6 @@ impl Sessions {
             }
         }
         // a bound `full` outside bridge working there gets them too, told to its client the same way
-        let debugging = self.outside_lists[3].clone();
         for (n, l) in saman::lock(&self.outside_live).iter_mut() {
             let there = l
                 .home
@@ -1217,7 +1197,7 @@ impl Sessions {
                 .is_some_and(|h| roots.iter().any(|r| related(h, Path::new(r))));
             if l.awaits_debug && there {
                 l.awaits_debug = false;
-                l.tx.send_replace(debugging.clone());
+                l.caller.send_modify(|c| c.debug = true);
                 tracing::info!(bridge = n, "the debugger's tools came to an outside bridge");
             }
         }
@@ -1246,22 +1226,22 @@ impl Sessions {
         let (row, debug) = {
             let live = saman::lock(&self.live);
             match live.get(sid) {
-                Some(l) if marked && !l.manager => (l.row.clone(), l.debug),
+                Some(l) if marked && l.caller.borrow().role != norn::matrix::Role::Manager => {
+                    (l.row.clone(), l.caller.borrow().debug)
+                }
                 _ => return,
             }
         };
-        let list = self.list_for(&row, debug).await;
-        if let Some(l) = saman::lock(&self.live).get_mut(sid) {
-            l.manager = true;
-            l.tools = list.len();
-            l.tools_tx.send_replace(list);
+        let caller = self.caller_for(&row, debug).await;
+        if let Some(l) = saman::lock(&self.live).get(sid) {
+            l.caller.send_replace(caller);
             tracing::info!(sid, "the manager's tools came to a running session");
         }
     }
 
-    /// The tools ROW's socket serves (call 16): the tracker tools as its task says, else as its profile says, else on;
-    /// the debugger's when DEBUG.
-    async fn list_for(&self, row: &Row, debug: bool) -> ToolList {
+    /// What ROW's socket serves, as plain data (call 16): the tracker tools as its task says, else as its profile says,
+    /// else on; the debugger's when DEBUG; the role's own tools (a manager's, a chat in a project's pair tools).
+    async fn caller_for(&self, row: &Row, debug: bool) -> Caller {
         let task = match row.task_entity() {
             Some(id) => crate::graph::task_tools(&self.tools, id).await,
             None => None,
@@ -1271,10 +1251,7 @@ impl Sessions {
             ..crate::graph::tool_sets(task, row.tracker)
         };
         let manager = saman::lock(&self.managers).contains(&row.sid);
-        let hooked = saman::lock(&self.before_tool).contains(&row.sid);
         let chat = saman::lock(&self.project_chats).contains(&row.sid);
-        // one list per role (`norn::tools::session_tools`): a manager's tools, a chat in a project's pair tools (a hooked
-        // Codex chat keeps the pair tools its edits go through), and the work, memory and process slices for all
         let role = if manager {
             norn::matrix::Role::Manager
         } else if chat {
@@ -1282,45 +1259,34 @@ impl Sessions {
         } else {
             norn::matrix::Role::Worker
         };
-        if hooked && let Some(front) = self.front.get().cloned() {
-            let mut list: Vec<Box<dyn Tool<Ctx>>> = norn::tools::session_tools(sets, role)
-                .into_iter()
-                .map(|t| Box::new(AfterTool(t)) as Box<dyn Tool<Ctx>>)
-                .collect();
-            list.push(Box::new(crate::agents::before_tool_tool::BeforeTool {
-                front,
-            }));
-            return list.into();
-        }
-        if manager {
-            return self.manager_list[usize::from(debug)]
-                .get_or_init(|| after_each(norn::tools::session_tools(sets, role)))
-                .clone();
-        }
-        if chat {
-            return self.pair_sets[set_index(sets)]
-                .get_or_init(|| after_each(norn::tools::session_tools(sets, role)))
-                .clone();
-        }
-        self.by_sets[set_index(sets)]
-            .get_or_init(|| after_each(norn::tools::session_tools(sets, role)))
-            .clone()
+        Caller::hub(role, sets)
     }
 
-    /// Serve ROW's socket PATH (in DIR) from LISTENER, with the tools LIST.
+    /// Serve ROW's socket PATH (in DIR) from LISTENER, to what CALLER says it is served (its state, kept in the
+    /// table's [`Live`] from here on).
     async fn listen(
         &self,
         row: Row,
         dir: PathBuf,
         path: PathBuf,
         listener: UnixListener,
-        list: ToolList,
-        debug: bool,
+        caller: Caller,
     ) {
         let cancel = CancellationToken::new();
-        let tools = list.len();
-        let (tools_tx, tools_rx) = tokio::sync::watch::channel(list.clone());
+        let (caller_tx, caller_rx) = tokio::sync::watch::channel(caller);
         let ctx: Arc<Ctx> = Arc::new((self.tools.clone(), row.identity()));
+        // a Codex session whose hooks subscribe also has the hub's `before_tool`
+        let hooks = Hooks {
+            before_tool: saman::lock(&self.before_tool)
+                .contains(&row.sid)
+                .then(|| self.front.get().cloned())
+                .flatten(),
+        };
+        let offer: Dynamic<Ctx> = Arc::new(move || {
+            Arc::new(Offer::new(caller_rx.clone(), Some(hooks.clone())))
+                as Arc<dyn mimir::Provider<Ctx>>
+        });
+        let none: ToolList = Vec::<Box<dyn Tool<Ctx>>>::new().into();
         self.serve(
             module_path!(),
             accept(
@@ -1329,8 +1295,8 @@ impl Sessions {
                 ctx,
                 cancel.clone(),
                 self.uid,
-                fixed(list),
-                Some((tools_rx, Arc::new(fold_shape))),
+                fixed(none),
+                Some(offer),
             ),
         );
         let search = self.listen_search(&row, &dir, &cancel).await;
@@ -1346,14 +1312,11 @@ impl Sessions {
             row.sid.clone(),
             Live {
                 started_set: row.plugins.clone().unwrap_or_default(),
-                manager: saman::lock(&self.managers).contains(&row.sid),
                 row,
                 dir,
                 path,
                 cancel,
-                tools,
-                tools_tx,
-                debug,
+                caller: caller_tx,
                 gateway: None,
                 gateway_once: Arc::default(),
                 search,
@@ -1479,7 +1442,11 @@ impl Sessions {
                 )],
             );
         };
-        let mut up = vec![("drgnx".to_owned(), Some(l.tools))];
+        // the tools it lists now, as the one owner of what a caller is served says
+        let listed = norn::tools::surface::Surface::of(&l.caller.borrow())
+            .listed()
+            .len();
+        let mut up = vec![("drgnx".to_owned(), Some(listed))];
         if l.search.is_some() {
             up.push((
                 "drgnx-search".into(),
@@ -1714,8 +1681,8 @@ impl Sessions {
             match bound {
                 Ok((dir, path, listener)) => {
                     let debug = self.debug_wanted(row.cwd.as_deref()).await;
-                    let list = self.list_for(&row, debug).await;
-                    self.listen(row, dir, path, listener, list, debug).await
+                    let caller = self.caller_for(&row, debug).await;
+                    self.listen(row, dir, path, listener, caller).await
                 }
                 Err(e) => {
                     tracing::warn!(sid = row.sid, "cannot bind a session's mcp.sock again: {e}");
@@ -1775,16 +1742,17 @@ impl Sessions {
         let _bound = bound;
         let id = who.id().unwrap_or_default().to_owned();
         tracing::info!(identity = id, "an outside agent's bridge attached");
-        // a live list: the debugger's tools come to a `full` bridge when its project begins to debug
-        let (_seat, raw) = self.outside_watch(&who, tier).await;
+        // the bridge's state: the debugger's tools come to a `full` bridge when its project begins to debug
+        let (_seat, state) = self.outside_watch(&who, tier).await;
         crate::workbench::bridge_attached(self, &id).await;
-        // the client sees the folded list (`work`, `memory`, `code`, `tools`, …); `tools op=load` lists a rare tool, and
-        // the debugger's tools coming to the folder change the raw list: either way the list is folded again and told
-        let (folded, refold) = fold_live(raw, tier);
+        // the client sees the tools the owner of what a caller is served makes at each request (`work`, `memory`, `code`,
+        // `tools`, …); `tools op=load` lists a rare tool, and the debugger's tools coming to the folder change the state:
+        // either way the client is told the list changed
+        let offer: Arc<dyn mimir::Provider<Ctx>> = Arc::new(Offer::new(state, None));
         let ctx: Arc<Ctx> = Arc::new((self.tools.clone(), who));
-        let serve = mimir::serve_live(ctx, folded, ServerInfo::default(), r, w, Limits::default());
+        let serve =
+            mimir::serve_dynamic(ctx, offer, ServerInfo::default(), r, w, Limits::default());
         tokio::select! {
-            never = refold => match never {},
             end = serve => tracing::info!(identity = id, ?end, "an outside agent's bridge ended"),
             () = self.outside_end.cancelled() => {
                 tracing::info!(identity = id, "closed an outside agent's bridge: the hub ends");
@@ -1793,68 +1761,54 @@ impl Sessions {
         crate::workbench::bridge_ended(self, &id).await;
     }
 
-    /// The tools an outside bridge WHO is served: a bound one's (its role as read at `mcp/attach`) has the plan and
-    /// record tools; the hub reads the binding again at each of their calls.
-    #[cfg(test)]
-    pub(crate) fn outside_list_for(&self, b: &saman::Blocking, who: &Identity) -> ToolList {
-        self.outside_list_at(b, who, ToolTier::Process)
+    /// What an outside bridge WHO is served at TIER, as plain data: a bound one (its role as read at `mcp/attach`) has
+    /// the plan and record tools of its tier, the debugger's only where DEBUG (its folder's project has something to
+    /// debug, the hub sessions' rule; the user, 2026-12-05: option (c)); an unbound one has the core tools. The hub
+    /// reads the binding again at each call of a tool that writes.
+    fn outside_caller(who: &Identity, tier: ToolTier, debug: bool) -> Caller {
+        if who.outside_role().is_none() {
+            Caller::unbound()
+        } else {
+            Caller::bound(tier, debug)
+        }
     }
 
-    /// [`Sessions::outside_list_for`] at the tier the bridge asked for (`mcp-bridge --tier`). A `full` one has the
-    /// debugger's tools only where its folder's project has something to debug ([`Sessions::debug_wanted`], the hub
-    /// sessions' rule; the user, 2026-12-05: option (c)). The hub serves the live form, [`Sessions::outside_watch`].
+    /// [`Sessions::outside_caller`] for a bridge at TIER whose folder is looked at now (tests).
     #[cfg(test)]
-    pub(crate) fn outside_list_at(
+    pub(crate) fn outside_caller_at(
         &self,
         b: &saman::Blocking,
         who: &Identity,
         tier: ToolTier,
-    ) -> ToolList {
+    ) -> Caller {
         let front = self.front.get().and_then(std::sync::Weak::upgrade);
         let debug = tier == ToolTier::Full
             && who.outside_role().is_some()
             && who
                 .home()
                 .is_some_and(|home| debug_wanted_at(b, front.as_deref(), home));
-        self.outside_list_with(who, tier, debug)
+        Self::outside_caller(who, tier, debug)
     }
 
-    /// [`Sessions::outside_list_at`] with DEBUG: whether the bridge's folder has something to debug.
-    fn outside_list_with(&self, who: &Identity, tier: ToolTier, debug: bool) -> ToolList {
-        if who.outside_role().is_none() {
-            return self.list.clone();
-        }
-        let at = match tier {
-            ToolTier::Core => 0,
-            ToolTier::Process => 1,
-            ToolTier::Full if debug => 3,
-            ToolTier::Full => 2,
-        };
-        self.outside_lists[at].clone()
-    }
-
-    /// A live outside bridge's seat: the list WHO is served at TIER now, as a channel the hub changes when its project
+    /// A live outside bridge's seat: what WHO is served at TIER now, as a channel the hub changes when its project
     /// begins to debug ([`Sessions::debug_seen`]); the seat holds its place among the live bridges until it is dropped.
     pub(crate) async fn outside_watch(
         &self,
         who: &Identity,
         tier: ToolTier,
-    ) -> (OutsideSeat, tokio::sync::watch::Receiver<ToolList>) {
+    ) -> (OutsideSeat, tokio::sync::watch::Receiver<Caller>) {
         let debug = tier == ToolTier::Full
             && who.outside_role().is_some()
             && self.debug_wanted(who.home().and_then(Path::to_str)).await;
-        let now = self.outside_list_with(who, tier, debug);
-        let awaits_debug = who.outside_role().is_some()
-            && tier == ToolTier::Full
-            && !Arc::ptr_eq(&now, &self.outside_lists[3]);
-        let (tx, rx) = tokio::sync::watch::channel(now);
+        let awaits_debug = who.outside_role().is_some() && tier == ToolTier::Full && !debug;
+        let (tx, rx) = tokio::sync::watch::channel(Self::outside_caller(who, tier, debug));
         let n = self.outside_next.fetch_add(1, Ordering::Relaxed);
         saman::lock(&self.outside_live).insert(
             n,
             OutsideLive {
                 home: who.home().map(Path::to_path_buf),
                 awaits_debug,
-                tx,
+                caller: tx,
             },
         );
         let seat = OutsideSeat {

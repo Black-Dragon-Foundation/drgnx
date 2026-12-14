@@ -491,14 +491,20 @@ of the bridge's own kind wins over it, and no bridge has the kind `any` (`Identi
   outside agent's `ext:` id (`tools::plan::actor`). The hub side resolves it with `outside::who_for` (a session's columns,
   or an outside agent's binding read now with the caps) and `manager::gate_in`; `debug::agent::tool` and the
   record-conflict door (`records::tool_call`) take both. `norn::tools::session_tools(sets, role)` is the one list a hub
-  session is served (`Sessions::list_for` calls it); the unit test
+  session is served (`Sessions::caller_for` makes the caller it is served from); the unit test
   `a_session_list_is_the_outside_full_list_plus_the_hub_only_tools` keeps it equal to `tools_for_tier(Full)` plus
   `HUB_ONLY_TOOLS` and the role's own tools, so a new tool is placed on purpose. The full tier adds the debugger's six
   tools and the conflict tools (`OUTSIDE_FULL_TOOLS`). The debugger's six (`OUTSIDE_DEBUG_TOOLS`) follow the hub
   sessions' rule: a `full` bridge gets them only when `Sessions::debug_wanted` holds for its home folder
-  (`norn::tools::outside_tools_at(tier, debug)`). The bridge is served a live list (`mimir::serve_live`) and holds a
-  seat in `Sessions`' table of live bridges (`Sessions::outside_watch`); `Sessions::debug_seen` adds the six to a seat
-  whose folder begins to debug, and its client is told `tools/list_changed`. A tool is never taken back mid-connection.
+  (`norn::tools::outside_tools_at(tier, debug)`). What a caller is served has one owner, `norn::tools::surface`:
+  `Surface::of(&Caller)` is a pure function of the caller's state (kind, tier, role, tracker, debug, loaded rare tools)
+  and the table, computed at each request and never stored. `Surface::resolve` answers a call with its body or a
+  `Refusal` (one type, one text, one wire shape: a tool result with `isError`), `facade::render` makes the tool list
+  from it, and the read-only wire method `tools/surface` and the conformance matcher `$surface:NAME` read the same
+  function. The bridge is served through `mimir::serve_dynamic` and holds a seat in `Sessions`' table of live bridges
+  (`Sessions::outside_watch`), whose state is a `watch` channel of its `Caller`; `Sessions::debug_seen` gives a seat
+  whose folder begins to debug the debugger, and its client is told `tools/list_changed`. A tool is never taken back
+  mid-connection.
 - **The folder is checked** (`outside::folder_check`): the bridge process (the connection's peer pid) must work in
   the folder its hello named, both as truenames (symlinks resolved). The hub reads that process's working directory
   (`peer::cwd_of`: `/proc/PID/cwd` on Linux and Android, `proc_pidinfo(PROC_PIDVNODEPATHINFO)` on macOS). A mismatch
@@ -695,7 +701,7 @@ same guard: `norn::tools::tools_for(ToolSets { tracker })` lists 22 tools, or th
 `debug_hypothesis` and `debug_fix` are in the list of a session whose project debugs (`ToolSets { debug }`): its folder
 or one above has `.vscode/launch.json`, or the hub has a live debug session or a recorded run there. A project that
 starts debugging gives them to its running sessions at once (`Debug::on_state` → `Sessions::debug_seen`, which
-re-lists them through `mimir::serve_live`: the agent gets `notifications/tools/list_changed`); they stay until the
+changes the session's `Caller`, and its connections make the tools again through `mimir::serve_dynamic`: the agent gets `notifications/tools/list_changed`); they stay until the
 session ends, so an agent mid-investigation never loses one between two calls. They take no identity: the session's
 is passed to the hub's `Hub::debug`, which gates each call by the matrix's `debug.*` rows ([debugging.md](debugging.md#debugging-with-an-agent-spec-195)).
 

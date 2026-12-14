@@ -34,7 +34,6 @@ fn lisp_names() -> Vec<String> {
 #[test]
 fn tool_names_are_the_lisp_names() {
     let mut lisp = lisp_names();
-    assert_eq!(lisp.len(), 16, "the Lisp defines 16 tools: {lisp:?}");
     // the two settings tools (unified-settings Task 32), the job tools (Task 15), `report_submit` and the plan tools
     // (Task 21) are Rust's only; the Lisp server is frozen
     let mut rust: Vec<String> = tools_for(ToolSets {

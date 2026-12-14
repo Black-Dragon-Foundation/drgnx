@@ -89,8 +89,65 @@ pub struct AttachAnswer {
     pub identity: String,
 }
 
+/// What kind of caller a surface is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SurfaceKind {
+    /// A session the hub started.
+    Hub,
+    /// An outside agent the user bound to a project.
+    Bound,
+    /// An outside agent no one bound.
+    Unbound,
+}
+
+/// `tools/surface`'s params: a caller as plain data (what changes its tools, and nothing else).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceParams {
+    pub kind: SurfaceKind,
+    /// A bound caller's tier (`process` when left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<ToolTier>,
+    /// A hub session's role (`worker` when left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<super::matrix::Role>,
+    /// A hub session: the tracker tools are on (on when left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracker: Option<bool>,
+    /// The caller's project has something to debug.
+    #[serde(default)]
+    pub debug: bool,
+    /// The rare tools the caller loaded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loaded: Vec<String>,
+}
+
+/// One tool of a surface.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceTool {
+    pub name: String,
+    /// In the tool list now (a rare tool is served from the start and listed once loaded).
+    pub listed: bool,
+    /// The ops it has now.
+    pub ops: Vec<String>,
+}
+
+/// `tools/surface`'s answer: the tools the caller is served, in table order, and the tools it lists.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceAnswer {
+    pub tools: Vec<SurfaceTool>,
+}
+
 pub(crate) fn methods() -> Vec<Method> {
     vec![
+        method!(
+            "tools/surface", ToolsSurface(SurfaceParams) -> SurfaceAnswer,
+            classes: [User], writes: false,
+            doc: "what a caller is served, computed now from its kind, tier, role, sets and loaded tools: the one answer the tool list, the refusals, the hooks and the guide read",
+        ),
         method!(
             "mcp/session", McpSession(SessionParams) -> SessionAnswer,
             classes: [User], writes: false,

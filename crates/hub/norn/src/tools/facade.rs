@@ -1,63 +1,26 @@
-//! The few tools an agent lists: `work`, `memory` and the rare ones, each a facade over the tools of its ops, and `tools`,
+//! The few tools an agent lists: `work`, `memory` and the rare ones, each a facade over the bodies of its ops, and `tools`,
 //! which shows an op's arguments, lists the rare tools and loads one. An agent pays for a tool list in its context, so the
 //! hub lists a handful of tools that take `{op, args}` and keeps the schemas of the ops out of it.
 //!
-//! [`fold`] turns the list of tools a caller may use (the bodies of [`super::table::TOOL_TABLE`]) into that list:
+//! This file renders and dispatches; it decides nothing. [`render`] turns a [`Surface`] (what the caller is served,
+//! [`super::surface`]) and the bodies it runs into the list the caller sees:
 //!
-//! - a body whose row has an op is an op of its tool (`plan_write` is `work op=plan_write`); the facade of a tool holds
-//!   the bodies it has now, so a caller of a lower tier has fewer ops, and an op it lacks is refused with the op's name
-//!   and its tier ([`super::table::op_at`]);
-//! - the **rare** tools ([`RARE`]) are listed only after `tools op=load` named them: the call marks the tool in the
-//!   connection's [`Loader`], and the connection builds its list again and tells its client the list changed;
-//! - a body with no op (the hub-only tools) and `code` (which has its ops itself) stay as they are.
-//!
-//! Each op runs its own body with the arguments `args`, so the guard, the role check and the hooks of the body are the
-//! ones that were: a hub wraps the bodies before it folds them.
+//! - a tool of the surface that has ops of several bodies is a facade: an op runs its own body with the arguments
+//!   `args`, so the guard, the role check and the hooks of the body are the ones that were (a hub wraps the bodies first);
+//! - a tool that is its own body (`code`, the hub-only tools) stays what it is;
+//! - a rare tool is not in the list until `tools op=load` named it ([`super::surface::Loaded`], whose one writer is that
+//!   op); a call of one that is not listed, an op the caller's tier lacks and every other refusal are the surface's
+//!   ([`super::surface::Refusal`]).
 
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use super::table::{self, ToolRow};
-use super::{Ctx, ToolTier};
+use super::surface::{Caller, Loaded, RARE, Surface, TOOLS_OPS, ToolSpec, bodies_for, call_text};
+use super::{Ctx, table};
 
-/// The tools an agent lists only after it loads them.
-pub const RARE: [&str; 4] = ["queue", "lane", "debug", "conflict"];
-
-/// The ops of the tool `tools`.
-pub const TOOLS_OPS: [&str; 3] = ["help", "list", "load"];
-
-/// The list of the bodies a facade folds, shared by every facade of one fold.
+/// The list of the bodies a facade renders, shared by every facade of one list.
 pub type Bodies = Arc<[Box<dyn Tool<Ctx>>]>;
-
-/// The rare tools one connection loaded. `tools op=load` adds to it and wakes the connection, which folds its list again.
-#[derive(Default)]
-pub struct Loader {
-    loaded: Mutex<BTreeSet<String>>,
-    changed: tokio::sync::Notify,
-}
-
-impl Loader {
-    /// The rare tools loaded so far.
-    pub fn loaded(&self) -> BTreeSet<String> {
-        saman::lock(&self.loaded).clone()
-    }
-
-    /// TOOL is loaded now; whether it was new. The connection wakes when it was.
-    fn load(&self, tool: &str) -> bool {
-        let new = saman::lock(&self.loaded).insert(tool.to_owned());
-        if new {
-            self.changed.notify_one();
-        }
-        new
-    }
-
-    /// Wait until a tool is loaded.
-    pub async fn changed(&self) {
-        self.changed.notified().await;
-    }
-}
 
 /// A call's answer: TEXT.
 fn ok(text: impl Into<String>) -> ToolResult {
@@ -119,45 +82,46 @@ fn schema_of(ops: &[&str]) -> Value {
     })
 }
 
-/// One tool of ops: the bodies it runs, by op.
+/// The body NAME of BODIES.
+fn body_named<'a>(bodies: &'a Bodies, name: &str) -> Option<&'a dyn Tool<Ctx>> {
+    bodies.iter().find(|b| b.name() == name).map(|b| &**b)
+}
+
+/// One tool of ops: it runs the body of the op the surface resolves.
 struct Facade {
-    tool: &'static str,
-    tier: ToolTier,
+    tool: String,
+    ops: Vec<&'static str>,
+    surface: Arc<Surface>,
     bodies: Bodies,
-    /// The op and the index of its body in `bodies`, in table order.
-    ops: Vec<(&'static str, usize)>,
 }
 
 impl Facade {
-    /// The body of OP, or why there is none: the op's tier, or the ops there are.
+    /// The body of OP, or why there is none (the surface's refusal).
     fn body(&self, op: &str) -> Result<&dyn Tool<Ctx>, ArgsError> {
-        if let Some((_, i)) = self.ops.iter().find(|(o, _)| *o == op) {
-            return Ok(&*self.bodies[*i]);
-        }
-        let why = match table::op_at(self.tier, self.tool, op) {
-            // the op is the table's and the tier's, but this list has no body for it (the debugger of a folder with none)
-            Ok(_) => format!("{op} is not served to this caller now"),
-            Err(e) => e.to_string(),
-        };
-        Err(ArgsError {
+        let refuse = |message: String| ArgsError {
             path: "op".into(),
-            message: why,
-        })
+            message,
+        };
+        let resolved = self
+            .surface
+            .resolve(&self.tool, op)
+            .map_err(|e| refuse(e.to_string()))?;
+        body_named(&self.bodies, resolved.body)
+            .ok_or_else(|| refuse(format!("{} has no body", call_text(&self.tool, op))))
     }
 }
 
 impl Tool<Ctx> for Facade {
     fn name(&self) -> &str {
-        self.tool
+        &self.tool
     }
 
     fn description(&self) -> &str {
-        description_of(self.tool)
+        description_of(&self.tool)
     }
 
     fn input_schema(&self) -> Value {
-        let ops: Vec<&str> = self.ops.iter().map(|(o, _)| *o).collect();
-        schema_of(&ops)
+        schema_of(&self.ops)
     }
 
     /// An op may answer with structured content (its own shape): the server passes it only for a tool that has an
@@ -190,25 +154,12 @@ impl Tool<Ctx> for Facade {
 
 /// The tool `tools`: `help` (the arguments of an op), `list` (the rare tools) and `load` (list one of them).
 struct ToolsTool {
-    tier: ToolTier,
+    surface: Arc<Surface>,
     bodies: Bodies,
-    loader: Arc<Loader>,
+    loaded: Arc<Loaded>,
 }
 
 impl ToolsTool {
-    /// The rare tools these bodies have, each with its ops.
-    fn rare(&self) -> Vec<(&'static str, Vec<&'static str>)> {
-        RARE.iter()
-            .filter_map(|tool| {
-                let ops: Vec<&'static str> = ops_of(&self.bodies, tool)
-                    .into_iter()
-                    .map(|(o, _)| o)
-                    .collect();
-                (!ops.is_empty()).then_some((*tool, ops))
-            })
-            .collect()
-    }
-
     fn help(&self, args: &Value) -> ToolResult {
         let tool = args.get("tool").and_then(Value::as_str).unwrap_or_default();
         let op = args.get("op").and_then(Value::as_str).unwrap_or_default();
@@ -219,81 +170,55 @@ impl ToolsTool {
             ));
         }
         if tool == "code" {
-            return ok(
-                "code: op search, files, symbols, outline, map, usages, commits, commit, index, status, why, at, bases, searches; \
-                 args are the arguments of that question (a `query`, a `path`, a `name`; `worktree` names a worktree).",
-            );
+            let ops: Vec<&str> = self
+                .surface
+                .tool("code")
+                .map(|t| t.ops.iter().map(|o| o.op).collect())
+                .unwrap_or_default();
+            return ok(format!(
+                "code: op {}; args are the arguments of that question (a `query`, a `path`, a `name`; `worktree` names a worktree).",
+                ops.join(", ")
+            ));
         }
-        let Some(row) = table::op_row(tool, op) else {
-            let ops = ops_of(&self.bodies, tool);
-            return if ops.is_empty() {
-                ToolResult::Err(format!(
-                    "no tool {tool}: work, memory, code, tools, or a rare tool ({})",
-                    RARE.join(", ")
-                ))
-            } else {
-                let names: Vec<&str> = ops.iter().map(|(o, _)| *o).collect();
-                ToolResult::Err(format!(
-                    "{tool} has no op {op}; its ops are {}",
-                    names.join(", ")
-                ))
-            };
+        let resolved = match self.surface.resolve(tool, op) {
+            Ok(r) => r,
+            Err(e) => return ToolResult::Err(e.to_string()),
         };
-        match body_of(&self.bodies, row) {
+        match body_named(&self.bodies, resolved.body) {
             Some(body) => ok(format!(
-                "{} op={}: {}\nargs: {}",
-                row.tool,
-                row.op,
+                "{}: {}\nargs: {}",
+                call_text(tool, op),
                 body.description(),
                 body.input_schema()
             )),
-            None => ToolResult::Err(format!(
-                "{} is in the {} tier; this caller has the {} tier",
-                row.served_as(),
-                table::tier_word(row.tier),
-                table::tier_word(Some(self.tier))
-            )),
+            None => ToolResult::Err(format!("{} has no body", call_text(tool, op))),
         }
     }
 
+    /// The rare tools this caller is served, each with its ops.
     fn list(&self) -> ToolResult {
-        let rare = self.rare();
+        let rare: Vec<&ToolSpec> = RARE
+            .iter()
+            .filter_map(|t| self.surface.tool(t))
+            .filter(|t| !t.ops.is_empty())
+            .collect();
         if rare.is_empty() {
             return ok("no rare tool here");
         }
-        let loaded = self.loader.loaded();
         let lines: Vec<String> = rare
             .iter()
-            .map(|(tool, ops)| {
-                let state = if loaded.contains(*tool) {
+            .map(|t| {
+                let ops: Vec<&str> = t.ops.iter().map(|o| o.op).collect();
+                let state = if t.listed {
                     "listed"
                 } else {
                     "not listed: tools op=load"
                 };
-                format!("{tool}: {} ({state})", ops.join(", "))
+                format!("{}: {} ({state})", t.name, ops.join(", "))
             })
             .collect();
         ok(lines.join("\n"))
     }
-}
-
-/// The body of ROW in BODIES.
-fn body_of<'a>(bodies: &'a Bodies, row: &ToolRow) -> Option<&'a dyn Tool<Ctx>> {
-    bodies.iter().find(|b| b.name() == row.name).map(|b| &**b)
-}
-
-/// The ops of TOOL that BODIES have, with the index of each body, in table order.
-fn ops_of(bodies: &Bodies, tool: &str) -> Vec<(&'static str, usize)> {
-    table::TOOL_TABLE
-        .iter()
-        .filter(|r| r.tool == tool && !r.op.is_empty() && r.name != tool)
-        .filter_map(|r| {
-            bodies
-                .iter()
-                .position(|b| b.name() == r.name)
-                .map(|i| (r.op, i))
-        })
-        .collect()
 }
 
 impl Tool<Ctx> for ToolsTool {
@@ -346,13 +271,14 @@ impl Tool<Ctx> for ToolsTool {
                 "list" => self.list(),
                 _ => {
                     let tool = args["tool"].as_str().unwrap_or_default();
-                    let Some((_, ops)) = self.rare().into_iter().find(|(t, _)| *t == tool) else {
+                    let Some(spec) = self.surface.tool(tool).filter(|t| !t.ops.is_empty()) else {
                         return ToolResult::Err(format!(
                             "{tool} has no ops for this caller (its tier is {})",
-                            table::tier_word(Some(self.tier))
+                            table::tier_word(Some(self.surface_tier()))
                         ));
                     };
-                    let said = if self.loader.load(tool) {
+                    let ops: Vec<&str> = spec.ops.iter().map(|o| o.op).collect();
+                    let said = if self.loaded.add(tool) {
                         "is listed now (the tool list changed)"
                     } else {
                         "was listed already"
@@ -364,48 +290,76 @@ impl Tool<Ctx> for ToolsTool {
     }
 }
 
-/// BODIES (the tools a caller of TIER may use) as the list the caller sees: a facade for each tool of ops, the rare ones
-/// only when LOADER names them, the tools without an op as they are, and `tools`.
-pub fn fold(bodies: Bodies, tier: ToolTier, loader: &Arc<Loader>) -> Bodies {
-    let loaded = loader.loaded();
-    let mut out: Vec<Box<dyn Tool<Ctx>>> = Vec::new();
-    let mut done: Vec<&'static str> = Vec::new();
-    for (i, body) in bodies.iter().enumerate() {
-        let Some(row) = table::row_of(body.name()) else {
-            // not a table tool (the hub's `before_tool`): as it is
-            out.push(Box::new(Shared {
-                bodies: bodies.clone(),
-                at: i,
-            }));
-            continue;
-        };
-        if row.op.is_empty() || row.tool == row.name {
-            out.push(Box::new(Shared {
-                bodies: bodies.clone(),
-                at: i,
-            }));
-            continue;
-        }
-        if done.contains(&row.tool) || (RARE.contains(&row.tool) && !loaded.contains(row.tool)) {
-            continue;
-        }
-        done.push(row.tool);
-        out.push(Box::new(Facade {
-            tool: row.tool,
-            tier,
-            bodies: bodies.clone(),
-            ops: ops_of(&bodies, row.tool),
-        }));
+impl ToolsTool {
+    fn surface_tier(&self) -> super::ToolTier {
+        self.surface.tier()
     }
-    out.push(Box::new(ToolsTool {
-        tier,
-        bodies,
-        loader: loader.clone(),
-    }));
+}
+
+/// The list a caller sees: the tools of SURFACE that are listed, each rendered over BODIES (the bodies the caller may
+/// run, wrapped as the hub wraps them), and `tools`. The hub-only and unrowed tools stay what they are, and the bridge's
+/// own `hub` tool is not the hub's to render.
+pub fn render(surface: &Arc<Surface>, bodies: Bodies, loaded: &Arc<Loaded>) -> Bodies {
+    let mut out: Vec<Box<dyn Tool<Ctx>>> = Vec::new();
+    for spec in surface.listed() {
+        match spec.name.as_str() {
+            "tools" => out.push(Box::new(ToolsTool {
+                surface: surface.clone(),
+                bodies: bodies.clone(),
+                loaded: loaded.clone(),
+            })),
+            "hub" => {}
+            name if spec.ops.iter().all(|o| o.body == name) => {
+                // a tool that is its own body (`code`, a hub-only tool, the hub's `before_tool`)
+                if let Some(at) = bodies.iter().position(|b| b.name() == name) {
+                    out.push(Box::new(Shared {
+                        bodies: bodies.clone(),
+                        at,
+                    }));
+                }
+            }
+            name => out.push(Box::new(Facade {
+                tool: name.to_owned(),
+                ops: spec.ops.iter().map(|o| o.op).collect(),
+                surface: surface.clone(),
+                bodies: bodies.clone(),
+            })),
+        }
+    }
     out.into()
 }
 
-/// A body of the list as one tool of the folded list: it stays what it is.
+/// The list CALLER is served now with its tools LOADED: the bodies of its surface as WRAP makes them (a hub wraps each one
+/// in its hooks and adds its own), rendered. Made at each request from the caller's state; never stored.
+pub fn list_for(
+    caller: &Caller,
+    loaded: &Arc<Loaded>,
+    wrap: impl FnOnce(Vec<Box<dyn Tool<Ctx>>>) -> Vec<Box<dyn Tool<Ctx>>>,
+) -> Bodies {
+    let caller = caller.clone().with_loaded(loaded.now());
+    let bodies = wrap(bodies_for(&caller));
+    let names: Vec<String> = bodies.iter().map(|b| b.name().to_owned()).collect();
+    let surface = Arc::new(Surface::over(&caller, names.iter().map(String::as_str)));
+    render(&surface, bodies.into(), loaded)
+}
+
+/// The code and the text of the refusal of the call NAME with ARGS by CALLER (with its tools LOADED), when the surface
+/// refuses it: one place, one text, one wire shape. A call with no `op` goes on to the tool, which says what it lacks.
+pub fn refusal_for(
+    caller: &Caller,
+    loaded: &Loaded,
+    name: &str,
+    args: &Value,
+) -> Option<(&'static str, String)> {
+    let surface = Surface::of(&caller.clone().with_loaded(loaded.now()));
+    let op = args.get("op").and_then(Value::as_str).unwrap_or_default();
+    if op.is_empty() && surface.tool(name).is_some_and(|t| t.listed) {
+        return None;
+    }
+    surface.refuse(name, op).map(|e| (e.code(), e.to_string()))
+}
+
+/// A body of the list as one tool of the rendered list: it stays what it is.
 struct Shared {
     bodies: Bodies,
     at: usize,

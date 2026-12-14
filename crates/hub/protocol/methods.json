@@ -60519,6 +60519,167 @@
       "classes": [
         "user"
       ],
+      "doc": "what a caller is served, computed now from its kind, tier, role, sets and loaded tools: the one answer the tool list, the refusals, the hooks and the guide read",
+      "name": "tools/surface",
+      "params": {
+        "$defs": {
+          "Role": {
+            "description": "A session's role: what its matrix column is.",
+            "enum": [
+              "manager",
+              "worker",
+              "chat"
+            ],
+            "type": "string"
+          },
+          "SurfaceKind": {
+            "description": "What kind of caller a surface is asked for.",
+            "oneOf": [
+              {
+                "const": "hub",
+                "description": "A session the hub started.",
+                "type": "string"
+              },
+              {
+                "const": "bound",
+                "description": "An outside agent the user bound to a project.",
+                "type": "string"
+              },
+              {
+                "const": "unbound",
+                "description": "An outside agent no one bound.",
+                "type": "string"
+              }
+            ]
+          },
+          "ToolTier": {
+            "description": "How many of the outside tools a bridge serves (`mcp-bridge --tier`): the tool list's size is the agent's context.",
+            "oneOf": [
+              {
+                "const": "core",
+                "description": "The reads, the notes and the reports.",
+                "type": "string"
+              },
+              {
+                "const": "process",
+                "description": "Core and the process tools: the plans, the records, the loop, the queue, the memory and the research.",
+                "type": "string"
+              },
+              {
+                "const": "full",
+                "description": "Every tool the agent's role gets.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`tools/surface`'s params: a caller as plain data (what changes its tools, and nothing else).",
+        "properties": {
+          "debug": {
+            "default": false,
+            "description": "The caller's project has something to debug.",
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/$defs/SurfaceKind"
+          },
+          "loaded": {
+            "description": "The rare tools the caller loaded.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Role"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hub session's role (`worker` when left out)."
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ToolTier"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A bound caller's tier (`process` when left out)."
+          },
+          "tracker": {
+            "description": "A hub session: the tracker tools are on (on when left out).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "SurfaceParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "SurfaceTool": {
+            "additionalProperties": false,
+            "description": "One tool of a surface.",
+            "properties": {
+              "listed": {
+                "description": "In the tool list now (a rare tool is served from the start and listed once loaded).",
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              },
+              "ops": {
+                "description": "The ops it has now.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "listed",
+              "ops"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`tools/surface`'s answer: the tools the caller is served, in table order, and the tools it lists.",
+        "properties": {
+          "tools": {
+            "items": {
+              "$ref": "#/$defs/SurfaceTool"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tools"
+        ],
+        "title": "SurfaceAnswer",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "the editor applied a (view, class)'s patch of this version: an acknowledged view's next patch may go",
       "name": "view/ack",
       "params": {

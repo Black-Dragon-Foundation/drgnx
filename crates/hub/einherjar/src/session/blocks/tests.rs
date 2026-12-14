@@ -156,8 +156,8 @@ fn a_finding_carries_its_sources() {
             ]
         );
         let d = entry(
-            json!({"type": "tool", "id": "d", "title": "drgnx.record_decision",
-        "rawInput": {"subject": "three tries", "reason": "the server drops one in ten"}}),
+            json!({"type": "tool", "id": "d", "title": "drgnx.work",
+        "rawInput": {"op": "decide", "args": {"subject": "three tries", "reason": "the server drops one in ten"}}}),
         );
         assert_eq!(
             blocks(&[d], &Meta::default()),

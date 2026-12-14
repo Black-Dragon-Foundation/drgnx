@@ -23,7 +23,7 @@
 {"do": "file", "path": "$ROOT/rec/acp/1.jsonl", "contains": "\"dir\":\"in\""}
 {"do": "file", "path": "$ROOT/rec/acp/1.jsonl", "contains": "\"dir\":\"out\""}
 {"do": "file", "path": "$ROOT/rec/acp/1.jsonl", "contains": "\"dir\":\"mcp\"", "count": 1, "at_most": 1}
-{"do": "file", "path": "$ROOT/rec/acp/1.jsonl", "contains": "\"tool\":\"record_decision\"", "count": 1, "at_most": 1}
+{"do": "file", "path": "$ROOT/rec/acp/1.jsonl", "contains": "\"tool\":\"work!decide\"", "count": 1, "at_most": 1}
 {"do": "file", "path": "$ROOT/rec/acp/1.jsonl", "contains": "\"dir\":\"effect\"", "count": 2, "at_most": 2}
 {"do": "file", "path": "$ROOT/rec/manifest.json", "json": {"connections": [{"n": 1, "profile": "mock-claude", "opens_with": "session/new"}]}}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "ls $ROOT/rec/effects/*/files/hello.txt && ls $ROOT/rec/effects/*/commits.bundle && git -C $ROOT/work rev-parse HEAD > $ROOT/live-head && git -C $ROOT/work log --format=%s -1 | grep -qx smoke"], "expect_code": 0}

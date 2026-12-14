@@ -79,13 +79,13 @@ fn both_arrival_orders_stamp_the_same_step() {
         let acp = p.source(
             "acp a",
             vec![
-                began("a", 1, "mcp__drgnx__record_decision"),
+                began("a", 1, "record_decision"),
                 written("a", 1, 101),
                 began("a", 2, "Read"),
                 written("a", 2, 102),
-                began("a", 3, "mcp__drgnx__note_add"),
+                began("a", 3, "note_add"),
                 written("a", 3, 103),
-                began("a", 4, "mcp__drgnx__record_decision"),
+                began("a", 4, "record_decision"),
                 written("a", 4, 104),
                 turn_end("a"),
             ],
@@ -101,7 +101,7 @@ fn both_arrival_orders_stamp_the_same_step() {
         let acp_b = p.source(
             "acp b",
             vec![
-                began("b", 1, "drgnx.record_decision"),
+                began("b", 1, "record_decision"),
                 written("b", 1, 201),
                 turn_end("b"),
             ],
@@ -136,7 +136,7 @@ fn both_arrival_orders_stamp_the_same_step() {
 fn no_tool_step_is_step_unknown() {
     let mut c = StampCore::new();
     assert_eq!(c.step(call("a", "record_decision", "decision:1")), []);
-    assert_eq!(c.step(began("a", 1, "mcp__drgnx__note_add")), []);
+    assert_eq!(c.step(began("a", 1, "note_add")), []);
     assert_eq!(c.step(written("a", 1, 11)), []);
     assert_eq!(
         c.step(turn_end("a")),
@@ -145,15 +145,47 @@ fn no_tool_step_is_step_unknown() {
     );
     assert_eq!(c.step(turn_end("a")), []);
     // another tool's step is never a conclusion's
-    assert_eq!(c.step(began("a", 2, "mcp__other__record_decision")), []);
+    assert_eq!(c.step(began("a", 2, "Read")), []);
     assert_eq!(c.step(call("a", "record_decision", "decision:2")), []);
     assert_eq!(c.step(written("a", 2, 12)), []);
     assert_eq!(c.step(turn_end("a")), [stamp("decision:2", None)]);
+}
+
+/// A real agent records a conclusion with `work op=decide` or `work op=note`: the provider names the tool `work` and the
+/// call's `rawInput` says the op. The surface decides which op records one; the old tool names are no tools now.
+#[test]
+fn a_call_of_work_with_a_recording_op_is_a_conclusion_call() {
+    let raw = |op: &str| json!({"op": op, "args": {"title": "t"}});
+    for name in [
+        "mcp__drgnx__work",
+        "drgnx.work",
+        "work (drgnx MCP Server)",
+        "work",
+    ] {
+        assert_eq!(
+            conclusion_tool(name, Some(&raw("decide"))),
+            Some("record_decision"),
+            "{name}"
+        );
+        assert_eq!(
+            conclusion_tool(name, Some(&raw("note"))),
+            Some("note_add"),
+            "{name}"
+        );
+        assert_eq!(conclusion_tool(name, Some(&raw("status"))), None, "{name}");
+        assert_eq!(conclusion_tool(name, None), None, "{name}: no op");
+    }
     assert_eq!(
-        mcp_tool_of("record_decision (drgnx MCP Server)"),
-        Some("record_decision")
+        conclusion_tool("mcp__other__work", Some(&raw("decide"))),
+        None,
+        "another server's tool"
     );
-    assert_eq!(mcp_tool_of("Read"), None);
+    assert_eq!(
+        conclusion_tool("mcp__drgnx__note_add", Some(&json!({}))),
+        None,
+        "a tool the surface no longer has"
+    );
+    assert_eq!(conclusion_tool("Read", Some(&raw("decide"))), None);
 }
 
 fn step(id: i64, class: &str, d: Option<StepDetail>) -> StepWithDetail {

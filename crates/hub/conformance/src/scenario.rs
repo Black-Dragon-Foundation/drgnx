@@ -780,6 +780,35 @@ mod tests {
         .unwrap();
     }
 
+    /// No row counts a tool list: the answer of `tools/surface` decides what a caller is served, and a row that wants a
+    /// `tools/list` says `$surface:NAME`, or looks for a tool with `$contains`. An array of placeholders is a count.
+    #[test]
+    fn no_row_counts_the_tools_it_lists() {
+        saman::entry(|b| {
+            let dir =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/conformance");
+            let rows = load_dir(b, &dir).unwrap_or_else(|e| panic!("{e}"));
+            let mut counts = Vec::new();
+            for row in &rows {
+                for step in &row.steps {
+                    let Some(tools) = step
+                        .obj
+                        .get("json")
+                        .and_then(|j| j.pointer("/result/tools"))
+                        .and_then(Value::as_array)
+                    else {
+                        continue;
+                    };
+                    if !tools.is_empty() && tools.iter().all(|t| t == "$any") {
+                        counts.push(format!("{}:{}: {} tools", row.name, step.line, tools.len()));
+                    }
+                }
+            }
+            assert!(counts.is_empty(), "rows count a list: {counts:#?}");
+        })
+        .unwrap();
+    }
+
     #[test]
     fn unknown_verb_is_an_error_with_its_line() {
         let e = parse("{\"scenario\": \"t/x\"}\n{\"do\": \"start\"}\n{\"do\": \"frobnicate\"}\n")

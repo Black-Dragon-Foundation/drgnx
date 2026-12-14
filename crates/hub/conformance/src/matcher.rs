@@ -6,6 +6,8 @@
 //! must be missing), `"$capture:NAME"` (match anything and remember it), `"$NAME"` (equal to a value captured earlier) and `"$not:NAME"` (any
 //! value but the one captured as NAME);
 //! `"$NAME#1"` (a captured string followed by more text, such as a task id `JOB#1`) matches the capture and that text.
+//! `"$surface:NAME"` matches a `tools/list`'s `tools` against the answer of `tools/surface` captured as NAME: the tools
+//! the surface lists and, for each, its ops; a row never counts or names tools itself.
 //! `{"$text": "needle"}` (or a list of needles, each of which must be held) matches any value with a string inside it (at any depth) that holds `needle`: a patch's rows by
 //! what they say, whatever the ops around them are. JSON numbers of equal value match, however they are spelled
 //! (`0` and `0.0`).
@@ -212,6 +214,12 @@ fn special(here: &str, s: &str, actual: &Value, caps: &mut Captures) -> Result<(
                 caps.0.insert(name.to_string(), actual.clone());
                 return Ok(());
             }
+            if let Some(name) = s.strip_prefix("$surface:") {
+                return match caps.0.get(name) {
+                    Some(surface) => by_surface(here, surface, actual),
+                    None => Err(format!("{here}: {s}: nothing was captured as {name}")),
+                };
+            }
             if let Some(name) = s.strip_prefix("$not:") {
                 return match caps.0.get(name) {
                     Some(seen) if same(seen, actual) => Err(format!(
@@ -241,6 +249,68 @@ fn special(here: &str, s: &str, actual: &Value, caps: &mut Captures) -> Result<(
             }
         }
     }
+}
+
+/// `"$surface:NAME"`: ACTUAL is a `tools/list`'s `tools`, and NAME is the answer of `tools/surface` captured earlier
+/// (`{"tools": [{name, listed, ops}]}`, or its `tools`). The list holds exactly the tools the surface lists, and each
+/// facade offers exactly the ops the surface has for it. The surface is the one owner: a row never counts or names
+/// the tools itself.
+fn by_surface(here: &str, surface: &Value, actual: &Value) -> Result<(), String> {
+    let served = surface.get("tools").unwrap_or(surface);
+    let Some(served) = served.as_array() else {
+        return Err(format!(
+            "{here}: the captured surface has no tools ({})",
+            show(surface)
+        ));
+    };
+    let Some(listed) = actual.as_array() else {
+        return Err(format!(
+            "{here}: wanted a tool list, got {} ({})",
+            kind(actual),
+            show(actual)
+        ));
+    };
+    let mut want: Vec<&str> = served
+        .iter()
+        .filter(|t| t.get("listed").and_then(Value::as_bool) == Some(true))
+        .filter_map(|t| t.get("name").and_then(Value::as_str))
+        .collect();
+    let mut got: Vec<&str> = listed
+        .iter()
+        .filter_map(|t| t.get("name").and_then(Value::as_str))
+        .collect();
+    want.sort_unstable();
+    got.sort_unstable();
+    if want != got {
+        return Err(format!(
+            "{here}: the list has {got:?}, the surface lists {want:?}"
+        ));
+    }
+    for tool in listed {
+        let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
+        let Some(offered) = tool.pointer("/inputSchema/properties/op/enum") else {
+            continue;
+        };
+        let mut offered: Vec<&str> = offered
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let mut ops: Vec<&str> = served
+            .iter()
+            .find(|t| t.get("name").and_then(Value::as_str) == Some(name))
+            .and_then(|t| t.get("ops"))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        offered.sort_unstable();
+        ops.sort_unstable();
+        if offered != ops {
+            return Err(format!(
+                "{here}: {name} offers the ops {offered:?}, the surface has {ops:?}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `"$NAME#1"`: the string captured as NAME with the text after the name (`#1`) appended; none when NAME is not a
@@ -278,6 +348,32 @@ mod tests {
         assert!(matches(&json!("$not:job"), &json!("job-8"), &mut caps).is_ok());
         assert!(matches(&json!("$not:job"), &json!("job-7"), &mut caps).is_err());
         assert!(matches(&json!("$not:nope"), &json!("job-7"), &mut caps).is_err());
+    }
+
+    #[test]
+    fn a_surface_matches_the_list_it_names() {
+        let mut caps = Captures::default();
+        let surface = json!({"tools": [
+            {"name": "work", "listed": true, "ops": ["hello", "plan"]},
+            {"name": "queue", "listed": false, "ops": ["read"]},
+            {"name": "tools", "listed": true, "ops": ["help"]},
+        ]});
+        matches(&json!("$capture:s"), &surface, &mut caps).unwrap();
+        let facade = |name: &str, ops: &[&str]| json!({"name": name, "inputSchema": {"properties": {"op": {"enum": ops}}}});
+        let list = json!([
+            facade("work", &["plan", "hello"]),
+            facade("tools", &["help"])
+        ]);
+        assert!(matches(&json!("$surface:s"), &list, &mut caps).is_ok());
+        let extra = json!([
+            facade("work", &["hello", "plan"]),
+            facade("queue", &["read"]),
+            facade("tools", &["help"])
+        ]);
+        assert!(matches(&json!("$surface:s"), &extra, &mut caps).is_err());
+        let fewer_ops = json!([facade("work", &["hello"]), facade("tools", &["help"])]);
+        assert!(matches(&json!("$surface:s"), &fewer_ops, &mut caps).is_err());
+        assert!(matches(&json!("$surface:none"), &list, &mut caps).is_err());
     }
 
     fn ok(p: Value, a: Value) -> bool {

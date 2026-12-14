@@ -254,34 +254,41 @@ impl World {
         }
     }
 
-    /// The tools WHO's bridge is served at its default tier (one blocking hop: the list reads the project's files).
+    /// The bodies WHO's bridge is served at its default tier (one blocking hop: the state reads the project's files).
     async fn list_for(&self, who: &Identity) -> crate::sessions::ToolList {
-        let (f, who) = (self.f.clone(), who.clone());
-        crate::clock::blocking(move |b| f.mcp.outside_list_for(b, &who))
-            .await
-            .unwrap()
+        self.list_at(who, norn::tools::ToolTier::Process).await
     }
 
-    /// The tools WHO's bridge is served at TIER.
+    /// The bodies WHO's bridge is served at TIER: the ones its surface is made of.
     async fn list_at(
         &self,
         who: &Identity,
         tier: norn::tools::ToolTier,
     ) -> crate::sessions::ToolList {
+        let caller = self.caller_at(who, tier).await;
+        norn::tools::surface::bodies_for(&caller).into()
+    }
+
+    /// What WHO's bridge is served at TIER, as the owner of what a caller is served has it.
+    async fn caller_at(
+        &self,
+        who: &Identity,
+        tier: norn::tools::ToolTier,
+    ) -> norn::tools::surface::Caller {
         let (f, who) = (self.f.clone(), who.clone());
-        crate::clock::blocking(move |b| f.mcp.outside_list_at(b, &who, tier))
+        crate::clock::blocking(move |b| f.mcp.outside_caller_at(b, &who, tier))
             .await
             .unwrap()
     }
 
-    /// A live seat for WHO's bridge at TIER, and its list's channel.
+    /// A live seat for WHO's bridge at TIER, and its state's channel.
     async fn watch(
         &self,
         who: &Identity,
         tier: norn::tools::ToolTier,
     ) -> (
         crate::sessions::OutsideSeat,
-        tokio::sync::watch::Receiver<crate::sessions::ToolList>,
+        tokio::sync::watch::Receiver<norn::tools::surface::Caller>,
     ) {
         self.f.mcp.outside_watch(who, tier).await
     }
@@ -2386,20 +2393,24 @@ fn a_live_full_bridge_gets_the_debug_tools_when_its_project_begins_to_debug() {
             let a = w.attach(b, &w.root).await;
             let (_full_seat, full) = w.watch(&a.who, ToolTier::Full).await;
             let (_process_seat, process) = w.watch(&a.who, ToolTier::Process).await;
-            let before = tool_names(&full.borrow());
+            // what each bridge is served now: the bodies of its state (the owner makes them at each request)
+            let served = |rx: &tokio::sync::watch::Receiver<norn::tools::surface::Caller>| {
+                tool_names(&norn::tools::surface::bodies_for(&rx.borrow()))
+            };
+            let before = served(&full);
             assert!(!before.iter().any(|n| n == "debug_read"), "{before:?}");
-            let process_before = tool_names(&process.borrow());
+            let process_before = served(&process);
             w.f.mcp
                 .debug_seen(vec![w.root.to_string_lossy().into_owned()])
                 .await;
-            let after = tool_names(&full.borrow());
+            let after = served(&full);
             for n in OUTSIDE_DEBUG_TOOLS {
                 assert!(
                     after.iter().any(|b| b == n),
                     "{n} not added to the live bridge"
                 );
             }
-            assert_eq!(tool_names(&process.borrow()), process_before);
+            assert_eq!(served(&process), process_before);
             w.f.end_now().await;
         })
     })

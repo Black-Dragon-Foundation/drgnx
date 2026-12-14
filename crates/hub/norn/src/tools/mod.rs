@@ -38,6 +38,7 @@ pub mod report;
 pub mod reports;
 pub mod research;
 pub mod settings;
+pub mod surface;
 pub mod table;
 pub mod tracker;
 

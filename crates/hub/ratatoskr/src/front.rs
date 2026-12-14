@@ -72,8 +72,6 @@ pub struct Front {
     pub tools: Arc<norn::tools::Coord>,
     /// The tools' view of the hub; [`ToolHub::bind`] gives it the front once that is in its `Arc`.
     pub tool_hub: Arc<ToolHub>,
-    /// The coordination tools (`norn::tools::tools`).
-    pub tool_list: Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]>,
     /// The repositories whose refs the merge queue's watcher follows ([`stjorn::refs`]).
     pub ref_watches: stjorn::refs::RefWatches,
     /// The tools on the sessions' sockets and for outside bridges ([`crate::sessions`]).
@@ -216,20 +214,6 @@ impl Front {
         let gate = Gate::new(coord_db.clone());
         let budgets = crate::budget::Budgets::default();
         gate.attach_budgets(budgets.clone());
-        let tool_list: Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]> = norn::tools::tools().into();
-        // a bound outside agent's, one list per bridge tier (`mcp-bridge --tier`): `core`, `process`, `full`, and `full`
-        // with the debugger's tools (where its project has something to debug)
-        let outside_lists = [
-            (norn::tools::ToolTier::Core, false),
-            (norn::tools::ToolTier::Process, false),
-            (norn::tools::ToolTier::Full, false),
-            (norn::tools::ToolTier::Full, true),
-        ]
-        .map(
-            |(t, debug)| -> Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]> {
-                norn::tools::outside_tools_at(t, debug).into()
-            },
-        );
         // the one change bus: the store owners publish on it, the connections subscribe to it
         settings.publish_to(bus.clone());
         // what may change an answer is followed on it (`Signals::follow_answers`)
@@ -260,13 +244,7 @@ impl Front {
                 db: coord_db,
                 signals,
             },
-            mcp: crate::sessions::McpHandle::new(Sessions::new(
-                uid,
-                tools.clone(),
-                tool_list.clone(),
-                outside_lists,
-                &tree,
-            )),
+            mcp: crate::sessions::McpHandle::new(Sessions::new(uid, tools.clone(), &tree)),
             gate,
             settings,
             editors,
@@ -306,7 +284,6 @@ impl Front {
             browser_nevers: crate::browser::nevers::Nevers::default(),
             tools,
             tool_hub,
-            tool_list,
             ref_watches: stjorn::refs::RefWatches::default(),
             tree,
             ended: AtomicBool::new(false),
@@ -941,6 +918,8 @@ impl Front {
                 }
                 Err(e) => Err(e),
             },
+            // what a caller is served: computed now, from the one owner
+            Params::ToolsSurface(p) => Ok(json!(norn::tools::surface::answer(&p))),
             // the gateway's
             Params::Spend(p) => arm!(self.gate.spend(&caller, p).await.map(|r| json!(r))),
             Params::GatewayRegister(p) => {

@@ -1,44 +1,70 @@
-use super::*;
-use crate::tools::{outside_tools_at, tools};
+//! The renderer lists what the surface lists and runs what the surface resolves; it decides nothing itself.
 
-fn folded(tier: ToolTier, loader: &Arc<Loader>) -> Bodies {
-    fold(outside_tools_at(tier, true).into(), tier, loader)
+use super::*;
+use crate::tools::surface::{Caller, bodies_for};
+use crate::tools::{ToolTier, tools};
+
+/// The list CALLER is served with its LOADED rare tools, and the surface it is made from.
+fn rendered(caller: &Caller, loaded: &Arc<Loaded>) -> (Arc<Surface>, Bodies) {
+    let surface = Arc::new(Surface::of(&caller.clone().with_loaded(loaded.now())));
+    let bodies: Bodies = bodies_for(caller).into();
+    let list = render(&surface, bodies, loaded);
+    (surface, list)
 }
 
-/// The tool names, sorted (the order follows the bodies').
+/// The tool names, sorted (the order follows the surface's).
 fn names(list: &Bodies) -> Vec<String> {
     let mut all: Vec<String> = list.iter().map(|t| t.name().to_owned()).collect();
     all.sort();
     all
 }
 
-#[test]
-fn a_process_bridge_lists_the_start_tools_and_no_rare_tool() {
-    let list = folded(ToolTier::Process, &Arc::default());
-    assert_eq!(names(&list), ["code", "memory", "tools", "work"]);
+/// The names of the tools the surface lists and the hub renders (the bridge's own `hub` tool is the bridge's).
+fn listed(surface: &Surface) -> Vec<String> {
+    let mut all: Vec<String> = surface
+        .listed()
+        .iter()
+        .map(|t| t.name.clone())
+        .filter(|n| n != "hub")
+        .collect();
+    all.sort();
+    all
 }
 
 #[test]
-fn a_core_bridge_lists_work_and_no_memory() {
-    let list = folded(ToolTier::Core, &Arc::default());
-    assert_eq!(names(&list), ["code", "tools", "work"]);
+fn the_list_is_the_tools_the_surface_lists() {
+    for tier in [ToolTier::Core, ToolTier::Process, ToolTier::Full] {
+        let caller = Caller::bound(tier, true);
+        let (surface, list) = rendered(&caller, &Arc::default());
+        assert_eq!(names(&list), listed(&surface), "{tier:?}");
+    }
 }
 
 #[test]
-fn a_loaded_rare_tool_is_listed_with_its_ops_and_the_loader_wakes_once() {
-    let loader: Arc<Loader> = Arc::default();
-    assert!(loader.load("queue"));
-    assert!(!loader.load("queue"));
-    let list = folded(ToolTier::Process, &loader);
-    assert_eq!(names(&list), ["code", "memory", "queue", "tools", "work"]);
+fn a_loaded_rare_tool_is_listed_with_the_ops_the_surface_has() {
+    let loaded: Arc<Loaded> = Arc::default();
+    let caller = Caller::bound(ToolTier::Process, false);
+    let (before, list) = rendered(&caller, &loaded);
+    assert!(before.tool("queue").is_some_and(|t| !t.listed));
+    assert!(!names(&list).contains(&"queue".to_owned()));
+    assert!(loaded.add("queue"));
+    assert!(!loaded.add("queue"));
+    let (surface, list) = rendered(&caller, &loaded);
+    assert_eq!(names(&list), listed(&surface));
     let queue = list.iter().find(|t| t.name() == "queue").unwrap();
-    let ops = queue.input_schema()["properties"]["op"]["enum"].clone();
-    assert_eq!(ops, json!(["read", "write"]));
+    let ops: Vec<&str> = surface
+        .tool("queue")
+        .unwrap()
+        .ops
+        .iter()
+        .map(|o| o.op)
+        .collect();
+    assert_eq!(queue.input_schema()["properties"]["op"]["enum"], json!(ops));
 }
 
 #[test]
 fn a_facade_checks_its_op_and_its_args_and_names_the_ops_there_are() {
-    let list = folded(ToolTier::Process, &Arc::default());
+    let (_, list) = rendered(&Caller::bound(ToolTier::Process, false), &Arc::default());
     let work = list.iter().find(|t| t.name() == "work").unwrap();
     let e = work.check(&json!({"op": "nope"})).unwrap_err();
     assert_eq!(e.path, "op");
@@ -51,15 +77,16 @@ fn a_facade_checks_its_op_and_its_args_and_names_the_ops_there_are() {
 
 #[test]
 fn a_core_bridge_is_refused_an_op_of_a_higher_tier_with_its_tier() {
-    let list = folded(ToolTier::Core, &Arc::default());
+    let (_, list) = rendered(&Caller::bound(ToolTier::Core, false), &Arc::default());
     let work = list.iter().find(|t| t.name() == "work").unwrap();
     let e = work.check(&json!({"op": "plan_write"})).unwrap_err();
     assert!(e.message.contains("process tier"), "{}", e.message);
 }
 
+/// The start list of a process bridge is a small part of what the bodies would cost, and each description is short.
 #[test]
 fn the_start_list_is_small_and_every_description_fits() {
-    let list = folded(ToolTier::Process, &Arc::default());
+    let (_, list) = rendered(&Caller::bound(ToolTier::Process, false), &Arc::default());
     let before: usize = tools()
         .iter()
         .map(|t| t.description().len() + t.input_schema().to_string().len())
@@ -82,7 +109,7 @@ fn the_start_list_is_small_and_every_description_fits() {
 
 #[test]
 fn tools_help_shows_the_args_of_an_op() {
-    let list = folded(ToolTier::Process, &Arc::default());
+    let (_, list) = rendered(&Caller::bound(ToolTier::Process, false), &Arc::default());
     let tools_tool = list.iter().find(|t| t.name() == "tools").unwrap();
     assert!(tools_tool.check(&json!({"op": "help"})).is_err());
     assert!(

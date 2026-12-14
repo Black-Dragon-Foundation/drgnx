@@ -69,6 +69,10 @@ fn backticked(source: &str) -> impl Iterator<Item = &str> {
 
 #[test]
 fn each_skill_names_only_ops_the_process_tier_serves() {
+    let process = norn::tools::surface::Surface::of(&norn::tools::surface::Caller::bound(
+        norn::tools::ToolTier::Process,
+        false,
+    ));
     let all = PROCESS
         .iter()
         .map(|t| (t.name, t.source))
@@ -84,14 +88,10 @@ fn each_skill_names_only_ops_the_process_tier_serves() {
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                 .collect();
             // the ops of `tools` are its own (help, list, load)
-            if tool == "tools" {
-                assert!(
-                    norn::tools::facade::TOOLS_OPS.contains(&op.as_str()),
-                    "{name}: tools has no op {op}"
-                );
-                continue;
-            }
-            if let Err(e) = norn::tools::table::op_at(norn::tools::ToolTier::Process, tool, &op) {
+            // the surface of a process bridge says whether it serves the call; a rare tool not loaded yet is served
+            if let Err(e) = process.resolve(tool, &op)
+                && e.why != norn::tools::surface::Why::NotServedNow
+            {
                 panic!("{name} names `{part}`, the process tier does not serve it: {e}");
             }
         }

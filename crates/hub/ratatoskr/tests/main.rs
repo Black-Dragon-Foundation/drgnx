@@ -45,6 +45,7 @@ mod skills;
 mod stall_file;
 mod streams_real_path;
 mod support;
+mod surface_scan;
 mod update;
 mod wheel;
 
