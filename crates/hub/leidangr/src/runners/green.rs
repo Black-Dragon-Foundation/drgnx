@@ -44,14 +44,15 @@ pub fn gate_of(b: &saman::Blocking, src: &dyn Source) -> villa::Result<Vec<(Stri
 
 /// The gate's missing units from the job store's answers: `(stage, units without a fresh pass)`, in the gate's order. The
 /// store ([`super::job::Store::green`]) keys each stage's units and reads the passes; this only lists what it found.
-/// None: the store has no unit list for the stage at this tree.
+/// None: the store has no unit list for the stage at this tree (no gate run listed it), so the stage is missing whole
+/// (`(stage, "")`, the `MISSING stage` line) and `--run` submits it: a stage never recorded is never assumed green.
 pub fn missing_of(answers: Vec<(String, Option<Vec<String>>)>) -> Green {
     Green {
         missing: answers
             .into_iter()
             .flat_map(|(stage, units)| {
                 units
-                    .unwrap_or_default()
+                    .unwrap_or_else(|| vec![String::new()])
                     .into_iter()
                     .map(move |u| (stage.clone(), u))
             })
