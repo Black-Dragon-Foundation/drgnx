@@ -1,10 +1,12 @@
-//! Properties of the runner's reservations ([D] pure, proptest): random sequences of admissions, launches, ends, link
-//! loss, runner restarts and hub restarts, with the hub's frames in any order. The code is `forseti::resv`: the same
-//! `step`, `held_mib`, `sweep` and `RoomView` the runner and the hub use.
+//! Properties of the runner's reservations ([D] pure, proptest): random sequences of admissions, refusals, launches,
+//! ends, link loss, runner restarts and hub restarts, with the hub's frames in any order. The code is `forseti::resv`: the
+//! same `step`, `held_mib`, `sweep`, `RoomOut` and `RoomView` the runner and the hub use.
+
+use std::collections::BTreeMap;
 
 use forseti::resv::{
-    BadStep, Event, HeldRow, Phase, Release, Resv, RoomView, Version, epoch, held_mib,
-    room_changed, sweep,
+    BadStep, Event, HeldRow, Phase, Release, Resv, RoomOut, RoomView, Version, epoch, held_mib,
+    sweep,
 };
 use proptest::prelude::*;
 
@@ -13,6 +15,7 @@ const CAP: i64 = 10_000;
 #[derive(Clone, Debug)]
 enum Op {
     Admit(u64),
+    Refuse(u64),
     Launch(usize),
     Done(usize),
     End(usize, u8),
@@ -28,6 +31,7 @@ enum Op {
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         4 => (1u64..6_000).prop_map(Op::Admit),
+        2 => (6_000u64..12_000).prop_map(Op::Refuse),
         3 => (0usize..8).prop_map(Op::Launch),
         3 => (0usize..8).prop_map(Op::Done),
         2 => (0usize..8, 0u8..3).prop_map(|(i, w)| Op::End(i, w)),
@@ -41,10 +45,10 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-/// The runner (its reservations, its version) and the hub (its view, whether the hub's list of attempts was heard).
+/// The runner (its reservations, its room) and the hub (its view, whether the hub's list of attempts was heard).
 struct Sim {
     rs: Vec<Resv>,
-    version: Version,
+    out: RoomOut,
     last_epoch: u64,
     now: u64,
     next: u32,
@@ -52,6 +56,8 @@ struct Sim {
     hub: RoomView,
     named_seen: bool,
     hub_dropped: usize,
+    /// The jobs the runner refused: the need, and the version of the room that said so.
+    refused: BTreeMap<String, (u64, Version)>,
 }
 
 impl Sim {
@@ -59,7 +65,7 @@ impl Sim {
         let e = epoch(1_000, 0);
         Sim {
             rs: vec![],
-            version: Version::first(e),
+            out: RoomOut::new(e, 1),
             last_epoch: e,
             now: 1_000,
             next: 0,
@@ -67,6 +73,7 @@ impl Sim {
             hub: RoomView::default(),
             named_seen: true,
             hub_dropped: 0,
+            refused: BTreeMap::new(),
         }
     }
 
@@ -74,35 +81,20 @@ impl Sim {
         CAP - i64::try_from(held_mib(&self.rs)).unwrap()
     }
 
-    fn view(&self) -> RoomView {
-        RoomView {
-            version: self.version,
-            free_mib: self.free(),
-            stopped: false,
-            held: self
-                .rs
-                .iter()
-                .filter(|r| r.counts())
-                .map(|r| HeldRow {
-                    job: r.job.clone(),
-                    reserve_mib: r.reserve_mib,
-                })
-                .collect(),
-        }
+    fn held(&self) -> Vec<HeldRow> {
+        self.rs
+            .iter()
+            .filter(|r| r.counts())
+            .map(|r| HeldRow {
+                job: r.job.clone(),
+                reserve_mib: r.reserve_mib,
+            })
+            .collect()
     }
 
-    /// A change of what the runner holds: its room has a new version, and is sent when it changed.
+    /// A change of what the runner holds: the room is told when it changed.
     fn changed(&mut self) {
-        let v = self.view();
-        if room_changed(
-            self.sent.last().unwrap_or(&RoomView::default()),
-            v.free_mib,
-            v.stopped,
-            &v.held,
-            1,
-        ) {
-            self.version = self.version.next();
-            let v = self.view();
+        if let Some(v) = self.out.changed(self.free(), false, self.held()) {
             self.sent.push(v);
         }
     }
@@ -123,17 +115,24 @@ impl Sim {
                 // the runner admits only what fits what it holds: the one admitter
                 if i64::try_from(*need).unwrap() <= self.free() {
                     self.next += 1;
-                    self.rs.push(Resv::admitted(
-                        &format!("j{}", self.next),
-                        1,
-                        *need,
-                        *need,
-                        self.now,
-                    ));
+                    let job = format!("j{}", self.next);
+                    self.rs
+                        .push(Resv::admitted(&job, 1, *need, *need, self.now));
+                    self.out.admitted(&job);
                     self.changed();
                 }
                 if self.free() < 0 {
                     return Err(format!("held {} of {CAP}", held_mib(&self.rs)));
+                }
+            }
+            Op::Refuse(need) => {
+                // a job whose sizing needs more than is free is refused, and the room says so at once
+                if i64::try_from(*need).unwrap() > self.free() {
+                    self.next += 1;
+                    let job = format!("w{}", self.next);
+                    let room = self.out.refused(&job, *need, self.free());
+                    self.refused.insert(job, (*need, room.version));
+                    self.sent.push(room);
                 }
             }
             Op::Launch(i) => {
@@ -183,9 +182,10 @@ impl Sim {
                     return Err("the epoch did not grow".into());
                 }
                 self.last_epoch = e;
-                self.version = Version::first(e);
-                let v = self.view();
-                self.sent.push(v);
+                // a new life forgets what it refused
+                self.out = RoomOut::new(e, 1);
+                self.refused.clear();
+                self.changed();
             }
             Op::HubRestart => {
                 self.hub = RoomView::default();
@@ -245,7 +245,8 @@ impl Sim {
             .count()
     }
 
-    /// The hub takes a room frame; its version never goes back, and what it offers fits what it took.
+    /// The hub takes a room frame; its version never goes back, what it offers fits what it took, and a job the runner
+    /// refused is offered no more by its minimum once the hub has the room that said so, until a room has room for its need.
     fn take(&mut self, v: RoomView) -> Result<(), String> {
         let before = self.hub.version;
         self.hub.take(v);
@@ -257,13 +258,25 @@ impl Sim {
                 return Err("an offer above the last room".into());
             }
         }
+        for (job, (need, at)) in &self.refused {
+            if self.hub.version >= *at
+                && self.hub.version.epoch == at.epoch
+                && self.hub.offerable_job(job, 1)
+                && i64::try_from(*need).unwrap() > self.hub.free_mib
+            {
+                return Err(format!(
+                    "{job} offered above the need {need} it was refused for"
+                ));
+            }
+        }
         Ok(())
     }
 }
 
 // Whatever the sequence, the runner holds no more than it has, no phase goes back, a sweep run twice is the sweep once,
-// the hub never takes an older room (a runner that restarted has a later epoch), and a hello or a room never ends an
-// attempt; after the sequence everything that is left can be drained to Released.
+// the hub never takes an older room (a runner that restarted has a later epoch), a hello or a room never ends an
+// attempt, a hub that has not heard its list ends nothing, and a job the runner refused is offered no more by its minimum
+// than by the need the runner said; after the sequence everything that is left can be drained to Released.
 proptest! {
     #[test]
     fn the_reservations_stay_in_the_budget_and_reach_an_end(ops in proptest::collection::vec(op(), 1..60)) {

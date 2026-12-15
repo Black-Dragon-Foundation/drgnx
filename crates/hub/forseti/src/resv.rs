@@ -32,8 +32,8 @@ pub enum Phase {
     Admitted { at: u64 },
     /// Launched: it counts what it reserved beyond what it uses.
     Started { at: u64 },
-    /// Its job ended and its result is being read: it holds nothing any more.
-    Collecting { since: u64 },
+    /// Its job ended at SINCE and its result is being read; it had launched at LAUNCHED. It holds nothing any more.
+    Collecting { since: u64, launched: u64 },
     /// Over.
     Released { why: Release },
 }
@@ -95,6 +95,21 @@ impl Resv {
         }
     }
 
+    /// A reservation as a record states it: admitted at ADMITTED, and launched at STARTED if it has.
+    pub fn restored(
+        job: &str,
+        attempt: u32,
+        reserve_mib: u64,
+        admitted: u64,
+        started: Option<u64>,
+    ) -> Resv {
+        let mut r = Resv::admitted(job, attempt, reserve_mib, reserve_mib, admitted);
+        if let Some(at) = started {
+            r.phase = Phase::Started { at };
+        }
+        r
+    }
+
     /// The one change of the phase.
     ///
     /// # Errors
@@ -102,7 +117,10 @@ impl Resv {
     pub fn step(&mut self, event: Event) -> Result<(), BadStep> {
         let next = match (self.phase, event) {
             (Phase::Admitted { .. }, Event::Launch { at }) => Phase::Started { at },
-            (Phase::Started { .. }, Event::Ended { at }) => Phase::Collecting { since: at },
+            (Phase::Started { at: launched }, Event::Ended { at }) => Phase::Collecting {
+                since: at,
+                launched,
+            },
             (
                 Phase::Admitted { .. } | Phase::Started { .. } | Phase::Collecting { .. },
                 Event::Release(why),
@@ -132,7 +150,8 @@ impl Resv {
     pub fn started(&self) -> Option<u64> {
         match self.phase {
             Phase::Started { at } => Some(at),
-            Phase::Collecting { .. } | Phase::Released { .. } | Phase::Admitted { .. } => None,
+            Phase::Collecting { launched, .. } => Some(launched),
+            Phase::Released { .. } | Phase::Admitted { .. } => None,
         }
     }
 
@@ -140,7 +159,7 @@ impl Resv {
     pub fn since(&self) -> u64 {
         match self.phase {
             Phase::Admitted { at } | Phase::Started { at } => at,
-            Phase::Collecting { since } => since,
+            Phase::Collecting { since, .. } => since,
             Phase::Released { .. } => 0,
         }
     }
@@ -216,6 +235,15 @@ pub struct HeldRow {
     pub reserve_mib: u64,
 }
 
+/// One job the runner refused for room: what it needs there by the runner's own sizing, which the hub cannot see.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitRow {
+    /// The job.
+    pub job: String,
+    /// What it needs there, MiB.
+    pub need_mib: u64,
+}
+
 /// The hub's view of a runner's room: the last `room` it took. It is replaced whole, never changed by a delta.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomView {
@@ -227,6 +255,8 @@ pub struct RoomView {
     pub stopped: bool,
     /// What the runner holds, by job.
     pub held: Vec<HeldRow>,
+    /// The jobs it refused for room, with what each needs there; a job leaves the list when its need fits.
+    pub waits: Vec<WaitRow>,
 }
 
 impl RoomView {
@@ -245,6 +275,17 @@ impl RoomView {
         !self.stopped && i64::try_from(need_mib).is_ok_and(|n| n <= self.free_mib)
     }
 
+    /// Whether JOB, which needs at least MIN_MIB, may be offered here: what the runner said it needs, if it refused it,
+    /// counts when it is more.
+    pub fn offerable_job(&self, job: &str, min_mib: u64) -> bool {
+        let said = self
+            .waits
+            .iter()
+            .find(|w| w.job == job)
+            .map_or(0, |w| w.need_mib);
+        self.offerable(min_mib.max(said))
+    }
+
     /// What JOB holds by this view, MiB, if the runner says it holds anything for it.
     pub fn held_by(&self, job: &str) -> Option<u64> {
         self.held
@@ -254,19 +295,92 @@ impl RoomView {
     }
 }
 
-/// Whether the runner's room changed: its free memory moved by at least STEP_MIB, its stop changed, or the set of what
-/// it holds changed (a job or a figure). The runner sends a `room` frame when this is true.
-pub fn room_changed(
-    last: &RoomView,
-    free_mib: i64,
-    stopped: bool,
-    held: &[HeldRow],
+/// What a runner says of its room (the pure core of its `room` frames): the version, the last room sent, and the jobs
+/// it refused. The shell reads the machine; this decides what is a change and what version it has.
+#[derive(Clone, Debug)]
+pub struct RoomOut {
+    last: RoomView,
     step_mib: u64,
-) -> bool {
-    let step = i64::try_from(step_mib).unwrap_or(i64::MAX);
-    (free_mib - last.free_mib).abs() >= step.max(1)
-        || stopped != last.stopped
-        || held != last.held.as_slice()
+}
+
+impl RoomOut {
+    /// A runner that started with epoch EPOCH; a change is a move of free memory of STEP_MIB or more.
+    pub fn new(epoch: u64, step_mib: u64) -> RoomOut {
+        RoomOut {
+            last: RoomView {
+                version: Version::first(epoch),
+                ..RoomView::default()
+            },
+            step_mib,
+        }
+    }
+
+    /// The room as the machine read says it (FREE_MIB, STOPPED, HELD): the new room when it changed since the last one
+    /// sent (a step of free memory, the stop, what is held, or a refused job whose need now fits), else none.
+    pub fn changed(
+        &mut self,
+        free_mib: i64,
+        stopped: bool,
+        held: Vec<HeldRow>,
+    ) -> Option<RoomView> {
+        let waits: Vec<WaitRow> = self
+            .last
+            .waits
+            .iter()
+            .filter(|w| i64::try_from(w.need_mib).is_ok_and(|n| n > free_mib))
+            .cloned()
+            .collect();
+        let step = i64::try_from(self.step_mib).unwrap_or(i64::MAX).max(1);
+        let moved = (free_mib - self.last.free_mib).abs() >= step
+            || stopped != self.last.stopped
+            || held != self.last.held
+            || waits != self.last.waits;
+        if !moved && self.last.version.counter > 0 {
+            return None;
+        }
+        self.last = RoomView {
+            version: self.last.version.next(),
+            free_mib,
+            stopped,
+            held,
+            waits,
+        };
+        Some(self.last.clone())
+    }
+
+    /// An offer of JOB, which needs NEED_MIB, was refused for room: the admission's own count under its lock was
+    /// FREE_MIB. The room says so at once, with a newer version and the need: the hub offers no job that needs more than
+    /// that until a later room says there is more.
+    pub fn refused(&mut self, job: &str, need_mib: u64, free_mib: i64) -> RoomView {
+        let mut waits: Vec<WaitRow> = self
+            .last
+            .waits
+            .iter()
+            .filter(|w| w.job != job)
+            .cloned()
+            .collect();
+        waits.push(WaitRow {
+            job: job.to_string(),
+            need_mib,
+        });
+        self.last = RoomView {
+            version: self.last.version.next(),
+            free_mib,
+            waits,
+            ..self.last.clone()
+        };
+        self.last.clone()
+    }
+
+    /// JOB is admitted: it is no refused job any more.
+    pub fn admitted(&mut self, job: &str) {
+        self.last.waits.retain(|w| w.job != job);
+    }
+
+    /// The version of the last room.
+    pub fn version(&self) -> Version {
+        self.last.version
+    }
 }
 
 #[cfg(test)]
@@ -308,7 +422,10 @@ mod tests {
         let rs = [
             at(Phase::Admitted { at: 1 }),
             at(Phase::Started { at: 1 }),
-            at(Phase::Collecting { since: 1 }),
+            at(Phase::Collecting {
+                since: 1,
+                launched: 0,
+            }),
             at(Phase::Released {
                 why: Release::Finished,
             }),
@@ -323,7 +440,10 @@ mod tests {
         let mut rs = vec![
             at(Phase::Admitted { at: 1 }),
             at(Phase::Started { at: 1 }),
-            at(Phase::Collecting { since: 2 }),
+            at(Phase::Collecting {
+                since: 2,
+                launched: 0,
+            }),
         ];
         rs[1].job = "alive".into();
         let alive = |r: &Resv| r.job == "alive";
@@ -335,7 +455,13 @@ mod tests {
             }
         );
         assert_eq!(rs[1].phase, Phase::Started { at: 1 });
-        assert_eq!(rs[2].phase, Phase::Collecting { since: 2 });
+        assert_eq!(
+            rs[2].phase,
+            Phase::Collecting {
+                since: 2,
+                launched: 0
+            }
+        );
         let once = rs.clone();
         assert!(sweep(&mut rs, &alive).is_empty());
         assert_eq!(rs, once);
@@ -394,20 +520,61 @@ mod tests {
         assert!(!v.offerable(0), "a room below zero fits nothing");
     }
 
-    // [D] pure: a change is a step of free memory, the stop, or the held set
+    // [D] pure: the first read says a room, a read inside the step says nothing, a step or the stop or a held job says
+    // one more, each with a newer version
     #[test]
-    fn the_room_changed_by_a_step_the_stop_or_the_held_set() {
-        let last = RoomView {
-            free_mib: 1000,
-            ..RoomView::default()
-        };
-        assert!(!room_changed(&last, 1010, false, &[], 64));
-        assert!(room_changed(&last, 1064, false, &[], 64));
-        assert!(room_changed(&last, 1000, true, &[], 64));
-        let held = [HeldRow {
+    fn a_room_is_sent_on_a_change_with_a_newer_version() {
+        let mut o = RoomOut::new(7, 64);
+        let first = o.changed(1000, false, vec![]).unwrap();
+        assert_eq!(
+            first.version,
+            Version {
+                epoch: 7,
+                counter: 1
+            }
+        );
+        assert!(o.changed(1010, false, vec![]).is_none(), "inside the step");
+        let more = o.changed(1070, false, vec![]).unwrap();
+        assert!(more.version > first.version);
+        assert!(
+            o.changed(1070, true, vec![]).is_some(),
+            "the stop is a change"
+        );
+        let held = vec![HeldRow {
             job: "a".into(),
-            reserve_mib: 1,
+            reserve_mib: 5,
         }];
-        assert!(room_changed(&last, 1000, false, &held, 64));
+        let last = o.changed(1070, true, held.clone()).unwrap();
+        assert_eq!(last.held, held);
+        assert_eq!(o.version(), last.version);
+    }
+
+    // [D] pure: a job the runner refused for room is offerable by what the runner said it needs, not by the job's
+    // minimum, until a room has room for that need; then it leaves the list
+    #[test]
+    fn a_refused_job_is_offerable_by_the_need_the_runner_said() {
+        let mut o = RoomOut::new(1, 64);
+        o.changed(22_468, false, vec![]).unwrap();
+        // the job's minimum is 64, the runner sized it at 22,528: refused at 22,468 free
+        let refused = o.refused("x1", 22_528, 22_468);
+        assert!(!refused.offerable_job("x1", 64), "not by its minimum");
+        assert!(refused.offerable_job("x2", 64), "another job is");
+        // the room grows, but not enough: still refused, the list stays
+        assert!(o.changed(22_500, false, vec![]).is_none());
+        // enough: the room says so, the job leaves the list, and it is offerable again
+        let more = o.changed(22_600, false, vec![]).unwrap();
+        assert!(more.waits.is_empty() && more.offerable_job("x1", 64));
+        assert!(more.version > refused.version);
+    }
+
+    // [D] pure: an admitted job is no refused job
+    #[test]
+    fn an_admitted_job_leaves_the_refused_list() {
+        let mut o = RoomOut::new(1, 64);
+        o.changed(100, false, vec![]).unwrap();
+        o.refused("x1", 500, 100);
+        o.admitted("x1");
+        let next = o.changed(100, false, vec![]).unwrap();
+        assert!(next.waits.is_empty());
     }
 }
