@@ -70,6 +70,7 @@ pub struct JobSummary {
 /// `job/status`'s answer: one job, or every job.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(transform = crate::cap::lists_256)]
 pub enum JobStatusResult {
     One(Box<JobSummary>),
     All {

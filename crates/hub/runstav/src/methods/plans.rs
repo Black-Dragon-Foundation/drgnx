@@ -59,6 +59,7 @@ pub struct PlanTask {
 /// A plan in the graph.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PlanView {
     pub id: String,
     pub title: String,
@@ -333,6 +334,7 @@ pub struct ReportsParams {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Reports {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub reports: Vec<Report>,

@@ -161,6 +161,7 @@ pub struct Branch {
 /// `git/branches`' answer: local branches, then remote ones, each newest first.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Branches {
     pub branches: Vec<Branch>,
 }

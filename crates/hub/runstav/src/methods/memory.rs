@@ -124,6 +124,7 @@ pub enum MemoryRead {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct MemoryRows {
     #[serde(default)]
     pub rows: Vec<Value>,

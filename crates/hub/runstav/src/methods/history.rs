@@ -228,6 +228,7 @@ pub struct Provenance {
 /// One hunk of a record: its lines in the text now (1-based), the record's text still there, the text it removed.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct OpHunk {
     pub op: i64,
     /// Why its record was made (hunk provenance).
@@ -245,6 +246,7 @@ pub struct OpHunk {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct OpHunks {
     pub hunks: Vec<OpHunk>,
 }
@@ -364,6 +366,7 @@ pub struct ComparedHunk {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ComparedFile {
     pub path: String,
     pub hunks: Vec<ComparedHunk>,
@@ -371,6 +374,7 @@ pub struct ComparedFile {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Compared {
     pub files: Vec<ComparedFile>,
 }
@@ -407,6 +411,7 @@ pub struct BlameSpan {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Blamed {
     pub spans: Vec<BlameSpan>,
 }
@@ -431,6 +436,7 @@ pub struct LineHunk {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct FileHunks {
     pub path: String,
     pub hunks: Vec<LineHunk>,
@@ -439,6 +445,7 @@ pub struct FileHunks {
 /// `history/hunks`' answer: the files that changed, in path order of their documents.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct BranchHunks {
     pub files: Vec<FileHunks>,
 }
@@ -480,6 +487,7 @@ pub struct AgentLines {
 /// `git/blame`'s answer: COMMITS, and for each line of the text (in order) the index of its commit.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct GitBlamed {
     /// The commit HEAD named when the blame was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -604,6 +612,7 @@ pub struct HeadHunksParams {
 /// A hunk against HEAD: git's numbers and the lines HEAD has there (the text a revert puts back and a stage applies).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct HeadHunk {
     pub old_start: i64,
     pub old_count: i64,
@@ -617,6 +626,7 @@ pub struct HeadHunk {
 /// a file HEAD does not hold is one hunk of all its lines.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct HeadHunks {
     pub tracked: bool,
     pub hunks: Vec<HeadHunk>,

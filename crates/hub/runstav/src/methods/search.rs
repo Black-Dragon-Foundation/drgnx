@@ -368,6 +368,7 @@ pub struct StatusAnswer {
 /// One fingerprint's chain of sources, in the order they are asked.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ChainStatus {
     /// The fingerprint (64 hex characters).
     pub model: String,
@@ -1755,6 +1756,7 @@ pub struct Usage {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct UsagesAnswer {
     /// Where the name is defined (exact). With NAMES: every group's, in the order of the names.
     pub defined: Vec<SymbolHit>,
@@ -1771,6 +1773,7 @@ pub struct UsagesAnswer {
 /// Where one of `search/usages`' NAMES is defined and used.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct UsagesOfName {
     pub name: String,
     pub defined: Vec<SymbolHit>,

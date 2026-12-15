@@ -238,6 +238,7 @@ pub struct Conclusion {
 /// `work/conclusions`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Conclusions {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub conclusions: Vec<Conclusion>,
@@ -713,6 +714,7 @@ pub struct EditedFile {
 /// `work/files`' answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct EditedFilesList {
     pub files: Vec<EditedFile>,
 }

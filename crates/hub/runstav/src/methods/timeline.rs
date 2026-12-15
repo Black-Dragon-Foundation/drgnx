@@ -222,6 +222,7 @@ pub struct Rollup {
 /// At most 500 steps a call; `next` continues.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Timeline {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub steps: Vec<Step>,
@@ -421,6 +422,7 @@ pub struct PaceParams {
 /// A subscription meter's pace, linear over the last 24 h (an estimate).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Pace {
     pub provider: String,
     /// Which of the provider's windows: `5h`, `week`, or the agent's own name for it.

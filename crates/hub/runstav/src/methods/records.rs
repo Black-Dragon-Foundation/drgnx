@@ -104,6 +104,7 @@ pub struct ViewStatus {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Views {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub views: Vec<ViewStatus>,
@@ -302,6 +303,7 @@ pub struct RecordLink {
 /// A spec or decision with its sections, as `records/write` takes them back.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RecordView {
     pub record: String,
     pub kind: DocKind,

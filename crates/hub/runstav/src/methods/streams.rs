@@ -77,6 +77,7 @@ pub struct MergeParams {
 /// What a merge did.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Merged {
     /// The stream that took the other's events, as it is now.
     pub into: StreamView,
@@ -92,6 +93,7 @@ pub struct ListParams {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Listed {
     pub streams: Vec<StreamView>,
 }
@@ -143,6 +145,7 @@ pub struct TakeView {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Status {
     pub stream: StreamView,
     /// The store's version this was read at.
@@ -168,6 +171,7 @@ pub struct EventsParams {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Events {
     /// The events after `from`, each the hex of its `skra` record.
     pub events: Vec<String>,
@@ -185,6 +189,7 @@ pub struct TextParams {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Text {
     /// The text, or none when no document is at the path.
     pub text: Option<String>,
@@ -267,6 +272,7 @@ pub struct Taken {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Journal {
     /// The folder of the editor's journals for the project (the editor is its one writer).
     pub folder: String,

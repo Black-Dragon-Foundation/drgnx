@@ -65,6 +65,7 @@ pub enum ExecStatus {
 /// A job's end, as the wake and `exec/get` give it: at most 20 lines.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ExecSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<i32>,

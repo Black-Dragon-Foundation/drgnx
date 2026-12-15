@@ -483,6 +483,7 @@ pub struct EventRow {
 /// Events oldest first: those after `since`, up to `last`.  `events/since`'s answer and the `events` event.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct EventsPage {
     pub since: u64,
     pub last: u64,

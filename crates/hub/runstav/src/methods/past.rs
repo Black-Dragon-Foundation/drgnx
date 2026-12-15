@@ -69,6 +69,7 @@ pub struct PastHit {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PastHits {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub hits: Vec<PastHit>,

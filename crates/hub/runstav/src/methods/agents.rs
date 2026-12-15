@@ -793,6 +793,7 @@ pub struct Sessions {
 /// A session, its whole transcript and its change number.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Transcript {
     pub session: Snapshot,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -970,6 +971,7 @@ pub struct ToolOutput {
 /// A slice of a session's transcript by steps (never a whole transcript): the steps and their entries.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Slice {
     pub id: String,
     #[serde(default, deserialize_with = "null_as_empty")]

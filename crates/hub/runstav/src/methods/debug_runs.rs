@@ -72,6 +72,7 @@ pub struct DebugRunsList {
 
 /// The runs: each `{id, n, name, started, ended?, outcome?, stops, hits, thinned, dropped, pinned, task?, …}`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugRuns {
     pub runs: Vec<Value>,
 }

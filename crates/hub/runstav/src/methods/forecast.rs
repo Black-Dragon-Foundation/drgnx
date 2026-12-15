@@ -185,6 +185,7 @@ pub struct Forecast {
 
 /// When a job's tasks were forecast to start and end, offsets from the run's start (as a task's own `start`, `finish`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Baseline {
     pub made_at: f64,
     #[serde(default, deserialize_with = "null_as_empty")]

@@ -379,6 +379,7 @@ pub struct Runner {
 /// A runner's memory load as its ladder reads it (MiB), and the jobs it froze because other programs use the memory.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct MemLoad {
     /// What our jobs use (their used memory, never their page cache).
     pub ours_mib: u64,
@@ -502,6 +503,7 @@ pub struct AuditRow {
 /// `runners/audit`'s answer, oldest first.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Audit {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub rows: Vec<AuditRow>,
@@ -1155,6 +1157,7 @@ pub struct CheckLine {
 /// `jobs/checks`' answer: the open checks, then the last ended ones, newest first.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Checks {
     /// The `jobs` store's place when the lines were read: a client that applies bus changes drops each change at or
     /// below `at.version`.
@@ -1226,6 +1229,7 @@ fn default_waiter_priority() -> u8 {
 /// `jobs/status`'s answer: the live jobs and the machines.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct JobsStatus {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub jobs: Vec<super::exec::ExecRow>,
@@ -1278,6 +1282,7 @@ pub struct GraphEdge {
 /// `runners/graph`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct GraphAnswer {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub nodes: Vec<GraphNode>,
@@ -1591,6 +1596,7 @@ pub struct HistoryLine {
 /// `jobs/history`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct History {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub lines: Vec<HistoryLine>,

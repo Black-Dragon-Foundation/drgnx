@@ -172,6 +172,7 @@ pub struct NotebookTail {
 /// have output in the file: the first 200 of them within 1 MiB of JSON (a cell without a tail has no output), and how many more there are
 /// (`more_tails`: ask `notebook/tail` for the cells it names).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct NotebookOpened {
     pub id: String,
     pub cells: Vec<NotebookCell>,
@@ -280,6 +281,7 @@ pub struct NotebookLogEntry {
 /// `notebook/log`'s answer: the ENTRIES after SINCE (the hub keeps the last 500), NEXT the number to pass as `since` to get what is
 /// newer, LOST how many entries after SINCE the hub no longer holds.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct NotebookLog {
     pub entries: Vec<NotebookLogEntry>,
     pub next: u64,

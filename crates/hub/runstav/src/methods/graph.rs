@@ -271,6 +271,7 @@ pub struct EntityParams {
 /// One entity with who wrote it (`by` of its creating and its last tx); the store's columns as they are.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct EntityAnswer {
     /// The entity's columns (`n`, `id`, `kind`, `project`, `title`, `status`, `body`, `data`, `ver`, …).
     pub entity: Value,
@@ -325,6 +326,7 @@ pub struct PathParams {
 /// stopped early.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct WalkAnswer {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub nodes: Vec<Value>,
@@ -345,6 +347,7 @@ pub struct HistoryParams {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct HistoryAnswer {
     /// Each version: `{ver, tx, at, actor, class, tool, session, fields}`.
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -621,6 +624,7 @@ pub struct SqlParams {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SqlAnswer {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub columns: Vec<String>,
