@@ -798,6 +798,13 @@ fn drgnx_dev_stages_build_one_variant_of_each_crate() {
     // conformance builds with features: it names the same ones as the others
     let run = format!("{:?}", p.resolve("conformance-1").unwrap().get("run"));
     assert!(run.contains("ferja/test-hooks"), "conformance: {run}");
+    // the one type-check (the user, 2026-12-15: "the typecheck hould be the same on all runners"): clippy checks every
+    // feature, and the local tools read this line, so no machine checks a smaller set
+    let run = format!("{:?}", p.resolve("clippy").unwrap().get("run"));
+    assert!(
+        run.contains("--all-features") && !run.contains("\"--features\""),
+        "clippy: not every feature: {run}"
+    );
 }
 
 /// [D] pure (the user, 2026-12-14: "set debug false for dependencies"): the workspace's dev profile gives no debug
