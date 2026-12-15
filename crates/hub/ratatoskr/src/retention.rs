@@ -283,6 +283,57 @@ mod tests {
         })
     }
 
+    // [D] pure (a work.db in a folder): a run that removes nothing is rolled back, so it is no write (the signals count
+    // none and nothing wakes); a run that removes a row is one
+    #[test]
+    fn a_run_that_prunes_nothing_writes_nothing() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("work.db");
+            let db = crate::clock::blocking({
+                let file = file.clone();
+                move |b| norn::store::CoordDb::spawn(b, file)
+            })
+            .await
+            .unwrap();
+            let signals = std::sync::Arc::new(vitni::coord::Signals::default());
+            let writer = vitni::coord::Writer {
+                db,
+                signals: signals.clone(),
+            };
+            let now = 400.0 * DAY as f64;
+            let read = stjorn::store::WorkDb::spawn(file).unwrap();
+            let archive = dir.path().join("archive");
+            let pruned = work(&writer, &read, &Retention::default(), now, &archive)
+                .await
+                .unwrap();
+            assert_eq!(pruned, work_rt::Pruned::default());
+            assert_eq!(signals.writes(), 0, "an empty run is no write");
+            let caller = crate::dispatch::Caller {
+                class: runstav::registry::Class::Service,
+                sid: None,
+                job: None,
+                conn_id: 0,
+            };
+            writer
+                .write(&caller, "coord/test", move |tx| {
+                    tx.sql().execute(
+                        "insert into event (at, kind, summary) values (?1, 'edit', 's')",
+                        [now - 40.0 * DAY as f64],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert_eq!(signals.writes(), 1);
+            let pruned = work(&writer, &read, &Retention::default(), now, &archive)
+                .await
+                .unwrap();
+            assert_eq!(pruned.events, 1);
+            assert_eq!(signals.writes(), 2, "a run that removed a row is one write");
+        })
+    }
+
     // [D] pure (a runtime.db in a folder): the old settled rows go from every store of the file
     #[test]
     fn runtime_retention_runs_on_the_store_thread() {
