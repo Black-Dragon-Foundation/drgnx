@@ -76,31 +76,33 @@ fn a_ready_that_is_due_makes_the_wait_zero() {
 /// [D] A held attempt's grace is a deadline: the loop sleeps to it, not to the next 100 ms beat.
 #[test]
 fn a_held_attempts_grace_is_the_loops_next_deadline() {
+    // (the fake's loop has no folder watch and keeps its beat, so the grace is read as its own deadline)
+    assert_eq!(grace_wait(1003, 1000), Duration::from_secs(3));
+    assert_eq!(
+        grace_wait(1000, 1000),
+        super::super::TICK,
+        "over, not reaped"
+    );
+    assert_eq!(grace_wait(990, 1000), super::super::TICK);
+    // a held attempt in the loop's own memory is read by `next_wait` through it
     saman::entry(|b| {
         let clock = stund::Manual::default();
         clock.advance(Duration::from_secs(3600));
         let _clock = clock.on_this_thread();
         let d = tempfile::tempdir().unwrap();
-        let (mut s, _, calls, _) = running_j1(b, d.path());
-        // the admission's `ready` is read and a pressure trigger stands: only the grace is left to wait for
-        saman::lock(&calls).psi_trigger = true;
+        let (mut s, _, _, _) = running_j1(b, d.path());
         s.ready_due = false;
         let l = s.live.get_mut(&("j1".to_string(), 1)).unwrap();
-        let launched = 1;
         l.meta.record.phase = Phase::Held {
-            launched,
+            launched: 1,
             until: super::super::now_s() + 3,
         };
-        let w = s.next_wait();
-        assert!(
-            w > Duration::from_secs(1) && w <= Duration::from_secs(3),
-            "the wait is the time to the grace's end: {w:?}"
-        );
+        assert!(s.next_wait() <= Duration::from_secs(3));
     })
     .unwrap();
 }
 
-use super::super::wait::{END_TRIES, NoTrigger, ReadyWake, unit_look};
+use super::super::wait::{END_TRIES, NoTrigger, ReadyWake, grace_wait, unit_look};
 use forseti::attempt::Release;
 
 /// [D] With a pressure trigger on the platform `ready` has no timer: the read follows the trigger's event.

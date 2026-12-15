@@ -24,6 +24,15 @@ pub(super) enum NoTrigger {
 /// How many times an attempt's end may fail before the runner gives it up (`Closed{Swept}`).
 pub(super) const END_TRIES: u32 = 5;
 
+/// How long to the end of a held attempt's grace (UNTIL, wall seconds; NOW the same). A grace that is over but not yet
+/// reaped (its attempt is busy) is retried at the next beat.
+pub(super) fn grace_wait(until: u64, now: u64) -> Duration {
+    match until.saturating_sub(now) {
+        0 => TICK,
+        s => Duration::from_secs(s),
+    }
+}
+
 /// Whether a pump pass looks at a unit: a loop with folder watches asks after a unit when its own `cgroup.events` word
 /// came (UNIT_DIRTY) or when none is watched for it (the folder's change is then the only word); a loop without watches
 /// looks when the TIMER says. The timer never counts where a watch says.
@@ -52,9 +61,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
             .min(left(CLEANUP_EVERY, self.last_cleanup));
         for l in self.live.values() {
             if let Phase::Held { until, .. } = l.meta.record.phase {
-                // a grace that is over but not yet reaped (its attempt is busy) is retried at the next beat
-                let s = until.saturating_sub(now);
-                wait = wait.min(if s == 0 { TICK } else { Duration::from_secs(s) });
+                wait = wait.min(grace_wait(until, now));
             }
         }
         for (_, since) in self.parked.values() {
