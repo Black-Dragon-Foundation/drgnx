@@ -7,14 +7,49 @@ impl Queue {
         self.watch.gate.clone()
     }
 
-    /// The tick of [`Msg::Tick`] over ST: graces that ended, then every queued job in the queue's order, placed or
-    /// told why it waits.
-    pub(super) fn tick_in(&self, b: &saman::Blocking, st: &mut Core, now: u64) -> Ticked {
+    /// What the jobs that run here use now, from their slices, and what this machine's ladder decides on it (the jobs to
+    /// stop and requeue, the jobs to freeze, the jobs to let go on): the owner reads it on the interval of the sample,
+    /// only while a job runs here ([`super::wake::Clock::sampling`]). Admission's budget and eviction read the use.
+    pub(super) fn sample_in(&self, b: &saman::Blocking, st: &mut Core, now: u64) -> Ticked {
+        let mut t = Ticked::default();
+        let key = st.wake_key();
+        self.count_local_use(b, st);
+        let live = st.store.live_arcs();
+        let all: Vec<Job> = live.iter().map(|j| Self::forseti_job(j)).collect();
+        let eff = forseti::effective_priorities(&all, &[], &[], &Self::input_makes(st));
+        // this machine's ladder: in danger our newest job here stops and is requeued (the user's own load)
+        // and a job within its reservation is frozen, never stopped, for other programs' load (the user's ruling,
+        // 2026-12-14: our jobs give way); the job store decides it, and a job it holds frozen is not weighed again
+        let frozen_here = Self::frozen_here(st);
+        let running: Vec<_> = st
+            .local_running(&eff)
+            .into_iter()
+            .filter(|r| !frozen_here.contains(&r.id.0))
+            .collect();
+        let looked = self.local.ladder(b, &running, st.last_local_start, now);
+        self.apply_local_ladder(b, st, looked, now, &mut t);
+        // what the ladder ended or froze, and the memory the jobs use now, may let a waiting job in
+        let waits = live.iter().any(|j| j.phase.queued());
+        if waits || !t.evict.is_empty() || !t.outcomes.is_empty() || st.wake_key() != key {
+            st.wake = st.wake.or(super::wake::Wake::BOTH);
+        }
+        t
+    }
+
+    /// The pass of [`Msg::Tick`] and [`Msg::Due`] over ST: graces that ended, the wall maximum, the health checks, the
+    /// store's deadlines; and, when PLACE (a message asked for it, or the clock work changed what placement reads), every
+    /// queued job in the queue's order, placed or told why it waits.
+    pub(super) fn tick_in(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        now: u64,
+        mut place: bool,
+    ) -> Ticked {
         #[cfg(any(test, feature = "test-support"))]
         self.watch.gate.enter();
         let mut t = Ticked::default();
-        // what the jobs here use now, from their slices: admission's budget and eviction read it
-        self.count_local_use(b, st);
+        let key = st.wake_key();
         st.sync_inputs();
         for (job, attempt) in st.attempts.graces_due(now) {
             let effects = st.attempts.step(
@@ -65,6 +100,44 @@ impl Queue {
             Ok(fx) => self.carry(b, st, fx, None, now, &mut t.outcomes),
             Err(e) => tracing::warn!("runners: the job store's clock: {}", e.message()),
         }
+        // and the local disk, every ten minutes (a pass comes at each event, so the first one that is due after the ten
+        // minutes runs it): the runner's guard in process, its report into the register
+        if now >= st.local_disk_next {
+            st.local_disk_next = now + LOCAL_DISK_EVERY_S;
+            let pins = Self::disk_pins(st, LOCAL);
+            if let Some((report, done)) = self.local.disk_pass(b, &pins, now) {
+                st.disk.report(LOCAL, &report, now);
+                self.tell_disk_notices(st);
+                if !done.is_empty() {
+                    let each: Vec<(String, Option<String>, String)> = done
+                        .iter()
+                        .map(|d| (d.id.clone(), d.refused.clone(), d.why.text()))
+                        .collect();
+                    self.evicted_copies(b, st, LOCAL, &each, now);
+                    st.disk.evicted(LOCAL, None, &done);
+                }
+            }
+            // the hub's own producers (§2.1's sources), on the hub folder's file system
+            if let Ok(df) = sleipnir::sync::guard::df(b, &self.exec_root) {
+                // what runs is the job store's to say: a live job's folder is an active pin of the pass
+                let active: std::collections::BTreeSet<String> = st
+                    .store
+                    .live_arcs()
+                    .into_iter()
+                    .map(|j| j.id.clone())
+                    .collect();
+                let policy = st.disk.hub_policy(df.total, None);
+                st.disk.run_sources(b, df, &policy, &active, now);
+            }
+        }
+        // the clock work above may have changed what placement reads (a grace that ended, a deadline, a health check
+        // that made a canary): then it places in this pass, else only what a message asked for does
+        place |= !t.outcomes.is_empty() || st.wake_key() != key;
+        if !place {
+            return t;
+        }
+        // what the jobs here use now, from their slices: admission's budget reads it
+        self.count_local_use(b, st);
         // the jobs held for their inputs: each whose inputs are all there is placed below, in this tick
         self.review_held(b, st, now, &mut t.outcomes);
         // a job's needs before anything else (design §5.2 item 2): the store holds a job whose need hasn't ended, and
@@ -72,7 +145,7 @@ impl Queue {
         // queued jobs naming one, the first by id goes on and the other waits for it, as it waits for a running holder
         let mut queued: Vec<Job> = vec![];
         let mut held: BTreeMap<PathBuf, JobId> = BTreeMap::new();
-        for j in st.store.live() {
+        for j in st.store.live_arcs() {
             let ahead = match &j.phase {
                 Phase::Ready { .. } | Phase::Held(Held::StatePath { .. }) => {
                     let mine = Core::held_paths(&j.spec);
@@ -107,46 +180,15 @@ impl Queue {
         }
         // a consumer lifts what it needs, queued or running: eviction reads a running job's priority (each look at
         // the jobs here lifts it, [`Core::local_running`])
-        let all: Vec<Job> = st.store.live().iter().map(Self::forseti_job).collect();
+        let all: Vec<Job> = st
+            .store
+            .live_arcs()
+            .iter()
+            .map(|j| Self::forseti_job(j))
+            .collect();
         let eff = forseti::effective_priorities(&all, &[], &[], &Self::input_makes(st));
         Self::drains(st, &eff, now);
         t.evict = self.drain_evict(b, st, &eff, now, &mut t.outcomes);
-        // this machine's ladder: in danger our newest job here stops and is requeued (the user's own load)
-        // and a job within its reservation is frozen, never stopped, for other programs' load (the user's ruling,
-        // 2026-12-14: our jobs give way); the job store decides it, and a job it holds frozen is not weighed again
-        let frozen_here = Self::frozen_here(st);
-        let running: Vec<_> = st
-            .local_running(&eff)
-            .into_iter()
-            .filter(|r| !frozen_here.contains(&r.id.0))
-            .collect();
-        let looked = self.local.ladder(b, &running, st.last_local_start, now);
-        self.apply_local_ladder(b, st, looked, now, &mut t);
-        // and its disk, every ten minutes: the runner's guard in process, its report into the register
-        if now >= st.local_disk_next {
-            st.local_disk_next = now + LOCAL_DISK_EVERY_S;
-            let pins = Self::disk_pins(st, LOCAL);
-            if let Some((report, done)) = self.local.disk_pass(b, &pins, now) {
-                st.disk.report(LOCAL, &report, now);
-                self.tell_disk_notices(st);
-                if !done.is_empty() {
-                    let each: Vec<(String, Option<String>, String)> = done
-                        .iter()
-                        .map(|d| (d.id.clone(), d.refused.clone(), d.why.text()))
-                        .collect();
-                    self.evicted_copies(b, st, LOCAL, &each, now);
-                    st.disk.evicted(LOCAL, None, &done);
-                }
-            }
-            // the hub's own producers (§2.1's sources), on the hub folder's file system
-            if let Ok(df) = sleipnir::sync::guard::df(b, &self.exec_root) {
-                // what runs is the job store's to say: a live job's folder is an active pin of the pass
-                let active: std::collections::BTreeSet<String> =
-                    st.store.live().into_iter().map(|j| j.id).collect();
-                let policy = st.disk.hub_policy(df.total, None);
-                st.disk.run_sources(b, df, &policy, &active, now);
-            }
-        }
         if queued.is_empty() {
             Self::tell_head(st, None);
             return t;
@@ -154,7 +196,9 @@ impl Queue {
         // the writer is behind (M12): no new start is decided until it catches up; each queued job waits with the reason,
         // written once per episode (a write each tick would put the writer further behind)
         let behind = st.store.behind();
-        if behind.holds_starts() {
+        // the writer's ack that catches it up is the event that places these again ([`Msg::Acked`])
+        st.behind_hold = behind.holds_starts();
+        if st.behind_hold {
             for job in &queued {
                 self.store_behind(b, st, &job.id.0, behind, now, &mut t.outcomes);
             }
@@ -174,9 +218,9 @@ impl Queue {
             .collect();
         let weights: HashMap<ProjectId, f64> = st
             .store
-            .live()
+            .live_arcs()
             .into_iter()
-            .map(|j| (j.spec.project, j.place.weight))
+            .map(|j| (j.spec.project.clone(), j.place.weight))
             .collect();
         let order = st.drr.order(
             &order,
@@ -195,14 +239,14 @@ impl Queue {
         // the builds a held consumer's inputs started in this tick are placed in it too (each is pinned to its machine)
         let late: Vec<Job> = st
             .store
-            .live()
+            .live_arcs()
             .iter()
             .filter(|j| {
                 j.kind == jb::Kind::Build
                     && matches!(j.phase, Phase::Ready { .. })
                     && !by_id.contains_key(&JobId(j.id.clone()))
             })
-            .map(Self::forseti_job)
+            .map(|j| Self::forseti_job(j))
             .collect();
         for job in &late {
             self.place(b, st, job, (job.own, &eff), now, &mut t);
@@ -221,11 +265,11 @@ impl Queue {
     fn drains(st: &mut Core, eff: &HashMap<JobId, Priority>, now: u64) {
         let prio = |j: &QJob| eff.get(&JobId(j.id.clone())).copied().unwrap_or(j.own);
         let whole = |j: &QJob| j.spec.lane == forseti::Lane::Timing { pinned: None };
-        let live = st.store.live();
+        let live = st.store.live_arcs();
         st.drain_behind = live
             .iter()
             .filter(|j| !whole(j))
-            .map(prio)
+            .map(|j| prio(j))
             .chain(st.local_running(eff).iter().map(|r| r.priority))
             .filter(|p| *p >= Priority::P2)
             .max();

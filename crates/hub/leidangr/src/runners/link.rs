@@ -393,6 +393,8 @@ async fn write_loop(
                 Some(f) => f,
                 None => break,
             },
+            // timer: peer-may-vanish — a runner whose machine is off or whose cable is pulled sends no notice; the missing
+            // `pong` is how the hub (and the runner, by its 45 s without a frame) learns that the link is gone
             _ = ping.tick() => Frame::Ping { at: crate::clock::wall_secs() as u64, ms: wall_ms() },
         };
         let mut w = FrameWriter::new(Vec::new());

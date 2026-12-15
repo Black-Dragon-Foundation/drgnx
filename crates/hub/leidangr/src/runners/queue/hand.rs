@@ -34,10 +34,6 @@ pub(super) fn block<F: Future>(fut: F) -> F::Output {
     panic!("the queue's owner did not answer within 30 s");
 }
 
-/// The test door's refusal of a link event that filed work before the restore.
-pub const NOT_RESTORED: &str = "the queue is not restored: this link event filed work whose answer waits for the restore \
-     (restore the queue first, as a hub does)";
-
 impl Queue {
     /// F run on the owner thread over its state, with the owner thread's token, and its answer: the one door of
     /// everything below. The caller gives no token: these calls block the caller only on the owner's answer.
@@ -64,34 +60,94 @@ impl Queue {
             },
         }
     }
-
-    /// One tick at NOW, after the checks that ended since are told (what the job layer does in two steps).
-    pub fn tick(&self, now: u64) -> Ticked {
-        self.hand(move |b, q, st| {
-            q.take_check_ends_in(b, st);
-            st.handle(b, q, Msg::Tick, now)
-        })
+    /// The owner of this test's queue runs as the hub's does from now: it passes for every batch that asks for one, on the
+    /// clock's own time, and holds what is not a setup until its restore. For a test of the owner's own loop.
+    pub fn free_run(&self) {
+        self.step.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.test_now.store(0, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// A runner's link event at NOW: frames into the attempt state machine, its effects carried out. A panic names the
-    /// refusal of [`Queue::try_on_link`].
+    /// The time of day the owner reads moved to NOW, never back: the owner and the test read one time, so what the owner
+    /// stamps (a pass, a deadline) is the time the test names. A queue on a clock of its own (a test that installed one)
+    /// keeps that clock.
+    pub(super) fn sync_clock(&self, now: u64) {
+        if self.test_now.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+            self.test_now
+                .fetch_max(now.max(1), std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Returns when the owner has ended every batch that holds a message sent before this call: its pass made, its output
+    /// sent. What the owner sent out since the last look is the answer (starts, outcomes, evictions, in order). The one
+    /// way a test reads what the one driver made of the events it fed. A hand-fed owner passes for the messages that drive
+    /// it; PASS makes this settle one of them (what the others asked is made then).
+    pub fn settle_owner(&self, pass: bool) -> Ticked {
+        let mut seen = Ticked::default();
+        match self
+            .mail
+            .ask_within(|reply| Msg::Settle(pass, reply), jb::ASK_ACK_BOUND)
+        {
+            Ok(mut link_outcomes) => seen.outcomes.append(&mut link_outcomes),
+            Err(e) => panic!("the queue's owner did not settle: {}", e.message()),
+        }
+        if let Some(rx) = saman::lock(&self.out_rx).as_mut() {
+            while let Ok(o) = rx.try_recv() {
+                seen.starts.extend(o.fx.starts);
+                seen.outcomes.extend(o.fx.outcomes);
+                seen.evict.extend(o.fx.evict);
+            }
+        }
+        seen
+    }
+
+    /// One tick message at NOW, after the checks that ended since are told (what the job layer does in two steps): fed to
+    /// the owner, settled. What came out since the last look: a start that an earlier pass of the owner made is in it.
+    pub fn tick(&self, now: u64) -> Ticked {
+        self.sync_clock(now);
+        self.hand(|b, q, st| q.take_check_ends_in(b, st));
+        self.mail.tell(Msg::Tick);
+        self.settle_owner(true)
+    }
+
+    /// What the owner made of the messages since the last look at NOW: its output, and `None` when it made no pass (the
+    /// messages asked for none).
+    pub fn batch_end(&self, now: u64) -> Option<Ticked> {
+        self.sync_clock(now);
+        self.hand(|b, q, st| q.take_check_ends_in(b, st));
+        let seen = self.settle_owner(true);
+        let passes = self.passes.load(std::sync::atomic::Ordering::SeqCst);
+        (self
+            .passes_seen
+            .swap(passes, std::sync::atomic::Ordering::SeqCst)
+            != passes)
+            .then_some(seen)
+    }
+
+    /// The least time the queue waits for at NOW ([`Queue::next_due_in`]): what the owner publishes for its clock task.
+    pub fn next_due_on_owner(&self, now: u64) -> Option<u64> {
+        self.sync_clock(now);
+        self.hand(move |_, q, st| q.next_due_in(st, now))
+    }
+
+    /// The clock reached the published deadline at NOW: the owner takes the message of the clock task.
+    pub fn due(&self, now: u64) -> Ticked {
+        self.sync_clock(now);
+        self.mail.tell(Msg::Due);
+        self.settle_owner(true)
+    }
+
+    /// A runner's link event at NOW: fed to the owner, settled; what the owner sent out since the last look. A panic names
+    /// the refusal of [`Queue::try_on_link`].
     pub fn on_link(&self, ev: LinkEvent, now: u64) -> Vec<Outcome> {
         self.try_on_link(ev, now)
             .unwrap_or_else(|e| panic!("{}", e.message()))
     }
 
-    /// [`Queue::on_link`], refused at once with [`NOT_RESTORED`] when the event filed work whose answer the owner holds
-    /// until a restore (a hand-fed queue that was never restored would wait for it for ever).
+    /// [`Queue::on_link`] as the owner takes it: a queue that was never restored holds the event, as the hub's does.
     pub fn try_on_link(&self, ev: LinkEvent, now: u64) -> villa::Result<Vec<Outcome>> {
-        self.hand(move |b, q, st| {
-            let lost = LinkEvent::ends_link(&ev);
-            let out = st.handle(b, q, Msg::Link(Box::new(ev)), now).outcomes;
-            q.announce_link(lost);
-            if st.answer_held {
-                return Err(villa::Error::new(villa::Kind::Conflict, NOT_RESTORED));
-            }
-            Ok(out)
-        })
+        self.sync_clock(now);
+        self.mail.tell(Msg::Link(Box::new(ev)));
+        Ok(self.settle_owner(false).outcomes)
     }
 
     /// The checks that ended and were not told yet, told to their callbacks and returned, then acknowledged.
@@ -100,6 +156,7 @@ impl Queue {
     }
 
     pub fn submit_on_owner(&self, s: Submit, now: u64) {
+        self.sync_clock(now);
         self.hand(move |b, q, st| q.submit_in(b, st, s, now))
     }
 
@@ -117,15 +174,18 @@ impl Queue {
     }
 
     pub fn adopt_on_owner(&self, id: &str, own: Priority, now: u64) {
+        self.sync_clock(now);
         let id = id.to_string();
         self.hand(move |b, q, st| q.adopt_in(b, st, &id, own, now))
     }
 
     pub fn serve_on_owner(&self, s: Submit, now: u64) -> villa::Result<()> {
+        self.sync_clock(now);
         self.hand(move |b, q, st| q.serve_in(b, st, s, now))
     }
 
     pub fn ended_on_owner(&self, id: &str, e: Exited, now: u64) -> Option<End> {
+        self.sync_clock(now);
         let id = id.to_string();
         self.hand(move |b, q, st| q.ended_in(b, st, &id, e, now))
     }
@@ -136,11 +196,13 @@ impl Queue {
     }
 
     pub fn stop_on_owner(&self, id: &str, by: &str, now: u64) -> villa::Result<Phase> {
+        self.sync_clock(now);
         let (id, by) = (id.to_string(), by.to_string());
         self.hand(move |b, q, st| q.stop_in(b, st, &id, &by, now))
     }
 
     pub fn cloud_gone_on_owner(&self, runner: &str, now: u64) -> Vec<Outcome> {
+        self.sync_clock(now);
         let runner = runner.to_string();
         self.hand(move |b, q, st| q.cloud_gone_in(b, st, &runner, now))
     }
@@ -151,6 +213,7 @@ impl Queue {
         alive: std::collections::HashSet<String>,
         now: u64,
     ) -> Vec<Outcome> {
+        self.sync_clock(now);
         self.hand(move |b, q, st| q.restart_in(b, st, &|id| alive.contains(id), now))
     }
 
@@ -203,6 +266,7 @@ impl Queue {
         to: Machine,
         now: u64,
     ) -> villa::Result<Vec<Outcome>> {
+        self.sync_clock(now);
         let id = id.to_string();
         self.hand(move |b, q, st| q.restart_on_in(b, st, &id, to, now))
     }
@@ -359,6 +423,7 @@ impl Queue {
         p: runstav::methods::runners::SwitchParams,
         now: u64,
     ) -> runstav::methods::runners::Switches {
+        self.sync_clock(now);
         self.hand(move |_, q, st| q.switches_in(st, &p, now))
     }
 
@@ -367,14 +432,17 @@ impl Queue {
     }
 
     pub fn graph_tick_on_owner(&self, now: u64) {
+        self.sync_clock(now);
         self.hand(move |_, q, st| q.graph_tick_in(st, now))
     }
 
     pub fn wait_notices_on_owner(&self, now: u64) -> Vec<super::checks::Notice> {
+        self.sync_clock(now);
         self.hand(move |_, q, st| q.wait_notices_in(st, now))
     }
 
     pub fn wait_lines_on_owner(&self, id: &str, now: u64) -> Vec<String> {
+        self.sync_clock(now);
         let id = id.to_string();
         self.hand(move |_, q, st| {
             let hist = std::iter::once((id.clone(), st.store.events(&id))).collect();
@@ -383,6 +451,7 @@ impl Queue {
     }
 
     pub fn machine_block_on_owner(&self, now: u64) -> Vec<runstav::methods::runners::MachineLine> {
+        self.sync_clock(now);
         self.hand(move |b, q, st| q.machine_block_in(b, st, now))
     }
 
@@ -409,6 +478,7 @@ impl Queue {
         machine: Option<&str>,
         now: u64,
     ) -> Vec<super::disk::DiskView> {
+        self.sync_clock(now);
         let machine = machine.map(String::from);
         self.hand(move |_, q, st| q.disk_view_in(st, machine.as_deref(), now))
     }
@@ -424,6 +494,7 @@ impl Queue {
         pairs: impl IntoIterator<Item = (String, secrecy::SecretString)>,
         now: u64,
     ) -> Vec<String> {
+        self.sync_clock(now);
         let pairs: Vec<_> = pairs.into_iter().collect();
         self.hand(move |b, q, st| q.take_keys_in(b, st, pairs, now))
     }
@@ -467,6 +538,7 @@ impl Queue {
         looked: crate::runners::local::LocalLadder,
         now: u64,
     ) -> Ticked {
+        self.sync_clock(now);
         self.hand(move |b, q, st| {
             let mut t = Ticked::default();
             q.apply_local_ladder(b, st, looked, now, &mut t);
@@ -545,6 +617,7 @@ impl Queue {
     /// Runner NAME's bundle passed a check at AT, before the test (a runner recorded and proven).
     #[cfg(test)]
     pub(crate) fn proven(&self, name: &str, at: u64) {
+        self.sync_clock(at);
         let name = name.to_string();
         self.hand(move |_, _, st| {
             let h = Health::Healthy { at };
@@ -567,6 +640,7 @@ impl Queue {
         verdict: forseti::Verdict,
         now: u64,
     ) {
+        self.sync_clock(now);
         self.ended_on_runner_with(id, runner, verdict, None, now)
     }
 
@@ -580,6 +654,7 @@ impl Queue {
         failure: Option<jb::Failure>,
         now: u64,
     ) {
+        self.sync_clock(now);
         let (id, runner) = (id.to_string(), runner.to_string());
         self.hand(move |b, q, st| {
             q.ended_on_runner_in(

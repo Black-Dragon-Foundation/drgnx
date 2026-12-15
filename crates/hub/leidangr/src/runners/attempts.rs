@@ -235,6 +235,17 @@ pub struct Core {
     jobs: BTreeMap<String, JobRow>,
 }
 
+/// What an attempt waits for in time ([`Core::deadlines`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Due {
+    /// A detached attempt's grace ends.
+    Grace,
+    /// A running attempt's silence passes its wall maximum.
+    WallMax,
+    /// An attempt that was asked for its log gets no word.
+    Ask,
+}
+
 /// The reason a requeue for a lost runner carries.
 pub const RUNNER_LOST: &str = "infra: runner lost";
 /// The reason a requeue for a preemption carries.
@@ -711,6 +722,25 @@ impl Core {
                 job: job.clone(),
                 attempt: *attempt,
                 nonce: a.nonce,
+            })
+            .collect()
+    }
+
+    /// Every time an attempt waits for, each with its kind: a detached attempt's grace ends, a running one's silence passes
+    /// its wall maximum (the hub asks), an ask gets no word (the hub ends it). What [`Event::Tick`] looks at, as times.
+    pub fn deadlines(&self) -> Vec<(Due, u64)> {
+        self.attempts
+            .values()
+            .filter_map(|a| match a.state {
+                AttemptState::Detached { grace_until, .. } => Some((Due::Grace, grace_until)),
+                AttemptState::Running if a.box_s > 0 => Some(match a.asked {
+                    None => (
+                        Due::WallMax,
+                        a.heard.saturating_add(a.box_s).saturating_add(1),
+                    ),
+                    Some(t) => (Due::Ask, t.saturating_add(ASK_WAIT_S)),
+                }),
+                _ => None,
             })
             .collect()
     }

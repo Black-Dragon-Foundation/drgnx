@@ -123,6 +123,8 @@ pub(super) fn owned(
     busy: bool,
 ) -> (TestQueue, Option<mpsc::UnboundedReceiver<Out>>) {
     let (q, _rx) = rt.drive(async { test_queue_unrestored(b, dir, None, busy) });
+    // these tests are of the owner's own loop: it runs as the hub's does
+    q.free_run();
     let out = q.take_out();
     let restored = rt.drive(q.restore_owned(Kept::default(), Default::default()));
     assert!(restored.is_ok(), "the restore ran: {restored:?}");
@@ -566,6 +568,8 @@ fn hello_before_restore_waits() {
         let rt = saman::Executor::new(2).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = rt.block_on(async { test_queue_unrestored(b, dir.path(), None, false) });
+        // the hub's own owner: it holds a hello until the restore
+        q.free_run();
         rt.block_on(async { add(&q, "r1", 600) });
         let unsettled = |q: &Queue| {
             q.core(|st| {

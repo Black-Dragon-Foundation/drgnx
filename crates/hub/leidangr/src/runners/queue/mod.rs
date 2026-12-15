@@ -60,6 +60,7 @@ mod routes;
 mod stored;
 mod tests_feed;
 mod views;
+mod wake;
 mod watch;
 
 use self::core::{Core, Msg};
@@ -81,8 +82,7 @@ const MAILBOX: usize = 1024;
 /// How many messages the owner takes in one batch.
 const BATCH: usize = 256;
 
-/// How often the queue ticks when nothing happens.
-pub const TICK: Duration = Duration::from_secs(2);
+pub use wake::{Clock, SAMPLE};
 /// This machine's name in rows and placement.
 pub const LOCAL: &str = "local";
 
@@ -1126,8 +1126,9 @@ pub struct Queue {
     /// What the owner thread spent on each kind of message ([`kinds`]), for the stall dump and the warning of a slow batch.
     kinds: kinds::Kinds,
     links: mpsc::UnboundedSender<LinkEvent>,
-    /// Told when a job enters the queue, so an idle tick loop wakes.
-    wake: tokio::sync::Notify,
+    /// What the owner publishes for the tasks that wait on the clock at the end of each batch: the least time the queue
+    /// waits for, and whether a job runs here ([`Queue::clock_rx`]).
+    clock: tokio::sync::watch::Sender<Clock>,
     /// Told at every link event, so a caller waiting for a new link to settle ([`Queue::settled`]) looks again.
     heard: tokio::sync::Notify,
     /// Told when a runner's link is lost or says `bye` ([`Queue::link_lost`]), so the redial loop wakes for it.
@@ -1155,6 +1156,22 @@ pub struct Queue {
     mail: saman::owner::Mailbox<Msg>,
     /// What each batch gives the job layer, until its task takes the receiver ([`Queue::take_out`]).
     out_rx: Mutex<Option<mpsc::UnboundedReceiver<Out>>>,
+    /// How many passes the owner made (a test reads it to say that a batch asked for none, [`Queue::batch_end`]).
+    #[cfg(any(test, feature = "test-support"))]
+    passes: std::sync::atomic::AtomicU64,
+    /// The pass count at the last look of [`Queue::batch_end`].
+    #[cfg(any(test, feature = "test-support"))]
+    passes_seen: std::sync::atomic::AtomicU64,
+    /// The time of day a hand-fed queue's owner reads (0: the clock's own): the test helpers move it to the `now` they are
+    /// given, never back. The owner reads one clock, the one the test names; a virtual clock that jumped would expire the
+    /// bounded waits of every thread that reads it.
+    #[cfg(any(test, feature = "test-support"))]
+    test_now: std::sync::atomic::AtomicU64,
+    /// A hand-fed queue passes only for a message that drives it (a tick, a due, a sample, the restore, a settle that asks
+    /// for the pass): what the others ask waits for it, so a test stages its facts first, as the hub's job layer ticks on its
+    /// own events.
+    #[cfg(any(test, feature = "test-support"))]
+    step: std::sync::atomic::AtomicBool,
     /// A `Tick` is in the mailbox: another is not sent ([`Queue::tick_soon`]).
     tick_pending: std::sync::atomic::AtomicBool,
     /// How many messages the owner holds until its restore has run.
@@ -1515,14 +1532,26 @@ impl Queue {
         b2: &saman::Blocking,
         cfg: QueueCfg,
     ) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
-        // the open thread reads the clock its caller reads (a test's virtual one), and the owner, writer and file threads
-        // it starts read it too: `saman::spawn_thread` carries it
+        // the open thread reads the clock its caller reads, and the owner, writer and file threads it starts read it too:
+        // `saman::spawn_thread` carries it
         let opened = saman::spawn_thread("runners-queue-for-test", move |b| Queue::open(b, cfg))
             .and_then(|t| {
                 saman::join(b2, t).map_err(|_| villa::Error::internal("the queue's open panicked"))
             });
         match opened {
-            Ok(Ok((owner, rx))) => (TestQueue::of(owner), rx),
+            Ok(Ok((owner, rx))) => {
+                let q = owner.share();
+                q.step.store(true, std::sync::atomic::Ordering::SeqCst);
+                // a test on the real clock gets the time its helpers name; one on a clock of its own keeps that clock
+                #[cfg(feature = "test-hooks")]
+                let virtual_clock = crate::clock::is_virtual();
+                #[cfg(not(feature = "test-hooks"))]
+                let virtual_clock = false;
+                if crate::clock::wall_secs() > 1.0e9 && !virtual_clock {
+                    q.test_now.store(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                (TestQueue::of(owner), rx)
+            }
             Ok(Err(e)) | Err(e) => panic!("runners: the queue did not open: {}", e.message()),
         }
     }
@@ -1588,7 +1617,7 @@ impl Queue {
             tests_feed: Default::default(),
             kinds: Default::default(),
             links,
-            wake: tokio::sync::Notify::new(),
+            clock: tokio::sync::watch::channel(Clock::default()).0,
             heard: tokio::sync::Notify::new(),
             lost: tokio::sync::Notify::new(),
             keys: Arc::default(),
@@ -1604,6 +1633,14 @@ impl Queue {
                 villa::Error::unavailable(format!("the queue's file thread: {}", e.message()))
             })?,
             out_rx: Mutex::new(Some(out_rx)),
+            #[cfg(any(test, feature = "test-support"))]
+            passes: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            passes_seen: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            test_now: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            step: Default::default(),
             tick_pending: Default::default(),
             held: Default::default(),
             generation: std::sync::atomic::AtomicU64::new(1),
@@ -1750,7 +1787,7 @@ impl Queue {
         // the keyed attempts on runners with no redactor yet: once every key of theirs is held, their logs are taken
         // in again
         let mut attach = vec![];
-        for j in st.store.live() {
+        for j in st.store.live_arcs() {
             let Some(runner) = j.phase.runner() else {
                 continue;
             };
@@ -1994,7 +2031,7 @@ impl Queue {
                 annall::done(tx.send(Ok(())).map_err(|_| "gone"), "upgrade");
             }
         }
-        self.wake.notify_one();
+        st.ask_place();
         rx
     }
 
@@ -2043,17 +2080,6 @@ impl Queue {
         let running = st.local_running_now().len();
         let all = self.local.slots(b).max(running);
         (all, all - running)
-    }
-
-    /// Whether a tick has work: a job waits or is stopping, an attempt is on a runner (its grace may end), or an end
-    /// is still to be told.
-    pub(super) fn busy_in(&self, st: &mut Core) -> bool {
-        !st.runners.is_empty() || !st.outbox.is_empty() || st.store.any_busy()
-    }
-
-    /// Returns once the queue may have become busy (a job entered it) since the last call.
-    pub async fn woken(&self) {
-        self.wake.notified().await
     }
 
     /// This hub's id: what its `hello` says, and what the in-process runner's `serve` is configured with (a `serve`
@@ -2418,12 +2444,12 @@ impl Queue {
         let (ours, others) = (r.ours_mib, r.others_mib);
         let frozen = st
             .store
-            .live()
+            .live_arcs()
             .into_iter()
             .filter(
                 |j| matches!(&j.phase, Phase::Frozen { site: Site::Runner(r), .. } if r == name),
             )
-            .map(|j| j.id)
+            .map(|j| j.id.clone())
             .collect();
         Some((ours, others, frozen))
     }
@@ -2821,13 +2847,13 @@ impl Queue {
         })
     }
 
-    /// A job enters the queue at NOW, and the queue's tick is woken. With frozen inputs, its trust is theirs (design
+    /// A job enters the queue at NOW, and a pass with a placement is asked for. With frozen inputs, its trust is theirs (design
     /// §6.6: from what the public origin has, and the keys it names), whatever the spec said, and they are kept in
     /// `rq_input`. Only the test door (`hand`) and the tests call it.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn submit_in(&self, b: &saman::Blocking, st: &mut Core, s: Submit, now: u64) {
         self.enter_in(b, st, s, now);
-        self.wake_tick();
+        st.ask_place();
     }
 
     /// [`submit`](Self::submit) without waking the tick: a caller that ticks at once itself (`exec`'s start, so a job
@@ -2871,11 +2897,6 @@ impl Queue {
         st.outbox.extend(out);
         // what the queued job will need is kept on every runner from now on
         Self::send_pins_all(st);
-    }
-
-    /// Wakes the queue's tick: a job may wait.
-    pub fn wake_tick(&self) {
-        self.wake.notify_one();
     }
 }
 
