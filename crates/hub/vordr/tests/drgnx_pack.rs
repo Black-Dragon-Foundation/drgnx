@@ -1086,7 +1086,11 @@ fn conformance_bin_compiles_what_build_compiles() {
     let p = pack();
     let build = command_words(&p, "build");
     // the build stage's command without the parallelism word
-    let at = build.iter().position(|w| w == "cargo").unwrap();
+    // (the last `cargo build`: the cargo preset puts a wrapper script, which names cargo, before the stage's own command)
+    let at = build
+        .windows(2)
+        .rposition(|w| w[0] == "cargo" && w[1] == "build")
+        .unwrap();
     let mut want: Vec<&str> = vec![];
     let mut skip = false;
     for w in &build[at..] {
