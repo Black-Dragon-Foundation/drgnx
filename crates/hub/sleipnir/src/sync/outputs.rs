@@ -2141,6 +2141,90 @@ mod tests {
         .unwrap();
     }
 
+    // [D] (the probes of 2026-12-15: a folder seeded from a folder of the same tree, and run in another checkout of that
+    // tree, built the 92 workspace crates again: cargo found each source newer than its output, the checkout having
+    // written the unchanged file later) A folder keeps the times its sources had when it was built, and a borrow gives an
+    // equal file those times back, whichever checkout wrote it and whether the folder is its own or a seeded copy. A
+    // file that differs is touched, as before.
+    #[test]
+    fn an_equal_file_gets_back_the_time_the_folder_was_built_against_in_any_checkout() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 4);
+            p.plain_seed = true;
+            let k = key(Role::Author, None);
+            let (src, tree) = source(b, &[("a.rs", "1"), ("b.rs", "1")]);
+            let l = p
+                .borrow_all(
+                    b,
+                    &[(k.clone(), target())],
+                    src.path(),
+                    ("w", "compile", "objects"),
+                    &tree,
+                )
+                .unwrap()
+                .remove(0);
+            write(b, &l.path, "debug/out", "built");
+            p.release(b, l, "w", &tree).unwrap();
+            // the same tree in a new checkout (a new slot instance): the files are equal and newer, and b.rs differs now
+            let (src2, tree2) = source(b, &[("a.rs", "1"), ("b.rs", "2")]);
+            for f in ["a.rs", "b.rs"] {
+                set_times(&src2.path().join(f), 5000);
+            }
+            let own = p
+                .borrow_all(
+                    b,
+                    &[(k.clone(), target())],
+                    src2.path(),
+                    ("w", "compile", "objects"),
+                    &tree2,
+                )
+                .unwrap()
+                .remove(0);
+            assert_eq!(own.touched, 1, "b.rs differs");
+            assert_eq!(
+                mtime(b, &src2.path().join("a.rs")),
+                1000,
+                "the equal file has the time the folder was built against"
+            );
+            let b_time = mtime(b, &src2.path().join("b.rs"));
+            assert!(b_time > 5000, "the differing file");
+            p.release(b, own, "w", &tree2).unwrap();
+            // a third checkout of the second tree, and a stage that starts a copy of the folder
+            let (src3, tree3) = source(b, &[("a.rs", "1"), ("b.rs", "2")]);
+            for f in ["a.rs", "b.rs"] {
+                set_times(&src3.path().join(f), 9000);
+            }
+            let copy = p
+                .borrow_all(
+                    b,
+                    &[(k.clone(), target())],
+                    src3.path(),
+                    ("w", "suite", "objects"),
+                    &tree3,
+                )
+                .unwrap()
+                .remove(0);
+            assert_eq!(copy.pick, Pick::New);
+            assert!(copy.seeded_from.is_some());
+            assert_eq!(
+                copy.touched, 0,
+                "the copy knows the tree its files come from"
+            );
+            assert_eq!(
+                mtime(b, &src3.path().join("a.rs")),
+                1000,
+                "a.rs: the time of the folder it was built against"
+            );
+            assert_eq!(
+                mtime(b, &src3.path().join("b.rs")),
+                b_time,
+                "b.rs: the time the seed's own job gave it"
+            );
+        })
+        .unwrap();
+    }
+
     #[test]
     fn a_differing_file_is_touched_and_the_others_keep_their_mtime() {
         saman::entry(|b| {
