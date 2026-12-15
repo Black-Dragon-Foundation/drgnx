@@ -1337,6 +1337,18 @@ fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
             assert_ne!(on.as_deref(), Some(LOCAL), "held for inputs on local");
             let row = q.row_on_owner("x1").unwrap();
             assert_eq!(row.machine.as_deref(), Some("r1"), "{row:?}");
+            // the rule itself: `local` on battery is no candidate and says why, whatever the pick would have chosen
+            let q2 = q.clone();
+            let (cands, off) = q.core(move |st| {
+                let qj = st.job("x1").unwrap();
+                q2.candidates(st, &Queue::forseti_job(&qj), &qj, Some(101))
+            });
+            assert!(cands.iter().all(|c| c.name != LOCAL), "{cands:?}");
+            assert!(
+                off.iter()
+                    .any(|r| r.machine == LOCAL && r.reason == forseti::WaitReason::OnBattery),
+                "{off:?}"
+            );
         })
     })
     .unwrap();
