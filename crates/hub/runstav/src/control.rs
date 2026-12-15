@@ -147,7 +147,7 @@ pub fn answer_error(answer: &Value) -> Option<String> {
     ))
 }
 
-/// The markdown table of [`ROWS`], as `docs/develop/hub.md` holds it between its `hub-control` markers.
+/// The markdown table of [`ROWS`] (the docs keep no copy: the rows are the source).
 pub fn markdown_table() -> String {
     let mut out =
         String::from("| Name | Kind | Params | Result | What it does |\n|---|---|---|---|---|\n");
@@ -188,32 +188,15 @@ mod tests {
         assert!(is_method("ping") && !is_method("hub_status") && !is_method("shutdown"));
     }
 
-    // the docs page holds this table between its markers (`UPDATE_METHODS_JSON=1` rewrites it, as for the registry's)
+    // the rows are the source (the docs keep no copy of the table): the markdown made from them has one line for each
     #[test]
-    fn the_docs_table_is_the_control_table() {
-        saman::entry(|b2| {
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/develop/hub.md");
-        let (begin, end) = ("<!-- hub-control:begin -->\n", "<!-- hub-control:end -->");
-        let text = crate::testfs::read(b2, &path).unwrap();
-        let (b, e) = (text.find(begin), text.find(end));
-        assert!(
-            b.is_some() && e.is_some(),
-            "hub.md has no {begin:?} … {end:?}"
-        );
-        let (b, e) = (b.unwrap() + begin.len(), e.unwrap());
+    fn the_markdown_table_has_a_line_for_each_row() {
         let table = markdown_table();
-        if std::env::var_os("UPDATE_METHODS_JSON").is_some_and(|v| v == "1") && text[b..e] != table
-        {
-            crate::testfs::write(b2, &path, format!("{}{table}{}", &text[..b], &text[e..])).unwrap();
-            return;
+        assert!(table.starts_with("| Name | Kind | Params | Result | What it does |\n"));
+        assert_eq!(table.lines().count(), 2 + ROWS.len());
+        for r in ROWS {
+            assert!(table.contains(r.doc), "{}", r.name);
         }
-        assert!(
-            text[b..e] == table,
-            "the table in {} is out of date: UPDATE_METHODS_JSON=1 cargo test -p runstav control\n{table}",
-            path.display()
-        );
-    }).unwrap();
     }
 
     // the answer lines carry the id and exactly one of `result` and `error`

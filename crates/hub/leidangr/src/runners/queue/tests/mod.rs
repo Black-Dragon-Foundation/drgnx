@@ -2482,7 +2482,7 @@ fn move_on_a_running_job_opens_a_card_and_stops_nothing() {
             );
             // (the card it opens: `ratatoskr::work::machines`' row `the_move_card_asks_restart_or_keep`)
             // only the card's Restart requeues: the attempt on r1 is cancelled there, and the job goes to r2
-            q.restart_on_on_owner("x1", Machine::Runner("r2".into()), 102)
+            q.restart_on_on_owner("x1", Machine::Runner("r2".into()), "user", 102)
                 .unwrap();
             assert_eq!(
                 q.core(|st| st.attempts.attempt("x1", 1).map(|a| a.state)),

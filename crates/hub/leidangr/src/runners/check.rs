@@ -1551,7 +1551,7 @@ run = ["true"]
     }).unwrap();
     }
 
-    /// [D] (the flip's write-back stages: `registry-write`, `fix`, `lock`, `schema`) a stage's `writes` and `outputs` reach
+    /// [D] (the flip's write-back stages: `fix`, `lock`, `schema`) a stage's `writes` and `outputs` reach
     /// its job: the globs of the files whose changes come back as a patch, and the files that come back whole; a stage that
     /// names none carries none
     #[test]

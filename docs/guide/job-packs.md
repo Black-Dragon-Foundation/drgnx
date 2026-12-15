@@ -141,9 +141,9 @@ A job's tree is read-only. Two stage fields say what comes back from the job:
   `ratatoskr jobs check --out OUT` copies them to `OUT/STAGE/`.
 
 A runner never returns a file under `target/`: a stage that wants one back copies it out first. Such a stage changes the
-tree, so it stays out of the gate and out of the pipelines. drgnx's own pack has six (the old shell's write-back stages):
-`registry-write` (the wire registry), `fix` (rows are rules), `lock`, `schema`, `scenes` (rows are scene names; the
-shots are `scene-out/`) and `xtask-bin` (`xtask-out/xtask`; its file mode does not come back).
+tree, so it stays out of the gate and out of the pipelines. drgnx's own pack has five (the old shell's write-back stages):
+`fix` (rows are rules), `lock`, `schema`, `scenes` (rows are scene names; the shots are `scene-out/`) and `xtask-bin`
+(`xtask-out/xtask`; its file mode does not come back).
 
 ## Where a stage runs
 

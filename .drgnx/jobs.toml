@@ -513,16 +513,15 @@ cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
-# The wire's registry, as `drgnx-check.sh`'s `registry` stage runs it: the test that writes `crates/hub/protocol/methods.json`
-# and its table. The job's tree is read-only (`git = "ro"`): what it writes stays in the job, and the test's own check of the
-# committed file against the registry is what can fail.
+# The wire's registry, as `drgnx-check.sh`'s `registry` stage runs it: the registry's own tests (sorted, complete, the
+# schemas). The registry in code is the one source: no `methods.json` and no method table are kept in git.
 [[stage]]
 name = "registry"
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = true
-run = ["env", "UPDATE_METHODS_JSON=1", "cargo", "test", "--locked", "-j", "{jobs}", "-p", "runstav", "registry"]
+run = ["cargo", "test", "--locked", "-j", "{jobs}", "-p", "runstav", "registry"]
 parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
@@ -535,23 +534,6 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS
 # when each file is unchanged since the job's tree, else keeps with a review card (docs/develop/hub.md, "Runners: returned
 # data"). `outputs` come back whole, into the job's folder, and `jobs check --out OUT` copies them to `OUT/<stage>/`. A
 # runner never returns a file under `target/`, so a stage copies what it wants back out of it first.
-
-# The wire's registry rewritten, after a wire change (`registry` above only checks): `methods.json` and the table in
-# `docs/develop/hub.md`. Run `ratatoskr jobs check WORKTREE registry-write`, then commit the result.
-[[stage]]
-name = "registry-write"
-toolchain = "ci-rust"
-git = "ro"
-preset = "cargo"
-deps = true
-run = ["env", "UPDATE_METHODS_JSON=1", "cargo", "test", "--locked", "-j", "{jobs}", "-p", "runstav", "registry"]
-parser = "exit"
-writes = ["crates/hub/protocol/methods.json", "docs/develop/hub.md"]
-key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-caches = ["sccache"]
-mem = [2048, 12288]
-uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
-env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # The automatic fixer (`cargo xtask fix RULE[,RULE]`, docs/develop/standards/README.md, "The fixer"). Rows are rules:
 # `jobs check WORKTREE fix=RULE,RULE`. The `.rs` files it rewrites come back as a patch, its report as `fix-report.json`.

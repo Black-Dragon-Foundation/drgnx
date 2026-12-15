@@ -281,7 +281,7 @@ hook-search = "enforce"
 local-builds = "allow"
 check-command = ""
 remote-commands = ["ssh"]
-hook-generators = ["UPDATE_METHODS_JSON=1", "xtask settings-ref", "xtask gen", "xtask bless"]
+hook-generators = ["xtask settings-ref", "xtask gen", "xtask bless"]
 hook-stop-decisions = []
 
 [agents.model-prices.claude-fable-5-1]

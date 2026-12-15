@@ -159,8 +159,8 @@ There is no Lisp runtime. Ratatoskr is the whole server side, and the editor is 
   there, refuses one that is a link, not a directory or another user's, and chmods it 0700 through the descriptor it
   checked (opened with `O_NOFOLLOW`), as the Lisp `drgnx-hub--private-dir` does.
 - **`registry`**, **`methods`**, **`types`**, **`events`**: every method with its classes, typed params and result,
-  `writes` flag and doc; the named input types; the event types. `crates/hub/protocol/methods.json` and the method table
-  in `docs/develop/hub.md` are generated from them and checked by tests. See
+  `writes` flag and doc; the named input types; the event types. The registry in code is the one source: the hub prints
+  its JSON and its method table (`ratatoskr methods --json|--markdown`), and no copy is kept in git. See
   [hub.md, "The registry"](hub.md#the-registry-protocol-v1).
 
 `cargo test -p runstav` runs the unit tests (RFC 4231 case 2 for the HMAC, the socket fixture below), a
@@ -858,7 +858,7 @@ while marked fails the run, so the mark goes as soon as its task lands. A row is
 | `capture_file` | `path`, `capture`, `json_path`, `within_ms` (5000) | read a JSON file (waiting for it to exist) and capture the value at `json_path` (dot-separated keys and array indexes, `$` or absent: the whole file), for example a socket path a helper wrote |
 | `pid` | `capture`, `alive` (true), `within_ms` (5000), `stays_for_ms` | a captured pid is (or is no longer) running; a reused pid does not count. With `stays_for_ms` a pid that is running must stay so that long (a signal sent a moment ago has landed by then) |
 | `class_matrix` | `table`, `args`, `env`, `agent`, `last`, `within_ms` | every method of `table` (`{method: [classes]}`, `class-matrix.json`) gets `{}` from `user` (a valid hello), `service` (no hello) and, with `agent: SID`, `agent` (that session's socket, which `args` such as `["--agent-socket", "s1:j1"]` makes the hub serve). A listed class must not get `not-allowed`; any other must. The step starts its own hubs with `args` and `env`: one for the table, and for each method of `last` (default `restart`, `shutdown`, which a user call runs) one per class |
-| `bad_params` | `conn`, `registry`, `within_ms` | every method of the registry file (`methods.json`; a relative path is from the current directory) with required params gets `{}` and a wrong type for its first required key (`true` where a list belongs, else `[]`) on `conn`; each must be `invalid-params` with a `path` (one of the required keys, then that key). `hello`, and a method whose classes leave out `user` (`mcp/attach`), go on a fresh connection (service class) each time |
+| `bad_params` | `conn`, `registry` (a file; none: the registry in code, as `ratatoskr methods --json` prints it), `within_ms` | every method of the registry with required params gets `{}` and a wrong type for its first required key (`true` where a list belongs, else `[]`) on `conn`; each must be `invalid-params` with a `path` (one of the required keys, then that key). `hello`, and a method whose classes leave out `user` (`mcp/attach`), go on a fresh connection (service class) each time |
 | `measure` | `name`, `repeat`, `steps` | times the steps, `repeat` times, and records the milliseconds for `--perf` (nothing when the row's bound runs out first) |
 
 **No wall-time waits.** The loader (`scenario::parse`) refuses a row that judges by wall time, with the line and what to
@@ -1034,7 +1034,7 @@ Rows with `"requires": ["v1"]` (all of them) run against Ratatoskr:
 
 | Group | Rows |
 |---|---|
-| `params/` | `bad-params-are-refused-with-a-path` (`bad_params` over `crates/hub/protocol/methods.json`), `named-types-refuse` (ids, absolute local paths, a 17-item `env/set`, an uppercase nonce: each `invalid-params` with its path), `duplicate-key-refused`, `unknown-keys-dropped-and-listed` |
+| `params/` | `bad-params-are-refused-with-a-path` (`bad_params` over the registry in code), `named-types-refuse` (ids, absolute local paths, a 17-item `env/set`, an uppercase nonce: each `invalid-params` with its path), `duplicate-key-refused`, `unknown-keys-dropped-and-listed` |
 | `hello/` | `challenge-on-accept`, `valid-proof-makes-user-and-hub-proves`, `wrong-proof-refused-and-logged`, `replayed-hello-is-refused` (SB-T12-6), `no-hello-is-service`, `newer-proto-refused`, `a-second-hello-is-refused`; with `test-hooks`: `an-agent-socket-is-agent-class` |
 | `debug/` (`test-hooks`) | `start-select-stop` (trust first, then launch.json's `pickString` input, a wrong answer refused at `inputs`; the mock adapter `ratatoskr debug-mock` started over stdio from the user's `adapters`; a stop's `debug-frame` with `open: true` and `debug-state`; `debug/select` of the caller's frame; `last`; `debug/control stop` and `debug-ended`) |
 | `class/` | `matrix` (`test-hooks`: `class_matrix` over `class-matrix.json`, the agent class through `--agent-socket s1:j1`) |

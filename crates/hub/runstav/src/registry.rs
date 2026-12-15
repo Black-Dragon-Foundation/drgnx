@@ -1,7 +1,7 @@
 //! The registry: every method of the hub protocol with its classes, its params and result types (and so their JSON
-//! Schemas), whether it writes work.db, and a line of doc (design 4.3).  `runtime/protocol/methods.json` and the
-//! method table in `docs/develop/hub.md` are generated from it, and tests fail when either is out of date
-//! (`UPDATE_METHODS_JSON=1 cargo test -p runstav registry` rewrites both).
+//! Schemas), whether it writes work.db, and a line of doc (design 4.3).  It is the one source: the JSON and the method
+//! table are printed from it (`ratatoskr methods --json|--markdown`, [`methods_json_text`], [`markdown_table`]) and no
+//! copy of either is kept in git.
 
 use crate::decode;
 use crate::events::events;
@@ -136,7 +136,7 @@ pub fn check_as<T: DeserializeOwned + Serialize>(v: &Value) -> Result<Value, Err
     })
 }
 
-/// The registry as `methods.json` has it: `{proto, proto_min, records, schema, methods, events}`.
+/// The registry as `ratatoskr methods --json` prints it: `{proto, proto_min, records, schema, methods, events}`.
 pub fn methods_json() -> Value {
     let methods: Vec<Value> = registry()
         .iter()
@@ -161,7 +161,7 @@ pub fn methods_json() -> Value {
     }))
 }
 
-/// `methods_json()` as the committed file: pretty, keys sorted, a newline at the end.
+/// `methods_json()` as `ratatoskr methods --json` prints it: pretty, keys sorted, a newline at the end.
 pub fn methods_json_text() -> String {
     let mut s = serde_json::to_string_pretty(&methods_json()).expect("JSON");
     s.push('\n');
@@ -181,8 +181,8 @@ fn sorted(v: Value) -> Value {
     }
 }
 
-/// The Markdown table of the registry that `docs/develop/hub.md` holds between `<!-- hub-methods:begin -->` and
-/// `<!-- hub-methods:end -->`.  The schemas' keys are sorted first (as `methods.json`'s are): a build where serde_json
+/// The Markdown table of the registry, as `ratatoskr methods --markdown` prints it (the docs point to the command and
+/// keep no copy).  The schemas' keys are sorted first (as the JSON's are): a build where serde_json
 /// keeps insertion order (the ACP schema crate turns its `preserve_order` on in the hub's build) prints the same table.
 pub fn markdown_table() -> String {
     let mut s =
@@ -359,26 +359,17 @@ mod tests {
             .join(rel)
     }
 
-    fn update() -> bool {
-        std::env::var_os("UPDATE_METHODS_JSON").is_some_and(|v| v == "1")
-    }
-
     #[test]
     fn the_registry_is_sorted_and_complete() {
-        saman::entry(|b| {
+        saman::entry(|_| {
             let names: Vec<&str> = registry().iter().map(|m| m.name).collect();
             let mut sorted = names.clone();
             sorted.sort();
             sorted.dedup();
             assert_eq!(names, sorted);
-            // every method of the registry is in the committed methods.json, and nothing else is: the count is
-            // whatever that file says, so a new method breaks nothing here
-            let committed: serde_json::Value = serde_json::from_str(
-                &crate::testfs::read(b, repo("crates/hub/protocol/methods.json"))
-                    .expect("methods.json"),
-            )
-            .expect("methods.json is JSON");
-            let listed: Vec<&str> = committed["methods"]
+            // the registry in code is the one source: the JSON the hub prints lists the same methods, in the same order
+            let printed = methods_json();
+            let listed: Vec<&str> = printed["methods"]
                 .as_array()
                 .expect("methods")
                 .iter()
@@ -713,48 +704,22 @@ mod tests {
         );
     }
 
+    /// [D] pure (batch 12): what the hub prints (`ratatoskr methods --json` and `--markdown`) is made from the registry in
+    /// code, never read from a file: the text is JSON that names every method, and the table has a row for each
     #[test]
-    fn methods_json_is_the_registry() {
-        saman::entry(|b| {
-            let path = repo("crates/hub/protocol/methods.json");
-            let now = methods_json_text();
-            if update() {
-                eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
-                crate::testfs::write(b, &path, &now).unwrap();
-            }
-            let committed = crate::testfs::read(b, &path).unwrap_or_default();
-            assert!(
-                committed == now,
-                "{} is out of date: UPDATE_METHODS_JSON=1 cargo test -p runstav registry",
-                path.display()
-            );
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn the_docs_table_is_the_registry() {
-        saman::entry(|b2| {
-        let path = repo("docs/develop/hub.md");
-        let (begin, end) = ("<!-- hub-methods:begin -->\n", "<!-- hub-methods:end -->");
-        let text = crate::testfs::read(b2, &path).unwrap();
-        let (b, e) = (text.find(begin), text.find(end));
-        assert!(
-            b.is_some() && e.is_some(),
-            "hub.md has no {begin:?} … {end:?}"
-        );
-        let (b, e) = (b.unwrap() + begin.len(), e.unwrap());
+    fn what_the_hub_prints_is_made_from_the_registry() {
+        let printed: serde_json::Value = serde_json::from_str(&methods_json_text()).unwrap();
+        let names: Vec<&str> = printed["methods"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["name"].as_str())
+            .collect();
+        assert_eq!(names.len(), registry().len());
         let table = markdown_table();
-        if update() && text[b..e] != table {
-            crate::testfs::write(b2, &path, format!("{}{table}{}", &text[..b], &text[e..])).unwrap();
-            return;
+        for m in registry() {
+            assert!(table.contains(&format!("| `{}` |", m.name)), "{}", m.name);
         }
-        assert!(
-            text[b..e] == table,
-            "the table in {} is out of date: UPDATE_METHODS_JSON=1 cargo test -p runstav registry\n{table}",
-            path.display()
-        );
-    }).unwrap();
     }
 
     #[test]

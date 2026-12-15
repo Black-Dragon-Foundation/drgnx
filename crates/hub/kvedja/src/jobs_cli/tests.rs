@@ -1542,6 +1542,13 @@ fn a_job_is_moved_forced_and_a_project_sends_by_mode() {
             Some(("jobs/move", json!({"job": "x1", "machine": "desktop"})))
         );
         assert_eq!(
+            m(&["move", "x1", "--machine", "desktop", "--restart"]),
+            Some((
+                "jobs/move",
+                json!({"job": "x1", "machine": "desktop", "restart": true})
+            ))
+        );
+        assert_eq!(
             m(&["start", "x1", "--force"]),
             Some(("jobs/force", json!({"job": "x1"})))
         );

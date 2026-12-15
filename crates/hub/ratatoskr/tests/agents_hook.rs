@@ -1333,9 +1333,7 @@ fn the_hooks_settings_ship_their_defaults() {
     assert_eq!(v.agents_check_command, "");
     assert_eq!(v.agents_remote_commands, ["ssh"]);
     assert!(
-        v.agents_hook_generators
-            .iter()
-            .any(|g| g == "UPDATE_METHODS_JSON=1"),
+        v.agents_hook_generators.iter().any(|g| g == "xtask gen"),
         "{:?}",
         v.agents_hook_generators
     );

@@ -1776,15 +1776,25 @@ impl Runner<'_> {
         }
     }
 
-    /// Every method of `registry` (`methods.json`; a relative path is from the current directory) with required
-    /// params gets `{}` and a wrong type for its first required key, on `conn`.  Each must be refused
+    /// Every method of the registry with required params gets `{}` and a wrong type for its first required key, on
+    /// `conn`.  The registry is the one the code holds (`runstav::registry::methods_json`, what `ratatoskr methods
+    /// --json` prints); a step that names `registry` reads that file instead (a relative path is from the current
+    /// directory), as a test of the runner itself does.  Each must be refused
     /// `invalid-params` with a `path`: for `{}` one of the required keys, for the wrong type that key.  `hello`, which
     /// a connection says once, and a method whose classes leave out `user`, go on a fresh connection (no hello: the
     /// service class) each time.
     fn bad_params(&mut self, b: &saman::Blocking, step: &Step) -> R {
-        let file = self.text(b, None, step, "registry")?;
-        let text = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
-        let reg: Value = serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
+        let (file, reg): (String, Value) = if step.obj.contains_key("registry") {
+            let file = self.text(b, None, step, "registry")?;
+            let text = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
+            let reg = serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
+            (file, reg)
+        } else {
+            (
+                "the registry in code".to_string(),
+                runstav::registry::methods_json(),
+            )
+        };
         let methods = reg
             .get("methods")
             .and_then(Value::as_array)

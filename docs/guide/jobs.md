@@ -276,13 +276,16 @@ Three commands let you, or an agent, decide where a job runs and whether it wait
 record (`jobs why J`) and one WARN line of the hub say `user`, or `agent NAME (session SID)`.
 
 - `jobs move J --machine M` pins the waiting job J to machine M. A machine that cannot take it (podman, architecture,
-  disk, trust) refuses with the reason. A job that runs is left running.
+  disk, trust) refuses with the reason. A job that runs is not moved: the command is refused and its reason names
+  `--restart`. `jobs move J --machine M --restart` stops the attempt that runs and queues the job again on M; the job's
+  record notes the restart: who asked, when, the attempt it ended and the machine it ran on.
 - `jobs start J --force` offers the waiting job J to a machine past the soft holds: a pressure over its limit, the
   battery, a probe slot that waits and the memory reserved for the head of the queue. The hard limits still hold: a
   machine that has no podman, the wrong architecture, no disk or no trust still refuses, and the job still runs in its
   container with its memory limit, under the memory guard.
 - `jobs project send ID heavy|all|none` sets what a project may send to a runner. It is written to the project-local
-  settings of the project (the key `runners.send`), so it stays across a restart; `jobs project list` shows it.
+  settings of the project (the key `runners.send`), so it stays across a restart: every job start reads that file
+  itself, also when no session has served the project since the hub started. `jobs project list` shows it.
 
 Your own connection always may. An agent's session is judged by the permissions matrix: the rows `job.move`,
 `job.force` and `job.send-mode` are allowed for a manager and a worker under the Balanced and Autonomous presets, asked
@@ -302,7 +305,7 @@ ratatoskr jobs project add PATH [--name N]                 # register the reposi
 ratatoskr jobs project list                                # the registered projects: id, name, origin
 ratatoskr jobs project remove ID                           # forget project ID and its clones' mappings
 ratatoskr jobs project send ID heavy|all|none            # PROJECT's send mode, kept across a restart (the list shows it)
-ratatoskr jobs move J --machine M                          # a waiting job goes to machine M (local or a runner)
+ratatoskr jobs move J --machine M [--restart]              # a waiting job goes to machine M (local or a runner); --restart also moves a running one
 ratatoskr jobs start J --force                             # a waiting job starts past the soft holds
 ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]          # add (--rm: remove) VALUE in PROJECT's image|tool|host|net|build-net list; no VALUE: list it
 ```

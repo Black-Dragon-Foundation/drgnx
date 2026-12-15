@@ -2,6 +2,7 @@
 //! the soft holds (a battery, a probe that waits, a pressure) and records who forced it, and the hard limits (the
 //! architecture) still refuse. test-pattern: [D] pure, the queue fed by hand.
 
+use super::super::place::offer_spec;
 use super::canary_hold::ready_battery;
 use super::mem_hold::ready_cpu;
 use super::*;
@@ -180,4 +181,59 @@ fn a_running_job_is_not_forced() {
         })
     })
     .unwrap();
+}
+
+// [D] pure (batch 10 follow-up, item 2): `jobs move --restart` of a job that runs on r1 ends its attempt there, queues it
+// again on r2, and the record notes who asked, when, the attempt that was ended and the machine it ran on
+#[test]
+fn a_restart_records_who_when_and_the_attempt_it_ended() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            two_runners(&q, 100);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 100);
+            q.tick(100);
+            let r = current(&q, "x1");
+            started(&q, "r1", &r, 101);
+            assert_eq!(
+                q.move_job_on_owner("x1", Machine::Runner("r2".into()), AGENT),
+                Ok(Moved::Running("r1".into()))
+            );
+            q.restart_on_on_owner("x1", Machine::Runner("r2".into()), AGENT, 102)
+                .unwrap();
+            assert_eq!(
+                q.core(|st| st.attempts.attempt("x1", 1).map(|a| a.state)),
+                Some(attempts::AttemptState::Requeued)
+            );
+            q.tick(103);
+            assert_eq!(q.row_on_owner("x1").unwrap().machine.as_deref(), Some("r2"));
+            let notes = q.core(|st| st.job("x1").unwrap().place.restarts.clone());
+            assert_eq!(
+                notes,
+                vec![RestartNote {
+                    by: AGENT.into(),
+                    at: 102,
+                    attempt: 1,
+                    from: "r1".into(),
+                }]
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (batch 10 follow-up, item 3): the spec an offer carries says a job was started past its soft holds only when
+// it was (`derived.forced`, which the runner's admission reads), and it carries the CPU limit of the job's history
+#[test]
+fn an_offer_carries_the_forced_flag_only_for_a_forced_job() {
+    let s = job("x1", Priority::P3, 64);
+    let mut place = s.place.clone();
+    let plain = offer_spec(&s.spec, &place, None, Some(7));
+    assert!(!plain.derived.forced);
+    assert_eq!(plain.derived.cpu_s, Some(7));
+    place.forced_by = Some(AGENT.into());
+    let forced = offer_spec(&s.spec, &place, None, None);
+    assert!(forced.derived.forced);
+    assert_eq!(forced.derived.cpu_s, None);
 }

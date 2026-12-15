@@ -192,6 +192,32 @@ fn a_moved_checkout_and_a_second_clone_keep_the_same_project_local_file() {
     .unwrap();
 }
 
+/// [D] pure (batch 10 follow-up, item 1): a value set in a project's project-local file (`jobs project send` sets
+/// `runners.send` so) is read from the file by a settings object that is new on the same config folder (a hub restart)
+/// and has served no project yet.
+#[test]
+fn a_project_local_value_is_read_by_a_hub_that_served_no_project() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = tempfile::tempdir().unwrap();
+        let one = work.path().join("one");
+        repo(b, &one);
+        h.s.set_project_local_for_root(b, &one, "runners.send", serde_json::json!("none"))
+            .unwrap();
+        // the restart: new settings over the same config folder and the same project table; nothing is served
+        let other = tempfile::tempdir().unwrap();
+        let (_store, db) = vitni::runtime_db::open(b, other.path()).unwrap();
+        let again = std::sync::Arc::new(Settings::new());
+        again.bind_projects(norn::project::Door::new(h.work.clone()));
+        again.open(h.dir.path().to_path_buf(), db);
+        assert_eq!(
+            again.project_local_value(b, &one, "runners.send"),
+            Some(serde_json::json!("none"))
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn editing_a_project_file_changes_only_that_project() {
     saman::entry(|b2| {

@@ -1,7 +1,7 @@
 //! The permissions matrix's vocabulary and its methods (agent system part 1, Task 0; `docs/guide/security.md`, "The
 //! permissions matrix").  The words are the wire's: `norn::matrix` (Task 3) builds presets, combination and narrowing
 //! on these types, the hub's gate (Task 12) checks with them, and the editor's `agents-matrix` setting (Task 13)
-//! names actions by [`Action::id`], exactly as the schema in `methods.json` spells them.
+//! names actions by [`Action::id`], exactly as the schema in the registry's JSON spells them.
 
 use super::graph::ParsedId;
 use super::{invalid, method};

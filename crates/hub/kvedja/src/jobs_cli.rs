@@ -156,10 +156,12 @@ pub enum Sub {
     ProjectRemove {
         id: String,
     },
-    /// `move J --machine M`: waiting job J pinned to machine M (the matrix's `job.move` for an agent).
+    /// `move J --machine M [--restart]`: waiting job J pinned to machine M; a job that runs is refused unless `--restart`
+    /// stops it and queues it again on M (the matrix's `job.move` for an agent).
     Move {
         id: String,
         machine: String,
+        restart: bool,
     },
     /// `start J --force`: waiting job J starts past the soft holds (the matrix's `job.force` for an agent).
     StartForce {
@@ -566,11 +568,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
             }
         },
         Some("move") => {
-            allowed(&["machine"])?;
+            allowed(&["machine", "restart"])?;
             Sub::Move {
                 id: one("a job id", &rest)?,
                 machine: val("machine")
                     .ok_or_else(|| bad("move needs --machine M (local or a runner's name)"))?,
+                restart: has("restart"),
             }
         }
         Some("start") => {
@@ -744,7 +747,17 @@ impl JobsCommand {
             }
             Sub::ProjectList => ("jobs/project-list", json!({})),
             Sub::ProjectRemove { id } => ("jobs/project-remove", json!({"id": id})),
-            Sub::Move { id, machine } => ("jobs/move", json!({"job": id, "machine": machine})),
+            Sub::Move {
+                id,
+                machine,
+                restart,
+            } => {
+                let mut p = json!({"job": id, "machine": machine});
+                if *restart {
+                    p["restart"] = json!(true);
+                }
+                ("jobs/move", p)
+            }
             Sub::StartForce { id } => ("jobs/force", json!({"job": id})),
             Sub::ProjectSend { id, mode } => {
                 ("jobs/project-send", json!({"project": id, "mode": mode}))

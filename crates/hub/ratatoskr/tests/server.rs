@@ -23,9 +23,8 @@ fn mode(b: &saman::Blocking, p: &Path) -> u32 {
 }
 
 #[test]
-fn methods_prints_the_committed_registry() {
+fn methods_prints_the_registry_in_code() {
     saman::entry(|b| {
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let run = |flag: &str| {
             let out = ratatoskr::proc::Command::new(BIN)
                 .args(["methods", flag])
@@ -34,16 +33,11 @@ fn methods_prints_the_committed_registry() {
             assert!(out.status.success(), "methods {flag}: {out:?}");
             String::from_utf8(out.stdout).unwrap()
         };
-        let committed =
-            eitri::fs::read_to_string(b, repo.join("crates/hub/protocol/methods.json")).unwrap();
-        assert_eq!(run("--json"), committed);
-        let docs = eitri::fs::read_to_string(b, repo.join("docs/develop/hub.md")).unwrap();
+        // no file is read: what the binary prints is what the registry in code makes
+        assert_eq!(run("--json"), runstav::registry::methods_json_text());
         let table = run("--markdown");
         assert!(table.starts_with("| Method | Class |"), "{table}");
-        assert!(
-            docs.contains(&table),
-            "hub.md's table is not `methods --markdown`"
-        );
+        assert_eq!(table, runstav::registry::markdown_table());
         let out = ratatoskr::proc::Command::new(BIN)
             .arg("methods")
             .output(b)

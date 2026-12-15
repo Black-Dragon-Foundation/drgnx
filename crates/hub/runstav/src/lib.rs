@@ -5,7 +5,7 @@
 //! - [`decode`]: typed decode of params, with the path of a failure and the keys it dropped.
 //! - [`proof`]: the cap, the nonces and the HMAC proofs of `hello`.
 //! - [`paths`]: where the data dir, the socket, the cap, the lock and the sessions' sockets are.
-//! - [`registry`]: every method, its classes, schemas and `writes` flag; `methods.json` and the docs table.
+//! - [`registry`]: every method, its classes, schemas and `writes` flag; the JSON and the table the hub prints.
 //! - [`methods`]: each method's params and result types; [`types`]: the named input types; [`events`]: the event
 //!   types.
 //! - [`text`]: the one sanitizer for user-visible text; [`url`]: the URL rule and the provider-base rule.

@@ -60,9 +60,34 @@ pub async fn gate_control(f: &Front, c: &Caller, action: Action) -> Result<Strin
     }
 }
 
+/// The refusal of `jobs move` for job ID that runs on ON: it is not moved while it runs, unless the caller passes
+/// `--restart`, which stops it and queues it again on MACHINE.
+pub fn running_move_refusal(id: &str, on: &str, machine: &str) -> Error {
+    Error {
+        code: ErrorCode::InvalidParams,
+        message: format!(
+            "job {id} runs on {on} and is not moved while it runs: pass --restart to stop it and queue it again on {machine}"
+        ),
+        path: Some("restart".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::who_text;
+    use super::{running_move_refusal, who_text};
+    use runstav::wire::ErrorCode;
+
+    /// [D] pure (batch 10 follow-up, item 2): a move of a running job is refused with a typed reason (invalid-params at
+    /// `restart`) that names the job, where it runs and `--restart`
+    #[test]
+    fn a_move_of_a_running_job_is_refused_naming_restart() {
+        let e = running_move_refusal("x1", "desktop", "laptop");
+        assert_eq!(e.code, ErrorCode::InvalidParams);
+        assert_eq!(e.path.as_deref(), Some("restart"));
+        for word in ["x1", "desktop", "--restart", "laptop"] {
+            assert!(e.message.contains(word), "{word}: {}", e.message);
+        }
+    }
 
     /// [D] pure: a record names an agent by its name and session, and a user's own connection is `user`
     #[test]
