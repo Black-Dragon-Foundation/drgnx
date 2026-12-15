@@ -1081,6 +1081,30 @@ fn a_backed_up_editor_loses_events_not_its_subscription() {
 }
 
 #[test]
+fn a_dropped_event_waits_for_room_in_the_queue_not_for_a_clock() {
+    use std::future::Future;
+    saman::block_on_current(async {
+        let editors = kall::editors::Editors::default();
+        let out = Arc::new(kall::Outbox::new(5));
+        editors.subscribe(5, out.clone());
+        let big = json!({"text": "x".repeat(1 << 20)});
+        while editors.send_to_lossy(5, "notebook-tail", big.clone()) == Delivery::Sent {}
+        let mut room = Box::pin(Sink::room(&editors, 5));
+        let polled =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(room.as_mut().poll(cx))).await;
+        assert!(polled.is_pending(), "the queue is full: no room yet");
+        // the client writes: the lines leave the queue, and the wait ends with the writes
+        while out.queued_bytes() >= kall::editors::LOSSY_BACKLOG / 2 {
+            let line = out.next().await.expect("a queued line");
+            out.written(line.len());
+        }
+        stund::real::timeout(Duration::from_secs(20), room)
+            .await
+            .expect("room comes with the writes");
+    });
+}
+
+#[test]
 fn a_question_after_the_run_is_over_is_not_forwarded() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {

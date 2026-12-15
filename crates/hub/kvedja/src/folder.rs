@@ -7,7 +7,6 @@
 
 use notify::{RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
@@ -25,7 +24,7 @@ pub enum Heard {
 /// The watch on one folder, and optionally on one process.
 pub struct Folder {
     _os: notify::RecommendedWatcher,
-    rx: Mutex<Receiver<Heard>>,
+    rx: Receiver<Heard>,
 }
 
 impl Folder {
@@ -75,21 +74,17 @@ impl Folder {
         if let Some((pid, within)) = exit {
             watch_exit(pid, within, tx)?;
         }
-        Ok(Folder {
-            _os: os,
-            rx: Mutex::new(rx),
-        })
+        Ok(Folder { _os: os, rx })
     }
 
     /// Wait for a word, up to WITHIN, and take the ones that came with it.
     pub fn word(&self, b: &saman::Blocking, within: Duration) -> Heard {
-        let rx = saman::lock(&self.rx);
         // timer: deadline — the command's own bound on this wait; a word from the folder ends it sooner
-        let mut got = match saman::recv_timeout(b, &rx, within) {
+        let mut got = match saman::recv_timeout(b, &self.rx, within) {
             Ok(h) => h,
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => Heard::Bound,
         };
-        while let Ok(h) = rx.try_recv() {
+        while let Ok(h) = self.rx.try_recv() {
             if h == Heard::Exited {
                 got = Heard::Exited;
             }

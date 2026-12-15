@@ -99,8 +99,10 @@ struct Open {
     log: Mutex<super::kernel_log::KernelLog>,
     /// The cells whose full output a view shows: their running output is copied into the notebook with every tail, not once a second.
     watched: Mutex<HashSet<String>>,
-    /// Watched cells whose running output is to be copied again at the next tick (a view was asked for after the output came).
+    /// Watched cells whose running output is to be copied again (a view was asked for after the output came).
     resync: Mutex<HashSet<String>>,
+    /// Told by the one writer of `resync` (`watch_output`): the kernel's task wakes and copies.
+    resync_note: tokio::sync::Notify,
 }
 
 impl Open {
@@ -382,6 +384,7 @@ impl Notebooks {
             log: Mutex::new(super::kernel_log::KernelLog::default()),
             watched: Mutex::new(HashSet::new()),
             resync: Mutex::new(HashSet::new()),
+            resync_note: tokio::sync::Notify::new(),
         });
         let (tails, more_tails) = {
             let book = saman::lock(&open.book);
@@ -718,6 +721,8 @@ impl Notebooks {
         if on {
             watched.insert(cell.to_owned());
             resync.insert(cell.to_owned());
+            // the kernel's task copies the running output now, not at some later look
+            open.resync_note.notify_one();
         } else {
             watched.remove(cell);
             resync.remove(cell);
@@ -811,6 +816,14 @@ impl Budget {
     pub(crate) fn spend(&mut self) {
         self.sent += 1;
     }
+
+    /// How long until another may go at NOW: none while the second has room, else the rest of the second.
+    pub(crate) fn wait(&self, now: stund::Instant) -> Duration {
+        if self.sent < TAILS_PER_SEC {
+            return Duration::ZERO;
+        }
+        Duration::from_secs(1).saturating_sub(self.start.since(now))
+    }
 }
 
 /// A cell's pace: when its tail was last sent, or its output last shown (a [`stund::Pace`], not a cache).
@@ -838,8 +851,13 @@ struct Pump {
     /// An `input_request` the editor was told of: by the id it was told, the cell and the request's header.
     inputs: HashMap<String, (String, Value)>,
     /// What the editor's backed-up queue did not take and must not lose: the latest status and the input requests, by key; sent
-    /// again at each tick until they go.
+    /// again when the queue has room (`Sink::room`) until they go.
     pending: HashMap<String, (&'static str, Value)>,
+    /// The last send was dropped for a backed-up queue: what waits is sent again when the queue has room.
+    blocked: bool,
+    /// The one deadline of the tails' rate limit, while a cell waits for its turn (its pace, or the second's budget): armed
+    /// when a cell is made dirty and its turn is not now, ended when it fires.
+    due: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
     /// The editor is gone.
     gone: bool,
     /// The current request's reply (shell) and its `idle` (iopub) have come: it is done when both have, in either order.
@@ -865,6 +883,8 @@ impl Pump {
             budget: Budget::new(crate::clock::now()),
             inputs: HashMap::new(),
             pending: HashMap::new(),
+            blocked: false,
+            due: None,
             gone: false,
             replied: false,
             idle: false,
@@ -874,8 +894,14 @@ impl Pump {
     /// EVENT to the editor, droppable: whether it was sent; a gone editor ends the pump.
     fn emit(&mut self, event: &str, data: Value) -> bool {
         match self.sink.send_lossy(self.open.conn, event, data) {
-            Delivery::Sent => true,
-            Delivery::Dropped => false,
+            Delivery::Sent => {
+                self.blocked = false;
+                true
+            }
+            Delivery::Dropped => {
+                self.blocked = true;
+                false
+            }
             Delivery::Gone => {
                 self.gone = true;
                 false
@@ -901,6 +927,35 @@ impl Pump {
         } else if !self.gone {
             self.pending.insert(key, (event, data));
         }
+    }
+
+    /// What the old tick did, on the events that need it: kept events go again, the cells whose view asked for the output
+    /// after it came are built again, and the dirty cells go as far as the second's budget lets them.
+    async fn settle(&mut self) {
+        self.resend();
+        // a view asked for after the output came: the cell's tail is built again, which copies the output
+        let again: Vec<String> = saman::lock(&self.open.resync).drain().collect();
+        for cell in again {
+            if self.latest.contains_key(&cell) {
+                self.dirty.insert(cell);
+            }
+        }
+        let due: Vec<String> = self.dirty.iter().cloned().collect();
+        for cell in due {
+            if self.allowed() {
+                self.flush(&cell, false).await;
+            }
+        }
+    }
+
+    /// A cell that waits for its turn (the tails' rate limit) has one deadline: the end of its pace, or of the second's budget.
+    fn arm_due(&mut self) {
+        if self.due.is_some() || self.dirty.is_empty() || self.blocked {
+            return;
+        }
+        let wait = self.budget.wait(crate::clock::now()).max(TAIL_EVERY);
+        // timer: deadline — the rate limit of the tails (50 ms apart, 100 a second): no event says that a turn has come
+        self.due = Some(Box::pin(crate::clock::sleep(wait)));
     }
 
     /// The kept events are sent again.
@@ -1148,7 +1203,6 @@ impl Pump {
 
     async fn run(mut self, mut rx: mpsc::Receiver<Cmd>) {
         self.status("idle");
-        let mut tick = crate::clock::interval(TAIL_EVERY);
         let mut shutdown: Option<oneshot::Sender<Exit>> = None;
         while !self.gone {
             tokio::select! {
@@ -1183,23 +1237,25 @@ impl Pump {
                     KernelEvent::Flood => { self.status("dead"); break; }
                     KernelEvent::Exited(_) => { self.status("dead"); break; }
                 },
-                _ = tick.tick() => {
-                    self.resend();
-                    // a view asked for after the output came: the cell's tail is built again, which copies the output
-                    let again: Vec<String> = saman::lock(&self.open.resync).drain().collect();
-                    for cell in again {
-                        if self.latest.contains_key(&cell) {
-                            self.dirty.insert(cell);
-                        }
+                // a view was asked for after the output came
+                () = self.open.resync_note.notified() => self.settle().await,
+                // the editor's queue has room again after it dropped an event: what was kept goes again
+                () = self.sink.room(self.open.conn), if self.blocked || !self.pending.is_empty() => {
+                    self.blocked = false;
+                    self.settle().await;
+                }
+                // the turn of a cell that waited for the tails' rate limit has come
+                () = async {
+                    match self.due.as_mut() {
+                        Some(due) => due.as_mut().await,
+                        None => std::future::pending().await,
                     }
-                    let due: Vec<String> = self.dirty.iter().cloned().collect();
-                    for cell in due {
-                        if self.allowed() {
-                            self.flush(&cell, false).await;
-                        }
-                    }
+                }, if self.due.is_some() => {
+                    self.due = None;
+                    self.settle().await;
                 }
             }
+            self.arm_due();
         }
         // the cells still queued or running did not finish
         self.drop_queue(RunStatus::Cancelled).await;

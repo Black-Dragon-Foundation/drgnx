@@ -132,10 +132,7 @@ async fn stacks(ctl: &Path) -> Value {
     };
     // the OS says when the file comes into its folder (the watch is made before the first look); DUMP_WITHIN is the one
     // bound, on the real clock: the hub's dump thread is another process
-    let watch = path
-        .parent()
-        .and_then(|d| Folder::of(d, None).ok())
-        .map(std::sync::Arc::new);
+    let mut watch = path.parent().and_then(|d| Folder::of(d, None).ok());
     let began = stund::real::instant();
     loop {
         let p = path.clone();
@@ -145,14 +142,18 @@ async fn stacks(ctl: &Path) -> Value {
             return text(format!("{}\n\n{dump}", path.display()), false);
         }
         let left = DUMP_WITHIN.saturating_sub(began.elapsed());
-        let Some(w) = watch.clone().filter(|_| !left.is_zero()) else {
+        let Some(w) = watch.take().filter(|_| !left.is_zero()) else {
             break;
         };
-        if !matches!(
-            eykt::clock::blocking(move |b| w.word(b, left)).await,
-            Ok(Heard::Word)
-        ) {
-            break;
+        // the watch goes to the blocking thread and comes back with the word
+        match eykt::clock::blocking(move |b| {
+            let heard = w.word(b, left);
+            (w, heard)
+        })
+        .await
+        {
+            Ok((w, Heard::Word)) => watch = Some(w),
+            _ => break,
         }
     }
     text(
