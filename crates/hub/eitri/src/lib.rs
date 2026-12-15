@@ -40,6 +40,7 @@ pub mod socket;
 mod token;
 mod tree;
 mod trusted;
+pub mod watch;
 mod write;
 
 pub use extents::{Extents, tree_extents};
