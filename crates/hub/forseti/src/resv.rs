@@ -301,6 +301,8 @@ impl RoomView {
 pub struct RoomOut {
     last: RoomView,
     step_mib: u64,
+    /// What the last room says is no longer so (a refused job was admitted): the next read says a room.
+    dirty: bool,
 }
 
 impl RoomOut {
@@ -312,6 +314,7 @@ impl RoomOut {
                 ..RoomView::default()
             },
             step_mib,
+            dirty: false,
         }
     }
 
@@ -334,10 +337,12 @@ impl RoomOut {
         let moved = (free_mib - self.last.free_mib).abs() >= step
             || stopped != self.last.stopped
             || held != self.last.held
-            || waits != self.last.waits;
+            || waits != self.last.waits
+            || self.dirty;
         if !moved && self.last.version.counter > 0 {
             return None;
         }
+        self.dirty = false;
         self.last = RoomView {
             version: self.last.version.next(),
             free_mib,
@@ -374,7 +379,9 @@ impl RoomOut {
 
     /// JOB is admitted: it is no refused job any more.
     pub fn admitted(&mut self, job: &str) {
+        let before = self.last.waits.len();
         self.last.waits.retain(|w| w.job != job);
+        self.dirty |= self.last.waits.len() != before;
     }
 
     /// The version of the last room.

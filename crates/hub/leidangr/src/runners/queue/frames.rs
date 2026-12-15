@@ -789,7 +789,12 @@ impl Queue {
                     held,
                     waits,
                 };
-                Self::take_room(st, runner, view);
+                if Self::take_room(st, runner, view) {
+                    // the memory this runner says it has may let a job frozen on it go on, and another runner that has
+                    // room takes a job another froze for other programs' load
+                    self.thaw_frozen(b, st, runner, now, out);
+                    self.move_frozen(b, st, now, out);
+                }
                 return;
             }
             Frame::Tests { r, progress } => {

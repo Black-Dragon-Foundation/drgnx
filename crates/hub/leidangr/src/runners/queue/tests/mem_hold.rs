@@ -256,11 +256,12 @@ fn many_refused_jobs_are_offered_once_each_until_a_newer_room_covers_them() {
             for id in &ids {
                 q.submit_on_owner(job(id, Priority::P3, 64), 100);
             }
+            q.tick(100);
             let mut offers = 0;
             for id in &ids {
-                // each is offered once (one at a time: the machine takes one job at a step), then refused
-                if placed(&q, 100).is_none() {
-                    break;
+                // each that was offered is refused once for room
+                if q.row_on_owner(id).unwrap().machine.is_none() {
+                    continue;
                 }
                 let r = current(&q, id);
                 offers += 1;
@@ -280,17 +281,24 @@ fn many_refused_jobs_are_offered_once_each_until_a_newer_room_covers_them() {
                 refuse_room(&q, "r1", id, 22528, 22468, 101);
             }
             assert!(offers >= 1, "at least one was offered");
-            let mut more = 0;
+            let offered = |q: &Queue| {
+                ids.iter()
+                    .filter(|id| q.row_on_owner(id).unwrap().machine.is_some())
+                    .count()
+            };
             for now in 102..302 {
                 ready(&q, "r1", 8000, &[], &[], now);
-                if placed(&q, now).is_some() {
-                    more += 1;
-                }
+                q.tick(now);
+                assert_eq!(
+                    offered(&q),
+                    0,
+                    "{now}: offered again by a room under its need"
+                );
             }
-            assert_eq!(more, 0, "no job is offered again by a room under its need");
             settle_room(&q, "r1", 30_000, 303);
+            q.tick(303);
             assert!(
-                placed(&q, 303).is_some(),
+                offered(&q) >= 1,
                 "a room that covers the need offers them again"
             );
         })

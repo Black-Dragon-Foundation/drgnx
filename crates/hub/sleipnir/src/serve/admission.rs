@@ -519,6 +519,30 @@ mod tests {
         )
     }
 
+    // [D] pure: an attempt that has its result holds nothing: a launched one is collecting (and was launched), one that
+    // never launched is released with its launch refused; ended twice is ended once
+    #[test]
+    fn an_ended_attempt_holds_nothing() {
+        use forseti::resv::{Phase, Release};
+        let mut launched = live("j1", "k1", true);
+        launched.end();
+        launched.end();
+        assert!(launched.ended);
+        assert!(matches!(
+            launched.meta.resv.phase,
+            Phase::Collecting { launched: 0, .. }
+        ));
+        assert_eq!(forseti::resv::held_mib([&launched.meta.resv]), 0);
+        let mut waiting = live("j2", "k2", false);
+        waiting.end();
+        assert_eq!(
+            waiting.meta.resv.phase,
+            Phase::Released {
+                why: Release::LaunchRefused
+            }
+        );
+    }
+
     // [D] pure (the switch's proof 10: "every slot of its family is in use by jobs at other inputs" ended an attempt): two
     // offers at other inputs that arrive before either has started both read the family's one slot. The second waits at
     // its offer, as a queue wait with the first as its holder.

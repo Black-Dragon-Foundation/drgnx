@@ -595,6 +595,7 @@ fn a_light_serve_holds_heavy_jobs_and_keeps_the_users_reserve() {
         let (mut s, out) = serve_tweaked(b, d.path(), |c| c.light = true);
         hello(b, &mut s);
         out.take();
+        assert!(s.ready(b) == Next::Go);
         let free = wire::room_free(&out.take());
         assert_eq!(
             free,

@@ -249,3 +249,62 @@ fn a_pong_says_why_there_are_no_file_watches() {
     })
     .unwrap();
 }
+
+/// [D] (runners audit F6: reservation files left by a refused start, a lost link or a crash) The reservation files are a
+/// projection of the attempts' records: a `serve` that starts removes every file of its scheduler that no attempt holding
+/// memory names, and leaves another scheduler's alone.
+#[test]
+fn a_start_removes_the_reservation_files_that_no_attempt_names() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let runtime = d.path().join("run");
+        eitri::fs::create_dir_all(b, &runtime).unwrap();
+        let fake = Fake::new(runtime.clone());
+        let rs = crate::linux::reserve::Reservations::at(&runtime);
+        let put = |scheduler: &str, job: &str| {
+            rs.put(
+                b,
+                &forseti::Reservation {
+                    scheduler: scheduler.into(),
+                    pid: std::process::id(),
+                    boot_id: "boot".into(),
+                    start_time: 1,
+                    job: job.into(),
+                    reserve_mib: 100,
+                    current_mib: 0,
+                    expires: u64::MAX,
+                },
+            )
+            .unwrap();
+        };
+        put("drgnx-hubA", "ghost-1");
+        put("other", "theirs-1");
+        let out = Out::default();
+        let cfg = Config {
+            root: d.path().join("root"),
+            prefix: "t".into(),
+            hub_id: "hubA".into(),
+            profile: Profile::Dedicated,
+            name: "fake".into(),
+            watchdog: None,
+            allow: Default::default(),
+            reserve_mib: None,
+            io_pct: None,
+            island: None,
+            features: vec![],
+            exe: None,
+            scheduler: None,
+            light: false,
+        };
+        let _s = Serve::with_platform(b, cfg, out, Box::new(fake)).unwrap();
+        assert!(
+            rs.read(b, "drgnx-hubA", "ghost-1").is_err(),
+            "ours, no attempt: gone"
+        );
+        assert!(
+            rs.read(b, "other", "theirs-1").is_ok(),
+            "another scheduler's stays"
+        );
+    })
+    .unwrap();
+}
