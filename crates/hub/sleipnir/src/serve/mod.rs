@@ -637,6 +637,7 @@ pub struct Serve<W: Write + 'static> {
     retest: BTreeMap<calls::AttemptKey, stund::Deadline>,
     /// A cleanup pass runs on its thread now; and another was asked for meanwhile (it runs when this one ends).
     cleaning: bool,
+    last_cleanup: Instant,
     clean_again: bool,
     /// Where a call or a thread of this `serve` tells the loop it ended; none (a `serve` driven by hand): such work runs
     /// where it is asked for.
@@ -779,6 +780,7 @@ impl<W: Write + 'static> Serve<W> {
             unit_dirty: BTreeSet::new(),
             retest: BTreeMap::new(),
             cleaning: false,
+            last_cleanup: now,
             clean_again: false,
             events: None,
             backlog: None,
@@ -2278,6 +2280,10 @@ impl<W: Write + 'static> Serve<W> {
             {
                 return Next::Stop;
             }
+        }
+        if self.last_cleanup.elapsed() >= Duration::from_secs(600) {
+            self.last_cleanup = Instant::now();
+            self.cleanup(b);
         }
         // the exports' next chunks; the disk's free-space check, at the interval its fill rate sets
         if self.copies_tick() == Next::Stop
