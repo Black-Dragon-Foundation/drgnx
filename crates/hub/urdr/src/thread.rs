@@ -1657,4 +1657,86 @@ mod pressure_tests {
         })
         .unwrap();
     }
+
+    /// The pressure reads the frames that no checkpoint has copied back, not the size of the WAL file: a file that a
+    /// checkpoint left large (SQLite cuts it to `journal_size_limit`, not to nothing) with no frame pending is `normal`,
+    /// and a write after it asks for no checkpoint.
+    #[test]
+    fn a_large_wal_file_with_no_frame_pending_reads_normal_and_asks_for_no_checkpoint() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let limits = Limits {
+                wal_warn: 1 << 20,
+                wal_hard: 2 << 20,
+                ..Limits::DEFAULT
+            };
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            let h = h.on_owner();
+            saman::block_on_current(async {
+                // one write that leaves the log past `WAL_SOFT`: the sync thread copies every frame back
+                h.write(|c| Ok(c.execute("insert into t values (zeroblob(5242880))", [])?))
+                    .await
+                    .unwrap();
+                let waiting = h.clone();
+                saman::spawn_blocking("urdr-test", move |_b| {
+                    skuld::wait_until("the sync thread checkpointed", 30, || {
+                        (waiting.checkpoints() >= 1).then_some(())
+                    });
+                })
+                .await
+                .unwrap();
+                // the thread has taken the checkpoint's result before it takes this request
+                h.read(|_| Ok(())).await.unwrap();
+                // the gauge judges again, by the limits that the file (about 5 MiB) is over
+                h.observe(Event::JudgeBy(limits)).await.unwrap();
+                h.write(|c| Ok(c.execute("insert into t values (1)", [])?))
+                    .await
+                    .unwrap();
+                h.read(|_| Ok(())).await.unwrap();
+                let reading = h.pressure();
+                assert_eq!(reading.pressure, Pressure::Normal, "{reading:?}");
+                assert_eq!(h.checkpoints(), 1, "a small write asks for no checkpoint");
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    }
+
+    /// Frames that wait for a checkpoint past the limit still raise `checkpoint-behind`.
+    #[test]
+    fn pending_frames_past_the_limit_raise_checkpoint_behind() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let limits = Limits {
+                wal_warn: 1 << 20,
+                wal_hard: 2 << 20,
+                ..Limits::DEFAULT
+            };
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            let h = h.on_owner();
+            saman::block_on_current(async {
+                // 3 MiB: past the hard limit and under `WAL_SOFT`, so no checkpoint runs
+                h.write(|c| Ok(c.execute("insert into t values (zeroblob(3145728))", [])?))
+                    .await
+                    .unwrap();
+                until(&h, "the pending frames saturated the store", |r| {
+                    matches!(
+                        r.pressure,
+                        Pressure::Saturated {
+                            why: PressureWhy::CheckpointBehind { .. },
+                            ..
+                        }
+                    )
+                })
+                .await;
+                assert_eq!(h.checkpoints(), 0);
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    }
 }
