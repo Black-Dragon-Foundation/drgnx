@@ -518,7 +518,8 @@ async fn serve(sh: Arc<Shared>, mut listener: Listener, tag: u64) {
                 }
                 // a relay channel that ended: its connections end with the loop
                 Ok(None) => return,
-                // out of fds and the like: wait a little rather than spin
+                // timer: deadline — out of descriptors and the like: no event says that one is free, so a pause of 50 ms
+                // (one wait, then the next accept) keeps the loop from spinning
                 Err(_) => stund::sleep(Duration::from_millis(50)).await,
             },
             Some(_) = conns.join_next(), if !conns.is_empty() => {}

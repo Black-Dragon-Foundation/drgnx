@@ -7,6 +7,7 @@
 //!   file: the answer is the path and, when the file is there, its text. The dump is written whole (renamed into place),
 //!   so a file that exists is complete.
 
+use crate::folder::{Folder, Heard};
 use mimir::bridge::Local;
 use mimir::tool::BoxFuture;
 use serde_json::{Value, json};
@@ -18,9 +19,6 @@ const ASK_WITHIN: Duration = Duration::from_secs(2);
 
 /// How long `hub_stacks` waits for the dump's file.
 pub const DUMP_WITHIN: Duration = Duration::from_secs(5);
-
-/// How often the dump's file is looked for.
-const LOOK_EVERY: Duration = Duration::from_millis(50);
 
 /// The most of a dump the answer carries.
 const DUMP_CAP: u64 = 4 << 20;
@@ -132,15 +130,30 @@ async fn stacks(ctl: &Path) -> Value {
             );
         }
     };
-    let looks = DUMP_WITHIN.as_millis() / LOOK_EVERY.as_millis();
-    for _ in 0..looks {
+    // the OS says when the file comes into its folder (the watch is made before the first look); DUMP_WITHIN is the one
+    // bound, on the real clock: the hub's dump thread is another process
+    let watch = path
+        .parent()
+        .and_then(|d| Folder::of(d, None).ok())
+        .map(std::sync::Arc::new);
+    let began = stund::real::instant();
+    loop {
         let p = path.clone();
         if let Ok(Ok(dump)) =
             eykt::clock::blocking(move |b| eitri::read_string(b, &p, DUMP_CAP)).await
         {
             return text(format!("{}\n\n{dump}", path.display()), false);
         }
-        stund::sleep(LOOK_EVERY).await;
+        let left = DUMP_WITHIN.saturating_sub(began.elapsed());
+        let Some(w) = watch.clone().filter(|_| !left.is_zero()) else {
+            break;
+        };
+        if !matches!(
+            eykt::clock::blocking(move |b| w.word(b, left)).await,
+            Ok(Heard::Word)
+        ) {
+            break;
+        }
     }
     text(
         format!(
