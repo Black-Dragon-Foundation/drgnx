@@ -153,7 +153,7 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "jobs/move", JobsMove(MoveJobParams) -> JobMoved,
             classes: [User, Agent], writes: true,
-            doc: "a waiting job pinned to a machine (local or a runner's name); a running one is left running. A machine that cannot take it (podman, arch, disk, trust) is refused with why. The user's connection always may; an agent's session needs the matrix row job.move. The job's record and one WARN line name who did it",
+            doc: "a waiting job pinned to a machine (local or a runner's name); a running one is refused naming `restart`, unless restart is set: its attempt is then stopped and the job queued again on the machine, and its record notes who, when and the attempt it ended. A machine that cannot take it (podman, arch, disk, trust) is refused with why. The user's connection always may; an agent's session needs the matrix row job.move. The job's record and one WARN line name who did it",
         ),
         method!(
             "jobs/force", JobsForce(ForceParams) -> JobForced,

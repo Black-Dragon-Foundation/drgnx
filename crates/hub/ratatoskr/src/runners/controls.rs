@@ -62,10 +62,12 @@ pub async fn gate_control(f: &Front, c: &Caller, action: Action) -> Result<Strin
 
 /// The refusal of `jobs move` for job ID that runs on ON: it is not moved while it runs, unless the caller passes
 /// `--restart`, which stops it and queues it again on MACHINE.
-pub fn running_move_refusal(id: &str, on: &str, _machine: &str) -> Error {
+pub fn running_move_refusal(id: &str, on: &str, machine: &str) -> Error {
     Error {
         code: ErrorCode::InvalidParams,
-        message: format!("job {id} runs on {on}"),
+        message: format!(
+            "job {id} runs on {on} and is not moved while it runs: pass --restart to stop it and queue it again on {machine}"
+        ),
         path: Some("restart".into()),
     }
 }

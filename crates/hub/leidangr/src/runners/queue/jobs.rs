@@ -645,7 +645,7 @@ impl Queue {
         st: &mut Core,
         id: &str,
         to: Machine,
-        _by: &str,
+        by: &str,
         now: u64,
     ) -> villa::Result<Vec<Outcome>> {
         let q = st
@@ -659,9 +659,26 @@ impl Queue {
         if let Some(why) = self.refusal_on(st, &q, &to) {
             return Err(villa::Error::refused(why));
         }
+        // the record notes the restart: who asked, when, the attempt it ends and the machine it ran on
+        let note = RestartNote {
+            by: by.to_string(),
+            at: now,
+            attempt: st.attempts.current(id).map_or(0, |(n, _)| n),
+            from: q.phase.runner().unwrap_or(LOCAL).to_string(),
+        };
+        tracing::warn!(
+            "runners: job {id} restarted on {} by {by} (attempt {} on {} ended)",
+            match &to {
+                Machine::Runner(n) => n.as_str(),
+                _ => LOCAL,
+            },
+            note.attempt,
+            note.from
+        );
         st.store.edit(id, |j| {
             j.place.machine = to;
             j.place.by_user = true;
+            j.place.restarts.push(note);
         })?;
         let effects = st.attempts.step(
             now,

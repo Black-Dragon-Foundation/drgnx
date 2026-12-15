@@ -1440,6 +1440,13 @@ impl Runner {
             .into_spec();
         spec.place.machine = to;
         spec.place.by_user = true;
+        // the new job's record notes the restart: who asked, when, and the job that ended (its attempt, here)
+        spec.place.restarts.push(queue::RestartNote {
+            by: by.to_string(),
+            at: now() as u64,
+            attempt: row.attempt.unwrap_or(1),
+            from: queue::LOCAL.to_string(),
+        });
         i.clone()
             .stop(id)
             .await
