@@ -3,6 +3,14 @@
 
 use super::*;
 
+/// When the machine was read for the first `ready` among FRAMES, ms.
+pub(super) fn ready_sampled(frames: &[Frame]) -> Option<u64> {
+    frames.iter().find_map(|f| match f {
+        Frame::Ready { sampled_ms, .. } => Some(*sampled_ms),
+        _ => None,
+    })
+}
+
 /// The free memory of the first `room` among FRAMES.
 pub(super) fn room_free(frames: &[Frame]) -> Option<i64> {
     frames.iter().find_map(|f| match f {

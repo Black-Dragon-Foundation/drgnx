@@ -442,7 +442,7 @@ impl Queue {
 
     /// Why a runner with ROOM (its last `room`, none until it has told one) may not be offered JOB, which needs at least MIN_MIB,
     /// if it may not. What the runner said JOB needs there counts when it is more.
-    fn room_refusal(
+    pub(super) fn room_refusal(
         room: Option<&forseti::resv::RoomView>,
         job: &str,
         min_mib: u64,
@@ -1359,11 +1359,6 @@ fn need_of(job: &Job) -> forseti::Need {
         io_p95_mbps: None,
     };
     forseti::Need::of(job, &unknown)
-}
-
-/// Whether NEED fits budget B.
-pub(super) fn fits(need: &forseti::Need, b: &forseti::Budget) -> bool {
-    b.mem_mib >= need.mem_mib as i64 && b.cpu >= need.cpu
 }
 
 /// The bytes of F's overlay and extras: what a runner that never synced these inputs lacks at least.

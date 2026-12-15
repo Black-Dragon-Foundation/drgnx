@@ -193,9 +193,7 @@ fn a_ready_says_when_its_values_were_read() {
         let before = now_ms();
         assert!(s.ready(b) == Next::Go);
         let after = now_ms();
-        let Some(Frame::Ready { sampled_ms, .. }) = out.take().into_iter().next() else {
-            panic!("no ready");
-        };
+        let sampled_ms = wire::ready_sampled(&out.take()).expect("no ready");
         assert!(
             (before..=after).contains(&sampled_ms),
             "{before} <= {sampled_ms} <= {after}"
