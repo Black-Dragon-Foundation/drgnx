@@ -44670,9 +44670,10 @@
     },
     {
       "classes": [
-        "user"
+        "user",
+        "agent"
       ],
-      "doc": "a runner benched again: the reference workload under the runner's caps",
+      "doc": "a runner benched again: the reference workload under the runner's caps; the user's connection, or an agent's session that the matrix row runner.bench lets through (never by default)",
       "name": "runners/bench",
       "params": {
         "$defs": {
@@ -49264,9 +49265,10 @@
     },
     {
       "classes": [
-        "user"
+        "user",
+        "agent"
       ],
-      "doc": "this machine's switches: battery_ok (jobs may start on battery, flagged), the laptop-only mode for a while (heavy jobs may run here, ends by itself) a ceiling on one job's memory and jobs (false: this machine takes no job, every one goes to a runner); the user's connection only, and with no field it only reads them",
+      "doc": "this machine's switches: battery_ok (jobs may start on battery, flagged), the laptop-only mode for a while (heavy jobs may run here, ends by itself) a ceiling on one job's memory and jobs (false: this machine takes no job, every one goes to a runner); a set is the user's, or an agent's session that the matrix row runner.switch lets through (never by default), and with no field it only reads them",
       "name": "runners/switch",
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -49612,9 +49614,10 @@
     },
     {
       "classes": [
-        "user"
+        "user",
+        "agent"
       ],
-      "doc": "a runner back in rotation, with no strikes",
+      "doc": "a runner back in rotation, with no strikes; the user's connection, or an agent's session that the matrix row runner.bench lets through (never by default)",
       "name": "runners/unbench",
       "params": {
         "$defs": {

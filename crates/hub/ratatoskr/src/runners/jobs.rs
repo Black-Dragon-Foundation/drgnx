@@ -44,20 +44,14 @@ pub fn authorize_role(c: &Caller, role: CheckRole) -> Result<(), Error> {
     Ok(())
 }
 
-/// Whether C may ask for the priorities of P (decision D4, 2026-12-15): `urgent` is the user's and the manager's (the
-/// user's connections); an agent's session goes up to `gate`. A pack's `priority` is never `urgent` (the lint refuses it).
-pub fn authorize_priority(c: &Caller, p: &CheckParams) -> Result<(), Error> {
-    let urgent = p.priority == Some(CheckPriority::Urgent)
+/// Whether P asks for the `urgent` priority: by the request, or by one stage's word (`STAGE@urgent`). A pack's `priority`
+/// is never `urgent` (the lint refuses it). The asker is judged by the matrix's `job.urgent` ([`check`]): the user's
+/// connection always may, the manager under Balanced and Autonomous, no other agent by default.
+pub fn urgent_asked(p: &CheckParams) -> bool {
+    p.priority == Some(CheckPriority::Urgent)
         || p.stages.iter().any(|s| {
             crate::runners::check_priority::split_word(s.as_str()).1 == Some(CheckPriority::Urgent)
-        });
-    if urgent && is_session(c) {
-        return Err(error(
-            ErrorCode::NotAllowed,
-            "priority: urgent is the user's and the manager's: ask for gate or lower",
-        ));
-    }
-    Ok(())
+        })
 }
 
 /// Whether C may change what the hub keeps (a pin, a retire): the user's connection only.
@@ -74,7 +68,9 @@ pub fn user_only(c: &Caller, what: &str) -> Result<(), Error> {
 /// `jobs/check`.
 pub async fn check(f: &Front, c: &Caller, p: CheckParams) -> Result<CheckStarted, Error> {
     authorize_role(c, p.role.unwrap_or_default())?;
-    authorize_priority(c, &p)?;
+    if urgent_asked(&p) {
+        super::controls::gate_control(f, c, norn::matrix::Action::JobUrgent).await?;
+    }
     // the check's start is a large future (the freeze, the pack, the graph): on the heap, so the arm's own stays small
     Box::pin(crate::exec::check::start(f, c, p)).await
 }
@@ -428,14 +424,16 @@ fn switch_sets(p: &runstav::methods::runners::SwitchParams) -> bool {
         || p.jobs.is_some()
 }
 
-/// `runners/switch`: this machine's switches, set by the user's connection only.
+/// `runners/switch`: this machine's switches. A set is the user's connection's, or an agent's session the matrix's
+/// `runner.switch` lets through (never, by default); a call that sets none only reads.
 pub async fn switch(
     f: &Front,
     c: &Caller,
     p: runstav::methods::runners::SwitchParams,
 ) -> Result<runstav::methods::runners::Switches, Error> {
     if switch_sets(&p) {
-        user_only(c, "runner switches")?;
+        let by = super::controls::gate_control(f, c, norn::matrix::Action::RunnerSwitch).await?;
+        tracing::warn!("runners: this machine's switches set by {by}");
     }
     if p.heavy_for_min.is_some_and(|m| m > 24 * 60) {
         return Err(error(
@@ -477,18 +475,16 @@ mod tests {
         }
     }
 
-    /// [D] pure: each switch is the user's alone, the jobs switch among them; a call that sets none only reads
+    /// [D] pure: each switch, the jobs switch among them, is a set that the matrix's `runner.switch` judges; a call that
+    /// sets none only reads and is not judged
     #[test]
-    fn an_agent_session_cannot_set_the_jobs_switch() {
+    fn the_jobs_switch_is_a_set_and_a_read_is_not() {
         use runstav::methods::runners::SwitchParams;
-        let agent = caller(Some("s-1"), Class::Agent);
         let jobs_off = SwitchParams {
             jobs: Some(false),
             ..SwitchParams::default()
         };
         assert!(switch_sets(&jobs_off), "the jobs switch is a set");
-        let e = user_only(&agent, "runner switches").unwrap_err();
-        assert_eq!(e.code, ErrorCode::NotAllowed);
         assert!(!switch_sets(&SwitchParams::default()), "a read sets none");
     }
 
@@ -505,12 +501,10 @@ mod tests {
         assert!(authorize_role(&caller(None, Class::User), CheckRole::Gate).is_ok());
     }
 
-    /// [D] pure (decision D4): urgent, by the request or by one stage's word, is the user's alone; an agent asks up to
-    /// gate.
+    /// [D] pure: urgent is asked by the request or by one stage's word (the matrix's `job.urgent` judges the asker); gate and
+    /// lower are not urgent.
     #[test]
-    fn urgent_from_an_agent_is_refused_and_gate_is_not() {
-        let agent = caller(Some("s-1"), Class::Agent);
-        let user = caller(None, Class::User);
+    fn urgent_is_asked_by_the_flag_or_a_stage_word() {
         let params = |v: serde_json::Value| -> CheckParams { serde_json::from_value(v).unwrap() };
         let by_flag = params(serde_json::json!({"worktree": "/w", "priority": "urgent"}));
         let by_word =
@@ -518,13 +512,9 @@ mod tests {
         let gate = params(
             serde_json::json!({"worktree": "/w", "stages": ["fmt@gate"], "priority": "gate"}),
         );
-        for p in [&by_flag, &by_word] {
-            let e = authorize_priority(&agent, p).unwrap_err();
-            assert_eq!(e.code, ErrorCode::NotAllowed);
-            assert!(e.message.contains("urgent"), "{}", e.message);
-            assert!(authorize_priority(&user, p).is_ok());
-        }
-        assert!(authorize_priority(&agent, &gate).is_ok());
+        assert!(urgent_asked(&by_flag));
+        assert!(urgent_asked(&by_word));
+        assert!(!urgent_asked(&gate));
     }
 
     /// [D] pure

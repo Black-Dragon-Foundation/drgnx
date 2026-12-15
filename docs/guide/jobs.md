@@ -79,7 +79,7 @@ snapshot, whatever you edit meanwhile.
   `conformance@urgent`, or the word of a pipeline that holds it, `quick@gate`), `--priority` of the request, its
   `priority` in the project file (its own, else `[defaults]`), and the role's: `gate` for a gate's check and `author`
   for an author's. A stage that another stage needs (an input build such as `deps-cargo`, a stage before it) goes with
-  the highest priority of the jobs that wait for it. Only you and the manager may ask for `urgent`; an agent's check goes
+  the highest priority of the jobs that wait for it. Your own connection may ask for `urgent`; an agent's session is judged by the permissions matrix row `job.urgent`, which is allowed for the manager under the Balanced and Autonomous presets and never for any other agent (never for every agent under Cautious), so a worker's check goes
   up to `gate`, and a project file may name `gate`, `author` or `background` only. A priority moves a job ahead in the
   queue; it never stops a job that runs. A stage that joins a job another check already started lifts that job to its
   own priority when that is higher. Waiting still ages a job up one step an hour.
@@ -153,7 +153,7 @@ ratatoskr runner switch --max-job-mib 12288               # the most memory one 
 ratatoskr runner switch --jobs on|off                     # off: this machine takes no job at all; on is the default
 ```
 
-Only your own connection changes them (an agent's session may not set one). The laptop keeps its 2 GiB for you in
+Your own connection changes them. An agent's session is judged by the permissions matrix row `runner.switch`, which is never for every agent by default (the `agents.matrix` setting can allow it for a role, a named agent or a project); `runner bench` and `runner unbench` use the row `runner.bench` in the same way, and the hub logs a WARN line that names who did it. The laptop keeps its 2 GiB for you in
 laptop-only mode, and every try reads the current switches, so a change reaches jobs already waiting.
 
 With `--jobs off` every job goes to a runner, and no build or copy of an artifact is made here. That includes a light

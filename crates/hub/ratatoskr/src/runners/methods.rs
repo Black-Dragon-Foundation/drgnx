@@ -524,7 +524,9 @@ pub async fn check(f: &Front, _: &Caller, p: ByName) -> Result<Runner, Error> {
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn bench(f: &Front, _: &Caller, p: ByName) -> Result<Runner, Error> {
+pub async fn bench(f: &Front, c: &Caller, p: ByName) -> Result<Runner, Error> {
+    let by = super::controls::gate_control(f, c, norn::matrix::Action::RunnerBench).await?;
+    tracing::warn!("runners: {} benched again by {by}", p.name.as_str());
     let r = reg!(f).bench(p.name.as_str()).await.map_err(on::map)?;
     changed(f).await;
     Ok(r)
@@ -545,7 +547,9 @@ pub async fn set(f: &Front, _: &Caller, p: SetParams) -> Result<Runner, Error> {
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn unbench(f: &Front, _: &Caller, p: ByName) -> Result<Runner, Error> {
+pub async fn unbench(f: &Front, c: &Caller, p: ByName) -> Result<Runner, Error> {
+    let by = super::controls::gate_control(f, c, norn::matrix::Action::RunnerBench).await?;
+    tracing::warn!("runners: {} unbenched by {by}", p.name.as_str());
     let r = reg!(f).unbench(p.name.as_str()).await.map_err(on::map)?;
     changed(f).await;
     Ok(r)

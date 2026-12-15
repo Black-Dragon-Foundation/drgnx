@@ -1147,7 +1147,7 @@ limit (`amount` in a `Unit`).
   browser rows (after `network`): `browser` is Ask in Cautious, Allow for managers and workers in Balanced (Ask for
   chat) and Allow everywhere in Autonomous; `browser.web` is Allow only in Autonomous, Ask otherwise;
   `browser.private` is Ask in every column of every preset. The job and runner controls (after `job.keys`; the user's
-  own connection never reaches the gate, an agent's session does, through `ratatoskr::runners::jobs::gate_control`):
+  own connection never reaches the gate, an agent's session does, through `ratatoskr::runners::controls::gate_control`):
   `job.move` (`jobs move`), `job.force` (`jobs start --force`) and `job.send-mode` (`jobs project send`) are Allow for
   managers and workers under Balanced and Autonomous, Ask under Cautious, Never for chat; `job.urgent` (the `urgent`
   priority of a check or a job, and `exec/bump`) is Allow for the manager under Balanced and Autonomous, Never for every

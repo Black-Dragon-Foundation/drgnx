@@ -1,4 +1,4 @@
-{"scenario": "runners/methods-are-user-only", "requires": ["v1", "test-hooks"], "doc": "[B] every runners/* method answers the user's connection (runners/list: no runner yet) and is not-allowed on an agent's connection, which changes nothing: the list stays empty."}
+{"scenario": "runners/methods-are-user-only", "requires": ["v1", "test-hooks"], "doc": "[B] every runners/* method answers the user's connection (runners/list: no runner yet) and is not-allowed on an agent's connection, which changes nothing (the bench and unbench by the matrix row runner.bench, never for an agent by default): the list stays empty."}
 {"do": "root"}
 {"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
 {"do": "connect", "conn": "c", "hub": "h"}

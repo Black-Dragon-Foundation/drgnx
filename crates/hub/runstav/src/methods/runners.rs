@@ -1960,8 +1960,8 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "runners/bench", RunnersBench(ByName) -> Runner,
-            classes: [User], writes: true,
-            doc: "a runner benched again: the reference workload under the runner's caps",
+            classes: [User, Agent], writes: true,
+            doc: "a runner benched again: the reference workload under the runner's caps; the user's connection, or an agent's session that the matrix row runner.bench lets through (never by default)",
         ),
         method!(
             "runners/upgrade", RunnersUpgrade(ByName) -> Runner,
@@ -2018,8 +2018,8 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "runners/unbench", RunnersUnbench(ByName) -> Runner,
-            classes: [User], writes: true,
-            doc: "a runner back in rotation, with no strikes",
+            classes: [User, Agent], writes: true,
+            doc: "a runner back in rotation, with no strikes; the user's connection, or an agent's session that the matrix row runner.bench lets through (never by default)",
         ),
         method!(
             "runners/remove", RunnersRemove(RemoveParams) -> Removed,
@@ -2135,8 +2135,8 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "runners/switch", RunnersSwitch(SwitchParams) -> Switches,
-            classes: [User], writes: false,
-            doc: "this machine's switches: battery_ok (jobs may start on battery, flagged), the laptop-only mode for a while (heavy jobs may run here, ends by itself) a ceiling on one job's memory and jobs (false: this machine takes no job, every one goes to a runner); the user's connection only, and with no field it only reads them",
+            classes: [User, Agent], writes: false,
+            doc: "this machine's switches: battery_ok (jobs may start on battery, flagged), the laptop-only mode for a while (heavy jobs may run here, ends by itself) a ceiling on one job's memory and jobs (false: this machine takes no job, every one goes to a runner); a set is the user's, or an agent's session that the matrix row runner.switch lets through (never by default), and with no field it only reads them",
         ),
         method!(
             "runners/audit", RunnersAudit(AuditParams) -> Audit,
