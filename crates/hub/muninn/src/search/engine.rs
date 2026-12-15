@@ -995,9 +995,12 @@ async fn gone(j: &mut Option<Job>) {
     }
 }
 
-async fn idle_for(d: Option<Duration>) {
-    match d {
-        Some(d) => crate::clock::sleep(d).await,
+/// Until AT, none: never. The instant, not the time left: the owner works out its end from the last use, and an advance
+/// of the virtual clock that comes between that and the wait's making would end it one advance late (a test saw the idle
+/// stop never come).
+async fn idle_for(at: Option<stund::Instant>) {
+    match at {
+        Some(at) => crate::clock::sleep_until(at).await,
         None => std::future::pending().await,
     }
 }
@@ -1113,9 +1116,7 @@ impl Owner {
         loop {
             self.schedule(&mut w, &ptx);
             let idle = self.idle_wait(&w);
-            let report = self
-                .report_at
-                .map(|t| t.saturating_duration_since(crate::clock::now()));
+            let report = self.report_at;
             let woke = tokio::select! {
                 c = cmds.recv() => Woke::Cmd(c),
                 s = run_of(&mut w.start) => Woke::Started(s),
@@ -1249,16 +1250,15 @@ impl Owner {
         }
     }
 
-    /// How long until an on-demand engine with nothing to do ends; none while it works or stays warm.
-    fn idle_wait(&self, w: &Slots) -> Option<Duration> {
+    /// When an on-demand engine with nothing to do ends; none while it works or stays warm.
+    fn idle_wait(&self, w: &Slots) -> Option<stund::Instant> {
         let quiet = w.start.is_none()
             && w.doc.is_none()
             && w.ask.is_none()
             && self.questions.is_empty()
             && saman::lock(&self.shared.docs).is_empty();
-        (self.spec.keep_warm == KeepWarm::OnDemand && self.running.is_some() && quiet).then(|| {
-            (self.last_use + self.spec.idle).saturating_duration_since(crate::clock::now())
-        })
+        (self.spec.keep_warm == KeepWarm::OnDemand && self.running.is_some() && quiet)
+            .then(|| self.last_use + self.spec.idle)
     }
 
     /// Ends everything in flight (a start at once) and the process; the requests have their error. A refusal stays.

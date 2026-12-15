@@ -626,6 +626,11 @@ pub struct Deadline {
     pid: Option<u32>,
     /// The hub's threads' run-queue delays at the last look.
     delays: BTreeMap<u32, u64>,
+    /// The time of the last look, and what the window did not charge so far: the hub waited on its disk, or was kept
+    /// from running. A failure names both (the window is the hub's own time; the machine's part is said, not hidden).
+    last: Option<stund::real::Instant>,
+    on_disk: Duration,
+    not_run: Duration,
 }
 
 impl Deadline {
@@ -634,6 +639,9 @@ impl Deadline {
             budget: stund::Budget::new(within, SLICE),
             pid,
             delays: BTreeMap::new(),
+            last: None,
+            on_disk: Duration::ZERO,
+            not_run: Duration::ZERO,
         }
     }
 
@@ -645,6 +653,13 @@ impl Deadline {
         blocked: bool,
         credit: Duration,
     ) -> Duration {
+        // one look never gives back more than a slice of disk time: a freeze of the host is the budget's own rule
+        if let Some(last) = self.last.replace(now)
+            && blocked
+        {
+            self.on_disk += now.saturating_duration_since(last).min(SLICE);
+        }
+        self.not_run += credit;
         self.budget.look_credited(now, !blocked, credit)
     }
 
@@ -681,12 +696,21 @@ impl Deadline {
 
     /// Why the wait ended, for its failure text: `within N ms`, or that the host did not run the wait.
     pub fn ended(&self, within: Duration) -> String {
-        match self.budget.over() {
+        let said = match self.budget.over() {
             Some(stund::Over::HostStalled { wall }) => format!(
                 "because the host did not run the wait for {} s",
                 wall.as_secs()
             ),
             _ => format!("within {} ms", within.as_millis()),
+        };
+        // the machine's part of the wait: the window counts the hub's own time, and the failure says how much was not
+        match (self.on_disk.is_zero(), self.not_run.is_zero()) {
+            (true, true) => said,
+            _ => format!(
+                "{said} of the hub's own time (not counted: {} ms the hub waited on its disk, {} ms the host kept it from running)",
+                self.on_disk.as_millis(),
+                self.not_run.as_millis()
+            ),
         }
     }
 }
@@ -1168,6 +1192,82 @@ impl Conn {
         }
     }
 
+    /// Every pattern of WANTS must match an entry of the `agent-entries` events of session ID, gathered over as many
+    /// events as the hub sends: how many events carry the entries is the hub's timing, not the claim. The events of
+    /// ID are taken off the connection; the other lines stay buffered, in order.
+    pub(crate) fn expect_entries(
+        &mut self,
+        b: &saman::Blocking,
+        id: &str,
+        wants: &[Value],
+        within: Duration,
+        caps: &mut Captures,
+    ) -> Result<(), String> {
+        let mut entries: Vec<Value> = Vec::new();
+        let take = |line: &str, entries: &mut Vec<Value>| -> bool {
+            let v = as_json(line);
+            if v["event"] != "agent-entries" || v["data"]["id"].as_str() != Some(id) {
+                return false;
+            }
+            entries.extend(v["data"]["entries"].as_array().cloned().unwrap_or_default());
+            true
+        };
+        let held: Vec<String> = std::mem::take(&mut self.buf).into();
+        self.buf = held
+            .into_iter()
+            .filter(|l| !take(l, &mut entries))
+            .collect();
+        let missing = |entries: &[Value], caps: &mut Captures| -> Option<Value> {
+            let mut trial = caps.clone();
+            for w in wants {
+                let found = entries.iter().any(|e| {
+                    let mut t = trial.clone();
+                    // an entry is `[index, {…}]`; a pattern names the entry, or the pair
+                    let hit = matcher::matches(w, e, &mut t).is_ok()
+                        || e.get(1)
+                            .is_some_and(|x| matcher::matches(w, x, &mut t).is_ok());
+                    if hit {
+                        trial = t;
+                    }
+                    hit
+                });
+                if !found {
+                    return Some(w.clone());
+                }
+            }
+            *caps = trial;
+            None
+        };
+        let mut deadline = Deadline::new(within, self.hub_pid);
+        loop {
+            let Some(w) = missing(&entries, caps) else {
+                return Ok(());
+            };
+            let left = deadline.left(b);
+            match self.fetch(b, left.min(SLICE)) {
+                Err(RecvTimeoutError::Timeout) if !left.is_zero() => continue,
+                Ok(Some(line)) => {
+                    if !take(&line, &mut entries) {
+                        self.buf.push_back(line);
+                    }
+                }
+                Ok(None) => {
+                    return Err(format!(
+                        "the connection closed before the entries of {id} held {w}; entries seen: {}",
+                        Value::Array(entries)
+                    ));
+                }
+                Err(_) => {
+                    return Err(format!(
+                        "the entries of {id} did not hold {w} {}; entries seen: {}",
+                        deadline.ended(within),
+                        Value::Array(entries)
+                    ));
+                }
+            }
+        }
+    }
+
     /// The very next line must match.
     pub(crate) fn expect_next(
         &mut self,
@@ -1362,6 +1462,91 @@ mod tests {
         assert!(d.left_at(at + Duration::from_secs(13), false).is_zero());
         let said = d.ended(Duration::from_secs(10));
         assert!(said.contains("the host did not run the wait for"), "{said}");
+    }
+
+    /// A hub that is slow by itself (free to run, not on its disk) ends the window at its limit, and the failure names no
+    /// machine time; one that waited on its disk and was kept from running ends later, and the failure names both parts.
+    #[test]
+    fn a_hub_slow_by_itself_fails_the_window_and_a_held_one_names_its_machine_time() {
+        let ms = Duration::from_millis;
+        let mut slow = Deadline::new(Duration::from_secs(1), Some(1));
+        let mut at = stund::real::instant();
+        for _ in 0..10 {
+            at += ms(100);
+            slow.left_credited(at, false, Duration::ZERO);
+        }
+        assert!(
+            slow.left_credited(at + ms(100), false, Duration::ZERO)
+                .is_zero()
+        );
+        assert_eq!(slow.ended(Duration::from_secs(1)), "within 1000 ms");
+
+        let mut held = Deadline::new(Duration::from_secs(1), Some(1));
+        let mut at = stund::real::instant();
+        // the first look is the baseline: eleven looks, ten stretches
+        for _ in 0..11 {
+            at += ms(100);
+            held.left_credited(at, true, Duration::ZERO);
+        }
+        at += ms(100);
+        let left = held.left_credited(at, false, ms(50));
+        assert!(!left.is_zero(), "{left:?}: the hub's own time is not spent");
+        let said = held.ended(Duration::from_secs(1));
+        assert!(
+            said.contains("1000 ms of the hub's own time")
+                && said.contains("1000 ms the hub waited on its disk")
+                && said.contains("50 ms the host kept it from running"),
+            "{said}"
+        );
+    }
+
+    /// The entries a row wants come in one event or in two: the step holds in both, takes the events of its session
+    /// only, and fails (naming what it saw) when an entry never comes.
+    #[test]
+    fn entries_gathered_over_events_hold_whatever_the_event_count() {
+        use serde_json::json;
+        saman::entry(|b| {
+            let wants = vec![
+                json!({"type": "error", "text": "refused"}),
+                json!({"type": "agent", "text": "reject"}),
+            ];
+            let line = |id: &str, entries: Value| {
+                format!("{}\n", json!({"event": "agent-entries", "data": {"id": id, "entries": entries}}))
+            };
+            for split in [true, false] {
+                let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+                let mut conn = Conn::from_stream(ours).unwrap();
+                let first = json!([[0, {"type": "user", "text": "x"}], [1, {"type": "error", "text": "refused"}]]);
+                let second = json!([[2, {"type": "agent", "text": "reject"}]]);
+                theirs.write_all(line("other", second.clone()).as_bytes()).unwrap();
+                if split {
+                    theirs.write_all(line("s1", first).as_bytes()).unwrap();
+                    theirs.write_all(b"{\"event\":\"budget\"}\n").unwrap();
+                    theirs.write_all(line("s1", second).as_bytes()).unwrap();
+                } else {
+                    let both = json!([[1, {"type": "error", "text": "refused"}], [2, {"type": "agent", "text": "reject"}]]);
+                    theirs.write_all(line("s1", both).as_bytes()).unwrap();
+                }
+                let mut caps = Captures::default();
+                conn.expect_entries(b, "s1", &wants, Duration::from_secs(5), &mut caps)
+                    .unwrap();
+                // the other session's event and the budget line stay for the next step
+                let kept: Vec<Value> = conn.buf.iter().map(|l| as_json(l)).collect();
+                assert!(kept.iter().all(|v| v["data"]["id"] != "s1"), "{kept:?}");
+                assert!(kept.iter().any(|v| v["data"]["id"] == "other"), "{kept:?}");
+            }
+            let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            let mut conn = Conn::from_stream(ours).unwrap();
+            theirs
+                .write_all(line("s1", json!([[1, {"type": "error", "text": "refused"}]])).as_bytes())
+                .unwrap();
+            drop(theirs);
+            let said = conn
+                .expect_entries(b, "s1", &wants, Duration::from_secs(5), &mut Captures::default())
+                .unwrap_err();
+            assert!(said.contains("reject") && said.contains("refused"), "{said}");
+        })
+        .unwrap();
     }
 
     #[test]
