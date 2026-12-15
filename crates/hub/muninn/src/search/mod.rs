@@ -20,6 +20,7 @@ pub mod engine_pool;
 pub mod engine_setup;
 pub mod history;
 pub mod host;
+pub mod host_watch;
 pub mod install;
 pub mod kept;
 pub mod key;

@@ -375,6 +375,9 @@ pub enum Event<P> {
     Inputs(Inputs),
     /// A GPU or a driver came or went: the machine is read again.
     Devices,
+    /// The host's power moved (the host watch's event): true is on battery. Nothing changes when it is the power the
+    /// inputs already hold.
+    Power(bool),
     /// The machine as read.
     MachineRead(Arc<Machine>),
     /// A resolve ended.
@@ -499,6 +502,7 @@ impl<P: Pool> Core<P> {
                 self.failures = 0;
                 self.evaluate()
             }
+            Event::Power(_on_battery) => Vec::new(),
             Event::Devices => {
                 self.failures = 0;
                 self.machine = None;
@@ -855,6 +859,11 @@ impl<R: Resolver> EngineOwner<R> {
     /// The machine's GPUs and drivers are read again.
     pub async fn devices_changed(self: &Arc<Self>) {
         self.send(Event::Devices).await;
+    }
+
+    /// The host's power moved: ON_BATTERY is whether it is on battery now.
+    pub async fn power_changed(self: &Arc<Self>, on_battery: bool) {
+        self.send(Event::Power(on_battery)).await;
     }
 
     /// The pool ended for good.
@@ -1401,6 +1410,53 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
+    }
+
+    /// B2-b. The host watch's power event re-resolves when the power moved, and never when it is the power the inputs
+    /// hold; before any inputs it does nothing (no reader has asked for the engine).
+    #[test]
+    fn a_power_event_re_resolves_only_when_the_power_moved() {
+        let mut sim = Sim::new(World {
+            consented: true,
+            installed: true,
+            battery: false,
+            listing_fault: false,
+            driver_down: false,
+            no_gpu: false,
+            gpus: 1,
+        });
+        let mut fresh: Core<Fake> = Core::new();
+        assert!(fresh.transition(sim.now, Event::Power(true)).is_empty());
+        sim.send(Event::Inputs(sim.world.inputs()));
+        settle(&mut sim);
+        assert!(matches!(
+            sim.core.snapshot().state,
+            EngineState::Ready { .. }
+        ));
+        let version = sim.core.snapshot().version;
+        sim.send(Event::Power(false));
+        assert!(
+            sim.pending.is_empty(),
+            "the power did not move: nothing to resolve"
+        );
+        assert_eq!(sim.core.snapshot().version, version);
+        // the charger is pulled: the plan is made again, and on battery it waits
+        sim.world.battery = true;
+        sim.send(Event::Power(true));
+        assert!(!sim.pending.is_empty(), "the power moved: a resolve is due");
+        settle(&mut sim);
+        match sim.core.snapshot().state {
+            EngineState::Waiting { why, .. } => assert_eq!(why.cause, WaitCause::OnBattery),
+            other => panic!("{other:?}"),
+        }
+        // plugged in again: the wait ends with the event, no reader asked
+        sim.world.battery = false;
+        sim.send(Event::Power(false));
+        settle(&mut sim);
+        assert!(matches!(
+            sim.core.snapshot().state,
+            EngineState::Ready { .. }
+        ));
     }
 
     /// A resolver that answers from a script: the next outcome for each resolve.
