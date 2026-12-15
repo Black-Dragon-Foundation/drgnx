@@ -70,9 +70,17 @@ fn row(a: Action, p: Preset) -> [Cell; 3] {
         (JobContainer, _) => [ALLOW, ALLOW, NEVER],
         (JobKeys, Autonomous) => [ALLOW, ALLOW, NEVER],
         (JobKeys, _) => [ASK, ASK, NEVER],
-        (JobMove | JobForce | JobSendMode | JobUrgent | RunnerSwitch | RunnerBench, _) => {
-            [NEVER, NEVER, NEVER]
-        }
+        // the manual controls of a job (batch 10): an agent's session may place a queued job, start it past a soft hold
+        // and set a project's send mode, as the user may; the record and the log name who did it. The user's `agents.matrix`
+        // setting blocks a row like any other.
+        (JobMove | JobForce | JobSendMode, Cautious) => [ASK, ASK, NEVER],
+        (JobMove | JobForce | JobSendMode, _) => [ALLOW, ALLOW, NEVER],
+        // `urgent` priority was the manager's alone (decision D4); the rows below keep today's behaviour until the user
+        // changes the setting
+        (JobUrgent, Cautious) => [NEVER, NEVER, NEVER],
+        (JobUrgent, _) => [ALLOW, NEVER, NEVER],
+        // this machine's switches and a runner's bench were the user's alone: Never for every agent column
+        (RunnerSwitch | RunnerBench, _) => [NEVER, NEVER, NEVER],
         (Network, Cautious) => [ASK, ASK, ALLOW],
         (Network, _) => [ALLOW, ALLOW, ALLOW],
         (Browser, Cautious) => [ASK, ASK, ASK],

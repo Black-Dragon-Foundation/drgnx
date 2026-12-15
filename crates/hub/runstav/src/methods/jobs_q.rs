@@ -32,6 +32,9 @@ pub struct Project {
     pub origin: String,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub roots: Vec<String>,
+    /// The project's send mode (`jobs/project-send`): `all`, `heavy` or `none`.
+    #[serde(default)]
+    pub send: String,
 }
 
 /// `jobs/project-list`'s answer.
@@ -73,6 +76,55 @@ pub struct Allowed {
     pub replaced: Vec<String>,
 }
 
+/// `jobs/move`'s params: job JOB goes to MACHINE (`local` or a runner's name).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveJobParams {
+    pub job: Bounded<String, 128>,
+    pub machine: Bounded<String, 64>,
+}
+
+/// `jobs/move`'s answer: whether the job's place changed, and what the hub did, in words.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobMoved {
+    pub moved: bool,
+    pub said: String,
+}
+
+/// `jobs/force`'s params: the queued job JOB starts past the soft holds of the machines.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForceParams {
+    pub job: Bounded<String, 128>,
+}
+
+/// `jobs/force`'s answer: the job, and who forced it (`user`, or `agent NAME (session SID)`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobForced {
+    pub job: String,
+    pub by: String,
+}
+
+/// `jobs/project-send`'s params: the send mode MODE (`all`, `heavy` or `none`) of PROJECT.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectSendParams {
+    /// The project's name or id (`jobs/project-list`).
+    pub project: Bounded<String, 128>,
+    pub mode: Bounded<String, 8>,
+}
+
+/// `jobs/project-send`'s answer: the project's id, its send mode now, and who set it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectSend {
+    pub project: String,
+    pub send: String,
+    pub by: String,
+}
+
 pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
@@ -94,6 +146,21 @@ pub(crate) fn methods() -> Vec<Method> {
             "jobs/allow", JobsAllow(AllowParams) -> Allowed,
             classes: [User], writes: true,
             doc: "what a project's jobs may pull or run: a value added to or removed from its image, tool, host, net or build-net allow-list, or the list read; only the user's own connection may, an agent is refused",
+        ),
+        method!(
+            "jobs/move", JobsMove(MoveJobParams) -> JobMoved,
+            classes: [User, Agent], writes: true,
+            doc: "a waiting job pinned to a machine (local or a runner's name); a running one is left running. A machine that cannot take it (podman, arch, disk, trust) is refused with why. The user's connection always may; an agent's session needs the matrix row job.move. The job's record and one WARN line name who did it",
+        ),
+        method!(
+            "jobs/force", JobsForce(ForceParams) -> JobForced,
+            classes: [User, Agent], writes: true,
+            doc: "a waiting job started past the soft holds (pressure, battery, a probe that waits, a memory reservation held for the head); the hard limits (podman, arch, disk, trust) still refuse and the job still runs under its memory limit. The user's connection always may; an agent's session needs the matrix row job.force. The record and one WARN line name who did it",
+        ),
+        method!(
+            "jobs/project-send", JobsProjectSend(ProjectSendParams) -> ProjectSend,
+            classes: [User, Agent], writes: true,
+            doc: "a project's send mode (all, heavy or none) set in its project-local settings, kept across a restart. The user's connection always may; an agent's session needs the matrix row job.send-mode. One WARN line names who did it",
         ),
     ]
 }

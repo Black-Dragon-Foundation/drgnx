@@ -8,7 +8,8 @@ use crate::dispatch::Caller;
 use crate::front::Front;
 use runstav::methods::Empty;
 use runstav::methods::jobs_q::{
-    AllowParams, Allowed, Project, ProjectAddParams, ProjectRemoveParams, Projects,
+    AllowParams, Allowed, ForceParams, JobForced, JobMoved, MoveJobParams, Project,
+    ProjectAddParams, ProjectRemoveParams, ProjectSend, ProjectSendParams, Projects,
 };
 use runstav::methods::runners::{
     AddParams, Audit, AuditParams, ByName, DiskBtrfs, DiskClass, DiskEntry, DiskFs, DiskNote,
@@ -28,8 +29,9 @@ fn error(code: ErrorCode, message: impl ToString) -> Error {
 }
 
 /// The wire's view of a registered project.
-fn project_view(p: crate::runners::projects::Project) -> Project {
+fn project_view(f: &Front, p: crate::runners::projects::Project) -> Project {
     Project {
+        send: send_of(f, &p.id.0),
         id: p.id.0,
         name: p.name,
         origin: p.origin,
@@ -45,7 +47,8 @@ pub async fn project_add(f: &Front, _: &Caller, p: ProjectAddParams) -> Result<P
     let r = projects
         .add(std::path::Path::new(p.path.as_str()), name.as_deref())
         .await;
-    r.map(project_view).map_err(|e| invalid_at(e, "path"))
+    r.map(|p| project_view(f, p))
+        .map_err(|e| invalid_at(e, "path"))
 }
 
 /// A refused input as the wire says it: `invalid-params` at PATH, with the reason and its fix.
@@ -62,7 +65,7 @@ pub async fn project_list(f: &Front, _: &Caller, _: Empty) -> Result<Projects, E
     let projects = crate::exec::projects(f).await?;
     let list = projects.list().await;
     Ok(Projects {
-        projects: list.into_iter().map(project_view).collect(),
+        projects: list.into_iter().map(|p| project_view(f, p)).collect(),
     })
 }
 
@@ -914,3 +917,123 @@ mod off {
 
 #[cfg(not(all(unix, not(target_os = "android"))))]
 pub use off::*;
+
+/// Project ID's send mode as the settings say it now (`runners.send`, its project-local value first), as a word.
+fn send_of(f: &Front, id: &str) -> String {
+    f.settings
+        .effective("runners.send", Some(id))
+        .and_then(|(v, _)| v.as_str().map(String::from))
+        .unwrap_or_else(|| "heavy".into())
+}
+
+/// `jobs/move`: a waiting job pinned to a machine, a running one left running. The user's connection always may; an
+/// agent's session needs the matrix's `job.move`. The job's record and one WARN line name who did it.
+pub async fn job_move(f: &Front, c: &Caller, p: MoveJobParams) -> Result<JobMoved, Error> {
+    use super::queue::Moved;
+    let by = super::controls::gate_control(f, c, norn::matrix::Action::JobMove).await?;
+    let machine = p.machine.as_str();
+    if machine == "auto"
+        || machine
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(invalid_at(
+            villa::Error::invalid("local or a runner's name, with no spaces"),
+            "machine",
+        ));
+    }
+    let to = super::queue::Machine::parse(Some(machine));
+    let id = p
+        .job
+        .as_str()
+        .strip_prefix("job:")
+        .unwrap_or(p.job.as_str());
+    let moved = f.core.exec.move_job(id, to, &by).await.map_err(|e| {
+        let at = if e.message().starts_with("no job") {
+            "job"
+        } else {
+            "machine"
+        };
+        invalid_at(e, at)
+    })?;
+    Ok(match moved {
+        Moved::Requeued => JobMoved {
+            moved: true,
+            said: format!("job {id} waits for {machine}"),
+        },
+        Moved::Same => JobMoved {
+            moved: false,
+            said: format!("job {id} is on {machine} already"),
+        },
+        Moved::Running(on) => JobMoved {
+            moved: false,
+            said: format!(
+                "job {id} runs on {on} and is left running: stop it, or ask for a restart on {machine}"
+            ),
+        },
+    })
+}
+
+/// `jobs/force`: a waiting job started past the soft holds of the machines. The user's connection always may; an
+/// agent's session needs the matrix's `job.force`. The job's record and one WARN line name who did it.
+pub async fn job_force(f: &Front, c: &Caller, p: ForceParams) -> Result<JobForced, Error> {
+    let by = super::controls::gate_control(f, c, norn::matrix::Action::JobForce).await?;
+    let id = p
+        .job
+        .as_str()
+        .strip_prefix("job:")
+        .unwrap_or(p.job.as_str());
+    f.core
+        .exec
+        .force_job(id, &by)
+        .await
+        .map_err(|e| invalid_at(e, "job"))?;
+    Ok(JobForced {
+        job: id.to_string(),
+        by,
+    })
+}
+
+/// `jobs/project-send`: a project's send mode, in its project-local settings (kept across a restart). The user's
+/// connection always may; an agent's session needs the matrix's `job.send-mode`.
+pub async fn project_send(
+    f: &Front,
+    c: &Caller,
+    p: ProjectSendParams,
+) -> Result<ProjectSend, Error> {
+    let by = super::controls::gate_control(f, c, norn::matrix::Action::JobSendMode).await?;
+    let mode = p.mode.into_inner();
+    if super::queue::SendMode::parse(&mode).is_none() {
+        return Err(invalid_at(
+            villa::Error::invalid(format!("{mode:?} is not a send mode: all, heavy or none")),
+            "mode",
+        ));
+    }
+    let projects = crate::exec::projects(f).await?;
+    let id = projects
+        .find(p.project.as_str())
+        .await
+        .map_err(|e| invalid_at(e, "project"))?;
+    let folders = projects.checkouts(&id).await;
+    let settings = f.settings.clone();
+    let value = serde_json::json!(mode);
+    crate::clock::blocking(move |b| {
+        let mut last = villa::Error::refused("no checkout of the project is known on this machine");
+        for root in folders {
+            match settings.set_project_local_for_root(b, &root, "runners.send", value.clone()) {
+                Ok(()) => return Ok(()),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    })
+    .await
+    .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
+    .map_err(|e| invalid_at(e, "project"))?;
+    tracing::warn!("runners: project {} send mode set to {mode} by {by}", id.0);
+    Ok(ProjectSend {
+        project: id.0,
+        send: mode,
+        by,
+    })
+}

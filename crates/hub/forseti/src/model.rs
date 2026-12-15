@@ -1007,7 +1007,17 @@ impl Limits {
     /// pressure limits, the gap between starts). The hard limits stay: memory, cores, the disk floor and the light-only
     /// mode. The job still runs in its container, under its memory limit and the memory guard.
     pub fn forced(self) -> Limits {
-        self
+        Limits {
+            no_jobs_on_battery: false,
+            start_gap_s: 0,
+            psi: PsiLimits {
+                mem_some10: f64::INFINITY,
+                cpu_some10: f64::INFINITY,
+                io_full10: f64::INFINITY,
+                app_mem_some10: None,
+            },
+            ..self
+        }
     }
 
     /// These limits with the IO gate's limit (IO `full avg10`, percent) set to PCT (`runner add --io-pct`; the

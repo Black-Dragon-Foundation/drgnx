@@ -1529,3 +1529,39 @@ fn the_outputs_copied_into_out_keep_their_mode() {
     })
     .unwrap();
 }
+
+/// [D] pure (batch 10, item 4): `jobs move`, `jobs start --force` and `jobs project send` make their wire requests, and
+/// refuse the arguments that name no machine, no force, or no send mode word of three
+#[test]
+fn a_job_is_moved_forced_and_a_project_sends_by_mode() {
+    saman::entry(|b| {
+        let cwd = Path::new("/w");
+        let m = |a: &[&str]| p(a).unwrap().request(b, cwd);
+        assert_eq!(
+            m(&["move", "x1", "--machine", "desktop"]),
+            Some(("jobs/move", json!({"job": "x1", "machine": "desktop"})))
+        );
+        assert_eq!(
+            m(&["start", "x1", "--force"]),
+            Some(("jobs/force", json!({"job": "x1"})))
+        );
+        assert_eq!(
+            m(&["project", "send", "p1", "none"]),
+            Some((
+                "jobs/project-send",
+                json!({"project": "p1", "mode": "none"})
+            ))
+        );
+        for bad in [
+            &["move", "x1"][..],
+            &["move", "--machine", "local"],
+            &["start", "x1"],
+            &["start", "--force"],
+            &["project", "send", "p1"],
+            &["project", "send", "p1", "all", "x"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+    })
+    .unwrap();
+}

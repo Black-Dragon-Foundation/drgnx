@@ -131,6 +131,12 @@ impl Ctx {
         }
         // the one floor is the policy's stop floor: admission reads the measured free space, and no pass that runs holds a job
         let mut limits = self.limits;
+        // a job the user or an agent started past its soft holds (`jobs start --force`): the battery, the pressure and
+        // the start gap are passed, and a probe waits for no probe slot. Memory, cores and the disk floor stay.
+        let forced = o.spec.derived.forced;
+        if forced {
+            limits = limits.forced();
+        }
         if let Ok(df) = self.platform.df(b, &self.cfg.root) {
             limits.disk.stop_below_gb = self
                 .disk_policy_for(b, df.total)
@@ -162,7 +168,7 @@ impl Ctx {
             island: o.island.clone(),
             disk_unused_gib,
             basis: o.sizing.clone(),
-            probes_running: o.probes_running,
+            probes_running: if forced { 0 } else { o.probes_running },
         };
         let unit_peaks: Vec<u64> = match &offer.basis {
             Some(forseti::Basis {

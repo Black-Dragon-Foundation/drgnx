@@ -129,6 +129,24 @@ impl Projects {
         }
     }
 
+    /// The folders of project ID's checkouts on this machine, as the table holds them (the first that answers git is the
+    /// one a project-local setting is written under).
+    pub async fn checkouts(&self, id: &ProjectId) -> Vec<std::path::PathBuf> {
+        let Ok(door) = self.door() else {
+            return Vec::new();
+        };
+        let all = door.projects().await.unwrap_or_default();
+        all.into_iter()
+            .find(|i| i.id == id.0)
+            .map(|i| {
+                i.checkouts
+                    .into_iter()
+                    .map(std::path::PathBuf::from)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Project ID, if registered.
     pub async fn get(&self, id: &ProjectId) -> Option<Project> {
         self.list().await.into_iter().find(|p| p.id == *id)

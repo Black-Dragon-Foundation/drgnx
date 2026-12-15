@@ -14,7 +14,7 @@ use runstav::methods::runners::{
 };
 use runstav::wire::{Error, ErrorCode};
 
-fn error(code: ErrorCode, message: impl ToString) -> Error {
+pub(super) fn error(code: ErrorCode, message: impl ToString) -> Error {
     Error {
         code,
         message: message.to_string(),
@@ -28,7 +28,7 @@ pub(crate) fn owner_error(e: villa::Error) -> Error {
 }
 
 /// Whether C is an agent's session (whatever class its token is on).
-fn is_session(c: &Caller) -> bool {
+pub(super) fn is_session(c: &Caller) -> bool {
     c.sid.is_some() || matches!(c.class, runstav::registry::Class::Agent)
 }
 

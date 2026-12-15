@@ -33943,6 +33943,50 @@
         "user",
         "agent"
       ],
+      "doc": "a waiting job started past the soft holds (pressure, battery, a probe that waits, a memory reservation held for the head); the hard limits (podman, arch, disk, trust) still refuse and the job still runs under its memory limit. The user's connection always may; an agent's session needs the matrix row job.force. The record and one WARN line name who did it",
+      "name": "jobs/force",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/force`'s params: the queued job JOB starts past the soft holds of the machines.",
+        "properties": {
+          "job": {
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "title": "ForceParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/force`'s answer: the job, and who forced it (`user`, or `agent NAME (session SID)`).",
+        "properties": {
+          "by": {
+            "type": "string"
+          },
+          "job": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "job",
+          "by"
+        ],
+        "title": "JobForced",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
       "doc": "whether every unit of the project file's gate stages has a pass record at a tree (a worktree, or a commit frozen from the repository): the missing units, and with run the stages submitted for them",
       "name": "jobs/green",
       "params": {
@@ -34135,6 +34179,55 @@
         "type": "object"
       },
       "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "a waiting job pinned to a machine (local or a runner's name); a running one is left running. A machine that cannot take it (podman, arch, disk, trust) is refused with why. The user's connection always may; an agent's session needs the matrix row job.move. The job's record and one WARN line name who did it",
+      "name": "jobs/move",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/move`'s params: job JOB goes to MACHINE (`local` or a runner's name).",
+        "properties": {
+          "job": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "machine": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "job",
+          "machine"
+        ],
+        "title": "MoveJobParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/move`'s answer: whether the job's place changed, and what the hub did, in words.",
+        "properties": {
+          "moved": {
+            "type": "boolean"
+          },
+          "said": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "moved",
+          "said"
+        ],
+        "title": "JobMoved",
+        "type": "object"
+      },
+      "writes": true
     },
     {
       "classes": [
@@ -34398,6 +34491,11 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "send": {
+            "default": "",
+            "description": "The project's send mode (`jobs/project-send`): `all`, `heavy` or `none`.",
+            "type": "string"
           }
         },
         "required": [
@@ -34443,6 +34541,11 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "send": {
+                "default": "",
+                "description": "The project's send mode (`jobs/project-send`): `all`, `heavy` or `none`.",
+                "type": "string"
               }
             },
             "required": [
@@ -34496,6 +34599,60 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "boolean",
         "type": "boolean"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "a project's send mode (all, heavy or none) set in its project-local settings, kept across a restart. The user's connection always may; an agent's session needs the matrix row job.send-mode. One WARN line names who did it",
+      "name": "jobs/project-send",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/project-send`'s params: the send mode MODE (`all`, `heavy` or `none`) of PROJECT.",
+        "properties": {
+          "mode": {
+            "maxLength": 8,
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's name or id (`jobs/project-list`).",
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "mode"
+        ],
+        "title": "ProjectSendParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/project-send`'s answer: the project's id, its send mode now, and who set it.",
+        "properties": {
+          "by": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "send": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "send",
+          "by"
+        ],
+        "title": "ProjectSend",
+        "type": "object"
       },
       "writes": true
     },
@@ -36732,6 +36889,12 @@
               "machines",
               "job.container",
               "job.keys",
+              "job.move",
+              "job.force",
+              "job.send-mode",
+              "job.urgent",
+              "runner.switch",
+              "runner.bench",
               "network",
               "browser",
               "browser.web",
@@ -36970,6 +37133,12 @@
               "machines",
               "job.container",
               "job.keys",
+              "job.move",
+              "job.force",
+              "job.send-mode",
+              "job.urgent",
+              "runner.switch",
+              "runner.bench",
               "network",
               "browser",
               "browser.web",

@@ -568,12 +568,14 @@ impl Queue {
             want.filter(|w| *w != have)
                 .map(|w| format!("it is for {w}; {machine} is {have}"))
         };
+        // a job started past its soft holds (`jobs start --force`) is held off a machine by none of them
+        let forced = q.place.forced_by.is_some();
         let mut local_off = false;
         if let Some(why) = wrong_arch("this machine", LOCAL_ARCH) {
             cands.clear();
             local_off = true;
             off.push(arch_wait(LOCAL, why));
-        } else if let Some((why, class)) = self.local_refusal(st, job) {
+        } else if let Some((why, class)) = self.local_refusal(st, job, forced) {
             cands.clear();
             local_off = true;
             off.push(refusal(LOCAL, why, class, None));
@@ -646,7 +648,7 @@ impl Queue {
                 continue;
             }
             // it refused this job for full probe slots: offered nothing before a probe ends there or its link is new
-            if let Some(why) = r.probe_held.get(&job.id.0) {
+            if !forced && let Some(why) = r.probe_held.get(&job.id.0) {
                 off.push(refusal(name, why.clone(), Class::Transient, None));
                 continue;
             }
@@ -668,6 +670,7 @@ impl Queue {
             }
             // it refused this job for a pressure over its limit: offered nothing before a `ready` reads it under
             if at.is_some()
+                && !forced
                 && let Some(why) = r.pressure_held.get(&job.id.0)
             {
                 off.push(refusal(name, why.clone(), Class::Transient, None));
@@ -675,7 +678,9 @@ impl Queue {
             }
             // it refused this job for a reason that does not end by itself, or for its own state: offered nothing until
             // its state changes (the class is the reason's own: a battery ends by itself)
-            if let Some(why) = r.never_held.get(&job.id.0) {
+            if let Some(why) = r.never_held.get(&job.id.0)
+                && !(forced && state_refusal(why))
+            {
                 let class = class_of(why, name, Some(&r.state));
                 off.push(refusal(name, why.clone(), class, None));
                 continue;
@@ -788,12 +793,27 @@ impl Queue {
     /// ([`Self::jobs_off_here`]), a container job without podman here
     /// ([`Self::no_podman_here`]), or an image build it can't make (it needs podman here and, built from the tree,
     /// build-net for the project here: [`Self::build_net_refusal`]). None: it may.
-    fn local_refusal(&self, st: &Core, job: &Job) -> Option<(WaitReason, Class)> {
+    fn local_refusal(&self, st: &Core, job: &Job, forced: bool) -> Option<(WaitReason, Class)> {
         if let Some(r) = self.jobs_off_here() {
             return Some(r);
         }
         if let Some(r) = Self::no_podman_here(st, &job.spec) {
             return Some(r);
+        }
+        // a plan that adds a copy of an input to this machine must first pass the check the job itself passes (batch 10,
+        // item 3b): a job placed here holds for its inputs, and a copy of an image takes minutes of two machines. On battery
+        // without `--battery-ok`, or a heavy job on the light-only machine, the job is never placed here; a forced job
+        // passes the battery only.
+        let on_battery = st
+            .runners
+            .get(LOCAL)
+            .is_some_and(|r| r.ready.as_ref().is_some_and(|n| n.on_battery));
+        if on_battery && !self.local.switches().0 && !forced {
+            return Some((WaitReason::OnBattery, Class::Transient));
+        }
+        let now = crate::clock::wall_secs() as u64;
+        if job.spec.heavy() && self.local.fallback_limits().light_only_at(now) {
+            return Some((WaitReason::LightOnly, Class::Transient));
         }
         if let Some(b) = &job.spec.derived.build
             && b.kind == "image"
@@ -966,6 +986,7 @@ impl Queue {
         let all = cands.clone();
         let send = q.place.send;
         let local_takes = self.local_takes_jobs(st);
+        let local_forced = q.place.forced_by.is_some();
         let inputs = st.frozen(&q);
         let ctx = PlaceCtx {
             eff,
@@ -986,6 +1007,10 @@ impl Queue {
         let expect =
             |c: &Candidate| forseti::finish_with(job, c, now, &st.learned, warmth(c)).expected_s;
         let held = |c: &Candidate| {
+            // a job started past its soft holds passes the head's reservation
+            if local_forced {
+                return None;
+            }
             let r = st.reservation.as_ref();
             forseti::head_protection(&job.id, eff, &c.name, expect(c), r, now).err()
         };
@@ -1021,7 +1046,7 @@ impl Queue {
                             running: &running,
                             last: st.last_local_start,
                             now,
-                            force: false,
+                            force: local_forced,
                         },
                         Some(&basis),
                     ) {
@@ -1268,6 +1293,7 @@ impl Queue {
             let mut spec = attempt_spec(&job.spec, q.place.suite.as_ref(), st.rows.get(&id));
             // the progress guard's wall is the job's time box (the pack's); its CPU limit comes from its history there
             spec.derived.cpu_s = st.cpu_limit_on(&job.spec, name, rr.r.os);
+            spec.derived.forced = q.place.forced_by.is_some();
             // and the attempt keeps that box: a time out ends the job naming it
             st.attempts.boxed(&r, spec.timeout_s);
             rr.session.send(Frame::Offer {
@@ -1333,12 +1359,12 @@ fn why_placed(
         warmth,
     } = *s;
     if place.machine != Machine::Auto {
-        return if place.by_user {
-            "pinned by you"
-        } else {
-            "pinned by its starter"
-        }
-        .into();
+        return match (&place.moved_by, place.by_user) {
+            // an agent's move names the agent (the user's is "pinned by you")
+            (Some(by), _) if by != USER => format!("moved by {by}"),
+            (_, true) => "pinned by you".into(),
+            _ => "pinned by its starter".into(),
+        };
     }
     let estimate = |c: &Candidate| {
         let w = warmth(c);

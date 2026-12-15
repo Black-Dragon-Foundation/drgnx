@@ -163,7 +163,7 @@ jobs. It can not when its jobs are off, when its own runner is benched or not re
 for the mains and benches nothing, and every bench is logged as a warning with its reason): in each of these states a light job goes to a runner, as with `--jobs off`. When no machine can take
 a job in the states it has now (for example `local` is benched and the only runner is away), the job waits and says why
 for each machine (`local: its runner is benched`, `desktop: away since 14:02Z`), and `jobs check --wait` prints that at
-once. The send mode `none` still keeps every job here, so a job of such a project waits for this machine. A job that you fixed to
+once. A machine that cannot take a job now is never given a copy of the job's image or artifact: the copy waits for the machine's state, because a copy of a large image takes minutes of two machines, and the job runs on the machine that holds it or waits with the reason. The send mode `none` still keeps every job here, so a job of such a project waits for this machine. A job that you fixed to
 this machine (`jobs run --machine local`, a pack pinned here) waits and never starts: `jobs why J` says `local: this
 machine's jobs are switched off (`ratatoskr runner switch --jobs on`)`, and the job starts at the next try after you
 switch jobs on. `ratatoskr jobs` shows the machine as `jobs off`, and `status` and `doctor` list a `jobs-off` part.
@@ -270,6 +270,25 @@ check after the flip runs cold.
 the command ends with the job (exit 0). If the hub no longer holds the start of the log, the first line is
 `── earlier lines removed ──`. The log shows as it is written, for a job on this machine and for a job on a runner.
 
+## Controls: move, force and send mode
+
+Three commands let you, or an agent, decide where a job runs and whether it waits. All three name who did it: the job's
+record (`jobs why J`) and one WARN line of the hub say `user`, or `agent NAME (session SID)`.
+
+- `jobs move J --machine M` pins the waiting job J to machine M. A machine that cannot take it (podman, architecture,
+  disk, trust) refuses with the reason. A job that runs is left running.
+- `jobs start J --force` offers the waiting job J to a machine past the soft holds: a pressure over its limit, the
+  battery, a probe slot that waits and the memory reserved for the head of the queue. The hard limits still hold: a
+  machine that has no podman, the wrong architecture, no disk or no trust still refuses, and the job still runs in its
+  container with its memory limit, under the memory guard.
+- `jobs project send ID heavy|all|none` sets what a project may send to a runner. It is written to the project-local
+  settings of the project (the key `runners.send`), so it stays across a restart; `jobs project list` shows it.
+
+Your own connection always may. An agent's session is judged by the permissions matrix: the rows `job.move`,
+`job.force` and `job.send-mode` are allowed for a manager and a worker under the Balanced and Autonomous presets, asked
+under Cautious (the usual matrix card) and never for a chat. The `agents.matrix` setting blocks one for a role, a named
+agent or a project ([Settings](settings.md)).
+
 ## Other commands
 
 ```
@@ -282,6 +301,9 @@ ratatoskr jobs retire NAME...                              # git worktree remove
 ratatoskr jobs project add PATH [--name N]                 # register the repository PATH is in; prints its id
 ratatoskr jobs project list                                # the registered projects: id, name, origin
 ratatoskr jobs project remove ID                           # forget project ID and its clones' mappings
+ratatoskr jobs project send ID heavy|all|none            # PROJECT's send mode, kept across a restart (the list shows it)
+ratatoskr jobs move J --machine M                          # a waiting job goes to machine M (local or a runner)
+ratatoskr jobs start J --force                             # a waiting job starts past the soft holds
 ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]          # add (--rm: remove) VALUE in PROJECT's image|tool|host|net|build-net list; no VALUE: list it
 ```
 

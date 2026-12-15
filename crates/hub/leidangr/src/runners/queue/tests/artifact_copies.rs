@@ -1314,3 +1314,30 @@ fn a_committed_frame_releases_the_consumers_held_for_it_without_a_tick() {
     })
     .unwrap();
 }
+
+// [D] pure (batch 10, item 3b; proof run ipf5: a 6 GB image copied to `local` on battery, which then refused the job): a
+// plan that adds a copy of an input to a machine first passes that machine's "can take this job now" check; `local` on
+// battery makes no copy, and the job goes to the runner that holds the input
+#[test]
+fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b2, dir.path(), None, true);
+            up(&q, "r1");
+            local_runner(&q, &["podman"]);
+            super::canary_hold::ready_battery(&q, LOCAL, true, 100);
+            let v = Variant::Any;
+            ensure(&q, row('i', v, "fetch"));
+            frame(&q, "r1", committed(P, &key('i'), v, "fetch"), 100);
+            q.submit_on_owner(consumer("x1", 'i', "fetch", Machine::Auto), 101);
+            q.tick(101);
+            assert_eq!(copy_on(&q, 'i', v, LOCAL), None, "{:?}", copies(&q, 'i', v));
+            let on = held_on(&q, "x1").map(|(m, _)| m);
+            assert_ne!(on.as_deref(), Some(LOCAL), "held for inputs on local");
+            let row = q.row_on_owner("x1").unwrap();
+            assert_eq!(row.machine.as_deref(), Some("r1"), "{row:?}");
+        })
+    })
+    .unwrap();
+}

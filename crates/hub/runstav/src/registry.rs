@@ -448,7 +448,14 @@ mod tests {
                 "runners/upgrade",
             ]);
             // the project registry's changes
-            want.extend(["jobs/allow", "jobs/project-add", "jobs/project-remove"]);
+            want.extend([
+                "jobs/allow",
+                "jobs/force",
+                "jobs/move",
+                "jobs/project-add",
+                "jobs/project-remove",
+                "jobs/project-send",
+            ]);
             // paragraph comments: a thread, a reply, a resolve
             want.extend(["comments/add", "comments/reply", "comments/resolve"]);
             // say's: a planning session, the proposal it writes, its end

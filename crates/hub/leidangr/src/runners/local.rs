@@ -643,7 +643,9 @@ impl LocalRunner {
         // the count admits, but the laptop's own rules hold: light jobs only, the battery rule, its ceiling
         let mut m = counted(running, last, now);
         m.on_ac = self.on_ac(b);
-        admit_on_with(job, eff, exp, &m, &self.fallback_limits(), basis)
+        let limits = self.fallback_limits();
+        let limits = if at.force { limits.forced() } else { limits };
+        admit_on_with(job, eff, exp, &m, &limits, basis)
     }
 
     #[cfg(target_os = "linux")]
@@ -687,6 +689,7 @@ impl LocalRunner {
         reservations.with_admit_lock(b, || {
             let mem = p.memory(b)?;
             let limits = self.limits(mem.total_mib, cores);
+            let limits = if at.force { limits.forced() } else { limits };
             let mut m = p.machine(b, now, &limits)?;
             m.running = running.to_vec();
             m.last_start = last.at;

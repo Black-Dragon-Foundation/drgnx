@@ -4,6 +4,7 @@
 
 pub use leidangr::runners::*;
 
+pub mod controls;
 pub mod jobs;
 pub mod methods;
 

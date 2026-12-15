@@ -148,6 +148,10 @@ impl Machine {
     }
 }
 
+/// Who a record names for what the user's own connection did ([`Placement::moved_by`], [`Placement::forced_by`]); an
+/// agent's session is named `agent NAME (session SID)`.
+pub const USER: &str = "user";
+
 /// A project's send mode (`runners.send`): which of its jobs may leave this machine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

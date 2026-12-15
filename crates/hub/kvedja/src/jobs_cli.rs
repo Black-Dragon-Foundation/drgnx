@@ -17,6 +17,8 @@
 //! - `jobs records prune`: the pass records unused for 14 days go now.
 //! - `jobs project add PATH [--name N]`, `jobs project list`, `jobs project remove ID`: register a repository (prints
 //!   its id), list them, forget one.
+//! - `jobs move J --machine M`, `jobs start J --force`, `jobs project send ID heavy|all|none`: place a waiting job,
+//!   start it past the soft holds, set a project's send mode; an agent's session is judged by the permissions matrix.
 //! - `jobs allow PROJECT CLASS [VALUE] [--rm]`: add (or remove) an image, tool, host, net or build-net entry of a project's
 //!   allow-list; without VALUE, list it.
 //! - `jobs retire NAME…`: `git worktree remove` (never `--force`), then the hub lets go of what it held for each.
@@ -153,6 +155,20 @@ pub enum Sub {
     /// `project remove ID`: project ID forgotten, with its clones' mappings (only the user may).
     ProjectRemove {
         id: String,
+    },
+    /// `move J --machine M`: waiting job J pinned to machine M (the matrix's `job.move` for an agent).
+    Move {
+        id: String,
+        machine: String,
+    },
+    /// `start J --force`: waiting job J starts past the soft holds (the matrix's `job.force` for an agent).
+    StartForce {
+        id: String,
+    },
+    /// `project send ID heavy|all|none`: project ID's send mode (the matrix's `job.send-mode` for an agent).
+    ProjectSend {
+        id: String,
+        mode: String,
     },
     /// `allow PROJECT CLASS [VALUE] [--rm]`: VALUE added to (or, with `--rm`, removed from) PROJECT's CLASS allow-list;
     /// without a VALUE the list is shown.
@@ -536,12 +552,38 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                     id: one("a project id", r)?,
                 }
             }
+            Some((v, [id, mode])) if v == "send" => {
+                allowed(&[])?;
+                Sub::ProjectSend {
+                    id: id.clone(),
+                    mode: mode.clone(),
+                }
+            }
             _ => {
                 return Err(bad(
-                    "project is `add PATH [--name N]`, `list` or `remove ID`",
+                    "project is `add PATH [--name N]`, `list`, `remove ID` or `send ID heavy|all|none`",
                 ));
             }
         },
+        Some("move") => {
+            allowed(&["machine"])?;
+            Sub::Move {
+                id: one("a job id", &rest)?,
+                machine: val("machine")
+                    .ok_or_else(|| bad("move needs --machine M (local or a runner's name)"))?,
+            }
+        }
+        Some("start") => {
+            allowed(&["force"])?;
+            if !has("force") {
+                return Err(bad(
+                    "start is `JOB --force`: a job starts by itself, --force passes the soft holds",
+                ));
+            }
+            Sub::StartForce {
+                id: one("a job id", &rest)?,
+            }
+        }
         Some("allow") => {
             allowed(&["rm"])?;
             let (project, class, value) = match rest.as_slice() {
@@ -702,6 +744,11 @@ impl JobsCommand {
             }
             Sub::ProjectList => ("jobs/project-list", json!({})),
             Sub::ProjectRemove { id } => ("jobs/project-remove", json!({"id": id})),
+            Sub::Move { id, machine } => ("jobs/move", json!({"job": id, "machine": machine})),
+            Sub::StartForce { id } => ("jobs/force", json!({"job": id})),
+            Sub::ProjectSend { id, mode } => {
+                ("jobs/project-send", json!({"project": id, "mode": mode}))
+            }
             Sub::Allow {
                 project,
                 class,
@@ -1240,9 +1287,10 @@ fn project_line(p: &Value) -> String {
     let text = |k: &str| p[k].as_str().unwrap_or_default().to_string();
     let origin = text("origin");
     format!(
-        "{}  {}  {}",
+        "{}  {}  send {}  {}",
         text("id"),
         text("name"),
+        text("send"),
         if origin.is_empty() {
             "(no origin)"
         } else {
@@ -1875,6 +1923,26 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
         }
         Sub::ProjectRemove { id } => {
             say(&format!("project {id} removed"));
+            0
+        }
+        Sub::Move { .. } => {
+            say(answer["said"].as_str().unwrap_or("moved"));
+            0
+        }
+        Sub::StartForce { id } => {
+            say(&format!(
+                "job {id} starts past its soft holds, by {}",
+                answer["by"].as_str().unwrap_or("user")
+            ));
+            0
+        }
+        Sub::ProjectSend { .. } => {
+            say(&format!(
+                "project {} sends {} jobs, by {}",
+                answer["project"].as_str().unwrap_or_default(),
+                answer["send"].as_str().unwrap_or_default(),
+                answer["by"].as_str().unwrap_or("user")
+            ));
             0
         }
         Sub::Allow {

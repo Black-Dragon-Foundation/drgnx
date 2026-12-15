@@ -1136,7 +1136,7 @@ delivery (`agents::wheel::tests`); the rows are `test/conformance/wheel/*` and t
 ## The permissions matrix
 
 `norn::matrix` (`crates/hub/norn/src/matrix/`) is the policy on the wire's vocabulary
-(`runstav::methods::matrix`). Rows are the 35 `Action`s (ids such as `agents.start`, `push.main`); columns are
+(`runstav::methods::matrix`). Rows are the 41 `Action`s (ids such as `agents.start`, `push.main`); columns are
 roles (manager, worker, chat), named agents and providers; a cell is `Allow`, `Ask` or `Never` with an optional
 limit (`amount` in a `Unit`).
 
@@ -1146,7 +1146,16 @@ limit (`amount` in a `Unit`).
   (manager $40, worker $10, chat $2); the weekly-limit share is the gateway's budget check, not the cell. The
   browser rows (after `network`): `browser` is Ask in Cautious, Allow for managers and workers in Balanced (Ask for
   chat) and Allow everywhere in Autonomous; `browser.web` is Allow only in Autonomous, Ask otherwise;
-  `browser.private` is Ask in every column of every preset.
+  `browser.private` is Ask in every column of every preset. The job and runner controls (after `job.keys`; the user's
+  own connection never reaches the gate, an agent's session does, through `ratatoskr::runners::jobs::gate_control`):
+  `job.move` (`jobs move`), `job.force` (`jobs start --force`) and `job.send-mode` (`jobs project send`) are Allow for
+  managers and workers under Balanced and Autonomous, Ask under Cautious, Never for chat; `job.urgent` (the `urgent`
+  priority of a check or a job, and `exec/bump`) is Allow for the manager under Balanced and Autonomous, Never for every
+  other column and for every column under Cautious, which is what the fixed check of decision D4 said; `runner.switch`
+  (this machine's switches) and `runner.bench` (`runner bench` and `unbench`) are Never in every column of every preset,
+  as the fixed "user only" checks were. The user changes any of them with the `agents.matrix` setting (a cell for a role, a
+  named agent or a project). The job's record (`Placement::moved_by`, `forced_by`) and one WARN line of the hub name who
+  did it: `user`, or `agent NAME (session SID)`.
 - **Combination:** `effective(layers, who)` applies the layers in order (preset, user overrides, project, plan; a
   later layer replaces a cell), then takes the most restrictive of the columns that match the session: `Never >
   Ask > Allow`. A provider or agent column can tighten a role, never widen it. At the same verdict a limit beats
@@ -1245,8 +1254,8 @@ from an attached, bound bridge) is an outside agent's. `effective_for` gives it:
 - with no role (unbound): Never at every action, whatever any layer says;
 - else its role's and its kind's (`ext:KIND`) cells from every layer, as for a session (an agent column only
   tightens), then `norn::matrix::outside_effective`: every row of `OUTSIDE_NEVER` (task done, the pushes and merge,
-  starting or steering agents, spending, containers and keys, machines, `settings.change`, the two rows no one
-  gets, and the two acceptance rows) is Never, and on a record it did not create (`ActionCtx.own_record` false) each row of `OUTSIDE_ASK_AT_MOST`
+  starting or steering agents, spending, containers and keys, machines, `settings.change`, the job and runner controls,
+  the two rows no one gets, and the two acceptance rows) is Never, and on a record it did not create (`ActionCtx.own_record` false) each row of `OUTSIDE_ASK_AT_MOST`
   (`graph.change`) is at most Ask. `matrix/get` shows both lists as `outside: {never, ask_at_most}`, read from these
   same constants.
 No delegation is ever read for it. An Ask's card keeps `own_record` in its data, and `recheck` reads it back, so the

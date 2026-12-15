@@ -40,7 +40,8 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr jobs run [--light] [--machine M] [--mem SIZE] [--wall MIN] [--feature F]... --image NAME -- CMD...\n\
     \x20      ratatoskr jobs pin add|rm ID | pin list | artifacts [--kind K] | records prune | retire NAME...\n\
     \x20      ratatoskr jobs pack show [--json] [--overlay DIR] [WORKTREE] | pack lint FILE   (the project file)\n\
-    \x20      ratatoskr jobs project add PATH [--name N] | project list | project remove ID   (the registered repositories)\n\
+    \x20      ratatoskr jobs project add PATH [--name N] | project list | project remove ID | project send ID heavy|all|none   (the registered repositories)\n\
+    \x20      ratatoskr jobs move J --machine M | start J --force   (place a waiting job; start it past the soft holds)\n\
     \x20      ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]   (a project's image, tool, host, net or build-net allow-list)\n\
     \x20      ratatoskr packs check DIR [--builtin] [--other DIR]...   (check a language pack)\n\
     \x20      ratatoskr packs sync --plan FILE [--out FILE] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\

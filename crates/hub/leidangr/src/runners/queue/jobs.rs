@@ -577,7 +577,7 @@ impl Queue {
         st: &mut Core,
         id: &str,
         to: Machine,
-        _by: &str,
+        by: &str,
     ) -> villa::Result<Moved> {
         let q = st
             .job(id)
@@ -596,23 +596,35 @@ impl Queue {
         if let Some(s) = site {
             return Ok(Moved::Running(s.name().to_string()));
         }
+        let target = match &to {
+            Machine::Runner(n) => n.as_str(),
+            _ => LOCAL,
+        };
+        tracing::warn!("runners: job {id} moved to {target} by {by}");
         st.store.edit(id, |j| {
             j.place.machine = to;
             j.place.by_user = true;
+            j.place.moved_by = Some(by.to_string());
         })?;
         st.ask_place();
         Ok(Moved::Requeued)
     }
 
-    /// `jobs start --force` of queued job ID by BY: the job's soft holds are passed ([`Placement::forced_by`]). A job
+    /// `jobs start --force` of queued job ID by BY: the job's soft holds are passed ([`Placement::forced_by`]: placement
+    /// skips the head's reservation, a probe slot that waits, a pressure and the battery for it, and the machine's
+    /// admission reads its limits as [`forseti::Limits::forced`]). The record names BY and one WARN line says so. A job
     /// the queue doesn't hold, or one that is not queued, is refused, saying so.
-    pub(super) fn force_job_in(&self, st: &mut Core, id: &str, _by: &str) -> villa::Result<()> {
+    pub(super) fn force_job_in(&self, st: &mut Core, id: &str, by: &str) -> villa::Result<()> {
         let q = st
             .job(id)
             .ok_or_else(|| villa::Error::invalid(format!("no job {id} in the queue")))?;
         if !q.phase.queued() {
             return Err(villa::Error::refused(format!("job {id} is not queued")));
         }
+        tracing::warn!("runners: job {id} started past its soft holds by {by}");
+        st.store
+            .edit(id, |j| j.place.forced_by = Some(by.to_string()))?;
+        st.ask_place();
         Ok(())
     }
 
