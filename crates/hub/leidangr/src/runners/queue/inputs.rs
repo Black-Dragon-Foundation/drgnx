@@ -478,7 +478,7 @@ impl Queue {
     /// The live jobs that make the inputs held consumer Q waits for, as the artifact store has them now (a build or a copy
     /// under way for each); none for a job that is not held for inputs. Read, never kept: the consumer's own text and its
     /// need of the user come from these jobs' phases.
-    fn makers_of(st: &Core, q: &QJob) -> Vec<QJob> {
+    pub(super) fn makers_of(st: &Core, q: &QJob) -> Vec<QJob> {
         let Phase::Held(Held::Inputs { machine, waits }) = &q.phase else {
             return vec![];
         };
@@ -493,6 +493,20 @@ impl Queue {
                     machine: machine.clone(),
                 };
                 astore::copy(&st.store, &k).and_then(|c| c.job().and_then(|j| st.job(j)))
+            })
+            .collect()
+    }
+
+    /// The `(consumer, maker)` pairs of the jobs held for inputs now: a maker takes the priority of the consumers that
+    /// wait for it ([`forseti::effective_priorities`]). Read from the store and the artifact store each time, never kept.
+    pub(super) fn input_makes(st: &Core) -> Vec<(JobId, JobId)> {
+        st.store
+            .live()
+            .iter()
+            .flat_map(|q| {
+                Self::makers_of(st, q)
+                    .into_iter()
+                    .map(|m| (JobId(q.id.clone()), JobId(m.id)))
             })
             .collect()
     }

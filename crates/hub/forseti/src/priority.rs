@@ -7,11 +7,13 @@ use crate::model::{Expected, Job, JobId, JobSpec, Priority};
 
 /// A job's effective priority: the highest of its own and of everything that waits on it. Waiters are the jobs that
 /// need it, the jobs waiting for a state lock it holds (`locks` are `(path, holder)`, `waits_on_lock` `(waiter,
-/// path)`), the user (P1, when `for_user` is set) and a blocked caller (P3).
+/// path)`), the jobs held for an input (`makes` are `(consumer, maker)`: the build or copy that a consumer waits for
+/// takes the consumer's priority), the user (P1, when `for_user` is set) and a blocked caller (P3).
 pub fn effective_priorities(
     jobs: &[Job],
     locks: &[(PathBuf, JobId)],
     waits_on_lock: &[(JobId, PathBuf)],
+    makes: &[(JobId, JobId)],
 ) -> HashMap<JobId, Priority> {
     let mut eff: HashMap<JobId, Priority> = jobs
         .iter()
@@ -39,6 +41,7 @@ pub fn effective_priorities(
                 .map(|(_, holder)| (waiter, holder)),
         );
     }
+    edges.extend(makes.iter().map(|(consumer, maker)| (consumer, maker)));
     // A fixpoint: each pass only raises, and there are five priorities, so it ends (cycles included).
     loop {
         let mut changed = false;
@@ -101,6 +104,16 @@ pub fn promote(own: Priority, waited_s: u64) -> Priority {
     Priority::from_number(own.number().saturating_sub(steps).max(2))
 }
 
+/// The priority the queue order reads for J at NOW: the effective one in EFF (its own when none), or its own promoted by
+/// its wait, whichever is higher.
+pub fn ordered_priority(j: &Job, eff: &HashMap<JobId, Priority>, now: u64) -> Priority {
+    let waited_s = now.saturating_sub(j.submitted);
+    eff.get(&j.id)
+        .copied()
+        .unwrap_or(j.own)
+        .max(promote(j.own, waited_s))
+}
+
 /// The queue order: by priority (the effective one, or the job's own promoted by its wait, whichever is higher); P1–P4
 /// shortest expected first with aging (`expected − waited`, in minutes); P5 oldest first, shortest first only within
 /// the same minute.
@@ -121,8 +134,7 @@ pub fn queue_order(
         .iter()
         .map(|j| {
             let waited_s = now.saturating_sub(j.submitted);
-            let inherited = eff.get(&j.id).copied().unwrap_or(j.own);
-            let prio = inherited.max(promote(j.own, waited_s));
+            let prio = ordered_priority(j, eff, now);
             let minutes = expected(&j.id).minutes;
             let (primary, secondary) = if prio == Priority::P5 {
                 ((j.submitted / 60) as f64, minutes)
@@ -174,6 +186,7 @@ mod tests {
             &jobs,
             &[(dir.clone(), JobId("holder".into()))],
             &[(JobId("user".into()), dir)],
+            &[],
         );
         let at = |n: &str| eff[&JobId(n.into())];
         assert_eq!(at("chunk7"), Priority::P1);
@@ -181,6 +194,34 @@ mod tests {
         assert_eq!(at("holder"), Priority::P1);
         assert_eq!(at("blocked"), Priority::P3);
         assert_eq!(at("alone"), Priority::P5);
+    }
+
+    #[test]
+    fn a_maker_takes_the_highest_priority_of_its_consumers() {
+        // [D] pure. `deps-cargo` is a build (P5) that two held consumers wait for: a P3 stage and a P2 gate stage. A third
+        // job (P4) waits for nothing.
+        let deps = job("deps-cargo", Priority::P5, 0);
+        let author = job("author", Priority::P3, 0);
+        let gate = job("gate", Priority::P2, 0);
+        let alone = job("alone", Priority::P4, 0);
+        let jobs = [deps, author, gate, alone];
+        let id = |n: &str| JobId(n.into());
+        let at = |eff: &HashMap<JobId, Priority>, n: &str| eff[&id(n)];
+        let one = effective_priorities(&jobs, &[], &[], &[(id("author"), id("deps-cargo"))]);
+        assert_eq!(at(&one, "deps-cargo"), Priority::P3);
+        let both = effective_priorities(
+            &jobs,
+            &[],
+            &[],
+            &[
+                (id("author"), id("deps-cargo")),
+                (id("gate"), id("deps-cargo")),
+            ],
+        );
+        assert_eq!(at(&both, "deps-cargo"), Priority::P2);
+        // the consumers keep their own, and a job that nothing waits for is not lifted
+        assert_eq!(at(&both, "author"), Priority::P3);
+        assert_eq!(at(&both, "alone"), Priority::P4);
     }
 
     #[test]

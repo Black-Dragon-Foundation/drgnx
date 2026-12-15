@@ -243,6 +243,12 @@ pub struct Placement {
     /// the rules safer, never looser ([`forseti::SizingSettings::only_safer`]).
     #[serde(default)]
     pub sizing: Option<Value>,
+    /// The worktree and the tag of the check a stage's job belongs to (`jobs check WORKTREE tag=TAG`): what `jobs --once`
+    /// shows next to the job. None: the job is no stage of a check.
+    #[serde(default)]
+    pub worktree: Option<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
 }
 
 /// The argv item that stands for the selector of the rows an attempt runs: the whole item is replaced by the dialect's
@@ -316,6 +322,8 @@ impl Default for Placement {
             pack: None,
             arch: None,
             sizing: None,
+            worktree: None,
+            tag: None,
         }
     }
 }

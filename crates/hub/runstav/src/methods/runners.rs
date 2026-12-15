@@ -831,6 +831,61 @@ pub enum CheckRole {
     Gate,
 }
 
+/// How soon a check's jobs go (`jobs check --priority`, `STAGE@PRIORITY`, a stage's `priority` in the pack): the
+/// scheduler's P1, P2, P3 and P5. `urgent` is the user's and the manager's only; a builder's check goes up to `gate`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckPriority {
+    Urgent,
+    Gate,
+    Author,
+    Background,
+}
+
+impl CheckPriority {
+    /// The scheduler's priority number (1 is the highest).
+    pub fn number(self) -> u8 {
+        match self {
+            CheckPriority::Urgent => 1,
+            CheckPriority::Gate => 2,
+            CheckPriority::Author => 3,
+            CheckPriority::Background => 5,
+        }
+    }
+
+    /// The word of this priority (`urgent`, `gate`, `author` or `background`).
+    pub fn name(self) -> &'static str {
+        match self {
+            CheckPriority::Urgent => "urgent",
+            CheckPriority::Gate => "gate",
+            CheckPriority::Author => "author",
+            CheckPriority::Background => "background",
+        }
+    }
+
+    /// The priority that WORD names.
+    pub fn parse(word: &str) -> Option<CheckPriority> {
+        [
+            CheckPriority::Urgent,
+            CheckPriority::Gate,
+            CheckPriority::Author,
+            CheckPriority::Background,
+        ]
+        .into_iter()
+        .find(|p| p.name() == word)
+    }
+
+    /// The word of the scheduler's priority number N (1 to 5); `author` and `background` stand for 4 and 5 too.
+    pub fn of_number(n: u8) -> CheckPriority {
+        match n {
+            0 | 1 => CheckPriority::Urgent,
+            2 => CheckPriority::Gate,
+            3 | 4 => CheckPriority::Author,
+            _ => CheckPriority::Background,
+        }
+    }
+}
+
 /// How one test row ended (`pass`, `fail`, `skip`, or `crash`: its process died).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -926,6 +981,10 @@ pub struct CheckParams {
     /// `gate`: the user's connections only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<CheckRole>,
+    /// `--priority`: the priority of every stage that has no `STAGE@PRIORITY` word. None: a stage's own `priority` in the
+    /// pack, else `gate` for a gate's check and `author` for an author's. `urgent` is the user's connections only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<CheckPriority>,
 }
 
 /// One stage of a started check: its job, and a note when the job is another's or was not needed.
@@ -1131,6 +1190,16 @@ pub struct WaiterLine {
     /// What the head of the queue needs, MiB (said to everyone behind it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_need_mib: Option<u64>,
+    /// The priority the order reads for this job, 1 to 5 (its own, lifted by what waits on it, or promoted by its wait).
+    #[serde(default = "default_waiter_priority")]
+    pub priority: u8,
+    /// The job at the head of the queue (the first in the order), named to everyone behind it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+}
+
+fn default_waiter_priority() -> u8 {
+    3
 }
 
 /// `jobs/status`'s answer: the live jobs and the machines.

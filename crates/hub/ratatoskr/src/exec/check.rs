@@ -4,12 +4,15 @@
 
 use super::*;
 use crate::runners::check::{self as graph, TreeFacts, Word};
+use crate::runners::check_priority;
 use crate::runners::checks::{CheckRec, JobEnd, StageRec};
 use crate::runners::frozen::FrozenFiles;
 use crate::runners::images::{Registry, TagDigests};
 use crate::runners::jobpack::{self, Source};
 use crate::runners::sync;
-use runstav::methods::runners::{CheckParams, CheckRole, CheckStarted, StageStarted};
+use runstav::methods::runners::{
+    CheckParams, CheckPriority, CheckRole, CheckStarted, StageStarted,
+};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -191,6 +194,7 @@ pub(crate) async fn green(
                 fresh: false,
                 image: None,
                 role: p.role.or(Some(CheckRole::Gate)),
+                priority: None,
             },
         ))
         .await?;
@@ -469,10 +473,17 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             .await
             .map_err(|e| error(ErrorCode::Internal, e.to_string()))??;
     }
-    let mut words: Vec<Word> = p
+    // a word may end in `@PRIORITY`: it is the stage's (or the pipeline's) own priority
+    let split: Vec<(&str, Option<CheckPriority>)> = p
         .stages
         .iter()
-        .map(|s| graph::parse_word(s.as_str()))
+        .map(|s| check_priority::split_word(s.as_str()))
+        .collect();
+    let mut words: Vec<Word> = split.iter().map(|(w, _)| graph::parse_word(w)).collect();
+    let word_priorities: Vec<(String, CheckPriority)> = split
+        .iter()
+        .zip(&words)
+        .filter_map(|((_, pr), w)| Some((w.stage.clone(), (*pr)?)))
         .collect();
     let at = cwd.clone();
     let top = saman::blocking::FS
@@ -673,7 +684,23 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     let mut recs = vec![];
     let mut artifacts: Vec<String> = vec![];
     let runners = q.runners().await.map_err(villa_err)? > 0;
+    // what each stage goes with: its own word or its pipeline's, else the request's, the pack's and the role's
+    let named = check_priority::named_stages(
+        &word_priorities,
+        &found
+            .pack
+            .pipelines
+            .iter()
+            .map(|pi| (pi.name.clone(), pi.stages.clone()))
+            .collect::<Vec<_>>(),
+    );
     for pl in &planned {
+        let priority = check_priority::resolve(
+            named.get(&pl.stage).copied(),
+            p.priority,
+            pl.job.priority.as_deref(),
+            role,
+        );
         artifacts.extend(pl.job.artifacts.iter().map(|a| a.key.0.clone()));
         let ident = &pl.job.identity;
         // the job store's passes answer a job (every unit of it passed at its key; the stage's identity holds the role,
@@ -716,7 +743,16 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             });
             continue;
         }
-        if let Some(live) = q.find_live(ident, role).await.map_err(villa_err)? {
+        // a job in flight that this one joins goes with the higher of the two priorities (never lower)
+        if let Some(live) = q
+            .find_live(
+                ident,
+                role,
+                forseti::Priority::from_number(priority.number()),
+            )
+            .await
+            .map_err(villa_err)?
+        {
             jobs.insert(pl.stage.clone(), live.id.clone());
             stages.push(StageStarted {
                 stage: pl.stage.clone(),
@@ -799,6 +835,11 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         // the stage's `machine` pins it; the project file named it, not the user
         let mut place = placement(f, c, &ask, job.pinned(), runners).await?;
         place.by_user = false;
+        // the stage's priority (a check's job takes it, from whoever started it: the request was authorized), and the
+        // worktree and the tag that `jobs --once` shows with it
+        place.priority = Some(priority.number());
+        place.worktree = Some(top.display().to_string());
+        place.tag = p.tag.as_ref().map(|t| t.as_str().to_string());
         place.suite = job.suite.clone();
         place.pack_overlay = jobpack::overlay_entry(&found, &pl.stage);
         place.needs = needs;

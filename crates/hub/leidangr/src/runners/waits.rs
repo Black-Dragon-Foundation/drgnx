@@ -98,15 +98,29 @@ fn span(s: u64) -> String {
     }
 }
 
-/// A waiter's place line: "3rd of 7, oldest first; the head needs 8000 MiB". PLACE counts from 1; the head's need is
-/// said for every waiter but the head itself.
-pub fn place_line(place: usize, total: usize, head_need_mib: Option<u64>) -> String {
+/// The word of the scheduler's priority number N (1 to 5): `urgent`, `gate`, `author`, `bulk` (a plan's work) or
+/// `background`.
+pub fn priority_word(n: u8) -> &'static str {
+    match n {
+        0 | 1 => "urgent",
+        2 => "gate",
+        3 => "author",
+        4 => "bulk",
+        _ => "background",
+    }
+}
+
+/// A waiter's place line: "3rd of 7 (priority gate, then shortest first); the head is xh, it needs 8000 MiB". PLACE
+/// counts from 1 in the order the scheduler reads (priority, then the shortest expected job first); PRIORITY is the
+/// priority that order reads for the job; the head (its id and need) is said for every waiter but the head itself.
+pub fn place_line(place: usize, total: usize, priority: u8, head: Option<(&str, u64)>) -> String {
     let ord = ordinal(place);
-    match (place, head_need_mib) {
-        (p, Some(n)) if p > 1 => {
-            format!("{ord} of {total}, oldest first; the head needs {n} MiB")
-        }
-        _ => format!("{ord} of {total}, oldest first"),
+    let word = priority_word(priority);
+    match head {
+        Some((id, mib)) if place > 1 => format!(
+            "{ord} of {total} (priority {word}, then shortest first); the head is {id}, it needs {mib} MiB"
+        ),
+        _ => format!("{ord} of {total} (priority {word}, then shortest first)"),
     }
 }
 
@@ -119,19 +133,6 @@ fn ordinal(n: usize) -> String {
         _ => "th",
     };
     format!("{n}{suffix}")
-}
-
-/// Waiters' places: for each job of WAITING (`(id, submitted)`), its place among the waiters, oldest first (ties by
-/// id). Returns `(id, place, total)`.
-pub fn places(waiting: &[(String, u64)]) -> Vec<(String, usize, usize)> {
-    let mut order: Vec<&(String, u64)> = waiting.iter().collect();
-    order.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-    let total = order.len();
-    order
-        .into_iter()
-        .enumerate()
-        .map(|(i, (id, _))| (id.clone(), i + 1, total))
-        .collect()
 }
 
 /// Where a stuck report for JOB at NOW is kept: `<DIR>/<time>-<job>.txt`.
@@ -241,26 +242,29 @@ mod tests {
         );
     }
 
-    /// [D] pure: places count oldest first and the head's need is said to everyone behind it.
+    /// [D] pure: the place line names the priority the order reads and the head, with its need, to everyone behind it.
     #[test]
-    fn the_place_line_counts_older_waiters_first() {
-        let waiting: Vec<(String, u64)> = [("c", 30), ("a", 10), ("b", 20)]
-            .iter()
-            .map(|(i, s)| (i.to_string(), *s))
-            .collect();
-        let p = places(&waiting);
+    fn the_place_line_names_the_priority_and_the_head() {
         assert_eq!(
-            p,
-            [("a".into(), 1, 3), ("b".into(), 2, 3), ("c".into(), 3, 3)]
+            place_line(3, 7, 2, Some(("xh", 8000))),
+            "3rd of 7 (priority gate, then shortest first); the head is xh, it needs 8000 MiB"
         );
         assert_eq!(
-            place_line(3, 7, Some(8000)),
-            "3rd of 7, oldest first; the head needs 8000 MiB"
+            place_line(1, 7, 1, Some(("xh", 8000))),
+            "1st of 7 (priority urgent, then shortest first)"
         );
-        assert_eq!(place_line(1, 7, Some(8000)), "1st of 7, oldest first");
-        assert_eq!(place_line(2, 2, None), "2nd of 2, oldest first");
-        assert_eq!(place_line(11, 20, None), "11th of 20, oldest first");
-        assert_eq!(place_line(22, 30, None), "22nd of 30, oldest first");
+        assert_eq!(
+            place_line(2, 2, 5, None),
+            "2nd of 2 (priority background, then shortest first)"
+        );
+        assert_eq!(
+            place_line(11, 20, 3, None),
+            "11th of 20 (priority author, then shortest first)"
+        );
+        assert_eq!(
+            place_line(22, 30, 4, None),
+            "22nd of 30 (priority bulk, then shortest first)"
+        );
     }
 
     /// [D] a temp folder: a stop writes one report file named `<time>-<job>.txt` and one notice naming it.

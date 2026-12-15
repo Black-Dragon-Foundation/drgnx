@@ -26,6 +26,7 @@ mod old_protocol;
 mod owner_end;
 mod owner_tests;
 mod pin_card;
+mod priority_order;
 mod probe_hold;
 mod pure;
 mod retention;

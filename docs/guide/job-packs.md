@@ -85,6 +85,9 @@ gets no stats.
   the job with 127 and `toolcheck: the image has no cargo` in its log, not a confusing failure later.
 - `wall-min = 60` is a stage's wall-clock limit in minutes (a stage's `timebox` wins when both are set). It is
   scheduling-only: it never changes a key.
+- `priority = "gate"` (`gate`, `author` or `background`; also in `[defaults]`) is how soon a stage goes when the request
+  names none (`jobs check --priority`, `STAGE@PRIORITY`). It is scheduling-only. `urgent` is never a file's word: it is
+  the user's and the manager's, asked for in the request.
 
 ## Limits need a reason
 

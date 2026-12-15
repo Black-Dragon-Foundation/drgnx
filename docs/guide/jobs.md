@@ -17,7 +17,7 @@ ratatoskr jobs checks [--limit N]   # the open checks and the last ended ones, o
 ## Checks
 
 ```
-ratatoskr jobs check WORKTREE [tag=NAME] [full=1] [image=REF] [STAGE...] [--wait|--detach] [--out DIR] [--fresh] [--image REF] [--role gate]
+ratatoskr jobs check WORKTREE [tag=NAME] [full=1] [image=REF] [STAGE[@PRIORITY]...] [--wait|--detach] [--out DIR] [--fresh] [--image REF] [--role gate] [--priority urgent|gate|author|background]
 ```
 
 `full=1` is `--fresh` (`full=0` is no flag, any other value is refused) and `image=REF` is `--image REF`: the words the
@@ -74,12 +74,24 @@ snapshot, whatever you edit meanwhile.
   the stages after it `rc=no-result`.
 - `--role gate` marks a merge gate's run: the project file is read from the base commit, nothing is reused. Only you may
   ask for it; an agent's check is an author's.
+- **Priority.** Each stage goes with one of four priorities: `urgent` (the scheduler's P1), `gate` (P2), `author` (P3) and
+  `background` (P5). A stage takes the first that is set of: its own word (`STAGE@PRIORITY`, for example
+  `conformance@urgent`, or the word of a pipeline that holds it, `quick@gate`), `--priority` of the request, its
+  `priority` in the project file (its own, else `[defaults]`), and the role's: `gate` for a gate's check and `author`
+  for an author's. A stage that another stage needs (an input build such as `deps-cargo`, a stage before it) goes with
+  the highest priority of the jobs that wait for it. Only you and the manager may ask for `urgent`; an agent's check goes
+  up to `gate`, and a project file may name `gate`, `author` or `background` only. A priority moves a job ahead in the
+  queue; it never stops a job that runs. A stage that joins a job another check already started lifts that job to its
+  own priority when that is higher. Waiting still ages a job up one step an hour.
 
 ## The live view
 
-`ratatoskr jobs` (and `--once`) show each waiting job's place under it (`3rd of 7, oldest first; the head needs 8000
-MiB`), and under a machine its notes: the btrfs allocation with an alarm line when under 4 GiB is unallocated (a heavy
-job then waits; `runner disk` shows the balance command). A job that waits for disk space says "the disk is below its
+`ratatoskr jobs` (and `--once`) show each job's priority, and the worktree and the tag of its check, after its text
+(`[gate, runners2, tag ad-gate]`), and each waiting job's place under it, in the order the scheduler reads: priority
+first, then the shortest expected job (`3rd of 7 (priority gate, then shortest first); the head is x1h, it needs 8000
+MiB`; fairness between projects moves a job a little at placement). Under a machine it shows its notes: the btrfs
+allocation with an alarm line when under 4 GiB is unallocated (a heavy job then waits; `runner disk` shows the balance
+command). A job that waits for disk space says "the disk is below its
 floor"; while a disk pass runs, it adds the step of the pass and how much it frees (`step 2, freeing 12.5 GB`).
 
 When no machine can take a job because of a missing device, `jobs why` names each machine and what it lacks:

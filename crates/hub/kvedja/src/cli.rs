@@ -35,7 +35,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr runner feature NAME F on|off --project P   (a runner's opt-in for a project; NAME local: this machine)\n\
     \x20      ratatoskr jobs [--once]   (the runners' live jobs and each machine)\n\
     \x20      ratatoskr jobs why J | log J [-f] | stop J | history JOB | peaks [JOB] [--top N] [--over SIZE]\n\
-    \x20      ratatoskr jobs check WORKTREE [tag=NAME] [STAGE...] [--wait|--detach] [--out DIR] [--fresh] [--role gate] [--image NAME]\n\
+    \x20      ratatoskr jobs check WORKTREE [tag=NAME] [STAGE[@PRIORITY]...] [--wait|--detach] [--out DIR] [--fresh] [--role gate] [--image NAME] [--priority urgent|gate|author|background]\n\
     \x20      ratatoskr jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T] [--role author|gate]   (exit 0: every gate unit has a pass record; 1: MISSING lines)\n\
     \x20      ratatoskr jobs run [--light] [--machine M] [--mem SIZE] [--wall MIN] [--feature F]... --image NAME -- CMD...\n\
     \x20      ratatoskr jobs pin add|rm ID | pin list | artifacts [--kind K] | records prune | retire NAME...\n\

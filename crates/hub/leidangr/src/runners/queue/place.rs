@@ -108,7 +108,7 @@ impl Queue {
         // a consumer lifts what it needs, queued or running: eviction reads a running job's priority (each look at
         // the jobs here lifts it, [`Core::local_running`])
         let all: Vec<Job> = st.store.live().iter().map(Self::forseti_job).collect();
-        let eff = forseti::effective_priorities(&all, &[], &[]);
+        let eff = forseti::effective_priorities(&all, &[], &[], &Self::input_makes(st));
         Self::drains(st, &eff, now);
         t.evict = self.drain_evict(b, st, &eff, now, &mut t.outcomes);
         // this machine's ladder: in danger our newest job here stops and is requeued (the user's own load)

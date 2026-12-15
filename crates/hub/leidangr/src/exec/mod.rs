@@ -801,10 +801,13 @@ impl ExecSpec {
                 || self.user.no_timebox)
     }
 
-    /// The priority the hub gives it: the user's own choice, else who started it and how.
+    /// The priority the hub gives it: the user's own choice, else a check's stage's (`jobs/check` resolved it from the
+    /// request, which it authorized: a builder's goes up to `gate`, never `urgent`), else who started it and how.
     fn priority(&self) -> forseti::Priority {
         match self.place.priority {
-            Some(n) if self.starter == Starter::User => forseti::Priority::from_number(n),
+            Some(n) if self.starter == Starter::User || self.place.pack.is_some() => {
+                forseti::Priority::from_number(n)
+            }
             _ => priority_of(&self.starter, self.place.background, Origin::Request),
         }
     }
@@ -2146,6 +2149,8 @@ fn stopped_row(id: &str) -> ExecRow {
         attempt: None,
         waiting: None,
         priority: None,
+        worktree: None,
+        tag: None,
         placed_why: None,
         end_reason: None,
         artifact: None,

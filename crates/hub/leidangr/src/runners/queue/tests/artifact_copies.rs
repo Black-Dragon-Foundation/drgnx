@@ -626,6 +626,42 @@ fn two_consumers_share_one_way() {
     .unwrap();
 }
 
+// [D] pure (runners repair batch 1): the one build that two held consumers wait for goes with the higher of their
+// priorities, though the first consumer (P3) made it; when the higher one is gone, it goes with the one left
+#[test]
+fn a_build_goes_with_the_highest_priority_of_the_consumers_that_wait_for_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            let a = consumer("x1", 'c', "command", Machine::Runner("r1".into()));
+            let v = variant_of(&a, "command");
+            let mut high = consumer("x2", 'c', "command", Machine::Runner("r1".into()));
+            high.own = Priority::P2;
+            // the P3 consumer starts the build; the P2 one joins it a tick later
+            q.submit_on_owner(a, 100);
+            q.tick(100);
+            q.submit_on_owner(high, 101);
+            q.tick(101);
+            let build = forseti::JobId(building(&q, 'c', v, "r1"));
+            let lifted = |q: &Queue| {
+                let build = build.clone();
+                q.core(move |st| {
+                    let all: Vec<forseti::Job> =
+                        st.store.live().iter().map(Queue::forseti_job).collect();
+                    forseti::effective_priorities(&all, &[], &[], &Queue::input_makes(st))[&build]
+                })
+            };
+            assert_eq!(lifted(&q), Priority::P2);
+            // the consumers that wait for it are the only thing that lifts it
+            q.core(|st| st.store.edit("x2", |j| j.own = Priority::P4).unwrap());
+            assert_eq!(lifted(&q), Priority::P3);
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (spec §5.3 step 5): a stage on r2 waits for its input's copy from r1; r1 goes (its link is lost): the copy
 // fails, the stage stays held, and the next plan rebuilds the input on r2
 #[test]

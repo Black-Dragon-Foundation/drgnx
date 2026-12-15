@@ -408,6 +408,8 @@ async fn placement(
         pack: None,
         arch: None,
         sizing,
+        worktree: None,
+        tag: None,
     })
 }
 
