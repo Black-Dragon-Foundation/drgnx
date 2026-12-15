@@ -1659,13 +1659,15 @@ mod tests {
             (Shell { pool, child }, rd, tail)
         }
 
-        /// EOF with no line (bwrap failing before the helper runs, say) is a refusal naming stderr's first line.
+        /// EOF with no line (bwrap failing before the helper runs, say) is a refusal naming stderr's first line. The
+        /// status pipe can end before the stderr reader has read the text, so the tail is asked as the callers ask it:
+        /// `ended` waits for the reader's end, never a snapshot (a snapshot made the test race the reader).
         #[test]
         fn missing_status_is_a_refusal_with_stderr() {
             let (mut child, rd, tail) = spawn_with_status(
                 "echo 'bwrap: setting up uid map: Permission denied' >&2; echo more >&2; exit 1",
             );
-            let r = read_status(rd, &|_| tail.get(), Duration::from_secs(5)).unwrap_err();
+            let r = read_status(rd, &|d| tail.ended(d), Duration::from_secs(5)).unwrap_err();
             assert_eq!(r.rule, Rule::Setup);
             assert_eq!(
                 r.message,
