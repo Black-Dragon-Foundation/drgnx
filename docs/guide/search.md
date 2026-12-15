@@ -56,6 +56,23 @@ lists the searches you ran (`recent`) or saved (`kind: saved`, with the project'
 `code op=index` and `code op=status` show the state of the indexes. No tool saves, deletes or runs a replacement, and none
 pauses, stops or deletes an index: those stay yours.
 
+## What the index holds
+
+The index holds the files that git lists (tracked files, and untracked files that git does not ignore), less what the
+rules leave out. Three things matter for an agent that asks `code op=why` (or the hook, which asks it before it refuses
+a grep):
+
+- **Dot folders.** A path with a folder that starts with a dot is left out (`.github/`, `.vscode/`), except the folders
+  of the project's own tools: `.drgnx/`, `.githooks/` and `.cargo/` are indexed, at any depth.
+- **Secrets are hidden by what they are.** A file is hidden when its name is a secret file's name (`.env` in every form,
+  `*.env`, `*.pem`, `*.key`, a private key's name such as `id_rsa` without `.pub`, anything under `.ssh/`,
+  `.aws/credentials`), when its type is a key store (`.p12`, `.pfx`, `.kdbx`, `.keystore`, `.jks`, `.gpg`, `.asc`), or when
+  its content is a secret under any name: a private key block with its body, a cloud key id or a GitHub or Slack
+  token. A name with the word "secret" or "credential" in it hides nothing: `secrets.rs` is code and `secrets.txt` is
+  notes. A file with secret content is not listed at all.
+- **Local files that git ignores** (`.gitignore`, `.git/info/exclude`; for example a local `AGENTS.md`) are not indexed.
+  `code op=why` says "ignored: git does not list it", and the agent hook lets a grep of such a file through.
+
 ## Symbols need the language grammars
 
 `symbols`, `outline` and `code op=usages` read code through tree-sitter grammars. Without them every file reads as text:
@@ -104,8 +121,8 @@ a generated file that large (the wire's `methods.json`) is found through its sou
 
 `case` is `smart` by default (any case unless the text has an upper-case letter), or `sensitive`, or `insensitive`;
 `word: true` matches whole words only. `include_ignored: true` searches dot paths (`.github/`) and gitignored files too;
-a file whose name looks like a key or a secret (`*.pem`, `.env`, `id_rsa`) is never in an agent's answer, and a file
-on your deny-list (`personal-notes-deny.json`) is never in any answer.
+a file that is a secret is never in an agent's answer (see "What the index holds" below), and a file on your
+deny-list (`personal-notes-deny.json`) is never in any answer.
 
 The text and regex modes read only the files that can hold a match: an index of short byte sequences (sparse n-grams)
 names them, and a file the index does not hold yet (one you just saved) is always read. The index only narrows, so the

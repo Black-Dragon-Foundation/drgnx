@@ -680,8 +680,13 @@ impl PathGlobs {
     }
 }
 
+/// The dot folders of the project's own tools: their files are code and docs of the project, and are indexed.
+const TOOL_DOT_FOLDERS: [&str; 3] = [".drgnx", ".githooks", ".cargo"];
+
+/// The path has a component that starts with a dot, and is not one of the [`TOOL_DOT_FOLDERS`].
 pub(crate) fn dot_path(path: &str) -> bool {
-    path.split('/').any(|c| c.starts_with('.'))
+    path.split('/')
+        .any(|c| c.starts_with('.') && !TOOL_DOT_FOLDERS.contains(&c))
 }
 
 /// Who asks a query: the user, from the editor's own UI, or an agent (the MCP tools, a job, the CLI an agent runs).
@@ -721,7 +726,10 @@ const CREDENTIAL_CODE_EXTS: [&str; 12] = [
     ".el", ".elc", ".py", ".js", ".ts", ".rb", ".rs", ".go", ".c", ".h", ".md", ".org",
 ];
 
-/// A basename that looks like a key, certificate or secret; never indexed, whatever the configuration says.
+/// The name of a file that is a secret by what it is, never indexed whatever the configuration says: the user's own deny
+/// list (`.env` in every form, `*.env`, `*.pem`, `*.key`, a private key's name, `.ssh/`, `.aws/credentials`) and the
+/// key-store types. The word "secret" or "credential" in a name hides nothing: `secrets.rs` is code ([`secret_content`]
+/// hides a file by what it holds).
 pub(crate) fn sensitive_name(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
     const SUFFIXES: [&str; 10] = [
@@ -736,12 +744,17 @@ pub(crate) fn sensitive_name(path: &str) -> bool {
         ".gpg",
         ".env",
     ];
+    let lower = path.to_lowercase();
     if SUFFIXES.iter().any(|s| name.ends_with(s))
-        || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
+        || name.starts_with(".env.")
+        // a private key's own name; the public half (`.pub`) is no secret
+        || (["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
             .iter()
             .any(|p| name.starts_with(p))
-        || name.contains("secret")
-        || name.contains("credential")
+            && !name.ends_with(".pub"))
+        || lower.split('/').any(|c| c == ".ssh")
+        || lower == ".aws/credentials"
+        || lower.ends_with("/.aws/credentials")
     {
         return true;
     }
@@ -758,9 +771,21 @@ pub(crate) fn sensitive_name(path: &str) -> bool {
     false
 }
 
-/// Whether BYTES hold a secret: a private key block with its body, a token or a cloud key id.
-pub fn secret_content(_bytes: &[u8]) -> bool {
-    false
+/// What a secret looks like inside a file: a private key block with the start of its body (a header alone, in prose, is
+/// none), a cloud key id, a GitHub token, a Slack token.
+static SECRET_CONTENT: std::sync::LazyLock<regex::RegexSet> = std::sync::LazyLock::new(|| {
+    regex::RegexSet::new([
+        r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----\r?\n[A-Za-z0-9+/=]{16,}",
+        r"\bAKIA[0-9A-Z]{16}\b",
+        r"\bgh[pousr]_[A-Za-z0-9]{36,}",
+        r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
+    ])
+    .expect("fixed patterns")
+});
+
+/// Whether BYTES hold a secret ([`SECRET_CONTENT`]): the file is not listed, whatever its name.
+pub fn secret_content(bytes: &[u8]) -> bool {
+    SECRET_CONTENT.is_match(&String::from_utf8_lossy(bytes))
 }
 
 fn is_test(path: &str) -> bool {
@@ -1009,12 +1034,21 @@ pub fn why(
             list: List::Ignore,
         });
     }
-    if read_admitted(b, &root_fd, path).is_none() {
+    // the rules above do not know git: a file that `.gitignore` or `.git/info/exclude` hides is not in the file list
+    if git.present(b, root, &[path.to_string()])?.is_empty() {
         return Ok(refusal(
-            "not a regular file of at most 1 MiB without NUL bytes",
+            "git does not list it (it ignores the file, or the file is not there)",
         ));
     }
-    Ok(d)
+    match probe(b, &root_fd, path) {
+        Probe::Text(_) => Ok(d),
+        Probe::Secret => Ok(refusal(
+            "its content is a secret (a private key, a token): never indexed",
+        )),
+        Probe::Unparsed | Probe::Unreadable => Ok(refusal(
+            "not a regular file of at most 1 MiB without NUL bytes",
+        )),
+    }
 }
 
 fn refusal(why: &str) -> Decision {
@@ -1035,7 +1069,7 @@ pub(crate) fn read_admitted(
 ) -> Option<Vec<u8>> {
     match probe(b, root_fd, path) {
         Probe::Text(bytes) => Some(bytes),
-        Probe::Unparsed | Probe::Unreadable => None,
+        Probe::Unparsed | Probe::Unreadable | Probe::Secret => None,
     }
 }
 
@@ -1047,12 +1081,15 @@ pub(crate) enum Probe {
     Unparsed,
     /// A link, a FIFO, a missing or unreadable file: not listed.
     Unreadable,
+    /// A text file whose content is a secret ([`secret_content`]): not listed, not read again.
+    Secret,
 }
 
 /// PATH read as [`read_admitted`] reads it, saying why when it gives no bytes.
 pub(crate) fn probe(b: &saman::Blocking, root_fd: &eitri::Pinned, path: &str) -> Probe {
     match eitri::read_regular(b, root_fd.fd.as_fd(), Path::new(path), MAX_FILE_BYTES) {
         Ok(bytes) if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) => Probe::Unparsed,
+        Ok(bytes) if secret_content(&bytes) => Probe::Secret,
         Ok(bytes) => Probe::Text(bytes),
         Err(eitri::FsError::TooLarge { .. }) => Probe::Unparsed,
         Err(_) => Probe::Unreadable,
@@ -1091,7 +1128,7 @@ pub(crate) fn judge(
     let rules = Rules::new(&builtin_rules(), &repo, &config.user, &git.nested(b, root)?);
     let mut parse: Vec<(usize, bool)> = Vec::new();
     for (i, (path, bytes)) in files.iter().enumerate() {
-        if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
+        if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) || secret_content(bytes) {
             continue;
         }
         if let Admit::Parse { embed } = rules.admit(b, path, allow) {
@@ -1324,7 +1361,7 @@ pub fn list_with(
             Some(read) => Ok(read),
             // a text file of at most the parse cap is parsed; any other readable one is listed by its blob alone
             None => Err(match (parse, probe(b2, &root_fd, &path)) {
-                (_, Probe::Unreadable) => continue,
+                (_, Probe::Unreadable | Probe::Secret) => continue,
                 (Some(_), Probe::Text(bytes)) => Fresh::Bytes(bytes),
                 _ => Fresh::Unparsed(m.size),
             }),

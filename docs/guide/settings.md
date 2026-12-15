@@ -114,7 +114,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `search.battery-engine`, `search.gpus`, `search.battery-gpu`, `search.no-gpu`, `search.rerank` | no | a machine's power or GPU choice (`search.rerank`: whether the local reranker, on the GPU, reorders the top 30 of a search; off until the eval says it earns its place) |
 | `search.gpus-noticed` | no | what you answered |
 | `search.cpu-limit`, `search.memory-limit`, `search.vram-limit`, `search.gpu-busy`, `search.engine.keep-warm`, `search.fresh-ms` | no | a resource limit of the machine |
-| `search.ignore-rules` | no | whether dot paths and secret-looking names are left out of the index |
+| `search.ignore-rules` | no | whether dot paths (except `.drgnx/`, `.githooks/`, `.cargo/`) and secret files are left out of the index |
 | `retention.outbox-days`, `retention.req-days`, `jobs.ended-days`, `retention.job-check-days`, `retention.disk-evictions-days`, `retention.disk-evictions-rows`, `retention.graph-event-days`, `retention.event-days`, `retention.event-rows`, `retention.step-detail-days`, `retention.step-days`, `retention.spend-days`, `retention.message-days` | no | what the hub's stores keep |
 
 An editor override of one of the "no" keys is not applied at once either: the hub holds it and asks you first.
