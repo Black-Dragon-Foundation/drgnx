@@ -4305,7 +4305,9 @@ stdio server that died (anthropics/claude-code#82746), so the bridge outlives th
   stateless era (2026-07-28) has nothing to replay. An outside bridge says `hello` and `mcp/attach` again.
 - **While it is away.** `tools/list` and `server/discover` are answered from the cache, `ping` with `{}`. Any other
   request waits up to 10 s for the socket (the bridge dials at once), then a `tools/call` gets the tool error
-  `drgnx hub restarting; retry` and anything else `-32603`.
+  `drgnx hub restarting; retry` and anything else `-32603`. A dial that is under way when the 10 s end is waited for (an
+  outside bridge's `hello` and `mcp/attach` are bounded to 5 s): a hub that answers late, for example on a busy disk,
+  still answers the request; only a dial that fails ends the wait with the error.
 - **A call caught by the drop is never sent again.** A write has no request key before schema 7, so a resend could
   write twice: a `tools/call` in flight when the socket dropped gets a tool error that says the hub went away and the
   effect is unknown (check `work op=inbox`, `work op=task_status` or `work op=decisions` before a retry); the agent decides. Any

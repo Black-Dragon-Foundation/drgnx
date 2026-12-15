@@ -13,7 +13,9 @@
 //!   era only). The stateless era (2026-07-28) has nothing to replay.
 //! - While away: `tools/list` and `server/discover` are answered from the cache, `ping` with `{}`. Any other request
 //!   waits up to [`BridgeOpts::wait`] for the socket (a dial is tried at once), then a `tools/call` gets the tool error
-//!   [`RESTARTING`] and anything else `-32603`.
+//!   [`RESTARTING`] and anything else `-32603`. A dial that is under way when the wait ends is waited for: the hub
+//!   that answers its prelude late still answers the request, and a dial that fails ends the wait with the error. The
+//!   connector bounds a dial (an outside bridge's prelude: `kvedja::bridge::PRELUDE`, 5 s).
 //! - A request in flight when the socket dropped is never sent again: a write has no request key before schema 7, so
 //!   a resend could write twice. A `tools/call` gets the tool error [`WENT_AWAY`] (the agent decides), anything else
 //!   `-32603`.
@@ -667,11 +669,14 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
 
     /// The next instant something is due: a dial (only while away and not dialing), or a waiting request's end.
     fn wake(&self) -> Option<Instant> {
+        // while a dial is under way its end is the event: a request that is past its wait is answered when the dial
+        // fails, and sent when it succeeds (the connector bounds a dial: `kvedja::bridge::PRELUDE`)
         let waiting = self
             .queue
             .iter()
             .filter_map(|q| q.wait.as_ref().map(|w| w.until.moment()))
-            .min();
+            .min()
+            .filter(|_| self.dialing.is_none());
         let dial = self
             .next_dial
             .filter(|_| self.live.is_none() && self.dialing.is_none());
@@ -688,10 +693,12 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         }
         let mut i = 0;
         while i < self.queue.len() {
-            if self.queue[i]
-                .wait
-                .as_ref()
-                .is_none_or(|w| !w.until.passed(now))
+            // a dial under way ends first: a hub that answers its prelude late still answers the request
+            if self.dialing.is_some()
+                || self.queue[i]
+                    .wait
+                    .as_ref()
+                    .is_none_or(|w| !w.until.passed(now))
             {
                 i += 1;
                 continue;
