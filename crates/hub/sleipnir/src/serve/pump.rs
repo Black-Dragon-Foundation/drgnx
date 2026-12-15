@@ -79,6 +79,13 @@ struct Committed {
     pruned: Vec<(String, u64)>,
 }
 
+/// An attempt's end whose rows wait for the link's writer: the rows not yet sent, then `finished` with the result.
+pub(super) struct Ending {
+    rows: std::collections::VecDeque<Frame>,
+    r: JobRef,
+    result: serde_json::Value,
+}
+
 /// What an attempt's end made ([`Ctx::finish`]): its result and what it gives back.
 struct Finished {
     result: serde_json::Value,
@@ -651,7 +658,7 @@ impl<W: Write + 'static> Serve<W> {
     /// Attempt KEY ended and its log is all sent: its end on its class, then its rows and `finished`, and what an end
     /// sets off here (a cleanup, a disk event, a `ready`).
     fn finish(&mut self, _b: &saman::Blocking, key: AttemptKey) -> Next {
-        if self.busy(&key) {
+        if self.busy(&key) || self.ending.contains_key(&key) {
             return Next::Go;
         }
         let Some(l) = self.live.get_mut(&key) else {
@@ -738,7 +745,60 @@ impl<W: Write + 'static> Serve<W> {
         self.finished(b, key, f)
     }
 
-    /// Attempt KEY's end F: the hub hears what it gives back, its rows and `finished`.
+    /// An end that went well with ROWS result rows, for a test of the link's queue.
+    #[cfg(test)]
+    pub(super) fn end_with_rows_for_test(
+        &mut self,
+        b: &saman::Blocking,
+        key: &AttemptKey,
+        rows: usize,
+    ) -> Next {
+        let rows: Vec<serde_json::Value> = (0..rows)
+            .map(|i| serde_json::json!({"name": format!("t{i}"), "verdict": "pass"}))
+            .collect();
+        let f = Finished {
+            result: serde_json::json!({ "rows": rows }),
+            returned: vec![],
+        };
+        self.finished(b, key, f)
+    }
+
+    /// The ends that wait for the link's writer (a test reads how many).
+    #[cfg(test)]
+    pub(super) fn endings_left_for_test(&self) -> usize {
+        self.ending.len()
+    }
+
+    /// The rows of the ends that wait for the link's writer go on while the queue is under its mark, and an end whose rows
+    /// all went gives its `finished`. A producer of many frames waits for the writer's event ([`super::Event::Drained`]),
+    /// as the log pump does: the queue's frames are not for one end to fill (proof run ipf7: 10,137 rows in one loop turn
+    /// ended the link with "the link's write queue is full").
+    pub(super) fn ending_step(&mut self, b: &saman::Blocking) -> Next {
+        let keys: Vec<AttemptKey> = self.ending.keys().cloned().collect();
+        for key in keys {
+            loop {
+                if self.backlog.as_ref().is_some_and(|q| q.above_mark()) {
+                    return Next::Go;
+                }
+                let Some(frame) = self.ending.get_mut(&key).and_then(|e| e.rows.pop_front()) else {
+                    break;
+                };
+                if self.send(&frame) == Next::Stop {
+                    return Next::Stop;
+                }
+            }
+            let Some(e) = self.ending.remove(&key) else {
+                continue;
+            };
+            if self.end_tail(b, &key, e) == Next::Stop {
+                return Next::Stop;
+            }
+        }
+        Next::Go
+    }
+
+    /// Attempt KEY's end F: the hub hears what it gives back, its rows and `finished`. The rows go as the writer takes
+    /// them ([`Serve::ending_step`]); `finished` follows the last.
     fn finished(&mut self, b: &saman::Blocking, key: &AttemptKey, f: Finished) -> Next {
         let Some(l) = self.live.get(key) else {
             return Next::Go;
@@ -747,18 +807,23 @@ impl<W: Write + 'static> Serve<W> {
         if self.send_returned(&r, f.returned) == Next::Stop {
             return Next::Stop;
         }
-        let mut result = f.result;
+        let result = f.result;
         let rows = result["rows"].as_array().cloned().unwrap_or_default();
-        for row in rows {
-            let frame = Frame::Row {
+        let rows = rows
+            .into_iter()
+            .map(|row| Frame::Row {
                 r: r.clone(),
                 name: row["name"].as_str().unwrap_or_default().to_string(),
                 verdict: row["verdict"].as_str().unwrap_or_default().to_string(),
-            };
-            if self.send(&frame) == Next::Stop {
-                return Next::Stop;
-            }
-        }
+            })
+            .collect();
+        self.ending.insert(key.clone(), Ending { rows, r, result });
+        self.ending_step(b)
+    }
+
+    /// Attempt KEY's end E, its rows all sent: its outputs are given back and `finished` goes.
+    fn end_tail(&mut self, b: &saman::Blocking, key: &AttemptKey, e: Ending) -> Next {
+        let Ending { r, mut result, .. } = e;
         // its outputs are given back: its result is kept for the hub (an attempt the hub dropped has none to keep and is
         // closed), and it is no longer live here
         if self.attempt_step(key, forseti::attempt::Event::Given) == Next::Stop {

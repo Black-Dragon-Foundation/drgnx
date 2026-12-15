@@ -152,6 +152,18 @@ impl Found {
         self.meta.record.over()
     }
 
+    /// The hub has nothing to hear of it: it took the result, or it named no such attempt. A record closed by a swept
+    /// start or a lost link is not: the hub may hold the attempt open and ends it by what the list says.
+    pub fn settled_with_hub(&self) -> bool {
+        use forseti::attempt::{Phase, Release};
+        matches!(
+            self.meta.record.phase,
+            Phase::Closed {
+                why: Release::Collected | Release::HubDropped
+            }
+        )
+    }
+
     pub fn info(&self) -> AttemptInfo {
         AttemptInfo {
             r: self.meta.r.clone(),
