@@ -283,14 +283,14 @@ impl Command {
 }
 
 /// Wait for CHILD (a [`Command::spawn`] child) to end, at most WITHIN, on the real clock: the child is a process outside
-/// the hub, which a virtual clock never ends. The end of the process is the event (`draugr::exit_wait`); WITHIN is the
+/// the hub, which a virtual clock never ends. The end of the process is the event (`draugr::exit::ends`); WITHIN is the
 /// caller's own bound. `Some` with its status, or none when the bound passed first.
 pub fn wait_within(
     child: &mut std::process::Child,
     within: Duration,
 ) -> io::Result<Option<ExitStatus>> {
     let pid = i32::try_from(child.id()).map_err(io::Error::other)?;
-    if draugr::exit_wait::ends(pid, Some(within))? {
+    if draugr::exit::ends(pid, Some(within))? {
         return child.wait().map(Some);
     }
     Ok(None)

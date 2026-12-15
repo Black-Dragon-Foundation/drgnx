@@ -35,7 +35,7 @@ let status = child.wait_deadline(Duration::from_secs(30)).await?;
   inherit it. A test that makes a worker crash on purpose calls it first: where `core_pattern` is a pipe, the dump of a
   process with a model in memory takes seconds, and the pipe ignores a limit of 0. Never for the hub.
 
-- `draugr::exit_wait` is the end of a process as an event for a thread that blocks (a pidfd on Linux, a `kqueue` on
+- `draugr::exit::ends` and `ready` are the end of a process as an event for a thread that blocks (the twins of the async `ended`) (a pidfd on Linux, a `kqueue` on
   macOS): `ends(pid, within)` and `ready(fds, within)`. A wait on a process never looks at it on an interval; `within`
   is the caller's own bound, one wait. `stofn::proc::wait_within` waits so for a child of `stofn::proc::Command::spawn`.
   `StderrTail::ended` is the child's stderr tail once its reader has ended (the reader tells it, no look on a clock).

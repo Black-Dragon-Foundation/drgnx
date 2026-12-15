@@ -15,7 +15,6 @@
 pub mod cores;
 pub mod env;
 pub mod exit;
-pub mod exit_wait;
 pub mod git;
 pub mod groups;
 pub mod places;

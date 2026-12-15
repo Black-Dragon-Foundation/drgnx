@@ -96,7 +96,7 @@ impl Folder {
 /// A thread that waits for the end of PID (at most WITHIN) and says so on TX.
 fn watch_exit(pid: i32, within: Duration, tx: Sender<Heard>) -> villa::Result<()> {
     saman::spawn_thread("kvedja-folder-exit", move |_b| {
-        if draugr::exit_wait::ends(pid, Some(within)).unwrap_or(true) {
+        if draugr::exit::ends(pid, Some(within)).unwrap_or(true) {
             // the command ended: nobody reads the word
             annall::done(tx.send(Heard::Exited), "folder");
         }

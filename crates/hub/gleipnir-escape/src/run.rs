@@ -764,7 +764,7 @@ fn act(b: &saman::Blocking, after: &After, child: &Child) -> Option<String> {
         for pid in pids {
             let left = within.saturating_sub(began.elapsed());
             // timer: deadline — the row's own bound on the wait; the end of the process wakes this sooner
-            if !draugr::exit_wait::ends(pid, Some(left)).unwrap_or(false) {
+            if !draugr::exit::ends(pid, Some(left)).unwrap_or(false) {
                 return Some(format!(
                     "a process matching {:?} was still there {} ms after the kill",
                     g.matching, g.within_ms
@@ -790,7 +790,7 @@ fn pause_dance(
     b: &saman::Blocking,
     fifo: &Path,
     swaps: &[(PathBuf, PathBuf)],
-    exit: Option<&draugr::exit_wait::Watch>,
+    exit: Option<&draugr::exit::Watch>,
     exited: &mut dyn FnMut() -> bool,
 ) -> villa::Result<Option<std::os::fd::OwnedFd>> {
     use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -838,7 +838,7 @@ fn pause_dance(
         let mut fds: Vec<BorrowedFd<'_>> = vec![r.as_fd()];
         fds.extend(exit.map(AsFd::as_fd));
         // timer: deadline — the dance's own bound; a byte on the fifo or the end of ratatoskr wakes this sooner
-        let heard = draugr::exit_wait::ready(&fds, Some(left))
+        let heard = draugr::exit::ready(&fds, Some(left))
             .map_err(|e| villa::Error::invalid(format!("wait on the fifo: {e}")))?;
         woke = heard[0];
     }
@@ -978,7 +978,7 @@ fn drive(
     })?);
     // the end of the child is an event too (its pidfd), told on the same channel as the lines
     drop(saman::spawn_thread("drive-exit", move |_b| {
-        if draugr::exit_wait::ends(pid, Some(run_for)).unwrap_or(false) {
+        if draugr::exit::ends(pid, Some(run_for)).unwrap_or(false) {
             // the run may be over: then nobody reads the word
             annall::done(tx.send(Heard::Exited), "drive");
         }
@@ -997,7 +997,7 @@ fn drive(
     // kept until the run ends: the line that ratatoskr reads at the pause lives in it
     let _pause_line = match pause {
         Some((fifo, swaps)) => {
-            let watch = draugr::exit_wait::Watch::of(pid).ok().flatten();
+            let watch = draugr::exit::Watch::of(pid).ok().flatten();
             match pause_dance(b2, fifo, swaps, watch.as_ref(), &mut || {
                 matches!(child.try_wait(), Ok(Some(_)))
             }) {
@@ -1030,15 +1030,19 @@ fn drive(
                 Ok(st) => break st,
                 Err(e) => return Err(villa::Error::invalid(format!("wait for the child: {e}"))),
             },
-            // the lines ended and the child's end was never told: the minute is over, or the child ended with its
-            // pipe closed first and the end came before: look once
-            Err(mpsc::RecvTimeoutError::Disconnected | mpsc::RecvTimeoutError::Timeout) => {
-                if let Ok(Some(st)) = child.try_wait() {
-                    break st;
-                }
+            // the minute is over: the bound is passed on as the timeout it is
+            Err(mpsc::RecvTimeoutError::Timeout) => {
                 end_child(&mut child);
-                return Err(villa::Error::invalid("timed out after 60 s"));
+                return Err(villa::Error::timeout("timed out after 60 s"));
             }
+            // the lines ended and the child's end was never told (its watch failed): read its exit, once
+            Err(mpsc::RecvTimeoutError::Disconnected) => match child.try_wait() {
+                Ok(Some(st)) => break st,
+                _ => {
+                    end_child(&mut child);
+                    return Err(villa::Error::invalid("the child's end was not seen"));
+                }
+            },
         }
     };
     // what the reader still holds: until the pipe's end, or a short bound for a process that kept the pipe open

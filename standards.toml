@@ -45,7 +45,7 @@ urdr = { clean = true, state = true, state_later = ["no-poll"] }
 straumr = { clean = true, state = true }
 brokkr = { clean = true, state = true }
 sleipnir = { clean = true, state = true, state_later = ["no-poll"] }
-gleipnir = { clean = true, state = true, state_later = ["no-poll"] }
+gleipnir = { clean = true, state = true }
 gleipnir-escape = { clean = true, state = true, state_later = ["no-poll"] }
 norn = { clean = true, state = true }
 glugg = { clean = true, state = true }

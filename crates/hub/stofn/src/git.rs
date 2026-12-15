@@ -176,7 +176,7 @@ pub fn run(
     )?;
     // a thread of its own waits for git, on the real clock whatever clock the hub runs on: the end of git and the
     // stop are the events; the call's deadline is the one bound
-    let ended = draugr::exit_wait::Watch::of(i32::try_from(pid).unwrap_or(0))
+    let ended = draugr::exit::Watch::of(i32::try_from(pid).unwrap_or(0))
         .map_err(|e| villa::Error::io(format!("git: {e}")))?;
     let mut fds = Vec::new();
     if let Some(w) = &ended {
@@ -186,8 +186,8 @@ pub fn run(
         fds.push(c.as_fd());
     }
     // timer: deadline — the call's own limit; the end of git or a stop wakes this sooner
-    let heard = draugr::exit_wait::ready(&fds, deadline)
-        .map_err(|e| villa::Error::io(format!("git: {e}")))?;
+    let heard =
+        draugr::exit::ready(&fds, deadline).map_err(|e| villa::Error::io(format!("git: {e}")))?;
     let gone = ended.is_none() || heard.first() == Some(&true);
     let stopped = cancel.is_some_and(Stop::is_stopped);
     let status = if gone {

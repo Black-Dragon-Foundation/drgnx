@@ -323,7 +323,7 @@ pub async fn run_probe(prepared: Prepared, timeout: Duration) -> Ran {
             let tail = child.stderr();
             let within = left();
             crate::clock::blocking(move |_b| {
-                gleipnir::inner::read_status_for(fd, &|| tail.get(), within, browser)
+                gleipnir::inner::read_status_for(fd, &|d| tail.ended(d), within, browser)
             })
             .await
             .unwrap_or_else(|e| Err(setup(format!("the status read failed: {e}"))))
@@ -549,7 +549,8 @@ mod run {
         let report = match status {
             // Blocking, on the thread that drives this future; the runtime's worker keeps reading the stderr tail.
             Some(fd) => {
-                gleipnir::inner::read_status_for(fd, &|| child.stderr_tail(), deadline, browser)
+                let tail = child.stderr();
+                gleipnir::inner::read_status_for(fd, &|d| tail.ended(d), deadline, browser)
             }
             None => layers.ok_or_else(|| setup("no status line and no layers".into())),
         };

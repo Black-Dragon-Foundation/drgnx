@@ -796,7 +796,7 @@ impl StderrTail {
 
     /// The tail once the child's stderr has ended (the child ended, or closed it): the reader that fills the tail marks
     /// the end, and this wakes on that. WITHIN bounds the wait for a child that keeps its stderr open.
-    pub fn ended(&self, _b: &saman::Blocking, within: Duration) -> String {
+    pub fn ended(&self, within: Duration) -> String {
         let over = saman::lock(&self.1.over);
         // timer: deadline — the caller's own bound; the reader's end wakes this sooner
         drop(
@@ -1344,8 +1344,8 @@ mod tests {
         saman::block_on_current(async {
             let mut child = spawn(sh("sleep 0.3; printf late >&2", true)).await.unwrap();
             let tail = child.stderr();
-            let text = saman::spawn_blocking("tail-ended", move |b| {
-                tail.ended(b, std::time::Duration::from_secs(20))
+            let text = saman::spawn_blocking("tail-ended", move |_b| {
+                tail.ended(std::time::Duration::from_secs(20))
             })
             .await
             .unwrap();
@@ -1364,8 +1364,8 @@ mod tests {
                 .await
                 .unwrap();
             let tail = child.stderr();
-            let text = saman::spawn_blocking("tail-bound", move |b| {
-                tail.ended(b, std::time::Duration::from_millis(300))
+            let text = saman::spawn_blocking("tail-bound", move |_b| {
+                tail.ended(std::time::Duration::from_millis(300))
             })
             .await
             .unwrap();
