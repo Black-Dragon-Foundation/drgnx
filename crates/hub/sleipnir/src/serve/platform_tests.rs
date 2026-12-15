@@ -1383,10 +1383,11 @@ fn time_alone_runs_no_cleanup() {
         hello(b, &mut s);
         out.take();
         let before = saman::lock(&calls).cleanups;
-        // 25 times 30 s, a frame between (the link stays up): more than the old ten minutes
+        // 25 times 30 s, a frame read between (the link stays up): more than the old ten minutes
         for _ in 0..25 {
             clock.advance(Duration::from_secs(30));
-            s.handle(b, Frame::Ping { at: 1, ms: 1000 });
+            // the loop reads a frame (`frame_loop`): the link is not lost
+            s.last_frame = Instant::now();
             assert!(s.tick(b) == Next::Go);
         }
         assert_eq!(saman::lock(&calls).cleanups, before, "12 minutes passed");
