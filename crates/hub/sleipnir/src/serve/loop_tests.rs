@@ -579,9 +579,12 @@ fn the_pump_has_not_rested_while_a_pass_is_running() {
             None,
             "the pump rested with a pass running and a word behind it ({passes} passes)"
         );
-        // the pass ends (a writer opens the pipe and closes it), and the pass its word owes runs
+        // the pass ends (a writer opens the pipe, the log is a file again for the pass its word owes, and the writer
+        // closes the pipe)
         let w =
             rustix::fs::open(&log, rustix::fs::OFlags::WRONLY, rustix::fs::Mode::empty()).unwrap();
+        eitri::fs::remove_file(b, &log).unwrap();
+        eitri::replace_file(b, &log, b"hello from the fake\n").unwrap();
         drop(w);
         let after = settled(b, &hub, &root, &mut n);
         assert!(after > passes, "the owed pass ran: {after} after {passes}");
