@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,6 +20,7 @@ use crate::limits::{CALLER_GRACE, EPOCH_TICK, Limits};
 
 /// The guest runtime, the semaphores and the epoch ticker.
 pub(crate) struct Guest {
+    epoch: Arc<Epoch>,
     rt: Option<saman::Executor>,
     global: Arc<Semaphore>,
     guest_calls: usize,
@@ -30,6 +32,47 @@ pub(crate) struct Guest {
 pub(crate) struct Permits {
     _plugin: OwnedSemaphorePermit,
     _global: OwnedSemaphorePermit,
+    _running: Running,
+}
+
+/// The epoch ticker. STUB: it ticks always, as the old ticker did.
+pub(crate) struct Epoch {
+    ticks: AtomicU64,
+}
+
+/// A call that runs: the ticker ticks while one exists.
+pub(crate) struct Running;
+
+impl Drop for Running {
+    fn drop(&mut self) {}
+}
+
+impl Epoch {
+    pub(crate) fn new(engine: &wasmtime::Engine) -> std::io::Result<Arc<Epoch>> {
+        let epoch = Arc::new(Epoch {
+            ticks: AtomicU64::new(0),
+        });
+        let (weak, told) = (engine.weak(), epoch.clone());
+        saman::spawn_thread("brokkr-epoch", move |_b| {
+            while let Some(engine) = weak.upgrade() {
+                engine.increment_epoch();
+                told.ticks.fetch_add(1, Ordering::Relaxed);
+                drop(engine);
+                stund::real::sleep_blocking(EPOCH_TICK);
+            }
+        })
+        .map_err(std::io::Error::other)?;
+        Ok(epoch)
+    }
+
+    pub(crate) fn enter(self: &Arc<Epoch>) -> Running {
+        Running
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ticks(&self) -> u64 {
+        self.ticks.load(Ordering::Relaxed)
+    }
 }
 
 impl Guest {
@@ -38,19 +81,9 @@ impl Guest {
             b.thread_name("brokkr-guest");
         })
         .map_err(std::io::Error::other)?;
-        let weak = engine.weak();
-        // Ends once the host and every store are gone, so a guest still running after its host was dropped is still
-        // stopped at its deadline.
-        // the ticker keeps real time whatever clock a test installs: a guest's epoch deadline is a real one
-        saman::spawn_thread("brokkr-epoch", move |_b| {
-            while let Some(engine) = weak.upgrade() {
-                engine.increment_epoch();
-                drop(engine);
-                stund::real::sleep_blocking(EPOCH_TICK);
-            }
-        })
-        .map_err(std::io::Error::other)?;
+        let epoch = Epoch::new(engine)?;
         Ok(Guest {
+            epoch,
             rt: Some(rt),
             global: Arc::new(Semaphore::new(limits.guest_calls)),
             guest_calls: limits.guest_calls,
@@ -92,6 +125,7 @@ impl Guest {
         Ok(Permits {
             _plugin: plugin,
             _global: global,
+            _running: self.epoch.enter(),
         })
     }
 
@@ -127,6 +161,9 @@ impl Guest {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 impl Drop for Guest {
     fn drop(&mut self) {

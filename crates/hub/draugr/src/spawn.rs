@@ -767,6 +767,11 @@ impl StderrTail {
         text.chars().skip(skip).collect()
     }
 
+    /// The tail once the child's stderr has ended (the child ended, or closed it), waiting up to WITHIN for that. STUB.
+    pub fn ended(&self, _within: std::time::Duration) -> String {
+        self.get()
+    }
+
     /// Everything kept: all of stderr when the child was started with `Opts::stderr_all`, else the tail's bytes.
     pub fn get_all(&self) -> String {
         String::from_utf8_lossy(&saman::lock(&self.0)).into_owned()
@@ -1296,6 +1301,41 @@ mod tests {
             assert_eq!(child.wait().await.unwrap().unwrap().code(), Some(3));
             assert!(child.wait().await.unwrap().is_none());
         })
+    }
+
+    #[test]
+    fn the_tail_after_the_end_holds_the_text_that_came_late() {
+        saman::block_on_current(async {
+            let mut child = spawn(sh("sleep 0.3; printf late >&2", true)).await.unwrap();
+            let tail = child.stderr();
+            let text = saman::spawn_blocking("tail-ended", move |_b| {
+                tail.ended(std::time::Duration::from_secs(20))
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                text, "late",
+                "the wait ends when the stderr does, not before"
+            );
+            assert!(child.wait().await.unwrap().unwrap().success());
+        });
+    }
+
+    #[test]
+    fn the_tail_wait_ends_at_its_bound_while_the_child_runs() {
+        saman::block_on_current(async {
+            let child = spawn(sh("printf early >&2; sleep 600", true))
+                .await
+                .unwrap();
+            let tail = child.stderr();
+            let text = saman::spawn_blocking("tail-bound", move |_b| {
+                tail.ended(std::time::Duration::from_millis(300))
+            })
+            .await
+            .unwrap();
+            assert_eq!(text, "early");
+            drop(child);
+        });
     }
 
     #[test]
