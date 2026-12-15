@@ -291,8 +291,25 @@ mod window {
             }
             assert!(quiet, "the editor never went quiet after its first frame");
             assert_eq!(stub.connections(), 1, "the link is ready before the count");
+            // a fresh HOME has no `chrome` folder of overrides, so the editor watches HOME for the way to it. Another
+            // program's entry in HOME, made inside the window, is not the editor's: the kernel tells the watch's own
+            // thread (it reads the event, and cannot be spared that), and nothing of the editor wakes for it
+            let entry = home.path().join("another-program.txt");
+            // the thread ends 2 s into the window, long before the window does
+            drop(
+                saman::spawn_thread("test:home-entry", move |b| {
+                    stund::sleep_blocking(Duration::from_secs(2));
+                    eitri::replace_file(b, &entry, b"x").unwrap();
+                })
+                .unwrap(),
+            );
             let w = vag::wakeups(b, pid, Duration::from_secs(10)).unwrap();
-            assert_eq!(w.total, 0, "{:?}", w.per_thread);
+            let editor_wakes: Vec<_> = w
+                .per_thread
+                .iter()
+                .filter(|(name, n)| !name.starts_with("notify-rs") && *n > 0)
+                .collect();
+            assert!(editor_wakes.is_empty(), "{:?}", w.per_thread);
             close(b, &rec, ed);
             drop(stub);
             drop(pool);
