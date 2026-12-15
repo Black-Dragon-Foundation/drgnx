@@ -685,3 +685,30 @@ fn a_failed_look_at_the_unit_does_not_end_the_attempt() {
     })
     .unwrap();
 }
+
+/// [D] (batch 8) A pressure event of the platform is read as a `ready` with no timer: an idle runner that armed a
+/// trigger sends its `ready` after the hello, then none until the kernel's event comes, then one.
+#[test]
+fn a_pressure_event_makes_the_runner_send_a_ready() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let runtime = d.path().join("run");
+        eitri::fs::create_dir_all(b, &runtime).unwrap();
+        let fake = Fake::new(runtime);
+        saman::lock(&fake.calls).psi_trigger = true;
+        let wake = fake.pressure_wake.clone();
+        let hub = start(d.path(), fake);
+        hub.hello();
+        let ready = |f: &Frame| matches!(f, Frame::Ready { .. }).then_some(());
+        hub.next(b, "the ready of the hello", ready);
+        assert!(
+            hub.next_within(b, Duration::from_secs(3), ready).is_none(),
+            "an idle runner with a trigger sends no ready on a timer"
+        );
+        let fired = saman::lock(&wake).as_ref().map(|w| w());
+        assert_eq!(fired, Some(true), "serve armed the trigger");
+        hub.next(b, "the ready after the pressure event", ready);
+        hub.close(b);
+    })
+    .unwrap();
+}

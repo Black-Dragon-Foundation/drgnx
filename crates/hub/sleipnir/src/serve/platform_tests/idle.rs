@@ -282,3 +282,22 @@ fn an_end_that_keeps_failing_is_given_up_after_its_tries() {
     })
     .unwrap();
 }
+
+/// [D] A good end clears the failure count of its attempt: the tries of an end that failed and then went well are not
+/// held against the next end (here, the attempt is made live again by a new run of the same key).
+#[test]
+fn a_good_end_clears_the_failure_count() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = running_j1(b, d.path()).0;
+        let k = key();
+        let e = villa::Error::unavailable("the end fails".to_string());
+        for _ in 1..END_TRIES {
+            s.end_failed(&k, &e);
+        }
+        assert_eq!(s.end_tries.get(&k), Some(&(END_TRIES - 1)));
+        s.end_done_for_test(b, &k);
+        assert!(!s.end_tries.contains_key(&k), "a good end clears the count");
+    })
+    .unwrap();
+}

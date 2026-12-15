@@ -133,6 +133,8 @@ pub struct Fake {
     pub avail_mib: Shared<u64>,
     /// Whether a look at an attempt's unit fails now (the tool does not answer): a test changes it while `serve` runs.
     pub look_fails: Shared<bool>,
+    /// The wake `serve` armed for the pressure trigger (`calls.psi_trigger` set): a test calls it as the kernel would.
+    pub pressure_wake: Shared<Option<Box<dyn Fn() -> bool + Send>>>,
 }
 
 impl Fake {
@@ -171,6 +173,7 @@ impl Fake {
             ends: true,
             avail_mib: Arc::new(Mutex::new(16_384)),
             look_fails: Shared::default(),
+            pressure_wake: Shared::default(),
         }
     }
 
@@ -465,6 +468,13 @@ impl Platform for Fake {
     }
     fn pressure_trigger(&self) -> bool {
         saman::lock(&self.calls).psi_trigger
+    }
+    fn arm_pressure(&self, _b: &saman::Blocking, wake: Box<dyn Fn() -> bool + Send>) -> bool {
+        if !saman::lock(&self.calls).psi_trigger {
+            return false;
+        }
+        *saman::lock(&self.pressure_wake) = Some(wake);
+        true
     }
     fn io_pressure_missing(&self, _b: &saman::Blocking) -> bool {
         saman::lock(&self.calls).no_psi

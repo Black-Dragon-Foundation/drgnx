@@ -728,6 +728,16 @@ impl<W: Write + 'static> Serve<W> {
         Next::Go
     }
 
+    /// An end that went well with nothing to give back, for a test of the failure count.
+    #[cfg(test)]
+    pub(super) fn end_done_for_test(&mut self, b: &saman::Blocking, key: &AttemptKey) -> Next {
+        let f = Finished {
+            result: serde_json::json!({}),
+            returned: vec![],
+        };
+        self.finished(b, key, f)
+    }
+
     /// Attempt KEY's end F: the hub hears what it gives back, its rows and `finished`.
     fn finished(&mut self, b: &saman::Blocking, key: &AttemptKey, f: Finished) -> Next {
         let Some(l) = self.live.get(key) else {
