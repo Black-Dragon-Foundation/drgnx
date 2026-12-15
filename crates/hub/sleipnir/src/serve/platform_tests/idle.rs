@@ -33,7 +33,7 @@ fn key() -> (String, u32) {
 /// What wakes an idle runner today for want of an event source: its site (a `// timer:` comment in `wait.rs`), the
 /// plan that removes it, and a runner in which it beats. `a_debt_row_still_beats` checks each: when a row stops
 /// beating (its fix landed), the row must go.
-const DEBT: [(&str, &str, Beating); 6] = [
+const DEBT: [(&str, &str, Beating); 5] = [
     ("retest: a failed end is tried again", BATCH_8B, |b, d| {
         let mut s = idle(b, d);
         let at = stund::Instant::now();
@@ -44,11 +44,6 @@ const DEBT: [(&str, &str, Beating); 6] = [
     ("owed attach: an unanswered attach", BATCH_8B, |b, d| {
         let mut s = idle(b, d);
         s.owed_attach.insert(key(), (jr(), 0));
-        s
-    }),
-    ("export: the next chunk of a copy", BATCH_8B, |b, d| {
-        let mut s = idle(b, d);
-        s.disk.copies.export_for_test();
         s
     }),
     ("telemetry: the sampler's push", BATCH_8B, |b, d| {
@@ -138,6 +133,35 @@ fn a_debt_row_still_beats() {
                 "{site} no longer beats ({w:?}): its row is paid and must go"
             );
         }
+    })
+    .unwrap();
+}
+
+/// [D] (runners repair batch 11, the `copies_tick` DEBT row) An export that waits for its credit has no timer: the loop
+/// wakes for it when the link's writer takes a chunk or a read ends (an event), never on a beat, so its wait is the idle
+/// runner's wait (the ping), and it is the same with the export's file gone from the map.
+#[test]
+fn an_export_waiting_for_its_credit_has_no_timer() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let base = idle(b, d.path()).next_wait();
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = idle(b, dir.path());
+        s.disk
+            .copies
+            .export_for_test(crate::artifact::export::Staged {
+                path: dir.path().join("staged"),
+                id: "x".into(),
+                total: 1 << 20,
+            });
+        assert!(
+            s.next_wait() > super::super::READY_EVERY && s.next_wait() <= base,
+            "an export sets a beat: {:?} (idle {base:?})",
+            s.next_wait()
+        );
     })
     .unwrap();
 }

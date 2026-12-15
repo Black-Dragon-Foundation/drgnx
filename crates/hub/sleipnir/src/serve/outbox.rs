@@ -8,6 +8,10 @@
 //! waits, and the writer tells the loop (`Event::Drained`) when the queue falls back to the mark. The attempts it left
 //! stay `dirty`, so the pass that follows reads all that grew meanwhile, in one chunk for each.
 //!
+//! The other producer of many frames, an artifact copy's export, has a credit of its own: at most [`EXPORT_WINDOW`] bytes
+//! (four chunks) of `export-chunk` frames wait in the queue ([`export_room`]), and the writer tells the loop each time it
+//! takes one, so the next chunk is read on that event and never on a beat.
+//!
 //! Two lanes keep the queue from filling with what only the latest of matters. A frame that is a level (`ready`: the
 //! machine as it is now) or a clock (`ping`) goes into [`Slots`], one slot for each kind: a newer one replaces an older
 //! one the writer did not write yet, and a `ping` is stamped when the writer writes it, not when it was asked for. Every
@@ -28,6 +32,18 @@ pub const FRAMES: usize = 1024;
 /// How many bytes of one attempt's log may be sent and not yet acknowledged by the hub's `logged` frame (HTTP/2's flow
 /// control window): four chunks of the largest size.
 pub const CREDIT_WINDOW: u64 = 4 << 20;
+
+/// The kind of the frame that carries a copy's chunk to the hub.
+pub const EXPORT_CHUNK: &str = "export-chunk";
+
+/// How many bytes of one export's chunks may wait in the link's queue (the credit window of a log: four chunks).
+pub const EXPORT_WINDOW: u64 = CREDIT_WINDOW;
+
+/// How many chunks of an export may be read now, when QUEUED of them wait in the link's queue: the window less them. The
+/// writer tells the loop each time it takes one ([`Backlog::on_low`]), and that is when the next chunk is read.
+pub fn export_room(queued: usize) -> usize {
+    ((EXPORT_WINDOW / crate::proto::MAX_CHUNK as u64) as usize).saturating_sub(queued)
+}
 
 /// The bytes of credit left to an attempt's log: WINDOW less what was SENT past what the hub ACKED. The hub's attach
 /// (at the length of its own copy) sets both to that length, so a restarted hub or `serve` starts with the whole window.
@@ -188,7 +204,13 @@ impl Backlog {
         self.queued.load(Ordering::Acquire) > self.mark
     }
 
-    /// F runs, on the writer's thread, each time the queue falls from above the mark to it.
+    /// How many frames of KIND are queued now.
+    pub fn queued_of(&self, kind: &str) -> usize {
+        saman::lock(&self.kinds).get(kind).copied().unwrap_or(0)
+    }
+
+    /// F runs, on the writer's thread, each time the queue falls from above the mark to it, and each time the writer
+    /// takes an export chunk ([`EXPORT_CHUNK`]).
     pub fn on_low(&self, f: impl Fn() + Send + 'static) {
         *saman::lock(&self.low) = Some(Box::new(f));
     }
@@ -220,7 +242,9 @@ impl Backlog {
     /// The writer took a frame of KIND.
     fn took(&self, kind: &str) {
         self.drop_kind(kind);
-        if self.queued.fetch_sub(1, Ordering::AcqRel) == self.mark + 1
+        // the fall to the mark, or an export chunk taken (the export's credit grew): the loop hears it either way
+        let fell = self.queued.fetch_sub(1, Ordering::AcqRel) == self.mark + 1;
+        if (fell || kind == EXPORT_CHUNK)
             && let Some(f) = saman::lock(&self.low).as_ref()
         {
             f();
@@ -571,6 +595,57 @@ mod tests {
             assert_eq!(backlog.queued(), 0);
         })
         .unwrap();
+    }
+
+    /// [D] (runners repair batch 11: a copy's chunks filled the 1024 frames, 1 GiB of memory, and ended the link) The
+    /// backlog counts the export chunks queued, and the writer tells the loop each time it takes one, far below the
+    /// mark: that word is the credit that lets the export read its next chunk.
+    #[test]
+    fn taking_an_export_chunk_is_told_to_the_loop_and_the_chunks_are_counted_by_kind() {
+        saman::entry(|b| {
+            let Held {
+                mut out,
+                writer,
+                word,
+                entered,
+            } = held(64);
+            let backlog = out.backlog();
+            let (low_tx, low) = mpsc::channel();
+            backlog.on_low(move || {
+                annall::done(low_tx.send(()), "the test is gone");
+            });
+            let frame = |t: &str| format!(r#"{{"t":"{t}"}}"#).into_bytes();
+            out.write_all(&frame(EXPORT_CHUNK)).unwrap();
+            saman::recv(b, &entered).unwrap();
+            // taking the first chunk was told already
+            saman::recv_timeout(b, &low, std::time::Duration::from_secs(20))
+                .expect("the take of the first chunk is told");
+            for _ in 0..3 {
+                out.write_all(&frame(EXPORT_CHUNK)).unwrap();
+            }
+            out.write_all(&frame("log")).unwrap();
+            assert_eq!(backlog.queued_of(EXPORT_CHUNK), 3);
+            assert!(!backlog.above_mark(), "far below the mark");
+            // the writer ends its write and takes the next chunk: the loop hears it
+            word.send(()).unwrap();
+            saman::recv_timeout(b, &low, std::time::Duration::from_secs(20))
+                .expect("the loop is told that a chunk was taken");
+            assert_eq!(backlog.queued_of(EXPORT_CHUNK), 2);
+            drop(word);
+            drop(out);
+            saman::join(b, writer).unwrap();
+            assert_eq!(backlog.queued_of(EXPORT_CHUNK), 0);
+        })
+        .unwrap();
+    }
+
+    /// [D] pure: the credit of an export is its window less the chunks queued: four chunks of 1 MiB, never more.
+    #[test]
+    fn an_exports_credit_is_the_window_less_the_chunks_queued() {
+        assert_eq!(export_room(0), 4);
+        assert_eq!(export_room(1), 3);
+        assert_eq!(export_room(4), 0);
+        assert_eq!(export_room(40), 0, "never below zero");
     }
 
     /// [D] (the same run: the runner said "the hub does not read" and nothing could tell it from a slow pipe) A full

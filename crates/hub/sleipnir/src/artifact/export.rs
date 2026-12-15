@@ -148,6 +148,21 @@ pub fn stage(
         crate::artifact::store::Store::name(project, variant, kind, key)
     );
     let path = dir.join(&name);
+    let id = staging_id(variant, project, key);
+    // the key names the artifact's content and the stream is the same bytes each time, so the file of an earlier copy,
+    // when it is as long as its item says (it was whole when the item was added), is the stream again
+    if let Some((item, rel)) = reg.get(&id)
+        && reg.root().join(rel) == path
+        && item.bytes > 0
+        && eitri::fs::metadata(b, &path).is_ok_and(|m| m.len() == item.bytes)
+    {
+        reg.transition(b, &id, Change::Used, now)?;
+        return Ok(Staged {
+            path,
+            id,
+            total: item.bytes,
+        });
+    }
     if let Err(e) = eitri::fs::remove_file(b, &path)
         && e.kind() != std::io::ErrorKind::NotFound
     {
@@ -157,7 +172,6 @@ pub fn stage(
     let total = eitri::fs::metadata(b, &path)
         .map_err(|e| io(&path, e))?
         .len();
-    let id = staging_id(variant, project, key);
     reg.transition(
         b,
         &id,
@@ -192,18 +206,6 @@ pub fn tar_into(b: &saman::Blocking, dir: &Path, at: &Path) -> villa::Result<()>
     write_tar(b, dir, &mut f)?;
     f.sync_data()
         .map_err(|e| villa::Error::io(format!("{}: {e}", at.display())).with_source(e))
-}
-
-/// The staging file STAGED goes with its item, once its copy ended (a resume makes it again).
-pub fn unstage(b: &saman::Blocking, reg: &mut Register, staged: &Staged) {
-    if let Err(e) = reg.remove(b, &staged.id) {
-        tracing::warn!(id = %staged.id, error = %e, "the export's staging item stays");
-    }
-    if let Err(e) = eitri::fs::remove_file(b, &staged.path)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(path = %staged.path.display(), error = %e, "the export's staging file stays");
-    }
 }
 
 /// The holder name of copy COPY in the register.
@@ -289,6 +291,40 @@ mod tests {
                 reg.get(&art).is_some(),
                 "the artifact went with its archive"
             );
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (runners repair batch 11: the same image was saved twice in one day, 61 s and 89 s): a staging file
+    // is the artifact's stream, and the key names the artifact's content, so a second stage of the key finds the file and
+    // saves nothing again; a file that is not as long as its item says is not used
+    #[test]
+    fn a_staging_file_of_a_key_is_used_again_while_it_is_whole() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = ArtifactKey("e".repeat(64));
+            let saves = std::cell::Cell::new(0u32);
+            let save = |at: &Path| {
+                saves.set(saves.get() + 1);
+                eitri::replace_file(b, at, vec![7u8; 1000].as_slice())
+                    .map_err(|e| villa::Error::io(format!("{e}")))
+            };
+            let of = Of {
+                project: "p",
+                variant: Variant::Gate,
+                kind: "image",
+                key: &k,
+            };
+            let first = stage(b, &mut reg, &of, &save, 9).unwrap();
+            let again = stage(b, &mut reg, &of, &save, 10).unwrap();
+            assert_eq!(saves.get(), 1, "the archive was saved again");
+            assert_eq!(first, again);
+            // a file cut short (a lost write) is made again
+            eitri::replace_file(b, &first.path, vec![0u8; 10].as_slice()).unwrap();
+            let third = stage(b, &mut reg, &of, &save, 11).unwrap();
+            assert_eq!(saves.get(), 2);
+            assert_eq!(third.total, 1000);
         })
         .unwrap();
     }

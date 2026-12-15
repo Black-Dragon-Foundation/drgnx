@@ -75,10 +75,6 @@ impl<W: std::io::Write + 'static> Serve<W> {
         if !self.owed_attach.is_empty() {
             wait = wait.min(TICK);
         }
-        // timer: no-event-yet: an export's next chunk is read on the beat, not when the hub took the last one
-        if self.disk.copies.sending() {
-            wait = wait.min(TICK);
-        }
         // timer: no-event-yet: the telemetry sampler is pushed its targets every `PUSH_EVERY`
         if self.telemetry.is_some() {
             wait = wait.min(TICK);

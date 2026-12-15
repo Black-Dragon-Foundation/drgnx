@@ -50,6 +50,8 @@ pub struct PartDir {
     committed: bool,
     /// What the build cost, seconds (`max(cpu_s, wall_s)` of its job): the commit records it (runner disk spec §5.1).
     cost_s: Option<f64>,
+    /// The content digest the commit must find (a copy's: the source's), else the commit fails and nothing is kept.
+    expect: Option<String>,
 }
 
 /// What [`Store::begin`] answers: a part to build into, or the folder of the key's committed artifact. A key names the
@@ -146,6 +148,7 @@ impl Store {
             key: key.clone(),
             committed: false,
             cost_s: None,
+            expect: None,
         }))
     }
 
@@ -185,6 +188,7 @@ impl Store {
             key: key.clone(),
             committed: false,
             cost_s: None,
+            expect: None,
         }))
     }
 
@@ -236,6 +240,12 @@ impl PartDir {
         self.cost_s = cost_s;
     }
 
+    /// The commit must find content digest DIGEST (a copy's: the source's): its one pass over the files checks it before
+    /// the folder moves, and a part with another digest is removed with nothing committed.
+    pub fn expect_digest(&mut self, digest: &str) {
+        self.expect = Some(digest.to_string());
+    }
+
     /// The register id the commit adds the artifact under ([`forseti::artifact::item_id`]).
     pub fn item_id(&self) -> String {
         item_id(self.variant, &self.project, &self.key)
@@ -270,8 +280,18 @@ impl PartDir {
         now: u64,
     ) -> villa::Result<PathBuf> {
         readonly(b, &self.part)?;
+        // the one read of every file: the digest (checked, and kept in the register) and the blob store's names
+        let hashed = hash_tree(b, &self.part)?;
+        if let Some(want) = &self.expect
+            && *want != hashed.digest
+        {
+            return Err(villa::Error::invalid(format!(
+                "the copy of {} has digest {}, not the source's {want}",
+                self.key.0, hashed.digest
+            )));
+        }
         // each file is a link of its blob from here on: a failure leaves the artifact as it is (whole, not shared)
-        if let Err(e) = blobs::share(b, reg.root(), &self.part) {
+        if let Err(e) = blobs::share(b, reg.root(), &self.part, &hashed) {
             tracing::warn!(error = %e, "the artifact store: the files were not all shared with the blob store");
         }
         match eitri::rename_dir(
@@ -338,7 +358,7 @@ impl PartDir {
             reg.transition(b, &id, Change::Cost(c), now)?;
         }
         // its content digest, once: the inventory and the `committed` frame read it from the register
-        reg.transition(b, &id, Change::Digest(content_digest(b, &self.done)?), now)?;
+        reg.transition(b, &id, Change::Digest(hashed.digest), now)?;
         Ok(self.done.clone())
     }
 }
@@ -359,30 +379,75 @@ impl Drop for PartDir {
 /// its manifest, one line per entry in path order (the path, its mode, its size and the file's `sha256`), so two
 /// folders with the same files have one digest however they were written.
 pub fn content_digest(b: &saman::Blocking, dir: &Path) -> villa::Result<String> {
+    hash_tree(b, dir).map(|h| h.digest)
+}
+
+/// What one pass over a tree learned: its content digest, and the `sha256` of each regular file (by its path), so the
+/// blob store and the register take their hashes from the one read.
+pub(crate) struct Hashed {
+    pub(crate) digest: String,
+    files: std::collections::HashMap<PathBuf, String>,
+}
+
+impl Hashed {
+    /// The `sha256` of the regular file at PATH of the tree that was hashed.
+    pub(crate) fn sha(&self, path: &Path) -> Option<&str> {
+        self.files.get(path).map(String::as_str)
+    }
+}
+
+/// The one pass over folder DIR: every regular file is read once ([`content_digest`] is its digest).
+pub(crate) fn hash_tree(b: &saman::Blocking, dir: &Path) -> villa::Result<Hashed> {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
+    let mut files = std::collections::HashMap::new();
     for (rel, path, e) in entries(b, dir)? {
         let line = match e {
             Entry::Dir => format!("d\t{rel}\n"),
             Entry::Link(target) => format!("l {}\t{rel}\n", target.to_string_lossy()),
             Entry::File { mode, size } => {
-                let mut f = eitri::fs::open(b, &path).map_err(|e| io_err("reading", &path, e))?;
-                let mut fh = Sha256::new();
-                let mut buf = vec![0u8; 64 * 1024];
-                loop {
-                    let n = std::io::Read::read(&mut f, &mut buf)
-                        .map_err(|e| io_err("reading", &path, e))?;
-                    if n == 0 {
-                        break;
-                    }
-                    fh.update(&buf[..n]);
-                }
-                format!("f {mode:o} {size} {}\t{rel}\n", hex(&fh.finalize()))
+                let sha = sha_of_file(b, &path)?;
+                let line = format!("f {mode:o} {size} {sha}\t{rel}\n");
+                files.insert(path, sha);
+                line
             }
         };
         h.update(line.as_bytes());
     }
-    Ok(format!("sha256:{}", hex(&h.finalize())))
+    Ok(Hashed {
+        digest: format!("sha256:{}", hex(&h.finalize())),
+        files,
+    })
+}
+
+/// The `sha256` of the file at PATH, as 64 hex digits.
+pub(crate) fn sha_of_file(b: &saman::Blocking, path: &Path) -> villa::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut f = eitri::fs::open(b, path).map_err(|e| io_err("reading", path, e))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = std::io::Read::read(&mut f, &mut buf).map_err(|e| io_err("reading", path, e))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        #[cfg(test)]
+        HASHED.set(HASHED.get() + n as u64);
+    }
+    Ok(hex(&h.finalize()))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The bytes this thread hashed with [`sha_of_file`] (a test's count of file reads for hashing).
+    static HASHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The bytes this thread hashed so far (tests count the difference around a step).
+#[cfg(test)]
+pub(crate) fn hashed_bytes() -> u64 {
+    HASHED.get()
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {

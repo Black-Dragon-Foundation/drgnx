@@ -14,7 +14,7 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use super::store::{Entry, entries, hex};
+use super::store::{Entry, Hashed, entries, sha_of_file};
 
 /// The folder of the store under the runner folder.
 pub const DIR: &str = "blobs";
@@ -60,26 +60,15 @@ fn io_err(what: &str, p: &Path, e: std::io::Error) -> villa::Error {
     villa::Error::io(format!("the blob store: {what} {}: {e}", p.display())).with_source(e)
 }
 
-/// The `sha256` of the file at PATH, as 64 hex digits.
-fn sha_of_file(b: &saman::Blocking, path: &Path) -> villa::Result<String> {
-    use sha2::{Digest, Sha256};
-    let mut f = eitri::fs::open(b, path).map_err(|e| io_err("reading", path, e))?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let n = std::io::Read::read(&mut f, &mut buf).map_err(|e| io_err("reading", path, e))?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(hex(&h.finalize()))
-}
-
 /// Every regular file under TREE linked to its blob under ROOT: a file whose content and mode have a blob becomes a
 /// link of it (a new name beside the file, renamed over it, so the file is never missing); one that has none becomes
 /// the blob (a link of it named `<blob>.part`, renamed into place). The tree's bytes and modes do not change.
-pub fn share(b: &saman::Blocking, root: &Path, tree: &Path) -> villa::Result<Shared> {
+pub(crate) fn share(
+    b: &saman::Blocking,
+    root: &Path,
+    tree: &Path,
+    hashed: &Hashed,
+) -> villa::Result<Shared> {
     let dir = root.join(DIR);
     eitri::fs::create_dir_all(b, &dir).map_err(|e| io_err("making", &dir, e))?;
     let mut done = Shared::default();
@@ -87,7 +76,10 @@ pub fn share(b: &saman::Blocking, root: &Path, tree: &Path) -> villa::Result<Sha
         let Entry::File { mode, size } = e else {
             continue;
         };
-        let blob = dir.join(name(&sha_of_file(b, &path)?, mode));
+        let sha = hashed.sha(&path).ok_or_else(|| {
+            villa::Error::internal(format!("the blob store: {} was not hashed", path.display()))
+        })?;
+        let blob = dir.join(name(sha, mode));
         let own = eitri::fs::symlink_metadata(b, &path).map_err(|e| io_err("reading", &path, e))?;
         match eitri::fs::symlink_metadata(b, &blob) {
             Ok(held) if held.dev() == own.dev() && held.ino() == own.ino() => {}
@@ -223,6 +215,11 @@ mod tests {
     use super::*;
     use crate::artifact::store::Store;
     use crate::sync::guard;
+
+    /// [`super::share`] of TREE after the one pass that hashes it, as the commit does.
+    fn share(b: &saman::Blocking, root: &Path, tree: &Path) -> villa::Result<Shared> {
+        super::share(b, root, tree, &crate::artifact::store::hash_tree(b, tree)?)
+    }
     use crate::sync::register::Register;
 
     fn id_of(k: char) -> String {
