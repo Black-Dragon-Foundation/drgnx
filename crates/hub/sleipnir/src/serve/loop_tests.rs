@@ -443,26 +443,151 @@ fn a_cancelled_import_answers_imported_so_the_hub_ends_the_copy() {
 /// A ping and its pong: the loop has handled every frame sent before, and the events of its own threads that came
 /// before the pong.
 fn barrier(b: &saman::Blocking, hub: &Hub, n: u64) {
-    hub.send(&ping(n));
-    hub.next(b, "a pong", pong(n));
+    barrier_slow(b, hub, n);
 }
 
-/// The pump passes of the loop on ROOT once they stop coming: a pass is started by an event, so after a few round trips
-/// the count holds still. Bounded; a loop that never rests fails here.
-fn settled(b: &saman::Blocking, hub: &Hub, root: &Path, n: &mut u64) -> u64 {
+/// [`barrier`], and the oldest call in flight that its `pong` names.
+fn barrier_slow(b: &saman::Blocking, hub: &Hub, n: u64) -> Option<SlowCall> {
+    hub.send(&ping(n));
+    hub.next(b, "a pong", pong(n))
+}
+
+/// The pump passes of the loop on ROOT once they stop coming, if they do within TRIES round trips: a pass is started by an
+/// event, so after a few round trips the count holds still. The count counts the passes that have started: one that is
+/// running with a word behind it is owed another when it ends, so the count rests only while no call is in flight (the
+/// `pong` names the oldest), or a pass held by a slow disk or a loaded machine would be read as the last.
+fn rested(b: &saman::Blocking, hub: &Hub, root: &Path, n: &mut u64, tries: u32) -> Option<u64> {
     let mut last = super::passes_of(root);
     let mut still = 0;
-    for _ in 0..200 {
+    for _ in 0..tries {
         *n += 1;
-        barrier(b, hub, *n);
+        let in_flight = barrier_slow(b, hub, *n).is_some();
         let now = super::passes_of(root);
-        still = if now == last { still + 1 } else { 0 };
+        still = if now == last && !in_flight {
+            still + 1
+        } else {
+            0
+        };
         last = now;
         if still == 3 {
-            return last;
+            return Some(last);
         }
     }
-    panic!("the pump never rests: {last} passes and still counting");
+    None
+}
+
+/// The pump passes of the loop on ROOT once they stop coming. Bounded; a loop that never rests fails here.
+fn settled(b: &saman::Blocking, hub: &Hub, root: &Path, n: &mut u64) -> u64 {
+    rested(b, hub, root, n, 200).unwrap_or_else(|| {
+        panic!(
+            "the pump never rests: {} passes and still counting",
+            super::passes_of(root)
+        )
+    })
+}
+
+/// The real loop with one running attempt j1 (its log has one line, it has no result), whose folder has told the loop all it
+/// said so far: the hub, the runner's root, the attempt's folder, its grant, and the number of round trips used.
+fn live_and_fenced(b: &saman::Blocking, d: &Path) -> (Hub, PathBuf, PathBuf, forseti::Grant, u64) {
+    let runtime = d.join("run");
+    eitri::fs::create_dir_all(b, &runtime).unwrap();
+    let fake = Fake {
+        ends: false,
+        ..Fake::new(runtime)
+    };
+    let (calls, root) = (fake.calls.clone(), cfg(d).root);
+    let hub = start(d, fake);
+    hub.hello();
+    hub.next(b, "the hello-ok", |f| {
+        matches!(f, Frame::HelloOk { .. }).then_some(())
+    });
+    hub.send(&offer("j1"));
+    let grant = hub.next(b, "the admit", |f| match f {
+        Frame::Admit { grant, .. } => Some(*grant),
+        _ => None,
+    });
+    hub.send(&Frame::Start {
+        r: r("j1"),
+        image: Some("img".into()),
+        env: vec![],
+        net_hosts: vec![],
+        net: vec![],
+        pins: vec![],
+        parser: String::new(),
+    });
+    let first = hub.next(b, "the first log chunk", |f| match f {
+        Frame::Log { offset, bytes, .. } => Some((*offset, bytes.clone())),
+        _ => None,
+    });
+    assert_eq!(first, (0, b"hello from the fake\n".to_vec()));
+    // the folder's own words (what `serve` wrote there while it started the attempt) come from the watch's thread, which
+    // the loop's ping does not wait for: a word still on its way would start a pass in the middle of the count below.
+    // A file made here is the last of them: the kernel gives an inotify descriptor its events in the order they
+    // happened, so when the thread has told the loop of this file, it has told it every word before it, and the pings
+    // that follow end after the loop has taken them
+    let dir = saman::lock(&calls).dirs[0].clone();
+    eitri::replace_file(b, &dir.join("fence"), b"x").unwrap();
+    assert!(
+        super::watch::heard(&root, "fence", std::time::Duration::from_secs(20)),
+        "the watch never told the loop of the fence"
+    );
+    (hub, root, dir, grant, 0)
+}
+
+/// [D] (the flake of the pass count, "a pass started with no change to read", 4 against 3) The count of passes that have
+/// started holds still for three round trips while a pass is still running: a pass that the fence's word set off, held by
+/// a slow disk or a loaded machine, has another word behind it that starts the next pass when it ends, so a count read
+/// then is short by one. The held pass is made here: its log is a pipe, which its `open` waits on, and a file made
+/// meanwhile is the word behind it. The count has not rested, and does when the pass ends and the next one has run.
+#[test]
+fn the_pump_has_not_rested_while_a_pass_is_running() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (hub, root, dir, _grant, mut n) = live_and_fenced(b, d.path());
+        settled(b, &hub, &root, &mut n);
+        // the log is a pipe now: the pass that its making sets off waits for a writer
+        let log = dir.join(attempts::LOG);
+        eitri::fs::remove_file(b, &log).unwrap();
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &log,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        // the pass its making sets off is running, and held at the pipe: the loop's `pong` names it as the oldest call
+        let mut held = false;
+        for _ in 0..2000 {
+            n += 1;
+            let slow = barrier_slow(b, &hub, n);
+            if slow.is_some_and(|s| s.label == "pump") {
+                held = true;
+                break;
+            }
+        }
+        assert!(held, "no pass ran on the pipe");
+        // a file made now is a word that is owed a pass
+        let passes = super::passes_of(&root);
+        eitri::replace_file(b, &dir.join("word"), b"x").unwrap();
+        assert!(
+            super::watch::heard(&root, "word", std::time::Duration::from_secs(20)),
+            "the watch never told the loop of the word"
+        );
+        assert_eq!(
+            rested(b, &hub, &root, &mut n, 20),
+            None,
+            "the pump rested with a pass running and a word behind it ({passes} passes)"
+        );
+        // the pass ends (a writer opens the pipe and closes it), and the pass its word owes runs
+        let w =
+            rustix::fs::open(&log, rustix::fs::OFlags::WRONLY, rustix::fs::Mode::empty()).unwrap();
+        drop(w);
+        let after = settled(b, &hub, &root, &mut n);
+        assert!(after > passes, "the owed pass ran: {after} after {passes}");
+        hub.close(b);
+    })
+    .unwrap();
 }
 
 /// [D] (hub isolation, item 19; proof run 10i: a pass's own end started the next pass, 40k wakes a second with one
@@ -473,50 +598,7 @@ fn settled(b: &saman::Blocking, hub: &Hub, root: &Path, n: &mut u64) -> u64 {
 fn a_live_attempt_takes_a_pump_pass_only_when_its_folder_changes() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let runtime = d.path().join("run");
-        eitri::fs::create_dir_all(b, &runtime).unwrap();
-        // the attempt runs on: its log has one line and it has no result
-        let fake = Fake {
-            ends: false,
-            ..Fake::new(runtime)
-        };
-        let (calls, root) = (fake.calls.clone(), cfg(d.path()).root);
-        let hub = start(d.path(), fake);
-        hub.hello();
-        hub.next(b, "the hello-ok", |f| {
-            matches!(f, Frame::HelloOk { .. }).then_some(())
-        });
-        hub.send(&offer("j1"));
-        let grant = hub.next(b, "the admit", |f| match f {
-            Frame::Admit { grant, .. } => Some(*grant),
-            _ => None,
-        });
-        hub.send(&Frame::Start {
-            r: r("j1"),
-            image: Some("img".into()),
-            env: vec![],
-            net_hosts: vec![],
-            net: vec![],
-            pins: vec![],
-            parser: String::new(),
-        });
-        let first = hub.next(b, "the first log chunk", |f| match f {
-            Frame::Log { offset, bytes, .. } => Some((*offset, bytes.clone())),
-            _ => None,
-        });
-        assert_eq!(first, (0, b"hello from the fake\n".to_vec()));
-        let mut n = 0;
-        // the folder's own words (what `serve` wrote there while it started the attempt) come from the watch's thread, which
-        // the loop's ping does not wait for: a word still on its way would start a pass in the middle of the count below.
-        // A file made here is the last of them: the kernel gives an inotify descriptor its events in the order they
-        // happened, so when the thread has told the loop of this file, it has told it every word before it, and the pings
-        // that follow end after the loop has taken them
-        let dir = saman::lock(&calls).dirs[0].clone();
-        eitri::replace_file(b, &dir.join("fence"), b"x").unwrap();
-        assert!(
-            super::watch::heard(&root, "fence", std::time::Duration::from_secs(20)),
-            "the watch never told the loop of the fence"
-        );
+        let (hub, root, dir, grant, mut n) = live_and_fenced(b, d.path());
         let rest = settled(b, &hub, &root, &mut n);
         // many events, nothing changed: no pass
         for _ in 0..30 {
