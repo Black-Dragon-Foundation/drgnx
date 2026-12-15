@@ -214,7 +214,7 @@ A stage takes its own last folder first, then a folder no stage has claimed. Sta
 `outputs-share = "NAME"`: a free folder that a stage of the same NAME built in comes before a new, cold folder, and when it is
 closer to the job's tree than the stage's own last folder (the stage that just built this tree) the job starts a new folder
 as a copy of it, so it compiles only what its own stage adds. Any number of jobs may copy one folder at once. drgnx's `build`,
-`nextest` and conformance shards share `compiled`; `clippy` and `check` share `metadata`. `jobs why` names, for each attempt, the folder its runner lent and the rule that chose it.
+`nextest` share `compiled`; `clippy` and `check` share `metadata`. `jobs why` names, for each attempt, the folder its runner lent and the rule that chose it.
 
 **Removing what a pass did not use.** A stage that builds everything it ever builds in its folder sets `prune = true`
 (it needs a built-in `preset` that says how its tool reports the units it used, and a `run`). The stage then runs its own
