@@ -984,8 +984,42 @@ mod reconnect {
         .unwrap();
     }
 
-    fn fds(b: &saman::Blocking) -> usize {
-        eitri::fs::read_dir(b, "/proc/self/fd").unwrap().count()
+    /// The open descriptors as `FD -> TARGET` lines, sorted by number: what each one is (`socket:[inode]`, `pipe:[inode]`,
+    /// `anon_inode:[eventfd]`, a file, `/memfd:NAME (deleted)`). The listing's own directory descriptor is among them.
+    fn fd_lines(b: &saman::Blocking) -> Vec<String> {
+        let mut lines: Vec<(u64, String)> = eitri::fs::read_dir(b, "/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                let n: u64 = e.file_name().to_str()?.parse().ok()?;
+                let to = eitri::fs::read_link(b, e.path())
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|x| format!("(gone: {x})"));
+                Some((n, to))
+            })
+            .collect();
+        lines.sort();
+        lines
+            .into_iter()
+            .map(|(n, to)| format!("{n} -> {to}"))
+            .collect()
+    }
+
+    /// The descriptors of LINES by kind, the numbers and inodes taken out (a new connection has new ones): what must be
+    /// the same set at every cycle.
+    fn fd_kinds(lines: &[String]) -> Vec<String> {
+        let mut kinds: Vec<String> = lines
+            .iter()
+            .map(|l| {
+                let to = l.split_once(" -> ").map_or("", |(_, t)| t);
+                match to.split_once(":[") {
+                    Some((kind, _)) => format!("{kind}:[]"),
+                    None => to.to_string(),
+                }
+            })
+            .collect();
+        kinds.sort();
+        kinds
     }
 
     fn tasks(b: &saman::Blocking) -> usize {
@@ -1019,20 +1053,27 @@ mod reconnect {
                 restart(b, &rec, r#"{"cmd":"restart","mode":"keep-socket"}"#);
                 until_reconnecting(&mut shell);
                 reconnect_within(&mut shell, 3);
-                // the reader has handled every event of the new connection, the `delete_id` that lets go of the old
-                // generation's ids included: a descriptor freed by one of those events is gone at this point, never
-                // later (a quiet window of real time left one open at a sample under load)
+                // the reader has handled every event of the new connection, then every event those made the recorder
+                // send: the first roundtrip ends after the seat's capabilities, whose handling asks for the keyboard,
+                // and the second after the keyboard's keymap, whose handling builds the compose table (it opens the
+                // locale's Compose file and closes it again, on the reader thread: a descriptor that a sample after
+                // one roundtrip met open, 21 against 20). Each ends in order after what the recorder sent before it
+                sync(b, &shell);
                 sync(b, &shell);
                 if cycle == 5 {
-                    at5 = Some((fds(b), tasks(b), rss_kib(b)));
+                    at5 = Some((fd_lines(b), tasks(b), rss_kib(b)));
                 }
-                if let Some((fd5, _, _)) = at5 {
-                    assert_eq!(fds(b), fd5, "descriptors at cycle {cycle}");
+                if let Some((lines5, _, _)) = &at5 {
+                    let now = fd_lines(b);
+                    assert_eq!(
+                        fd_kinds(&now),
+                        fd_kinds(lines5),
+                        "descriptors at cycle {cycle}: now {now:#?}, at cycle 5 {lines5:#?}"
+                    );
                 }
             }
-            let (fd5, task5, rss5) = at5.unwrap();
-            let (fd20, task20, rss20) = (fds(b), tasks(b), rss_kib(b));
-            assert_eq!(fd20, fd5, "descriptors");
+            let (_, task5, rss5) = at5.unwrap();
+            let (task20, rss20) = (tasks(b), rss_kib(b));
             assert_eq!(task20, task5, "threads");
             assert!(
                 rss20 < rss5 + 2048,
