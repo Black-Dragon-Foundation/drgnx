@@ -1596,9 +1596,11 @@ cancel and a requeue pinned to it).
 After the ladder, `ready` grows the jobs near their caps and sets the CPU weights (live
 resizing, above).
 
-**The cleanup**, at start, at every job end, at every `done` and every ten minutes (`CLEANUP_EVERY`), removes only what is this hub's
-(`serve::cleanup::plan`, pure). Its pass (`Platform::cleanup_pass`: `podman ps`, the unit and slice lists, the folder
-scan and the removals, each up to 30 s on a busy machine) runs on a thread of its own (`serve-cleanup`), never in the
+**The cleanup**, at start, at every hello, at every job end and at every `done` (the hub's drop ends in a `done`), removes
+only what is this hub's (`serve::cleanup::plan`, pure). It has no timer: every leak has an event, and a runner that
+crashed is cleaned at its next start. Its pass (`Platform::cleanup_pass`: `podman ps`, the unit and slice lists, the
+folder scan, the cgroup tree and the removals, each up to 30 s on a busy machine) reads and removes through the `Host`
+trait (`SystemHost` on the machine, a fake world in the tests) and runs on a thread of its own (`serve-cleanup`), never in the
 loop that answers pings and frames: a pass inline once kept a runner under load silent past the hub's 45 s. One pass
 runs at a time; one asked for meanwhile runs when it ends (`Event::Cleaned`). What it removes:
 
@@ -1609,9 +1611,15 @@ runs at a time; one asked for meanwhile runs when it ends (`Event::Cleaned`). Wh
   when that can't be asked, the folders alone decide): a labelled container whose slice is gone is an orphan and goes.
   A container without the label is never touched (the user's own `nidhogg-build-*`);
 - this hub's ended units (named in its own attempt records) still loaded;
-- the job slice `drgnx-runner-work-<id>.slice` of a job of this hub whose attempts all ended (finished or lost):
-  systemd keeps an empty slice up until it is stopped (`systemctl --user stop`). A job that any hub's attempt still
-  runs keeps its slice, and so does a slice that no folder names.
+- the job slice `drgnx-runner-work-<id>.slice` (and the timing slice `drgnx-runner-timing-<id>.slice`) of a job of this
+  hub whose attempts all ended (finished or lost): systemd keeps an empty slice up until it is stopped (`systemctl
+  --user stop`). A job that any hub's attempt still runs keeps its slice, and so does a slice that no folder names;
+- a failed `libpod-conmon-<id>.scope` (it keeps its slice loaded) whose `Slice` is a job slice of ours, whose job no
+  attempt holds, and whose container `podman container exists` says is gone (`systemctl --user reset-failed`);
+- the cgroup folders under the slice of such a job, deepest first, after the slice is down (the pass reads again once a
+  slice was stopped): podman makes them and systemd does not remove them. Each goes by `rmdir`, so the kernel refuses
+  one that holds a process. A job with no folder and no slice loses its empty cgroups too. Nothing here is decided while
+  the slice list could not be read.
 
 Job folders and old bundles are disk items: the disk guard (above) removes them through the register, by its policy.
 
