@@ -279,7 +279,19 @@ pub struct Pool {
     /// system that cannot clone sets it, so the copy of a few small files is made by bytes.
     #[cfg(test)]
     plain_seed: bool,
+    /// A test's look at a copy that is about to start (the folder it makes; an `Err` stops it): what the register holds
+    /// then.
+    #[cfg(test)]
+    on_copy: Option<CopyProbe>,
 }
+
+/// A test's seam in [`Pool`]: called with the new folder before its clone starts.
+#[cfg(test)]
+type CopyProbe = std::sync::Arc<dyn Fn(&saman::Blocking, &Path) -> villa::Result<()> + Send + Sync>;
+
+#[cfg(test)]
+mod making_tests;
+mod seed;
 
 /// One trim of a pool folder ([`Pool::trim`]): the caller's blocking token B (a trim removes files), the output's
 /// RULE, the CAP in bytes, and NOW. A function at the argument limit carries the token in its context.
@@ -310,6 +322,8 @@ impl Pool {
             cap: cap_bytes,
             #[cfg(test)]
             plain_seed: false,
+            #[cfg(test)]
+            on_copy: None,
         })
     }
 
@@ -461,33 +475,6 @@ impl Pool {
             pick: Pick::New,
             seed,
         })
-    }
-
-    /// New folder P starts as a copy of its seed's `data` (files cloned, file times kept), and takes its record of the
-    /// source it was built from: then the borrow touches only the files that differ. The folder it was copied from
-    /// (`o3`); none when nothing was copied (no seed, or the file system cannot clone) and the folder is left empty. The
-    /// seed's lock is let go.
-    fn seed_from(
-        &self,
-        b: &saman::Blocking,
-        p: &mut Picked,
-    ) -> Result<Option<String>, BorrowError> {
-        let Some(from) = p.seed.take() else {
-            return Ok(None);
-        };
-        let (src, dst) = (from.dir.join("data"), p.dir.join("data"));
-        if crate::sync::slot::clone_tree(b, &src, &dst, self.reflink_only()).is_err() {
-            // what was made is removed: an empty folder, as before
-            eitri::fs::remove_dir_all(b, &dst).map_err(|e| io_err("a failed copy", e))?;
-            eitri::fs::create_dir_all(b, &dst).map_err(|e| io_err("a new folder", e))?;
-            return Ok(None);
-        }
-        p.meta.manifest = from.meta.manifest.clone();
-        p.meta.times = from.meta.times.clone();
-        p.meta.trim = from.meta.trim.clone();
-        p.meta.share = from.meta.share.clone();
-        p.meta.worktree = from.meta.worktree.clone();
-        Ok(Some(format!("o{}", from.n)))
     }
 
     /// Whether a job of STAGE (none: no stage) borrowing in K's partition would wait: every folder it could take is held
@@ -1311,7 +1298,7 @@ mod tests {
     const DAY: u64 = 86_400;
     const GB: u64 = 1_000_000_000;
 
-    fn key(role: Role, lock: Option<&str>) -> PoolSlot {
+    pub(super) fn key(role: Role, lock: Option<&str>) -> PoolSlot {
         PoolSlot {
             project: "p".into(),
             trust: JobTrust::Private,
@@ -1340,7 +1327,7 @@ mod tests {
         }
     }
 
-    fn target() -> OutputDecl {
+    pub(super) fn target() -> OutputDecl {
         decl("target", true, TrimDecl::default())
     }
 
@@ -1368,7 +1355,7 @@ mod tests {
 
     /// A source tree of FILES (path, content), every file backdated to second 1000; its tree as the hub freezes it
     /// (the content stands for the blob id).
-    fn source(
+    pub(super) fn source(
         b: &saman::Blocking,
         files: &[(&str, &str)],
     ) -> (tempfile::TempDir, Vec<(String, String)>) {
@@ -1382,7 +1369,7 @@ mod tests {
         (d, tree)
     }
 
-    fn pool(b: &saman::Blocking, root: &Path, max: u32) -> Pool {
+    pub(super) fn pool(b: &saman::Blocking, root: &Path, max: u32) -> Pool {
         Pool::open(b, root, max, 80 * GB).unwrap()
     }
 
@@ -1392,7 +1379,13 @@ mod tests {
     }
 
     /// A folder for the job of STAGE on worktree WT, with a file built in it.
-    fn staged(b: &saman::Blocking, p: &mut Pool, k: &PoolSlot, wt: &str, stage: &str) -> Lease {
+    pub(super) fn staged(
+        b: &saman::Blocking,
+        p: &mut Pool,
+        k: &PoolSlot,
+        wt: &str,
+        stage: &str,
+    ) -> Lease {
         let (src, tree) = source(b, &[("a.rs", "1")]);
         // `lint` writes metadata; `compile`, `suite` and `docs` write objects alike; any other stage names no share
         let share = match stage {
@@ -1574,7 +1567,7 @@ mod tests {
         .unwrap();
     }
 
-    fn done(b: &saman::Blocking, p: &mut Pool, l: Lease, wt: &str) {
+    pub(super) fn done(b: &saman::Blocking, p: &mut Pool, l: Lease, wt: &str) {
         let (_src, tree) = source(b, &[("a.rs", "1")]);
         p.release(b, l, wt, &tree).unwrap();
     }
