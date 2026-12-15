@@ -1007,11 +1007,11 @@ impl Project {
     }
 
     /// The host's power moved (the host watch's event, or a stand-in's): tier 2 reads the host's facts again.
-    pub async fn host_changed(&self) {}
+    pub fn host_changed(&self) {}
 
     /// The state's own deletions freed disk space (a cache swept, a tree dropped, an index deleted): tier 2 looks at the
     /// disk floor again.
-    pub async fn space_freed(&self) {}
+    pub fn space_freed(&self) {}
 
     /// `search/index` with `now`: tier 2 runs on battery and on a busy machine too (not below the disk floor), until
     /// nothing is missing. Kept in the store with the user's state: a restart, a stop or a resume keeps it.

@@ -48,6 +48,8 @@ use urdr::graph::search::{BoxFuture, EmbedError};
 const DIMS: usize = 8;
 /// The longest any wait on tier 2 may take before the row fails.
 const LIMIT: Duration = Duration::from_secs(60);
+/// What an event takes, with room for a loaded machine, and less than the 10 s of the poll it replaced.
+const SOON: Duration = Duration::from_secs(5);
 
 fn ident(model: &str) -> Identity {
     let mut r = builtin_record(&TEST_TINY, EMBED_TEXT_VERSION);
@@ -234,6 +236,20 @@ async fn until(p: &Project, what: &str, f: impl Fn(&Tier2) -> bool) {
     stund::real::timeout(LIMIT, rx.wait_for(|s| f(&s.tier2)))
         .await
         .unwrap_or_else(|_| panic!("tier 2 never {what}: {:?}", p.status().borrow().tier2))
+        .unwrap();
+}
+
+/// [`until`] within a few real seconds: an event ends the wait, a clock does not (the old poll was 10 s).
+async fn until_soon(p: &Project, what: &str, f: impl Fn(&Tier2) -> bool) {
+    let mut rx = p.status();
+    stund::real::timeout(SOON, rx.wait_for(|s| f(&s.tier2)))
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "tier 2 never {what} within {SOON:?}: {:?}",
+                p.status().borrow().tier2
+            )
+        })
         .unwrap();
 }
 
@@ -1066,8 +1082,8 @@ fn a_power_event_ends_the_battery_hold_with_no_clock() {
                 "on battery, the local source embedded"
             );
             power(b, sys.path(), true);
-            p.host_changed().await;
-            until(&p, "done", |t| *t == Tier2::Idle).await;
+            p.host_changed();
+            until_soon(&p, "done after the power event", |t| *t == Tier2::Idle).await;
             assert!(!local.texts().is_empty());
         })
     })
@@ -1106,8 +1122,8 @@ fn freed_space_ends_the_disk_floor_hold_with_no_clock() {
             })
             .await;
             machine(b, sys.path(), 0.5, 4, 3 * GB, 10 * GB);
-            p.space_freed().await;
-            until(&p, "done", |t| *t == Tier2::Idle).await;
+            p.space_freed();
+            until_soon(&p, "done after the space was freed", |t| *t == Tier2::Idle).await;
             assert!(!local.texts().is_empty());
         })
     })
