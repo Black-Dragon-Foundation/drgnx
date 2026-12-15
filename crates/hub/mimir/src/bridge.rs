@@ -1589,6 +1589,63 @@ mod tests {
         });
     }
 
+    /// The hub's prelude (an outside bridge's `hello` and `mcp/attach`) answers late: a dial is under way when
+    /// `BridgeOpts::wait` passes. The call goes on waiting for that dial, and the hub answers it (the dial's own end is
+    /// bounded by the connector: `kvedja::bridge::PRELUDE`). It is not told "restarting; retry" while the hub is
+    /// about to answer.
+    #[test]
+    fn a_call_waits_past_the_wait_for_a_dial_that_is_under_way() {
+        in_clock(async |clock| {
+            let fake = Fake::new();
+            fake.greeting_known();
+            fake.set_hold(true);
+            let opts = BridgeOpts::default();
+            let mut a = start(&clock, &fake, opts);
+            a.handshake().await;
+            a.send(call(1, "echo")).await;
+            idle().await;
+            // the wait is over; the hub has not finished its prelude
+            clock.advance(opts.wait + Duration::from_secs(1));
+            idle().await;
+            fake.set_hold(false);
+            let answer = a.recv().await;
+            assert_eq!(answer["id"], 1, "{answer}");
+            assert_eq!(
+                answer["result"]["content"][0]["text"], "ok",
+                "the call was answered before the hub's prelude ended: {answer}"
+            );
+            assert_eq!(fake.echoes(), 1);
+        });
+    }
+
+    /// The same wait, and the dial that is under way fails: the call is then told "restarting; retry" (the wait is
+    /// the bound; a dial that ends is the event that lets the bridge answer).
+    #[test]
+    fn a_call_is_told_restarting_when_the_dial_under_way_fails_past_the_wait() {
+        in_clock(async |clock| {
+            let fake = Fake::new();
+            fake.greeting_known();
+            fake.set_hold(true);
+            fake.set_up(false);
+            let opts = BridgeOpts::default();
+            let mut a = start(&clock, &fake, opts);
+            a.handshake().await;
+            a.send(call(1, "echo")).await;
+            idle().await;
+            clock.advance(opts.wait + Duration::from_secs(1));
+            idle().await;
+            fake.set_hold(false);
+            assert_eq!(
+                a.recv().await,
+                json!({"jsonrpc": "2.0", "id": 1, "result": {
+                    "content": [{"type": "text", "text": RESTARTING}],
+                    "isError": true,
+                }})
+            );
+            assert_eq!(fake.echoes(), 0);
+        });
+    }
+
     #[test]
     fn tools_list_from_the_cache_while_away() {
         in_clock(async |clock| {
