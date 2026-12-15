@@ -1,6 +1,7 @@
 //! draugr: how Ratatoskr starts and ends processes (docs/develop/hub.md, "Processes").
 //!
 //! - [`env`]: a child's environment, built from an allowlist; nothing else of the hub's environment reaches it.
+//! - [`exit`]: the end of a process as an event (a pidfd, a kqueue), for whoever must wake when a process ends.
 //! - [`spawn`]: every child in its own process group, SIGPIPE at its default, stderr kept as a bounded tail, one exit;
 //!   descriptors passed at fixed numbers and nothing else inherited; sandboxes forked from one pinned thread.
 //! - [`starttime`]: a process's start time and the boot it belongs to, so a recorded pid is never confused with a
@@ -13,6 +14,7 @@
 
 pub mod cores;
 pub mod env;
+pub mod exit;
 pub mod git;
 pub mod groups;
 pub mod places;
