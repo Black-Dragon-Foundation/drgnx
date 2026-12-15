@@ -1112,8 +1112,20 @@ fn conformance_bin_compiles_what_build_compiles() {
         "conformance-bin does not run `{}` as build does: {have:?}",
         want.join(" ")
     );
-    let env = |name: &str| format!("{:?}", p.resolve(name).unwrap().get("env"));
-    assert_eq!(env("build"), env("conformance-bin"), "the same environment");
+    // the variables that change a compile (the cargo home and the offline flag are where the crates are read from, not
+    // what rustc is given: the artifact sets them in its script)
+    let env = |name: &str, var: &str| {
+        let r = p.resolve(name).unwrap();
+        format!("{:?}", r.get("env").and_then(|e| e.get(var)))
+    };
+    for var in [
+        "CARGO_INCREMENTAL",
+        "CARGO_PROFILE_DEV_DEBUG",
+        "GHOSTTY_VT_TARBALLS",
+    ] {
+        assert_ne!(env("build", var), "None", "build sets {var}");
+        assert_eq!(env("build", var), env("conformance-bin", var), "{var}");
+    }
     for name in ["build", "conformance-bin"] {
         let caches = &p.entry(name).unwrap().caches;
         assert!(
