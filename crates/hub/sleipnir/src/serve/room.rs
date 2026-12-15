@@ -75,9 +75,9 @@ impl Out {
         self.core.refused(job, need_mib, free_mib)
     }
 
-    /// JOB is admitted: it is no refused job any more.
-    pub(super) fn admitted(&mut self, job: &str) {
-        self.core.admitted(job);
+    /// JOB is admitted, or the hub withdrew it: it is no refused job any more. Whether a wait row went.
+    pub(super) fn admitted(&mut self, job: &str) -> bool {
+        self.core.admitted(job)
     }
 }
 

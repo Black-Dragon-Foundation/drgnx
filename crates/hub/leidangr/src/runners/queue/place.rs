@@ -178,6 +178,8 @@ impl Queue {
                 queued.push(Self::forseti_job(&j));
             }
         }
+        // a runner's wait row for a job that is no longer queued for it goes now: the hub's word is the event
+        self.withdraw_waits(st, &queued);
         // a consumer lifts what it needs, queued or running: eviction reads a running job's priority (each look at
         // the jobs here lifts it, [`Core::local_running`])
         let all: Vec<Job> = st
@@ -483,6 +485,47 @@ impl Queue {
         let m: Vec<(&forseti::MachineState, forseti::Budget)> =
             machines.iter().map(|(m, b)| (m, *b)).collect();
         forseti::reservation(&needs, eff, &m, &ends).filter(|r| r.at > now)
+    }
+
+    /// The wait rows (a job a runner refused for room, in its last `room`) of jobs that are not queued for that runner now:
+    /// stopped, ended, running elsewhere, or pinned to another machine (a move). The runner is told with a `cancel` of the job
+    /// (no attempt of it is there, so it withdraws the refusal and its timer ends), and the row leaves the hub's view of
+    /// the room at once, so no later pass tells it again; the runner's next `room` is the truth. One owner of a wait row:
+    /// the runner, and it drops the row at the hub's word.
+    fn withdraw_waits(&self, st: &mut Core, queued: &[Job]) {
+        let mut dead: Vec<(String, String)> = vec![];
+        for (name, r) in &st.runners {
+            let Some(room) = &r.room else { continue };
+            for w in &room.waits {
+                let live = queued
+                    .iter()
+                    .find(|j| j.id.0 == w.job)
+                    .zip(st.job(&w.job))
+                    .is_some_and(|(job, q)| {
+                        let (_, off) = self.candidates(st, job, &q, None);
+                        !off.iter()
+                            .any(|f| f.machine == *name && matches!(f.class, Class::Never))
+                    });
+                if !live {
+                    dead.push((name.clone(), w.job.clone()));
+                }
+            }
+        }
+        for (name, job) in dead {
+            let Some(r) = st.runners.get_mut(&name) else {
+                continue;
+            };
+            if let Some(room) = r.room.as_mut() {
+                room.waits.retain(|w| w.job != job);
+            }
+            r.session.send(Frame::Cancel {
+                r: JobRef {
+                    job,
+                    attempt: 0,
+                    nonce: Nonce([0; 16]),
+                },
+            });
+        }
     }
 
     /// Why a runner with ROOM (its last `room`, none until it has told one) may not be offered JOB, which needs at least MIN_MIB

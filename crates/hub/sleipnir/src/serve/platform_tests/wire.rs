@@ -252,6 +252,90 @@ fn a_runner_that_refused_a_job_for_room_reads_the_machine_again_with_nothing_sta
     .unwrap();
 }
 
+/// [D] (the one-owner rule: a wait row must not outlive its job) The hub stops a job that this runner refused for room (it
+/// is stopped, ended, or placed on another machine) and tells the runner with a `cancel` of that job, though no attempt
+/// of it is here. The runner drops the wait row in that same step, says the room at its next read (the read is due at
+/// once), and has no wait and no `READY_EVERY` timer after it. `stund::Manual` clock; no real wait.
+#[test]
+fn the_hubs_cancel_of_a_refused_job_ends_its_wait_and_the_timer() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let runtime = d.path().join("run");
+        eitri::fs::create_dir_all(b, &runtime).unwrap();
+        let fake = Fake::new(runtime);
+        let avail = fake.avail_mib.clone();
+        saman::lock(&fake.calls).psi_trigger = true;
+        *saman::lock(&avail) = 8_000;
+        let out = Out::default();
+        let cfg = Config {
+            root: d.path().join("root"),
+            prefix: "t".into(),
+            hub_id: "hubA".into(),
+            profile: Profile::Dedicated,
+            name: "fake".into(),
+            watchdog: None,
+            allow: Default::default(),
+            reserve_mib: None,
+            io_pct: None,
+            island: None,
+            features: vec![],
+            exe: None,
+            scheduler: None,
+            light: false,
+        };
+        let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.handle(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        );
+        assert!(s.ready(b) == Next::Go);
+        let mut spec = crate::serve::tests_spec();
+        spec.mem_mib.min = 20_000;
+        spec.mem_mib.max = 20_000;
+        s.handle(
+            b,
+            Frame::Offer {
+                r: jr(),
+                spec: Box::new(spec),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                grant_hint: None,
+                sizing: None,
+            },
+        );
+        assert!(s.ready(b) == Next::Go);
+        out.take();
+        assert!(
+            s.next_wait() <= super::super::READY_EVERY,
+            "the refused job waits: {:?}",
+            s.next_wait()
+        );
+        // the hub stopped the job: its message is the event
+        s.handle(b, Frame::Cancel { r: jr() });
+        assert_eq!(s.next_wait(), Duration::ZERO, "the read of the room is due");
+        assert!(s.tick(b) == Next::Go);
+        let sent = out.take();
+        let waits = sent.iter().find_map(|f| match f {
+            Frame::Room { waits, .. } => Some(waits.clone()),
+            _ => None,
+        });
+        assert_eq!(waits, Some(vec![]), "the room says no wait: {sent:?}");
+        assert!(
+            s.next_wait() > super::super::READY_EVERY,
+            "no wait, no timer: {:?}",
+            s.next_wait()
+        );
+    })
+    .unwrap();
+}
+
 /// [D] (hub isolation, item 25; proof run 10j2: one job at its limit stopped the ladder's admissions, every offer was
 /// refused many times a second and the health canary with them) An offer refused for the ladder's stop says so with its
 /// typed reason, so the hub holds it off the runner; the hub's health canary is never refused for it; and the room says

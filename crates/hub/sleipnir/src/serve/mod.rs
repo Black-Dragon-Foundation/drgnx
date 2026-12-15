@@ -1938,6 +1938,11 @@ impl<W: Write + 'static> Serve<W> {
     /// to cancel.
     fn cancel(&mut self, r: &JobRef) -> Next {
         let Some(l) = self.find(r) else {
+            // no attempt here: the hub withdraws a job this runner refused (it was stopped, ended or placed elsewhere), so
+            // its wait row goes with the hub's word, and the room that says so is read at once; the wait's timer ends
+            if self.room.admitted(&r.job) {
+                self.ready_due = true;
+            }
             return Next::Go;
         };
         if l.ended() {
