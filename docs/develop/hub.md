@@ -523,7 +523,7 @@ blocking call is `clock::blocking`, a real wait a test's barrier sees. The block
 `clock::real_now()`.
 
 **`serve --test-clock`** installs a virtual clock before any task starts. It stands still, whatever real time passes,
-until a client sends **`__test_advance {"ms": N}`**, answered with `{"now_ms", "woken", "busy", "unnamed"}`; a hub on
+until a client sends **`__test_advance {"ms": N}`**, answered with `{"now_ms", "woken", "origins", "busy", "unnamed"}`; a hub on
 the real clock refuses it (`not-allowed`, "the hub runs on the real clock"). tokio's own clock is never paused: the
 runtime stays multi-thread, and a paused tokio clock jumps ahead whenever the runtime is idle.
 
@@ -542,6 +542,12 @@ new thread and never be a worker again, so it leaves the count first (`saman::wa
 every task spawned since has run once, so a timer it started is in the queue. It then answers:
 
 - `woken`: the sleepers it woke.
+- `origins`: the origin of each task it woke, once each, sorted. The idle-minute test (`tests/idle_minute.rs`) reads it:
+  a hub with no client work lives one virtual minute, and every origin that wakes is in one of two tables there. `ALLOWED`
+  holds a timer that no event can replace, with its class (`deadline`, `user-schedule`, `peer-may-vanish`) and why. `DEBT`
+  holds a tick that an event can replace and that a plan still owns; an entry that no longer wakes fails the test, so the
+  list only shrinks. The minute also sends no frame and writes no file (the log excepted). A process the hub spawns in that
+  minute is not seen by the test: the scanner's `no-poll` and `blocking-without-token` rules cover that side.
 - `busy`: the origins of tasks still running after 5 s of real time: still polled, or woken again and again. The
   advance names them and goes on, never hangs.
 - `unnamed`: woken sleepers in a task not started by `clock::spawn`. The advance cannot wait for those, so a test

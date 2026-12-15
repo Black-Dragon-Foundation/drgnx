@@ -40,6 +40,7 @@ async fn write_loop(mut w: OwnedWriteHalf, out: Arc<Outbox>) -> Option<OwnedWrit
         let mut rest = line.as_bytes();
         while !rest.is_empty() {
             let step = tokio::select! {
+                // timer: peer-may-vanish — a client that stops reading sends no notice; a write with no progress is stuck
                 r = clock::timeout(STUCK_AFTER, w.write(rest)) => r,
                 () = out.closed() => return None,
             };
@@ -492,7 +493,7 @@ mod owner_gone {
 }
 
 /// `__test_advance {ms}` (test-hooks): the virtual clock moved by MS ([`clock::advance`]); answered with
-/// `{now_ms, woken, busy, unnamed}`, or refused when the hub runs on the real clock (no `serve --test-clock`).
+/// `{now_ms, woken, origins, busy, unnamed}`, or refused when the hub runs on the real clock (no `serve --test-clock`).
 #[cfg(feature = "test-hooks")]
 mod advance {
     use super::Outbox;
@@ -530,7 +531,7 @@ mod advance {
             req.id.map(|id| {
                 serde_json::to_string(&Answer {
                     id,
-                    result: json!({"now_ms": a.now_ms, "woken": a.woken, "busy": a.busy, "unnamed": a.unnamed}),
+                    result: json!({"now_ms": a.now_ms, "woken": a.woken, "origins": a.origins, "busy": a.busy, "unnamed": a.unnamed}),
                     ignored: vec![],
                 })
             })

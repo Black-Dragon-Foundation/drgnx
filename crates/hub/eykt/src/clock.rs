@@ -407,6 +407,8 @@ where
 pub struct Advanced {
     pub now_ms: u64,
     pub woken: u32,
+    /// The origins of the tasks the advance woke, each once, sorted.
+    pub origins: Vec<String>,
     pub busy: Vec<String>,
     pub unnamed: u32,
 }
@@ -990,6 +992,7 @@ mod virt {
             let _running = Advancing(self);
             let mut out = Advanced::default();
             let mut busy = BTreeSet::new();
+            let mut origins = BTreeSet::new();
             self.settle(None, &mut busy).await;
             // the target is read each round: an advance that came meanwhile has moved it
             while let Some(task) = {
@@ -997,8 +1000,11 @@ mod virt {
                 self.fire_next(target)
             } {
                 out.woken += 1;
-                if task.is_none() {
-                    out.unnamed += 1;
+                match &task {
+                    Some(t) => {
+                        origins.insert(t.origin.as_str().to_string());
+                    }
+                    None => out.unnamed += 1,
                 }
                 self.settle(task, &mut busy).await;
             }
@@ -1009,6 +1015,7 @@ mod virt {
             };
             out.now_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
             out.busy = busy.into_iter().collect();
+            out.origins = origins.into_iter().collect();
             out
         }
 
