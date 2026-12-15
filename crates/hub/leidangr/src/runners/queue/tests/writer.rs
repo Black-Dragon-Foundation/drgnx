@@ -92,9 +92,7 @@ fn an_effect_made_in_a_turn_waits_for_that_turns_batch() {
             q.submit_on_owner(job("xa", Priority::P4, 100), 100);
             let hold = q.pause_writer(b2);
             let acked = q.writer_acked();
-            q.tell_owner(|b, q, st| {
-                st.handle(b, q, Msg::Tick, 100);
-            });
+            q.tick_soon();
             // a read after the tick: the owner has taken the tick before it answers
             q.job_on_owner("xa");
             assert!(q.writer_seq() > acked, "the tick's batch was sent");
@@ -152,9 +150,7 @@ fn a_crash_between_queue_and_ack_sends_no_frame_and_stores_the_old_state() {
             let (q, mut heard, _answer) = one_runner(b2, dir.path());
             q.submit_on_owner(job("xa", Priority::P4, 100), 100);
             let hold = q.pause_writer(b2);
-            q.tell_owner(|b, q, st| {
-                st.handle(b, q, Msg::Tick, 100);
-            });
+            q.tick_soon();
             q.job_on_owner("xa");
             assert!(q.writer_seq() > q.writer_acked(), "the decision is queued");
             // the process ends here: the held batch is never committed, and the writer ends with it
@@ -344,9 +340,7 @@ fn a_job_is_starting_until_its_offer_is_out() {
             q.submit_on_owner(job("xo", Priority::P4, T0), T0);
             q.settle(b2);
             let hold = q.pause_writer(b2);
-            q.tell_owner(|b, q, st| {
-                st.handle(b, q, Msg::Tick, T0);
-            });
+            q.tick_soon();
             let phase = q.job_on_owner("xo").expect("the job").phase;
             assert!(
                 matches!(&phase, Phase::Starting { site: jb::Site::Runner(r), attempt: 1, unit, .. }
@@ -447,17 +441,11 @@ fn a_store_behind_holds_new_starts_with_its_reason() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(b2, dir.path(), None, false);
         let hold = q.pause_writer(b2);
-        entered(&q, "xs");
+        // a write waits for the held writer; once it is older than the bound the store is behind, and the owner's own pass
+        // at the next job decides no start for it
+        entered(&q, "x0");
         clock.advance(jb::WRITER_AGE_MAX + std::time::Duration::from_secs(1));
-        // the tick writes the wait: an answer would wait for the held writer, so the tick tells what it started
-        let (tx, rx) = std::sync::mpsc::channel();
-        q.tell_owner(move |b, q, st| {
-            let t = st.handle(b, q, Msg::Tick, T0);
-            saman::delivered(tx.send(t.starts), "the tick's starts");
-        });
-        let starts =
-            saman::recv_timeout(b2, &rx, std::time::Duration::from_secs(10)).expect("the tick ran");
-        assert!(starts.is_empty(), "no start while the store is behind");
+        entered(&q, "xs");
         let phase = q.job_on_owner("xs").expect("the job").phase;
         assert!(
             matches!(&phase, Phase::Ready { why: jb::Why::Machines(each), .. }
@@ -466,8 +454,8 @@ fn a_store_behind_holds_new_starts_with_its_reason() {
         );
         hold.release();
         q.settle(b2);
-        let t = q.hand(|b, q, st| st.handle(b, q, Msg::Tick, T0));
-        assert_eq!(t.starts, vec!["xs".to_string()], "placed once it caught up");
+        let t = q.tick(T0);
+        assert!(t.starts.contains(&"xs".to_string()), "placed once it caught up: {:?}", t.starts);
     })
 }).unwrap();
 }

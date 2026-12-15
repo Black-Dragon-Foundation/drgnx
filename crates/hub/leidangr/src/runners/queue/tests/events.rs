@@ -5,7 +5,7 @@
 use super::*;
 use forseti::resv::{RoomView, Version};
 
-/// When the retention is next due on a queue whose store was never pruned: a day from the epoch (the test clock is near it).
+/// When the retention is next due on a queue whose store was never pruned: a day from the epoch (the test clock starts there).
 const RETENTION: u64 = 24 * 3600;
 
 /// A runner `r1` with its bundle proven, its hello and its first `ready` taken, and the pass that they asked for made.
@@ -18,6 +18,12 @@ fn settled(b: &saman::Blocking, dir: &std::path::Path, busy: bool) -> TestQueue 
         q.batch_end(100).is_some(),
         "the hello and the first ready ask for a pass"
     );
+    // the health check that the hello asked for passed: nothing runs and none is due
+    q.core(|st| {
+        let r = st.runners.get_mut("r1").unwrap();
+        r.check = None;
+        r.next_check = 0;
+    });
     q
 }
 
@@ -193,11 +199,9 @@ fn a_pass_copies_no_job_body() {
             q.submit_on_owner(job("x1", Priority::P3, 64), 101);
             q.submit_on_owner(job("x2", Priority::P3, 99_000_000), 101);
             q.batch_end(101);
-            let copies = q.hand(|b, q, st| {
-                let before = st.store.copies();
-                st.handle(b, q, Msg::Tick, 102);
-                st.store.copies() - before
-            });
+            let before = q.core(|st| st.store.copies());
+            q.tick(102);
+            let copies = q.core(|st| st.store.copies()) - before;
             assert_eq!(copies, 0, "a pass over two queued jobs copied bodies");
         })
     })

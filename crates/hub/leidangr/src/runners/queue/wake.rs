@@ -136,14 +136,11 @@ pub(super) enum Deadline {
 const WALL_GRID_S: u64 = 5;
 
 impl Core {
-    /// The end of a batch: the pass that the batch's messages asked for, none when they asked for none.
-    pub(super) fn end_batch(&mut self, b: &saman::Blocking, q: &Queue, now: u64) -> Option<Ticked> {
-        self.wake.any().then(|| self.pass(b, q, now))
-    }
-
     /// The pass that the messages so far asked for, at NOW: the clock half always, the placement when it was asked for
     /// or when the clock half changed what it reads.
     pub(super) fn pass(&mut self, b: &saman::Blocking, q: &Queue, now: u64) -> Ticked {
+        #[cfg(any(test, feature = "test-support"))]
+        q.passes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let asked = std::mem::take(&mut self.wake);
         let t = q.tick_in(b, self, now, asked.place);
         q.graph_in(self, now);

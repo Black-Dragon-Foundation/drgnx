@@ -1160,6 +1160,16 @@ pub struct Queue {
     mail: saman::owner::Mailbox<Msg>,
     /// What each batch gives the job layer, until its task takes the receiver ([`Queue::take_out`]).
     out_rx: Mutex<Option<mpsc::UnboundedReceiver<Out>>>,
+    /// How many passes the owner made (a test reads it to say that a batch asked for none, [`Queue::batch_end`]).
+    #[cfg(any(test, feature = "test-support"))]
+    passes: std::sync::atomic::AtomicU64,
+    /// The pass count at the last look of [`Queue::batch_end`].
+    #[cfg(any(test, feature = "test-support"))]
+    passes_seen: std::sync::atomic::AtomicU64,
+    /// The virtual clock of a hand-fed queue (the owner and its threads read it): the test helpers move it to the `now` they
+    /// are given, so the owner and the test share one clock. None where the test installed its own.
+    #[cfg(any(test, feature = "test-support"))]
+    test_clock: Mutex<Option<stund::Manual>>,
     /// A `Tick` is in the mailbox: another is not sent ([`Queue::tick_soon`]).
     tick_pending: std::sync::atomic::AtomicBool,
     /// How many messages the owner holds until its restore has run.
@@ -1527,14 +1537,31 @@ impl Queue {
         b2: &saman::Blocking,
         cfg: QueueCfg,
     ) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
-        // the open thread reads the clock its caller reads (a test's virtual one), and the owner, writer and file threads
-        // it starts read it too: `saman::spawn_thread` carries it
+        // a test with no clock of its own gets one that starts at the epoch (the real clock reads after 2001): the owner,
+        // writer and file threads read it as this thread does, and the helpers move it to the `now` a test gives them
+        thread_local! {
+            static OURS: std::cell::RefCell<Option<stund::Manual>> = const { std::cell::RefCell::new(None) };
+        }
+        let manual = OURS.with(|o| o.borrow().clone()).or_else(|| {
+            (crate::clock::wall_secs() > 1.0e9).then(|| {
+                let m = stund::Manual::with_wall(std::time::UNIX_EPOCH);
+                // kept on this thread for the test's life: a test runs on a thread of its own
+                std::mem::forget(m.on_this_thread());
+                OURS.with(|o| *o.borrow_mut() = Some(m.clone()));
+                m
+            })
+        });
+        // the open thread reads the clock its caller reads, and the owner, writer and file threads it starts read it too:
+        // `saman::spawn_thread` carries it
         let opened = saman::spawn_thread("runners-queue-for-test", move |b| Queue::open(b, cfg))
             .and_then(|t| {
                 saman::join(b2, t).map_err(|_| villa::Error::internal("the queue's open panicked"))
             });
         match opened {
-            Ok(Ok((owner, rx))) => (TestQueue::of(owner), rx),
+            Ok(Ok((owner, rx))) => {
+                *saman::lock(&owner.share().test_clock) = manual;
+                (TestQueue::of(owner), rx)
+            }
             Ok(Err(e)) | Err(e) => panic!("runners: the queue did not open: {}", e.message()),
         }
     }
@@ -1616,6 +1643,12 @@ impl Queue {
                 villa::Error::unavailable(format!("the queue's file thread: {}", e.message()))
             })?,
             out_rx: Mutex::new(Some(out_rx)),
+            #[cfg(any(test, feature = "test-support"))]
+            passes: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            passes_seen: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            test_clock: Mutex::default(),
             tick_pending: Default::default(),
             held: Default::default(),
             generation: std::sync::atomic::AtomicU64::new(1),
@@ -1762,7 +1795,7 @@ impl Queue {
         // the keyed attempts on runners with no redactor yet: once every key of theirs is held, their logs are taken
         // in again
         let mut attach = vec![];
-        for j in st.store.live() {
+        for j in st.store.live_arcs() {
             let Some(runner) = j.phase.runner() else {
                 continue;
             };
@@ -2420,12 +2453,12 @@ impl Queue {
         let (ours, others) = (r.ours_mib, r.others_mib);
         let frozen = st
             .store
-            .live()
+            .live_arcs()
             .into_iter()
             .filter(
                 |j| matches!(&j.phase, Phase::Frozen { site: Site::Runner(r), .. } if r == name),
             )
-            .map(|j| j.id)
+            .map(|j| j.id.clone())
             .collect();
         Some((ours, others, frozen))
     }

@@ -11,6 +11,10 @@
 //! only shrinks as the plans fix their ticks. A wake that is in neither table fails. [`WRITES`] is the same for a file that
 //! changes in the minute: each entry names its owner plan, and one that no longer changes fails.
 //!
+//! The test runs twice: with no runner, and with the hub's own runner up (its bundle copied beside the binary, its health
+//! check passed). The second run has [`DEBT_RUNNER`] and [`WRITES_RUNNER`]: what the runner's own timers wake and write
+//! (the plan's batch 8). The hub's queue wakes on no tick there: the one deadline it waits for is the day's retention.
+//!
 //! Not seen from here: a process the hub spawns inside the minute. A spawn leaves no mark that a test outside the hub can
 //! read, so the spawn side of the rule is the scanner's (`no-poll` and `blocking-without-token`); the gap is accepted.
 #![cfg(feature = "test-hooks")]
@@ -108,6 +112,19 @@ const WRITES: &[(&str, &str)] = &[(
     "d/work.db-wal",
     "2026-12-15-timer-rule.md, batch 2: a store thread's checkpoint ends its write-ahead log in the minute; which wake writes is not named yet",
 )];
+
+/// A file that changes in the idle minute of a hub WITH a local runner: what the runner writes by itself (its register of
+/// the disk, a line of its guard on the hub's stderr). The runner's own ticks and writes are the plan's batch 8.
+const WRITES_RUNNER: &[(&str, &str)] = &[
+    (
+        "s/drgnx/hub/runner/register.json",
+        "2026-12-15-runners-repair.md batch 8: the runner writes its register on its own 2 s and 10 s timers; it writes it when a number changes (an event)",
+    ),
+    (
+        "hub-1.err",
+        "2026-12-15-runners-repair.md batch 8: the runner's guard says on stderr that it keeps the hub's pins until it hears again, at its own timer; it says it once, when the state changes",
+    ),
+];
 
 /// What is wrong with the origins that woke: an origin in no table, a `DEBT` entry that did not wake, or an entry with
 /// no owner plan or an unknown class.
@@ -299,12 +316,18 @@ fn idle_minute(runner: bool) {
         let mut after = BTreeMap::new();
         files(b, &base, &log, &mut after, &base);
         let wrote = changed(&before, &after);
-        let named: Vec<String> = WRITES.iter().map(|(p, _)| (*p).to_string()).collect();
+        let writes: Vec<(&str, &str)> = if runner {
+            WRITES.iter().chain(WRITES_RUNNER).copied().collect()
+        } else {
+            WRITES.to_vec()
+        };
+        let mut named: Vec<String> = writes.iter().map(|(p, _)| (*p).to_string()).collect();
+        named.sort();
         assert_eq!(
             wrote, named,
             "the files that changed in an idle minute, and the files WRITES names"
         );
-        for (p, owner) in WRITES {
+        for (p, owner) in &writes {
             assert!(owner.contains(".md"), "{p}: no owner plan file");
         }
         hub.end(b);

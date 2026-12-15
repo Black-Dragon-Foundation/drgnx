@@ -280,22 +280,18 @@ fn r1_lost() -> LinkEvent {
     }
 }
 
-// [D] pure (a runner's link fed by hand): a queue that was never restored refuses a link event that files work whose
-// answer the owner would hold until the restore: at once, with the reason, never a job that waits for ever
+// [D] pure (a runner's link fed by hand): a queue that was never restored holds a link event until its restore, as the
+// hub's owner does: the event changes nothing before it, and nothing waits for ever on it (the settle is answered)
 #[test]
-fn a_link_event_before_the_restore_that_files_work_is_refused() {
+fn a_link_event_before_the_restore_is_held_by_the_owner() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx, _clock) = a_rows_job_on_r1(b, dir.path(), false).await;
-            let e = q
-                .try_on_link(r1_lost(), 110)
-                .expect_err("refused before the restore");
-            assert!(
-                e.message().contains("the queue is not restored"),
-                "{}",
-                e.message()
-            );
+            let before = q.core(|st| format!("{:?}", st.runners.get("r1").map(|r| &r.state)));
+            assert!(q.on_link(r1_lost(), 110).is_empty(), "nothing came out");
+            let after = q.core(|st| format!("{:?}", st.runners.get("r1").map(|r| &r.state)));
+            assert_eq!(before, after, "the link's loss is held until the restore");
         })
     })
     .unwrap();

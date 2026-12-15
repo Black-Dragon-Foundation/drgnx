@@ -13,6 +13,11 @@ pub(super) enum Msg {
     /// A pass and a placement are asked for (a job ended, a test, the job layer): graces that ended, every queued job
     /// placed or told why it waits ([`Queue::tick_in`]).
     Tick,
+    /// The test's ask to settle ([`Queue::settle_owner`]): it is answered when the owner has ended its batch (its pass made, its
+    /// output sent), so a test that fed events reads what the one driver made of them. Answered before a restore, as a
+    /// setup is.
+    #[cfg(any(test, feature = "test-support"))]
+    Settle(tokio::sync::oneshot::Sender<()>),
     /// The clock reached the deadline the owner published ([`Queue::next_due_in`]): the pass, and the placement.
     Due,
     /// The use of the jobs that run here is read (the interval of [`super::wake::SAMPLE`], while one runs): the machine's
@@ -157,9 +162,6 @@ pub(crate) struct Core {
     /// The restart story has run (a restore). Until it has, the owner runs only setups and the writer's acks, and holds
     /// every other message. Its one writer is the owner's loop ([`super::owner`]); a rebuild starts unrestored.
     pub(super) restored: bool,
-    /// A turn before the restore filed work whose answer ([`Msg::FileDone`]) the owner would hold until a restore that a
-    /// hand-fed queue never has: the test door refuses that turn ([`Queue::on_link`]).
-    pub(super) answer_held: bool,
     /// What the messages of this batch asked of the owner at its end ([`super::wake`]). Its one writer is the owner's
     /// thread; a pass clears it. A new or rebuilt state asks for one pass.
     pub(super) wake: Wake,
@@ -203,6 +205,8 @@ impl Core {
             | Msg::Acked
             | Msg::FileDone { .. }
             | Msg::Stop => Effects::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            Msg::Settle(_) => Effects::default(),
         }
     }
 
@@ -271,7 +275,6 @@ impl Core {
             inputs: Default::default(),
             routes: Default::default(),
             restored: false,
-            answer_held: false,
             wake: Wake::BOTH,
             behind_hold: false,
         }

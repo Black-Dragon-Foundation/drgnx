@@ -136,6 +136,8 @@ impl Queue {
         if !place {
             return t;
         }
+        // what the jobs here use now, from their slices: admission's budget reads it
+        self.count_local_use(b, st);
         // the jobs held for their inputs: each whose inputs are all there is placed below, in this tick
         self.review_held(b, st, now, &mut t.outcomes);
         // a job's needs before anything else (design §5.2 item 2): the store holds a job whose need hasn't ended, and

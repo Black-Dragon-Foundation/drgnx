@@ -138,7 +138,7 @@ fn batches(
             // restore
             let (mut setups, mut rest): (Vec<Msg>, Vec<Msg>) = msgs
                 .drain(..)
-                .partition(|m| matches!(m, Msg::Setup(_) | Msg::Acked));
+                .partition(|m| matches!(m, Msg::Setup(_) | Msg::Acked) || m.is_settle());
             let Some(at) = rest.iter().position(|m| matches!(m, Msg::Restore { .. })) else {
                 held.append(&mut rest);
                 held_holds.append(&mut holds);
@@ -277,6 +277,8 @@ fn run(
     let mut fx = Ticked::default();
     let mut stop = false;
     let mut waiting: Vec<(String, core::SubmitReply)> = vec![];
+    #[cfg(any(test, feature = "test-support"))]
+    let mut settles: Vec<tokio::sync::oneshot::Sender<()>> = vec![];
     let mut restores = vec![];
     // what this batch spent on each kind of message, for the warning of a slow batch
     let mut spent: std::collections::BTreeMap<String, kinds::Spent> = Default::default();
@@ -330,6 +332,8 @@ fn run(
                 // the second transition is the owner's: its outcomes go out with this batch, after its ack
                 core.around(|core| fx.outcomes.append(&mut then(b, q, core)));
             }
+            #[cfg(any(test, feature = "test-support"))]
+            Msg::Settle(reply) => settles.push(reply),
             Msg::Told(checks) => {
                 for c in checks {
                     sent.remove(&c);
@@ -461,6 +465,15 @@ fn run(
             }));
         }));
     }
+    // a test's settle is answered after everything this batch made: the output goes through the same file thread, in order
+    #[cfg(any(test, feature = "test-support"))]
+    for reply in settles {
+        core.gate.push(Box::new(move |_, q, _| {
+            q.files.run(Box::new(move |_b| {
+                saman::delivered(reply.send(()), "a test's settle");
+            }));
+        }));
+    }
     // the disk register's decided rows go to the file on the store's one connection, as the batch ends
     Queue::write_disk_rows(core);
     // the restore is answered when what it decided is on the disk, and after what it gave the job layer (the same file
@@ -522,6 +535,8 @@ fn kind_of(m: &Msg) -> String {
         Msg::Submit { .. } => "submit".into(),
         Msg::Ask(_) => "ask".into(),
         Msg::Setup(_) => "setup".into(),
+        #[cfg(any(test, feature = "test-support"))]
+        Msg::Settle(_) => "settle".into(),
         Msg::FileDone { what, .. } => format!("file: {what}"),
         Msg::Told(_) => "told".into(),
         Msg::Restore { .. } => "restore".into(),
@@ -994,5 +1009,19 @@ impl Queue {
     #[cfg(test)]
     pub(super) fn owner_links(&self) -> u64 {
         self.watch.links_applied()
+    }
+}
+
+impl Msg {
+    /// Whether this is a test's settle ([`Queue::settle_owner`]): answered before a restore, as a setup is.
+    #[cfg(any(test, feature = "test-support"))]
+    fn is_settle(&self) -> bool {
+        matches!(self, Msg::Settle(_))
+    }
+
+    /// Whether this is a test's settle: none outside a test.
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn is_settle(&self) -> bool {
+        false
     }
 }
