@@ -38,6 +38,8 @@ pub struct TickGate(std::sync::Arc<GateState>);
 #[derive(Default)]
 struct GateState {
     ticks: AtomicU64,
+    /// The ticks that found the gate held and waited.
+    parked: AtomicU64,
     held: Mutex<bool>,
     freed: std::sync::Condvar,
 }
@@ -63,13 +65,16 @@ impl TickGate {
     /// How many ticks have waited at their start for [`TickGate::release`]. A tick that started before the hold is not
     /// one of them, so a test that waits for this count knows the owner is held, whichever tick it is.
     pub fn parked(&self) -> u64 {
-        self.ticks()
+        self.0.parked.load(Ordering::SeqCst)
     }
 
     /// A tick starts: counted, and held while the gate is.
     pub(super) fn enter(&self) {
         self.0.ticks.fetch_add(1, Ordering::SeqCst);
         let mut held = lock(&self.0.held);
+        if *held {
+            self.0.parked.fetch_add(1, Ordering::SeqCst);
+        }
         while *held {
             held = self
                 .0

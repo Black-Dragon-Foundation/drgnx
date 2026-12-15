@@ -21,12 +21,11 @@ fn ping_answers_during_a_long_tick() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _out) = owned(b, &rt, dir.path(), false);
         let gate = q.tick_gate();
-        let base = gate.ticks();
         gate.hold();
         // the long tick, a `Tick` message: the owner has the queue's state, and waits at its start
         q.tick_soon();
         skuld::wait_until("the tick holds the queue", 30, || {
-            (gate.ticks() == base + 1).then_some(())
+            (gate.parked() == 1).then_some(())
         });
         // more `jobs/status` calls than the runtime has workers
         let (status_tx, status_rx) = std::sync::mpsc::channel();
@@ -150,14 +149,14 @@ fn link_frames_apply_in_order_across_a_batch() {
         assert_eq!(placed(&q, t0).as_deref(), Some("r1"), "offered to r1");
         let r = current(&q, "x1");
         let gate = q.tick_gate();
-        let base = gate.ticks();
         // a first tick holds the owner, so that the three frames wait in the mailbox together
         gate.hold();
         q.tick_soon();
         assert!(
-            reached("the owner's tick holds", || gate.ticks() == base + 1),
+            reached("the owner's tick holds", || gate.parked() == 1),
             "the owner took the tick"
         );
+        let base = gate.ticks();
         let grant = forseti::Grant {
             cores: 1,
             mem_cap_mib: 256,
@@ -205,8 +204,8 @@ fn link_frames_apply_in_order_across_a_batch() {
         );
         assert_eq!(
             gate.ticks() - base,
-            2,
-            "the held tick, and one tick for the batch of three frames"
+            1,
+            "one tick for the batch of three frames after the held one"
         );
     })
     .unwrap();
@@ -285,13 +284,13 @@ fn one_tick_per_batch() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _out) = owned(b, &rt, dir.path(), false);
         let gate = q.tick_gate();
-        let base = gate.ticks();
         gate.hold();
         q.tick_soon();
         assert!(
-            reached("the owner's tick holds", || gate.ticks() == base + 1),
+            reached("the owner's tick holds", || gate.parked() == 1),
             "the owner took the tick"
         );
+        let base = gate.ticks();
         let submits: Vec<_> = (1..=3)
             .map(|n| {
                 let q = q.clone();
@@ -318,8 +317,8 @@ fn one_tick_per_batch() {
         assert_eq!(answered, 3, "every submit was answered");
         assert_eq!(
             gate.ticks() - base,
-            2,
-            "the held tick, and one tick for the batch of three submits"
+            1,
+            "one tick for the batch of three submits after the held one"
         );
     })
     .unwrap();
@@ -343,12 +342,11 @@ fn write_log_never_waits_on_the_owner() {
         assert_eq!(placed(&q, t0).as_deref(), Some("r1"), "offered to r1");
         let r = current(&q, "x1");
         let gate = q.tick_gate();
-        let base = gate.ticks();
         // the owner's tick holds the queue's state
         gate.hold();
         q.tick_soon();
         assert!(
-            reached("the owner's tick holds", || gate.ticks() == base + 1),
+            reached("the owner's tick holds", || gate.parked() == 1),
             "the owner took the tick"
         );
         // the write comes from a thread of its own, as a runner's read loop does
@@ -395,11 +393,10 @@ fn logged_and_clock_frames_coalesce_per_attempt() {
             nonce: Nonce([7; 16]),
         };
         let gate = q.tick_gate();
-        let base = gate.ticks();
         gate.hold();
         q.tick_soon();
         assert!(
-            reached("the owner's tick holds", || gate.ticks() == base + 1),
+            reached("the owner's tick holds", || gate.parked() == 1),
             "the owner took the tick"
         );
         let before = q.owner_links();
@@ -507,11 +504,10 @@ fn lost_and_bye_never_wait_for_a_permit() {
         let (q, _out) = owned(b, &rt, dir.path(), false);
         rt.block_on(async { add(&q, "r1", 600) });
         let gate = q.tick_gate();
-        let base = gate.ticks();
         gate.hold();
         q.tick_soon();
         assert!(
-            reached("the owner's tick holds", || gate.ticks() == base + 1),
+            reached("the owner's tick holds", || gate.parked() == 1),
             "the owner took the tick"
         );
         // every permit is taken by a log position that waits in the mailbox
@@ -566,11 +562,10 @@ fn a_dropped_submit_reply_launches_once() {
         let dir = tempfile::tempdir().unwrap();
         let (q, mut out) = owned(b, &rt, dir.path(), false);
         let gate = q.tick_gate();
-        let base = gate.ticks();
         gate.hold();
         q.tick_soon();
         assert!(
-            reached("the owner's tick holds", || gate.ticks() == base + 1),
+            reached("the owner's tick holds", || gate.parked() == 1),
             "the owner took the tick"
         );
         let submit = {

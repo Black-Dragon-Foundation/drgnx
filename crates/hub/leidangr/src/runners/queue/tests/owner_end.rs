@@ -63,11 +63,10 @@ fn the_owner_report_names_the_phase_and_its_age() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _out) = owned(b, &rt, dir.path(), false);
         let gate = q.tick_gate();
-        let base = gate.ticks();
         gate.hold();
         q.tick_soon();
         assert!(
-            reached("the owner's tick holds", || gate.ticks() == base + 1),
+            reached("the owner's tick holds", || gate.parked() == 1),
             "the owner took the tick"
         );
         let first = q.owner_report();
@@ -156,11 +155,10 @@ fn cancel_answers_waiting_asks() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _out) = owned(b, &rt, dir.path(), false);
         let gate = q.tick_gate();
-        let base = gate.ticks();
         gate.hold();
         q.tick_soon();
         assert!(
-            reached("the owner's tick holds", || gate.ticks() == base + 1),
+            reached("the owner's tick holds", || gate.parked() == 1),
             "the owner took the tick"
         );
         // a submit, then the stop, then three asks: all wait in the mailbox behind the held tick
@@ -292,11 +290,10 @@ fn a_queue_whose_last_handle_drops_on_its_owner_thread_frees_the_lease_before_th
         let dir = tempfile::tempdir().unwrap();
         let (q, _out) = owned(b, &rt, dir.path(), false);
         let gate = q.tick_gate();
-        let base = gate.ticks();
         gate.hold();
         q.tick_soon();
         assert!(
-            reached("the owner's tick holds", || gate.ticks() == base + 1),
+            reached("the owner's tick holds", || gate.parked() == 1),
             "the owner took the tick"
         );
         let cfg = || QueueCfg {
