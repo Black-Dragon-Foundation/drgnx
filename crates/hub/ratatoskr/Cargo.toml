@@ -6,7 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-autotests = false  # tests/main.rs is the one binary of the files that need no process of their own; the rest are [[test]]s below
+autotests = false  # tests/main.rs is the one binary of the test files; the fleet files are [[test]]s (feature `fleet`)
 
 [lib]
 name = "ratatoskr"
@@ -188,50 +188,19 @@ brokkr = { path = "../brokkr", version = "0.1.0", features = ["test-support"] }
 rcgen = { workspace = true }
 base64 = { workspace = true }  # notebook::views' tests: an output's image bytes
 
-# --- integration tests: one binary (`it`) plus the files that need a process of their own (reason on each) ---
+# --- integration tests: one binary (`it`) plus the fleet binaries above (they build only with `--features fleet`) ---
 
-# every tests/*.rs not named below, as modules of one binary: `cargo test -p ratatoskr --test it <file>::`
+# every tests/*.rs that is not a fleet file, as modules of one binary, run with nextest (a process for each test):
+# `cargo nextest run -p ratatoskr --test it -E 'test(<file>::)'`
 [[test]]
 name = "it"
 path = "tests/main.rs"
 
-# the timing rows (`#[ignore]`, `test/timing-rust.sh` runs each alone with --test-threads 1): timing, editor_timing,
-# pair_timing and work_timing are modules of one binary, apart from every other test so no load runs beside them
-[[test]]
-name = "timing"
-path = "tests/groups/timing.rs"
-
-# real browsers: a lock-serialised lane, fds dup2'd into children (the browser image, ignored)
-[[test]]
-name = "browser_real"
-
-# the real-sandbox lane (bwrap, Landlock, seccomp, a netns with relay ports; CI's VM runs the `#[ignore]`d rows by name with
-# --test-threads 1): browser_sandboxed, launch_sandboxed, sandbox_inner, sandbox_run and hrafn_parse_sandbox are modules
-# of one binary, apart from the other tests (their children are sandboxed, their fd and /proc counts want a quiet process)
-[[test]]
-name = "sandbox"
-path = "tests/groups/sandbox.rs"
-
-# the macOS lane runs it by name with --ignored and --test-threads 1 (a Mac runner's bundle in the environment)
-[[test]]
-name = "mac_runner"
-
-# the macOS lane runs it by name with --ignored (a localhost sshd); its inner mod macos would also trip clippy::module_inception as a module
-[[test]]
-name = "macos"
-
-# installs the process-wide virtual clock (clock::install_virtual) and a runtime of its own: no other row may run beside it
-[[test]]
-name = "search_index"
-
-# the local engine's rows: the process-wide virtual clock, as search_index
-[[test]]
-name = "search_engine"
-
-# fresh vectors (Hrafn H3: the dirty set at query time, embed on save, the backlog on battery): the process-wide
-# virtual clock, as search_index
-[[test]]
-name = "search_fresh"
+# There is no other integration binary besides the fleet ones above: every test link carries the whole hub, and eleven of
+# them at once were the build's memory peak (A2). The timing, sandbox, browser, macOS and search-engine files that had a
+# binary of their own are modules of `it`, run by nextest, which runs each test in a process of its own (so the process-wide
+# virtual clock, the fd and /proc counts and the timing rows' quiet are as they were): docs/develop/testing.md,
+# "ratatoskr's `it`". xtask/tests/test_targets.rs keeps the list.
 
 # the build script's output (cargo directives) goes through annall, its errors are villa's, its stamp is stund's
 [build-dependencies]

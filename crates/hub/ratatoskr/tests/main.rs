@@ -1,34 +1,52 @@
-//! The crate's integration tests, one binary (`cargo test -p ratatoskr --test it`; a file's rows are `<file>::<test>`).
-//! Each `tests/<name>.rs` is a module below, so the lib links once, not once per file. A file that needs a
-//! process of its own is a `[[test]]` of its own in Cargo.toml, with the reason there, and is named in `APART`; the
-//! timing, sandbox and fleet files are modules of three more binaries (`tests/groups/<name>.rs`), also in `APART`.
+//! The crate's integration tests, one binary (`cargo nextest run -p ratatoskr --test it`; a file's rows are
+//! `<file>::<test>`). Each `tests/<name>.rs` is a module below, so the lib links once, not once per file (eleven links of
+//! the whole hub at once were the test build's memory peak, A2). Run it with nextest only: each test is a process of its
+//! own there, which is what the files that had a binary of their own need (the process-wide virtual clock of the
+//! `search_*` files, the fd and /proc counts of the sandbox files, the timing rows' quiet; docs/develop/testing.md).
+//! The lanes name rows by filter: `-E 'test(timing::)' --run-ignored only`. Only the fleet files are binaries of their
+//! own (`tests/groups/fleet.rs` and three `[[test]]`s, built with `--features fleet`), also in `APART`.
 
 mod agents_hook;
 mod agents_setup;
+mod browser_real;
+mod browser_sandboxed;
 mod control;
 mod debug_lsp_command;
 mod editor_link;
+mod editor_timing;
 mod embed_serve;
+mod fresh_timing;
 mod gated;
 mod gated_exit;
+mod history_eval;
 mod hrafn_parse;
+mod hrafn_parse_sandbox;
 mod hub_reads_its_clock;
 mod idle_minute;
 mod idle_restart;
+mod launch_sandboxed;
+mod mac_runner;
+mod macos;
 mod memory_cli;
 mod memory_hook;
 mod no_old_history;
 mod packs_sync;
+mod pair_timing;
 mod proc_record;
 mod runners_orders;
 mod sandbox_check;
+mod sandbox_inner;
+mod sandbox_run;
 mod search_cache;
 mod search_download;
+mod search_engine;
 mod search_engine_pick;
 mod search_eval_sources;
 mod search_extra_gpus;
 mod search_fingerprint;
+mod search_fresh;
 mod search_history;
+mod search_index;
 mod search_manage;
 mod search_packs;
 mod search_prefer;
@@ -47,14 +65,13 @@ mod stall_file;
 mod streams_real_path;
 mod support;
 mod surface_scan;
+mod timing;
 mod update;
 mod wheel;
+mod work_timing;
 
-/// The test files that are binaries of their own (Cargo.toml says why).
+/// The test files that are binaries of their own: the fleet ones (Cargo.toml says why).
 const APART: &[&str] = &[
-    "browser_real",
-    "browser_sandboxed",
-    "editor_timing",
     "fleet_cloud",
     "fleet_drills",
     "fleet_fixtures",
@@ -64,25 +81,11 @@ const APART: &[&str] = &[
     "fleet_registry",
     "fleet_runners",
     "fleet_sync",
-    "fresh_timing",
-    "history_eval",
-    "hrafn_parse_sandbox",
-    "launch_sandboxed",
-    "mac_runner",
-    "macos",
-    "pair_timing",
-    "sandbox_inner",
-    "sandbox_run",
-    "search_engine",
-    "search_fresh",
-    "search_index",
     "term_scope",
-    "timing",
-    "work_timing",
 ];
 
 /// `autotests = false` means a file nobody lists never runs, and nothing says so: a new `tests/*.rs` must be a `mod`
-/// line above, or (process of its own) a `[[test]]` in Cargo.toml and a name in `APART`.
+/// line above, or (a fleet file) a `[[test]]` in Cargo.toml and a name in `APART`.
 #[test]
 fn every_test_file_is_a_module_here_or_a_declared_binary() {
     saman::entry(|b| {

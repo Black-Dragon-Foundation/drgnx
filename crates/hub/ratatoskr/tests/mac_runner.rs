@@ -4,8 +4,8 @@
 //! link's ssh master killed and a killed `serve`, see the watchdog kill a job past its grant with its double-forked child, and
 //! `remove` the runner leaving nothing. The macOS lane makes the account, its Remote Login and a key, names the host
 //! in `DRGNX_TEST_MAC_RUNNER` (an ssh alias for `drgnx-runner@localhost`) and the bundle's `sleipnir` in
-//! `DRGNX_TEST_MAC_BUNDLE`, and runs `cargo test --test mac_runner -- --ignored --test-threads=1`
-//! (docs/develop/ci.md, "macOS").
+//! `DRGNX_TEST_MAC_BUNDLE`, and runs `cargo nextest run -p ratatoskr --test it --run-ignored only -E 'test(mac_runner::)'`
+//! (nextest runs one test at a time in a process of its own; docs/develop/ci.md, "macOS").
 //!
 //! Every row is [C]: a real `serve` and its jobs announce their state in frames, the queue's rows say where each job
 //! is, and the row waits on that. No sleeps in the rows, no widened deadlines. The rows build on any unix (so Linux
@@ -396,7 +396,7 @@ fn root(b: &saman::Blocking, name: &str) -> String {
     root
 }
 
-mod mac_runner {
+mod rows {
     use super::*;
 
     /// [C] `runner add` of the Mac (the contract passes, the bundle is copied into its root, `serve` linked) shows it
