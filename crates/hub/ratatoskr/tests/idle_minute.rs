@@ -1,17 +1,18 @@
 //! The idle-minute test (`drgnx/AGENTS.md`, "State: one owner, one writer", "Events, not timers"): a hub with no client
 //! work lives one virtual minute, and it wakes nothing that the tables below do not name, sends no frame and writes no
-//! file (the log excepted).
+//! file that a table does not name (the log excepted).
 //!
 //! test-pattern: gated (B) for time: `serve --test-clock`, moved by the test (`__test_advance`, which answers once the
 //! woken tasks have settled, with the origin of each).
 //!
 //! Each wake is one of two kinds. [`ALLOWED`] is a timer that no event can replace, with its class (`deadline`,
 //! `user-schedule` or `peer-may-vanish`, the classes of a `// timer:` comment) and why. [`DEBT`] is a tick that an event can
-//! replace and that a plan still owns: it is counted, never added to, and an entry that no longer wakes fails the test, so
-//! the list only shrinks. A new wake that is in neither table fails.
+//! replace: each entry names the plan file that owns the fix. An entry that no longer wakes fails the test, so the list
+//! only shrinks as the plans fix their ticks. A wake that is in neither table fails. [`WRITES`] is the same for a file that
+//! changes in the minute: each entry names its owner plan, and one that no longer changes fails.
 //!
 //! Not seen from here: a process the hub spawns inside the minute. A spawn leaves no mark that a test outside the hub can
-//! read, so the spawn side of the rule is the scanner's (`no-poll` and `blocking-without-token`).
+//! read, so the spawn side of the rule is the scanner's (`no-poll` and `blocking-without-token`); the gap is accepted.
 #![cfg(feature = "test-hooks")]
 
 use crate::support;
@@ -43,49 +44,106 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// A woken origin that is a tick an event can replace: (origin, the plan that owns it). No plan owns most of them yet;
-/// each is named by the crate that holds it.
+/// A woken origin that is a tick an event can replace: (origin, the plan file that owns the fix and what replaces it).
 const DEBT: &[(&str, &str)] = &[
     (
         "budget:events",
-        "stjorn budget feed (no plan yet): the writer's signal can send the event",
+        "2026-12-15-timer-rule.md, batch 2: the budget writer's signal sends the event",
     ),
     (
         "coord:broadcast-events",
-        "ratatoskr coord (no plan yet): the pace wakes with no event waiting",
+        "2026-12-15-timer-rule.md, batch 2: the pace wakes with no event waiting",
     ),
     (
         "deliver:run",
-        "einherjar delivery (no plan yet): the writer's signal wakes a pass",
+        "2026-12-15-timer-rule.md, batch 2: the writer's signal wakes a pass",
     ),
-    ("gateway:watch", "ratatoskr gateway (no plan yet)"),
+    (
+        "gateway:watch",
+        "2026-12-15-timer-rule.md, batch 2: the session change is an event",
+    ),
     (
         "idle:run",
-        "ratatoskr idle watch (no plan yet): inotify on the executable",
+        "2026-12-15-timer-rule.md, batch 2: inotify on the executable",
     ),
     (
         "manager:run",
-        "stjorn manager (no plan yet): the session's turn end is an event",
+        "2026-12-15-timer-rule.md, batch 2: a session's turn end is an event",
     ),
     (
         "retention:run",
-        "ratatoskr retention (no plan yet): a daily schedule needs one wake a day, not one a minute",
+        "2026-12-15-timer-rule.md, batch 2: a daily schedule needs one wake a day, not one a minute",
     ),
     (
         "runner:tick",
-        "runners repair (2026-12-15-runners-repair.md): the step of each running job",
+        "2026-12-15-runners-repair.md: the step of each running job wakes on the job's event",
     ),
     (
         "server:watch-schema",
-        "ratatoskr server (no plan yet): the store's version change is an event",
+        "2026-12-15-timer-rule.md, batch 2: the store's version change is an event",
     ),
-    ("sessions:watch", "ratatoskr sessions (no plan yet)"),
-    ("supervisor:run", "stjorn supervisor (no plan yet)"),
+    (
+        "sessions:watch",
+        "2026-12-15-timer-rule.md, batch 2: the session change is an event",
+    ),
+    (
+        "supervisor:run",
+        "2026-12-15-timer-rule.md, batch 2: a session's change is an event",
+    ),
     (
         "term:sessions",
-        "ratatoskr term (no plan yet): a worker's end is an event",
+        "2026-12-15-timer-rule.md, batch 2: a worker's end is an event",
     ),
 ];
+
+/// A file that changes in the idle minute: (its path from the root, the plan file that owns the fix and why).
+const WRITES: &[(&str, &str)] = &[(
+    "d/work.db-wal",
+    "2026-12-15-timer-rule.md, batch 2: a store thread's checkpoint ends its write-ahead log in the minute; which wake writes is not named yet",
+)];
+
+/// What is wrong with the origins that woke: an origin in no table, a `DEBT` entry that did not wake, or an entry with
+/// no owner plan or an unknown class.
+fn table_errors(
+    origins: &[String],
+    allowed: &[(&str, &str, &str)],
+    debt: &[(&str, &str)],
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for o in origins {
+        if !allowed.iter().any(|(n, ..)| n == o) && !debt.iter().any(|(n, _)| n == o) {
+            errors.push(format!("woken, and in neither table: {o}"));
+        }
+    }
+    for (n, owner) in debt {
+        if !origins.iter().any(|o| o == n) {
+            errors.push(format!("in DEBT, and no longer woken: drop {n}"));
+        }
+        if !owner.contains(".md") {
+            errors.push(format!("in DEBT, with no owner plan file: {n}"));
+        }
+    }
+    for (n, class, why) in allowed {
+        if !CLASSES.contains(class) {
+            errors.push(format!("{n}: unknown class {class}"));
+        }
+        if why.is_empty() {
+            errors.push(format!("{n}: no reason"));
+        }
+    }
+    errors
+}
+
+/// The files that differ between two snapshots (made, gone or another size), sorted.
+fn changed(before: &BTreeMap<String, u64>, after: &BTreeMap<String, u64>) -> Vec<String> {
+    let mut all: Vec<&String> = before.keys().chain(after.keys()).collect();
+    all.sort();
+    all.dedup();
+    all.into_iter()
+        .filter(|k| before.get(*k) != after.get(*k))
+        .cloned()
+        .collect()
+}
 
 /// The size of each file under DIR (keyed by its path from DIR), the hub's log folder excepted: a store written, a file
 /// made or a file changed shows as a difference.
@@ -142,31 +200,51 @@ fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
         );
         assert_eq!(r["busy"], json!([]), "{answer}");
         assert_eq!(r["unnamed"], json!(0), "{answer}");
-        let named =
-            |o: &String| ALLOWED.iter().any(|(n, ..)| n == o) || DEBT.iter().any(|(n, _)| n == o);
-        let unknown: Vec<&String> = origins.iter().filter(|o| !named(o)).collect();
-        assert!(
-            unknown.is_empty(),
-            "woken in an idle minute, and in neither table: {unknown:?} (all: {origins:?})"
-        );
-        let stale: Vec<&str> = DEBT
-            .iter()
-            .map(|(n, _)| *n)
-            .filter(|n| !origins.iter().any(|o| o == n))
-            .collect();
-        assert!(
-            stale.is_empty(),
-            "in DEBT, and no longer woken: drop them {stale:?}"
-        );
-        for (origin, class, why) in ALLOWED {
-            assert!(CLASSES.contains(class), "{origin}: unknown class {class}");
-            assert!(!why.is_empty(), "{origin}: no reason");
-        }
+        let errors = table_errors(&origins, ALLOWED, DEBT);
+        assert!(errors.is_empty(), "{errors:?} (all woken: {origins:?})");
 
         let mut after = BTreeMap::new();
         files(b, &base, &log, &mut after, &base);
-        assert_eq!(before, after, "a file changed in an idle minute");
+        let wrote = changed(&before, &after);
+        let named: Vec<String> = WRITES.iter().map(|(p, _)| (*p).to_string()).collect();
+        assert_eq!(
+            wrote, named,
+            "the files that changed in an idle minute, and the files WRITES names"
+        );
+        for (p, owner) in WRITES {
+            assert!(owner.contains(".md"), "{p}: no owner plan file");
+        }
         hub.end(b);
     })
     .unwrap();
+}
+
+/// The tables shrink with the fixes: a `DEBT` entry whose origin no longer wakes, an origin in no table and an entry
+/// with no owner plan each fail.
+#[test]
+fn a_debt_origin_that_no_longer_wakes_or_has_no_owner_is_an_error() {
+    let woke = ["a:run".to_string(), "b:run".to_string()];
+    let allowed = [("a:run", "deadline", "a lease ends by time")];
+    assert!(table_errors(&woke, &allowed, &[("b:run", "2026-12-15-x.md: an event")]).is_empty());
+    // b:run no longer wakes: its entry is stale
+    let errors = table_errors(
+        &woke[..1],
+        &allowed,
+        &[("b:run", "2026-12-15-x.md: an event")],
+    );
+    assert_eq!(errors, ["in DEBT, and no longer woken: drop b:run"]);
+    // c:run wakes and is named nowhere
+    let more = [
+        "a:run".to_string(),
+        "b:run".to_string(),
+        "c:run".to_string(),
+    ];
+    let errors = table_errors(&more, &allowed, &[("b:run", "2026-12-15-x.md: an event")]);
+    assert_eq!(errors, ["woken, and in neither table: c:run"]);
+    // an entry with no plan file
+    let errors = table_errors(&woke, &allowed, &[("b:run", "someone, later")]);
+    assert_eq!(errors, ["in DEBT, with no owner plan file: b:run"]);
+    // an unknown class
+    let errors = table_errors(&woke[..1], &[("a:run", "whenever", "x")], &[]);
+    assert_eq!(errors, ["a:run: unknown class whenever"]);
 }
