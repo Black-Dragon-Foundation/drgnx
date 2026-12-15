@@ -1014,11 +1014,7 @@ fn done_of(view: &str, run: &Run, error: Option<String>, off: Vec<String>) -> Ru
 }
 
 fn invalid(path: &str, message: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.into(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
 
 /// P's search as hrafn's query, its mode and its git scope, or why it is refused. Symbol and Meaning are read-only (no

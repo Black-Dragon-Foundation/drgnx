@@ -21,11 +21,7 @@ use runstav::methods::runners::{
 use runstav::wire::{Error, ErrorCode};
 #[cfg(all(unix, not(target_os = "android")))]
 fn error(code: ErrorCode, message: impl ToString) -> Error {
-    Error {
-        code,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(code, message.to_string())
 }
 
 /// The wire's view of a registered project.
@@ -53,11 +49,7 @@ pub async fn project_add(f: &Front, _: &Caller, p: ProjectAddParams) -> Result<P
 
 /// A refused input as the wire says it: `invalid-params` at PATH, with the reason and its fix.
 fn invalid_at(e: villa::Error, path: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: e.message().to_string(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, e.message().to_string()).with_path(path)
 }
 
 /// `jobs/project-list`: every registered project.

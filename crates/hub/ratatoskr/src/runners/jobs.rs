@@ -15,11 +15,7 @@ use runstav::methods::runners::{
 use runstav::wire::{Error, ErrorCode};
 
 pub(super) fn error(code: ErrorCode, message: impl ToString) -> Error {
-    Error {
-        code,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(code, message.to_string())
 }
 
 /// The wire error for a queue ask that failed: the owner thread is gone, or never answered.
@@ -236,11 +232,11 @@ pub fn pick_peaks(
     if let Some(n) = top
         && n > PEAKS_MAX_TOP
     {
-        return Err(Error {
-            code: ErrorCode::InvalidParams,
-            message: format!("top: at most {PEAKS_MAX_TOP} lines in one answer"),
-            path: Some("top".into()),
-        });
+        return Err(Error::new(
+            ErrorCode::InvalidParams,
+            format!("top: at most {PEAKS_MAX_TOP} lines in one answer"),
+        )
+        .with_path("top"));
     }
     lines.retain(|l| over_mib.is_none_or(|o| l.peak_mib > o));
     lines.sort_by(|a, b| b.peak_mib.cmp(&a.peak_mib).then_with(|| a.job.cmp(&b.job)));

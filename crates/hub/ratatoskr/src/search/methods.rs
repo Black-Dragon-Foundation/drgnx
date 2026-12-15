@@ -221,11 +221,7 @@ impl Drop for Flight<'_> {
 }
 
 fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
-    Error {
-        code,
-        message: message.to_string(),
-        path: path.map(str::to_owned),
-    }
+    Error::new(code, message.to_string()).with_path_opt(path.map(str::to_owned))
 }
 
 fn internal(message: impl ToString) -> Error {
@@ -2663,11 +2659,11 @@ async fn symbol_at(
             .components()
             .any(|c| !matches!(c, std::path::Component::Normal(_)))
     {
-        return Err(Error {
-            code: ErrorCode::InvalidParams,
-            message: "a path relative to root, inside it".into(),
-            path: Some("file".into()),
-        });
+        return Err(Error::new(
+            ErrorCode::InvalidParams,
+            "a path relative to root, inside it",
+        )
+        .with_path("file"));
     }
     let path = Path::new(a.root.as_str()).join(rel);
     let set = set.clone();

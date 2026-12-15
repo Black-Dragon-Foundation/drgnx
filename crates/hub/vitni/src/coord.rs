@@ -265,9 +265,5 @@ pub fn fail(e: CoordError) -> Error {
             (ErrorCode::Internal, e.to_string())
         }
     };
-    Error {
-        code,
-        message,
-        path: None,
-    }
+    Error::new(code, message)
 }

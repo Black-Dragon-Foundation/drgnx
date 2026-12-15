@@ -24,11 +24,7 @@ use crate::host::Host;
 use crate::records::{memories, mirror};
 
 fn refused(message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::NotAllowed,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::NotAllowed, message.to_string())
 }
 
 /// A store error as the wire's: a refusal says its words.

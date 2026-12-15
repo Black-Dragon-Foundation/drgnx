@@ -880,8 +880,10 @@ store is disposable, and `graph/backup` (the daily copies) is the only copy.
 
 ### Errors
 
-An error is `{"id", "error": {"code", "message", "path"?}}`. Every line goes through the dispatcher
-(`dispatch::prelude`) before any method runs, in the contract's order:
+An error is `{"id", "error": {"code", "message", "path"?, "data"?}}`: one shape, as JSON-RPC 2.0's error object. `path`
+says where in the params; `data` is what a client can act on. Code builds
+it with `runstav::wire::Error::new(code, message)`, then `.with_path(..)` and `.with_data(..)`; no site fills the struct
+by hand. Every line goes through the dispatcher (`dispatch::prelude`) before any method runs, in the contract's order:
 
 | Step | Refusal | When |
 |---|---|---|

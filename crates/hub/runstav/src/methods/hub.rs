@@ -531,14 +531,14 @@ fn check_env(p: &EnvSetParams) -> Result<(), Error> {
                 .split(':')
                 .all(|d| d.starts_with('/') && !d.contains('\0'))
         {
-            return Err(Error {
-                code: ErrorCode::InvalidParams,
-                message: format!(
+            return Err(Error::new(
+                ErrorCode::InvalidParams,
+                format!(
                     "{} is a `:`-separated list of absolute directories",
                     var.name.as_str()
                 ),
-                path: Some(format!("env[{i}].value")),
-            });
+            )
+            .with_path(format!("env[{i}].value")));
         }
     }
     Ok(())

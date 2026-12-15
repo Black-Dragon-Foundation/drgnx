@@ -29,11 +29,7 @@ pub struct Hub {
 }
 
 fn err(message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, message.to_string())
 }
 
 /// The folder the notebooks' private folder is made in: XDG_RUNTIME_DIR when it is an absolute path, else FALLBACK (the user's own

@@ -27,11 +27,7 @@ use urdr::graph::entity::{self, Changes, Ent, Origin};
 use urdr::graph::schema::SENTINEL;
 
 fn refuse(msg: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::NotAllowed,
-        message: msg.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::NotAllowed, msg.to_string())
 }
 
 // ---- who may reach what -----------------------------------------------------------------------------------------

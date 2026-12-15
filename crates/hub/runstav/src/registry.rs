@@ -123,17 +123,12 @@ pub fn decode_params<T: DeserializeOwned>(v: &Value) -> Result<(T, Vec<String>),
 /// `v` as the result or event type `T`, encoded again.  What does not fit is `internal` with its path.
 pub fn check_as<T: DeserializeOwned + Serialize>(v: &Value) -> Result<Value, Error> {
     let t: T = serde_path_to_error::deserialize(v).map_err(|e| {
-        field_in_path(Error {
-            code: ErrorCode::Internal,
-            message: e.inner().to_string(),
-            path: e.path().iter().next().map(|_| e.path().to_string()),
-        })
+        field_in_path(
+            Error::new(ErrorCode::Internal, e.inner().to_string())
+                .with_path_opt(e.path().iter().next().map(|_| e.path().to_string())),
+        )
     })?;
-    serde_json::to_value(&t).map_err(|e| Error {
-        code: ErrorCode::Internal,
-        message: e.to_string(),
-        path: None,
-    })
+    serde_json::to_value(&t).map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))
 }
 
 /// The registry as `ratatoskr methods --json` prints it: `{proto, proto_min, records, schema, methods, events}`.

@@ -19,11 +19,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 fn err(message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::InvalidParams, message.to_string())
 }
 
 /// The Urdr records, written in the order put, on one task.

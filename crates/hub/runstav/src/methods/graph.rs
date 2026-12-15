@@ -204,11 +204,11 @@ pub struct RecordAnswer {
 }
 
 fn bad_key(path: String) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: "a collected key is `job ` and a job's id".into(),
-        path: Some(path),
-    }
+    Error::new(
+        ErrorCode::InvalidParams,
+        "a collected key is `job ` and a job's id",
+    )
+    .with_path(path)
 }
 
 fn check_put(p: &PutParsedParams) -> Result<(), Error> {
@@ -229,11 +229,11 @@ fn check_record(p: &RecordParams) -> Result<(), Error> {
     for (i, c) in p.commits.iter().enumerate() {
         let ok = (4..=64).contains(&c.sha.len()) && c.sha.bytes().all(|b| b.is_ascii_hexdigit());
         if !ok {
-            return Err(Error {
-                code: ErrorCode::InvalidParams,
-                message: "a commit's sha is 4 to 64 hex digits".into(),
-                path: Some(format!("commits[{i}].sha")),
-            });
+            return Err(Error::new(
+                ErrorCode::InvalidParams,
+                "a commit's sha is 4 to 64 hex digits",
+            )
+            .with_path(format!("commits[{i}].sha")));
         }
     }
     Ok(())
@@ -758,11 +758,7 @@ pub struct PrivacyAnswer {
 }
 
 fn invalid(path: &str, message: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.into(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
 
 fn check_neighbors(p: &NeighborsParams) -> Result<(), Error> {

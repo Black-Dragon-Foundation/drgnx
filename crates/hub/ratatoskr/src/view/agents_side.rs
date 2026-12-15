@@ -135,11 +135,11 @@ pub fn subscribe(f: &Front, c: &Caller, p: Subscribe) -> Result<bool, Error> {
 /// `agents/side/set`: refresh reads the sessions and the past sessions again.
 pub fn set(f: &Front, c: &Caller, p: Set) -> Result<bool, Error> {
     if !lock(&f.core.views.agents_sides.views).contains(&(c.conn_id, p.view.clone())) {
-        return Err(Error {
-            code: runstav::wire::ErrorCode::InvalidParams,
-            message: "not an Agents side view (agents/side/subscribe first)".into(),
-            path: Some("view".into()),
-        });
+        return Err(Error::new(
+            runstav::wire::ErrorCode::InvalidParams,
+            "not an Agents side view (agents/side/subscribe first)",
+        )
+        .with_path("view"));
     }
     if p.refresh {
         f.core.views.agents_side_show(f, c.conn_id, &p.view);

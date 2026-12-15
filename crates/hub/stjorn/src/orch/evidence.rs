@@ -148,11 +148,7 @@ pub async fn list(front: &dyn Host, _: &Caller, p: ByTask) -> Result<EvidenceLis
     let evidence = found
         .into_iter()
         .map(|e| {
-            serde_json::to_value(e).map_err(|err| Error {
-                code: ErrorCode::Internal,
-                message: err.to_string(),
-                path: None,
-            })
+            serde_json::to_value(e).map_err(|err| Error::new(ErrorCode::Internal, err.to_string()))
         })
         .collect::<Result<_, _>>()?;
     Ok(EvidenceList { evidence })

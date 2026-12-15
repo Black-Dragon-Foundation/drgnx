@@ -82,11 +82,11 @@ pub async fn subscribe(f: &Front, c: &Caller, p: Subscribe) -> Result<bool, Erro
 pub async fn set(f: &Front, c: &Caller, p: Set) -> Result<bool, Error> {
     let known = lock(&f.core.views.changes.views).contains_key(&(c.conn_id, p.view.clone()));
     if !known {
-        return Err(Error {
-            code: ErrorCode::InvalidParams,
-            message: "not a Changes view (changes/subscribe first)".into(),
-            path: Some("view".into()),
-        });
+        return Err(Error::new(
+            ErrorCode::InvalidParams,
+            "not a Changes view (changes/subscribe first)",
+        )
+        .with_path("view"));
     }
     if let Some(mut filter) = p.filter {
         // Work names an agent by its session id; the groups carry the agent's name

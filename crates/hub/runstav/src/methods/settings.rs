@@ -67,11 +67,7 @@ pub fn is_record_tool(tool: &str) -> bool {
 }
 
 fn invalid(path: &str, message: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.into(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
 
 fn check_record(p: &RecordParams) -> Result<(), Error> {

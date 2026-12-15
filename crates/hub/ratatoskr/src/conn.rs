@@ -384,11 +384,10 @@ fn barrier_refused(out: &Outbox, line: &str) -> bool {
     if let Some(id) = req.id {
         let a = serde_json::to_string(&ErrorAnswer {
             id,
-            error: Error {
-                code: ErrorCode::NotAllowed,
-                message: "the hub runs without a sequencer (serve --test-sequencer)".into(),
-                path: None,
-            },
+            error: Error::new(
+                ErrorCode::NotAllowed,
+                "the hub runs without a sequencer (serve --test-sequencer)",
+            ),
         })
         .expect("an answer serializes");
         out.push(format!("{a}\n").into());
@@ -514,11 +513,7 @@ mod advance {
             req.id.map(|id| {
                 serde_json::to_string(&ErrorAnswer {
                     id,
-                    error: Error {
-                        code: ErrorCode::NotAllowed,
-                        message: "the hub runs on the real clock".into(),
-                        path: None,
-                    },
+                    error: Error::new(ErrorCode::NotAllowed, "the hub runs on the real clock"),
                 })
             })
         } else {

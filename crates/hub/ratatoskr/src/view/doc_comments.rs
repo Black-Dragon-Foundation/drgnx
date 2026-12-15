@@ -74,11 +74,7 @@ impl Views {
 async fn read(f: &Front, record: &str) -> Result<Vec<Thread>, Error> {
     crate::work::comments::threads(&f.writer.db, record)
         .await
-        .map_err(|e| Error {
-            code: ErrorCode::Internal,
-            message: e.to_string(),
-            path: None,
-        })
+        .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))
 }
 
 /// `doc-comments/subscribe`.
@@ -96,11 +92,11 @@ pub async fn set(f: &Front, c: &Caller, p: Set) -> Result<bool, Error> {
         .get(&(c.conn_id, p.view.clone()))
         .map(|(r, _)| r.clone());
     let Some(record) = record else {
-        return Err(Error {
-            code: ErrorCode::InvalidParams,
-            message: "not a comment-threads view (doc-comments/subscribe first)".into(),
-            path: Some("view".into()),
-        });
+        return Err(Error::new(
+            ErrorCode::InvalidParams,
+            "not a comment-threads view (doc-comments/subscribe first)",
+        )
+        .with_path("view"));
     };
     if p.refresh {
         let threads = read(f, &record).await?;

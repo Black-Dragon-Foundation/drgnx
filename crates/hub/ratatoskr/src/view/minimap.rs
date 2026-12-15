@@ -472,10 +472,12 @@ fn compile(re: &str, path: &str) -> Result<regex::bytes::Regex, Error> {
     regex::bytes::RegexBuilder::new(re)
         .size_limit(DENSITY_REGEX_MAX)
         .build()
-        .map_err(|e| Error {
-            code: ErrorCode::InvalidParams,
-            message: format!("not an expression the density scan reads: {e}"),
-            path: Some(path.to_owned()),
+        .map_err(|e| {
+            Error::new(
+                ErrorCode::InvalidParams,
+                format!("not an expression the density scan reads: {e}"),
+            )
+            .with_path(path)
         })
 }
 
@@ -589,16 +591,15 @@ pub async fn bucket(
             start,
             buckets,
         }),
-        Ok(Err(e)) => Err(Error {
-            code: ErrorCode::InvalidParams,
-            message: format!("the file cannot be read: {e}"),
-            path: Some("file".into()),
-        }),
-        Err(_) => Err(Error {
-            code: ErrorCode::Internal,
-            message: "the bucket's read failed".into(),
-            path: None,
-        }),
+        Ok(Err(e)) => Err(Error::new(
+            ErrorCode::InvalidParams,
+            format!("the file cannot be read: {e}"),
+        )
+        .with_path("file")),
+        Err(_) => Err(Error::new(
+            ErrorCode::Internal,
+            "the bucket's read failed",
+        )),
     }
 }
 

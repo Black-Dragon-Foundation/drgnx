@@ -60,11 +60,7 @@ use tokio_util::sync::CancellationToken;
 const KV_PORT: &str = "gateway_port";
 
 fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
-    Error {
-        code,
-        message: message.to_string(),
-        path: path.map(str::to_owned),
-    }
+    Error::new(code, message.to_string()).with_path_opt(path.map(str::to_owned))
 }
 
 /// What the gateway's owner watch is told: a registration with this owner (pid and start time) was made, or a session
@@ -945,11 +941,11 @@ impl Gate {
     pub fn protects_keys(&self) -> Result<(), Error> {
         match &*lock(&self.keys_refused) {
             None => Ok(()),
-            Some(why) => Err(Error {
-                code: ErrorCode::NotAllowed,
-                message: format!("this hub cannot protect keys: {why}"),
-                path: Some("keys".into()),
-            }),
+            Some(why) => Err(Error::new(
+                ErrorCode::NotAllowed,
+                format!("this hub cannot protect keys: {why}"),
+            )
+            .with_path("keys")),
         }
     }
 

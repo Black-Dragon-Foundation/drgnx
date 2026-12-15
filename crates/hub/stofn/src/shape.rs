@@ -23,10 +23,12 @@ pub fn params(caller: &Caller, params: &mut Params) -> Result<(), Error> {
         return Ok(());
     }
     if let Params::Spend(p) = params {
-        let refuse = || Error {
-            code: ErrorCode::NotAllowed,
-            message: "spend: an agent reads only its own job's spend (agent class)".into(),
-            path: Some("job".into()),
+        let refuse = || {
+            Error::new(
+                ErrorCode::NotAllowed,
+                "spend: an agent reads only its own job's spend (agent class)",
+            )
+            .with_path("job")
         };
         let own = caller.job.as_deref().ok_or_else(refuse)?;
         match &p.job {

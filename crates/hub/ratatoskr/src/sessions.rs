@@ -551,11 +551,7 @@ impl Drop for Counted {
 }
 
 fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
-    Error {
-        code,
-        message: message.to_string(),
-        path: path.map(str::to_owned),
-    }
+    Error::new(code, message.to_string()).with_path_opt(path.map(str::to_owned))
 }
 
 fn internal(message: impl ToString) -> Error {

@@ -1583,11 +1583,7 @@ fn unserved(method: &Method) -> Result<Value, Error> {
 /// A `settings/get` or `settings/set` the settings refused (an unknown key, a value that does not decode, a key a
 /// repository may not set): the caller's, with the settings' own words.
 fn settings_refused(e: villa::Error) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: e.message().to_owned(),
-        path: None,
-    }
+    Error::new(ErrorCode::InvalidParams, e.message().to_owned())
 }
 
 /// The blocking call itself failed.
@@ -1597,11 +1593,11 @@ fn settings_internal(e: impl std::fmt::Display) -> Error {
 
 /// The refusal of a `view/*` method for VIEW that is not a terminal's: the hub builds no other rows.
 fn not_a_view(view: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: format!("no view {view}: the hub builds the rows of terminals only"),
-        path: Some("view".into()),
-    }
+    Error::new(
+        ErrorCode::InvalidParams,
+        format!("no view {view}: the hub builds the rows of terminals only"),
+    )
+    .with_path("view")
 }
 
 /// The file an editor names as open, resolved as the pair door resolves a write's path (a link to it is the file).
@@ -1622,11 +1618,7 @@ fn now() -> u64 {
 }
 
 fn internal(message: String) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message,
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, message)
 }
 
 /// The answer line for ID: the result with the dropped keys, or the error; an answer over 16 MiB becomes

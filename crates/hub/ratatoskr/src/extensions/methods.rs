@@ -126,19 +126,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// A search's filters named a Recommended version this connection's set is not at.
 fn not_held(path: &str, version: u64) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: format!("the Recommended set {version} is not held here: send it again"),
-        path: Some(path.into()),
-    }
+    Error::new(
+        ErrorCode::InvalidParams,
+        format!("the Recommended set {version} is not held here: send it again"),
+    )
+    .with_path(path)
 }
 
 fn internal(message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, message.to_string())
 }
 
 impl Hub {
@@ -246,10 +242,8 @@ impl Hub {
     async fn details(&self, id: &str, plugins: Vec<w::Row>) -> Result<w::DetailsResult, Error> {
         let index = self.index_with(Some(plugins)).await?;
         let files = self.files()?;
-        let e = index.entry(id).ok_or_else(|| Error {
-            code: ErrorCode::InvalidParams,
-            message: format!("no extension {id}"),
-            path: Some("id".into()),
+        let e = index.entry(id).ok_or_else(|| {
+            Error::new(ErrorCode::InvalidParams, format!("no extension {id}")).with_path("id")
         })?;
         let row = e.row.clone();
         let readme = (row.kind == w::Kind::Package).then(|| (row.source.clone(), row.name.clone()));

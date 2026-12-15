@@ -43,13 +43,51 @@ pub struct ErrorAnswer {
     pub error: Error,
 }
 
-/// What went wrong; `path` (where in the params) is left out when there is none.
+/// What went wrong; `path` (where in the params) and `data` (what a client can act on, as JSON-RPC 2.0's error `data`
+/// member) are left out when there is none.  Make one with [`Error::new`], then [`Error::with_path`] and
+/// [`Error::with_data`]: no site builds the struct by hand, so a new member costs no edit at them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Error {
     pub code: ErrorCode,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Boxed: an error is the `Err` of nearly every check, and a value inline would make each of them large.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Box<Value>>,
+}
+
+impl Error {
+    /// An error with CODE and MESSAGE, no path and no data.
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Error {
+        Error {
+            code,
+            message: message.into(),
+            path: None,
+            data: None,
+        }
+    }
+
+    /// This error at PATH in the params (`a.b[0]`).
+    #[must_use]
+    pub fn with_path(mut self, path: impl Into<String>) -> Error {
+        self.path = Some(path.into());
+        self
+    }
+
+    /// This error at PATH, when there is one.
+    #[must_use]
+    pub fn with_path_opt(mut self, path: Option<String>) -> Error {
+        self.path = path;
+        self
+    }
+
+    /// This error with DATA.
+    #[must_use]
+    pub fn with_data(mut self, data: Value) -> Error {
+        self.data = Some(Box::new(data));
+        self
+    }
 }
 
 /// The contract's error codes, in the dispatcher's order (design 4.3), and `internal` for a handler's failure.
@@ -108,15 +146,22 @@ mod tests {
         );
         let e = ErrorAnswer {
             id: Id::Str("q".into()),
-            error: Error {
-                code: ErrorCode::InvalidParams,
-                message: "m".into(),
-                path: None,
-            },
+            error: Error::new(ErrorCode::InvalidParams, "m"),
         };
         assert_eq!(
             serde_json::to_value(&e).unwrap(),
             json!({"id": "q", "error": {"code": "invalid-params", "message": "m"}})
+        );
+        // `path` and `data` are members of the one error shape, left out when there are none
+        let with = ErrorAnswer {
+            id: Id::Num(1),
+            error: Error::new(ErrorCode::InvalidParams, "m")
+                .with_path("a.b")
+                .with_data(json!({"x": 1})),
+        };
+        assert_eq!(
+            serde_json::to_value(&with).unwrap(),
+            json!({"id": 1, "error": {"code": "invalid-params", "message": "m", "path": "a.b", "data": {"x": 1}}})
         );
         let codes: Vec<Value> = [
             ErrorCode::NoMethod,

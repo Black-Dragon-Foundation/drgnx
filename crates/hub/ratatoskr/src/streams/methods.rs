@@ -477,27 +477,18 @@ pub(super) fn wire(e: villa::Error) -> Error {
         }
         _ => ErrorCode::Internal,
     };
-    Error {
-        code,
-        message: e.message().to_owned(),
-        path: None,
-    }
+    Error::new(code, e.message().to_owned())
 }
 
 pub(super) fn invalid(path: &str, message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.to_string(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message.to_string()).with_path(path)
 }
 
 fn unavailable() -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: "the streams are not served: the hub has not started them".into(),
-        path: None,
-    }
+    Error::new(
+        ErrorCode::Internal,
+        "the streams are not served: the hub has not started them",
+    )
 }
 
 pub(super) fn service(f: &Front) -> Result<&Arc<Service>, Error> {
@@ -635,11 +626,10 @@ pub async fn settings(f: &Front, _c: &Caller, p: StreamRef) -> Result<Settings, 
 
 pub async fn edit(f: &Front, c: &Caller, p: EditParams) -> Result<Edited, Error> {
     let Some(sid) = c.sid.clone() else {
-        return Err(Error {
-            code: ErrorCode::NotAllowed,
-            message: "an edit tool is an agent session's: the user edits through the editor".into(),
-            path: None,
-        });
+        return Err(Error::new(
+            ErrorCode::NotAllowed,
+            "an edit tool is an agent session's: the user edits through the editor",
+        ));
     };
     service(f)?.edit_as(&Agent { sid }, p).await.map_err(wire)
 }

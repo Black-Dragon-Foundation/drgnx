@@ -126,11 +126,7 @@ fn now() -> f64 {
 }
 
 fn err(msg: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: msg.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, msg.to_string())
 }
 
 fn meta() -> TxMeta {
@@ -2787,11 +2783,7 @@ pub async fn resolve(f: &dyn Host, _: &Caller, p: ResolveParams) -> Result<Resol
 }
 
 fn refuse(msg: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::NotAllowed,
-        message: msg.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::NotAllowed, msg.to_string())
 }
 
 /// The conflict tools' door into the records ([`crate::coord::Signals::records_tool`]).

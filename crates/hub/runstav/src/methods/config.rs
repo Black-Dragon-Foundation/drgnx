@@ -20,11 +20,11 @@ const MAX_VALUE_BYTES: usize = 65536;
 fn check_settings(p: &SettingsParams) -> Result<(), Error> {
     for (i, o) in p.overrides.iter().enumerate() {
         if o.value.0.to_string().len() > MAX_VALUE_BYTES {
-            return Err(Error {
-                code: ErrorCode::InvalidParams,
-                message: "a value is at most 64 KiB as JSON".into(),
-                path: Some(format!("overrides[{i}].value")),
-            });
+            return Err(Error::new(
+                ErrorCode::InvalidParams,
+                "a value is at most 64 KiB as JSON",
+            )
+            .with_path(format!("overrides[{i}].value")));
         }
     }
     Ok(())

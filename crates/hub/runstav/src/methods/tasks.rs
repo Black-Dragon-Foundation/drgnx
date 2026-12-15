@@ -161,11 +161,7 @@ pub struct WriteParams {
 pub type WriteAnswer = Value;
 
 fn invalid(path: &str, message: String) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message,
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
 
 fn check_ready(p: &ReadyParams) -> Result<(), Error> {

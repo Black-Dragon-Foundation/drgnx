@@ -188,11 +188,11 @@ pub async fn subscribe(f: &Front, c: &Caller, p: Subscribe) -> Result<bool, Erro
 /// `budgets/page/set`: refresh reads the tree and the meters again.
 pub async fn set(f: &Front, c: &Caller, p: Set) -> Result<bool, Error> {
     if !lock(&f.core.views.budget_pages.views).contains_key(&(c.conn_id, p.view.clone())) {
-        return Err(Error {
-            code: ErrorCode::InvalidParams,
-            message: "not a Budgets page view (budgets/page/subscribe first)".into(),
-            path: Some("view".into()),
-        });
+        return Err(Error::new(
+            ErrorCode::InvalidParams,
+            "not a Budgets page view (budgets/page/subscribe first)",
+        )
+        .with_path("view"));
     }
     if p.refresh {
         load(f, c, &p.view).await?;

@@ -64,11 +64,7 @@ pub struct Empty {}
 
 /// A params check's refusal at PATH.
 pub(crate) fn invalid(path: &str, message: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.into(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
 
 /// One method's definition (`registry::Method`): the params and result types give its schemas, its typed decode

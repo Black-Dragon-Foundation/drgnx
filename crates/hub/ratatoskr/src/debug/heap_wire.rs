@@ -11,11 +11,7 @@ use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
 
 fn err(message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, message.to_string())
 }
 
 /// P served by the heap graph's methods, or handed back.

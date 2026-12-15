@@ -70,11 +70,7 @@ pub struct StoreDirs {
 }
 
 fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
-    Error {
-        code,
-        message: message.to_string(),
-        path: path.map(str::to_owned),
-    }
+    Error::new(code, message.to_string()).with_path_opt(path.map(str::to_owned))
 }
 
 fn internal(message: impl ToString) -> Error {
@@ -1797,16 +1793,16 @@ async fn settle_mirror_confirm(
         return Ok(None);
     };
     if caller.class != runstav::registry::Class::User {
-        return Err(Error {
-            code: ErrorCode::NotAllowed,
-            message: "a mirror's confirm card is the user's to answer".into(),
-            path: None,
-        });
+        return Err(Error::new(
+            ErrorCode::NotAllowed,
+            "a mirror's confirm card is the user's to answer",
+        ));
     }
-    let r = crate::records::mirror::Resolution::of_word(choice).ok_or_else(|| Error {
-        code: ErrorCode::InvalidParams,
-        message: format!("{choice:?} is no answer to a confirm card: mine, record or discard"),
-        path: None,
+    let r = crate::records::mirror::Resolution::of_word(choice).ok_or_else(|| {
+        Error::new(
+            ErrorCode::InvalidParams,
+            format!("{choice:?} is no answer to a confirm card: mine, record or discard"),
+        )
     })?;
     let Some(path) = card_data(data)
         .get("path")
@@ -1826,11 +1822,10 @@ async fn settle_mirror_confirm(
         return Ok(Some(false));
     }
     let Some(lane) = moves.lane else {
-        return Err(Error {
-            code: ErrorCode::NotAllowed,
-            message: "a mirror's confirm card is settled through the hub's front, which holds the mirrors".into(),
-            path: None,
-        });
+        return Err(Error::new(
+            ErrorCode::NotAllowed,
+            "a mirror's confirm card is settled through the hub's front, which holds the mirrors",
+        ));
     };
     let s = crate::records::mirror::resolve(lane, &w.db, &path, r)
         .await
@@ -1907,11 +1902,10 @@ pub async fn settle_with(
                 }
                 // an outside agent's change is the user's to answer, either way (a no refuses it for the window)
                 Some("matrix") if !by_user && change_of_card(&d).is_some() => {
-                    *lock(&theirs) = Some(Error {
-                        code: ErrorCode::NotAllowed,
-                        message: "an outside agent's change card is the user's to answer".into(),
-                        path: None,
-                    });
+                    *lock(&theirs) = Some(Error::new(
+                        ErrorCode::NotAllowed,
+                        "an outside agent's change card is the user's to answer",
+                    ));
                     Err(refused(UNDONE))
                 }
                 Some("matrix") => settle_change(tx, card, &choice, now, &d),

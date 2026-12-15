@@ -22,11 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn err(message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, message.to_string())
 }
 
 /// The hub's forks, made on first use (refused before the debugger is bound: forks are of its recorded runs).
