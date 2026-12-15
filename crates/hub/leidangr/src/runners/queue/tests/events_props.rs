@@ -5,7 +5,7 @@
 //! hides a start. test-pattern: [D] property, a temp `jobs.db` per case.
 
 use super::*;
-use forseti::resv::{RoomView, Version};
+use forseti::attempt::{RoomView, Version};
 use proptest::prelude::*;
 
 /// One message of a random sequence.
