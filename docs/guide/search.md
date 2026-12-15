@@ -10,7 +10,8 @@ An agent's search ops (the tool `code` with `op` `search`, `files`, `symbols`, `
 started in. An agent that works in a git worktree of that project passes `worktree` (the worktree's absolute path)
 to get answers from the worktree: its uncommitted and branch changes over the base. Only a worktree that `git worktree list` names for the project is accepted; any other path
 is refused, so an agent cannot search another project. With `base: true` the answer comes from the base (the main
-checkout's files) even in a worktree; `search`, `symbols`, `outline`, `map` and `usages` take it.
+checkout's files) even in a worktree; `search`, `symbols`, `outline`, `map` and `usages` take it. `status` and `why`
+take `worktree` too: they answer for that worktree's project.
 
 ### Every answer is exact, or says that it lags
 
@@ -56,8 +57,10 @@ current branch, its upstream and the recent branches. The globs and the git scop
 that is no branch, are refused on `git_base`.
 
 More read-only tools: `files` finds a file by its name (the paths that hold every word of `query`, a name that starts
-with the first word first, at most 100; the same files and ignore rules as the Explorer, with no dot path and no
-secret-looking name); `why` says which layer (built-in, repo, user) and which rule decide whether a file is indexed;
+with the first word first, at most 100; the same files and ignore rules as the index: the dot folders of the project's tools
+(`.drgnx/`, `.githooks/`, `.cargo/`) but no other dot path, no secret file by its name or content, and no file that git
+ignores; see "What the index holds"); `why` says which layer (built-in, repo, user), which rule, or that git or the file's
+content decides whether a file is indexed;
 `code op=at` names the definition around a line of a file (read from disk, up to 2 MB); `code op=bases`, above; `searches`
 lists the searches you ran (`recent`) or saved (`kind: saved`, with the project's own) in the Search view;
 `code op=index` and `code op=status` show the state of the indexes. No tool saves, deletes or runs a replacement, and none
@@ -176,8 +179,8 @@ The `commit` tool shows one commit: its message, its files and its changed lines
 one of its words). From a terminal: `ratatoskr search commits ROOT why is TEI off`, or `--path`, `--symbol`, `--author`.
 
 What is kept follows the file index's rules. A file your `.drgnx/search.toml` or `search.rules` ignores, or marks
-`no-embed`, is found by its words but gets no vectors; a lock, vendored, generated or secret-named file is listed by name
-only. A merge keeps its file list and how it resolved conflicts, not what it brought in. A commit of more than 200 files
+`no-embed`, is found by its words but gets no vectors; a lock, vendored or generated file is listed by name
+only (a secret file by its name or content is not listed at all). A merge keeps its file list and how it resolved conflicts, not what it brought in. A commit of more than 200 files
 keeps its whole list and the changed lines of its first 50 files.
 
 The local branches and tags are read; each new commit is read once. A commit that no branch or tag reaches any more (a

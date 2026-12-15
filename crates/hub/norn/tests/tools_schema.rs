@@ -100,7 +100,8 @@ fn listing(mut all: Vec<Box<dyn Tool<Ctx>>>) -> Value {
 /// `plan_write` took `spec` (Wave 5: 187 bytes over; the gate measured 18,809); 19,400 when the `code` tool joined the
 /// list (agent workbench, Task 3: measured 19,348, 448 bytes over); 20,400 when the `code` tool got its real description
 /// (its ops with their main arguments and the rules of use, about 1,000 bytes: Hrafn repair B1, agent reach) and its
-/// `search` took `path`. Task 4 folds the whole list into seven tools.
+/// `search` took `path`: measured 20,259 (run h2-meas2), and the budget is that plus a margin of 141 bytes (0.7 %). The
+/// 18 alone stay at 10,676 (`code` is not among them). Task 4 folds the whole list into seven tools.
 const BUDGET_BYTES: usize = 20_400;
 /// Re-measured 10,047 when `work_status` took its paging arguments (224 bytes over 9,823); raised by the whole list's
 /// growth, 124 bytes, when `work_status` named its counts and `report_edit` took `claim` (work tracking, Tasks 5 and 7);
