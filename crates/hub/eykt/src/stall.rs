@@ -280,6 +280,7 @@ fn start_to(
             // the episode of late: the one place that counts looks and tells each cause once
             let mut episode = Episode::default();
             loop {
+                // timer: peer-may-vanish — a thread that stalls sends no notice; only a look on a clock can see it
                 stund::real::sleep_blocking(TICK);
                 if stop.load(Ordering::Relaxed) {
                     return;

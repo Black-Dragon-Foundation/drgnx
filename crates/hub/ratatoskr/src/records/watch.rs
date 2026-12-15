@@ -196,6 +196,7 @@ pub async fn run(front: Arc<dyn Host>) {
                 loop {
                     tokio::select! {
                         () = signals.records.notified() => {}
+                        // timer: deadline — the quiet period that closes a burst of record changes; no event says a burst is over
                         () = crate::clock::sleep(DEBOUNCE) => break,
                     }
                 }

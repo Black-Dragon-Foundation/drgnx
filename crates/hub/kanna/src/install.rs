@@ -600,6 +600,7 @@ async fn over_http(
     }
     let mut body = resp.into_body();
     loop {
+        // timer: peer-may-vanish — a server that stops sending gives no notice; each frame has a bound
         let frame = crate::clock::timeout(STALL, body.frame())
             .await
             .map_err(|_| InstallError::Network("the server stopped sending".into()))?;

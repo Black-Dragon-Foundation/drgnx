@@ -292,6 +292,7 @@ impl HubIo {
         let mut tcp = None;
         for a in addrs {
             let connecting = (self.parts.net.connect)(*a);
+            // timer: deadline — a connect to an address that never answers has a bound, per address
             match crate::clock::timeout(CONNECT_TIMEOUT, crate::clock::real(connecting)).await {
                 Ok(Ok(s)) => {
                     tcp = Some(s);

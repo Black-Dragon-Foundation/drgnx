@@ -1188,6 +1188,7 @@ impl Hub {
                     }
                     () = async {
                         match wait {
+                            // timer: deadline — the quiet period of a taken save or git change; a new event moves it
                             Some(d) => clock::sleep(d).await,
                             None => std::future::pending().await,
                         }

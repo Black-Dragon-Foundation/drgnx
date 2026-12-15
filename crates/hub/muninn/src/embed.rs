@@ -517,6 +517,7 @@ pub async fn answered_family(base: &str) -> Option<&'static str> {
         .ok()?;
     for a in addrs {
         let connect = crate::clock::real(TcpStream::connect(a));
+        // timer: deadline — a connect to an address that never answers has a bound, per address
         if let Ok(Ok(_)) = crate::clock::timeout(PROBE, connect).await {
             return Some(if a.is_ipv4() { "ipv4" } else { "ipv6" });
         }

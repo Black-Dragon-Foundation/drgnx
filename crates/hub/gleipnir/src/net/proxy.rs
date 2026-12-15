@@ -913,6 +913,7 @@ async fn handle(sh: Arc<Shared>, mut client: Box<dyn Client>, tag: u64, _slot: S
     let mut upstream = None;
     for a in addrs {
         // a connect that never completes (a blackhole) is that address failing
+        // timer: deadline — a blackhole address never answers; the connect has its own bound
         if let Ok(Ok(s)) = stund::real::timeout(sh.connect_timeout, (sh.connect)(a)).await {
             upstream = Some(s);
             break;
@@ -951,6 +952,7 @@ async fn handle(sh: Arc<Shared>, mut client: Box<dyn Client>, tag: u64, _slot: S
         let idle_at = began + Duration::from_millis(last.load(Ordering::Relaxed)) + sh.idle_timeout;
         tokio::select! {
             _ = &mut copy => return,
+            // timer: peer-may-vanish — a silent peer sends no notice; the idle limit ends the tunnel
             () = stund::sleep(idle_at.saturating_sub(stund::now())) => {
                 // no byte since `idle_at - idle_timeout`: end it (the place goes back when this returns)
                 if stund::now() >= began + Duration::from_millis(last.load(Ordering::Relaxed)) + sh.idle_timeout {

@@ -369,6 +369,7 @@ async fn screenshot(
     let mut got = Vec::new();
     while !got.ends_with(b"\r\n\r\n") {
         let mut b = [0u8; 1];
+        // timer: peer-may-vanish — a broker that stops answering gives no notice; each read has a bound
         let n = clock::timeout(STEP, s.read(&mut b))
             .await
             .map_err(|_| "the broker did not answer".to_owned())?
@@ -437,6 +438,7 @@ async fn call(
     let deadline = clock::now() + STEP;
     loop {
         let left = deadline.saturating_duration_since(clock::now());
+        // timer: peer-may-vanish — a browser that stops answering gives no notice; the call has one deadline
         let f = clock::timeout(left, ws.read_frame())
             .await
             .map_err(|_| format!("{method}: no answer within {} s", STEP.as_secs()))?

@@ -888,12 +888,14 @@ impl Terms {
             if let Some(rx) = rx {
                 // no answer (the worker ended, said something else, or we stopped waiting): the row keeps what the
                 // table holds
+                // timer: peer-may-vanish — a worker that ended sends no answer; the status ask has a bound
+                let answered = crate::clock::timeout(deadline, rx).await;
                 if let Ok(Ok(Out::Status {
                     running,
                     cwd,
                     title,
                     ..
-                })) = crate::clock::timeout(deadline, rx).await
+                })) = answered
                 {
                     (s.running, s.cwd, s.title) = (running, cwd, title);
                 }

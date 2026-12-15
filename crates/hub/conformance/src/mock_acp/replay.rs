@@ -470,6 +470,7 @@ impl Replay {
             let line = self.conns[0].lines[j].clone();
             let gap = line.t_ms.saturating_sub(self.conns[0].last_t);
             if self.speed > 0.0 && gap > 0 {
+                // timer: user-schedule — the replay keeps the recorded gap between lines at the speed the user set
                 stund::sleep_blocking(Duration::from_secs_f64(gap as f64 * self.speed / 1000.0));
             }
             for c in &mut self.conns {

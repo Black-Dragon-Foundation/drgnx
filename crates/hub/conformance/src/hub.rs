@@ -298,6 +298,7 @@ pub fn stop_detached(b: &saman::Blocking, root: &Root) {
             continue;
         }
         unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        // timer: deadline — each leftover hub gets 3 s to end after SIGTERM, then SIGKILL; its end sends no notice here
         let deadline = Instant::now() + Duration::from_secs(3);
         while unsafe { libc::kill(pid as i32, 0) } == 0 && Instant::now() < deadline {
             stund::sleep_blocking(Duration::from_millis(25));

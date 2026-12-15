@@ -293,6 +293,7 @@ pub(super) fn watch_owner(beat: Weak<saman::beat::Beat>, say: Say) -> villa::Res
     saman::spawn_thread("serve-watchdog", move |_b| {
         let mut told: Option<u64> = None;
         loop {
+            // timer: peer-may-vanish — a loop that stands still sends no notice; only a look on a clock can see it
             stund::real::sleep_blocking(WATCH_EVERY);
             let Some(b) = beat.upgrade() else {
                 return;
