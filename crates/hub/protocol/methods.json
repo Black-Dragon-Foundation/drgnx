@@ -18780,6 +18780,12 @@
               }
             ]
           },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "task": {
             "type": [
               "string",
@@ -18826,6 +18832,13 @@
           },
           "waiting": {
             "description": "Why a queued job waits, in words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worktree": {
+            "description": "The worktree and the tag of the check that a stage's job belongs to (`jobs check WORKTREE tag=TAG`); none for a job\nthat is no stage of a check.",
             "type": [
               "string",
               "null"
@@ -19516,6 +19529,12 @@
               }
             ]
           },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "task": {
             "type": [
               "string",
@@ -19562,6 +19581,13 @@
           },
           "waiting": {
             "description": "Why a queued job waits, in words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worktree": {
+            "description": "The worktree and the tag of the check that a stage's job belongs to (`jobs check WORKTREE tag=TAG`); none for a job\nthat is no stage of a check.",
             "type": [
               "string",
               "null"
@@ -20130,6 +20156,12 @@
                   }
                 ]
               },
+              "tag": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "task": {
                 "type": [
                   "string",
@@ -20176,6 +20208,13 @@
               },
               "waiting": {
                 "description": "Why a queued job waits, in words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "worktree": {
+                "description": "The worktree and the tag of the check that a stage's job belongs to (`jobs check WORKTREE tag=TAG`); none for a job\nthat is no stage of a check.",
                 "type": [
                   "string",
                   "null"
@@ -21689,6 +21728,12 @@
               }
             ]
           },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "task": {
             "type": [
               "string",
@@ -21735,6 +21780,13 @@
           },
           "waiting": {
             "description": "Why a queued job waits, in words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worktree": {
+            "description": "The worktree and the tag of the check that a stage's job belongs to (`jobs check WORKTREE tag=TAG`); none for a job\nthat is no stage of a check.",
             "type": [
               "string",
               "null"
@@ -33168,6 +33220,16 @@
             "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
             "type": "string"
           },
+          "CheckPriority": {
+            "description": "How soon a check's jobs go (`jobs check --priority`, `STAGE@PRIORITY`, a stage's `priority` in the pack): the\nscheduler's P1, P2, P3 and P5. `urgent` is the user's and the manager's only; a builder's check goes up to `gate`.",
+            "enum": [
+              "urgent",
+              "gate",
+              "author",
+              "background"
+            ],
+            "type": "string"
+          },
           "CheckRole": {
             "description": "Whose check it is: an author's (an agent's or the user's tip, the default) or a merge gate's (`jobs check --role\ngate`: the user's or the manager's only; its pack is the base commit's and it shares no warm state with authors).",
             "enum": [
@@ -33192,6 +33254,17 @@
               "string",
               "null"
             ]
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CheckPriority"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`--priority`: the priority of every stage that has no `STAGE@PRIORITY` word. None: a stage's own `priority` in the\npack, else `gate` for a gate's check and `author` for an author's. `urgent` is the user's connections only."
           },
           "role": {
             "anyOf": [
@@ -35080,6 +35153,12 @@
                   }
                 ]
               },
+              "tag": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "task": {
                 "type": [
                   "string",
@@ -35126,6 +35205,13 @@
               },
               "waiting": {
                 "description": "Why a queued job waits, in words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "worktree": {
+                "description": "The worktree and the tag of the check that a stage's job belongs to (`jobs check WORKTREE tag=TAG`); none for a job\nthat is no stage of a check.",
                 "type": [
                   "string",
                   "null"
@@ -35387,6 +35473,13 @@
             "additionalProperties": false,
             "description": "A waiting job's place in the queue (`jobs --once`): `3rd of 7, oldest first; the head needs 8000 MiB`.",
             "properties": {
+              "head": {
+                "description": "The job at the head of the queue (the first in the order), named to everyone behind it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "head_need_mib": {
                 "description": "What the head of the queue needs, MiB (said to everyone behind it).",
                 "format": "uint64",
@@ -35402,6 +35495,14 @@
               "place": {
                 "description": "From 1, oldest first.",
                 "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "priority": {
+                "default": 3,
+                "description": "The priority the order reads for this job, 1 to 5 (its own, lifted by what waits on it, or promoted by its wait).",
+                "format": "uint8",
+                "maximum": 255,
                 "minimum": 0,
                 "type": "integer"
               },

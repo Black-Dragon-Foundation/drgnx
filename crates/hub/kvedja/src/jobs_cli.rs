@@ -204,7 +204,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     // options that take a value
     const VALUED: &[&str] = &[
         "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "top",
-        "over", "tag", "wall", "name", "limit",
+        "over", "tag", "wall", "name", "limit", "priority",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
