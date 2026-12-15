@@ -629,6 +629,8 @@ fn artifact(
     if let Some((min, max)) = int_pair(&canon, "mem") {
         spec.mem_mib = Range { min, max };
     }
+    // sized in cores as a stage's job is (the blank spec has one core: proof run ipf8)
+    spec.cores = cores_range(int_pair(&canon, "cores").map(|(a, b)| (a as u32, b as u32)));
     if let Some(g) = canon.get("disk-gib").and_then(|c| match c {
         Canon::Int(n) => u32::try_from(*n).ok(),
         _ => None,
@@ -1103,6 +1105,16 @@ pub fn exit_code(v: Verdict) -> i32 {
     }
 }
 
+/// The cores a job asks for: the default range is 1 up to the cores the machine can give, so the grant's `cores` and
+/// `{jobs}` follow the machine (job-sizing design §5.3); a pack that names a range keeps it. A stage's job and the job that
+/// builds an artifact are sized by this one function (proof run ipf8: an artifact's build had the blank spec's one core).
+fn cores_range(pack: Option<(u32, u32)>) -> Range<u32> {
+    match pack {
+        Some((min, max)) => Range { min, max },
+        None => Range { min: 1, max: 1024 },
+    }
+}
+
 /// A pack's job as the scheduler runs it: JOB's fields over SPEC (the starter's request keeps its own limits).
 pub fn apply(job: &PackJob, spec: &mut JobSpec) {
     spec.name = job.stage.clone();
@@ -1120,12 +1132,7 @@ pub fn apply(job: &PackJob, spec: &mut JobSpec) {
     if let Some((min, max)) = job.mem_mib {
         spec.mem_mib = Range { min, max };
     }
-    // the default range is 1 up to the cores the machine can give: the grant's `cores` and `{jobs}` follow the machine
-    // (job-sizing design §5.3); a pack that names a range keeps it
-    spec.cores = match job.cores {
-        Some((min, max)) => Range { min, max },
-        None => Range { min: 1, max: 1024 },
-    };
+    spec.cores = cores_range(job.cores);
     if let Some(t) = job.timeout_s {
         spec.timeout_s = t;
     }
@@ -1804,9 +1811,10 @@ run = ["true"]
         saman::entry(|b| {
             let p = plan(b, &["unit"]);
             let build = p[0].job.artifacts[0].build.as_ref().expect("a build spec");
+            let stage = cores_range(p[0].job.cores);
             assert_eq!(
                 (build.cores.min, build.cores.max),
-                (p[0].job.cores.min, p[0].job.cores.max),
+                (stage.min, stage.max),
                 "an artifact with no `cores` has the range of a stage with none"
             );
             assert!(build.cores.max > 1, "{:?}", build.cores);

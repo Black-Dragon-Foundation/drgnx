@@ -105,7 +105,8 @@ Do not size a stage by hand: the runner sizes it from what the stage used before
   artifact build with no `mem` gets 4096 MiB at most (4 GiB): name `MAX` for any job that may need more. Do not set `MIN` near a cold build's peak to avoid an `oom`: that holds
   room for every run, warm ones too.
 - `cores` is left out for a stage that compiles: the default is one core up to the cores the machine can give, learned down
-  from what the stage's runs used. A pack that names a range keeps it.
+  from what the stage's runs used. A pack that names a range keeps it. An artifact's build is sized the same way: with no
+  `cores` it may use the cores the machine can give, not one.
 - `{jobs}` goes where the tool takes its parallelism (`-j {jobs}`, `--build-jobs {jobs}`). It is the most units that fit
   in the grant: the stage's measured unit peaks (`drgnx jobs peaks`) say how much each unit takes, and `unit-mib` (a
   stage field, or the preset's: `cargo` has `2560`) says it before any peak is measured. A literal `-j 6`, `--jobs 6`
