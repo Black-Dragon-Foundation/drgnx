@@ -206,7 +206,7 @@ impl Ctx {
             Ok((unit, pid)) => {
                 let at = now_s();
                 meta.unit = Some(unit.clone());
-                if let Err(e) = meta.resv.step(forseti::resv::Event::Launch { at }) {
+                if let Err(e) = meta.record.step(forseti::attempt::Event::Launch { at }) {
                     annall::eline!("sleipnir serve: {e}");
                 }
                 if let Err(e) = attempts::write_meta(b, &dir, &meta) {

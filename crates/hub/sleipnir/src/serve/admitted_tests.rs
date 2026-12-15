@@ -142,7 +142,7 @@ fn meta_of(started: Option<u64>) -> attempts::Meta {
         expected: None,
         bundle: String::new(),
         unit: None,
-        resv: forseti::resv::Resv::restored("j1", 1, 700, 7, started),
+        record: forseti::attempt::Attempt::restored("j1", 1, 700, 7, started),
         input_key: String::new(),
         slot: None,
     }
@@ -175,42 +175,42 @@ fn an_admitted_attempt_that_has_not_launched_counts_with_its_whole_reserve() {
 /// nothing; a running one is as it was. Settling twice is settling once.
 #[test]
 fn what_the_folder_says_of_an_attempt_is_its_reservations_phase() {
-    use forseti::resv::{Phase, Release};
+    use forseti::attempt::{Phase, Release};
     let settled = |started: Option<u64>, state: AttemptState| {
         let mut m = meta_of(started);
         m.settle(state, 20).unwrap();
-        let once = m.resv.clone();
+        let once = m.record.clone();
         m.settle(state, 21).unwrap();
-        assert_eq!(m.resv, once, "settled twice is settled once");
+        assert_eq!(m.record, once, "settled twice is settled once");
         m
     };
     let swept = settled(None, AttemptState::Lost);
     assert_eq!(
-        swept.resv.phase,
+        swept.record.phase,
         Phase::Released {
             why: Release::Swept
         }
     );
-    assert_eq!(forseti::resv::held_mib([&swept.resv]), 0);
+    assert_eq!(forseti::attempt::held_mib([&swept.record]), 0);
     let failed = settled(Some(9), AttemptState::Lost);
     assert_eq!(
-        failed.resv.phase,
+        failed.record.phase,
         Phase::Released {
             why: Release::Failed
         }
     );
     let done = settled(Some(9), AttemptState::Finished);
     assert_eq!(
-        done.resv.phase,
+        done.record.phase,
         Phase::Collecting {
             since: 20,
             launched: 9
         }
     );
     assert_eq!(done.started(), Some(9), "a collecting one was launched");
-    assert_eq!(forseti::resv::held_mib([&done.resv]), 0);
+    assert_eq!(forseti::attempt::held_mib([&done.record]), 0);
     let running = settled(Some(9), AttemptState::Running);
-    assert_eq!(running.resv.phase, Phase::Started { at: 9 });
+    assert_eq!(running.record.phase, Phase::Started { at: 9 });
     let waiting = settled(None, AttemptState::Running);
-    assert_eq!(waiting.resv.phase, Phase::Admitted { at: 7 });
+    assert_eq!(waiting.record.phase, Phase::Admitted { at: 7 });
 }

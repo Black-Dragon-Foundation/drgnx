@@ -377,7 +377,7 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
             expected: None,
             bundle: String::new(),
             unit: None,
-            resv: forseti::resv::Resv::restored("j", 1, 0, 0, None),
+            record: forseti::attempt::Attempt::restored("j", 1, 0, 0, None),
             input_key: String::new(),
             slot: None,
         };
@@ -431,7 +431,7 @@ fn a_running_probes_reservation_follows_the_peak_its_job_exec_told() {
             expected: None,
             bundle: String::new(),
             unit: None,
-            resv: forseti::resv::Resv::restored("j", 1, 0, 0, Some(5)),
+            record: forseti::attempt::Attempt::restored("j", 1, 0, 0, Some(5)),
             input_key: String::new(),
             slot: None,
         };
@@ -1975,7 +1975,7 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
                 expected: None,
                 bundle: "v1".into(),
                 unit: None,
-                resv: forseti::resv::Resv::restored("j", 1, 0, 0, Some(0)),
+                record: forseti::attempt::Attempt::restored("j", 1, 0, 0, Some(0)),
                 input_key: String::new(),
                 slot: None,
             };

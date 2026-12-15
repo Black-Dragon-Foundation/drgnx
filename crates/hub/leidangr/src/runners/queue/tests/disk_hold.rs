@@ -59,11 +59,11 @@ fn a_disk_refusal_keeps_the_job_off_until_a_room_covers_what_the_runner_said() {
             assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
             let r = current(&q, "x1");
             // the runner: 60 GiB free, but the jobs it admitted reserve 30 GiB of it and this job needs 15 GiB more
-            let mut out = forseti::resv::RoomOut::new(9, 64);
+            let mut out = forseti::attempt::RoomOut::new(9, 64);
             let room = out.refused_disk(
                 "x1",
                 45 * 1024,
-                forseti::resv::DiskRoom {
+                forseti::attempt::DiskRoom {
                     free_mib: 60 * 1024,
                     stop_mib: 20 * 1024,
                 },
@@ -101,7 +101,7 @@ fn a_disk_refusal_keeps_the_job_off_until_a_room_covers_what_the_runner_said() {
                     8001,
                     false,
                     vec![],
-                    Some(forseti::resv::DiskRoom {
+                    Some(forseti::attempt::DiskRoom {
                         free_mib: 90 * 1024,
                         stop_mib: 20 * 1024,
                     }),

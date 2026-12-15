@@ -1,11 +1,11 @@
 //! Properties of the runner's reservations ([D] pure, proptest): random sequences of admissions, refusals, launches,
-//! ends, link loss, runner restarts and hub restarts, with the hub's frames in any order. The code is `forseti::resv`: the
+//! ends, link loss, runner restarts and hub restarts, with the hub's frames in any order. The code is `forseti::attempt`: the
 //! same `step`, `held_mib`, `sweep`, `RoomOut` and `RoomView` the runner and the hub use.
 
 use std::collections::BTreeMap;
 
-use forseti::resv::{
-    BadStep, Event, HeldRow, Phase, Release, Resv, RoomOut, RoomView, Version, epoch, held_mib,
+use forseti::attempt::{
+    Attempt, BadStep, Event, HeldRow, Phase, Release, RoomOut, RoomView, Version, epoch, held_mib,
     sweep,
 };
 use proptest::prelude::*;
@@ -47,7 +47,7 @@ fn op() -> impl Strategy<Value = Op> {
 
 /// The runner (its reservations, its room) and the hub (its view, whether the hub's list of attempts was heard).
 struct Sim {
-    rs: Vec<Resv>,
+    rs: Vec<Attempt>,
     out: RoomOut,
     last_epoch: u64,
     now: u64,
@@ -102,7 +102,7 @@ impl Sim {
         }
     }
 
-    fn pick(&self, i: usize, f: impl Fn(&Resv) -> bool) -> Option<usize> {
+    fn pick(&self, i: usize, f: impl Fn(&Attempt) -> bool) -> Option<usize> {
         let ix: Vec<usize> = (0..self.rs.len()).filter(|k| f(&self.rs[*k])).collect();
         (!ix.is_empty()).then(|| ix[i % ix.len()])
     }
@@ -120,7 +120,7 @@ impl Sim {
                     self.next += 1;
                     let job = format!("j{}", self.next);
                     self.rs
-                        .push(Resv::admitted(&job, 1, *need, *need, self.now));
+                        .push(Attempt::admitted(&job, 1, *need, *need, self.now));
                     self.out.admitted(&job);
                     self.changed();
                 }
@@ -170,7 +170,7 @@ impl Sim {
                 self.changed();
             }
             Op::RunnerRestart(mask) => {
-                let alive = |r: &Resv| r.job.bytes().last().is_some_and(|b| (b ^ mask) & 1 == 0);
+                let alive = |r: &Attempt| r.job.bytes().last().is_some_and(|b| (b ^ mask) & 1 == 0);
                 let bad = sweep(&mut self.rs, &alive);
                 if !bad.is_empty() {
                     return Err(format!("the sweep took a bad step: {bad:?}"));
@@ -295,7 +295,7 @@ proptest! {
                 prop_assert!(sim.step(k, Event::Release(Release::Finished)).is_ok());
             }
         }
-        prop_assert!(sim.rs.iter().all(Resv::over));
+        prop_assert!(sim.rs.iter().all(Attempt::over));
         prop_assert_eq!(held_mib(&sim.rs), 0);
     }
 }

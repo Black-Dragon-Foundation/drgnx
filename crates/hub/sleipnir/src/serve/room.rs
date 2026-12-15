@@ -1,7 +1,7 @@
 //! The runner's `room` frame (design: runners repair, batch 3): what a job may take here, what the runner holds and the jobs
-//! it refused for room, with a [`forseti::resv::Version`] that never goes back, not even over a restart of the runner. The
+//! it refused for room, with a [`forseti::attempt::Version`] that never goes back, not even over a restart of the runner. The
 //! hub offers a job only where the last room it took covers the job's need; the runner is the one admitter and the one to
-//! say so. The decisions are [`forseti::resv::RoomOut`]'s (pure, with its property test); this file keeps the epoch.
+//! say so. The decisions are [`forseti::attempt::RoomOut`]'s (pure, with its property test); this file keeps the epoch.
 //!
 //! A room is sent on each change of what is free (a step of [`STEP_MIB`]), of the stop, or of what is held: an
 //! admission, an end, a grow or a shrink, a `hello`. The read that finds the change is the machine read of `ready`; an
@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use forseti::resv::{DiskRoom, HeldRow, RoomOut, RoomView, epoch};
+use forseti::attempt::{DiskRoom, HeldRow, RoomOut, RoomView, epoch};
 
 /// A step of free memory that is a change, MiB.
 pub(super) const STEP_MIB: u64 = 64;

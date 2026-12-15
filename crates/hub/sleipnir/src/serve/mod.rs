@@ -423,16 +423,16 @@ impl Live {
     /// The attempt has its result: it is ended, and its reservation holds nothing any more (a launched one is
     /// collecting; one that never launched is released, its launch refused). The one place the owner sets `ended`.
     fn end(&mut self) {
-        use forseti::resv::{Event, Phase, Release};
+        use forseti::attempt::{Event, Phase, Release};
         self.ended = true;
         let at = now_s();
-        let event = match self.meta.resv.phase {
+        let event = match self.meta.record.phase {
             Phase::Started { .. } => Some(Event::Ended { at }),
             Phase::Admitted { .. } => Some(Event::Release(Release::LaunchRefused)),
             Phase::Collecting { .. } | Phase::Released { .. } => None,
         };
         if let Some(e) = event
-            && let Err(bad) = self.meta.resv.step(e)
+            && let Err(bad) = self.meta.record.step(e)
         {
             annall::eline!("sleipnir serve: {bad}");
         }
@@ -839,7 +839,7 @@ impl<W: Write + 'static> Serve<W> {
         let named: BTreeSet<String> = self
             .live
             .values()
-            .filter(|l| l.meta.resv.counts())
+            .filter(|l| l.meta.record.counts())
             .map(|l| admit::reservation_job(&l.meta.r.job, l.meta.r.attempt))
             .collect();
         let ctx = self.ctx();
@@ -1299,7 +1299,7 @@ impl<W: Write + 'static> Serve<W> {
         let held_rows = held
             .running
             .iter()
-            .map(|r| forseti::resv::HeldRow {
+            .map(|r| forseti::attempt::HeldRow {
                 job: r.id.0.clone(),
                 reserve_mib: r.reserve_mib,
             })
@@ -1328,7 +1328,7 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// The `room` frame of ROOM.
-    fn send_room(&mut self, room: forseti::resv::RoomView) -> Next {
+    fn send_room(&mut self, room: forseti::attempt::RoomView) -> Next {
         self.send(&Frame::Room {
             version: room.version,
             free_mib: room.free_mib,

@@ -1,6 +1,6 @@
 //! One reservation: the memory an attempt holds on a runner, from its admission to its end (design: runners repair,
-//! batch 3). The runner is the one admitter; each attempt it admits has one [`Resv`] in its `Meta`, and only
-//! [`Resv::step`] changes its phase. The hub holds no copy of it: it hears the runner's [`RoomView`] (what is free and
+//! batch 3). The runner is the one admitter; each attempt it admits has one [`Attempt`] in its `Meta`, and only
+//! [`Attempt::step`] changes its phase. The hub holds no copy of it: it hears the runner's [`RoomView`] (what is free and
 //! what is held, with a [`Version`]) and offers a job only where [`RoomView::offerable`] says it fits.
 //!
 //! The pure parts only: the state type, its steps, what a set of reservations holds, the sweep at a runner's start, and
@@ -70,7 +70,7 @@ impl std::fmt::Display for BadStep {
 
 /// One attempt's reservation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Resv {
+pub struct Attempt {
     /// The job.
     pub job: String,
     /// The attempt's number.
@@ -83,10 +83,10 @@ pub struct Resv {
     pub phase: Phase,
 }
 
-impl Resv {
+impl Attempt {
     /// A new reservation, admitted at AT.
-    pub fn admitted(job: &str, attempt: u32, need_mib: u64, reserve_mib: u64, at: u64) -> Resv {
-        Resv {
+    pub fn admitted(job: &str, attempt: u32, need_mib: u64, reserve_mib: u64, at: u64) -> Attempt {
+        Attempt {
             job: job.to_string(),
             attempt,
             need_mib,
@@ -102,8 +102,8 @@ impl Resv {
         reserve_mib: u64,
         admitted: u64,
         started: Option<u64>,
-    ) -> Resv {
-        let mut r = Resv::admitted(job, attempt, reserve_mib, reserve_mib, admitted);
+    ) -> Attempt {
+        let mut r = Attempt::admitted(job, attempt, reserve_mib, reserve_mib, admitted);
         if let Some(at) = started {
             r.phase = Phase::Started { at };
         }
@@ -167,7 +167,7 @@ impl Resv {
 
 /// What the reservations of RS hold, MiB: the reserve of each that counts. The runner's budget takes the beyond-use part
 /// of it ([`crate::budget`]); this is the whole, which a job with no use yet holds.
-pub fn held_mib<'a>(rs: impl IntoIterator<Item = &'a Resv>) -> u64 {
+pub fn held_mib<'a>(rs: impl IntoIterator<Item = &'a Attempt>) -> u64 {
     rs.into_iter()
         .filter(|r| r.counts())
         .map(|r| r.reserve_mib)
@@ -178,7 +178,7 @@ pub fn held_mib<'a>(rs: impl IntoIterator<Item = &'a Resv>) -> u64 {
 /// unit is active (the shell asks systemd). An admitted attempt did not launch: its launch state was in the memory
 /// that is gone, so it is swept (the hub offers the job again). A started one with a live unit stays; without, it
 /// failed. A collecting one stays (its result is read on). Run twice, it gives what it gave once.
-pub fn sweep(rs: &mut [Resv], unit_alive: &dyn Fn(&Resv) -> bool) -> Vec<BadStep> {
+pub fn sweep(rs: &mut [Attempt], unit_alive: &dyn Fn(&Attempt) -> bool) -> Vec<BadStep> {
     let mut bad = vec![];
     for r in rs {
         let event = match r.phase {
@@ -477,8 +477,8 @@ impl RoomOut {
 mod tests {
     use super::*;
 
-    fn at(phase: Phase) -> Resv {
-        let mut r = Resv::admitted("j", 1, 100, 100, 5);
+    fn at(phase: Phase) -> Attempt {
+        let mut r = Attempt::admitted("j", 1, 100, 100, 5);
         r.phase = phase;
         r
     }
@@ -486,7 +486,7 @@ mod tests {
     // [D] pure: a phase takes only the steps in its order, and Released is last
     #[test]
     fn a_phase_takes_the_steps_in_its_order() {
-        let mut r = Resv::admitted("j", 1, 100, 100, 5);
+        let mut r = Attempt::admitted("j", 1, 100, 100, 5);
         assert!(r.counts() && r.started().is_none());
         assert!(r.step(Event::Ended { at: 6 }).is_err(), "not launched yet");
         r.step(Event::Launch { at: 6 }).unwrap();
@@ -536,7 +536,7 @@ mod tests {
             }),
         ];
         rs[1].job = "alive".into();
-        let alive = |r: &Resv| r.job == "alive";
+        let alive = |r: &Attempt| r.job == "alive";
         assert!(sweep(&mut rs, &alive).is_empty());
         assert_eq!(
             rs[0].phase,

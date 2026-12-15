@@ -89,7 +89,7 @@ fn the_runner_says_room_on_a_change_with_a_version_that_only_grows() {
             )),
             "{sent:?}"
         );
-        let rooms = |frames: &[Frame]| -> Vec<(forseti::resv::Version, i64)> {
+        let rooms = |frames: &[Frame]| -> Vec<(forseti::attempt::Version, i64)> {
             frames
                 .iter()
                 .filter_map(|f| match f {

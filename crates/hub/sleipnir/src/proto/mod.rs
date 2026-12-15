@@ -626,21 +626,21 @@ mod tests {
                 max_job_mib: None,
             },
             Frame::Room {
-                version: forseti::resv::Version {
+                version: forseti::attempt::Version {
                     epoch: 9,
                     counter: 3,
                 },
                 free_mib: 22_060,
                 stopped: false,
-                held: vec![forseti::resv::HeldRow {
+                held: vec![forseti::attempt::HeldRow {
                     job: "j1".into(),
                     reserve_mib: 512,
                 }],
-                waits: vec![forseti::resv::WaitRow {
+                waits: vec![forseti::attempt::WaitRow {
                     job: "j2".into(),
                     need_mib: 30_000,
                 }],
-                disk: Some(forseti::resv::DiskRoom {
+                disk: Some(forseti::attempt::DiskRoom {
                     free_mib: 90_000,
                     stop_mib: 20_480,
                 }),

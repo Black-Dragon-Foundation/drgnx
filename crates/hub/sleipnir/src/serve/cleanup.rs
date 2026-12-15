@@ -441,7 +441,7 @@ mod tests {
                 expected: None,
                 bundle: "v1".into(),
                 unit: Some(format!("run-{job}-1")),
-                resv: forseti::resv::Resv::restored("j", 1, 0, 0, Some(0)),
+                record: forseti::attempt::Attempt::restored("j", 1, 0, 0, Some(0)),
                 input_key: String::new(),
                 slot: None,
             },

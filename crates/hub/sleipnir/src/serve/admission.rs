@@ -209,7 +209,7 @@ impl Ctx {
             expected: o.expected,
             bundle: self.bundle.clone(),
             unit: None,
-            resv: forseti::resv::Resv::admitted(
+            record: forseti::attempt::Attempt::admitted(
                 &o.r.job,
                 o.r.attempt,
                 need_mib,
@@ -425,7 +425,7 @@ impl<W: Write + 'static> Serve<W> {
                     }) => Some(self.room.refused_disk(
                         &r.job,
                         need_mib + reserved_mib,
-                        forseti::resv::DiskRoom {
+                        forseti::attempt::DiskRoom {
                             free_mib: *free_mib,
                             stop_mib: *stop_mib,
                         },
@@ -434,7 +434,7 @@ impl<W: Write + 'static> Serve<W> {
                         Some(self.room.refused_disk(
                             &r.job,
                             0,
-                            forseti::resv::DiskRoom {
+                            forseti::attempt::DiskRoom {
                                 free_mib: *free_mib,
                                 stop_mib: *stop_mib,
                             },
@@ -525,7 +525,7 @@ mod tests {
                 expected: None,
                 bundle: "v1".into(),
                 unit: None,
-                resv: forseti::resv::Resv::restored("j", 1, 0, 0, started.then_some(0)),
+                record: forseti::attempt::Attempt::restored("j", 1, 0, 0, started.then_some(0)),
                 input_key: key.into(),
                 slot: started.then_some(slot),
             },
@@ -536,20 +536,20 @@ mod tests {
     // never launched is released with its launch refused; ended twice is ended once
     #[test]
     fn an_ended_attempt_holds_nothing() {
-        use forseti::resv::{Phase, Release};
+        use forseti::attempt::{Phase, Release};
         let mut launched = live("j1", "k1", true);
         launched.end();
         launched.end();
         assert!(launched.ended);
         assert!(matches!(
-            launched.meta.resv.phase,
+            launched.meta.record.phase,
             Phase::Collecting { launched: 0, .. }
         ));
-        assert_eq!(forseti::resv::held_mib([&launched.meta.resv]), 0);
+        assert_eq!(forseti::attempt::held_mib([&launched.meta.record]), 0);
         let mut waiting = live("j2", "k2", false);
         waiting.end();
         assert_eq!(
-            waiting.meta.resv.phase,
+            waiting.meta.record.phase,
             Phase::Released {
                 why: Release::LaunchRefused
             }

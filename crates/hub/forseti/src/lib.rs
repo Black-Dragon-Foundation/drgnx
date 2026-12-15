@@ -6,6 +6,7 @@
 
 pub mod admit;
 pub mod artifact;
+pub mod attempt;
 pub mod backfill;
 pub mod bisect;
 pub mod cachekey;
@@ -31,7 +32,6 @@ pub mod place;
 pub mod priority;
 pub mod rerun;
 pub mod reserve;
-pub mod resv;
 pub mod row;
 pub mod safety;
 pub mod sim;

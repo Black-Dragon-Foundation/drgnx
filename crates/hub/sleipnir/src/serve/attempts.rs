@@ -74,8 +74,8 @@ pub struct Meta {
     #[serde(default)]
     pub unit: Option<String>,
     /// The attempt's reservation: the memory it holds here, and where it is (admitted, started, collecting, released).
-    /// The one record of both; `serve::admit` creates it and [`forseti::resv::Resv::step`] is its only change.
-    pub resv: forseti::resv::Resv,
+    /// The one record of both; `serve::admit` creates it and [`forseti::attempt::Attempt::step`] is its only change.
+    pub record: forseti::attempt::Attempt,
     /// The offer's frozen input key (empty: the hub sent none).
     #[serde(default)]
     pub input_key: String,
@@ -87,26 +87,30 @@ pub struct Meta {
 impl Meta {
     /// When the attempt launched, if it has and is not over (the reservation's own phase says).
     pub fn started(&self) -> Option<u64> {
-        self.resv.started()
+        self.record.started()
     }
 
     /// When the attempt was admitted (the start of the phase it was admitted in; 0 after it).
     pub fn admitted(&self) -> u64 {
-        self.resv.since()
+        self.record.since()
     }
 
     /// What the folder says of the attempt, in its reservation (the restart story, one rule): its result is there, so
     /// it is collecting (a launched one); it is lost, so it is swept (not launched) or failed (launched). A running one
     /// stays as it is. `at` is now, seconds.
-    pub fn settle(&mut self, state: AttemptState, at: u64) -> Result<(), forseti::resv::BadStep> {
-        use forseti::resv::{Event, Phase, Release};
-        let event = match (self.resv.phase, state) {
+    pub fn settle(
+        &mut self,
+        state: AttemptState,
+        at: u64,
+    ) -> Result<(), forseti::attempt::BadStep> {
+        use forseti::attempt::{Event, Phase, Release};
+        let event = match (self.record.phase, state) {
             (Phase::Started { .. }, AttemptState::Finished) => Some(Event::Ended { at }),
             (Phase::Admitted { .. }, AttemptState::Lost) => Some(Event::Release(Release::Swept)),
             (Phase::Started { .. }, AttemptState::Lost) => Some(Event::Release(Release::Failed)),
             _ => None,
         };
-        event.map_or(Ok(()), |e| self.resv.step(e))
+        event.map_or(Ok(()), |e| self.record.step(e))
     }
 }
 
