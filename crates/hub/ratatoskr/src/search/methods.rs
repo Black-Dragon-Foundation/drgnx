@@ -42,6 +42,7 @@ use hrafn_embed::fingerprint::{Fingerprint, Identity};
 use runstav::methods::Params;
 use runstav::methods::gateway::ProviderKind;
 use runstav::methods::search as w;
+use runstav::page::{Page, after_key, cursor_after};
 use runstav::paths::{self, Env};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
@@ -1900,32 +1901,41 @@ impl Hub {
         a: w::UsagesParams,
     ) -> Result<w::UsagesAnswer, Error> {
         let (asked, one) = names_of(a.name.clone(), a.names.clone())?;
-        if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
-            return Err(error(ErrorCode::InvalidParams, "1 to 100", Some("k")));
-        }
+        // the cursor is scoped by what the question is: another question's cursor is refused
+        let scope = format!(
+            "search/usages|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+            a.root.as_str(),
+            a.name,
+            a.names,
+            a.scope,
+            a.base,
+            a.include,
+            a.exclude
+        );
+        let shared = Page::resolve(
+            a.limit,
+            a.cursor.as_ref(),
+            w::USAGES_DEFAULT_LIMIT,
+            w::USAGES_MAX_LIMIT,
+            &scope,
+        )?;
         let (p, of) = self
             .view_of(front, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
-        // a page goes on where the one before it ended, at the epoch that one was read at: `<epoch>:<offset>`
+        // a page goes on where the one before it ended, at the epoch that one was read at: the key is `[epoch, offset]`
         let epoch = p.store().epoch().await.map_err(internal)?;
         let bad_cursor = |why: &str| error(ErrorCode::InvalidParams, why, Some("cursor"));
-        let from = match &a.cursor {
+        let from = match after_key::<(u64, usize)>(&shared)? {
             None => 0,
             Some(_) if !one => return Err(bad_cursor("a cursor pages one name")),
-            Some(c) => match c
-                .split_once(':')
-                .map(|(e, o)| (e.parse::<u64>(), o.parse::<usize>()))
-            {
-                Some((Ok(e), Ok(o))) if e == epoch => o,
-                Some((Ok(_), Ok(_))) => {
-                    return Err(bad_cursor(
-                        "the index moved since this cursor's page: ask again from the first page",
-                    ));
-                }
-                _ => return Err(bad_cursor("not a cursor this method gave")),
-            },
+            Some((e, o)) if e == epoch => o,
+            Some(_) => {
+                return Err(bad_cursor(
+                    "the index moved since this cursor's page: ask again from the first page",
+                ));
+            }
         };
-        let page = a.k.unwrap_or(20) as usize;
+        let page = shared.limit;
         let globs = path_globs(a.include.as_deref(), a.exclude.as_deref())?;
         // a glob cuts the list after it is read: the places are read in full (the most the index answers), then paged
         let read = if globs.is_empty() {
@@ -1951,7 +1961,7 @@ impl Hub {
             if one {
                 let rest: Vec<_> = u.usages.drain(..).skip(from).collect();
                 if rest.len() > page {
-                    next = Some(format!("{epoch}:{}", from + page));
+                    next = Some(cursor_after(&json!([epoch, from + page]), &scope));
                 }
                 u.usages = rest.into_iter().take(page).collect();
             } else {
@@ -1985,9 +1995,10 @@ impl Hub {
                 next,
             });
         }
+        // each group holds its own `defined` and `usages`: a flat copy of them all would be a list with no page
         Ok(w::UsagesAnswer {
-            defined: groups.iter().flat_map(|g| g.defined.clone()).collect(),
-            usages: groups.iter().flat_map(|g| g.usages.clone()).collect(),
+            defined: Vec::new(),
+            usages: Vec::new(),
             by_name: Some(groups),
             fresh,
             next: None,

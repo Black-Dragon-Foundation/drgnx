@@ -68,6 +68,8 @@ fn the_empty_frame_says_no_jobs_and_shows_the_machines() {
         machines: vec![machine("local", None)],
         waiters: vec![],
         at: at(),
+        next: None,
+        remaining: None,
     };
     assert_eq!(
         render_status(&s),
@@ -88,6 +90,8 @@ fn a_machine_whose_jobs_are_switched_off_says_so() {
         machines: vec![m],
         waiters: vec![],
         at: at(),
+        next: None,
+        remaining: None,
     };
     let text = render_status(&s);
     assert!(
@@ -119,6 +123,8 @@ fn a_frame_shows_what_each_waiting_job_waits_for() {
         machines: vec![machine("r1", Some("j9"))],
         waiters: vec![],
         at: at(),
+        next: None,
+        remaining: None,
     };
     assert_eq!(
         render_status(&s),
@@ -145,6 +151,8 @@ fn a_row_names_the_priority_the_worktree_and_the_tag() {
         machines: vec![],
         waiters: vec![],
         at: at(),
+        next: None,
+        remaining: None,
     };
     assert_eq!(
         render_status(&s),
@@ -222,6 +230,8 @@ fn a_frame_shows_each_waiters_place_and_the_btrfs_alarm() {
             },
         ],
         at: at(),
+        next: None,
+        remaining: None,
     };
     assert_eq!(
         render_status(&s),
@@ -412,6 +422,8 @@ fn the_frame_marks_an_unreachable_runners_job() {
         machines: vec![],
         waiters: vec![],
         at: at(),
+        next: None,
+        remaining: None,
     };
     let text = render_status(&s);
     assert!(text.contains("runner unreachable since"), "{text}");
@@ -433,6 +445,8 @@ fn the_frame_shows_test_progress() {
         machines: vec![],
         waiters: vec![],
         at: at(),
+        next: None,
+        remaining: None,
     };
     let text = render_status(&s);
     assert!(text.contains("120/400 tests, 2 failed"), "{text}");
@@ -482,6 +496,8 @@ fn the_frame_shows_quiet_minutes() {
         machines: vec![],
         waiters: vec![],
         at: at(),
+        next: None,
+        remaining: None,
     };
     let text = render_status(&s);
     assert!(text.contains("quiet since 01:00Z"), "{text}");
@@ -1213,8 +1229,9 @@ fn every_other_subcommand_maps_to_its_method() {
     saman::entry(|b| {
         let cwd = Path::new("/w");
         let m = |a: &[&str]| p(a).unwrap().request(b, cwd);
-        assert_eq!(m(&[]), Some(("jobs/status", json!({}))));
-        assert_eq!(m(&["--once"]), Some(("jobs/status", json!({}))));
+        let all = json!({"limit": runstav::methods::runners::JOBS_STATUS_MAX_LIMIT});
+        assert_eq!(m(&[]), Some(("jobs/status", all.clone())));
+        assert_eq!(m(&["--once"]), Some(("jobs/status", all)));
         assert_eq!(m(&["why", "j1"]), Some(("jobs/why", json!({"id": "j1"}))));
         assert_eq!(m(&["stop", "j1"]), Some(("exec/stop", json!({"id": "j1"}))));
         assert_eq!(

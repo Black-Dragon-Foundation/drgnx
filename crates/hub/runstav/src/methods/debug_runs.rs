@@ -7,6 +7,7 @@
 
 use super::{invalid, method};
 use crate::registry::Method;
+use crate::types::Cursor;
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -68,13 +69,32 @@ pub struct DebugProbes {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct DebugRunsList {
     pub root: String,
+    /// How many runs at most: 1 to [`RUNS_MAX_LIMIT`]; [`RUNS_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `root` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
-/// The runs: each `{id, n, name, started, ended?, outcome?, stops, hits, thinned, dropped, pinned, task?, …}`.
+/// How many runs `debug/runs/list` answers in a page when `limit` is not given.
+pub const RUNS_DEFAULT_LIMIT: u32 = 50;
+
+/// The most runs that `limit` of `debug/runs/list` may ask for.
+pub const RUNS_MAX_LIMIT: u32 = 200;
+
+/// A page of the runs: each `{id, n, name, started, ended?, outcome?, stops, hits, thinned, dropped, pinned, task?, …}`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct DebugRuns {
+    #[schemars(length(max = 200))]
     pub runs: Vec<Value>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many runs follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// `debug/run/get`: run RUN for the strip: COUNT of its stops from FROM (0-based), and the probes' lanes over them.
@@ -310,9 +330,9 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "debug/runs/list", DebugRunsList(DebugRunsList) -> DebugRuns,
-            size: Small,
+            size: Paged { default: RUNS_DEFAULT_LIMIT, max: RUNS_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "a project's recorded runs, newest first",
+            doc: "a project's recorded runs, newest first, a page at a time (limit, cursor; next and remaining in the answer)",
             check: check_list,
         ),
     ]

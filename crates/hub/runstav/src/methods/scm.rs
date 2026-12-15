@@ -5,7 +5,7 @@
 
 use super::method;
 use crate::registry::Method;
-use crate::types::AbsPath;
+use crate::types::{AbsPath, Cursor};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -163,8 +163,35 @@ pub struct Branch {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct Branches {
+    /// A page of the branches, in that order.
+    #[schemars(length(max = 1000))]
     pub branches: Vec<Branch>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many branches follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
+
+/// `git/branches`: the repository at ROOT, a page of its branches.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BranchesParams {
+    pub root: AbsPath,
+    /// How many branches at most: 1 to [`BRANCHES_MAX_LIMIT`]; [`BRANCHES_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `root` must come with it. A branch is named by its place in the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
+}
+
+/// How many branches `git/branches` answers in a page when `limit` is not given.
+pub const BRANCHES_DEFAULT_LIMIT: u32 = 200;
+
+/// The most branches that `limit` of `git/branches` may ask for.
+pub const BRANCHES_MAX_LIMIT: u32 = 1000;
 
 /// `git/checkout`: switch ROOT to BRANCH (CREATE: a new branch from HEAD; a remote branch `origin/x`: a local `x`
 /// tracking it).
@@ -301,10 +328,10 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "stop a running git/remote command",
         ),
         method!(
-            "git/branches", GitBranches(Root) -> Branches,
-            size: Small,
+            "git/branches", GitBranches(BranchesParams) -> Branches,
+            size: Paged { default: BRANCHES_DEFAULT_LIMIT, max: BRANCHES_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "a repository's branches for the picker: local, then remote, each newest first",
+            doc: "a repository's branches for the picker: local, then remote, each newest first, a page at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "git/checkout", GitCheckout(Checkout) -> bool,

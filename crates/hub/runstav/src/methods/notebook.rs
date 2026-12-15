@@ -5,6 +5,7 @@
 
 use super::{invalid, method};
 use crate::registry::Method;
+use crate::types::Cursor;
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -257,6 +258,12 @@ pub struct NotebookLogParams {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<u64>,
+    /// How many entries at most: 1 to [`LOG_MAX_LIMIT`]; [`LOG_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `id` and `since` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
 /// `notebook/focus`: the editor is in cell CELL of notebook ID (none: in none of its cells, such as in a view of it). The outline marks
@@ -278,15 +285,26 @@ pub struct NotebookLogEntry {
     pub text: String,
 }
 
-/// `notebook/log`'s answer: the ENTRIES after SINCE (the hub keeps the last 500), NEXT the number to pass as `since` to get what is
-/// newer, LOST how many entries after SINCE the hub no longer holds.
+/// `notebook/log`'s answer: a page of the ENTRIES after SINCE (the hub keeps the last 500), NEXT the cursor of the page
+/// after it (missing at the end: pass the last entry's `seq` as `since` later to get what is newer), REMAINING how many
+/// entries follow, LOST how many entries after SINCE the hub no longer holds.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct NotebookLog {
+    #[schemars(length(max = 500))]
     pub entries: Vec<NotebookLogEntry>,
-    pub next: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
     pub lost: u64,
 }
+
+/// How many entries `notebook/log` answers in a page when `limit` is not given.
+pub const LOG_DEFAULT_LIMIT: u32 = 100;
+
+/// The most entries that `limit` of `notebook/log` may ask for: all the hub keeps.
+pub const LOG_MAX_LIMIT: u32 = 500;
 
 /// `notebook/output`'s answer: the cell's whole output as nbformat objects (within the hub's limits).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -455,9 +473,9 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "notebook/log", NotebookLog(NotebookLogParams) -> NotebookLog,
-            size: Small,
+            size: Paged { default: LOG_DEFAULT_LIMIT, max: LOG_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "the kernel's log of a notebook after entry `since`: the messages that answered no cell (the kernel's own logging, messages from other clients), the last 500, each cut at 4096 characters",
+            doc: "the kernel's log of a notebook after entry `since`: the messages that answered no cell (the kernel's own logging, messages from other clients), the last 500, each cut at 4096 characters, a page at a time (limit, cursor; next and remaining in the answer)",
             check: check_log,
         ),
         method!(

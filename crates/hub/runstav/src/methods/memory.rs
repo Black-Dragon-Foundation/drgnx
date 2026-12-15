@@ -4,6 +4,7 @@
 
 use super::method;
 use crate::registry::Method;
+use crate::types::Cursor;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -76,10 +77,16 @@ pub struct MemoryWritten {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum MemoryRead {
-    /// Every memory (CANDIDATES: only those waiting for the user).
+    /// Every memory (CANDIDATES: only those waiting for the user), a page of LIMIT at a time (1 to
+    /// [`MEMORY_MAX_LIMIT`]; [`MEMORY_DEFAULT_LIMIT`] when not given): CURSOR is the `next` of the page before, with the
+    /// same `candidates`.
     List {
         #[serde(default)]
         candidates: bool,
+        #[serde(default)]
+        limit: Option<u32>,
+        #[serde(default)]
+        cursor: Option<Cursor>,
     },
     /// One memory with its state and history.
     Show { id: String },
@@ -87,6 +94,11 @@ pub enum MemoryRead {
     Check {
         #[serde(default)]
         recall: Option<String>,
+        /// The findings come a page of LIMIT at a time, as `List`'s memories do.
+        #[serde(default)]
+        limit: Option<u32>,
+        #[serde(default)]
+        cursor: Option<Cursor>,
     },
     /// The short index a session starts with: rules, the user's, the facts for the work, the task's recap and dead ends.
     Brief {
@@ -126,7 +138,9 @@ pub enum MemoryRead {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct MemoryRows {
+    /// A page of the memories or findings (at most 200); the other reads give one row at most.
     #[serde(default)]
+    #[schemars(length(max = 200))]
     pub rows: Vec<Value>,
     /// The answer as text, when it is one (a brief, a tree).
     #[serde(default)]
@@ -134,7 +148,19 @@ pub struct MemoryRows {
     /// recall@5 of the file `check` read.
     #[serde(default)]
     pub recall_at_5: Option<f64>,
+    /// The `cursor` of the next page of `list` or `check`; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many rows follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
+
+/// How many memories or findings `memory/read` answers in a page when `limit` is not given.
+pub const MEMORY_DEFAULT_LIMIT: u32 = 50;
+
+/// The most that `limit` of `memory/read` may ask for.
+pub const MEMORY_MAX_LIMIT: u32 = 200;
 
 pub(crate) fn methods() -> Vec<Method> {
     vec![
@@ -152,9 +178,9 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "memory/read", MemoryReadOp(MemoryRead) -> MemoryRows,
-            size: Small,
+            size: Paged { default: MEMORY_DEFAULT_LIMIT, max: MEMORY_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "memories read: the list, one, the weekly check, a session's brief, recall, findings, why",
+            doc: "memories read: the list and the weekly check's findings (a page at a time: limit, cursor; next and remaining in the answer), one, a session's brief, recall, findings, why",
         ),
     ]
 }

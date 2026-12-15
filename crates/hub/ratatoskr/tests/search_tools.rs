@@ -630,8 +630,8 @@ fn bad_arguments_are_refused() {
             (
                 16,
                 "search/usages",
-                json!({"root": proj, "name": "x", "k": 101}),
-                "k",
+                json!({"root": proj, "name": "x", "cursor": "7b7d"}),
+                "cursor",
             ),
         ] {
             let a = call(&mut c, id, method, params);

@@ -955,7 +955,39 @@ Every method has a size class in the registry (`size:` in `method!`, printed by 
   of its count (`k` or `n`) is at most the cap of the list it fills, so a request that the schema allows is never cut.
 - `events/since` reads the event log from an id on, so its cursor is `since` and `last`, not the shared page: it is `small`,
   `limit` is at most 1000 (the cap of `events`), and `more: true` says that the log goes on after `last` (read again
-  with `since` = `last`).
+  with `since` = `last`). The page fills by bytes (`page::fill_json`): it ends at `limit` rows or at half of
+  `REPLY_BUDGET`, whichever comes first, keeps at least one row, and says `more: true` when it ended early, so a page of
+  large rows is shorter, never `too-large`.
+- **The lists of the store-backed methods page** (the walker's cap of 256 is the last resort, not the way to read them).
+  Besides `limit` and `cursor`, the shapes are:
+  - **One list**: `page_vec` names a row by its key (an id), so a row that goes away between two pages moves no other
+    row (`graph/history` by version, `memory/read` list by id, `notebook/log` by `seq`, `plans/get` tasks by number,
+    `reports/get` by id, `work/conclusions` by number, `streams/list` by id, `job/status` by id, `debug/runs/list` by id).
+    `page_offset` names a row by its place, for a list that only grows at its end, or whose key could be longer than a
+    cursor holds: `graph/sql` (the query runs again for each page), `agents/get` entries, `streams/events`, `work/files`,
+    `agents/history/search`, `git/branches`, `memory/read` check, `streams/journal` `taken`.
+  - **Several lists, one cursor** (`page::Multi`): the cursor holds the last key of each list, a list that ended on an
+    earlier page is empty on the next, `remaining` is the exact count over all lists. `graph/entity` (links, notes,
+    history), `records/status` (views, skipped), `records/read` (sections, links), `streams/status` (writers, conflicts,
+    coarse, takes), `jobs/status` (jobs, waiters; the machines are whole on every page, at most 256).
+  - **Hunks across files** (`history/compare`, `history/hunks`, `history/op/hunks`, `history/branch-hunks`, blame): the
+    hunks are one list by place; a page is regrouped by file (`group_runs`), so a file can come on two pages.
+  - `git/blame` computes the whole blame once (it stays cached) and a page is a window of lines: `lines_from` (1-based),
+    the page's own `commits` (renumbered, only those the page names) and agent ranges clipped to the page, `next`,
+    `remaining`; default 10000 lines, at most 50000.
+  - `runners/telemetry/range` pages by time: `limit` is the points of a series (default 1024, at most 4096) and `cursor`
+    is the start of the next window. A window past the points, the 1000 markers or half of `REPLY_BUDGET` ends early with
+    `next`, never silently. With a `step_ms` the window is cut before the runner is asked.
+  - `search/usages` takes `limit` and the shared cursor (key `[epoch, offset]`; a cursor of an older epoch is refused).
+    With `names`, the answer has only `by_name` (each group has its own `defined` and `usages`).
+  - `streams/events` returns the store's `version` on each page; while `next` is there the client has not read every event
+    up to it, so it takes `version` from the last page only. `streams/text` is `ranged`: `from_byte` and `max_bytes`
+    (default 64 KiB) give a byte range that starts and ends at a character, with `bytes` (the whole size) and
+    `next_byte`.
+  - **Small by nature** (bounded by their input, with a documented field cap): `graph/neighbors` and `graph/path` (the walk
+    has its own budget: at most 200 nodes and 1000 links, `truncated: "cap"` when it cut), `graph/record` (`ids`, one for
+    each commit of the request, at most 1000), `jobs/history` (one line for each machine, at most 256), `job/status` for
+    one job (each list has the cap of its plan, 1000), `streams/journal` `docs` (one for each path asked, at most 256).
 - **The control socket** (`runstav::control`, `hub-HASH.ctl.sock`) has text rows and no schemas, so the walker does not
   cut its answers. Its bound is the line: `answer_line` answers a result whose line passes `MAX_HUB_LINE` as the refusal
   `too-large` (with the size), and never sends it.
@@ -975,7 +1007,7 @@ from now on), `shutdown` (answers `true`, then the hub stops as on SIGTERM), `re
 drgnx_version, schema, read_only?, store, runtime, refusals, job_agents: "every session runs in the job sandbox; where
 it cannot, none starts"}`. `events/since` reads work.db's `event` table: `{since,
 last, events: [{id, at, agent, job, task, kind, summary, data?}]}`, after `since` (0), at most `limit` (200, at most
-1000), `data` the parsed JSON object. `last` is the newest id answered, or `since` when there is none. `status` also
+1000), `data` the parsed JSON object; the page also ends at half of `REPLY_BUDGET` with `more: true`. `last` is the newest id answered, or `since` when there is none. `status` also
 says `gateway: {port?, registrations, requests,
 errors, fallbacks, bytes_in, bytes_out, providers, keys_held, keys_refused?, warnings}`, the front's own gateway
 ([Registrations](#registrations)): `registrations` counts the agents' and editors' (the token the hub's own embedders

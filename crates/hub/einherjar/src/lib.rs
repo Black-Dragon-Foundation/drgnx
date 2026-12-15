@@ -481,8 +481,34 @@ impl Hub {
         self.find_process(p.id.as_str())?.do_op(p)
     }
 
+    /// The session ID with every entry (the hub's own readers: the plan runner).
     pub fn get(&self, id: &str) -> Result<Transcript, Error> {
         Ok(self.find_process(id)?.transcript())
+    }
+
+    /// The session ID with a page of its entries. The entries only grow at the end, so an entry is named by its place.
+    pub fn get_page(
+        &self,
+        id: &str,
+        limit: Option<u32>,
+        cursor: Option<&runstav::types::Cursor>,
+    ) -> Result<Transcript, Error> {
+        use runstav::methods::agents::{TRANSCRIPT_DEFAULT_LIMIT, TRANSCRIPT_MAX_LIMIT};
+        use runstav::page::{Page, page_offset};
+        let scope = format!("agents/get|{id}");
+        let page = Page::resolve(
+            limit,
+            cursor,
+            TRANSCRIPT_DEFAULT_LIMIT,
+            TRANSCRIPT_MAX_LIMIT,
+            &scope,
+        )?;
+        let mut t = self.find_process(id)?.transcript();
+        let (entries, info) = page_offset(std::mem::take(&mut t.entries), &page, &scope)?;
+        t.entries = entries;
+        t.next = info.next;
+        t.remaining = info.remaining;
+        Ok(t)
     }
 
     /// Every session the hub holds, as snapshots, oldest first (the plan runner's view: no shaping, no copy of the

@@ -5,7 +5,7 @@
 use super::graph::ParsedId;
 use super::{invalid, method};
 use crate::registry::Method;
-use crate::types::{Bounded, Status, Text, null_as_empty};
+use crate::types::{Bounded, Cursor, Status, Text, null_as_empty};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,25 @@ pub type CommitId = Bounded<String, 64>;
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct ByPlan {
     pub plan: ParsedId,
+    /// How many tasks at most: 1 to [`PLAN_MAX_LIMIT`]; [`PLAN_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `plan` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many tasks `plans/get` answers in a page when `limit` is not given.
+pub const PLAN_DEFAULT_LIMIT: u32 = 50;
+
+/// The most tasks that `limit` of `plans/get` may ask for.
+pub const PLAN_MAX_LIMIT: u32 = 200;
+
+/// How many reports `reports/get` answers in a page when `limit` is not given.
+pub const REPORTS_DEFAULT_LIMIT: u32 = 20;
+
+/// The most reports that `limit` of `reports/get` may ask for.
+pub const REPORTS_MAX_LIMIT: u32 = 100;
 
 /// One checkbox step of a task.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -69,8 +87,16 @@ pub struct PlanView {
     pub project: Option<String>,
     /// The graph version it was read at (`plans/write`'s `base_version`).
     pub version: u64,
+    /// A page of the plan's tasks, in the plan's order.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 200))]
     pub tasks: Vec<PlanTask>,
+    /// The `cursor` of the next page of tasks; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many tasks follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// One step of a task, written.
@@ -330,14 +356,28 @@ pub struct ReportsParams {
     /// One report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<ParsedId>,
+    /// How many reports at most: 1 to [`REPORTS_MAX_LIMIT`]; [`REPORTS_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `task` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct Reports {
+    /// A page of the task's reports, newest first.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 100))]
     pub reports: Vec<Report>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many reports follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -390,9 +430,9 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "plans/get", PlansGet(ByPlan) -> PlanView,
-            size: Small,
+            size: Paged { default: PLAN_DEFAULT_LIMIT, max: PLAN_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "a plan from the graph: its tasks with status, deps, interfaces, steps and their reports' interfaces",
+            doc: "a plan from the graph: its tasks with status, deps, interfaces, steps and their reports' interfaces, a page of tasks at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "plans/write", PlansWrite(WriteParams) -> PlanWritten,
@@ -415,9 +455,9 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "reports/get", ReportsGet(ReportsParams) -> Reports,
-            size: Small,
+            size: Paged { default: REPORTS_DEFAULT_LIMIT, max: REPORTS_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "a task's structured reports, or one by id",
+            doc: "a task's structured reports, newest first, a page at a time (limit, cursor; next and remaining in the answer), or one by id",
             check: check_reports,
         ),
         method!(

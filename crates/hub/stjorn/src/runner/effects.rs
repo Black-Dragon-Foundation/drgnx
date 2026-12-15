@@ -15,9 +15,11 @@ use crate::runner::{internal, invalid, now};
 use norn::recorded::{self, Record};
 use norn::store::{CoordDb, CoordError, Tx, WTx};
 use runstav::methods::plans::{
-    ByPlan, CheckRun, DecisionRef, Effects, EffectsParams, Hunk, PlanStep, PlanTask, PlanView,
-    PlanWritten, Report, ReportSubmit, Reports, ReportsParams, TaskId, WriteParams,
+    ByPlan, CheckRun, DecisionRef, Effects, EffectsParams, Hunk, PLAN_DEFAULT_LIMIT,
+    PLAN_MAX_LIMIT, PlanStep, PlanTask, PlanView, PlanWritten, REPORTS_DEFAULT_LIMIT,
+    REPORTS_MAX_LIMIT, Report, ReportSubmit, Reports, ReportsParams, TaskId, WriteParams,
 };
+use runstav::page::{Page, page_vec};
 use runstav::registry::Class;
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
@@ -286,6 +288,8 @@ pub fn load(conn: &Tx, id: &str) -> Result<Loaded, CoordError> {
             project: project.as_ref().map(|p| p.id.clone()),
             version: version(conn, plan.n)?,
             tasks,
+            next: None,
+            remaining: None,
         },
         roles,
         profiles,
@@ -301,8 +305,18 @@ pub fn load(conn: &Tx, id: &str) -> Result<Loaded, CoordError> {
 
 pub async fn plans_get(f: &dyn Host, c: &Caller, p: ByPlan) -> Result<PlanView, Error> {
     let id = p.plan.as_str().to_owned();
+    // the cursor is read before the plan: a cursor of another plan is refused first
+    let scope_key = format!("plans/get|{id}");
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        PLAN_DEFAULT_LIMIT,
+        PLAN_MAX_LIMIT,
+        &scope_key,
+    )?;
     let scope = scope_of(f, c).await?;
-    f.writer()
+    let mut view = f
+        .writer()
         .db
         .read(move |c| {
             let view = load(c, &id)?.view;
@@ -312,7 +326,18 @@ pub async fn plans_get(f: &dyn Host, c: &Caller, p: ByPlan) -> Result<PlanView, 
             Ok(view)
         })
         .await
-        .map_err(fail)
+        .map_err(fail)?;
+    // a task is named by its number in the plan, which is unique
+    let (tasks, info) = page_vec(
+        std::mem::take(&mut view.tasks),
+        &page,
+        &scope_key,
+        |t: &runstav::methods::plans::PlanTask| t.number.clone(),
+    )?;
+    view.tasks = tasks;
+    view.next = info.next;
+    view.remaining = info.remaining;
+    Ok(view)
 }
 
 /// The plan entity ID as a job's plan (`job/propose` with a plan in the graph): its text stands in for the file, so
@@ -1071,7 +1096,21 @@ pub async fn reports_get_in(
     scope: Scope,
     p: ReportsParams,
 ) -> Result<Reports, Error> {
-    f.writer()
+    // the cursor is read before the task: a cursor of another task is refused first
+    let scope_key = format!(
+        "reports/get|{}|{}",
+        p.task.as_ref().map_or("", |t| t.as_str()),
+        p.id.as_ref().map_or("", |t| t.as_str())
+    );
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        REPORTS_DEFAULT_LIMIT,
+        REPORTS_MAX_LIMIT,
+        &scope_key,
+    )?;
+    let all = f
+        .writer()
         .db
         .read(move |c| {
             let ents = match (&p.task, &p.id) {
@@ -1091,14 +1130,21 @@ pub async fn reports_get_in(
             for e in &ents {
                 scope.allows_ent(c, e)?;
             }
-            let reports = ents
+            let reports: Vec<Report> = ents
                 .iter()
                 .map(|e| report_of(c, e))
                 .collect::<Result<_, _>>()?;
-            Ok(Reports { reports })
+            Ok(reports)
         })
         .await
-        .map_err(fail)
+        .map_err(fail)?;
+    // a report is named by its id, which is unique
+    let (reports, info) = page_vec(all, &page, &scope_key, |r: &Report| r.id.clone())?;
+    Ok(Reports {
+        reports,
+        next: info.next,
+        remaining: info.remaining,
+    })
 }
 
 /// The task entity of a session's `task` and `job` (a `task:` id, `JOB#N`, or `N` with the job).

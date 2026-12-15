@@ -8,11 +8,12 @@ use runstav::methods::Empty;
 use runstav::methods::exec::{ById, ExecStatus};
 use runstav::methods::runners::{
     Artifacts, ArtifactsParams, CheckParams, CheckPriority, CheckRef, CheckRole, CheckStarted,
-    CheckState, Checks, ChecksParams, History, HistoryParams, JobsPinParams, JobsStatus,
-    PEAKS_DEFAULT_LIMIT, PEAKS_MAX_LIMIT, PeakLine, Peaks, PeaksParams, Pins, RetireParams,
-    Retired, TestsAnswer, TestsParams, TestsSubscribe, TestsSubscribed, TestsUnsubscribed, Why,
+    CheckState, Checks, ChecksParams, History, HistoryParams, JOBS_STATUS_DEFAULT_LIMIT,
+    JOBS_STATUS_MAX_LIMIT, JobsPinParams, JobsStatus, JobsStatusParams, PEAKS_DEFAULT_LIMIT,
+    PEAKS_MAX_LIMIT, PeakLine, Peaks, PeaksParams, Pins, RetireParams, Retired, TestsAnswer,
+    TestsParams, TestsSubscribe, TestsSubscribed, TestsUnsubscribed, Why,
 };
-use runstav::page::{Page, PageInfo, page_of};
+use runstav::page::{Multi, Page, PageInfo, page_of};
 use runstav::wire::{Error, ErrorCode};
 
 pub(super) fn error(code: ErrorCode, message: impl ToString) -> Error {
@@ -101,7 +102,16 @@ pub async fn checks(f: &Front, _: &Caller, p: ChecksParams) -> Result<Checks, Er
 }
 
 /// `jobs/status`: the jobs waiting or running, and the machines.
-pub async fn status(f: &Front, c: &Caller, _: Empty) -> Result<JobsStatus, Error> {
+pub async fn status(f: &Front, c: &Caller, p: JobsStatusParams) -> Result<JobsStatus, Error> {
+    let scope = "jobs/status";
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        JOBS_STATUS_DEFAULT_LIMIT,
+        JOBS_STATUS_MAX_LIMIT,
+        scope,
+    )?;
+    let mut pager = Multi::new(&page, 2)?;
     let q = crate::exec::queue(f)?;
     // the cursor is read before the rows: a client that applies the store's changes above it, over rows read after it,
     // re-applies at worst a change the rows already hold, and never misses one
@@ -118,18 +128,26 @@ pub async fn status(f: &Front, c: &Caller, _: Empty) -> Result<JobsStatus, Error
         .collect();
     let now = crate::clock::wall_secs() as u64;
     // a place is shown for the jobs the caller may see
-    let waiters = q
+    let waiters: Vec<_> = q
         .waiter_lines()
         .await
         .map_err(owner_error)?
         .into_iter()
         .filter(|w| jobs.iter().any(|j| j.id == w.job))
         .collect();
+    // the jobs are named by their id, the waiters by their place in the queue's order
+    let jobs = pager.take("jobs", jobs, |_, j: &runstav::methods::exec::ExecRow| {
+        serde_json::json!(j.id)
+    })?;
+    let waiters = pager.take_indexed("waiters", waiters)?;
+    let info = pager.finish(scope);
     Ok(JobsStatus {
         jobs,
         machines: q.machine_block(now).await.map_err(owner_error)?,
         waiters,
         at,
+        next: info.next,
+        remaining: info.remaining,
     })
 }
 

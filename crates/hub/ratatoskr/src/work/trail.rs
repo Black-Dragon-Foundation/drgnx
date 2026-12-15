@@ -545,27 +545,37 @@ async fn board_cards(f: &Front, conn: u64, map: &str, plans: &[String]) -> Vec<b
         }
     } else {
         for plan in plans {
-            let Ok(p) = serde_json::from_value::<ByPlan>(json!({"plan": plan})) else {
-                continue;
-            };
-            let Ok(view): Result<PlanView, _> =
-                crate::runner::effects::plans_get(f, &caller, p).await
-            else {
-                continue;
-            };
-            cards.extend(view.tasks.iter().map(|t| board::Card {
-                id: t.id.clone(),
-                title: t.title.clone(),
-                status: t.status.clone(),
-                plan: Some(plan.clone()),
-                progress: (!t.steps.is_empty()).then(|| {
-                    (
-                        t.steps.iter().filter(|s| s.done).count() as u32,
-                        t.steps.len() as u32,
-                    )
-                }),
-                agent: None,
-            }));
+            // every page of the plan's tasks
+            let mut cursor: Option<String> = None;
+            loop {
+                let Ok(p) = serde_json::from_value::<ByPlan>(
+                    json!({"plan": plan, "limit": runstav::methods::plans::PLAN_MAX_LIMIT, "cursor": cursor}),
+                ) else {
+                    break;
+                };
+                let Ok(view): Result<PlanView, _> =
+                    crate::runner::effects::plans_get(f, &caller, p).await
+                else {
+                    break;
+                };
+                cards.extend(view.tasks.iter().map(|t| board::Card {
+                    id: t.id.clone(),
+                    title: t.title.clone(),
+                    status: t.status.clone(),
+                    plan: Some(plan.clone()),
+                    progress: (!t.steps.is_empty()).then(|| {
+                        (
+                            t.steps.iter().filter(|s| s.done).count() as u32,
+                            t.steps.len() as u32,
+                        )
+                    }),
+                    agent: None,
+                }));
+                cursor = view.next.map(|c| c.as_str().to_owned());
+                if cursor.is_none() {
+                    break;
+                }
+            }
         }
     }
     board::put_agents(&mut cards, &f.core.map.agents_of(conn, map));
@@ -812,13 +822,25 @@ async fn trail_steps(f: &Front, sid: &str, from: Option<usize>) -> (Vec<trail::S
 
 /// Session SID's conclusions.
 async fn conclusions(f: &Front, sid: &str) -> Vec<trail::Conclusion> {
-    let p = ConclusionsParams {
-        session: sid.to_owned(),
-    };
-    match crate::work::conclusions::get(f, &hub_caller(), p).await {
-        Ok(c) => c.conclusions.iter().map(conclusion_of).collect(),
-        Err(_) => Vec::new(),
+    // every page of them, in order
+    let mut out = Vec::new();
+    let mut cursor = None;
+    loop {
+        let p = ConclusionsParams {
+            session: sid.to_owned(),
+            limit: Some(runstav::methods::work::WORK_MAX_LIMIT),
+            cursor,
+        };
+        let Ok(c) = crate::work::conclusions::get(f, &hub_caller(), p).await else {
+            break;
+        };
+        out.extend(c.conclusions.iter().map(conclusion_of));
+        cursor = c.next;
+        if cursor.is_none() {
+            break;
+        }
     }
+    out
 }
 
 fn step_of(s: &WireStep) -> trail::Step {

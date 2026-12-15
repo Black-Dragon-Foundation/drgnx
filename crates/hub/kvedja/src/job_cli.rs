@@ -50,6 +50,10 @@ pub enum Sub {
     },
     Status {
         id: Option<String>,
+        /// With no `id`: how many jobs at most in the page.
+        limit: Option<u32>,
+        /// With no `id`: the `next` of the page before.
+        cursor: Option<String>,
     },
     Stop {
         id: String,
@@ -90,6 +94,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobComma
     }
     let (mut json, mut auto) = (false, false);
     let (mut repo, mut budget_text, mut gate) = (None, None, None);
+    let (mut limit, mut cursor): (Option<u32>, Option<String>) = (None, None);
     let mut words: Vec<String> = Vec::new();
     while let Some(arg) = p.next().map_err(e)? {
         match arg {
@@ -111,6 +116,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobComma
             }
             Long("budget") if ["propose", "approve", "resume"].contains(&name.as_str()) => {
                 budget_text = Some(p.value().map_err(e)?.string().map_err(e)?);
+            }
+            Long("limit") if name == "status" => {
+                limit = Some(p.value().map_err(e)?.parse().map_err(e)?);
+            }
+            Long("cursor") if name == "status" => {
+                cursor = Some(p.value().map_err(e)?.string().map_err(e)?);
             }
             Word(v) => words.push(v.string().map_err(e)?),
             other => return Err(villa::Error::invalid(other.unexpected().to_string())),
@@ -156,6 +167,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobComma
                 [] => None,
                 _ => Some(one("a job id").map_err(|e| villa::Error::invalid(e.to_string()))?),
             },
+            limit,
+            cursor,
         },
     };
     Ok(JobCommand { sub, json })
@@ -194,10 +207,16 @@ impl JobCommand {
             Sub::Approve { id, budget } => ("job/approve", with_budget(id, budget.as_ref())),
             Sub::Resume { id, budget } => ("job/resume", with_budget(id, budget.as_ref())),
             Sub::Stop { id } => ("job/stop", json!({"id": id})),
-            Sub::Status { id } => (
-                "job/status",
-                id.as_ref().map_or_else(|| json!({}), |i| json!({"id": i})),
-            ),
+            Sub::Status { id, limit, cursor } => {
+                let mut params = id.as_ref().map_or_else(|| json!({}), |i| json!({"id": i}));
+                if let Some(n) = limit {
+                    params["limit"] = json!(n);
+                }
+                if let Some(c) = cursor {
+                    params["cursor"] = json!(c);
+                }
+                ("job/status", params)
+            }
         }
     }
 }
@@ -372,13 +391,19 @@ pub fn format_job(job: &JobSummary) -> String {
 /// What a successful call prints without `--json`.
 fn render(sub: &Sub, answer: &Value) -> villa::Result<String> {
     let bad = |e: serde_json::Error| format!("the hub's answer does not fit: {e}");
-    if let Sub::Status { id: None } = sub {
+    if let Sub::Status { id: None, .. } = sub {
         let all: JobStatusResult = serde_json::from_value(answer.clone())
             .map_err(bad)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         return Ok(match all {
-            JobStatusResult::All { jobs } if jobs.is_empty() => "No jobs.\n".into(),
-            JobStatusResult::All { jobs } => jobs.iter().map(format_job).collect(),
+            JobStatusResult::All { jobs, .. } if jobs.is_empty() => "No jobs.\n".into(),
+            JobStatusResult::All { jobs, next, .. } => {
+                let mut out: String = jobs.iter().map(format_job).collect();
+                if let Some(next) = next {
+                    out.push_str(&format!("more: --cursor {}\n", next.as_str()));
+                }
+                out
+            }
             JobStatusResult::One(job) => format_job(&job),
         });
     }
@@ -550,7 +575,15 @@ mod tests {
         let running = json!({"id": "job-9", "status": "running"});
         assert!(!render(&sub, &running).unwrap().contains("Approve with"));
         assert_eq!(
-            render(&Sub::Status { id: None }, &json!({"jobs": []})).unwrap(),
+            render(
+                &Sub::Status {
+                    id: None,
+                    limit: None,
+                    cursor: None
+                },
+                &json!({"jobs": []})
+            )
+            .unwrap(),
             "No jobs.\n"
         );
     }

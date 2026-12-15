@@ -6,7 +6,10 @@ use crate::coord::fail;
 use crate::dispatch::Caller;
 use crate::host::Host;
 use norn::store::CoordDb;
-use runstav::methods::records::{RecordLink, RecordRead, RecordView, SectionView};
+use runstav::methods::records::{
+    READ_DEFAULT_LIMIT, READ_MAX_LIMIT, RecordLink, RecordRead, RecordView, SectionView,
+};
+use runstav::page::{Multi, Page};
 use runstav::wire::Error;
 use saga::import;
 use urdr::graph::entity;
@@ -34,6 +37,16 @@ fn view_of(p: &Piece) -> SectionView {
 
 /// The record READ names, as ACTOR may reach it.
 pub async fn read_core(db: &CoordDb, actor: &Actor, p: RecordRead) -> Result<RecordView, Error> {
+    // the cursor is read before the record is looked up: a cursor of another record is refused first
+    let scope = format!("records/read|{}", p.record.as_str());
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        READ_DEFAULT_LIMIT,
+        READ_MAX_LIMIT,
+        &scope,
+    )?;
+    let mut pager = Multi::new(&page, 2)?;
     let (file, kind) = locate(db, p.record.as_str()).await?;
     actor.scope.allows_path(&file).map_err(fail)?;
     let ps = pieces(db, &file).await?;
@@ -75,6 +88,16 @@ pub async fn read_core(db: &CoordDb, actor: &Actor, p: RecordRead) -> Result<Rec
         .read(move |c| Ok(entity::by_id(c, &id)?.and_then(|e| e.title)))
         .await
         .map_err(fail)?;
+    // the sections and the links are pages of their own under the one cursor; each is named by its place in its list
+    let sections = pager.take_indexed(
+        "sections",
+        ps.iter()
+            .filter(|p| p.role == "section")
+            .map(view_of)
+            .collect(),
+    )?;
+    let links = pager.take_indexed("links", links)?;
+    let info = pager.finish(&scope);
     Ok(RecordView {
         record: head.id.clone(),
         kind,
@@ -83,12 +106,10 @@ pub async fn read_core(db: &CoordDb, actor: &Actor, p: RecordRead) -> Result<Rec
         status: head.status.clone(),
         version,
         head: head.body.clone(),
-        sections: ps
-            .iter()
-            .filter(|p| p.role == "section")
-            .map(view_of)
-            .collect(),
+        sections,
         links,
+        next: info.next,
+        remaining: info.remaining,
     })
 }
 

@@ -33,9 +33,10 @@ use norn::recorded::{self, Record};
 use norn::store::CoordDb;
 use runstav::methods::records::{
     ByPath, Conflict, ForgetRootParams, Forgotten, ImportParams, ImportReport, ImportedFile, Keep,
-    RecordKind, RecordsNotice, ResolveParams, Resolved, SkipWhy, Skipped, ViewStatus,
-    Views as ViewsAnswer,
+    RecordKind, RecordsNotice, ResolveParams, Resolved, STATUS_DEFAULT_LIMIT, STATUS_MAX_LIMIT,
+    SkipWhy, Skipped, ViewStatus, Views as ViewsAnswer,
 };
+use runstav::page::{Multi, Page};
 use runstav::wire::{Error, ErrorCode};
 use saga::import::{self, AnyDoc, GraphOp};
 use saga::{status, view};
@@ -2368,6 +2369,8 @@ pub async fn status_core(
     Ok(ViewsAnswer {
         views: out,
         skipped,
+        next: None,
+        remaining: None,
     })
 }
 
@@ -2709,14 +2712,33 @@ pub async fn edited(
 }
 
 pub async fn status(f: &dyn Host, _: &Caller, p: ByPath) -> Result<ViewsAnswer, Error> {
+    let scope = format!(
+        "records/status|{}",
+        p.path.as_ref().map_or("", |a| a.as_str())
+    );
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        STATUS_DEFAULT_LIMIT,
+        STATUS_MAX_LIMIT,
+        &scope,
+    )?;
+    let mut pager = Multi::new(&page, 2)?;
     // an imported file's edit is read when somebody looks
     f.records().sync_all(&f.writer().db).await?;
-    status_core(
+    let mut whole = status_core(
         &f.writer().db,
         f.records(),
         p.path.as_ref().map(|a| Path::new(a.as_str())),
     )
-    .await
+    .await?;
+    // the views and the skipped files are pages of their own under the one cursor, each named by its place in its list
+    whole.views = pager.take_indexed("views", std::mem::take(&mut whole.views))?;
+    whole.skipped = pager.take_indexed("skipped", std::mem::take(&mut whole.skipped))?;
+    let info = pager.finish(&scope);
+    whole.next = info.next;
+    whole.remaining = info.remaining;
+    Ok(whole)
 }
 
 /// "Not for this project": every record of a file under ROOT retired (with the links and rulings it made), every

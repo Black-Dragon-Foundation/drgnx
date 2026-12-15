@@ -1225,6 +1225,12 @@ pub fn format_history(v: &Value) -> String {
         );
         out.push('\n');
     }
+    // a window that passed the points or the bytes a page holds ends early: the cursor is the start of the rest
+    if v["next"].is_string() {
+        out.push_str(
+            "the window was cut here: ask again with a shorter --since or a larger --step for the rest\n",
+        );
+    }
     out
 }
 

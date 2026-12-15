@@ -160,6 +160,8 @@ fn the_journal_answer_names_the_next_number_of_the_editors_writer() {
             let ask = || runstav::methods::streams::JournalParams {
                 root: d.path().display().to_string(),
                 paths: Vec::new(),
+                limit: None,
+                cursor: None,
             };
             assert_eq!(
                 svc.journal(ask()).await.unwrap().next_seq,

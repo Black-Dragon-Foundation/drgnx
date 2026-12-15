@@ -623,7 +623,10 @@ impl JobsCommand {
     /// Relative paths are relative to `cwd`.
     pub fn request(&self, b2: &saman::Blocking, cwd: &Path) -> Option<(&'static str, Value)> {
         Some(match &self.sub {
-            Sub::Status { .. } => ("jobs/status", json!({})),
+            Sub::Status { .. } => (
+                "jobs/status",
+                json!({"limit": runstav::methods::runners::JOBS_STATUS_MAX_LIMIT}),
+            ),
             Sub::Why { id } => ("jobs/why", json!({"id": id})),
             Sub::Checks { limit } => (
                 "jobs/checks",
@@ -918,6 +921,10 @@ pub fn render_status(s: &JobsStatus) -> String {
         for n in &m.notes {
             out.push_str(&format!("    {n}\n"));
         }
+    }
+    // the view asks for the most jobs a page holds: more than that is said, not cut without a word
+    if let Some(n) = s.remaining {
+        out.push_str(&format!("{n} more jobs and waiters are not shown\n"));
     }
     out
 }

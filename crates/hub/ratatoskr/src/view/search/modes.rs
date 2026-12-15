@@ -131,7 +131,7 @@ async fn batches(
                         name: Some(name.clone()),
                         names: None,
                         scope: None,
-                        k: Some(INDEX_K),
+                        limit: Some(INDEX_K),
                         base: None,
                     },
                 )

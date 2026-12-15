@@ -6,7 +6,7 @@ use super::hub::EnvVar;
 use super::matrix::Role;
 use super::{Empty, invalid, method};
 use crate::registry::Method;
-use crate::types::{AbsPath, Bounded, Id, Prompt, RequestId, TaskRef, null_as_empty};
+use crate::types::{AbsPath, Bounded, Cursor, Id, Prompt, RequestId, TaskRef, null_as_empty};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -790,16 +790,42 @@ pub struct Sessions {
     pub sessions: Vec<Snapshot>,
 }
 
-/// A session, its whole transcript and its change number.
+/// A session, a page of its transcript and its change number.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct Transcript {
     pub session: Snapshot,
+    /// A page of the entries, oldest first.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 1000))]
     pub entries: Vec<Entry>,
     pub seq: u64,
+    /// The `cursor` of the next page of entries; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many entries follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
+
+/// `agents/get`: the session ID, with a page of its entries.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct GetParams {
+    pub id: Id,
+    /// How many entries at most: 1 to [`TRANSCRIPT_MAX_LIMIT`]; [`TRANSCRIPT_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `id` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
+}
+
+/// How many entries `agents/get` answers in a page when `limit` is not given.
+pub const TRANSCRIPT_DEFAULT_LIMIT: u32 = 200;
+
+/// The most entries that `limit` of `agents/get` may ask for.
+pub const TRANSCRIPT_MAX_LIMIT: u32 = 1000;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct SendParams {
@@ -1093,10 +1119,10 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "a session the hub holds",
         ),
         method!(
-            "agents/get", AgentsGet(ById) -> Transcript,
-            size: Small,
+            "agents/get", AgentsGet(GetParams) -> Transcript,
+            size: Paged { default: TRANSCRIPT_DEFAULT_LIMIT, max: TRANSCRIPT_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "a session's snapshot, whole transcript and change number",
+            doc: "a session's snapshot, a page of its transcript (limit, cursor; next and remaining in the answer) and change number",
         ),
         method!(
             "agents/send", AgentsSend(SendParams) -> bool,

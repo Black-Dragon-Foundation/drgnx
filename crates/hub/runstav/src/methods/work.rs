@@ -13,7 +13,7 @@
 
 use super::{Empty, invalid, method};
 use crate::registry::Method;
-use crate::types::{Bounded, Capped, Id, null_as_empty};
+use crate::types::{Bounded, Capped, Cursor, Id, null_as_empty};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -81,7 +81,19 @@ pub struct MachinesList {
 #[serde(deny_unknown_fields)]
 pub struct ConclusionsParams {
     pub session: String,
+    /// How many conclusions at most: 1 to [`WORK_MAX_LIMIT`]; [`WORK_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `session` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many conclusions (or edited files) `work/conclusions` and `work/files` answer in a page when `limit` is not given.
+pub const WORK_DEFAULT_LIMIT: u32 = 100;
+
+/// The most that `limit` of `work/conclusions` and `work/files` may ask for.
+pub const WORK_MAX_LIMIT: u32 = 500;
 
 /// A spec or plan edit under review: the document now, against its text before (`from`, the git blob id of that
 /// text in the document's repository).
@@ -240,8 +252,16 @@ pub struct Conclusion {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct Conclusions {
+    /// A page of the session's conclusions, in their order.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 500))]
     pub conclusions: Vec<Conclusion>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many conclusions follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// How a session is in a file.
@@ -694,6 +714,12 @@ fn check_conclusions(p: &ConclusionsParams) -> Result<(), Error> {
 #[serde(deny_unknown_fields)]
 pub struct EditedFiles {
     pub session: Id,
+    /// How many files at most: 1 to [`WORK_MAX_LIMIT`]; [`WORK_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `session` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
 /// One edited file: its added and removed lines against the worktree's base.
@@ -716,7 +742,15 @@ pub struct EditedFile {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct EditedFilesList {
+    /// A page of the files, sorted by path.
+    #[schemars(length(max = 500))]
     pub files: Vec<EditedFile>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many files follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// `work/hunks`: one file's changes.
@@ -858,9 +892,9 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "work/conclusions", WorkConclusions(ConclusionsParams) -> Conclusions,
-            size: Small,
+            size: Paged { default: WORK_DEFAULT_LIMIT, max: WORK_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "a session's decisions and findings, numbered, each with the step the hub stamped and the steps it rests on",
+            doc: "a session's decisions and findings, numbered, each with the step the hub stamped and the steps it rests on, a page at a time (limit, cursor; next and remaining in the answer)",
             check: check_conclusions,
         ),
         method!(
@@ -872,9 +906,9 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "work/files", WorkFiles(EditedFiles) -> EditedFilesList,
-            size: Small,
+            size: Paged { default: WORK_DEFAULT_LIMIT, max: WORK_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "the files a session edited, with added and removed lines against its worktree's base (new files included)",
+            doc: "the files a session edited, with added and removed lines against its worktree's base (new files included), a page at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "work/hunks", WorkHunks(HunksParams) -> Hunks,

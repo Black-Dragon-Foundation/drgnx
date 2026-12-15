@@ -12,8 +12,10 @@ use std::path::{Path, PathBuf};
 use norn::store::CoordError;
 use norn::write::memory::{self as mem, Authority};
 use runstav::methods::memory::{
-    MemoryRead, MemoryRows, MemoryWrite, MemoryWritten, MirrorKind, MirrorKindParams,
+    MEMORY_DEFAULT_LIMIT, MEMORY_MAX_LIMIT, MemoryRead, MemoryRows, MemoryWrite, MemoryWritten,
+    MirrorKind, MirrorKindParams,
 };
+use runstav::page::{Page, PageInfo, page_offset, page_vec};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
 use urdr::graph::{Class, TxMeta};
@@ -256,7 +258,19 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
 pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows, Error> {
     let db = &f.writer().db;
     match p {
-        MemoryRead::List { candidates } => {
+        MemoryRead::List {
+            candidates,
+            limit,
+            cursor,
+        } => {
+            let scope = format!("memory/read|list|{candidates}");
+            let page = Page::resolve(
+                limit,
+                cursor.as_ref(),
+                MEMORY_DEFAULT_LIMIT,
+                MEMORY_MAX_LIMIT,
+                &scope,
+            )?;
             let rows = db
                 .read(move |c| {
                     let state = candidates.then_some("candidate");
@@ -267,7 +281,11 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
                 })
                 .await
                 .map_err(wire)?;
-            Ok(rows_of(rows))
+            // a memory is named by its id, which is unique
+            let (rows, info) = page_vec(rows, &page, &scope, |r: &Value| {
+                r["id"].as_str().unwrap_or_default().to_owned()
+            })?;
+            Ok(paged(rows, info))
         }
         MemoryRead::Show { id } => {
             let row = db
@@ -277,7 +295,19 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
                 .ok_or_else(|| refused("no such memory"))?;
             Ok(rows_of(vec![row]))
         }
-        MemoryRead::Check { recall } => {
+        MemoryRead::Check {
+            recall,
+            limit,
+            cursor,
+        } => {
+            let scope = format!("memory/read|check|{recall:?}");
+            let page = Page::resolve(
+                limit,
+                cursor.as_ref(),
+                MEMORY_DEFAULT_LIMIT,
+                MEMORY_MAX_LIMIT,
+                &scope,
+            )?;
             let root = org_root(f).await?.unwrap_or_default();
             let now = f.tools().now();
             let found = crate::health::memory_check(db, &root, now)
@@ -287,7 +317,9 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
                 .iter()
                 .map(|(id, x)| json!({"id": id, "finding": x.text()}))
                 .collect();
-            let mut out = rows_of(rows);
+            // the findings are in the check's order: a finding is named by its place in it
+            let (rows, info) = page_offset(rows, &page, &scope)?;
+            let mut out = paged(rows, info);
             if let Some(file) = recall {
                 let answer = f
                     .tools()
@@ -353,6 +385,8 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
                 rows: vec![tree.to_json()],
                 text: Some(tree.text()),
                 recall_at_5: None,
+                next: None,
+                remaining: None,
             })
         }
     }
@@ -363,6 +397,17 @@ fn rows_of(rows: Vec<Value>) -> MemoryRows {
         rows,
         text: None,
         recall_at_5: None,
+        next: None,
+        remaining: None,
+    }
+}
+
+/// A page of rows: [`rows_of`] with the page's `next` and `remaining`.
+fn paged(rows: Vec<Value>, info: PageInfo) -> MemoryRows {
+    MemoryRows {
+        next: info.next,
+        remaining: info.remaining,
+        ..rows_of(rows)
     }
 }
 
@@ -378,5 +423,7 @@ async fn text_of(f: &dyn Host, op: &str, args: Value, home: String) -> Result<Me
         rows: serde_json::from_str::<Value>(&answer).into_iter().collect(),
         text: Some(answer),
         recall_at_5: None,
+        next: None,
+        remaining: None,
     })
 }

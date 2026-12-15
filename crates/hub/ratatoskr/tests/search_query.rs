@@ -1150,7 +1150,7 @@ fn usages_page_by_an_epoch_cursor() {
         repo(b, &dir, &refs);
         let (hub, mut c) = ready(b, &root, 1);
         let page = |c: &mut Client, id: u64, cursor: Option<&str>| {
-            let mut p = json!({"root": dir, "name": "drgnx-hub-call", "k": 1});
+            let mut p = json!({"root": dir, "name": "drgnx-hub-call", "limit": 1});
             if let Some(cur) = cursor {
                 p["cursor"] = json!(cur);
             }

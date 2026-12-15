@@ -6,7 +6,7 @@
 
 use super::{Empty, method};
 use crate::registry::Method;
-use crate::types::{AbsPath, Id, Prompt};
+use crate::types::{AbsPath, Cursor, Id, Prompt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -1722,15 +1722,15 @@ pub struct UsagesParams {
     /// Default `all`; tests are ranked after code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
-    /// The page size, 1 to 100; default 20.
+    /// The page size, 1 to [`USAGES_MAX_LIMIT`]; [`USAGES_DEFAULT_LIMIT`] when not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub k: Option<u32>,
+    pub limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<bool>,
-    /// The `next` of the page before: the page after it, read at the same epoch. A cursor of an older epoch is
-    /// refused (`invalid-params`, `cursor`): ask again from the first page.
+    /// The `next` of the page before: the page after it, read at the same epoch, with the same other params. A cursor
+    /// of an older epoch is refused (`invalid-params`, `cursor`): ask again from the first page. One NAME only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
+    pub cursor: Option<Cursor>,
     /// Only the usages in files that match one of these globs (as `search/query`'s `include`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include: Option<Vec<String>>,
@@ -1761,17 +1761,27 @@ pub struct Usage {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct UsagesAnswer {
-    /// Where the name is defined (exact). With NAMES: every group's, in the order of the names.
+    /// Where the name is defined (exact). With NAMES: none (each group has its own, in `by_name`).
+    #[schemars(length(max = 256))]
     pub defined: Vec<SymbolHit>,
+    /// The page of usages. With NAMES: none (each group has its own, in `by_name`).
+    #[schemars(length(max = 100))]
     pub usages: Vec<Usage>,
-    /// With NAMES: one group per name, in their order.
+    /// With NAMES: one group per name, in their order (at most 50).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 50))]
     pub by_name: Option<Vec<UsagesOfName>>,
     pub fresh: Fresh,
     /// The cursor of the next page (one NAME only); none: this was the last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<String>,
+    pub next: Option<Cursor>,
 }
+
+/// How many usages `search/usages` answers in a page when `limit` is not given.
+pub const USAGES_DEFAULT_LIMIT: u32 = 20;
+
+/// The most usages that `limit` of `search/usages` may ask for.
+pub const USAGES_MAX_LIMIT: u32 = 100;
 
 /// Where one of `search/usages`' NAMES is defined and used.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -2338,9 +2348,9 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "search/usages", SearchUsages(UsagesParams) -> UsagesAnswer,
-            size: Small,
+            size: Paged { default: USAGES_DEFAULT_LIMIT, max: USAGES_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "where a name is used in a project's view, by name only (no type resolution): the files and first lines, under the definition that uses it, ranked by the using file; its definitions first",
+            doc: "where a name is used in a project's view, by name only (no type resolution): the files and first lines, under the definition that uses it, ranked by the using file; its definitions first; a page at a time (limit, cursor; next in the answer, for one name)",
         ),
         method!(
             "search/commits", SearchCommits(CommitsParams) -> CommitsAnswer,

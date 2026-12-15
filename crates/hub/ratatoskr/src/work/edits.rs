@@ -282,7 +282,15 @@ pub async fn shared(f: &Front, session: &str) -> Result<bool, Error> {
 
 /// `work/files`.
 pub async fn files(f: &Front, _: &Caller, p: EditedFiles) -> Result<EditedFilesList, Error> {
-    let files = edited(f, p.session.as_str())
+    let scope = format!("work/files|{}", p.session.as_str());
+    let page = runstav::page::Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        runstav::methods::work::WORK_DEFAULT_LIMIT,
+        runstav::methods::work::WORK_MAX_LIMIT,
+        &scope,
+    )?;
+    let files: Vec<EditedFile> = edited(f, p.session.as_str())
         .await?
         .map(|c| c.files)
         .unwrap_or_default()
@@ -295,7 +303,13 @@ pub async fn files(f: &Front, _: &Caller, p: EditedFiles) -> Result<EditedFilesL
             read_at: None,
         })
         .collect();
-    Ok(EditedFilesList { files })
+    // the files are in path order: a file is named by its place in it, and a path may be longer than a cursor key allows
+    let (files, info) = runstav::page::page_offset(files, &page, &scope)?;
+    Ok(EditedFilesList {
+        files,
+        next: info.next,
+        remaining: info.remaining,
+    })
 }
 
 /// One hunk of one of a session's edit records, with the cause the record carries (hunk provenance).
