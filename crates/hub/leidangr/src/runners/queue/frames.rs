@@ -718,13 +718,15 @@ impl Queue {
                 {
                     rr.pressure_held.insert(job.clone(), held.clone());
                 }
-                // a refusal that does not end by itself (its light-only mode, a mode, an OS): this job is offered to that
+                // a refusal that does not end by itself (its light-only mode, a mode, an OS) or ends with the machine's own
+                // state (its battery: proof run ipf5 had 9029 offers in 3.5 minutes): this job is offered to that
                 // runner no more until its state changes, and `jobs why` says why
                 if let Some(why) = &reason
                     && current
                     && !is_canary(&job)
                     && let Some(rr) = st.runners.get(runner)
-                    && matches!(class_of(why, runner, Some(&rr.state)), Class::Never)
+                    && (matches!(class_of(why, runner, Some(&rr.state)), Class::Never)
+                        || state_refusal(why))
                     && let Some(rr) = st.runners.get_mut(runner)
                 {
                     rr.never_held.insert(job.clone(), why.clone());

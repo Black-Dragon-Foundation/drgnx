@@ -632,6 +632,13 @@ fn class_of(r: &WaitReason, runner: &str, state: Option<&RunnerState>) -> Class 
     }
 }
 
+/// Whether R is a refusal for the machine's own state (its battery): it ends when that state changes, and the job is
+/// offered to that machine no more until it does ([`Queue::never_may_end`]: a new link, a change of its battery, a
+/// change of its switches), never again at the next tick.
+fn state_refusal(r: &WaitReason) -> bool {
+    matches!(r, WaitReason::OnBattery)
+}
+
 /// One machine's refusal.
 fn refusal(machine: &str, reason: WaitReason, class: Class, last_seen: Option<u64>) -> Refusal {
     Refusal {

@@ -672,9 +672,11 @@ impl Queue {
                 off.push(refusal(name, why.clone(), Class::Transient, None));
                 continue;
             }
-            // it refused this job for a reason that does not end by itself: offered nothing until its state changes
+            // it refused this job for a reason that does not end by itself, or for its own state: offered nothing until
+            // its state changes (the class is the reason's own: a battery ends by itself)
             if let Some(why) = r.never_held.get(&job.id.0) {
-                off.push(refusal(name, why.clone(), Class::Never, None));
+                let class = class_of(why, name, Some(&r.state));
+                off.push(refusal(name, why.clone(), class, None));
                 continue;
             }
             let missing_bytes = match &inputs {
