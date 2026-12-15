@@ -456,11 +456,6 @@ impl Queue {
         self.ask_owner(|b, q, st| q.local_slots_in(b, st)).await
     }
 
-    /// Whether a tick has work.
-    pub async fn busy(&self) -> villa::Result<bool> {
-        self.ask_owner(|_, q, st| q.busy_in(st)).await
-    }
-
     /// Runner NAME's bundle is new: unproven, offered no job until its health check passes.
     pub async fn set_unproven(&self, name: &str) -> villa::Result<()> {
         let name = name.to_string();

@@ -1,0 +1,295 @@
+//! The queue on events (runners repair batch 5, finding F3): placement runs on a change, not on each frame, and time
+//! reaches the owner as one deadline. test-pattern: [D] pure, the queue fed by hand, with the owner's end of a batch
+//! ([`Queue::batch_end`]: the pass the batch's messages asked for, none when they asked for none).
+
+use super::*;
+use forseti::resv::{RoomView, Version};
+
+/// When the retention is next due on a queue whose store was never pruned: a day from the epoch (the test clock starts there).
+const RETENTION: u64 = 24 * 3600;
+
+/// A runner `r1` with its bundle proven, its hello and its first `ready` taken, and the pass that they asked for made.
+fn settled(b: &saman::Blocking, dir: &std::path::Path, busy: bool) -> TestQueue {
+    let (q, _rx) = test_queue(b, dir, None, busy);
+    add(&q, "r1", 600);
+    hello(&q, "r1", true, 100);
+    ready(&q, "r1", 8000, &[], &[], 100);
+    // the health check that the hello asked for passed: nothing runs and none is due
+    q.core(|st| {
+        let r = st.runners.get_mut("r1").unwrap();
+        r.check = None;
+        r.next_check = 0;
+    });
+    assert!(
+        q.batch_end(100).is_some(),
+        "the hello and the first ready ask for a pass"
+    );
+    q
+}
+
+/// Runner `r1`'s `ready` with its own figures: AVAILABLE_MIB and SAMPLED_MS are what a view reads; the slots, the images
+/// and the battery are what placement reads.
+fn ready_with(
+    q: &Queue,
+    available_mib: u64,
+    sampled_ms: u64,
+    slots: &[&str],
+    images: &[&str],
+    on_battery: bool,
+    now: u64,
+) {
+    let running = q.core(|st| st.attempts.held("r1"));
+    let f = Frame::Ready {
+        mem_available_mib: available_mib,
+        free_cpu: 8.0,
+        psi: Default::default(),
+        running,
+        slots: slots.iter().map(|s| s.to_string()).collect(),
+        images: images.iter().map(|i| i.to_string()).collect(),
+        on_battery,
+        sampled_ms,
+        ours_mib: 0,
+        others_mib: 0,
+    };
+    frame(q, "r1", f, now);
+}
+
+/// The room runner `r1` last said, as the hub took it.
+fn room_of(q: &Queue) -> RoomView {
+    q.core(|st| st.runners.get("r1").and_then(|r| r.room.clone()))
+        .expect("the hello's room was taken")
+}
+
+// [D] pure: a `ready` that changes only what a view reads (the memory figure, the time of its sample) asks for no pass; one
+// that changes a slot, an image or the battery asks for one
+#[test]
+fn a_ready_frame_that_changes_no_placement_input_causes_no_pass() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), true);
+            ready_with(&q, 7000, 0, &[], &[], false, 101);
+            q.batch_end(101);
+            ready_with(&q, 6100, 101_000, &[], &[], false, 102);
+            assert!(
+                q.batch_end(102).is_none(),
+                "a new memory figure and sample time change nothing that placement reads"
+            );
+            ready_with(&q, 5900, 102_000, &[], &[], false, 103);
+            assert!(q.batch_end(103).is_none(), "and again");
+            ready_with(&q, 5900, 102_000, &["slot-a"], &[], false, 104);
+            assert!(q.batch_end(104).is_some(), "a new slot is warm there now");
+            ready_with(&q, 5900, 102_000, &["slot-a"], &[IMG], false, 105);
+            assert!(q.batch_end(105).is_some(), "a new image is warm there now");
+            ready_with(&q, 5900, 102_000, &["slot-a"], &[IMG], true, 106);
+            assert!(q.batch_end(106).is_some(), "the battery changed");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a `room` that is older, or newer with the same content, asks for no pass; one that changes what a job may take
+// asks for one
+#[test]
+fn a_room_frame_that_changes_nothing_causes_no_pass() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), true);
+            let room = room_of(&q);
+            let newer = |counter: u64, free_mib: i64| RoomView {
+                version: Version {
+                    epoch: room.version.epoch,
+                    counter: room.version.counter + counter,
+                },
+                free_mib,
+                ..room.clone()
+            };
+            send_room(&q, "r1", newer(1, room.free_mib), 101);
+            assert!(
+                q.batch_end(101).is_none(),
+                "a newer room with the same content changes nothing"
+            );
+            send_room(&q, "r1", RoomView::default(), 102);
+            assert!(q.batch_end(102).is_none(), "an older room is not taken");
+            send_room(&q, "r1", newer(2, room.free_mib + 500), 103);
+            assert!(q.batch_end(103).is_some(), "more room may place a job");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a test row, a sign of life and a log position say nothing that a pass reads
+#[test]
+fn a_sign_of_life_or_a_log_position_causes_no_pass() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), true);
+            let r = JobRef {
+                job: "x9".into(),
+                attempt: 1,
+                nonce: Nonce([3; 16]),
+            };
+            frame(
+                &q,
+                "r1",
+                Frame::Active {
+                    r: r.clone(),
+                    cpu: true,
+                },
+                101,
+            );
+            assert!(q.batch_end(101).is_none(), "an `active` frame");
+            q.on_link(
+                LinkEvent::Logged {
+                    runner: "r1".into(),
+                    r,
+                    upto: 10,
+                },
+                102,
+            );
+            assert!(q.batch_end(102).is_none(), "a log position");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a frame of a job's life (its end) asks for a pass; a read of the queue does not change the fingerprint of what
+// placement reads, a submit does
+#[test]
+fn a_read_leaves_the_wake_key_and_a_submit_moves_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), true);
+            let before = q.core(|st| st.wake_key());
+            assert!(q.row_on_owner("nothing").is_none());
+            assert_eq!(q.core(|st| st.wake_key()), before, "a read changes nothing");
+            q.submit_on_owner(job("x1", Priority::P3, 64), 101);
+            assert_ne!(
+                q.core(|st| st.wake_key()),
+                before,
+                "a job entered the store"
+            );
+            assert!(
+                q.batch_end(101).is_some(),
+                "and the submit asked for a pass"
+            );
+            let placed = q.row_on_owner("x1").unwrap().machine;
+            assert_eq!(placed.as_deref(), Some("r1"), "that placed it");
+            finished_on(&q, "r1", "x1", "Pass", 102);
+            assert!(
+                q.batch_end(102).is_some(),
+                "an attempt's end asks for a pass"
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (F3: the tick copied each live job's body four times, 0.5 to 0.9 MB each): a pass reads the jobs as the store
+// holds them and copies no body
+#[test]
+fn a_pass_copies_no_job_body() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), true);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 101);
+            q.submit_on_owner(job("x2", Priority::P3, 99_000_000), 101);
+            q.batch_end(101);
+            let before = q.core(|st| st.store.copies());
+            q.tick(102);
+            let copies = q.core(|st| st.store.copies()) - before;
+            assert_eq!(copies, 0, "a pass over two queued jobs copied bodies");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a healthy runner and no job leave the queue with one deadline, the day's retention, and none of 2 s
+#[test]
+fn an_idle_queue_with_a_proven_runner_waits_for_the_days_retention_only() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), false);
+            assert_eq!(
+                q.next_due_on_owner(100),
+                Some(RETENTION),
+                "only the day's retention waits (the store was never pruned)"
+            );
+            assert_eq!(q.next_due_on_owner(100), q.next_due_on_owner(100));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: each time the state waits for is a deadline, and the least is the one
+#[test]
+fn the_deadline_is_the_least_of_what_the_state_waits_for() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), false);
+            q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 900);
+            assert_eq!(q.next_due_on_owner(100), Some(900), "a health check due");
+            q.core(|st| st.runners.get_mut("r1").unwrap().gap_until = 700);
+            assert_eq!(q.next_due_on_owner(100), Some(700), "a gap between starts");
+            q.core(|st| st.runners.get_mut("r1").unwrap().gap_until = 50);
+            assert_eq!(
+                q.next_due_on_owner(100),
+                Some(900),
+                "a gap that is over is no deadline"
+            );
+            q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 0);
+            assert_eq!(q.next_due_on_owner(100), Some(RETENTION));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a deadline that no pass would act on is none (a pass at that time would leave it, and the clock would spin):
+// a runner whose link is lost is not asked for a check
+#[test]
+fn a_check_due_on_a_runner_that_is_down_is_no_deadline() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), false);
+            lost(&q, "r1", 101);
+            q.batch_end(101);
+            q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 500);
+            assert_eq!(
+                q.next_due_on_owner(101),
+                Some(RETENTION),
+                "no check is made over a lost link"
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: the clock reaching a deadline is a pass with a placement: a job that waits for a gap goes when the gap is over
+#[test]
+fn a_due_pass_places_a_job_that_waited_for_a_gap() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), true);
+            q.core(|st| st.runners.get_mut("r1").unwrap().gap_until = 130);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 101);
+            q.batch_end(101);
+            assert_eq!(q.row_on_owner("x1").unwrap().machine, None, "in the gap");
+            assert_eq!(q.next_due_on_owner(101), Some(130));
+            q.due(130);
+            assert_eq!(
+                q.row_on_owner("x1").unwrap().machine.as_deref(),
+                Some("r1"),
+                "placed when the gap was over"
+            );
+        })
+    })
+    .unwrap();
+}

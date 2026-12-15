@@ -280,27 +280,6 @@ fn r1_lost() -> LinkEvent {
     }
 }
 
-// [D] pure (a runner's link fed by hand): a queue that was never restored refuses a link event that files work whose
-// answer the owner would hold until the restore: at once, with the reason, never a job that waits for ever
-#[test]
-fn a_link_event_before_the_restore_that_files_work_is_refused() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let (q, _rx, _clock) = a_rows_job_on_r1(b, dir.path(), false).await;
-            let e = q
-                .try_on_link(r1_lost(), 110)
-                .expect_err("refused before the restore");
-            assert!(
-                e.message().contains("the queue is not restored"),
-                "{}",
-                e.message()
-            );
-        })
-    })
-    .unwrap();
-}
-
 // [D] pure (a runner's link fed by hand): attempt 1 is lost after every row is in the hub's copy of its log; the
 // job ends from those rows, judged as a finish is, and nothing runs again
 #[test]

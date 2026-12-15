@@ -500,7 +500,7 @@ impl Queue {
     /// wait for it ([`forseti::effective_priorities`]). Read from the store and the artifact store each time, never kept.
     pub(super) fn input_makes(st: &Core) -> Vec<(JobId, JobId)> {
         st.store
-            .live()
+            .live_arcs()
             .iter()
             .flat_map(|q| {
                 Self::makers_of(st, q)
@@ -917,7 +917,7 @@ impl Queue {
                         tracing::warn!("runners: job {job}: {}", e.message());
                     }
                 }
-                CEffect::Wake(_) => self.wake_tick(),
+                CEffect::Wake(_) => st.ask_place(),
                 CEffect::SendPins(m) => Self::send_pins(st, &m),
                 // the store keeps the anchor with the copy, in its transaction
                 CEffect::Anchor(_) => {}
@@ -972,14 +972,14 @@ impl Queue {
     ) {
         let held: Vec<(QJob, String, Vec<String>)> = st
             .store
-            .live()
+            .live_arcs()
             .into_iter()
             .filter_map(|j| match &j.phase {
                 Phase::Held(Held::Inputs { machine, waits })
                     if only.is_none_or(|m| m == machine) =>
                 {
                     let (m, w) = (machine.clone(), waits.clone());
-                    Some((j, m, w))
+                    Some(((*j).clone(), m, w))
                 }
                 _ => None,
             })

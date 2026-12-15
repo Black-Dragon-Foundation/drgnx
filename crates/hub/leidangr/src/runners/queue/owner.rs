@@ -10,6 +10,7 @@
 //! argument. There is no lock on it. The thread holds the queue itself, so no last handle ever drops on this thread: the
 //! queue ends only through [`Queue::stop`], which joins the thread and with it the job store's writer.
 
+use super::wake::Wake;
 use super::*;
 use saman::owner::{Batch, Hold, Inbox, Phase};
 use std::collections::HashSet;
@@ -128,6 +129,11 @@ fn batches(
         mut holds,
     }) = inbox.batch(BATCH)
     {
+        // a test may free the owner from its steps ([`Queue::free_run`]) while it runs
+        #[cfg(any(test, feature = "test-support"))]
+        let step = q.step.load(Ordering::SeqCst);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let step = false;
         if !core.restored {
             // a stop needs no restore: what is held is dropped, and each ask in it gets `Cancelled`
             if msgs.iter().any(|m| matches!(m, Msg::Stop)) {
@@ -135,9 +141,8 @@ fn batches(
             }
             // a setup, and the writer's ack that its answer waits for, run at once, in their order; the rest waits for the
             // restore
-            let (mut setups, mut rest): (Vec<Msg>, Vec<Msg>) = msgs
-                .drain(..)
-                .partition(|m| matches!(m, Msg::Setup(_) | Msg::Acked));
+            let (mut setups, mut rest): (Vec<Msg>, Vec<Msg>) =
+                msgs.drain(..).partition(|m| m.before_restore(step));
             let Some(at) = rest.iter().position(|m| matches!(m, Msg::Restore { .. })) else {
                 held.append(&mut rest);
                 held_holds.append(&mut holds);
@@ -272,12 +277,17 @@ fn run(
     let report = q.mail.report();
     let began = crate::clock::now();
     // one `now` for the whole batch
-    let now = crate::clock::wall_secs() as u64;
+    let now = q.now_secs();
     let mut fx = Ticked::default();
-    let mut tick = false;
     let mut stop = false;
-    let mut woken = false;
     let mut waiting: Vec<(String, core::SubmitReply)> = vec![];
+    #[cfg(any(test, feature = "test-support"))]
+    let mut settles: Vec<(bool, tokio::sync::oneshot::Sender<Vec<Outcome>>)> = vec![];
+    // what the link events of a hand-fed queue made: answered to the test that settles (it reads it as the answer of its feed)
+    let mut taken: Vec<Outcome> = vec![];
+    // a hand-fed queue passes only for a message that drives it ([`Queue::step`]); the hub's owner for each batch
+    let stepping = q.stepping();
+    let mut driven = !stepping;
     let mut restores = vec![];
     // what this batch spent on each kind of message, for the warning of a slow batch
     let mut spent: std::collections::BTreeMap<String, kinds::Spent> = Default::default();
@@ -288,15 +298,32 @@ fn run(
         match m {
             Msg::Tick => {
                 q.tick_pending.store(false, Ordering::SeqCst);
-                tick = true;
+                core.wake = core.wake.or(Wake::BOTH);
+                driven = true;
+            }
+            // the clock reached the deadline that was published: the pass and a placement
+            Msg::Due => {
+                core.wake = core.wake.or(Wake::BOTH);
+                driven = true;
+            }
+            // the use of the local jobs is read; what the ladder decides is carried out with this batch
+            Msg::Sample => {
+                driven = true;
+                let mut got = q.sample_in(b, core, now);
+                fx.starts.append(&mut got.starts);
+                fx.outcomes.append(&mut got.outcomes);
+                fx.evict.append(&mut got.evict);
             }
             Msg::Link(ev) => {
                 #[cfg(test)]
                 q.watch.linked();
-                tick |= needs_tick(&ev);
                 let lost = LinkEvent::ends_link(&ev);
                 let mut got = core.handle(b, q, Msg::Link(ev), now);
-                fx.outcomes.append(&mut got.outcomes);
+                if stepping {
+                    taken.append(&mut got.outcomes);
+                } else {
+                    fx.outcomes.append(&mut got.outcomes);
+                }
                 q.announce_link(lost);
             }
             Msg::Submit { s, reply } => match Queue::check_kind(&s.spec)
@@ -313,15 +340,20 @@ fn run(
                         panic!("a test panic after a submit entered the store");
                     }
                     waiting.push((id, reply));
-                    tick = true;
-                    woken = true;
+                    core.wake = core.wake.or(Wake::BOTH);
                 }
             },
-            Msg::Ask(f) | Msg::Setup(f) => f(b, q, core),
+            // an ask that changed what placement reads asks for a pass; one that only read does not
+            Msg::Ask(f) | Msg::Setup(f) => core.around(|core| f(b, q, core)),
             Msg::FileDone { what, then } => {
                 tracing::trace!("runners: file work done: {what}");
                 // the second transition is the owner's: its outcomes go out with this batch, after its ack
-                fx.outcomes.append(&mut then(b, q, core));
+                core.around(|core| fx.outcomes.append(&mut then(b, q, core)));
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            Msg::Settle(pass, reply) => {
+                driven |= pass;
+                settles.push((pass, reply));
             }
             Msg::Told(checks) => {
                 for c in checks {
@@ -339,7 +371,8 @@ fn run(
                 fx.outcomes
                     .append(&mut q.restart_in(b, core, &|id| alive.contains(id), now));
                 restores.push(reply);
-                tick = true;
+                core.wake = core.wake.or(Wake::BOTH);
+                driven = true;
             }
             Msg::Acked => {
                 // cleared before the reading: an ack that comes after it sends another message
@@ -352,6 +385,10 @@ fn run(
                     );
                     core.gate.drop_all();
                     return false;
+                }
+                // the writer caught up: what its lag held back is placed
+                if core.behind_hold && !core.store.behind().holds_starts() {
+                    core.wake = core.wake.or(Wake::BOTH);
                 }
             }
             Msg::Stop => {
@@ -367,7 +404,7 @@ fn run(
     // the owner ends: no tick. A submit that entered the store is answered "it waits", as the store holds it (a restart
     // takes it up): `Cancelled` would tell its asker the job does not exist
     if stop {
-        tick = false;
+        core.wake = Wake::NONE;
         for (_, reply) in waiting.drain(..) {
             // the store holds it as far as the owner decided: the answer waits for the ack like any other
             core.gate.push(Box::new(move |_, _, _| {
@@ -375,13 +412,13 @@ fn run(
             }));
         }
     }
-    if tick {
+    if core.wake.any() && driven && (core.restored || stepping) {
         report.set_phase(Phase::Tick);
         q.kinds.begin("tick");
         let began_tick = crate::clock::real_now();
         // the checks that ended since the last batch are told before this one's own work
         ends = q.untold_ends(b, core, sent);
-        let mut t = core.handle(b, q, Msg::Tick, now);
+        let mut t = core.pass(b, q, now);
         fx.starts = std::mem::take(&mut t.starts);
         fx.outcomes.append(&mut t.outcomes);
         fx.evict = std::mem::take(&mut t.evict);
@@ -425,9 +462,6 @@ fn run(
                 Err(_) => {}
             }));
     }
-    if woken {
-        q.wake_tick();
-    }
     if !(fx.starts.is_empty() && fx.outcomes.is_empty() && fx.evict.is_empty() && ends.is_empty())
         || !holds.is_empty()
     {
@@ -453,6 +487,22 @@ fn run(
             }));
         }));
     }
+    // a test's settle with a pass is answered after everything this batch made: the output goes through the same file
+    // thread, in order
+    #[cfg(any(test, feature = "test-support"))]
+    for (pass, reply) in settles {
+        let mine = std::mem::take(&mut taken);
+        if pass {
+            core.gate.push(Box::new(move |_, q, _| {
+                q.files.run(Box::new(move |_b| {
+                    saman::delivered(reply.send(mine), "a test's settle");
+                }));
+            }));
+        } else {
+            // a settle with no pass only says that the owner took the messages: no wait for its output
+            saman::delivered(reply.send(mine), "a test's settle");
+        }
+    }
     // the disk register's decided rows go to the file on the store's one connection, as the batch ends
     Queue::write_disk_rows(core);
     // the restore is answered when what it decided is on the disk, and after what it gave the job layer (the same file
@@ -477,6 +527,8 @@ fn run(
         }
     }
     q.writer_look(core);
+    // what the clock waits for, and whether a job here needs its use read: told to the tasks that wait on it
+    q.publish_clock(core, now);
     let took = began.elapsed();
     report.batch_took(u64::try_from(took.as_millis()).unwrap_or(u64::MAX));
     if took > Duration::from_millis(100) {
@@ -492,6 +544,8 @@ fn run(
 fn kind_of(m: &Msg) -> String {
     match m {
         Msg::Tick => "tick".into(),
+        Msg::Due => "due".into(),
+        Msg::Sample => "sample".into(),
         Msg::Link(ev) => match &**ev {
             LinkEvent::Frame { frame, .. } => match frame {
                 Frame::Key(_) => "key".into(),
@@ -510,6 +564,8 @@ fn kind_of(m: &Msg) -> String {
         Msg::Submit { .. } => "submit".into(),
         Msg::Ask(_) => "ask".into(),
         Msg::Setup(_) => "setup".into(),
+        #[cfg(any(test, feature = "test-support"))]
+        Msg::Settle(..) => "settle".into(),
         Msg::FileDone { what, .. } => format!("file: {what}"),
         Msg::Told(_) => "told".into(),
         Msg::Restore { .. } => "restore".into(),
@@ -981,5 +1037,54 @@ impl Queue {
     #[cfg(test)]
     pub(super) fn owner_links(&self) -> u64 {
         self.watch.links_applied()
+    }
+}
+
+impl Msg {
+    /// Whether the owner takes this message before its restore has run: a setup and the writer's ack always; in a hand-fed
+    /// queue (STEP) also what a test feeds by hand: its settle, tick, due, sample and link events (some tests never restore
+    /// such a queue).
+    fn before_restore(&self, step: bool) -> bool {
+        matches!(self, Msg::Setup(_) | Msg::Acked) || self.fed_by_hand(step)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn fed_by_hand(&self, step: bool) -> bool {
+        matches!(self, Msg::Settle(..))
+            || (step && matches!(self, Msg::Tick | Msg::Due | Msg::Sample | Msg::Link(_)))
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn fed_by_hand(&self, _step: bool) -> bool {
+        false
+    }
+}
+
+impl Queue {
+    /// The time of day the owner stamps its batch with: the clock's, and in a hand-fed test the one its helpers name
+    /// ([`Queue::sync_clock`]).
+    pub(super) fn now_secs(&self) -> u64 {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let t = self.test_now.load(Ordering::SeqCst);
+            if t != 0 {
+                return t;
+            }
+        }
+        crate::clock::wall_secs() as u64
+    }
+}
+
+impl Queue {
+    /// Whether this queue is hand-fed (a test's): its owner passes for the messages that drive it only.
+    #[cfg(any(test, feature = "test-support"))]
+    fn stepping(&self) -> bool {
+        self.step.load(Ordering::SeqCst)
+    }
+
+    /// Whether this queue is hand-fed: never, outside a test.
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn stepping(&self) -> bool {
+        false
     }
 }

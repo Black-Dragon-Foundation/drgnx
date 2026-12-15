@@ -11,6 +11,10 @@
 //! only shrinks as the plans fix their ticks. A wake that is in neither table fails. [`WRITES`] is the same for a file that
 //! changes in the minute: each entry names its owner plan, and one that no longer changes fails.
 //!
+//! The test runs twice: with no runner, and with the hub's own runner up (its bundle copied beside the binary, its health
+//! check passed). The second run has [`DEBT_RUNNER`] and [`WRITES_RUNNER`]: what the runner's own timers wake and write
+//! (the plan's batch 8). The hub's queue wakes on no tick there: the one deadline it waits for is the day's retention.
+//!
 //! The minute starts after the start's tail: the one-shots that the start's own changes left (a quiet period after a
 //! write) wake in its first seconds and then end. The hub's advance answers name what woke; the tail has ended at the first
 //! second that woke only what the tables name ([`start_tail_ended`]), and a tail that does not end in [`TAIL_SECONDS`]
@@ -43,6 +47,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "browser:nevers",
         "peer-may-vanish",
         "the kernel sends no notice of an address change here, and a podman machine's control ports have no change event",
+    ),
+    (
+        "runners:link-write",
+        "peer-may-vanish",
+        "a runner's machine that is switched off or whose cable is pulled sends no notice: the hub's `ping` every 10 s and the missing `pong` are how the link's loss is found",
     ),
     (
         "machines:run",
@@ -89,6 +98,10 @@ fn origins_of(answer: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
+/// A file that changes in the idle minute of a hub WITH a local runner, beyond [`WRITES`]: none now. The runner's register and
+/// its line on the hub's stderr change in the start's tail, which the minute does not include; an entry here names the plan
+/// file that owns the runner's own writes (the plan's batch 8) if one shows again.
+const WRITES_RUNNER: &[(&str, &str)] = &[];
 /// What is wrong with the origins that woke: an origin in no table, a `DEBT` entry that did not wake, or an entry with
 /// no owner plan or an unknown class.
 fn table_errors(
@@ -158,24 +171,96 @@ fn files(
     }
 }
 
+/// A woken origin of a hub WITH a local runner that is a tick an event can replace: the runner's own timers (its `ready`
+/// every 2 s, its look at its units, its 10 s `ping`, its telemetry), which are the plan's batch 8. Each entry names the
+/// plan file that owns the fix; an entry that no longer wakes fails the test.
+const DEBT_RUNNER: &[(&str, &str)] = &[];
+
+/// The bundle of the hub BIN: the `sleipnir` built beside it (one workspace build, so one commit), copied as
+/// `<root>/bundle/<arch>/sleipnir`, the place the hub's own runner is installed from. The test fails, and does not skip,
+/// where the build has no `sleipnir` beside the hub: a skipped idle minute is no proof.
+fn own_bundle(b: &saman::Blocking, root: &Root) -> String {
+    let bin = Path::new(support::BIN);
+    let sleipnir = eitri::fs::canonicalize(b, bin.parent().unwrap().join("sleipnir"))
+        .unwrap_or_else(|e| panic!("no `sleipnir` beside the hub binary {bin:?}: {e}"));
+    let dir = root.dir.path().join("bundle");
+    let arch = dir.join(std::env::consts::ARCH);
+    eitri::fs::create_dir_all(b, &arch).unwrap();
+    // a copy, not a link: the hub never follows a link in the bundle's path
+    eitri::fs::copy(b, &sleipnir, arch.join("sleipnir")).unwrap();
+    dir.display().to_string()
+}
+
+/// The hub's log text: every file of its log folder.
+fn log_text(b: &saman::Blocking, log: &Path) -> String {
+    let Ok(entries) = eitri::fs::read_dir(b, log) else {
+        return String::new();
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| eitri::fs::read_to_string(b, e.path()).ok())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Waits until the hub's own runner `local` has passed its check (the hub's log says it), so that its start-up frames are
+/// not in the minute. The look ends after 3000 looks (30 s) and then says what the log and the hub's stderr held.
+fn wait_local_runner(b: &saman::Blocking, log: &Path, dir: &Path) {
+    let mut looks = 0;
+    let passed = skuld::wait_until("the local runner's check", 60, || {
+        looks += 1;
+        let seen = log_text(b, log).contains("local: the health check passed");
+        (seen || looks >= 3000).then_some(seen)
+    });
+    assert!(
+        passed,
+        "the hub's own runner `local` did not pass its check before the minute (hub stderr: {})",
+        eitri::fs::read_to_string(b, dir.join("hub-1.err")).unwrap_or_default()
+    );
+}
+
 #[test]
 fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
-    saman::entry(|b| {
+    idle_minute(false);
+}
+
+/// The same minute with the hub's own runner installed and passed: the queue is idle with a runner (F3 of the runners
+/// audit: it ticked every 2 s for good), so `exec:queue-tick` and the queue's clock do not wake, and the hub sends no frame
+/// on its own. What the runner itself wakes is named in [`DEBT_RUNNER`].
+#[test]
+fn an_idle_hub_with_a_local_runner_wakes_only_what_the_tables_name() {
+    idle_minute(true);
+}
+
+/// One idle minute of a hub, with its own runner or with none.
+fn idle_minute(runner: bool) {
+    saman::entry(move |b| {
+        // what the runner's own timers wake is in the table of a hub with a runner
+        let debt: Vec<(&str, &str)> = if runner {
+            DEBT.iter().chain(DEBT_RUNNER).copied().collect()
+        } else {
+            DEBT.to_vec()
+        };
         let mut root = Root::new(b);
         // This machine runs a local runner only where the hub finds a built runner bundle: `DRGNX_RUNNER_BUNDLES`, else
-        // `bundle/` beside the hub's own build folder, which a build machine may or may not have. With a runner the queue
-        // is busy for good (its 2 s tick, and its health check's frames on the link), so the minute's wakes would differ
-        // from one machine to the next. The test names no bundle: the hub has no runner, whatever the build folder holds.
-        // The idle minute WITH a runner is the runners repair plan's (batches 5 and 6: the queue and the runner on
-        // events); its wakes join `DEBT` there, and this test then starts the hub with a built bundle.
-        let no_bundles = root.dir.path().join("no-bundles").display().to_string();
-        root.extra.push(("DRGNX_RUNNER_BUNDLES".into(), no_bundles));
+        // `bundle/` beside the hub's own build folder, which a build machine may or may not have. A hub with no runner
+        // names a bundle folder that does not exist, whatever the build folder holds; one with a runner names the bundle
+        // made from the `sleipnir` beside the hub binary.
+        let bundles = if runner {
+            own_bundle(b, &root)
+        } else {
+            root.dir.path().join("no-bundles").display().to_string()
+        };
+        root.extra.push(("DRGNX_RUNNER_BUNDLES".into(), bundles));
         let socket = root.socket(b);
         // the sequencer (it means the test clock too): `__test_barrier` is the hub's own word that its start-up work
         // (the history store, the first mirror render) is done and every task is parked, so what the minute writes is
         // idle work and not the start's
         let mut hub = Hub::start_with(b, &root, 1, &["--test-sequencer"]);
         hub.wait_ready(b, &socket);
+        if runner {
+            wait_local_runner(b, &root.log_dir(), root.dir.path());
+        }
         let seq = Arc::new(AtomicU64::new(0));
         let mut c = Client::gated(b, &socket, &seq);
         c.hello(b, &socket);
@@ -192,7 +277,7 @@ fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
             c.send(json!({"id": id, "method": "__test_advance", "params": {"ms": 1_000}}));
             let (answer, _) = c.answer(id);
             let woke = origins_of(&answer);
-            let ended = start_tail_ended(&woke, ALLOWED, DEBT);
+            let ended = start_tail_ended(&woke, ALLOWED, &debt);
             tail.push(woke);
             if ended {
                 break;
@@ -241,9 +326,15 @@ fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
             "frames sent in an idle minute: {frames_seen:?}"
         );
         // both checks are one answer, so a run that fails shows every cause at once
-        let mut problems = table_errors(&origins, ALLOWED, DEBT);
+        let mut problems = table_errors(&origins, ALLOWED, &debt);
         let wrote = changed(&before, &last);
-        let named: Vec<String> = WRITES.iter().map(|(p, _)| (*p).to_string()).collect();
+        let writes: Vec<(&str, &str)> = if runner {
+            WRITES.iter().chain(WRITES_RUNNER).copied().collect()
+        } else {
+            WRITES.to_vec()
+        };
+        let mut named: Vec<String> = writes.iter().map(|(p, _)| (*p).to_string()).collect();
+        named.sort();
         if wrote != named {
             problems.push(format!(
                 "the files that changed in an idle minute: {wrote:?}; the files WRITES names: {named:?}; each file changed first at (second, origins woken then): {first_change:?}"
@@ -253,7 +344,7 @@ fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
             problems.is_empty(),
             "{problems:#?} (all woken: {origins:?}; each woke at the seconds: {woke_at:?}; the start's tail, each second's origins: {tail:?})"
         );
-        for (p, owner) in WRITES {
+        for (p, owner) in &writes {
             assert!(owner.contains(".md"), "{p}: no owner plan file");
         }
         hub.end(b);

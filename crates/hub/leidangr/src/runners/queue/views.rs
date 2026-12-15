@@ -521,7 +521,7 @@ impl Queue {
             ));
         }
         let mut f = Facts::default();
-        let live = st.store.live();
+        let live = st.store.live_arcs();
         let stage_of = |id: &str| {
             live.iter()
                 .find(|j| j.id == id)

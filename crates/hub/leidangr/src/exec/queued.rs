@@ -719,27 +719,73 @@ impl Inner {
         });
     }
 
-    /// The queue's tick every 2 s and its runners' events, for as long as the jobs are open.
+    /// The queue's clock and its runners' events, for as long as the jobs are open. The clock is one deadline: the
+    /// owner publishes the least time the queue waits for (a grace, a wall maximum, a health check, a gap, the day's
+    /// retention), and this task sleeps to it once and tells the owner. A queue that waits for no time sets no timer.
     pub(super) fn run_queue(
         owner: &Arc<Inner>,
         mut links: tokio::sync::mpsc::UnboundedReceiver<crate::runners::link::LinkEvent>,
     ) {
         let inner = Arc::downgrade(owner);
-        let ticks = inner.clone();
-        owner.tasks.spawn("exec:queue-tick", async move {
-            let mut every = crate::clock::interval(queue::TICK);
+        let clock = inner.clone();
+        owner.tasks.spawn("exec:queue-clock", async move {
+            let Some(mut rx) = clock.upgrade().map(|i| i.queue.clock_rx()) else {
+                return;
+            };
             loop {
-                // an idle queue sets no timer: it waits for a job (or an attempt) to wait for
-                let Some(q) = ticks.upgrade().map(|i| i.queue.clone()) else {
-                    return;
-                };
-                if q.busy().await.unwrap_or(false) {
-                    every.tick().await;
-                } else {
-                    q.woken().await;
+                let due = rx.borrow_and_update().due;
+                let Some(due) = due else {
+                    // nothing waits for a time: the owner's next word is the only thing to wait for
+                    if rx.changed().await.is_err() {
+                        return;
+                    }
                     continue;
+                };
+                let wait =
+                    Duration::from_secs(due.saturating_sub(crate::clock::wall_secs() as u64));
+                tokio::select! {
+                    changed = rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                    // timer: deadline — the one time the queue waits for (a grace, the wall maximum of a runner that may
+                    // be gone, a health check's retry, a gap, the day's retention); no event can say that time came
+                    () = crate::clock::sleep(wait) => {
+                        let Some(q) = clock.upgrade().map(|i| i.queue.clone()) else {
+                            return;
+                        };
+                        q.due_soon();
+                        // the owner's pass moves the deadline; until it publishes another, this one is spent
+                        if rx.changed().await.is_err() {
+                            return;
+                        }
+                    }
                 }
-                q.tick_soon();
+            }
+        });
+        // the use of the jobs that run here has no event (`memory.current` does not notify): it is read on an interval
+        // while one runs, and never else. The scanner counts this loop (the plan's batch 8: a PSI trigger and the cgroup's
+        // memory events take its place).
+        let sampler = inner.clone();
+        owner.tasks.spawn("exec:queue-sample", async move {
+            let Some(mut rx) = sampler.upgrade().map(|i| i.queue.clock_rx()) else {
+                return;
+            };
+            loop {
+                while !rx.borrow_and_update().sampling {
+                    if rx.changed().await.is_err() {
+                        return;
+                    }
+                }
+                let mut every = crate::clock::interval(queue::SAMPLE);
+                while rx.borrow().sampling {
+                    every.tick().await;
+                    let Some(q) = sampler.upgrade().map(|i| i.queue.clone()) else {
+                        return;
+                    };
+                    q.sample_soon();
+                }
             }
         });
         // the runners' events go to the queue's owner in the order they came; a frame that changes a state causes a tick

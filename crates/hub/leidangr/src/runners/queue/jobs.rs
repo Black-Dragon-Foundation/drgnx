@@ -228,7 +228,7 @@ impl Queue {
             st.refresh_routes(&j);
             Self::put_attempts(st, &j);
         }
-        self.wake.notify_one();
+        st.ask_place();
         out
     }
 
@@ -444,7 +444,7 @@ impl Queue {
             .get(id)
             .map(|j| j.phase)
             .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))?;
-        self.wake_tick();
+        st.ask_place();
         Ok(phase)
     }
 
@@ -594,7 +594,7 @@ impl Queue {
             j.place.machine = to;
             j.place.by_user = true;
         })?;
-        self.wake_tick();
+        st.ask_place();
         Ok(Moved::Requeued)
     }
 
@@ -641,7 +641,7 @@ impl Queue {
         );
         let mut out = vec![];
         self.apply(b, st, effects, now, &mut out);
-        self.wake_tick();
+        st.ask_place();
         Ok(out)
     }
 

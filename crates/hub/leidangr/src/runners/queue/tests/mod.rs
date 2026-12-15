@@ -6,6 +6,8 @@ mod cross_path;
 mod disk_hold;
 mod disk_pins;
 mod disk_policy;
+mod events;
+mod events_props;
 mod frozen_move;
 mod head_room;
 mod health_relink;
