@@ -912,7 +912,9 @@ hub crate defines a line limit of its own. A client's line to the hub is at most
   `too-large` answer (on the id read from the line's first bytes) or event; the connection goes on. A reader never hands a
   cut line to a JSON parser (`runstav::line::read_hub_line`).
 - The MCP bridge answers a hub line over its limit on its id (a tool error that says `too-large` for a `tools/call`,
-  `-32603` otherwise); it no longer drops the connection and the calls in flight.
+  `-32603` otherwise); it no longer drops the connection and the calls in flight. It also keeps each tool text it gives
+  an agent to `AGENT_TEXT_BUDGET` (40,000 characters): a longer text is cut, a line says how to ask for less, and a last
+  `more:` line (the next page's cursor) is kept.
 - `exec/log` stays inside `REPLY_BUDGET` after JSON escaping: a read whose line would be longer is made again for half as
   many bytes (or lines), and `next_at` or `next` says where the next read starts.
 

@@ -58,6 +58,45 @@ const INITIALIZED: &str = "notifications/initialized";
 /// Lines read and not yet handled, each way.
 const QUEUE: usize = 64;
 
+/// The most characters of one tool text that the bridge gives an agent (far below the socket's line limit: an agent
+/// keeps its context, and Claude Code warns at about 10,000 tokens).  Past it the text is cut and says how to ask for
+/// less; a last `more:` line (the next page's cursor) is kept.
+pub const AGENT_TEXT_BUDGET: usize = 40_000;
+
+/// RESULT, a tool result, with each text of its `content` cut to [`AGENT_TEXT_BUDGET`] characters; whether any was cut.
+fn cut_texts(result: &mut Value) -> bool {
+    let Some(Value::Array(items)) = result.get_mut("content") else {
+        return false;
+    };
+    let mut cut = false;
+    for item in items {
+        let Some(Value::String(text)) = item.get_mut("text") else {
+            continue;
+        };
+        let total = text.chars().count();
+        if total <= AGENT_TEXT_BUDGET {
+            continue;
+        }
+        let more = text
+            .rsplit('\n')
+            .find(|l| !l.is_empty())
+            .filter(|l| l.starts_with("more:"))
+            .map(str::to_owned);
+        let head: String = text.chars().take(AGENT_TEXT_BUDGET).collect();
+        let mut out = format!(
+            "{head}\n[cut: {} of {total} characters shown; ask for less (a smaller limit, a page or a range)]",
+            AGENT_TEXT_BUDGET
+        );
+        if let Some(m) = more {
+            out.push('\n');
+            out.push_str(&m);
+        }
+        *text = out;
+        cut = true;
+    }
+    cut
+}
+
 /// The most agent lines kept while the hub is away: past it a request is answered at once as if it had waited, and a
 /// notification is dropped.
 const MAX_WAITING: usize = 256;
@@ -579,6 +618,8 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         match ev {
             Ev::Local(Some((id, modern, result))) => {
                 self.calls.retain(|t| !t.is_finished());
+                let mut result = result;
+                cut_texts(&mut result);
                 self.say(&glue::result(&id, finish(result, modern))).await
             }
             Ev::Local(None) => Ok(()),
@@ -963,7 +1004,13 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
                             self.tools = Some(list.clone());
                             return self.say(&glue::result(&id, list)).await;
                         }
-                        Sent::Call { .. } | Sent::Other => {}
+                        Sent::Call { .. } => {
+                            let mut result = result;
+                            if cut_texts(&mut result) {
+                                return self.say(&glue::result(&id, result)).await;
+                            }
+                        }
+                        Sent::Other => {}
                     }
                 }
             }
@@ -1854,6 +1901,28 @@ mod tests {
             assert_eq!(fake.echoes(), 1);
             assert_eq!(fake.dials().len(), 1, "the connection was not dropped");
         });
+    }
+
+    #[test]
+    fn a_tool_text_over_the_budget_is_cut_and_keeps_its_more_line() {
+        let long = format!(
+            "{}\nmore: cursor ab12\n",
+            "x".repeat(AGENT_TEXT_BUDGET + 500)
+        );
+        let mut result = json!({"content": [{"type": "text", "text": long}], "isError": false});
+        assert!(cut_texts(&mut result));
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.chars().count() < AGENT_TEXT_BUDGET + 300,
+            "{}",
+            text.len()
+        );
+        assert!(text.contains("[cut: 40000 of "), "{text}");
+        assert!(text.ends_with("\nmore: cursor ab12"), "{text}");
+        // a text inside the budget stays as it is
+        let mut small = json!({"content": [{"type": "text", "text": "short"}]});
+        assert!(!cut_texts(&mut small));
+        assert_eq!(small["content"][0]["text"], "short");
     }
 
     #[test]

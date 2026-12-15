@@ -649,7 +649,7 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "exec/log", ExecLog(LogParams) -> LogSlice,
-            size: Small,
+            size: Ranged { default_bytes: 65536 },
             classes: [User], writes: false,
             doc: "lines of a job's log (at most 1000 a call), its end (tail_bytes), or bytes of it with the time of each line (at, max_bytes)",
             check: check_log,
