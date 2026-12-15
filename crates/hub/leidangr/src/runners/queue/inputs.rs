@@ -815,7 +815,7 @@ impl Queue {
             match o {
                 Out::Send { to, frame } => {
                     if let Some(r) = st.runners.get(&to) {
-                        r.session.send(frame);
+                        r.session.send(*frame);
                     }
                 }
                 Out::Progress { offset } => {

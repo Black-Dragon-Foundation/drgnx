@@ -34,7 +34,7 @@ pub struct Item {
 #[derive(Debug, PartialEq)]
 pub enum Out {
     /// Send FRAME to runner TO.
-    Send { to: String, frame: Frame },
+    Send { to: String, frame: Box<Frame> },
     /// The copy is at OFFSET: the store's `CopyProgress`.
     Progress { offset: u64 },
     /// The link of MACHINE carried BYTES in DIR in SECS: `observe_transfer`.
@@ -99,7 +99,7 @@ impl Relay {
     fn begin(&self) -> Out {
         Out::Send {
             to: self.to.clone(),
-            frame: Frame::ImportBegin {
+            frame: Box::new(Frame::ImportBegin {
                 copy: self.copy.clone(),
                 project: self.item.project.clone(),
                 key: self.item.key.clone(),
@@ -107,7 +107,7 @@ impl Relay {
                 kind: self.item.kind.clone(),
                 total: self.total,
                 digest: self.digest.clone(),
-            },
+            }),
         }
     }
 
@@ -147,14 +147,14 @@ impl Relay {
                 self.told = (*have, now_ms);
                 vec![Out::Send {
                     to: self.from.clone(),
-                    frame: Frame::Export {
+                    frame: Box::new(Frame::Export {
                         copy: self.copy.clone(),
                         project: self.item.project.clone(),
                         key: self.item.key.clone(),
                         variant: self.item.variant,
                         kind: self.item.kind.clone(),
                         offset: *have,
-                    },
+                    }),
                 }]
             }
             Frame::ExportChunk {
@@ -176,12 +176,12 @@ impl Relay {
                 self.stream.2 = now_ms;
                 let mut out = vec![Out::Send {
                     to: self.to.clone(),
-                    frame: Frame::ImportChunk {
+                    frame: Box::new(Frame::ImportChunk {
                         copy: self.copy.clone(),
                         offset: *offset,
                         total: *total,
                         bytes: bytes.clone(),
-                    },
+                    }),
                 }];
                 let (at, when) = self.told;
                 if next - at >= PROGRESS_BYTES || now_ms.saturating_sub(when) >= PROGRESS_MS {
@@ -245,9 +245,9 @@ impl Relay {
             .into_iter()
             .map(|m| Out::Send {
                 to: m.clone(),
-                frame: Frame::CopyCancel {
+                frame: Box::new(Frame::CopyCancel {
                     copy: self.copy.clone(),
-                },
+                }),
             })
             .collect()
     }
@@ -283,7 +283,7 @@ mod tests {
     fn sends(out: &[Out]) -> Vec<(String, &Frame)> {
         out.iter()
             .filter_map(|o| match o {
-                Out::Send { to, frame } => Some((to.clone(), frame)),
+                Out::Send { to, frame } => Some((to.clone(), &**frame)),
                 _ => None,
             })
             .collect()
