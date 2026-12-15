@@ -2014,9 +2014,20 @@ mod tests {
     // as `DiskLow`; it goes on to admission. A refusal "the guard is freeing space" with nothing to free was a wrong hold.
     #[test]
     fn an_offer_during_a_pass_that_frees_nothing_is_not_held_as_disk_low() {
+        use crate::proto::{Frame, FrameReader, JobRef, Nonce};
+        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Sink {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                saman::lock(&self.0).extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let out = Arc::new(Mutex::new(Vec::<u8>::new()));
+            let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let cfg = crate::serve::Config {
                 root: d.path().join("root"),
                 prefix: "t".into(),
