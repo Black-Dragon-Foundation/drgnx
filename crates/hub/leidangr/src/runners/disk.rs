@@ -540,7 +540,11 @@ impl DiskRegister {
             } else {
                 needed.union(&m.user_pins).cloned().collect()
             },
-            user: BTreeSet::new(),
+            user: if ephemeral {
+                BTreeSet::new()
+            } else {
+                m.user_pins.clone()
+            },
             learned_at: None,
             merged: m.merged.clone(),
         };

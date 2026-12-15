@@ -6026,7 +6026,9 @@ report, its items, the pins it was sent and the user's pins.
   `hello-ok`, after each report, when it commits an artifact (`committed`), and on every runner when a job enters the
   queue or ends (`Queue::send_pins_all`). Active, what its open attempts use (their
   folders `jobs/<job>.<attempt>`, and `slot:`/`build:` of their slot family, `sleipnir::sync::slot::SlotFamily::of(spec).id()`; a pin on a family covers its instances `<family>-<n>`); pinned, the
-  slots queued jobs will check out, the artifacts they use, and the user's pins (`pins_for`).
+  slots queued jobs will check out, the artifacts they use, and the user's pins (`pins_for`). The user's pins also go in
+  `Pins::user`: the runner's plan keeps them over the owner's quota (a pool folder too), where a queued job's pin yields
+  (`runner pin NAME ID on|off`; the ID is in `runner disk`).
 - **No order after a report.** The runner plans its own disk (its guard, with its pins and its owner's quota); the hub
   keeps the view and plans no eviction after a report (artifact placement spec §7.1: two planners took a queued job's
   artifact twice). Only the user's `runner reclaim` orders: `evict` with a number, every item past its age and not

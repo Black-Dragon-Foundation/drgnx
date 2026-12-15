@@ -271,9 +271,12 @@ fn plan_pins(b: &saman::Blocking, root: &Path, pins: &Pins, live: BTreeSet<Strin
     let p = pass_pins(b, root, pins);
     let mut active = p.active;
     active.extend(live);
+    // the user's pin is in `pinned` too (the hub's own view): it is the user's here, and holds over the quota
+    let queued = p.pinned.difference(&p.user).cloned().collect();
     PlanPins {
         active,
-        queued: p.pinned,
+        queued,
+        user: p.user,
         ..Default::default()
     }
 }
@@ -1592,6 +1595,7 @@ fn run_pass(
         PlanPins {
             active: now.active.difference(&planned.active).cloned().collect(),
             queued: now.queued.difference(&planned.queued).cloned().collect(),
+            user: now.user.difference(&planned.user).cloned().collect(),
             ..Default::default()
         }
     };
