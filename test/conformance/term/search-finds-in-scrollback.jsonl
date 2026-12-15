@@ -3,14 +3,12 @@
 {"do": "connect", "conn": "e", "hub": "h"}
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
-{"do": "send", "conn": "e", "json": {"id": 2, "method": "term/open", "params": {"dir": "/", "command": ["/bin/sh", "-c", "read x; echo NEEDLE-42; read y; seq 1 50; exec sleep 600"], "env": [["PATH", "/usr/bin:/bin"]], "cols": 40, "rows": 5, "cell_px": [8, 16], "class": "gui-1"}}}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "term/open", "params": {"dir": "/", "command": ["/bin/sh", "-c", "echo NEEDLE-42; read y; seq 1 50; exec sleep 600"], "env": [["PATH", "/usr/bin:/bin"]], "cols": 40, "rows": 5, "cell_px": [8, 16], "class": "gui-1"}}}
 {"do": "expect", "conn": "e", "json": {"id": 2, "result": {"id": "$capture:t", "view": "$capture:tv"}}, "within_ms": 10000}
 {"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"view": "$tv", "base": 0, "ops": [{"reset": "$any"}], "version": "$capture:v1"}}, "within_ms": 10000}
 {"do": "send", "conn": "e", "json": {"id": 5, "method": "view/ack", "params": {"view": "$tv", "class": "gui-1", "version": "$v1"}}}
 {"do": "expect", "conn": "e", "json": {"id": 5, "result": true}}
-{"do": "send", "conn": "e", "json": {"id": 6, "method": "term/text", "params": {"id": "$t", "text": "\r"}}}
-{"do": "expect", "conn": "e", "json": {"id": 6, "result": true}}
-{"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"view": "$tv", "ops": {"$text": "NEEDLE-42"}}}, "within_ms": 10000}
+{"do": "poll", "conn": "e", "json": {"id": 6, "method": "term/search", "params": {"id": "$t", "query": "NEEDLE-42"}}, "expect": {"id": 6, "result": {"found": 1, "held": 1, "model": "$any"}}, "within_ms": 10000}
 {"do": "send", "conn": "e", "json": {"id": 7, "method": "term/text", "params": {"id": "$t", "text": "\r"}}}
 {"do": "expect", "conn": "e", "json": {"id": 7, "result": true}}
 {"do": "poll", "conn": "e", "json": {"id": 3, "method": "term/search", "params": {"id": "$t", "query": "NEEDLE-42"}}, "expect": {"id": 3, "result": {"found": 1, "held": 0, "model": "$any"}}, "within_ms": 10000}
