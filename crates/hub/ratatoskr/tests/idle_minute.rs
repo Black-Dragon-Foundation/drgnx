@@ -11,6 +11,11 @@
 //! only shrinks as the plans fix their ticks. A wake that is in neither table fails. [`WRITES`] is the same for a file that
 //! changes in the minute: each entry names its owner plan, and one that no longer changes fails.
 //!
+//! The minute starts after the start's tail: the one-shots that the start's own changes left (a quiet period after a
+//! write) wake in its first seconds and then end. The hub's advance answers name what woke; the tail has ended at the first
+//! second that woke only what the tables name ([`start_tail_ended`]), and a tail that does not end in [`TAIL_SECONDS`]
+//! fails. Then the barrier again, and from there every wake of the minute, its first second included, is in a table.
+//!
 //! Not seen from here: a process the hub spawns inside the minute. A spawn leaves no mark that a test outside the hub can
 //! read, so the spawn side of the rule is the scanner's (`no-poll` and `blocking-without-token`); the gap is accepted.
 #![cfg(feature = "test-hooks")]
@@ -60,6 +65,28 @@ const DEBT: &[(&str, &str)] = &[
 
 /// A file that changes in the idle minute: (its path from the root, the plan file that owns the fix and why). None now.
 const WRITES: &[(&str, &str)] = &[];
+
+/// The most seconds the start's tail may take: a start that keeps waking an origin outside the tables longer is a tick.
+const TAIL_SECONDS: usize = 10;
+
+/// Whether the start's tail has ended at a second that woke WOKE: it woke no origin outside the tables.
+fn start_tail_ended(
+    woke: &[String],
+    allowed: &[(&str, &str, &str)],
+    debt: &[(&str, &str)],
+) -> bool {
+    woke.is_empty() && allowed.is_empty() && debt.is_empty()
+}
+
+/// The origins an `__test_advance` ANSWER names.
+fn origins_of(answer: &serde_json::Value) -> Vec<String> {
+    answer["result"]["origins"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the answer names no origins: {answer}"))
+        .iter()
+        .map(|o| o.as_str().unwrap_or_default().to_string())
+        .collect()
+}
 
 /// What is wrong with the origins that woke: an origin in no table, a `DEBT` entry that did not wake, or an entry with
 /// no owner plan or an unknown class.
@@ -146,6 +173,25 @@ fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
         c.send(json!({"id": 1, "method": "__test_barrier"}));
         let (settled, _) = c.answer(1);
         assert_eq!(settled["result"]["busy"], json!([]), "{settled}");
+        // the start's tail, second by second, until a second wakes only what the tables name; its frames are the start's
+        let mut tail: Vec<Vec<String>> = Vec::new();
+        for id in 10u64.. {
+            assert!(
+                tail.len() < TAIL_SECONDS,
+                "the start's wakes did not end in {TAIL_SECONDS} s (each second's origins): {tail:?}"
+            );
+            c.send(json!({"id": id, "method": "__test_advance", "params": {"ms": 1_000}}));
+            let (answer, _) = c.answer(id);
+            let woke = origins_of(&answer);
+            let ended = start_tail_ended(&woke, ALLOWED, DEBT);
+            tail.push(woke);
+            if ended {
+                break;
+            }
+        }
+        c.send(json!({"id": 2, "method": "__test_barrier"}));
+        let (settled, _) = c.answer(2);
+        assert_eq!(settled["result"]["busy"], json!([]), "{settled}");
         let (log, base) = (root.log_dir(), root.dir.path().to_path_buf());
         let mut before = BTreeMap::new();
         files(b, &base, &log, &mut before, &base);
@@ -163,12 +209,7 @@ fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
             c.send(json!({"id": id, "method": "__test_advance", "params": {"ms": 1_000}}));
             let (answer, frames) = c.answer(id);
             let r = &answer["result"];
-            let woke: Vec<String> = r["origins"]
-                .as_array()
-                .unwrap_or_else(|| panic!("the answer names no origins: {answer}"))
-                .iter()
-                .map(|o| o.as_str().unwrap_or_default().to_string())
-                .collect();
+            let woke = origins_of(&answer);
             assert_eq!(r["busy"], json!([]), "{answer}");
             assert_eq!(r["unnamed"], json!(0), "{answer}");
             frames_seen.extend(frames);
@@ -190,9 +231,6 @@ fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
             frames_seen.is_empty(),
             "frames sent in an idle minute: {frames_seen:?}"
         );
-        // a one-shot that the start left (a one-second quiet period after the start's own changes, set before the barrier)
-        // ends in the first second and never again: it is the start's tail, not idle work. A tick shows in later seconds.
-        origins.retain(|o| woke_at.get(o).is_none_or(|at| at.as_slice() != [1]));
         // both checks are one answer, so a run that fails shows every cause at once
         let mut problems = table_errors(&origins, ALLOWED, DEBT);
         let wrote = changed(&before, &last);
@@ -204,7 +242,7 @@ fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
         }
         assert!(
             problems.is_empty(),
-            "{problems:#?} (all woken: {origins:?}; each woke at the seconds: {woke_at:?})"
+            "{problems:#?} (all woken: {origins:?}; each woke at the seconds: {woke_at:?}; the start's tail, each second's origins: {tail:?})"
         );
         for (p, owner) in WRITES {
             assert!(owner.contains(".md"), "{p}: no owner plan file");
@@ -242,4 +280,26 @@ fn a_debt_origin_that_no_longer_wakes_or_has_no_owner_is_an_error() {
     // an unknown class
     let errors = table_errors(&woke[..1], &[("a:run", "whenever", "x")], &[]);
     assert_eq!(errors, ["a:run: unknown class whenever"]);
+}
+
+/// The start's tail ends at the first second that wakes only what the tables name: a second with an origin outside them
+/// is still the tail, and so is no second that a test could skip by its number.
+#[test]
+fn the_start_tail_ends_at_a_second_that_wakes_only_what_the_tables_name() {
+    let allowed = [("a:run", "deadline", "a lease ends by time")];
+    let debt = [("b:run", "2026-12-15-x.md: an event")];
+    let names = |l: &[&str]| l.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    assert!(start_tail_ended(&names(&[]), &allowed, &debt));
+    assert!(start_tail_ended(
+        &names(&["a:run", "b:run"]),
+        &allowed,
+        &debt
+    ));
+    // a quiet period after the start's change is still running
+    assert!(!start_tail_ended(
+        &names(&["a:run", "c:run"]),
+        &allowed,
+        &debt
+    ));
+    assert!(!start_tail_ended(&names(&["c:run"]), &allowed, &[]));
 }
