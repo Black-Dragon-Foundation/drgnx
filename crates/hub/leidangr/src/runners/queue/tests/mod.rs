@@ -955,6 +955,7 @@ fn a_linux_runner_has_only_its_probes_features() {
                 let (q, _rx) = test_queue(b, dir.path(), None, true);
                 add(&q, "r1", 600);
                 hello(&q, "r1", true, 100);
+                settle_room(&q, "r1", 8000, 100);
                 let probe = |features: &[&str]| Frame::ProbeResult {
                     facts: None,
                     missing: vec![],
@@ -991,6 +992,7 @@ fn feature_queue(
     let (q, _rx) = test_queue(b, dir.path(), None, true);
     add(&q, "r1", 600);
     hello(&q, "r1", true, 100);
+    settle_room(&q, "r1", 8000, 100);
     let probe = Frame::ProbeResult {
         facts: None,
         missing: vec![],
