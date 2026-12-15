@@ -224,3 +224,94 @@ fn what_the_folder_says_of_an_attempt_is_its_records_phase() {
     };
     assert_eq!(settled(closed, AttemptState::Finished).record.phase, closed);
 }
+
+/// [D] (`jobs start --force`) a workstation on battery refuses a job (`OnBattery`); the job the hub marked `forced` in
+/// its spec (`derived.forced`) is admitted there, and the next one without the mark is refused again
+#[test]
+fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = crate::serve::Config {
+            root: d.path().join("root"),
+            prefix: "t".into(),
+            hub_id: "hubA".into(),
+            profile: forseti::Profile::Workstation,
+            name: "fake".into(),
+            watchdog: None,
+            allow: Default::default(),
+            reserve_mib: None,
+            io_pct: None,
+            island: None,
+            features: vec![],
+            exe: None,
+            scheduler: None,
+            light: false,
+        };
+        let fake = super::platform::fake::Fake::new(d.path().join("run"));
+        *saman::lock(&fake.avail_mib) = 20_000;
+        saman::lock(&fake.calls).on_battery = true;
+        let out = Out::default();
+        let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.handle(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        );
+        out.take();
+        let offer_as = |s: &mut Serve<Out>, job: &str, forced: bool| {
+            let mut spec = tests_spec();
+            spec.mem_mib = forseti::Range {
+                min: NEED_MIB,
+                max: NEED_MIB,
+            };
+            spec.derived.forced = forced;
+            s.handle(
+                b,
+                Frame::Offer {
+                    r: JobRef {
+                        job: job.into(),
+                        attempt: 1,
+                        nonce: Nonce([1; 16]),
+                    },
+                    spec: Box::new(spec),
+                    priority: forseti::Priority::P3,
+                    expected: None,
+                    input_key: String::new(),
+                    grant_hint: None,
+                    sizing: None,
+                },
+            );
+            out.take()
+        };
+        let plain = offer_as(&mut s, "j1", false);
+        assert!(
+            matches!(
+                plain.first(),
+                Some(Frame::Refuse {
+                    reason: Some(forseti::WaitReason::OnBattery),
+                    ..
+                })
+            ),
+            "{plain:?}"
+        );
+        let forced = offer_as(&mut s, "j2", true);
+        assert!(
+            matches!(forced.first(), Some(Frame::Admit { .. })),
+            "{forced:?}"
+        );
+        let again = offer_as(&mut s, "j3", false);
+        assert!(
+            matches!(
+                again.first(),
+                Some(Frame::Refuse {
+                    reason: Some(forseti::WaitReason::OnBattery),
+                    ..
+                })
+            ),
+            "{again:?}"
+        );
+    })
+    .unwrap();
+}

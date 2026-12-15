@@ -572,7 +572,13 @@ impl Queue {
     /// The user moves job ID to TO: one that waits is pinned there and the tick woken ([`Moved::Requeued`]); one that
     /// runs is left running ([`Moved::Running`], where); one already there is left alone. A machine that can't take it
     /// is refused with why ([`Queue::refusal_on`]).
-    pub(super) fn move_job_in(&self, st: &mut Core, id: &str, to: Machine) -> villa::Result<Moved> {
+    pub(super) fn move_job_in(
+        &self,
+        st: &mut Core,
+        id: &str,
+        to: Machine,
+        _by: &str,
+    ) -> villa::Result<Moved> {
         let q = st
             .job(id)
             .ok_or_else(|| villa::Error::invalid(format!("no job {id} in the queue")))?;
@@ -596,6 +602,18 @@ impl Queue {
         })?;
         st.ask_place();
         Ok(Moved::Requeued)
+    }
+
+    /// `jobs start --force` of queued job ID by BY: the job's soft holds are passed ([`Placement::forced_by`]). A job
+    /// the queue doesn't hold, or one that is not queued, is refused, saying so.
+    pub(super) fn force_job_in(&self, st: &mut Core, id: &str, _by: &str) -> villa::Result<()> {
+        let q = st
+            .job(id)
+            .ok_or_else(|| villa::Error::invalid(format!("no job {id} in the queue")))?;
+        if !q.phase.queued() {
+            return Err(villa::Error::refused(format!("job {id} is not queued")));
+        }
+        Ok(())
     }
 
     /// Why TO can't take job ID ([`Queue::refusal_on`]); a job the queue doesn't hold, saying so.

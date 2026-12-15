@@ -58,6 +58,21 @@ pub enum Action {
     // `runners.job-keys` list (a plain comment: a doc comment on one variant makes the schema a `oneOf`)
     #[serde(rename = "job.keys")]
     JobKeys,
+    // the job controls (batch 10): a queued job placed on a machine, started past a soft hold, a project's send mode
+    // set, and a job given the `urgent` priority; and the runner controls: this machine's switches, a runner benched
+    // or unbenched. The user's own connection is always allowed; an agent's session goes through these rows.
+    #[serde(rename = "job.move")]
+    JobMove,
+    #[serde(rename = "job.force")]
+    JobForce,
+    #[serde(rename = "job.send-mode")]
+    JobSendMode,
+    #[serde(rename = "job.urgent")]
+    JobUrgent,
+    #[serde(rename = "runner.switch")]
+    RunnerSwitch,
+    #[serde(rename = "runner.bench")]
+    RunnerBench,
     #[serde(rename = "network")]
     Network,
     #[serde(rename = "browser")]
@@ -103,7 +118,7 @@ pub enum Action {
 
 impl Action {
     /// Every action, in the matrix's row order.
-    pub const ALL: [Action; 35] = [
+    pub const ALL: [Action; 41] = [
         Action::AgentsStart,
         Action::AgentsModel,
         Action::AgentsControl,
@@ -121,6 +136,12 @@ impl Action {
         Action::Machines,
         Action::JobContainer,
         Action::JobKeys,
+        Action::JobMove,
+        Action::JobForce,
+        Action::JobSendMode,
+        Action::JobUrgent,
+        Action::RunnerSwitch,
+        Action::RunnerBench,
         Action::Network,
         Action::Browser,
         Action::BrowserWeb,
@@ -161,6 +182,12 @@ impl Action {
             Action::Machines => "machines",
             Action::JobContainer => "job.container",
             Action::JobKeys => "job.keys",
+            Action::JobMove => "job.move",
+            Action::JobForce => "job.force",
+            Action::JobSendMode => "job.send-mode",
+            Action::JobUrgent => "job.urgent",
+            Action::RunnerSwitch => "runner.switch",
+            Action::RunnerBench => "runner.bench",
             Action::Network => "network",
             Action::Browser => "browser",
             Action::BrowserWeb => "browser.web",

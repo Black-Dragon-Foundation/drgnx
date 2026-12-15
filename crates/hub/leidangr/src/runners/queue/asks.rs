@@ -779,10 +779,17 @@ impl Queue {
         self.ask_owner(move |_, q, st| q.row_in(st, &id)).await
     }
 
-    /// The user moves job ID to TO.
-    pub async fn move_job(&self, id: &str, to: Machine) -> villa::Result<Moved> {
-        let id = id.to_string();
-        self.ask_owner(move |_, q, st| q.move_job_in(st, &id, to))
+    /// The user, or an agent (BY says who), moves job ID to TO.
+    pub async fn move_job(&self, id: &str, to: Machine, by: &str) -> villa::Result<Moved> {
+        let (id, by) = (id.to_string(), by.to_string());
+        self.ask_owner(move |_, q, st| q.move_job_in(st, &id, to, &by))
+            .await?
+    }
+
+    /// The user, or an agent (BY says who), starts queued job ID past its soft holds.
+    pub async fn force_job(&self, id: &str, by: &str) -> villa::Result<()> {
+        let (id, by) = (id.to_string(), by.to_string());
+        self.ask_owner(move |_, q, st| q.force_job_in(st, &id, &by))
             .await?
     }
 

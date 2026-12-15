@@ -300,7 +300,7 @@ pub async fn move_to(f: &dyn Host, _: &Caller, p: MoveParams) -> Result<MoveResu
         .get(id)
         .await
         .ok_or_else(|| invalid("target", format!("no job {id}")))?;
-    let moved = exec.move_job(id, to).await.map_err(|e| {
+    let moved = exec.move_job(id, to, "user").await.map_err(|e| {
         let at = if e.message().starts_with("no job") {
             "target"
         } else {

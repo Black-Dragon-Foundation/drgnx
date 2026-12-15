@@ -255,9 +255,14 @@ impl Queue {
         self.hand(move |_, q, st| q.prefer_in(st, &session, to))
     }
 
-    pub fn move_job_on_owner(&self, id: &str, to: Machine) -> villa::Result<Moved> {
-        let id = id.to_string();
-        self.hand(move |_, q, st| q.move_job_in(st, &id, to))
+    pub fn move_job_on_owner(&self, id: &str, to: Machine, by: &str) -> villa::Result<Moved> {
+        let (id, by) = (id.to_string(), by.to_string());
+        self.hand(move |_, q, st| q.move_job_in(st, &id, to, &by))
+    }
+
+    pub fn force_job_on_owner(&self, id: &str, by: &str) -> villa::Result<()> {
+        let (id, by) = (id.to_string(), by.to_string());
+        self.hand(move |_, q, st| q.force_job_in(st, &id, &by))
     }
 
     pub fn restart_on_on_owner(

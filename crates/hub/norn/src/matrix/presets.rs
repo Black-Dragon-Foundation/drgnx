@@ -70,6 +70,9 @@ fn row(a: Action, p: Preset) -> [Cell; 3] {
         (JobContainer, _) => [ALLOW, ALLOW, NEVER],
         (JobKeys, Autonomous) => [ALLOW, ALLOW, NEVER],
         (JobKeys, _) => [ASK, ASK, NEVER],
+        (JobMove | JobForce | JobSendMode | JobUrgent | RunnerSwitch | RunnerBench, _) => {
+            [NEVER, NEVER, NEVER]
+        }
         (Network, Cautious) => [ASK, ASK, ALLOW],
         (Network, _) => [ALLOW, ALLOW, ALLOW],
         (Browser, Cautious) => [ASK, ASK, ASK],

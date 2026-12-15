@@ -419,6 +419,35 @@ mod tests {
     }
 
     #[test]
+    fn a_forced_job_passes_the_battery_and_the_pressure_but_not_the_memory() {
+        // [D] pure (`jobs start --force`): the soft holds are passed, the hard limits stay
+        let j = job("j", Priority::P3, 0);
+        let mut m = machine(Profile::Workstation);
+        m.on_ac = false;
+        m.psi.mem_some10 = 50.0;
+        let ws = Limits::for_profile(Profile::Workstation, 32768, 16);
+        let b = budget(&m, &ws);
+        assert!(admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &ws).is_err());
+        let forced = ws.forced();
+        let b = budget(&m, &forced);
+        assert_eq!(
+            admit(&j, Priority::P3, &known(1.0, 512), &m, &b, &forced),
+            Ok(())
+        );
+        // memory is no soft hold: a job that needs more than the machine has still waits
+        let mut big = job("big", Priority::P3, 0);
+        big.spec.mem_mib = Range {
+            min: 40_000,
+            max: 40_000,
+        };
+        let b = budget(&m, &forced);
+        assert!(matches!(
+            admit(&big, Priority::P3, &known(1.0, 512), &m, &b, &forced),
+            Err(WaitReason::NoRoom { .. })
+        ));
+    }
+
+    #[test]
     fn workstation_never_overcommits() {
         // [D] pure. Three running jobs granted 4 cores each use 1 on average: mostly idle.
         let j = job("j", Priority::P3, 0);

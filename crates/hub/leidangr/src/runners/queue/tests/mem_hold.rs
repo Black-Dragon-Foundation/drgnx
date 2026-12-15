@@ -313,7 +313,7 @@ fn many_refused_jobs_are_offered_once_each_until_a_newer_room_covers_them() {
 }
 
 /// A `ready` of runner R1 at NOW whose CPU pressure reads CPU percent.
-fn ready_cpu(q: &Queue, cpu: f64, now: u64) {
+pub(super) fn ready_cpu(q: &Queue, cpu: f64, now: u64) {
     let running = q.core(|st| st.attempts.held("r1"));
     let f = Frame::Ready {
         mem_available_mib: 7000,

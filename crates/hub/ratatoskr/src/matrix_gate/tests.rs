@@ -1795,3 +1795,93 @@ fn a_delegation_never_reaches_an_outside_agent() {
         assert_eq!(e.cell(Action::GraphChange).verdict, Verdict::Allow);
     })
 }
+
+/// The gate's verdict on ACTION for a session of ROLE named AGENT, under the setting G holds now.
+async fn job_gate(db: &CoordDb, g: &MatrixGate, role: Role, agent: &str, a: Action) -> Gate {
+    let g = g.clone();
+    let who = Who {
+        role: Some(role),
+        agent: Some(agent.into()),
+        ..Who::default()
+    };
+    db.write(meta(Class::System), move |tx| {
+        g.check(tx, &who, a, &ctx(""), 1.0)
+    })
+    .await
+    .unwrap()
+}
+
+/// [D] pure (batch 10, items 4 and 5): an agent's session may move a job, force one and set a project's send mode under
+/// Balanced (it asks under Cautious); a `never` cell of the `agents.matrix` setting blocks one row for that agent alone,
+/// with the matrix's reason; and the user's layer lets a named agent through a row that is Never by default.
+#[test]
+fn an_agent_may_use_the_job_controls_until_a_layer_says_never() {
+    saman::block_on_current(async move {
+        let (_d, db) = db().await;
+        let g = MatrixGate::default();
+        let rows = [Action::JobMove, Action::JobForce, Action::JobSendMode];
+        g.apply_setting(&json!({"preset": "balanced"})).unwrap();
+        for a in rows {
+            for role in [Role::Manager, Role::Worker] {
+                assert_eq!(job_gate(&db, &g, role, "w1", a).await, Gate::Allow, "{a:?}");
+            }
+            assert!(matches!(
+                job_gate(&db, &g, Role::Chat, "c1", a).await,
+                Gate::Never(_)
+            ));
+        }
+        g.apply_setting(&json!({"preset": "cautious"})).unwrap();
+        for a in rows {
+            let v = job_gate(&db, &g, Role::Worker, "w1", a).await;
+            assert!(matches!(v, Gate::Ask(_)), "{a:?}: {v:?}");
+        }
+        // the user blocks `job.force` for workers: the other rows stay
+        g.apply_setting(&json!({"preset": "balanced", "cells": [
+            {"action": "job.force", "column": {"role": "worker"}, "verdict": "never"}]}))
+            .unwrap();
+        let blocked = job_gate(&db, &g, Role::Worker, "w1", Action::JobForce).await;
+        assert!(matches!(blocked, Gate::Never(_)), "{blocked:?}");
+        assert_eq!(
+            job_gate(&db, &g, Role::Worker, "w1", Action::JobMove).await,
+            Gate::Allow
+        );
+        assert_eq!(
+            job_gate(&db, &g, Role::Manager, "m1", Action::JobForce).await,
+            Gate::Allow
+        );
+    })
+}
+
+/// [D] pure (item 5): `job.urgent` is the manager's in Balanced and Autonomous, as `urgent` was; `runner.switch` and
+/// `runner.bench` are Never for every agent until the user's layer allows them, for a named agent
+#[test]
+fn urgent_and_the_runner_controls_follow_the_matrix() {
+    saman::block_on_current(async move {
+        let (_d, db) = db().await;
+        let g = MatrixGate::default();
+        g.apply_setting(&json!({"preset": "balanced"})).unwrap();
+        assert_eq!(
+            job_gate(&db, &g, Role::Manager, "m1", Action::JobUrgent).await,
+            Gate::Allow
+        );
+        for a in [Action::JobUrgent, Action::RunnerSwitch, Action::RunnerBench] {
+            let v = job_gate(&db, &g, Role::Worker, "w1", a).await;
+            assert!(matches!(v, Gate::Never(_)), "{a:?}: {v:?}");
+        }
+        for a in [Action::RunnerSwitch, Action::RunnerBench] {
+            let v = job_gate(&db, &g, Role::Manager, "m1", a).await;
+            assert!(matches!(v, Gate::Never(_)), "{a:?}: {v:?}");
+        }
+        g.apply_setting(&json!({"preset": "balanced", "cells": [
+            {"action": "runner.switch", "column": {"agent": "w1"}, "verdict": "allow"}]}))
+            .unwrap();
+        assert_eq!(
+            job_gate(&db, &g, Role::Worker, "w1", Action::RunnerSwitch).await,
+            Gate::Allow
+        );
+        assert!(matches!(
+            job_gate(&db, &g, Role::Worker, "w2", Action::RunnerSwitch).await,
+            Gate::Never(_)
+        ));
+    })
+}

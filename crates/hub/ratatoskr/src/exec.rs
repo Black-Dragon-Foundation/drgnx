@@ -383,6 +383,8 @@ async fn placement(
     Ok(Placement {
         // a machine the user's connection named is theirs: the row says "pinned by you"
         by_user: c.sid.is_none() && m != Machine::Auto,
+        moved_by: None,
+        forced_by: None,
         machine: m,
         heavy: p.heavy || marked,
         keys: p.keys.clone(),

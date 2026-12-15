@@ -68,6 +68,8 @@ pub struct Calls {
     pub podman_dfs: usize,
     /// The folder of each launched attempt, in order.
     pub dirs: Vec<PathBuf>,
+    /// Whether the fake machine runs on battery (its `on_ac` is then false).
+    pub on_battery: bool,
 }
 
 /// The units the fake says are up, shared with the test.
@@ -236,7 +238,7 @@ impl Platform for Fake {
             disk_total_gb: 1000,
             disk_unused_gib: 0,
             disk_health: Default::default(),
-            on_ac: true,
+            on_ac: !saman::lock(&self.calls).on_battery,
             last_start: None,
             last_start_small: false,
             running: vec![],

@@ -56,6 +56,7 @@ mod kinds;
 mod live;
 mod owner;
 mod place;
+mod refusals;
 mod routes;
 mod stored;
 mod tests_feed;
@@ -64,6 +65,7 @@ mod wake;
 mod watch;
 
 use self::core::{Core, Msg};
+use self::refusals::{class_of, refusal, state_refusal};
 use self::routes::{QRoute, Routes};
 use self::stored::StoredRun;
 use allowed::not_allowed;
@@ -189,6 +191,12 @@ pub struct Placement {
     /// The machine is the user's choice (their start, a move, or the session's preference they set): its job's row
     /// says "pinned by you".
     pub by_user: bool,
+    /// Who moved the job to its machine (`jobs move`): `user`, or `agent NAME (session SID)`; none: nobody did.
+    pub moved_by: Option<String>,
+    /// Who started it past a soft hold (`jobs start --force`): the same words as [`Placement::moved_by`]; none: nobody
+    /// did. While it is set, placement passes the soft holds of this job (the head's reservation, a probe that waits, a
+    /// pressure and the battery) and the machine's admission is told so.
+    pub forced_by: Option<String>,
     pub heavy: bool,
     /// The keys it needs, by name.
     pub keys: Vec<String>,
@@ -300,6 +308,8 @@ impl Default for Placement {
         Placement {
             machine: Machine::Auto,
             by_user: false,
+            moved_by: None,
+            forced_by: None,
             heavy: false,
             keys: vec![],
             local_only: false,
@@ -594,60 +604,6 @@ fn requeue_of(reason: &str) -> jb::Requeue {
         attempts::MOVED => jb::Requeue::Moved,
         attempts::EVICTED => jb::Requeue::Evicted,
         _ => jb::Requeue::RunnerLost,
-    }
-}
-
-/// How a machine's refusal R of a job ends: by itself, when the user acts (the command that does it), or never.
-/// RUNNER is the machine, STATE its state (a login's command is in it).
-fn class_of(r: &WaitReason, runner: &str, state: Option<&RunnerState>) -> Class {
-    match r {
-        WaitReason::Benched => Class::NeedsUser(format!("ratatoskr runner unbench {runner}")),
-        WaitReason::OldProtocol => Class::NeedsUser(format!("drgnx runner upgrade {runner}")),
-        // a check that failed runs again by itself every 5 minutes; `runner check` runs it now
-        WaitReason::Unproven => match state {
-            Some(RunnerState::Unproven { failed: Some(_) }) => {
-                Class::NeedsUser(format!("ratatoskr runner check {runner}"))
-            }
-            _ => Class::Transient,
-        },
-        // the next check that answers ends it by itself (every 5 minutes; `runner check` runs one now): a job waits
-        WaitReason::Unanswered(_) => Class::Transient,
-        WaitReason::NeedsLogin => match state {
-            Some(RunnerState::NeedsLogin(cmd)) => Class::NeedsUser(cmd.clone()),
-            _ => Class::NeedsUser(format!("log in to {runner} as its card says")),
-        },
-        WaitReason::NeedsKeys => Class::NeedsUser(format!("give {runner} its keys on its card")),
-        WaitReason::AwaitingConfirm => Class::NeedsUser(format!("confirm {runner} on its card")),
-        WaitReason::Features(_) => Class::NeedsUser(format!("drgnx runner check {runner}")),
-        WaitReason::Trust(_)
-        | WaitReason::Os(_)
-        | WaitReason::Pinned(_)
-        | WaitReason::Mode
-        | WaitReason::LightOnly
-        | WaitReason::Matrix
-        | WaitReason::NotRegistered(_)
-        | WaitReason::NotAllowed(_)
-        | WaitReason::NoRunner
-        | WaitReason::NoIsland
-        | WaitReason::DiskNetwork => Class::Never,
-        _ => Class::Transient,
-    }
-}
-
-/// Whether R is a refusal for the machine's own state (its battery): it ends when that state changes, and the job is
-/// offered to that machine no more until it does ([`Queue::never_may_end`]: a new link, a change of its battery, a
-/// change of its switches), never again at the next tick.
-fn state_refusal(r: &WaitReason) -> bool {
-    matches!(r, WaitReason::OnBattery)
-}
-
-/// One machine's refusal.
-fn refusal(machine: &str, reason: WaitReason, class: Class, last_seen: Option<u64>) -> Refusal {
-    Refusal {
-        machine: machine.into(),
-        reason,
-        class,
-        last_seen,
     }
 }
 

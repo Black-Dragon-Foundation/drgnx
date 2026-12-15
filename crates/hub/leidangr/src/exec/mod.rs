@@ -1381,16 +1381,28 @@ impl Runner {
 
     /// The user moves job ID to TO (`machines/move`): the queue's answer ([`Queue::move_job`]), its tick run at once
     /// for a job that now waits elsewhere. A job no queue holds (ended, or a server) is refused, saying so.
-    pub async fn move_job(&self, id: &str, to: Machine) -> villa::Result<queue::Moved> {
+    pub async fn move_job(&self, id: &str, to: Machine, by: &str) -> villa::Result<queue::Moved> {
         let i = self
             .inner
             .get()
             .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?;
-        let moved = i.queue.move_job(id, to).await?;
+        let moved = i.queue.move_job(id, to, by).await?;
         if moved == queue::Moved::Requeued {
             i.pump();
         }
         Ok(moved)
+    }
+
+    /// The user's, or an agent's, `jobs start --force` of queued job ID (BY says who: the job's record and one WARN line
+    /// name them): the queue passes the job's soft holds and its tick runs at once. A job that is not queued is refused.
+    pub async fn force_job(&self, id: &str, by: &str) -> villa::Result<()> {
+        let i = self
+            .inner
+            .get()
+            .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?;
+        i.queue.force_job(id, by).await?;
+        i.pump();
+        Ok(())
     }
 
     /// The user's Restart of running job ID on TO (the move card's): one on a runner goes back to the queue pinned

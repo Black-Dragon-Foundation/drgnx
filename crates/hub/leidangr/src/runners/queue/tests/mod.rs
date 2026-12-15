@@ -12,6 +12,7 @@ mod frozen_move;
 mod head_room;
 mod health_relink;
 mod health_unknown;
+mod job_controls;
 mod jobs_end;
 mod jobs_off;
 mod link_health;
@@ -2439,7 +2440,7 @@ fn move_requeues_a_queued_job_on_the_target() {
             assert_eq!(q.row_on_owner("x1").unwrap().machine, None);
             two_runners(&q, 101);
             assert_eq!(
-                q.move_job_on_owner("x1", Machine::Runner("r2".into())),
+                q.move_job_on_owner("x1", Machine::Runner("r2".into()), "user"),
                 Ok(Moved::Requeued)
             );
             q.tick(102);
@@ -2466,7 +2467,7 @@ fn move_on_a_running_job_opens_a_card_and_stops_nothing() {
             started(&q, "r1", &r, 101);
             let before = q.row_on_owner("x1").unwrap();
             assert_eq!(
-                q.move_job_on_owner("x1", Machine::Runner("r2".into())),
+                q.move_job_on_owner("x1", Machine::Runner("r2".into()), "user"),
                 Ok(Moved::Running("r1".into()))
             );
             assert_eq!(q.row_on_owner("x1").unwrap(), before);
@@ -2476,7 +2477,7 @@ fn move_on_a_running_job_opens_a_card_and_stops_nothing() {
             });
             assert_eq!(current, (1, attempts::AttemptState::Running));
             assert_eq!(
-                q.move_job_on_owner("x1", Machine::Runner("r1".into())),
+                q.move_job_on_owner("x1", Machine::Runner("r1".into()), "user"),
                 Ok(Moved::Same)
             );
             // (the card it opens: `ratatoskr::work::machines`' row `the_move_card_asks_restart_or_keep`)
@@ -2576,7 +2577,7 @@ fn move_to_an_unknown_machine_is_refused() {
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             q.submit_on_owner(job("x1", Priority::P3, 64), 100);
             let e = q
-                .move_job_on_owner("x1", Machine::Runner("nope".into()))
+                .move_job_on_owner("x1", Machine::Runner("nope".into()), "user")
                 .unwrap_err();
             assert!(e.message().contains("no runner nope"), "{e}");
             let e = q

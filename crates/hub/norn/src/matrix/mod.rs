@@ -108,7 +108,13 @@ pub const OUTSIDE_NEVER: [Action; 3] = [
 /// The rows that are at most Ask for an outside agent, whatever it did (an Allow reads as Ask, its limit kept; a Never
 /// stays Never): the design's never-rows for a hub agent (a task done, a push, a merge), whatever starts work or spends,
 /// `settings.change` and the debug probes.  An ask is a card, never a prompt in a daemon path.
-pub const OUTSIDE_ASK_AT_MOST: [Action; 18] = [
+pub const OUTSIDE_ASK_AT_MOST: [Action; 24] = [
+    Action::JobMove,
+    Action::JobForce,
+    Action::JobSendMode,
+    Action::JobUrgent,
+    Action::RunnerSwitch,
+    Action::RunnerBench,
     Action::TaskDone,
     Action::PushCi,
     Action::PushMain,

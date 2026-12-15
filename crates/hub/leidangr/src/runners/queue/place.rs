@@ -1021,6 +1021,7 @@ impl Queue {
                             running: &running,
                             last: st.last_local_start,
                             now,
+                            force: false,
                         },
                         Some(&basis),
                     ) {

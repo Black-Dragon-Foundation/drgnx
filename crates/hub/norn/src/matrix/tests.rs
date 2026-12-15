@@ -24,7 +24,13 @@ fn balanced_is_the_mockups_table() {
     use Action::*;
     use Verdict::*;
     let p = preset(Preset::Balanced);
-    let rows: [(Action, [Verdict; 3]); 35] = [
+    let rows: [(Action, [Verdict; 3]); 41] = [
+        (JobMove, [Allow, Allow, Never]),
+        (JobForce, [Allow, Allow, Never]),
+        (JobSendMode, [Allow, Allow, Never]),
+        (JobUrgent, [Allow, Never, Never]),
+        (RunnerSwitch, [Never, Never, Never]),
+        (RunnerBench, [Never, Never, Never]),
         (AgentsStart, [Allow, Never, Never]),
         (AgentsModel, [Allow, Never, Never]),
         (AgentsControl, [Allow, Never, Never]),
@@ -61,7 +67,7 @@ fn balanced_is_the_mockups_table() {
         (StreamAccept, [Ask, Never, Never]),
         (AcceptLevelChange, [Never, Never, Never]),
     ];
-    assert_eq!(p.cells.len(), 35 * 3);
+    assert_eq!(p.cells.len(), 41 * 3);
     for (a, vs) in rows {
         for (r, want) in [Role::Manager, Role::Worker, Role::Chat]
             .into_iter()
@@ -111,7 +117,7 @@ fn browser_rows_per_preset() {
             assert_eq!(decide(&eff(&[&m], &who(r)), a, None), want);
         }
     }
-    assert_eq!(Action::ALL.len(), 35);
+    assert_eq!(Action::ALL.len(), 41);
     let at = |a| Action::ALL.iter().position(|x| *x == a).unwrap();
     assert_eq!(
         (at(Browser), at(BrowserWeb), at(BrowserPrivate)),
@@ -266,6 +272,82 @@ fn job_container_follows_the_users_call() {
     for p in [Preset::Cautious, Preset::Balanced, Preset::Autonomous] {
         assert_eq!(jc(p, Role::Chat), Verdict::Never);
     }
+}
+
+/// [D] the job and runner controls (batch 10): `job.move`, `job.force` and `job.send-mode` are Allow for a manager and a
+/// worker in Balanced and Autonomous, Ask in Cautious, Never for chat; `job.urgent` keeps today's rule (a manager may
+/// ask for it, in Balanced and Autonomous; a worker and a chat never; Never for all in Cautious); `runner.switch` and
+/// `runner.bench` are Never for every agent in every preset until the user's layer says otherwise.
+#[test]
+fn the_job_and_runner_controls_per_preset() {
+    use Action::*;
+    use Preset::*;
+    use Verdict::*;
+    let table: [(Action, Preset, [Verdict; 3]); 18] = [
+        (JobMove, Cautious, [Ask, Ask, Never]),
+        (JobMove, Balanced, [Allow, Allow, Never]),
+        (JobMove, Autonomous, [Allow, Allow, Never]),
+        (JobForce, Cautious, [Ask, Ask, Never]),
+        (JobForce, Balanced, [Allow, Allow, Never]),
+        (JobForce, Autonomous, [Allow, Allow, Never]),
+        (JobSendMode, Cautious, [Ask, Ask, Never]),
+        (JobSendMode, Balanced, [Allow, Allow, Never]),
+        (JobSendMode, Autonomous, [Allow, Allow, Never]),
+        (JobUrgent, Cautious, [Never, Never, Never]),
+        (JobUrgent, Balanced, [Allow, Never, Never]),
+        (JobUrgent, Autonomous, [Allow, Never, Never]),
+        (RunnerSwitch, Cautious, [Never, Never, Never]),
+        (RunnerSwitch, Balanced, [Never, Never, Never]),
+        (RunnerSwitch, Autonomous, [Never, Never, Never]),
+        (RunnerBench, Cautious, [Never, Never, Never]),
+        (RunnerBench, Balanced, [Never, Never, Never]),
+        (RunnerBench, Autonomous, [Never, Never, Never]),
+    ];
+    for (a, p, vs) in table {
+        let m = preset(p);
+        for (r, want) in [Role::Manager, Role::Worker, Role::Chat]
+            .into_iter()
+            .zip(vs)
+        {
+            assert_eq!(
+                m.cells[&(a, Column::Role(r))].verdict,
+                want,
+                "{} {p:?} {r:?}",
+                a.id()
+            );
+        }
+    }
+    for (a, id) in [
+        (JobMove, "job.move"),
+        (JobForce, "job.force"),
+        (JobSendMode, "job.send-mode"),
+        (JobUrgent, "job.urgent"),
+        (RunnerSwitch, "runner.switch"),
+        (RunnerBench, "runner.bench"),
+    ] {
+        assert_eq!(Action::from_id(id), Some(a));
+    }
+    // a layer of the user's allows `runner.switch` for one named agent, over the preset's Never
+    let mut layer = Matrix::default();
+    layer.set(RunnerSwitch, agent_column("w1"), cell(Allow));
+    let base = preset(Balanced);
+    let w1 = Who {
+        role: Some(Role::Worker),
+        agent: Some("w1".into()),
+        ..Who::default()
+    };
+    assert_eq!(
+        decide(&eff(&[&base, &layer], &w1), RunnerSwitch, None),
+        Allow
+    );
+    assert_eq!(
+        decide(
+            &eff(&[&base, &layer], &who(Role::Worker)),
+            RunnerSwitch,
+            None
+        ),
+        Never
+    );
 }
 
 /// [D] `job.keys` (the manager's call 11): Ask in Cautious and Balanced, Allow in Autonomous, Never for chat.
@@ -693,7 +775,13 @@ const MUST_NEVER: [Action; 3] = [
 ];
 
 /// What an outside agent gets at most as an Ask (a card), written out here as the design lists it.
-const MUST_ASK: [Action; 18] = [
+const MUST_ASK: [Action; 24] = [
+    Action::JobMove,
+    Action::JobForce,
+    Action::JobSendMode,
+    Action::JobUrgent,
+    Action::RunnerSwitch,
+    Action::RunnerBench,
     Action::TaskDone,
     Action::PushCi,
     Action::PushMain,

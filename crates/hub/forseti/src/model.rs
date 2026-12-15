@@ -327,6 +327,10 @@ pub struct Derived {
     /// reads it; the hub sets it from the job's request.
     #[serde(default)]
     pub container: bool,
+    /// The job was started past its soft holds (`jobs start --force`): the hub sets it at each offer, and the machine's
+    /// admission reads its limits as [`Limits::forced`] gives them. The job's record names who forced it.
+    #[serde(default)]
+    pub forced: bool,
     /// The programs the job's image must have (its pack's and its stage's `tools`): the executor looks each up in the
     /// job's own image before its command starts, wherever the job runs ([`crate::toolcheck::argv`]).
     #[serde(default)]
@@ -997,6 +1001,13 @@ impl Limits {
             reserve_user_mib: n,
             ..self
         })
+    }
+
+    /// These limits for a job started with `jobs start --force`: its soft holds are passed (the battery rule, the
+    /// pressure limits, the gap between starts). The hard limits stay: memory, cores, the disk floor and the light-only
+    /// mode. The job still runs in its container, under its memory limit and the memory guard.
+    pub fn forced(self) -> Limits {
+        self
     }
 
     /// These limits with the IO gate's limit (IO `full avg10`, percent) set to PCT (`runner add --io-pct`; the

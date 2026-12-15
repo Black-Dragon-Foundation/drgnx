@@ -289,6 +289,9 @@ pub struct MachineNow<'a> {
     pub running: &'a [RunningJob],
     pub last: LastStart,
     pub now: u64,
+    /// The job was started past its soft holds (`jobs start --force`): admission reads the machine's limits as
+    /// [`Limits::forced`] gives them.
+    pub force: bool,
 }
 
 /// What admission asks for one job: JOB, its effective priority EFF, what its history here expects (EXP) and what the
@@ -597,7 +600,9 @@ impl LocalRunner {
         at: MachineNow<'_>,
         basis: Option<&forseti::Basis>,
     ) -> Result<Grant, WaitReason> {
-        let MachineNow { running, last, now } = at;
+        let MachineNow {
+            running, last, now, ..
+        } = at;
         if let Admission::Fixed(n) = self.admission {
             return admit_on_with(
                 job,
@@ -674,7 +679,9 @@ impl LocalRunner {
             exp,
             basis,
         } = *ask;
-        let MachineNow { running, last, now } = at;
+        let MachineNow {
+            running, last, now, ..
+        } = at;
         let cores = p.cpus_usable(b).map(|c| c.len() as u32).unwrap_or(1);
         let reservations = p.reservations();
         reservations.with_admit_lock(b, || {
@@ -951,6 +958,7 @@ mod tests {
                             running: &one,
                             last: none,
                             now: 100,
+                            force: false,
                         },
                     )
                     .is_ok()
@@ -965,7 +973,8 @@ mod tests {
                     MachineNow {
                         running: &two,
                         last: none,
-                        now: 100
+                        now: 100,
+                        force: false,
                     }
                 ),
                 Err(WaitReason::Threads)
@@ -980,7 +989,8 @@ mod tests {
                     MachineNow {
                         running: &[],
                         last: none,
-                        now: 100
+                        now: 100,
+                        force: false,
                     }
                 ),
                 Err(WaitReason::Threads)
@@ -1132,6 +1142,7 @@ mod tests {
                         running: &[],
                         last: LastStart::default(),
                         now: 1000,
+                        force: false,
                     },
                 )
             };
@@ -1143,6 +1154,47 @@ mod tests {
             );
             eitri::fs::write(b, sys.join("class/power_supply/AC/online"), "1\n").unwrap();
             assert!(admit(&r).is_ok());
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (`jobs start --force`): a job started past its soft holds is admitted on battery, which holds every other
+    /// job; the next job without it is held again
+    #[test]
+    fn a_forced_job_starts_here_on_battery() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut r = LocalRunner::new(b, Admission::Live, dir.path());
+            #[cfg(target_os = "linux")]
+            {
+                r.probe = None;
+            }
+            let sys = dir.path().join("sys");
+            for (name, kind, online) in [("BAT0", "Battery", None), ("AC", "Mains", Some("0"))] {
+                let p = sys.join("class/power_supply").join(name);
+                eitri::fs::create_dir_all(b, &p).unwrap();
+                eitri::fs::write(b, p.join("type"), format!("{kind}\n")).unwrap();
+                if let Some(o) = online {
+                    eitri::fs::write(b, p.join("online"), format!("{o}\n")).unwrap();
+                }
+            }
+            r.sys_root = sys;
+            let admit = |force: bool| {
+                r.admit(
+                    b,
+                    &job(),
+                    Priority::P3,
+                    &unknown(),
+                    MachineNow {
+                        running: &[],
+                        last: LastStart::default(),
+                        now: 1000,
+                        force,
+                    },
+                )
+            };
+            assert_eq!(admit(false), Err(WaitReason::OnBattery));
+            assert!(admit(true).is_ok(), "{:?}", admit(true));
         })
         .unwrap();
     }
