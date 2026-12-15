@@ -559,6 +559,7 @@ impl<C: Consumer> Shell<C> {
             .max(Duration::from_millis(1));
         let mut every = stund::real::interval(tick);
         loop {
+            // timer: peer-may-vanish — a stalled write and a lost beat are the absence of events: nothing announces them
             every.tick().await;
             let now = Instant::now();
             let st = self.lock();

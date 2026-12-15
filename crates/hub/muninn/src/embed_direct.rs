@@ -51,6 +51,7 @@ impl Direct {
     pub async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
         let mut out = Vec::with_capacity(texts.len());
         for batch in texts.chunks(BATCH) {
+            // timer: deadline — the embed server's answer to one batch is bound; no event says it is stuck
             let rows = match crate::clock::timeout(DEADLINE, self.post(batch)).await {
                 Ok(r) => r.map_err(EmbedError)?,
                 Err(_) => {

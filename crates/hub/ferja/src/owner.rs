@@ -383,6 +383,7 @@ async fn carry(
 async fn beats(shell: &Shell<Stream>, every: Duration) {
     let mut tick = stund::real::interval(every);
     loop {
+        // timer: peer-may-vanish — the beat is how the peer sees that the owner is alive: a gone owner sends no notice
         tick.tick().await;
         shell.send(Frame::empty(0, Kind::Beat));
     }

@@ -4,7 +4,9 @@
 //!
 //! - `no-global-state`: a `static` holding a `Mutex`, `RwLock` or `RefCell`, `thread_local!` with a `RefCell`,
 //!   `lazy_static`, `once_cell`, `Box::leak` (hub crates; atomics are allowed).
-//! - `no-poll`: `sleep` or an interval inside a loop (hub crates).
+//! - `no-poll`: a timer inside a loop (hub crates): `sleep`, an interval, `park_timeout`, `recv_timeout`, `wait_timeout`,
+//!   `timeout(..)`, or a deadline set again from a constant duration; also in the arms of `select!` and `join!`. A timer
+//!   that no event can replace carries `// timer: deadline|user-schedule|peer-may-vanish — why` at the call.
 //! - `no-ttl`: a cache-shaped field that holds an `Instant`: a cache is keyed by a version, never by time.
 //! - `no-blocking-in-async`: `std::fs`, `rusqlite`, `block_on` and a blocking `recv`, `join` or `wait` in `async` code.
 //! - `blocking-without-token`: a `rustix::fs` call, a `rustix::net` call that waits for the peer, or a `.spawn()` or
@@ -88,7 +90,135 @@ const HUB_ONLY: &[&str] = &[
 ];
 
 /// Functions that wait for time: inside a loop, a poll.
-const POLL: &[&str] = &["sleep", "sleep_until", "interval", "interval_at"];
+const POLL: &[&str] = &[
+    "sleep",
+    "sleep_until",
+    "sleep_blocking",
+    "interval",
+    "interval_at",
+    "park_timeout",
+    "timeout",
+];
+
+/// Methods that wait for time: inside a loop, a poll.
+const POLL_METHODS: &[&str] = &[
+    "recv_timeout",
+    "wait_timeout",
+    "wait_timeout_while",
+    "park_timeout",
+];
+
+/// Macros that take futures and handlers as arms: their bodies are read, as code.
+const ARM_MACROS: &[&str] = &["select", "select_biased", "join", "try_join"];
+
+/// The classes of a timer's typed reason (`// timer: CLASS — why no event can replace it`).
+const TIMER_CLASSES: &[&str] = &["deadline", "user-schedule", "peer-may-vanish"];
+
+/// What a timer's comment says.
+enum Reason {
+    /// A well-formed `// timer: CLASS — why`.
+    Typed,
+    /// A `// timer:` comment with an unknown class or no reason.
+    Bad,
+    /// No `// timer:` comment at the call.
+    Missing,
+}
+
+/// The reason of the timer at LINE (1-based): a trailing comment on the line, or the comment block above it (code that
+/// goes on from the line before, with no `;`, `{` or `}` at its end, may sit between).
+fn timer_reason(lines: &[&str], line: usize) -> Reason {
+    // the comment text of each candidate line, the nearest first
+    let mut comments: Vec<&str> = Vec::new();
+    if let Some(l) = lines.get(line.wrapping_sub(1))
+        && let Some((_, c)) = l.split_once("//")
+    {
+        comments.push(c);
+    }
+    let mut up = line.saturating_sub(1).min(lines.len());
+    let mut skipped = 0;
+    while up > 0 && skipped < 3 {
+        let t = lines[up - 1].trim();
+        if t.is_empty() || t.starts_with("//") || t.ends_with([';', '{', '}']) {
+            break;
+        }
+        up -= 1;
+        skipped += 1;
+    }
+    while up > 0 && lines[up - 1].trim_start().starts_with("//") {
+        comments.push(lines[up - 1].trim_start().trim_start_matches('/'));
+        up -= 1;
+    }
+    let Some(after) = comments
+        .iter()
+        .find_map(|c| c.split_once("timer:").map(|(_, after)| after))
+    else {
+        return Reason::Missing;
+    };
+    let after = after.trim();
+    let class_end = after
+        .find(|c: char| !(c.is_ascii_lowercase() || c == '-'))
+        .unwrap_or(after.len());
+    let (class, rest) = after.split_at(class_end);
+    let why = rest.trim_start_matches([' ', '—', '–', '-', ':']).trim();
+    if TIMER_CLASSES.contains(&class)
+        && !why.is_empty()
+        && rest.starts_with([' ', '—', '–', '-', ':'])
+    {
+        Reason::Typed
+    } else {
+        Reason::Bad
+    }
+}
+
+/// Whether E makes a typed ticker: `Lease::new(reason, ..)` or `Schedule::every(reason, ..)` (stund's, by path).
+fn is_typed_ticker_init(e: &Expr) -> bool {
+    match e {
+        Expr::Paren(p) => is_typed_ticker_init(&p.expr),
+        Expr::Call(c) => matches!(&*c.func, Expr::Path(p) if {
+            let s = segments(&p.path);
+            let tail: Vec<&str> = s.iter().rev().take(2).map(String::as_str).collect();
+            tail == ["new", "Lease"] || tail == ["every", "Schedule"]
+        }),
+        _ => false,
+    }
+}
+
+/// Whether E makes a ticker: a call of `interval` or `interval_at` (the call may be awaited or wrapped).
+fn is_interval_init(e: &Expr) -> bool {
+    match e {
+        Expr::Paren(p) => is_interval_init(&p.expr),
+        Expr::Await(a) => is_interval_init(&a.base),
+        Expr::Call(c) => matches!(&*c.func, Expr::Path(p)
+            if p.path.segments.last().is_some_and(|s| s.ident == "interval" || s.ident == "interval_at")),
+        _ => false,
+    }
+}
+
+/// Whether E is a constant duration: an upper-case name, or `Duration::from_*` of a literal.
+fn is_const_duration(e: &Expr) -> bool {
+    match e {
+        Expr::Paren(p) => is_const_duration(&p.expr),
+        Expr::Reference(r) => is_const_duration(&r.expr),
+        Expr::Path(p) => p.path.segments.last().is_some_and(|s| {
+            let n = s.ident.to_string();
+            n.chars().any(|c| c.is_ascii_uppercase())
+                && n.chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        }),
+        Expr::Call(c) => match &*c.func {
+            Expr::Path(p) => {
+                let segs = segments(&p.path);
+                segs.iter().rev().nth(1).map(String::as_str) == Some("Duration")
+                    && segs.last().is_some_and(|s| s.starts_with("from_"))
+                    && c.args
+                        .iter()
+                        .all(|a| matches!(a, Expr::Lit(_)) || is_const_duration(a))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
 
 /// What the scanner knows of the file and the table.
 pub struct Ctx<'a> {
@@ -102,6 +232,8 @@ pub struct Ctx<'a> {
     pub test_file: bool,
     /// The file talks to SQLite (its text names `rusqlite`, `WTx` or `.sql()`): its `execute` calls are SQL.
     pub uses_sql: bool,
+    /// The file's text: a timer's typed reason is a comment, which the syntax tree drops.
+    pub source: &'a str,
     pub stores: &'a [Store],
     pub raw: &'a RawGraph,
 }
@@ -120,6 +252,7 @@ pub fn scan(file: &syn::File, ctx: &Ctx) -> Vec<Hit> {
         ctx,
         aliases: &aliases,
         hits: Vec::new(),
+        lines: ctx.source.lines().collect(),
         tests: u32::from(ctx.test_file),
         loops: 0,
         saved: Vec::new(),
@@ -129,6 +262,9 @@ pub fn scan(file: &syn::File, ctx: &Ctx) -> Vec<Hit> {
         publics: Vec::new(),
         static_params: Vec::new(),
         static_marks: Vec::new(),
+        intervals: Vec::new(),
+        interval_marks: Vec::new(),
+        ticked: None,
         local_types: instant_wrappers(file),
         own_instant: file.items.iter().any(|i| match i {
             syn::Item::Struct(s) => s.ident == "Instant",
@@ -144,6 +280,8 @@ struct State<'a> {
     ctx: &'a Ctx<'a>,
     aliases: &'a Aliases,
     hits: Vec<Hit>,
+    /// The lines of the file.
+    lines: Vec<&'a str>,
     /// Depth of test code (a `#[cfg(test)]` module, a `#[test]` function) the visit is in.
     tests: u32,
     /// Loops around the node, in the function (or closure, or async block) being visited.
@@ -161,6 +299,12 @@ struct State<'a> {
     /// The parameters typed `&'static str` of the enclosing functions, and where each function's begin.
     static_params: Vec<String>,
     static_marks: Vec<usize>,
+    /// The names bound from `interval(..)` or `interval_at(..)` in the enclosing functions, and where each function's begin.
+    /// Each with whether it is a `Lease` or a `Schedule` (typed by its constructor), which waits with a stated reason.
+    intervals: Vec<(String, bool)>,
+    interval_marks: Vec<usize>,
+    /// Where the `.tick()` of an awaited `.tick().await` is (line, column): reported once, by the await.
+    ticked: Option<(usize, usize)>,
     /// The structs, enums and aliases of the file's top level that hold an `Instant`: a wrapper is the same as a bare one.
     local_types: Vec<String>,
     /// The file defines a struct or an enum called `Instant` (a date of its own, not a clock's).
@@ -198,6 +342,106 @@ impl State<'_> {
                 "a `Content-Length` frame head written by hand: the framing is vor's (`vor::frame`)".into(),
             );
         }
+    }
+
+    /// `no-poll`: a timer at SPAN inside a loop, unless a typed reason is at the call.
+    fn check_timer(&mut self, span: Span, what: &str) {
+        if self.loops == 0 {
+            return;
+        }
+        let Some(id) = self.rule("no-poll") else {
+            return;
+        };
+        let how = match timer_reason(&self.lines, span.start().line) {
+            Reason::Typed => return,
+            Reason::Missing => "",
+            Reason::Bad => " (the `// timer:` comment has an unknown class or no reason)",
+        };
+        self.hit(
+            span,
+            &id,
+            "no-poll",
+            format!("{what} inside a loop is a poll: wait on the event, or on stund's lease or schedule; a timer that no event can replace carries `// timer: deadline|user-schedule|peer-may-vanish — why no event exists`{how}"),
+        );
+    }
+
+    /// `no-poll` in the arms of a `select!` or `join!` (macro bodies are tokens): a call of a timer, and the blocks, which
+    /// are read as code.
+    fn check_arms(&mut self, tokens: proc_macro2::TokenStream) {
+        use proc_macro2::{Delimiter, TokenTree};
+        let toks: Vec<TokenTree> = tokens.into_iter().collect();
+        // after a `=>` and before the arm's end the tokens are a handler, which does work and waits for nothing
+        let mut handler = false;
+        for (i, t) in toks.iter().enumerate() {
+            match t {
+                TokenTree::Punct(p) if p.as_char() == '>' => {
+                    handler |= matches!(i.checked_sub(1).map(|j| &toks[j]), Some(TokenTree::Punct(e)) if e.as_char() == '=');
+                }
+                TokenTree::Punct(p) if p.as_char() == ',' => handler = false,
+                TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+                    handler = false;
+                    match syn::parse2::<syn::Block>(TokenTree::Group(g.clone()).into()) {
+                        Ok(b) => self.visit_block(&b),
+                        Err(_) => self.check_arms(g.stream()),
+                    }
+                }
+                TokenTree::Group(g) => self.check_arms(g.stream()),
+                TokenTree::Ident(id) if matches!(toks.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis) =>
+                {
+                    let name = id.to_string();
+                    let method =
+                        i > 0 && matches!(&toks[i - 1], TokenTree::Punct(p) if p.as_char() == '.');
+                    let empty =
+                        matches!(&toks[i + 1], TokenTree::Group(g) if g.stream().is_empty());
+                    // a name bound from `Lease::new` or `Schedule::every`: the constructor carries the typed reason
+                    let typed = i >= 2
+                        && matches!(&toks[i - 2], TokenTree::Ident(r)
+                            if self.intervals.iter().any(|(n, typed)| *typed && r == n));
+                    let timer = if method {
+                        POLL_METHODS.contains(&name.as_str())
+                            || (name == "tick" && empty && !handler && !typed)
+                    } else {
+                        POLL.contains(&name.as_str())
+                    };
+                    if timer {
+                        self.check_timer(id.span(), &format!("`{name}`"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `no-poll` for a call that is awaited or not: a timer function, or a deadline set again from a constant.
+    fn check_timer_call(&mut self, c: &syn::ExprCall) {
+        let Expr::Path(p) = &*c.func else {
+            return;
+        };
+        let segs = segments(&p.path);
+        let last = segs.last().map(String::as_str).unwrap_or_default();
+        let before = segs
+            .len()
+            .checked_sub(2)
+            .and_then(|i| segs.get(i))
+            .map(String::as_str);
+        let span = p.path.span();
+        // an associated function of a type (`villa::Error::timeout`, a constructor) makes a value, it waits for nothing
+        let of_type = before.is_some_and(|s| s.starts_with(|c: char| c.is_ascii_uppercase()));
+        if POLL.contains(&last) && !of_type {
+            self.check_timer(span, &format!("`{last}`"));
+        }
+        if before == Some("Deadline")
+            && last == "after"
+            && c.args.first().is_some_and(is_const_duration)
+        {
+            self.check_timer(span, "a deadline set again from a constant duration");
+        }
+    }
+
+    /// Whether E is a name bound from `Lease::new` or `Schedule::every` in this function.
+    fn is_typed_ticker(&self, e: &Expr) -> bool {
+        matches!(e, Expr::Path(p) if p.path.get_ident()
+            .is_some_and(|i| self.intervals.iter().any(|(n, typed)| *typed && i == n)))
     }
 
     fn in_async(&self) -> bool {
@@ -260,6 +504,7 @@ impl State<'_> {
             }
         }
         self.static_marks.push(before);
+        self.interval_marks.push(self.intervals.len());
         self.saved.push(self.loops);
         self.loops = 0;
         if sig.ident == "transition"
@@ -285,6 +530,8 @@ impl State<'_> {
         self.tokens.pop();
         let keep = self.static_marks.pop().unwrap_or(0);
         self.static_params.truncate(keep);
+        let keep = self.interval_marks.pop().unwrap_or(0);
+        self.intervals.truncate(keep);
         self.loops = self.saved.pop().unwrap_or(0);
     }
 
@@ -795,7 +1042,26 @@ impl<'ast> Visit<'ast> for State<'_> {
                 }
             }
         }
+        if name.as_deref().is_some_and(|n| ARM_MACROS.contains(&n)) {
+            self.check_arms(m.tokens.clone());
+        }
         visit::visit_macro(self, m);
+    }
+
+    /// `no-poll`: `now() + CONSTANT` in a loop sets a deadline from a constant again on each turn.
+    fn visit_expr_binary(&mut self, b: &'ast syn::ExprBinary) {
+        if matches!(b.op, syn::BinOp::Add(_))
+            && let Expr::Call(c) = &*b.left
+            && let Expr::Path(p) = &*c.func
+            && p.path.segments.last().is_some_and(|s| s.ident == "now")
+            && is_const_duration(&b.right)
+        {
+            self.check_timer(
+                p.path.span(),
+                "a deadline set again from a constant duration",
+            );
+        }
+        visit::visit_expr_binary(self, b);
     }
 
     fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
@@ -819,7 +1085,33 @@ impl<'ast> Visit<'ast> for State<'_> {
         visit::visit_item_struct(self, s);
     }
 
+    /// `let every = interval(..)`: the name is a ticker, whose `.tick()` in a loop is a poll.
+    fn visit_local(&mut self, l: &'ast syn::Local) {
+        if let syn::Pat::Ident(name) = &l.pat
+            && let Some(init) = &l.init
+        {
+            if is_interval_init(&init.expr) {
+                self.intervals.push((name.ident.to_string(), false));
+            } else if is_typed_ticker_init(&init.expr) {
+                self.intervals.push((name.ident.to_string(), true));
+            }
+        }
+        visit::visit_local(self, l);
+    }
+
     fn visit_expr_await(&mut self, a: &'ast syn::ExprAwait) {
+        // `.tick().await` in a loop waits for the next tick of a clock, whatever the ticker is called
+        // (a `Lease` or a `Schedule` has its reason in its constructor)
+        if let Expr::MethodCall(m) = &*a.base
+            && m.method == "tick"
+            && m.args.is_empty()
+        {
+            let at = m.method.span().start();
+            self.ticked = Some((at.line, at.column));
+            if !self.is_typed_ticker(&m.receiver) {
+                self.check_timer(m.method.span(), "`.tick().await`");
+            }
+        }
         if self.in_transition()
             && let Some(id) = self.rule("sync-transition")
         {
@@ -844,6 +1136,7 @@ impl<'ast> Visit<'ast> for State<'_> {
         }
         // `timeout(d, rx.recv()).await`: the future is handed to a call that is awaited, so it is async too
         if let Expr::Call(c) = &*a.base {
+            self.check_timer_call(c);
             self.visit_expr(&c.func);
             for arg in &c.args {
                 match arg {
@@ -916,17 +1209,7 @@ impl<'ast> Visit<'ast> for State<'_> {
                 .and_then(|i| segs.get(i))
                 .map(String::as_str);
             let span = p.path.span();
-            if self.loops > 0
-                && POLL.contains(&last)
-                && let Some(id) = self.rule("no-poll")
-            {
-                self.hit(
-                    span,
-                    &id,
-                    "no-poll",
-                    format!("`{last}` inside a loop is a poll: wait on the event, or on stund's lease or schedule"),
-                );
-            }
+            self.check_timer_call(c);
             if last == "block_on"
                 && self.in_async()
                 && let Some(id) = self.rule("no-blocking-in-async")
@@ -994,6 +1277,22 @@ impl<'ast> Visit<'ast> for State<'_> {
 
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
         let name = m.method.to_string();
+        if POLL_METHODS.contains(&name.as_str()) {
+            self.check_timer(m.method.span(), &format!("`.{name}()`"));
+        }
+        // a `.tick()` that is not awaited here (a `select!` arm is a token run, an arm's future is polled later) on a
+        // name bound from `interval(..)` in this function
+        if name == "tick" && m.args.is_empty() {
+            let at = m.method.span().start();
+            if self.ticked != Some((at.line, at.column))
+                && let Expr::Path(p) = &*m.receiver
+                && p.path
+                    .get_ident()
+                    .is_some_and(|i| self.intervals.iter().any(|(n, typed)| !typed && i == n))
+            {
+                self.check_timer(m.method.span(), "`.tick()` of an interval");
+            }
+        }
         let blocks = matches!(
             name.as_str(),
             "block_on" | "blocking_recv" | "blocking_send" | "blocking_lock" | "recv_timeout"

@@ -2874,6 +2874,7 @@ impl Inner {
                 () = self.wake.notified() => true,
                 () = async {
                     match timer {
+                        // timer: deadline — the due time of the next pass and the quiet period of a taken event; no event says a burst is over
                         Some(d) => clock::sleep(d).await,
                         None => std::future::pending().await,
                     }

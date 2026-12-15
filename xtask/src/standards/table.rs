@@ -112,6 +112,11 @@ pub struct Mark {
     /// crate not marked yet has them listed, with a count, and its plan's batch fixes them.
     #[serde(default)]
     pub state: bool,
+    /// State rules of a `state` crate that still have findings (`no-poll`): listed, with a count, and not enforced. The
+    /// owner plan's batch fixes the findings and drops the entry; an entry whose rule has no finding is itself a
+    /// finding, so the list can only shrink.
+    #[serde(default)]
+    pub state_later: Vec<String>,
     /// The crate names no system place (`no-system-place`): the rule is enforced on it. A crate not marked yet has the
     /// findings listed, with a count, and the audit's task fixes them (docs/develop/standards/places.md).
     #[serde(default)]
@@ -174,6 +179,21 @@ impl Table {
     /// Whether the state rules are enforced on KRATE.
     pub fn is_state(&self, krate: &str) -> bool {
         self.crates.get(krate).is_some_and(|m| m.state)
+    }
+
+    /// Whether the state rule RULE is listed with a count on KRATE, not enforced (`state_later`).
+    pub fn is_state_later(&self, krate: &str, rule: &str) -> bool {
+        self.crates
+            .get(krate)
+            .is_some_and(|m| m.state_later.iter().any(|r| r == rule))
+    }
+
+    /// Every (crate, rule) pair of `state_later`.
+    pub fn state_laters(&self) -> Vec<(String, String)> {
+        self.crates
+            .iter()
+            .flat_map(|(k, m)| m.state_later.iter().map(move |r| (k.clone(), r.clone())))
+            .collect()
     }
 
     /// Whether the places rule is enforced on KRATE.

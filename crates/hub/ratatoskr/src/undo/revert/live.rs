@@ -59,6 +59,7 @@ pub(crate) async fn turn_end(
     sid: &str,
 ) -> i64 {
     loop {
+        // timer: deadline — a turn that never ends fails the wait at 60 s; the step bus sends nothing for a hung turn
         let s = crate::clock::timeout(Duration::from_secs(60), steps.recv())
             .await
             .expect("a step in time")

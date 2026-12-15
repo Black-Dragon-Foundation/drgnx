@@ -163,6 +163,7 @@ impl Project {
             let rest = deadline.saturating_duration_since(clock::now());
             let id = match s.identity() {
                 Some(id) => id,
+                // timer: deadline — the query's own limit; a source that does not answer never holds the query
                 None => match clock::timeout(rest, s.probe()).await {
                     Ok(Ok(id)) => id,
                     Ok(Err(e)) => {

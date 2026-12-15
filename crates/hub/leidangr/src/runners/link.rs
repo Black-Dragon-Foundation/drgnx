@@ -528,6 +528,7 @@ async fn read_loop(
         // read", and nothing on the hub could say it did)
         let in_hand = !rx.buffer().is_empty();
         let began = wall_ms();
+        // timer: peer-may-vanish — a runner that is gone or stuck sends no notice; a link with no frame is lost
         let f = match crate::clock::timeout(LOST_AFTER, read_frame(&mut rx)).await {
             Err(_) => break format!("no frame for {} s", LOST_AFTER.as_secs()),
             Ok(Ok(None)) => break "the channel ended without bye".to_string(),

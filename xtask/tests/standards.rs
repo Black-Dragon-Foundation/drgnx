@@ -1199,6 +1199,31 @@ fn a_sleep_in_a_loop_is_a_poll_but_a_closure_in_it_is_not() {
     .unwrap();
 }
 
+/// The timer rule's forms: a timer in the arms of a `select!`, under another name, as a timeout used as a tick, or as a
+/// deadline set again from a constant, in a loop. A typed `// timer: CLASS — why` at the call is not a finding; an
+/// unknown class, no reason, or another comment is.
+#[test]
+fn a_timer_in_a_loop_is_a_poll_in_every_form_and_a_typed_reason_clears_it() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        // select! arm (9) and handler (17), park_timeout (24), recv_timeout (30), wait_timeout and its `_while` (36, 37),
+        // an awaited `clock::timeout` (43) and `sleep` (49), a deadline set again (55, 56); then the three bad comments
+        // (95 unknown class, 102 no reason, 109 other text); then an awaited `.tick()` of an interval bound in the function
+        // (134), a `.tick()` in a `select!` arm (142) and an awaited `.tick()` on a field (150). Not: the typed ones (64, 70, 79, 88), nor a timer outside a
+        // loop or a deadline from a variable.
+        assert_eq!(
+            state_lines(&out, "timers.rs", "no-poll"),
+            [
+                "9", "17", "24", "30", "36", "37", "43", "49", "55", "56", "95", "102", "109",
+                "134", "142", "150"
+            ],
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_tests_prefixed_file_is_test_code_and_its_sleep_in_a_loop_is_not_a_poll() {
     saman::entry(|b| {
@@ -1587,6 +1612,89 @@ fn state_findings_are_enforced_only_on_a_crate_marked_state() {
         );
         // the other findings of the crate stay as they were; the crate's state findings no longer count as enforced
         assert!(out.contains("crates/hub/stately/src/polls.rs:5:"), "{out}");
+    })
+    .unwrap();
+}
+
+/// The number in the run's last line, `standards: N enforced finding(s)`.
+fn enforced(out: &str) -> usize {
+    out.lines()
+        .find_map(|l| {
+            l.strip_prefix("standards: ")?
+                .strip_suffix(" enforced finding(s)")?
+                .parse()
+                .ok()
+        })
+        .unwrap_or_else(|| panic!("no count of enforced findings: {out}"))
+}
+
+/// `state_later = ["no-poll"]` on a `state` crate: its `no-poll` findings are listed with a count and not enforced; a
+/// crate with no entry fails on each of them.
+#[test]
+fn a_state_later_rule_is_counted_not_enforced_and_other_crates_fail() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, base) = run(b, ws.path(), &[]);
+        let polls = base
+            .lines()
+            .filter(|l| l.starts_with("crates/hub/stately/") && l.contains("[state/no-poll]"))
+            .count();
+        assert!(polls > 0, "{base}");
+        let table = ws.path().join("standards.toml");
+        let text = get(b, &table).unwrap();
+        put(
+            b,
+            &table,
+            text.replace(
+                "stately = { clean = true, state = true }",
+                "stately = { clean = true, state = true, state_later = [\"no-poll\"] }",
+            ),
+        )
+        .unwrap();
+        let (_, out) = run(b, ws.path(), &[]);
+        assert!(
+            out.contains(&format!(
+                "standards: {polls} `no-poll` finding(s) in `stately`, listed in its `state_later`"
+            )),
+            "{out}"
+        );
+        // the findings stay in the output; only the count of the enforced ones drops, by exactly them
+        assert_eq!(enforced(&out) + polls, enforced(&base), "{out}");
+        // the other state rules of the crate stay enforced
+        assert!(
+            !state_lines(&out, "globals.rs", "no-global-state").is_empty(),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// A `state_later` entry whose rule has no finding is a finding: the list can only shrink.
+#[test]
+fn a_state_later_entry_without_a_finding_is_stale() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, base) = run(b, ws.path(), &[]);
+        let table = ws.path().join("standards.toml");
+        let text = get(b, &table).unwrap();
+        put(
+            b,
+            &table,
+            text.replace(
+                "owner = { clean = true }",
+                "owner = { clean = true, state = true, state_later = [\"no-poll\"] }",
+            ),
+        )
+        .unwrap();
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains(
+                "`owner` lists `no-poll` in `state_later`, but the crate has no `no-poll` finding"
+            ),
+            "{out}"
+        );
+        assert_eq!(enforced(&out), enforced(&base) + 1, "{out}");
     })
     .unwrap();
 }

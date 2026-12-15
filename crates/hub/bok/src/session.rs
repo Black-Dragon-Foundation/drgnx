@@ -158,6 +158,7 @@ impl Session {
                 format!("notebook-{}-writer", channel.name()),
                 async move {
                     while let Some(m) = rx.recv().await {
+                        // timer: peer-may-vanish — a kernel that stops reading sends no notice; this bounds one send
                         let sent = crate::clock::timeout(limits.send_within, send.send(m)).await;
                         let why = match sent {
                             Ok(Ok(())) => continue,

@@ -70,6 +70,7 @@ pub fn main(mode: &str, arg: Option<&str>) -> i32 {
                 if mode == "oversized" {
                     annall::done(out.write_all(&vor::frame::head(20 << 20, &[])), "write");
                     annall::done(out.flush(), "lsp_mock");
+                    // timer: deadline — the mock stays silent for 120 s after an oversized head so the client's own bound can fire
                     stund::real::sleep_blocking(std::time::Duration::from_secs(120));
                     return 0;
                 }

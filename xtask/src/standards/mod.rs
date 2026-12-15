@@ -117,7 +117,7 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     // `--changed` costs what the change costs: a change of no .rs file and no table input does no scan at all
     let scope = Scope::of(a.changed.as_deref(), a.commit_msg.is_some());
     if !scope.tables && !scope.rust {
-        return Ok(report(&table, Vec::new()));
+        return Ok(report(&table, Vec::new(), false));
     }
     let members = table::members(b, &a.root)?;
     let separate = table::separate(b, &a.root);
@@ -184,16 +184,18 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
             b, &a.root, &table, &file, &krate, guards, starts_log,
         ));
     }
-    Ok(report(&table, findings))
+    Ok(report(&table, findings, a.changed.is_none()))
 }
 
-fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
+/// FULL: the run read every file of every crate (a `--changed` run did not, so a count of zero proves nothing).
+fn report(table: &Table, mut findings: Vec<Finding>, full: bool) -> ExitCode {
     findings.sort_by(|x, y| (&x.file, x.line).cmp(&(&y.file, y.line)));
-    // the state rules (their standard's id is `state`) are enforced on a crate marked `state`, the others on a clean one
+    // the state rules (their standard's id is `state`) are enforced on a crate marked `state` and not listed in its
+    // `state_later` for that rule, the others on a clean one
     let enforced = |f: &Finding| {
         f.krate.as_deref().is_none_or(|k| {
             if f.id == STATE_ID {
-                table.is_state(k)
+                table.is_state(k) && !table.is_state_later(k, &f.rule)
             } else if f.id == PLACES_ID {
                 table.is_places(k)
             } else {
@@ -205,12 +207,18 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
     let mut later: BTreeMap<String, usize> = BTreeMap::new();
     let mut later_state: BTreeMap<String, usize> = BTreeMap::new();
     let mut later_places: BTreeMap<String, usize> = BTreeMap::new();
+    // the findings of each (crate, rule) pair that a `state_later` entry lists
+    let mut deferred: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut failed = 0;
     for f in &findings {
         out.push_str(&format!("{f}\n"));
         if enforced(f) {
             failed += 1;
         } else if let Some(k) = &f.krate {
+            if f.id == STATE_ID && table.is_state(k) && table.is_state_later(k, &f.rule) {
+                *deferred.entry((k.clone(), f.rule.clone())).or_default() += 1;
+                continue;
+            }
             let counts = if f.id == STATE_ID {
                 &mut later_state
             } else if f.id == PLACES_ID {
@@ -235,6 +243,23 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
         out.push_str(&format!(
             "standards: {n} place finding(s) in `{k}`, not marked `places` yet (not enforced; the places audit owns them)\n"
         ));
+    }
+    for ((k, rule), n) in &deferred {
+        out.push_str(&format!(
+            "standards: {n} `{rule}` finding(s) in `{k}`, listed in its `state_later` (not enforced; its plan's batch fixes them and drops the entry)\n"
+        ));
+    }
+    // a `state_later` entry with no finding left is stale: the list only shrinks (a `--changed` run reads part of the
+    // tree and cannot say a count is zero)
+    if full {
+        for (k, rule) in table.state_laters() {
+            if !deferred.contains_key(&(k.clone(), rule.clone())) {
+                out.push_str(&format!(
+                    "standards.toml: [crates] `{k}` lists `{rule}` in `state_later`, but the crate has no `{rule}` finding: drop the entry [state] (docs/develop/standards/state.md)\n"
+                ));
+                failed += 1;
+            }
+        }
     }
     out.push_str(&format!("standards: {failed} enforced finding(s)\n"));
     annall::out_text(&out);
@@ -506,6 +531,7 @@ fn scan_file(
         hub: relative.starts_with("crates/hub/"),
         rel: &relative,
         test_file: is_test_path(&relative),
+        source: &text,
         uses_sql: ["rusqlite", "WTx", ".sql()"]
             .iter()
             .any(|k| text.contains(k)),

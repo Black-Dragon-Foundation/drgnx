@@ -212,6 +212,7 @@ impl KeyStore {
             if left.is_zero() {
                 return Err(Miss::TimedOut);
             }
+            // timer: deadline — the caller's bound on a key that has not come; the condvar wakes at once when it does
             keys = self
                 .came
                 .wait_timeout(keys, left)

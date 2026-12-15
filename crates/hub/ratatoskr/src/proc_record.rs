@@ -109,6 +109,7 @@ pub async fn run<W, F>(
             // process is waited for a moment after its queue's end) until none is live, within STOP_DRAIN; then one
             // last diff, and the task ends
             _ = &mut stop => {
+                // timer: deadline — the grace period for the hub's children to end; the loop inside wakes on changes
                 let drained = timeout(TERM_AFTER, async {
                     loop {
                         sync(&mut written, &beat, &mut write).await;
