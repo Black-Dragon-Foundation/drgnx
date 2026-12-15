@@ -43,7 +43,7 @@ const FILES: &[(&str, &str)] = &[
     ),
     ("src/user.rs", "fn use_widget() {\n    make_widget();\n}\n"),
     (
-        "src/secret_key.rs",
+        "src/server.key",
         "fn hidden_fn() {\n    make_widget();\n}\n",
     ),
 ];
@@ -253,7 +253,7 @@ fn why_names_layer_and_rule() {
             (json!("no-embed"), json!("user"), json!("no-embed")),
             "{r}"
         );
-        let r = why(&mut c, 6, &proj, "src/secret_key.rs");
+        let r = why(&mut c, 6, &proj, "src/server.key");
         assert_eq!(r["verdict"], "ignored", "{r}");
         assert_eq!(r["layer"], "builtin", "{r}");
         let r = why(&mut c, 7, &proj, "tests/widget_test.rs");
@@ -558,7 +558,7 @@ fn bad_arguments_are_refused() {
             (
                 4,
                 "search/outline",
-                json!({"root": proj, "path": "src/secret_key.rs"}),
+                json!({"root": proj, "path": "src/server.key"}),
                 "path",
             ),
             (
@@ -1007,10 +1007,10 @@ fn the_session_socket_serves_symbols_and_outline() {
         text.contains("\nsrc/user.rs:2  in use_widget  ×1  [lines 2]\n"),
         "{text}"
     );
-    assert!(!text.contains("secret_key"), "{text}");
+    assert!(!text.contains("server.key"), "{text}");
     for (tool, bad) in [
         ("outline", json!({"path": "/etc/passwd"})),
-        ("outline", json!({"path": "src/secret_key.rs"})),
+        ("outline", json!({"path": "src/server.key"})),
         ("outline", json!({"path": "x", "extra": 1})),
         ("repo_map", json!({"focus": ["/etc/passwd"]})),
         ("repo_map", json!({"budget": 10})),

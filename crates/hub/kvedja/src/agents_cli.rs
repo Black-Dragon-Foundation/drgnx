@@ -46,6 +46,8 @@ pub enum HookEvent {
     PreEdit,
     PostEdit,
     PreMonitor,
+    /// Before the agent's own Grep or Glob tool.
+    PreGrep,
     Stop,
     SessionEnd,
     /// The session starts (or resumes, or restarts after a compaction): the memory brief goes into its context.
@@ -60,12 +62,13 @@ pub enum HookEvent {
 }
 
 impl HookEvent {
-    pub const ALL: [HookEvent; 10] = [
+    pub const ALL: [HookEvent; 11] = [
         HookEvent::PreBash,
         HookEvent::PostBash,
         HookEvent::PreEdit,
         HookEvent::PostEdit,
         HookEvent::PreMonitor,
+        HookEvent::PreGrep,
         HookEvent::Stop,
         HookEvent::SessionEnd,
         HookEvent::SessionStart,
@@ -80,6 +83,7 @@ impl HookEvent {
             HookEvent::PreEdit => "pre-edit",
             HookEvent::PostEdit => "post-edit",
             HookEvent::PreMonitor => "pre-monitor",
+            HookEvent::PreGrep => "pre-grep",
             HookEvent::Stop => "stop",
             HookEvent::SessionEnd => "session-end",
             HookEvent::SessionStart => "session-start",
@@ -648,6 +652,7 @@ fn handle_with(
                             fired: vec!["route-memory".into()],
                             out: Some(events::routed_output(
                                 v["saved"].as_str().unwrap_or("saved as a record"),
+                                kind.as_deref().unwrap_or("memory"),
                             )),
                         },
                         Err(e) => Done {
@@ -746,6 +751,7 @@ fn handle_with(
             let (v, out) = hook::decide_monitor(input, &cx);
             Ok(Done::of(v, out))
         }
+        HookEvent::PreGrep => Ok(Done::allow()),
         HookEvent::Stop => {
             let listed: Vec<String> = setting(c, "agents.hook-stop-decisions", project)?;
             let transcript = input["transcript_path"].as_str().unwrap_or_default();
@@ -884,6 +890,7 @@ fn context(
         home: shell.home,
         served,
         exempt: Exempt::new(&globs)?,
+        unheld: Vec::new(),
         kind: kind.to_owned(),
         search_relaxed: relaxed == "relaxed",
         local_builds_denied: builds == "deny",

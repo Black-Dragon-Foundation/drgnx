@@ -136,7 +136,7 @@ pub fn looks_like_memory(path: &str) -> bool {
 }
 
 /// The deny the hook prints when the hub made the record write: SAVED is the hub's words (`saved as memory NAME`).
-pub fn routed_output(saved: &str) -> String {
+pub fn routed_output(saved: &str, _kind: &str) -> String {
     super::hook::deny_output(&format!(
         "{saved}: memories are records; use `memory op=write` next time"
     ))

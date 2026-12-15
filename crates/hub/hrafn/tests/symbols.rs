@@ -485,6 +485,62 @@ fn a_markdown_files_outline_is_its_headings() {
     })
 }
 
+/// A TOML file: root keys, a table with a multi-line string (its `[` line is no table), an array table, a dotted table and a
+/// key whose array runs over lines.
+const TOML: &str = "\
+name = \"x\"
+version = \"1\"
+
+[package]
+edition = \"2021\"
+desc = \"\"\"
+multi # [not a table]
+\"\"\"
+
+[[bin]]
+path = \"a.rs\"
+
+[dependencies.serde]
+features = [
+  \"derive\",
+]
+";
+
+/// B1. A TOML file's outline is its tables and keys: a table runs to the line before the next table, a key to the end of
+/// its value, and keys nest under their table.
+#[test]
+fn a_toml_files_outline_is_its_tables_and_keys() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
+        index(&s, &[("Cargo.toml", TOML)]).await;
+        let o = outline(&s, View::Base, "Cargo.toml").await.unwrap();
+        assert_eq!(
+            shape(&o.entries),
+            vec![
+                ("name", "key", 1, 1, 0),
+                ("version", "key", 2, 2, 0),
+                ("package", "table", 4, 8, 0),
+                ("edition", "key", 5, 5, 1),
+                ("desc", "key", 6, 8, 1),
+                ("bin", "table", 10, 11, 0),
+                ("path", "key", 11, 11, 1),
+                ("dependencies.serde", "table", 13, 16, 0),
+                ("features", "key", 14, 16, 1),
+            ]
+        );
+        assert_eq!(o.entries[2].sig, "[package]");
+        assert_eq!(o.entries[5].sig, "[[bin]]");
+        // an editor's buffer outlines the same
+        let (_, text) = crate::on_class(|b| outline_text(b, crate::set(b), "Cargo.toml", TOML))
+            .await
+            .expect("a TOML file has tables and keys");
+        assert_eq!(text, o.entries);
+    })
+}
+
 /// `symbols` finds a heading by its text: kind `heading`, in the docs scope.
 #[test]
 fn symbols_finds_a_heading_by_its_text() {

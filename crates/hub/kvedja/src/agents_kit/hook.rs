@@ -109,6 +109,9 @@ pub struct Context {
     /// The roots the hub serves and their git worktrees, each with its MCP server.
     pub served: Vec<Served>,
     pub exempt: Exempt,
+    /// Files under a served root that Hrafn does not hold (git ignores them, they hold a secret, they are binary): the
+    /// search rules leave them alone. The hook asks the hub before a refusal and fills this in ([`command_files`]).
+    pub unheld: Vec<String>,
     /// How the agent names an MCP tool: `claude` (`mcp__S__T`) or `opencode` (`S_T`).
     pub kind: String,
     /// `agents.hook-search` is `relaxed`: the search verdicts allow (and the log says so); the edit ones still refuse.
@@ -1035,6 +1038,23 @@ pub fn judge_run(cmd: &str, cwd: &Path, background: bool, cx: &Context) -> Verdi
         all.push(Verdict::because("deny-build", &why));
     }
     settle(all, cx)
+}
+
+/// The files the search rules of CMD (run in CWD) are about: each path of a grep that is under a served root and not
+/// exempt, as the rules judge it. The caller drops the folders and asks Hrafn about the files.
+pub fn command_files(_cmd: &str, _cwd: &str, _cx: &Context) -> Vec<String> {
+    Vec::new()
+}
+
+/// The files a native Grep call INPUT searches in content mode (none for a list or a count), as [`command_files`].
+pub fn grep_files(_input: &Value, _cx: &Context) -> Vec<String> {
+    Vec::new()
+}
+
+/// The hook's answer to the agent's native Grep or Glob tool: a Glob is allowed (`allow-glob`); a Grep is judged as the
+/// shell's grep is (a list of files or a count is allowed).
+pub fn decide_grep(_input: &Value, _cx: &Context) -> (Verdict, Option<String>) {
+    (Verdict::of("allow"), None)
 }
 
 // ---------------------------------------------------------------- messages

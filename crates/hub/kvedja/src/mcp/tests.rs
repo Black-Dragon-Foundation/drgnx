@@ -634,3 +634,79 @@ fn an_outline_entry_a_usage_and_a_ranked_hit_end_with_their_handles() {
     // with no hash for a range, the line is as it was
     assert_eq!(render_at(&answer, &Hashes::new()), render(&answer));
 }
+
+/// B1. `index_status` and `why` take `worktree` as every question tool does (its shape is checked here; whether the
+/// project has that worktree is `view_root`'s question, asked of git).
+#[test]
+fn status_and_why_take_a_worktree() {
+    for (tool, args) in [
+        ("index_status", json!({"worktree": "/p-wt"})),
+        ("why", json!({"path": "a.rs", "worktree": "/p-wt"})),
+    ] {
+        assert!(checks(tool, args.clone()).is_ok(), "{tool}: {args}");
+    }
+    for (tool, args) in [
+        ("index_status", json!({"worktree": "p-wt"})),
+        ("index_status", json!({"worktree": "/p/../x"})),
+        ("index_status", json!({"other": 1})),
+        ("why", json!({"path": "a.rs", "worktree": "rel"})),
+    ] {
+        assert!(checks(tool, args.clone()).is_err(), "{tool}: {args}");
+    }
+    // `index_list` is about every project: it still takes nothing
+    assert!(checks("index_list", json!({"worktree": "/p-wt"})).is_err());
+    let all = tools();
+    for tool in ["index_status", "why"] {
+        let t = all.iter().find(|t| t.name() == tool).unwrap();
+        assert!(
+            t.input_schema()["properties"]["worktree"].is_object(),
+            "{tool}'s schema names worktree"
+        );
+    }
+}
+
+/// B1. `search` takes `path`: a file, a folder (everything below it) or a glob. It is the `include` glob list, made of one
+/// name; `path` and `include` together are refused (two ways to say one thing).
+#[test]
+fn search_takes_a_path_that_is_a_file_a_folder_or_a_glob() {
+    for (path, want) in [
+        ("crates/hub", vec!["crates/hub", "crates/hub/"]),
+        ("src/main.rs", vec!["src/main.rs", "src/main.rs/"]),
+        ("src/", vec!["src/"]),
+        ("src/*.rs", vec!["src/*.rs"]),
+        ("**/tests/", vec!["**/tests/"]),
+    ] {
+        let b = Rec::new(vec![]);
+        drop(run(&b, "search", json!({"query": "needle", "path": path})));
+        let q = saman::lock(&b.queries);
+        assert_eq!(q.len(), 1, "{path}");
+        assert_eq!(
+            q[0].include.as_deref(),
+            Some(&want.iter().map(|s| s.to_string()).collect::<Vec<_>>()[..]),
+            "{path}"
+        );
+    }
+    for bad in [
+        json!({"query": "x", "path": "../x"}),
+        json!({"query": "x", "path": "/etc"}),
+        json!({"query": "x", "path": ""}),
+        json!({"query": "x", "path": "src", "include": ["*.rs"]}),
+    ] {
+        assert!(checks("search", bad.clone()).is_err(), "{bad}");
+    }
+}
+
+/// B1. `symbols` reads a plain `path` as a folder too (it matched nothing but a file of that exact name); a glob stays.
+#[test]
+fn symbols_path_names_a_folder_or_a_glob() {
+    for (path, want) in [
+        ("crates/hub", "crates/hub,crates/hub/"),
+        ("crates/hub/", "crates/hub/"),
+        ("**/*.rs", "**/*.rs"),
+    ] {
+        let b = Rec::new(vec![]);
+        drop(run(&b, "symbols", json!({"name": "x", "path": path})));
+        let (_, params) = only(&b);
+        assert_eq!(params["path"], json!(want), "{path}: {params}");
+    }
+}

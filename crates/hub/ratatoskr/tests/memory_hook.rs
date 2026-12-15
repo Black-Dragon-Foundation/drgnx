@@ -36,7 +36,7 @@ fn a_write_and_an_edit_of_a_memory_file_are_routed_with_their_text() {
     assert!(looks_like_memory("/w/org/kb/memory/a.md"));
     assert!(looks_like_memory("/w/org/docs/research/drgnx/x.md"));
     assert!(!looks_like_memory("/w/org/docs/plans/drgnx/x.md"));
-    let said = routed_output("saved as memory a");
+    let said = routed_output("saved as memory a", "memory");
     assert!(
         said.contains("saved as memory a: memories are records; use `memory op=write` next time"),
         "{said}"

@@ -758,6 +758,11 @@ pub(crate) fn sensitive_name(path: &str) -> bool {
     false
 }
 
+/// Whether BYTES hold a secret: a private key block with its body, a token or a cloud key id.
+pub fn secret_content(_bytes: &[u8]) -> bool {
+    false
+}
+
 fn is_test(path: &str) -> bool {
     let mut comps: Vec<&str> = path.split('/').collect();
     let name = comps.pop().unwrap_or("");

@@ -305,6 +305,46 @@ fn linguist_generated_is_ignored_by_default() {
     .unwrap();
 }
 
+/// B1. `why` answers "ignored" for a file that git does not list (a local file in `.git/info/exclude` or `.gitignore`),
+/// for a file whose content is a secret, and "index" for a tool dot folder's file: what the hook asks before it refuses.
+#[test]
+fn why_says_what_the_index_holds() {
+    saman::entry(|b| {
+        let pem = format!(
+            "-----BEGIN {k} KEY-----\n{body}\n-----END {k} KEY-----\n",
+            k = "RSA PRIVATE",
+            body = "QUJD".repeat(16)
+        );
+        let d = repo(
+            b,
+            &[
+                ("a.rs", "fn a() {}\n"),
+                (".gitignore", "local.md\n"),
+                ("local.md", "notes\n"),
+                ("notes/key.txt", pem.as_str()),
+                (".githooks/pre-commit", "#!/bin/sh\necho hi\n"),
+            ],
+        );
+        let why =
+            |p: &str| files::why(b, d.path(), &GitCli, &Config::default(), &allow_all, p).unwrap();
+        assert_eq!(why("a.rs").verdict, Verdict::Index);
+        assert_eq!(why(".githooks/pre-commit").verdict, Verdict::Index);
+        let local = why("local.md");
+        assert_eq!(local.verdict, Verdict::Ignored);
+        assert!(
+            local.rule.as_deref().is_some_and(|r| r.contains("git")),
+            "{local:?}"
+        );
+        let key = why("notes/key.txt");
+        assert_eq!(key.verdict, Verdict::Ignored);
+        assert!(
+            key.rule.as_deref().is_some_and(|r| r.contains("secret")),
+            "{key:?}"
+        );
+    })
+    .unwrap();
+}
+
 async fn store_of(d: &Path) -> CodeStore {
     crate::open_store_on(&d.join(".git/code.db")).await.unwrap()
 }

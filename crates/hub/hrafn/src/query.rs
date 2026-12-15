@@ -142,12 +142,15 @@ pub enum NoticeKind {
     Rerank,
     /// The built-in embedder lost its GPU and runs on the CPU.
     CpuFallback,
+    /// The question asks for no vectors (a text or regex question): nothing is missing from the answer.
+    NotAsked,
 }
 
 impl NoticeKind {
     /// The wire's name of the kind.
     pub fn as_str(self) -> &'static str {
         match self {
+            NoticeKind::NotAsked => "not-asked",
             NoticeKind::NoModel => "no-model",
             NoticeKind::EmbedDown => "embed-down",
             NoticeKind::Rerank => "rerank",

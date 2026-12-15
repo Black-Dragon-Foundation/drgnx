@@ -23,6 +23,9 @@ use crate::version;
 /// This crate's version, `serverInfo.version` by default.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// What `initialize` tells an agent about the server: when to use its tools and how.
+pub const INSTRUCTIONS: &str = "";
+
 /// The `_meta` key of an argument error in a tool result (design §4.6 item 7).
 pub const ERROR_META: &str = "dev.drgnx/error";
 
@@ -889,8 +892,14 @@ mod tests {
                     "protocolVersion": "2025-06-18",
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "drgnx", "version": CRATE_VERSION},
+                    "instructions": INSTRUCTIONS,
                 }})
             );
+            // B1: the instructions tell an agent when to use `code` and how; a deferred-tool client puts them in its prompt
+            for word in ["code", "worktree", "grep", "Read", "outline", "search"] {
+                assert!(INSTRUCTIONS.contains(word), "{word}: {INSTRUCTIONS}");
+            }
+            assert!(INSTRUCTIONS.len() >= 300 && INSTRUCTIONS.len() <= 1500);
             // what a bridge answers for the server it knows is what the server answers
             let params = json!({"protocolVersion": "2025-06-18"});
             assert_eq!(

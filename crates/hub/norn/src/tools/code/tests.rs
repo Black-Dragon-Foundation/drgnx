@@ -39,7 +39,29 @@ fn the_schema_lists_every_op_and_the_description_names_each() {
     for op in OPS {
         assert!(t.description().contains(op), "{op}");
     }
-    assert!(t.description().len() <= 160, "{}", t.description().len());
+}
+
+/// B1. The description is what a deferred-tool search matches and what the agent reads first: one line for each op with
+/// its main arguments, and the rules that make the tool pay (worktree, search before grep, read the range).
+#[test]
+fn the_description_says_what_each_op_takes_and_the_rules_of_use() {
+    let d = Code.description().to_owned();
+    for op in OPS {
+        assert!(
+            d.lines().any(|l| l.starts_with(&format!("- {op}: "))),
+            "no line for {op}: {d}"
+        );
+    }
+    for word in ["worktree", "grep", "Read", "args"] {
+        assert!(d.contains(word), "{word}: {d}");
+    }
+    assert!(d.len() >= 600 && d.len() <= 2500, "{}", d.len());
+    // the schema's `args` text points at the ops' arguments too
+    let schema = Code.input_schema();
+    let args = schema["properties"]["args"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(args.contains("worktree") && args.contains("path"), "{args}");
 }
 
 #[test]

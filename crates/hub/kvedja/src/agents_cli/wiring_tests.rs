@@ -9,12 +9,13 @@ use super::*;
 #[derive(Default)]
 struct FakeHub {
     calls: Vec<(String, Value)>,
-    answers: BTreeMap<&'static str, Value>,
+    answers: BTreeMap<String, Value>,
 }
 
 impl FakeHub {
-    fn answering(mut self, method: &'static str, v: Value) -> FakeHub {
-        self.answers.insert(method, v);
+    /// METHOD answers V; `METHOD:KEY` answers a call whose `key` (a setting) or `path` (a file) is KEY, before METHOD does.
+    fn answering(mut self, method: &str, v: Value) -> FakeHub {
+        self.answers.insert(method.to_owned(), v);
         self
     }
 
@@ -30,10 +31,14 @@ impl FakeHub {
 
 impl Calls for FakeHub {
     fn call(&mut self, method: &str, params: Value, _wait: Duration) -> villa::Result<Value> {
+        let keyed = ["key", "path"]
+            .iter()
+            .find_map(|k| params[*k].as_str())
+            .map(|k| format!("{method}:{k}"));
         self.calls.push((method.to_owned(), params));
-        Ok(self
-            .answers
-            .get(method)
+        Ok(keyed
+            .and_then(|k| self.answers.get(&k))
+            .or_else(|| self.answers.get(method))
             .cloned()
             .unwrap_or_else(|| json!({})))
     }
@@ -108,6 +113,118 @@ fn an_edit_of_a_memory_file_becomes_a_record_write() {
             .contains("The queue holds runs.")
     );
 }).unwrap();
+}
+
+/// A hub that serves the repository `code` inside the sandbox's project, with the settings the search rules read, and
+/// that says Hrafn holds `src/held.rs` and not `src/local.rs` (git ignores it).
+fn serving(_s: &Sandbox, code: &Path) -> FakeHub {
+    FakeHub::default()
+        .answering("search/list", json!({"roots": [{"root": code}]}))
+        .answering("settings/get:agents.hook-exempt", json!({"value": []}))
+        .answering("settings/get:agents.hook-search", json!({"value": "enforce"}))
+        .answering("settings/get:agents.local-builds", json!({"value": "allow"}))
+        .answering("settings/get:agents.check-command", json!({"value": ""}))
+        .answering("settings/get:agents.remote-commands", json!({"value": []}))
+        .answering(
+            "search/why:src/held.rs",
+            json!({"verdict": "index", "layer": "builtin", "list": "default"}),
+        )
+        .answering(
+            "search/why:src/local.rs",
+            json!({"verdict": "ignored", "layer": "builtin", "list": "default", "rule": "git does not list it"}),
+        )
+}
+
+/// The sandbox's repository with its two files.
+fn repository(b: &saman::Blocking, s: &Sandbox) -> PathBuf {
+    let code = s.dir.path().join("code");
+    for f in ["src/held.rs", "src/local.rs"] {
+        let p = code.join(f);
+        eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+        eitri::fs::write(b, p, "fn needle() {}\n").unwrap();
+    }
+    code
+}
+
+// [D] a fake hub
+#[test]
+fn the_native_grep_asks_hrafn_before_it_refuses_and_a_glob_asks_nothing() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let grep = |file: &str, mode: &str| {
+            json!({"tool_name": "Grep", "session_id": "s1", "cwd": s.dir.path(),
+                   "tool_input": {"pattern": "needle", "path": code.join(file), "output_mode": mode}})
+        };
+        // a file Hrafn holds: refused, after one question about it (the path is relative to its repository)
+        let mut hub = serving(&s, &code);
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep("src/held.rs", "content")).unwrap();
+        assert_eq!(d.rule, "deny-name", "{:?}", d.fired);
+        assert!(d.out.is_some());
+        let why = hub.of("search/why");
+        assert_eq!(why.len(), 1, "{:?}", hub.calls);
+        assert_eq!(why[0]["path"], "src/held.rs");
+        assert_eq!(why[0]["root"], code.to_str().unwrap());
+        // a file it does not hold: allowed, with the same one question
+        let mut hub = serving(&s, &code);
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep("src/local.rs", "content")).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None));
+        assert_eq!(hub.of("search/why").len(), 1);
+        // a folder is held (the index serves the tree): no question
+        let mut hub = serving(&s, &code);
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep("src", "content")).unwrap();
+        assert_eq!(d.rule, "deny-name");
+        assert!(hub.of("search/why").is_empty(), "{:?}", hub.calls);
+        // a list is allowed with no question at all, and so is a Glob
+        let mut hub = serving(&s, &code);
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep("src/held.rs", "files_with_matches")).unwrap();
+        assert_eq!(d.rule, "allow-literal");
+        let glob = json!({"tool_name": "Glob", "cwd": s.dir.path(),
+                          "tool_input": {"pattern": "**/*.rs", "path": code}});
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, glob).unwrap();
+        assert_eq!(d.rule, "allow-glob");
+        assert!(hub.of("search/why").is_empty(), "{:?}", hub.calls);
+        // a hub that cannot say whether it holds the file does not make the refusal go away
+        let mut hub = serving(&s, &code).answering("search/why:src/held.rs", json!({"nonsense": 1}));
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep("src/held.rs", "content")).unwrap();
+        assert_eq!(d.rule, "deny-name");
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn the_shell_grep_asks_hrafn_before_it_refuses_too() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let bash = |cmd: String| {
+            json!({"tool_name": "Bash", "session_id": "s1", "cwd": s.dir.path(), "tool_input": {"command": cmd}})
+        };
+        let mut hub = serving(&s, &code);
+        let held = bash(format!("grep -n needle {}", code.join("src/held.rs").display()));
+        let d = run(b, &s, &mut hub, HookEvent::PreBash, held).unwrap();
+        assert_eq!(d.rule, "deny-name");
+        let mut hub = serving(&s, &code);
+        let local = bash(format!("grep -n needle {}", code.join("src/local.rs").display()));
+        let d = run(b, &s, &mut hub, HookEvent::PreBash, local).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None));
+        assert_eq!(hub.of("search/why").len(), 1, "{:?}", hub.calls);
+        // a command that is not a search asks nothing
+        let mut hub = serving(&s, &code);
+        let d = run(b, &s, &mut hub, HookEvent::PreBash, bash("ls".into())).unwrap();
+        assert_eq!(d.rule, "allow");
+        assert!(hub.of("search/why").is_empty());
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn the_pre_grep_event_has_its_word_and_is_in_the_list() {
+    assert_eq!(HookEvent::PreGrep.word(), "pre-grep");
+    assert_eq!(HookEvent::parse("pre-grep"), Some(HookEvent::PreGrep));
+    assert!(HookEvent::ALL.contains(&HookEvent::PreGrep));
 }
 
 // [D] a fake hub
