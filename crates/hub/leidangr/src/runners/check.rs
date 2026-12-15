@@ -2659,6 +2659,8 @@ run = ["true"]
             let mut seen = 0;
             // every fault, so one run shows them all
             let mut faults: Vec<String> = vec![];
+            // the key of `conformance-bin` that each conformance shard of a role starts from
+            let mut bins: std::collections::BTreeMap<String, Vec<ArtifactKey>> = Default::default();
             // the plugin tests of brokkr and stjorn build WASM fixtures, which `drgnx-check.sh` gives the container by
             // `wasm_steps` (the proof run of 2026-12-12: 30 tests failed in the runner): the stages have no network, so the
             // image has the target, and the offline crates (`deps-cargo`) hold the dependencies of every workspace of its
@@ -2700,23 +2702,46 @@ run = ["true"]
                             pl.stage
                         ));
                     }
-                    // the conformance rows start the binaries of the workspace beside the hub (`drgnx-term` for the `term/*`
-                    // rows): `drgnx-check.sh` builds all of it, and so must the stage
+                    // a conformance shard compiles nothing (proof run ipf6: three shards compiled the hub at once and one
+                    // ran out of memory): it starts the binaries of the one artifact `conformance-bin`, which holds the
+                    // workspace's binaries (`drgnx-term` for the `term/*` rows, beside the hub) and the plugin fixtures
+                    // the `hooks/*` rows install (target/plugin-fixtures)
                     if pl.stage.starts_with("conformance-") {
                         let script = pl.argv.join(" ");
-                        if !(script.contains("cargo build") && script.contains("--workspace")) {
+                        if script.contains("cargo") {
                             faults.push(format!(
-                                "stage conformance ({role:?}) builds a subset of the workspace: the rows start \
-                                 `drgnx-term` and the other binaries beside the hub, so it builds `--workspace`"
+                                "stage {} ({role:?}) runs cargo: a shard runs `domr` from the artifact \
+                                 `conformance-bin` and builds nothing",
+                                pl.stage
                             ));
                         }
-                        // the `hooks/*` rows install the plugin fixtures that brokkr's tests build (target/plugin-fixtures):
-                        // `drgnx-check.sh` runs those tests before the rows (the proof run of 2026-12-12: 3 rows failed)
-                        if !(script.contains("nextest run") && script.contains("-p brokkr")) {
-                            faults.push(format!(
-                                "stage conformance ({role:?}) does not build the plugin fixtures: the `hooks/*` rows \
-                                 read target/plugin-fixtures, which brokkr's tests make, so it runs them first"
-                            ));
+                        match pl
+                            .job
+                            .artifacts
+                            .iter()
+                            .find(|u| u.name == "conformance-bin")
+                            .and_then(|u| u.build.as_deref())
+                            .and_then(|s| s.derived.build.as_ref())
+                        {
+                            Some(build) => {
+                                bins.entry(format!("{role:?}"))
+                                    .or_default()
+                                    .push(build.key.clone());
+                                let steps = format!("{:?}", build.steps);
+                                for want in ["cargo build", "--workspace", "-p brokkr", "plugin-fixtures"]
+                                {
+                                    if !steps.contains(want) {
+                                        faults.push(format!(
+                                            "artifact conformance-bin ({role:?}) has no {want:?} in its steps: the \
+                                             rows start every binary of the workspace and the plugin fixtures"
+                                        ));
+                                    }
+                                }
+                            }
+                            None => faults.push(format!(
+                                "stage {} ({role:?}) does not use the artifact conformance-bin",
+                                pl.stage
+                            )),
                         }
                     }
                     if d.report.is_some() && pl.job.kind != "test" {
@@ -2759,6 +2784,23 @@ run = ["true"]
                         }
                     }
                 }
+            }
+            // three shards start from the one artifact: the same key for each, so one build
+            for (role, keys) in &bins {
+                let mut one = keys.clone();
+                one.sort();
+                one.dedup();
+                if keys.len() != 3 || one.len() != 1 {
+                    faults.push(format!(
+                        "the conformance shards of {role} use {} builds of conformance-bin for {} shards: three shards \
+                         start from one artifact",
+                        one.len(),
+                        keys.len()
+                    ));
+                }
+            }
+            if bins.is_empty() {
+                faults.push("no conformance shard uses the artifact conformance-bin".into());
             }
             assert!(seen > 0, "the planner made no job");
             faults.sort();
