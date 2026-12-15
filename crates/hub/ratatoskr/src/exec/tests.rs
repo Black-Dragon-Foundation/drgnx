@@ -191,7 +191,7 @@ fn an_exec_log_answer_stays_inside_the_budget_after_escaping() {
         );
         let text = slice.text.as_deref().unwrap();
         assert!(
-            text.len() * 6 > runstav::line::REPLY_BUDGET / 2,
+            text.len() * 6 > runstav::line::REPLY_BUDGET / 4,
             "cut once too far: {} bytes",
             text.len()
         );

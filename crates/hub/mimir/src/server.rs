@@ -367,7 +367,13 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
                 text = json!({
                     "jsonrpc": "2.0",
                     "id": answer["id"],
-                    "error": ErrorObject::new(INTERNAL_ERROR, "the answer is too long"),
+                    "error": ErrorObject::new(
+                        INTERNAL_ERROR,
+                        format!(
+                            "too-large: the answer is {} bytes and the limit is {max_out} bytes; ask for less (a smaller limit, a page or a range)",
+                            text.len()
+                        ),
+                    ),
                 })
                 .to_string();
             }

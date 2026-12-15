@@ -22,11 +22,12 @@ pub use sink::{Delivery, Sink};
 use eykt::clock;
 
 use runstav::line::MAX_HUB_LINE;
-use runstav::wire::Event;
+use runstav::wire::{Event, too_large_event};
 use serde_json::Value;
 use std::sync::Arc;
 
-/// EVENT with DATA as the line a subscriber gets; none (logged) over 16 MiB.
+/// EVENT with DATA as the line a subscriber gets.  An event over [`MAX_HUB_LINE`] is not dropped: its subscribers get
+/// the event `too-large` with its name, its size and the limit, and read again what it announced (logged too).
 pub fn event_line(event: &str, data: Value) -> Option<Arc<str>> {
     let text = serde_json::to_string(&Event {
         event: event.into(),
@@ -37,9 +38,11 @@ pub fn event_line(event: &str, data: Value) -> Option<Arc<str>> {
         tracing::warn!(
             event,
             bytes = text.len(),
-            "an event over 16 MiB was not sent"
+            "an event over the hub's line limit became a too-large event"
         );
-        return None;
+        let notice = too_large_event(Some(event), text.len() as u64, MAX_HUB_LINE as u64);
+        let notice = serde_json::to_string(&notice).expect("an event serializes");
+        return Some(format!("{notice}\n").into());
     }
     Some(format!("{text}\n").into())
 }

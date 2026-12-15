@@ -1627,8 +1627,9 @@ fn internal(message: String) -> Error {
     Error::new(ErrorCode::Internal, message)
 }
 
-/// The answer line for ID: the result with the dropped keys, or the error; an answer over 16 MiB becomes
-/// `internal` "answer over 16 MiB".
+/// The answer line for ID of METHOD: the result with the dropped keys, or the error; an answer over
+/// [`MAX_HUB_LINE`] becomes the error `too-large` with its size, the limit and the params of the method that ask for
+/// less (never a cut line, never `internal`).
 pub(crate) fn answer_line(
     conn: u64,
     method: Option<&str>,
@@ -1636,7 +1637,6 @@ pub(crate) fn answer_line(
     result: Result<Value, Error>,
     ignored: Vec<String>,
 ) -> Arc<str> {
-    let _ = method;
     let text = match result {
         Ok(result) => serde_json::to_string(&Answer {
             id: id.clone(),
@@ -1652,12 +1652,18 @@ pub(crate) fn answer_line(
     let text = if text.len() > MAX_HUB_LINE {
         tracing::warn!(
             conn,
+            method,
             bytes = text.len(),
-            "an answer over 16 MiB was replaced"
+            "an answer over the hub's line limit was replaced"
         );
         serde_json::to_string(&ErrorAnswer {
             id,
-            error: internal("answer over 16 MiB".into()),
+            error: Error::too_large(
+                method,
+                text.len() as u64,
+                MAX_HUB_LINE as u64,
+                method.map(registry::narrowing_params).unwrap_or_default(),
+            ),
         })
         .expect("an error serializes")
     } else {

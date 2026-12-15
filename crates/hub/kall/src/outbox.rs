@@ -4,8 +4,6 @@
 //! (`ratatoskr`'s `conn`) does the I/O and feeds the core every event through the methods here.
 
 use crate::pure::{ConnCore, ConnEffect, ConnEvent};
-use runstav::line;
-use runstav::wire::Event;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -273,22 +271,11 @@ impl Outbox {
         self.step(ConnEvent::Written { len }, "");
     }
 
-    /// EVENT with DATA on this connection only; an event over 16 MiB is not sent (logged).
+    /// EVENT with DATA on this connection only; an event over the hub's line limit is sent as the event `too-large`
+    /// ([`crate::event_line`]).
     pub fn event(&self, event: &str, data: serde_json::Value) {
-        let text = serde_json::to_string(&Event {
-            event: event.into(),
-            data,
-        })
-        .expect("an event serializes");
-        if text.len() > line::MAX_HUB_LINE {
-            tracing::warn!(
-                conn = self.conn,
-                event,
-                bytes = text.len(),
-                "an event over 16 MiB was not sent"
-            );
-            return;
+        if let Some(line) = crate::event_line(event, data) {
+            self.push(line);
         }
-        self.push(format!("{text}\n").into());
     }
 }

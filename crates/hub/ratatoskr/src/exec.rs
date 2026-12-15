@@ -892,7 +892,16 @@ where
     F: FnMut(u64) -> Fut,
     Fut: std::future::Future<Output = LogSlice>,
 {
-    read(first).await
+    let mut n = first;
+    loop {
+        let slice = read(n).await;
+        let fits = serde_json::to_string(&slice)
+            .map_or(true, |line| line.len() <= runstav::line::REPLY_BUDGET);
+        if fits || n <= 1 {
+            return slice;
+        }
+        n /= 2;
+    }
 }
 
 /// The bytes one `exec/log` read by bytes answers when it names no `max_bytes`.

@@ -895,6 +895,27 @@ by hand. Every line goes through the dispatcher (`dispatch::prelude`) before any
 | 5 | `schema` | the method writes while the hub is read-only: "work.db is schema N, newer than this hub's 7: update drgnx" |
 | 6 | `internal` | the handler failed |
 
+### Line limits and `too-large`
+
+The limit of a line the hub sends has one definition, `runstav::line::MAX_HUB_LINE` (16 MiB); every reader of hub lines
+imports it (the CLI client, the MCP bridges, the hub's own senders), and a test (`xtask` `hub_line_limit`) fails when a
+hub crate defines a line limit of its own. A client's line to the hub is at most `MAX_CLIENT_LINE` (1 MiB). A soft target,
+`REPLY_BUDGET` (1 MiB), is for a page or a byte range, so the envelope and its JSON escapes stay far under the hard limit.
+
+- An answer over `MAX_HUB_LINE` is never sent cut. It is the error `too-large` on the request's id:
+  `{"id", "error": {"code": "too-large", "message", "data": {"method", "bytes", "limit", "narrow": [..]}}}`. `narrow`
+  names the params of the method that ask for less (`limit`, `top`, `cursor`, `n`, `max_bytes`, ... read from the method's
+  own params); the message says so.
+- An event over `MAX_HUB_LINE` is sent as the event `too-large` with `{event, bytes, limit}`, so a subscriber reads again
+  what the event announced (the bus: from the version it has). It is no longer dropped with a log line only.
+- A client that meets a line over the limit (a hub of another version) reads it to its end and turns it into the same
+  `too-large` answer (on the id read from the line's first bytes) or event; the connection goes on. A reader never hands a
+  cut line to a JSON parser (`runstav::line::read_hub_line`).
+- The MCP bridge answers a hub line over its limit on its id (a tool error that says `too-large` for a `tools/call`,
+  `-32603` otherwise); it no longer drops the connection and the calls in flight.
+- `exec/log` stays inside `REPLY_BUDGET` after JSON escaping: a read whose line would be longer is made again for half as
+  many bytes (or lines), and `next_at` or `next` says where the next read starts.
+
 A notification (no `id`) is dispatched the same way and never answered. Every refusal (steps 1–5, and a handler's own,
 such as a wrong proof or a second hello) is logged at info ("refused a call") and counted. `status.refusals` is
 `{count, last}`, the last 20 newest first, each `{at, method, code, class, path?}`. The log line and the entry carry
