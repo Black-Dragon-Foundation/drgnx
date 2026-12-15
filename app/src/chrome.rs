@@ -236,7 +236,10 @@ impl ChromeDocs {
             self.watch = None;
             return;
         };
-        match user.watch_dirs(b, &[target]) {
+        // a folder above the overrides' (not made yet) is watched for the way to it only: the other entries of the user's
+        // folders are not the editor's, and an idle editor wakes for none of them
+        let only = self.dir.clone();
+        match user.watch_dirs(b, &[target], only.as_deref()) {
             Ok(w) => self.watch = Some(w),
             Err(err) => {
                 self.watch = None;

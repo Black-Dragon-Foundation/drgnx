@@ -17,7 +17,9 @@ The window's chrome is made of parts. Each part is a small Luau file that drgnx 
 Put a file with the part's name in the `chrome` folder of your config folder (see [drgnx's folders](folders.md)):
 `chrome/title_row.luau`. The file replaces the shipped part of the same name.
 
-- An edit applies at once. drgnx watches the folder, so there is nothing to restart.
+- An edit applies at once. drgnx watches the folder, so there is nothing to restart. While the `chrome` folder does not
+  exist, drgnx watches the nearest folder above it that does, and takes only the folders on the way to `chrome` from
+  there: other files made in that folder do not wake the editor.
 - A file that does not load changes nothing. The part that ran before keeps running (an older good file, or the shipped
   part), and one notice gives the Luau error with its line. When the next edit loads, the notice goes away.
 - Before a part runs, drgnx tries it once on an empty model, in a scratch copy of the UI, for at most a quarter of a

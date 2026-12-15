@@ -358,11 +358,19 @@ impl Lua {
 
     /// Watch the loaded modules' files (notify, no polling).
     pub fn watch(&mut self, b: &saman::Blocking) -> villa::Result<Watch> {
-        self.watch_dirs(b, &[])
+        self.watch_dirs(b, &[], None)
     }
 
-    /// Watch the loaded modules' files and the folders DIRS (a file made there later is reported too).
-    pub fn watch_dirs(&mut self, b: &saman::Blocking, dirs: &[PathBuf]) -> villa::Result<Watch> {
+    /// Watch the loaded modules' files and the folders DIRS (a file made there later is reported too). With ONLY, a
+    /// folder, a change is reported (and the wake socket written) only when its path is ONLY, inside it, or a folder on the
+    /// way to it: DIRS may hold a folder above ONLY (it is not made yet), and what else happens there is not this
+    /// watch's, so it never wakes its reader.
+    pub fn watch_dirs(
+        &mut self,
+        b: &saman::Blocking,
+        dirs: &[PathBuf],
+        only: Option<&Path>,
+    ) -> villa::Result<Watch> {
         let (wake, kick) = UnixStream::pair().map_err(|e| {
             villa::Error::io("The modules' watch could not be made.").with_source(e)
         })?;
@@ -373,15 +381,32 @@ impl Lua {
         }
         let (tx, changed) = mpsc::channel();
         let mut kick = kick;
+        let only = only.map(Path::to_path_buf);
+        let watched = dirs.to_vec();
         let mut w = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
             let Ok(ev) = ev else { return };
+            // with ONLY: a read or a close of a file, or of a watched folder (a directory's fsync), changes nothing
+            if only.is_some() && matches!(ev.kind, notify::EventKind::Access(_)) {
+                return;
+            }
+            let mut told = false;
             for p in ev.paths {
+                // with ONLY: the way to it is an entry of a watched folder, not the folder itself
+                if let Some(o) = &only
+                    && (!(p.starts_with(o) || o.starts_with(&p))
+                        || (p != *o && watched.contains(&p)))
+                {
+                    continue;
+                }
                 if tx.send(p).is_err() {
                     return;
                 }
+                told = true;
             }
             // a full pipe already wakes the reader
-            kick.write_all(&[1]).unwrap_or_default();
+            if told {
+                kick.write_all(&[1]).unwrap_or_default();
+            }
         })
         .map_err(|e| villa::Error::io("The modules' watch could not be made.").with_source(e))?;
         // a module a program ships inside itself has no file to watch

@@ -363,6 +363,44 @@ fn a_module_loads_from_a_named_source() {
     assert!(l.errors().is_empty(), "{:?}", l.errors());
 }
 
+/// A watch over a folder above the one that matters (it is not made yet) says what is on the way to it and what is inside
+/// it, never another entry of the folder above: an idle editor wakes for none of them.
+#[test]
+fn a_watch_over_a_folder_above_says_only_the_way_to_the_folder() {
+    use std::io::Read;
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let above = sb.home().to_path_buf();
+        let only = above.join("config").join("chrome");
+        let mut w = l
+            .watch_dirs(b, std::slice::from_ref(&above), Some(&only))
+            .expect("the watch");
+        // the other entry is made first and the events come in order: a watch that does not filter says it first
+        eitri::replace_file(b, &above.join("unrelated.txt"), b"x").expect("the other entry");
+        eitri::fs::create_dir_all(b, &only).expect("the folders");
+        let mut s =
+            std::os::unix::net::UnixStream::from(w.fd().try_clone_to_owned().expect("the fd"));
+        s.set_nonblocking(false).expect("blocking");
+        // a watch that never says fails the test in seconds
+        s.set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("the bound");
+        s.read_exact(&mut [0u8; 1])
+            .expect("the watch said nothing in 10 s");
+        let said = w.changed();
+        assert!(
+            said.contains(&above.join("config")),
+            "the way to the folder is not told: {said:?}"
+        );
+        assert!(
+            !said.contains(&above.join("unrelated.txt")),
+            "another entry of the folder above is told: {said:?}"
+        );
+    })
+    .unwrap();
+}
+
 /// A named source that does not load keeps the old one and the error is kept beside its name.
 #[test]
 fn a_broken_named_source_keeps_the_old_one() {
