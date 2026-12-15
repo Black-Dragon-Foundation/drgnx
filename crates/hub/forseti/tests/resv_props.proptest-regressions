@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 8ccc144b600dc880eb4a19c83c14ba7a1adee7135c504e27b1df49076114c68e # shrinks to ops = [Admit(1749), Refuse(8252), End(0, 0), Admit(1749), Room]
+cc 24ba1810d4f96ac849a902e92e0f1698447a595498bd1c399ce38e5ee515b1d9 # shrinks to ops = [Admit(1110), Refuse(8891), End(0, 0), Admit(1110), Hello]

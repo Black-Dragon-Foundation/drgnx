@@ -19,8 +19,8 @@ fn ready_battery(q: &Queue, name: &str, on_battery: bool, now: u64) {
         ours_mib: 0,
         others_mib: 0,
     };
-    frame(q, name, f, now);
     settle_room(q, name, 8000, now);
+    frame(q, name, f, now);
 }
 
 /// Every canary the check on r1 offers from FROM to TO (a ready frame saying ON_BATTERY and a tick every 2 s),

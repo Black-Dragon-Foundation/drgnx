@@ -447,11 +447,8 @@ impl Queue {
         job: &str,
         min_mib: u64,
     ) -> Option<WaitReason> {
-        let Some(room) = room else {
-            return Some(WaitReason::Unanswered(
-                "it has not told its room yet".into(),
-            ));
-        };
+        // no room told yet (a runner says it at its first read, in its hello): the runner, the one admitter, decides
+        let room = room?;
         if room.stopped {
             return Some(WaitReason::LadderStop);
         }

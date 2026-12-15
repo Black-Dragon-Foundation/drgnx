@@ -102,8 +102,8 @@ fn a_ready_carries_its_sample_time_to_the_list() {
                 ours_mib: 0,
                 others_mib: 0,
             };
-            frame(&q, "r1", f, 250);
             settle_room(&q, "r1", 8000, 250);
+            frame(&q, "r1", f, 250);
             assert_eq!(
                 link_of(&q, "r1").and_then(|l| l.ready_at_ms),
                 Some(1_700_000_000_350),

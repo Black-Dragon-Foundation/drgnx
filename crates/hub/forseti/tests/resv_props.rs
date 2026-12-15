@@ -95,6 +95,9 @@ impl Sim {
     /// A change of what the runner holds: the room is told when it changed.
     fn changed(&mut self) {
         if let Some(v) = self.out.changed(self.free(), false, self.held()) {
+            // a room that has room for a refused job's need ends its refusal: the runner drops it from the list
+            self.refused
+                .retain(|_, (need, _)| i64::try_from(*need).unwrap() > v.free_mib);
             self.sent.push(v);
         }
     }
@@ -258,24 +261,18 @@ impl Sim {
                 return Err("an offer above the last room".into());
             }
         }
-        // a refused job is offered no more by its minimum while the rooms the hub took say less than its need; a room
-        // that says there is room for it releases it (it is offered again, and refused again with a fresh need if need be)
-        let free = self.hub.free_mib;
-        let mut fit = vec![];
+        // a refused job is offered no more by its minimum while the hub's room is one the runner sent after the refusal
+        // and before it said the need fits: it is on that room's refused list, and not offerable
         for (job, (need, at)) in &self.refused {
-            if i64::try_from(*need).unwrap() <= free {
-                fit.push(job.clone());
-            } else if self.hub.version >= *at && self.hub.version.epoch == at.epoch {
-                // the room says less than the need: the job is on the refused list, and not offerable by its minimum
-                if !self.hub.waits.iter().any(|w| &w.job == job) || self.hub.offerable_job(job, 1) {
-                    return Err(format!(
-                        "{job} offered above the need {need} it was refused for"
-                    ));
-                }
+            if self.hub.version >= *at
+                && self.hub.version.epoch == at.epoch
+                && i64::try_from(*need).unwrap() > self.hub.free_mib
+                && (!self.hub.waits.iter().any(|w| &w.job == job) || self.hub.offerable_job(job, 1))
+            {
+                return Err(format!(
+                    "{job} offered above the need {need} it was refused for"
+                ));
             }
-        }
-        for job in fit {
-            self.refused.remove(&job);
         }
         Ok(())
     }

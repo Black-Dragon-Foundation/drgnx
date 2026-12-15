@@ -22,8 +22,8 @@ fn ready_avail(q: &Queue, runner: &str, free_mib: i64, avail: u64, now: u64) {
         ours_mib: 3000,
         others_mib: 20_000,
     };
-    frame(q, runner, f, now);
     settle_room(q, runner, free_mib, now);
+    frame(q, runner, f, now);
 }
 
 /// Runner `r1` froze attempt R for the load, its time box having 3000 s left.

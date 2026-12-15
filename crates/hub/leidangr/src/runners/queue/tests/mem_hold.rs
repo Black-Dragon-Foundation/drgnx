@@ -324,8 +324,8 @@ fn ready_cpu(q: &Queue, cpu: f64, now: u64) {
         ours_mib: 0,
         others_mib: 0,
     };
-    frame(q, "r1", f, now);
     settle_room(q, "r1", 8000, now);
+    frame(q, "r1", f, now);
 }
 
 // [D] pure (install proof of 2026-12-15: 501 offers of one artifact in 3 minutes, each refused for CPU pressure 54 over

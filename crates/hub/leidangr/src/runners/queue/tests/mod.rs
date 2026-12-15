@@ -319,8 +319,9 @@ fn ready_listing(
         ours_mib: 0,
         others_mib: 0,
     };
-    frame(q, runner, f, now);
+    // as a runner's read: the room first, then the `ready` that carries the same facts
     settle_room(q, runner, free_mib, now);
+    frame(q, runner, f, now);
 }
 
 /// Job ID (its command `make ID`, so each job has its own history key) of priority OWN needing MEM_MIN MiB; any

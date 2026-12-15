@@ -1296,9 +1296,24 @@ impl<W: Write + 'static> Serve<W> {
         self.jobserver_tick(&m, &b);
         self.weigh(&m.running, &s.units);
         self.io_tick(b2, &m, &s.units);
+        // what a job may take here and what we hold: told when it changed, by the read that carries the same facts, and
+        // before the `ready` of that read (the hub weighs what a `ready` says by the room it has)
+        let held_rows = held
+            .running
+            .iter()
+            .map(|r| forseti::resv::HeldRow {
+                job: r.id.0.clone(),
+                reserve_mib: r.reserve_mib,
+            })
+            .collect();
+        if let Some(r) = self.room.changed(b.mem_mib, self.stop_admitting, held_rows)
+            && self.send_room(r) == Next::Stop
+        {
+            return Next::Stop;
+        }
         // what makes a start warm here: the job's slot, and its image
         let images = self.images.iter().cloned().collect();
-        if self.send(&Frame::Ready {
+        self.send(&Frame::Ready {
             mem_available_mib: m.mem_available_mib,
             free_cpu: b.cpu,
             psi: m.psi,
@@ -1309,23 +1324,7 @@ impl<W: Write + 'static> Serve<W> {
             sampled_ms,
             ours_mib,
             others_mib,
-        }) == Next::Stop
-        {
-            return Next::Stop;
-        }
-        // what a job may take here and what we hold: told when it changed, by the read that carries the same facts
-        let held_rows = held
-            .running
-            .iter()
-            .map(|r| forseti::resv::HeldRow {
-                job: r.id.0.clone(),
-                reserve_mib: r.reserve_mib,
-            })
-            .collect();
-        match self.room.changed(b.mem_mib, self.stop_admitting, held_rows) {
-            Some(r) => self.send_room(r),
-            None => Next::Go,
-        }
+        })
     }
 
     /// The `room` frame of ROOM.
