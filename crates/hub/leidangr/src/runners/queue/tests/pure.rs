@@ -411,6 +411,42 @@ fn an_offer_carries_the_jobs_expected_io() {
 }).unwrap();
 }
 
+// [D] pure (the user, 2026-12-15, D2: a memory ceiling is set above the highest peak seen, not above the p95, which an
+// out-of-memory kill then beats): `jobs history NAME` says each machine's highest peak as well as its p95.
+#[test]
+fn a_name_s_history_says_the_highest_peak_of_each_machine() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(b, dir.path(), None, false);
+        let mut spec = blank_spec("x1");
+        spec.suite = Some("nextest".into());
+        let ran = |peak: u64| {
+            json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": peak})
+        };
+        let lines = q.hand(move |_, q, st| {
+            for (i, peak) in [600, 9000, 700, 650].into_iter().enumerate() {
+                q.record_run(st, &spec, "r1", &ran(peak), 10 + i as u64);
+            }
+            q.record_run(st, &spec, "r2", &ran(300), 50);
+            // a row of the older peak definition (it counted the page cache) says nothing of memory: no figure counts it
+            let rows = st
+                .history
+                .get_mut(&forseti::history_key(&spec))
+                .and_then(|m| m.get_mut("r1"))
+                .unwrap();
+            let mut old = rows[0].clone();
+            old.mem_peak_mib = 50_000;
+            old.sz.mem_basis = 0;
+            rows.push(old);
+            q.history_by_name_in(st, "nextest")
+        });
+        let max_of = |m: &str| lines.iter().find(|l| l.machine == m).map(|l| l.mem_max_mib);
+        assert_eq!(max_of("r1"), Some(Some(9000)), "{lines:?}");
+        assert_eq!(max_of("r2"), Some(Some(300)), "{lines:?}");
+    })
+    .unwrap();
+}
+
 // [D] pure (design §0.3 R6): admission reads the job's history. A runner's offer carries what the job's runs there
 // expect (else its runs elsewhere); a job with no runs anywhere is offered with nothing known.
 #[test]

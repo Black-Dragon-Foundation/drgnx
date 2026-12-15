@@ -9,8 +9,8 @@ ratatoskr jobs                      # live jobs and machines, refreshed; --once 
 ratatoskr jobs why J                # what job J waits for, and what that waits for
 ratatoskr jobs log J [-f]           # J's log (-f: follow it until it ends)
 ratatoskr jobs stop J               # J stopped; one still queued (an artifact's build too) never starts
-ratatoskr jobs --history STAGE      # how long STAGE ran on each machine, and its peak memory
-ratatoskr jobs peaks [J] [--top N] [--over 3G]   # the biggest processes by memory peak, by command and unit
+ratatoskr jobs --history STAGE      # how long STAGE ran on each machine, its p95 and its highest peak memory
+ratatoskr jobs peaks [J] [--top N] [--over 3G]   # the biggest processes by memory peak, by command and unit; one page of 200 (N up to 1000), with the count it left out
 ratatoskr jobs checks [--limit N]   # the open checks and the last ended ones, one row each, stage by stage
 ```
 

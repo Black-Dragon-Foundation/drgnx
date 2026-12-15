@@ -23,7 +23,7 @@ only those workflows used stay under `.github/ci/` until the local replacements 
 
 ## The dev profile
 
-Every stage that builds the workspace in the dev profile (clippy, build, check, nextest, doctest, conformance, xtask) builds
+Every stage that builds the workspace in the dev profile (clippy, build, check, nextest, doctest, xtask, and the artifact `conformance-bin`) builds
 one variant of each crate, so a warm folder of the runners' output pool serves them all: the same `CARGO_PROFILE_DEV_DEBUG`
 (`line-tables-only`), the same incremental setting and the same cargo features. The workspace `Cargo.toml` sets
 `[profile.dev.package."*"] debug = false`: the dependencies (`"*"` covers the crates that are not workspace members) carry no
@@ -40,18 +40,21 @@ libraries and binaries are among the targets). A first step of libraries and bin
 build a second time, because resolver 2 gives the dependencies of a build that has dev-dependencies other features than those
 of a build without them.
 
-`nextest` and the three `conformance-N` shards name `outputs-share = "compiled"`, as `build` does. Each of them starts in a
+`nextest` names `outputs-share = "compiled"`, as `build` does. It starts in a
 copy (a reflink) of a pool folder of the share, so its `cargo` finds the build output and compiles only what its stage adds
 (the test binaries it alone needs). The copy carries the seed's manifest and the mtimes of its sources, and a borrow gives
 each source equal to the manifest those mtimes back (docs/develop/sleipnir.md, "Stale mtimes"): a seeded folder at an
 unchanged tree compiles no workspace crate, whichever checkout holds the files. `clippy` writes metadata only and is of
 another share. A stage takes its own folder only when no folder of the share is closer to its tree, else it copies that one;
-a copy is a shared read, so `nextest` and the shards copy the folder of `build` at the same time (docs/develop/sleipnir.md,
+a copy is a shared read, so any number of stages copy the folder of `build` at the same time (docs/develop/sleipnir.md,
 "The output pool").
 
 The conformance rows run in three shards, `conformance-1` to `conformance-3`: a group folder of `test/conformance` belongs to
 the shard `cksum(name) mod 3` names, so each shard has its own groups and its own pass records. The pipeline `conformance`
-runs the three, and the gate needs each one. A row filter names one shard: `conformance-2=GROUP/*`.
+runs the three, and the gate needs each one. A row filter names one shard: `conformance-2=GROUP/*`. A shard compiles nothing and runs
+no cargo (proof run ipf6: three shards compiled the hub at once): it runs `domr` from the artifact `conformance-bin`, one build
+for the tree that holds the workspace's binaries and the plugin fixtures, used read-only, so a shard asks for the memory of a
+hub and its cases (the pack test `the_conformance_shards_run_no_cargo_and_start_from_the_one_artifact`).
 
 The nested workspaces under `crates/` (`hrista`, the plugin fixtures and template, the fuzz crates) keep the profile of their
 own. The `workspaces` stage only runs `cargo clippy` over them, which writes metadata and no debug information, so the setting

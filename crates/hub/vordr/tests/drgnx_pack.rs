@@ -509,12 +509,6 @@ fn the_conformance_rows_run_in_three_shards_that_are_one_entry() {
         assert_eq!(text(shard, i), first, "{shard} differs from {}", SHARDS[0]);
         let e = p.entry(shard).unwrap();
         assert_eq!(e.needs, ["build"], "{shard}");
-        assert_eq!(e.outputs_share, "compiled", "{shard}");
-        let run = format!("{:?}", p.resolve(shard).unwrap().get("run"));
-        assert!(
-            run.contains("--workspace --all-targets") && run.contains("-p brokkr"),
-            "{shard} builds the whole workspace and runs the plugin fixtures' tests first: {run}"
-        );
     }
     assert!(p.entry("conformance").is_none(), "the word is a pipeline");
     let word = p
@@ -528,6 +522,53 @@ fn the_conformance_rows_run_in_three_shards_that_are_one_entry() {
         assert!(
             gate.stages.iter().any(|s| s == shard),
             "the gate lacks {shard}"
+        );
+    }
+}
+
+/// [D] pure (proof run ipf6, batch 13: each shard ran its own `cargo build` from another pooled folder, and shard 2 ended
+/// `infra: it ran out of memory` while it compiled the hub): no conformance shard runs cargo. The three shards use the one
+/// artifact `conformance-bin` read-only (the hub, `domr`, their sibling binaries and the plugin fixtures, built once for the
+/// tree), start from no build folder and ask for the memory of a hub and its cases, not of a compiler. The artifact builds
+/// the workspace's binaries and the fixtures once.
+#[test]
+fn the_conformance_shards_run_no_cargo_and_start_from_the_one_artifact() {
+    let p = pack();
+    for shard in SHARDS {
+        let e = p.entry(shard).unwrap();
+        let run = format!("{:?}", p.resolve(shard).unwrap().get("run"));
+        assert!(!run.contains("cargo"), "{shard} runs cargo: {run}");
+        assert!(run.contains("domr"), "{shard} does not run domr: {run}");
+        assert!(
+            e.uses
+                .iter()
+                .any(|u| u.artifact == "conformance-bin" && u.how == "ro"),
+            "{shard} does not use conformance-bin read-only: {:?}",
+            e.uses
+        );
+        assert!(
+            e.outputs_share.is_empty() && e.caches.is_empty(),
+            "{shard} keeps a build folder or a compiler cache: {e:?}"
+        );
+        let mem = format!("{:?}", p.resolve(shard).unwrap().get("mem"));
+        assert!(
+            !mem.contains("12288") && !mem.contains("8192"),
+            "{shard}: the memory is a compiler's: {mem}"
+        );
+    }
+    let a = p.entry("conformance-bin").unwrap();
+    assert_eq!(a.kind.as_deref(), Some("command"));
+    let steps = format!("{:?}", p.resolve("conformance-bin").unwrap().get("steps"));
+    for want in [
+        "cargo build",
+        "--workspace",
+        "ratatoskr/test-hooks,ferja/test-hooks",
+        "-p brokkr",
+        "plugin-fixtures",
+    ] {
+        assert!(
+            steps.contains(want),
+            "conformance-bin: no {want} in {steps}"
         );
     }
 }
@@ -743,14 +784,13 @@ fn drgnx_dev_stages_build_one_variant_of_each_crate() {
         "check",
         "nextest",
         "doctest",
-        "conformance-1",
-        "conformance-2",
-        "conformance-3",
+        "conformance-bin",
         "xtask",
     ] {
         let r = p.resolve(name).unwrap();
         let env = format!("{:?}", r.get("env"));
-        let run = format!("{:?}", r.get("run"));
+        // (an artifact's command is its `steps`)
+        let run = format!("{:?}", r.get("run").or_else(|| r.get("steps")));
         for want in [
             "CARGO_PROFILE_DEV_DEBUG",
             "line-tables-only",
@@ -778,9 +818,9 @@ fn drgnx_dev_stages_build_one_variant_of_each_crate() {
             );
         }
     }
-    // conformance builds with features: it names the same ones as the others
-    let run = format!("{:?}", p.resolve("conformance-1").unwrap().get("run"));
-    assert!(run.contains("ferja/test-hooks"), "conformance: {run}");
+    // the conformance artifact builds with features: it names the same ones as the others
+    let steps = format!("{:?}", p.resolve("conformance-bin").unwrap().get("steps"));
+    assert!(steps.contains("ferja/test-hooks"), "conformance: {steps}");
     // the one type-check (the user, 2026-12-15: "the typecheck hould be the same on all runners"): clippy checks every
     // feature, and the local tools read this line, so no machine checks a smaller set
     let run = format!("{:?}", p.resolve("clippy").unwrap().get("run"));

@@ -103,6 +103,39 @@ caches = ["sccache"]
 mem = [2048, 22528]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# What the conformance shards run, built once for the tree (proof run ipf6: each shard ran its own `cargo build` from another
+# pooled folder, and three shards compiled the hub at the same time): every binary of the workspace, built with the
+# test-hooks the rows need (`domr`, `ratatoskr` with `sleipnir`, `ratatoskr-mock`, `drgnx-term` and the others, which the rows
+# start beside the hub), and the plugin fixtures that brokkr's tests build (`target/plugin-fixtures`, which the `hooks/*` rows
+# install). The key is the whole tree, so the artifact is made again for each tree and never for a tree it has. The shards
+# use it read-only and build nothing.
+[[artifact]]
+name = "conformance-bin"
+kind = "command"
+toolchain = "ci-rust"
+inputs = ["**"]
+uses = [
+  { artifact = "deps-cargo", use = "cow" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+steps = [["sh", "-c", '''
+set -eu
+sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml"
+export CARGO_HOME="$0" CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$1/target"
+cargo build --locked --workspace --bins --features ratatoskr/test-hooks,ferja/test-hooks
+cargo test --locked -p brokkr --test host every_fixture_that_needs_only_the_provided_interfaces_loads
+mkdir -p "$1/bin"
+for f in "$1"/target/debug/*; do
+  if [ -f "$f" ] && [ -x "$f" ]; then cp "$f" "$1/bin/"; fi
+done
+cp -R target/plugin-fixtures "$1/plugin-fixtures"
+''', "{art:deps-cargo}", "{build}"]]
+keep = { from = ".", paths = ["bin/**", "plugin-fixtures/**"] }
+class = "io-heavy"
+caches = ["sccache"]
+mem = [2048, 22528]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
 # The pinned libghostty-vt tarballs that ghostty-vt-sys's build script reads (it never downloads): fetch.sh checks the
 # sha256 of each against pin.toml. Every stage that compiles the workspace reads them through GHOSTTY_VT_TARBALLS.
 [[artifact]]
@@ -398,14 +431,15 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
 #
 # Three shards (the pipeline `conformance` runs them together; the gate needs each): the stage has the same entry three times,
 # and only its name and the share of groups differ (a test of the pack checks it). A group belongs to the shard `cksum(name) mod
-# 3` names (0: `conformance-1`), so a new group changes no other group's shard. Each shard builds nothing: its folder is a copy
-# of build's (`outputs-share`), and `cargo build` here finds everything built.
+# 3` names (0: `conformance-1`), so a new group changes no other group's shard. Each shard builds nothing and runs no cargo: it
+# runs `domr` from the artifact `conformance-bin` (the binaries and the plugin fixtures, built once for the tree), so its
+# memory is a hub's and its cases', not a compiler's.
 [[stage]]
 name = "conformance-1"
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
-deps = true
+deps = false
 units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] && continue; [ $(( $(printf %s "$g" | cksum | cut -d" " -f1) % 3 )) = 0 ] && echo "$g test/conformance/$g"; done; true'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
@@ -413,33 +447,33 @@ key-paths = { records = ["test/conformance/records"] }
 parser = "exit"
 needs = ["build"]
 run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --workspace --all-targets --features ratatoskr/test-hooks,ferja/test-hooks && cargo nextest run --locked --no-fail-fast -p brokkr && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
-  "{art:hub-grammars}", "{art:test-models}", "{rows}",
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; bin="$2"; shift 2; mkdir -p target && ln -sfn "$bin/plugin-fixtures" target/plugin-fixtures && exec "$bin/bin/domr" --hub-bin "$bin/bin/ratatoskr" --scenarios test/conformance --require-all "$@"',
+  "{art:hub-grammars}", "{art:test-models}", "{art:conformance-bin}", "{rows}",
 ]
 # the `{rows}` item is where a selection of units goes (`units` above); a whole run has none, which `select` says
 select = "args:--only={name}"
-caches = ["sccache"]
-outputs-share = "compiled"
 class = "io-heavy"
 wall-min = 60
-tools = ["cargo", "bash"]
-mem = [8192, 12288]
+tools = ["bash"]
+# a hub and its cases, no compiler (the first value is for the runner to learn from: `jobs history conformance-1`)
+mem = [2048, 6144]
 cores = [4, 8]
 # the rows start a hub that parses with the pack-built grammars and reads the pinned models, as the nextest stage's tests do
-# (`drgnx-check.sh` gives its conformance stage the same two: DRGNX_PACK_LOCK, DRGNX_PACK_GRAMMARS, DRGNX_TEST_MODELS)
+# (`drgnx-check.sh` gives its conformance stage the same two: DRGNX_PACK_LOCK, DRGNX_PACK_GRAMMARS, DRGNX_TEST_MODELS), and
+# the binaries and plugin fixtures of the one artifact `conformance-bin`
 uses = [
   { artifact = "hub-grammars", use = "ro" },
   { artifact = "test-models", use = "ro" },
-  { artifact = "ghostty-vt-tarballs", use = "ro" },
+  { artifact = "conformance-bin", use = "ro" },
 ]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_TERM_COLOR = "never" }
 
 [[stage]]
 name = "conformance-2"
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
-deps = true
+deps = false
 units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] && continue; [ $(( $(printf %s "$g" | cksum | cut -d" " -f1) % 3 )) = 1 ] && echo "$g test/conformance/$g"; done; true'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
@@ -447,30 +481,28 @@ key-paths = { records = ["test/conformance/records"] }
 parser = "exit"
 needs = ["build"]
 run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --workspace --all-targets --features ratatoskr/test-hooks,ferja/test-hooks && cargo nextest run --locked --no-fail-fast -p brokkr && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
-  "{art:hub-grammars}", "{art:test-models}", "{rows}",
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; bin="$2"; shift 2; mkdir -p target && ln -sfn "$bin/plugin-fixtures" target/plugin-fixtures && exec "$bin/bin/domr" --hub-bin "$bin/bin/ratatoskr" --scenarios test/conformance --require-all "$@"',
+  "{art:hub-grammars}", "{art:test-models}", "{art:conformance-bin}", "{rows}",
 ]
 select = "args:--only={name}"
-caches = ["sccache"]
-outputs-share = "compiled"
 class = "io-heavy"
 wall-min = 60
-tools = ["cargo", "bash"]
-mem = [8192, 12288]
+tools = ["bash"]
+mem = [2048, 6144]
 cores = [4, 8]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
   { artifact = "test-models", use = "ro" },
-  { artifact = "ghostty-vt-tarballs", use = "ro" },
+  { artifact = "conformance-bin", use = "ro" },
 ]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_TERM_COLOR = "never" }
 
 [[stage]]
 name = "conformance-3"
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
-deps = true
+deps = false
 units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] && continue; [ $(( $(printf %s "$g" | cksum | cut -d" " -f1) % 3 )) = 2 ] && echo "$g test/conformance/$g"; done; true'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
@@ -478,23 +510,21 @@ key-paths = { records = ["test/conformance/records"] }
 parser = "exit"
 needs = ["build"]
 run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --workspace --all-targets --features ratatoskr/test-hooks,ferja/test-hooks && cargo nextest run --locked --no-fail-fast -p brokkr && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
-  "{art:hub-grammars}", "{art:test-models}", "{rows}",
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; bin="$2"; shift 2; mkdir -p target && ln -sfn "$bin/plugin-fixtures" target/plugin-fixtures && exec "$bin/bin/domr" --hub-bin "$bin/bin/ratatoskr" --scenarios test/conformance --require-all "$@"',
+  "{art:hub-grammars}", "{art:test-models}", "{art:conformance-bin}", "{rows}",
 ]
 select = "args:--only={name}"
-caches = ["sccache"]
-outputs-share = "compiled"
 class = "io-heavy"
 wall-min = 60
-tools = ["cargo", "bash"]
-mem = [8192, 12288]
+tools = ["bash"]
+mem = [2048, 6144]
 cores = [4, 8]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
   { artifact = "test-models", use = "ro" },
-  { artifact = "ghostty-vt-tarballs", use = "ro" },
+  { artifact = "conformance-bin", use = "ro" },
 ]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_TERM_COLOR = "never" }
 
 # What the release build builds, as `drgnx-check.sh`'s `ship` stage runs it: clippy with `-D warnings` over the shipped
 # packages alone (their own feature set, so a path that compiles only there is seen), for both musl targets, no build.
