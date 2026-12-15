@@ -1948,6 +1948,25 @@ mod inotify_tests {
 
     // pattern: D
     #[test]
+    fn ending_the_watcher_ends_its_stream() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = eitri::fs::canonicalize(b, t.path()).unwrap();
+            let wt = InotifyWatch::new(&root.join(".git")).unwrap();
+            let rx = wt.events();
+            wt.add_tree(b, TreeSpec::main(&root)).unwrap();
+            wt.end();
+            // the reader of the stream wakes on the end (a disconnect), never on a clock
+            assert_eq!(
+                rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            );
+        })
+        .unwrap();
+    }
+
+    // pattern: D
+    #[test]
     fn the_inotify_backend_tags_what_it_sees() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
