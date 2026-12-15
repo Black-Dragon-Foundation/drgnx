@@ -43,3 +43,44 @@ pub fn event_line(event: &str, data: Value) -> Option<Arc<str>> {
     }
     Some(format!("{text}\n").into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn huge() -> Value {
+        Value::String("x".repeat(MAX_HUB_LINE + 1))
+    }
+
+    /// [14a] an event over the limit is not dropped with a log line: its subscribers get the event `too-large`, with
+    /// the event's name and its size, so they read again what it announced
+    #[test]
+    fn an_event_over_the_limit_is_a_too_large_event() {
+        let line = event_line("bus/change", huge()).expect("a notice line, not none");
+        assert!(
+            line.ends_with('\n') && line.len() < 1024,
+            "{} bytes",
+            line.len()
+        );
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["event"], "too-large", "{line}");
+        assert_eq!(v["data"]["event"], "bus/change");
+        assert_eq!(v["data"]["limit"], MAX_HUB_LINE);
+        assert!(v["data"]["bytes"].as_u64().unwrap() > MAX_HUB_LINE as u64);
+        let small = event_line("a", json!(1)).unwrap();
+        assert_eq!(&*small, "{\"event\":\"a\",\"data\":1}\n");
+    }
+
+    /// [14a] the same for an event sent to one connection
+    #[test]
+    fn a_connections_event_over_the_limit_is_a_too_large_event() {
+        let out = Outbox::new(1);
+        out.event("flood", huge());
+        let lines = out.take_lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let v: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(v["event"], "too-large", "{}", lines[0]);
+        assert_eq!(v["data"]["event"], "flood");
+    }
+}

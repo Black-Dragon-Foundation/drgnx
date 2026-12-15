@@ -812,7 +812,13 @@ impl Front {
             Err(ErrorAnswerOrDrop::Refused(r)) => {
                 self.refused(s.conn, s.class, r.method.as_deref(), &r.error);
                 if let Some(id) = r.id {
-                    out.push(answer_line(s.conn, id, Err(r.error), vec![]));
+                    out.push(answer_line(
+                        s.conn,
+                        r.method.as_deref(),
+                        id,
+                        Err(r.error),
+                        vec![],
+                    ));
                 }
                 return;
             }
@@ -1550,7 +1556,7 @@ impl Front {
             self.refused(s.conn, s.class, Some(method.name), e);
         }
         if let Some(id) = id {
-            out.push(answer_line(s.conn, id, result, ignored));
+            out.push(answer_line(s.conn, Some(method.name), id, result, ignored));
         }
         if let Some(line) = need_keys.and_then(|data| event_line("gateway/need-keys", data)) {
             out.push(line);
@@ -1623,7 +1629,14 @@ fn internal(message: String) -> Error {
 
 /// The answer line for ID: the result with the dropped keys, or the error; an answer over 16 MiB becomes
 /// `internal` "answer over 16 MiB".
-fn answer_line(conn: u64, id: Id, result: Result<Value, Error>, ignored: Vec<String>) -> Arc<str> {
+pub(crate) fn answer_line(
+    conn: u64,
+    method: Option<&str>,
+    id: Id,
+    result: Result<Value, Error>,
+    ignored: Vec<String>,
+) -> Arc<str> {
+    let _ = method;
     let text = match result {
         Ok(result) => serde_json::to_string(&Answer {
             id: id.clone(),
@@ -2324,5 +2337,33 @@ mod tests {
         let doctored =
             "pub async fn serve(\n    Ok(match p {\n        Params::A(p) => 1,\n    })\n}\n";
         assert_eq!(unarmed(&["A", "B"], doctored), ["B"]);
+    }
+
+    /// [14a] an answer over the limit is the typed error `too-large` on its id: its size, the limit and the params of
+    /// the method that ask for less; never `internal`, never a cut line
+    #[test]
+    fn an_answer_over_the_limit_is_a_too_large_error_that_names_the_way_out() {
+        let big = Value::String("x".repeat(MAX_HUB_LINE + 10));
+        let line = answer_line(1, Some("exec/log"), Id::Num(9), Ok(big), vec![]);
+        assert!(
+            line.ends_with('\n') && line.len() < 4096,
+            "{} bytes",
+            line.len()
+        );
+        let v: Value = serde_json::from_str(&line).expect("one JSON object");
+        assert_eq!(v["id"], 9);
+        assert_eq!(v["error"]["code"], "too-large", "{line}");
+        let data = &v["error"]["data"];
+        assert_eq!(data["method"], "exec/log");
+        assert_eq!(data["limit"], MAX_HUB_LINE);
+        assert!(
+            data["bytes"].as_u64().unwrap() > MAX_HUB_LINE as u64,
+            "{line}"
+        );
+        let narrow = data["narrow"].as_array().expect("a list");
+        assert!(narrow.contains(&json!("max_bytes")), "{line}");
+        // an answer inside the limit goes as it is
+        let ok = answer_line(1, Some("exec/log"), Id::Num(9), Ok(json!({"a": 1})), vec![]);
+        assert_eq!(&*ok, "{\"id\":9,\"result\":{\"a\":1}}\n");
     }
 }

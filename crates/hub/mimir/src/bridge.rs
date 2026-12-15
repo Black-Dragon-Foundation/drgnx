@@ -1140,6 +1140,28 @@ mod tests {
     struct Slow;
     /// `extra`: only in the second tool list.
     struct Extra;
+    /// `big`: answers 100,000 bytes of text.
+    struct Big;
+
+    impl Tool<Ctx> for Big {
+        fn name(&self) -> &'static str {
+            "big"
+        }
+        fn description(&self) -> &'static str {
+            "Answer a long text."
+        }
+        fn input_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        fn call<'a>(&'a self, _: &'a Ctx, _: Value) -> BoxFuture<'a, ToolResult> {
+            Box::pin(async move {
+                ToolResult::Ok {
+                    text: "x".repeat(100_000),
+                    structured: None,
+                }
+            })
+        }
+    }
 
     impl Tool<Ctx> for Echo {
         fn name(&self) -> &'static str {
@@ -1831,6 +1853,45 @@ mod tests {
                 json!({"jsonrpc": "2.0", "id": 8, "result": {}})
             );
             assert_eq!(fake.echoes(), 0);
+        });
+    }
+
+    /// [14a] a hub line over the limit is answered on its id (a tool error the agent reads), and the connection stays:
+    /// the next call is answered on the same socket, with no redial (it dropped the connection, and every call in
+    /// flight with it, before)
+    #[test]
+    fn a_hub_line_over_the_limit_is_an_answer_on_its_id_and_the_connection_stays() {
+        in_clock(async |clock| {
+            let fake = Fake::new();
+            let all: Vec<Box<dyn Tool<Ctx>>> = vec![Box::new(Echo), Box::new(Big)];
+            fake.set_tools(Arc::from(all));
+            let opts = BridgeOpts {
+                limits: Limits {
+                    max_in: 1 << 20,
+                    max_out: 20_000,
+                },
+                ..BridgeOpts::default()
+            };
+            let mut a = start(&clock, &fake, opts);
+            a.handshake().await;
+            a.send(call(7, "big")).await;
+            let answer = a.recv().await;
+            assert_eq!(answer["id"], 7, "{answer}");
+            let text = answer.to_string();
+            assert!(
+                text.len() < 2_000
+                    && (answer.get("error").is_some() || answer["result"]["isError"] == true),
+                "an error on the id, not the long text: {text}"
+            );
+            assert!(
+                text.contains("too-large") || text.contains("bytes"),
+                "it says what was too large: {text}"
+            );
+            a.send(call(8, "echo")).await;
+            let next = a.recv().await;
+            assert_eq!(next["id"], 8, "{next}");
+            assert_eq!(fake.echoes(), 1);
+            assert_eq!(fake.dials().len(), 1, "the connection was not dropped");
         });
     }
 

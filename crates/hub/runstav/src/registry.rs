@@ -92,6 +92,39 @@ pub fn find(name: &str) -> Option<&'static Method> {
         .map(|i| &all[i])
 }
 
+/// The params that make METHOD's answer smaller: the ones of its params object that bound a count or a size, or
+/// start a read later (a `too-large` error names them).  Empty for a method the registry does not know.
+pub fn narrowing_params(method: &str) -> Vec<String> {
+    const NARROWS: [&str; 10] = [
+        "limit",
+        "cursor",
+        "top",
+        "after",
+        "n",
+        "from",
+        "at",
+        "max_bytes",
+        "tail_bytes",
+        "offset",
+    ];
+    let Some(m) = find(method) else {
+        return Vec::new();
+    };
+    let schema = (m.params)();
+    let Some(props) = schema
+        .as_value()
+        .get("properties")
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+    NARROWS
+        .iter()
+        .filter(|n| props.contains_key(**n))
+        .map(|n| (*n).to_string())
+        .collect()
+}
+
 /// `T`'s JSON Schema (2020-12), named types under `$defs`.
 pub fn schema_of<T: JsonSchema>() -> Schema {
     SchemaSettings::draft2020_12()
@@ -1026,5 +1059,17 @@ mod tests {
             t.contains("`{env: [{name: EnvName, value: string}]}`"),
             "{t}"
         );
+    }
+
+    /// [14a] a too-large error names the params that ask for less, read from the method's own params
+    #[test]
+    fn narrowing_params_are_the_methods_own() {
+        assert_eq!(narrowing_params("jobs/peaks"), ["top"]);
+        let log = narrowing_params("exec/log");
+        for p in ["from", "n", "tail_bytes", "at", "max_bytes"] {
+            assert!(log.iter().any(|l| l == p), "{p} in {log:?}");
+        }
+        assert!(narrowing_params("ping").is_empty());
+        assert!(narrowing_params("no/such").is_empty());
     }
 }

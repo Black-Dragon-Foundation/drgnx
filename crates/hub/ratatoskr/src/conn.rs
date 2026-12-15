@@ -895,6 +895,21 @@ mod flood {
         let Ok(req) = serde_json::from_str::<Request>(line) else {
             return false;
         };
+        if req.method == "__test_big_answer" {
+            // an answer of `bytes` bytes of text, through the hub's own guard: the line the hub would send
+            if let Some(id) = req.id {
+                let bytes = req.params["bytes"].as_u64().unwrap_or(0) as usize;
+                let text = Value::String("x".repeat(bytes));
+                out.push(crate::front::answer_line(
+                    0,
+                    Some("__test_big_answer"),
+                    id,
+                    Ok(text),
+                    vec![],
+                ));
+            }
+            return true;
+        }
         if req.method != "__test_flood" {
             return false;
         }

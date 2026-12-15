@@ -99,6 +99,61 @@ pub enum ErrorCode {
     Proto,
     InvalidParams,
     Internal,
+    /// The answer (or a line of the client's) is over a limit; the error's `data` is [`TooLargeData`].
+    TooLarge,
+}
+
+/// The `data` of a `too-large` error: what was too large and how to ask for less.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TooLargeData {
+    /// The method whose answer it was, when the sender knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    pub bytes: u64,
+    pub limit: u64,
+    /// The params of the method that make an answer smaller (a page's `limit` and `cursor`, a byte range's
+    /// `max_bytes`, a filter).
+    pub narrow: Vec<String>,
+}
+
+impl Error {
+    /// The error for an answer of METHOD (when known) that was BYTES long where LIMIT is the most; NARROW names the
+    /// params that ask for less.  Its `data` is [`TooLargeData`].
+    pub fn too_large(method: Option<&str>, bytes: u64, limit: u64, narrow: Vec<String>) -> Error {
+        let what = method.map_or("The answer".to_string(), |m| format!("The answer of {m}"));
+        let how = if narrow.is_empty() {
+            "This method has no param that asks for less.".to_string()
+        } else {
+            format!(
+                "Ask for less: {}.",
+                narrow
+                    .iter()
+                    .map(|n| format!("`{n}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        let data = TooLargeData {
+            method: method.map(str::to_string),
+            bytes,
+            limit,
+            narrow,
+        };
+        Error::new(
+            ErrorCode::TooLarge,
+            format!("{what} is {bytes} bytes. The limit is {limit} bytes. {how}"),
+        )
+        .with_data(serde_json::to_value(data).expect("plain data serializes"))
+    }
+}
+
+/// The event that stands for an event over the limit: NAME is the event's (when known), BYTES its size. A subscriber
+/// reads again what the event announced (the bus: from the version it has).
+pub fn too_large_event(name: Option<&str>, bytes: u64, limit: u64) -> Event {
+    Event {
+        event: "too-large".into(),
+        data: serde_json::json!({"event": name, "bytes": bytes, "limit": limit}),
+    }
 }
 
 /// Something the hub tells a client unasked.

@@ -819,7 +819,8 @@ pub async fn bump(f: &Front, _: &Caller, p: ById) -> Result<ExecRow, Error> {
 
 pub async fn log(f: &Front, c: &Caller, p: LogParams) -> Result<LogSlice, Error> {
     let r = runner(f)?;
-    let row = visible(r, c, p.id.as_str()).await?;
+    let id = p.id.as_str();
+    let row = visible(r, c, id).await?;
     let running = matches!(row.status, ExecStatus::Running | ExecStatus::Queued);
     let slice = LogSlice {
         id: row.id,
@@ -834,36 +835,64 @@ pub async fn log(f: &Front, c: &Caller, p: LogParams) -> Result<LogSlice, Error>
         times: vec![],
     };
     if let Some(at) = p.at {
-        let b = r
-            .log_bytes_async(p.id.as_str(), at, p.max_bytes.unwrap_or(LOG_BYTES))
-            .await;
-        return Ok(LogSlice {
-            lines: b.text.lines().map(str::to_owned).collect(),
-            at: Some(b.at),
-            next_at: Some(b.next_at),
-            first: Some(b.first),
-            text: Some(b.text),
-            times: b.times,
-            ..slice
-        });
+        return Ok(within_budget(p.max_bytes.unwrap_or(LOG_BYTES), |max| {
+            let slice = slice.clone();
+            async move {
+                let b = r.log_bytes_async(id, at, max).await;
+                LogSlice {
+                    lines: b.text.lines().map(str::to_owned).collect(),
+                    at: Some(b.at),
+                    next_at: Some(b.next_at),
+                    first: Some(b.first),
+                    text: Some(b.text),
+                    times: b.times,
+                    ..slice
+                }
+            }
+        })
+        .await);
     }
     if let Some(bytes) = p.tail_bytes {
-        return Ok(LogSlice {
-            lines: r.log_tail_async(p.id.as_str(), bytes).await,
-            ..slice
-        });
+        return Ok(within_budget(bytes, |bytes| {
+            let slice = slice.clone();
+            async move {
+                LogSlice {
+                    lines: r.log_tail_async(id, bytes).await,
+                    ..slice
+                }
+            }
+        })
+        .await);
     }
     let from = p.from.unwrap_or(0);
-    let n = p.n.unwrap_or(200) as usize;
-    let mut lines = r.log_slice_async(p.id.as_str(), from as usize, n + 1).await;
-    let more = lines.len() > n;
-    lines.truncate(n);
-    Ok(LogSlice {
-        from: Some(from),
-        next: more.then(|| from + n as u64),
-        lines,
-        ..slice
+    let n = p.n.unwrap_or(200);
+    Ok(within_budget(n, |n| {
+        let slice = slice.clone();
+        async move {
+            let n = n as usize;
+            let mut lines = r.log_slice_async(id, from as usize, n + 1).await;
+            let more = lines.len() > n;
+            lines.truncate(n);
+            LogSlice {
+                from: Some(from),
+                next: more.then(|| from + n as u64),
+                lines,
+                ..slice
+            }
+        }
     })
+    .await)
+}
+
+/// The slice that READ answers for FIRST (bytes of log, or lines), asked again for half as many until the answer's
+/// JSON line (escapes counted: a control byte is six) is inside [`REPLY_BUDGET`]. The answer says where the next read
+/// starts, so a cut loses nothing.
+async fn within_budget<F, Fut>(first: u64, mut read: F) -> LogSlice
+where
+    F: FnMut(u64) -> Fut,
+    Fut: std::future::Future<Output = LogSlice>,
+{
+    read(first).await
 }
 
 /// The bytes one `exec/log` read by bytes answers when it names no `max_bytes`.

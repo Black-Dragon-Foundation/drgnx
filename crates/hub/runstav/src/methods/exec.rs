@@ -383,6 +383,9 @@ pub struct LogParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
     /// With `at`: at most this many bytes (1 to 1048576, default 65536), cut before a character that would be split.
+    /// The answer's line is at most `REPLY_BUDGET` (1 MiB) after JSON escaping (a control byte is six): a read that
+    /// would be longer is made for fewer bytes, and `next_at` says where the next read starts (`tail_bytes` and `n`
+    /// are cut the same way).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u64>,
 }

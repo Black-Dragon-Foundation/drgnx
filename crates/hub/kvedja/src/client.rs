@@ -7,7 +7,7 @@
 use runstav::paths::{self, Env};
 use runstav::proof::{self, Cap};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -22,9 +22,6 @@ pub struct Client {
     next: u64,
 }
 
-/// The longest line read back (a `status` is small; this bounds a hub that never ends a line).
-const MAX_LINE: u64 = 1 << 20;
-
 /// The sentence of a wait that ran out: we stopped waiting, and nothing is said of the hub.
 const GAVE_UP: &str = "Gave up waiting for the hub's answer.";
 
@@ -32,19 +29,26 @@ const GAVE_UP: &str = "Gave up waiting for the hub's answer.";
 /// hub may be busy, and is not judged by that), [`villa::Kind::Unavailable`] when the hub closed the connection (the
 /// kernel's word that it is gone), [`villa::Kind::Io`] for a failed read.
 pub(crate) fn read_line(r: &mut BufReader<UnixStream>, deadline: Instant) -> villa::Result<String> {
-    let mut line = String::new();
+    let mut line = Vec::new();
     read_more(r, deadline, &mut line)?;
-    Ok(line)
+    text_of(line)
+}
+
+/// A line read as text.
+fn text_of(line: Vec<u8>) -> villa::Result<String> {
+    String::from_utf8(line)
+        .map_err(|_| villa::Error::invalid("the hub sent a line that is not UTF-8"))
 }
 
 /// [`read_line`] into LINE: what a wait that ran out had read so far stays in LINE, so the next wait goes on from there
-/// (a line that arrives in pieces is never cut by a slice of the wait).
+/// (a line that arrives in pieces is never cut by a slice of the wait).  A line over the hub's limit
+/// ([`runstav::line::MAX_HUB_LINE`]) comes out as the typed `too-large` answer or event, never cut
+/// ([`runstav::line::read_hub_line`]).
 fn read_more(
     r: &mut BufReader<UnixStream>,
     deadline: Instant,
-    line: &mut String,
+    line: &mut Vec<u8>,
 ) -> villa::Result<()> {
-    use std::io::Read;
     let left = deadline.saturating_duration_since(eykt::clock::real_now());
     if left.is_zero() {
         return Err(villa::Error::timeout(GAVE_UP));
@@ -52,7 +56,7 @@ fn read_more(
     r.get_ref()
         .set_read_timeout(Some(left))
         .map_err(|e| villa::Error::io(e.to_string()))?;
-    match r.by_ref().take(MAX_LINE).read_line(line) {
+    match runstav::line::read_hub_line(r, line) {
         Ok(0) => Err(villa::Error::unavailable("the hub closed the connection")),
         Ok(_) => Ok(()),
         Err(e)
@@ -77,10 +81,10 @@ pub(crate) fn read_line_within(
 ) -> villa::Result<String> {
     let step = (within / 20).clamp(Duration::from_millis(5), Duration::from_millis(250));
     let mut budget = stund::Budget::new(within, step);
-    let mut line = String::new();
+    let mut line = Vec::new();
     loop {
         match read_more(r, eykt::clock::real_now() + step, &mut line) {
-            Ok(()) => return Ok(line),
+            Ok(()) => return text_of(line),
             Err(e) if e.kind() == villa::Kind::Timeout => {
                 if budget.look(stund::real::instant(), true).is_zero() {
                     let why = budget.over().map(|o| o.to_string()).unwrap_or_default();
@@ -111,10 +115,10 @@ impl Wait<'_> {
         match self {
             Wait::Until(deadline) => read_line(r, *deadline),
             Wait::While { slice, alive } => {
-                let mut line = String::new();
+                let mut line = Vec::new();
                 loop {
                     match read_more(r, eykt::clock::real_now() + *slice, &mut line) {
-                        Ok(()) => return Ok(line),
+                        Ok(()) => return text_of(line),
                         Err(e) if e.kind() == villa::Kind::Timeout => {
                             if !alive() {
                                 return Err(villa::Error::unavailable(
@@ -447,6 +451,7 @@ impl<'a> Patient<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::BufRead;
     use std::os::unix::fs::PermissionsExt;
 
     /// A stub hub on DIR/hub-x.sock: a challenge, then `ping` answers pid 7 and `hello` a proof of PROOF (`None`: the
@@ -500,6 +505,17 @@ mod tests {
                                 let p = proof.map_or(right, str::to_string);
                                 json!({"id": v["id"], "result": {"class": "user", "proof": p}})
                             }
+                            // an answer of 2 MiB: over the client's old limit, inside the hub's
+                            Some("wide") => json!({"id": v["id"], "result": "y".repeat(2 << 20)}),
+                            // an answer over the limit, as a hub of another version may send it
+                            Some("big") => {
+                                let pad = "x".repeat(runstav::line::MAX_HUB_LINE + 50);
+                                annall::done(
+                                    writeln!(w, "{{\"id\":{},\"result\":\"{pad}\"}}", v["id"]),
+                                    "writeln",
+                                );
+                                continue;
+                            }
                             _ => {
                                 stund::real::sleep_blocking(delay);
                                 json!({"id": v["id"], "result": {"pid": 7}})
@@ -537,6 +553,53 @@ mod tests {
         })
         .unwrap();
         socket
+    }
+
+    /// [14a] (`jobs peaks` sent over the client's 1 MiB and the client reported a parse error) a client reads a line
+    /// up to the hub's limit; over it, the call ends with the typed `too-large` error on its id (never a cut line to the
+    /// JSON parser), and the same connection answers the next call
+    #[test]
+    fn a_line_over_the_limit_is_a_too_large_error_and_the_connection_goes_on() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("drgnx");
+            eitri::fs::create_dir(b, &dir).unwrap();
+            private(b, &dir);
+            let (socket, _) = stub(b, &dir, None);
+            let mut c = Client::user_at(b, &socket, Duration::from_secs(5)).unwrap();
+            let e = c
+                .call("big", json!({}), Duration::from_secs(60))
+                .unwrap_err();
+            assert!(e.message().starts_with("too-large: "), "{e}");
+            assert!(
+                e.message()
+                    .contains(&runstav::line::MAX_HUB_LINE.to_string()),
+                "the limit is named: {e}"
+            );
+            let got = c
+                .call("status", json!({}), Duration::from_secs(10))
+                .expect("the next call is answered");
+            assert_eq!(got["pid"], 7);
+        })
+        .unwrap();
+    }
+
+    /// [14a] a line of the client's own limit before: 2 MiB is read whole now
+    #[test]
+    fn a_line_between_the_old_and_the_new_limit_is_read() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("drgnx");
+            eitri::fs::create_dir(b, &dir).unwrap();
+            private(b, &dir);
+            let (socket, _) = stub(b, &dir, None);
+            let mut c = Client::user_at(b, &socket, Duration::from_secs(5)).unwrap();
+            let got = c
+                .call("wide", json!({}), Duration::from_secs(30))
+                .expect("a 2 MiB answer is read");
+            assert_eq!(got.as_str().map(str::len), Some(2 << 20));
+        })
+        .unwrap();
     }
 
     /// [D] a hub that took the line and has not answered is silent, which is not absent: a busy hub is up; and a wait
