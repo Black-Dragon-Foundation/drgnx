@@ -81,7 +81,10 @@ fn a_held_attempts_grace_is_the_loops_next_deadline() {
         clock.advance(Duration::from_secs(3600));
         let _clock = clock.on_this_thread();
         let d = tempfile::tempdir().unwrap();
-        let mut s = running_j1(b, d.path()).0;
+        let (mut s, _, calls, _) = running_j1(b, d.path());
+        // the admission's `ready` is read and a pressure trigger stands: only the grace is left to wait for
+        saman::lock(&calls).psi_trigger = true;
+        s.ready_due = false;
         let l = s.live.get_mut(&("j1".to_string(), 1)).unwrap();
         let launched = 1;
         l.meta.record.phase = Phase::Held {
