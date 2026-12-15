@@ -394,11 +394,16 @@ fn logged_and_clock_frames_coalesce_per_attempt() {
         };
         let gate = q.tick_gate();
         gate.hold();
-        q.tick_soon();
+        // the clock task's `due` may come first on a loaded machine (gate cand7): the owner then holds that one, and the
+        // tick this test asked for waits behind it. The test makes that order its own, so it never depends on the load.
+        q.due_soon();
         assert!(
-            reached("the owner's tick holds", || gate.parked() == 1),
-            "the owner took the tick"
+            reached("the owner's due holds", || gate.parked() == 1),
+            "the owner took the due"
         );
+        q.tick_soon();
+        // what waits behind the held pass now (the tick) is not one of the frames
+        let waiting = q.owner_depth();
         let before = q.owner_links();
         rt.block_on(async {
             for upto in 1..=50 {
@@ -431,7 +436,7 @@ fn logged_and_clock_frames_coalesce_per_attempt() {
             }
         });
         assert!(
-            reached("the frames wait", || q.owner_depth() == 73),
+            reached("the frames wait", || q.owner_depth() == waiting + 73),
             "73 frames in the mailbox"
         );
         gate.release();
