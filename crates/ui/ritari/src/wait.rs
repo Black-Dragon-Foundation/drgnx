@@ -9,6 +9,9 @@
 //!   kind (N from `selections`, taken before the row sets one); the reply is `{"ok":true,"count":C}`.
 //! `{"cmd":"wait","for":"commits","n":N}`: at least N toplevel commits that attached a buffer are in the log; the reply
 //!   is `{"ok":true,"count":C}`. The first frame of a client that starts as a process, without a poll of the log.
+//! `{"cmd":"wait","for":"ack","serial":S,"timeout_ms":N}`: a toplevel commit that attached a buffer and acked a configure
+//!   of serial S or newer (S from the `configure` reply); the reply is `{"ok":true,"seq":SEQ}` with that commit's `seq`. The
+//!   frame a client drew for a configure it was sent, whatever size the buffer already had.
 //! `timeout_ms` defaults to 10000.  A wait is checked after every dispatch of the event loop and on each frame tick.
 use crate::control::{err, write_reply};
 use crate::state::State;
@@ -34,12 +37,19 @@ pub enum Cond {
     Commits {
         n: u64,
     },
+    /// A toplevel commit with a buffer that acked a configure serial of at least `serial`.
+    Ack {
+        serial: u64,
+    },
 }
 
 impl Cond {
     fn describe(&self) -> String {
         match self {
             Cond::Commits { n } => format!("fewer than {n} toplevel commits with a buffer"),
+            Cond::Ack { serial } => {
+                format!("no toplevel commit with a buffer that acked configure {serial}")
+            }
             Cond::Popup { before } => format!("no popup other than {before:?}"),
             Cond::Input { req, since } => format!("no {req:?} in the input log from seq {since}"),
             Cond::Selection { kind, after, .. } => {
@@ -98,9 +108,15 @@ pub fn wait(state: &mut State, req: &Value, stream: &UnixStream) -> Option<Value
         Some("commits") => Cond::Commits {
             n: req.get("n").and_then(Value::as_u64).unwrap_or(1),
         },
+        Some("ack") => {
+            let Some(serial) = req.get("serial").and_then(Value::as_u64) else {
+                return Some(err("wait for ack needs \"serial\""));
+            };
+            Cond::Ack { serial }
+        }
         other => {
             return Some(err(format!(
-                "wait: unknown \"for\" {other:?} (popup, input, selection or commits)"
+                "wait: unknown \"for\" {other:?} (popup, input, selection, commits or ack)"
             )))
         }
     };
@@ -132,6 +148,15 @@ fn met(state: &mut State, cond: &Cond) -> Option<Value> {
                 .count() as u64;
             (count >= *n).then(|| json!({"ok": true, "count": count}))
         }
+        Cond::Ack { serial } => state
+            .log
+            .since(0)
+            .find(|c| {
+                c.role == "toplevel"
+                    && c.buffer.is_some()
+                    && c.ack_serial.is_some_and(|a| u64::from(a) >= *serial)
+            })
+            .map(|c| json!({"ok": true, "seq": c.seq})),
         Cond::Popup { before } => {
             let tree = crate::shell::tree(state);
             tree["surfaces"].as_array()?.iter().find_map(|n| {

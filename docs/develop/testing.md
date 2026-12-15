@@ -40,7 +40,9 @@ has one:
   `saman::stall::holders`, which names the task each runtime thread polls now and reads no clock, so it works under the
   virtual clock. It fails the test, when the sandbox ends, after two looks in a row that named a holder: one late look
   is a thread that was not scheduled, two are a poll that held the thread. A suite that must be strict starts its own
-  `StallCheck`.
+  `StallCheck`. The count of looks is the judge's rule, and the tests of the check order the looks themselves (a
+  check with no looking thread, one `look_now` a look, made from inside the held poll), so no clock decides how many
+  looks fall in a poll.
 - **Spawned hubs.** `crates/hub/ratatoskr/tests/support` and `crates/hub/conformance` give each hub root a stall file
   (`DRGNX_RATATOSKR_STALL_FILE`). The hub's detector (`eykt::stall`) writes there. A line with `stalled:` fails the test
   when its hub ends (`support::Hub::end(b)`, which every test that starts a hub calls; a hub dropped without it is

@@ -160,6 +160,9 @@ mod live_frame_path {
     use std::time::Duration;
     use stund::Instant;
 
+    /// The wait that only ends a hung run: what a test waits on is an event, and a passing run never reaches this.
+    const HANG: Duration = Duration::from_secs(60);
+
     /// A recorder (nh-recorder) on a manual clock with one output of `w` x `h` device px at `scale120`.
     struct Recorder {
         _child: raun::proc::TestChild,
@@ -220,23 +223,57 @@ mod live_frame_path {
                 .collect()
         }
 
-        /// Present frames until the newest toplevel buffer is `w` x `h` device px (5 s at most); that commit.
-        fn wait_buffer(&self, b: &saman::Blocking, w: i64, h: i64) -> serde_json::Value {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                if let Some(c) = self.buffer_commits(b).pop()
-                    && c["buffer"]["w"] == w
-                    && c["buffer"]["h"] == h
-                {
-                    return c;
+        /// Wait until `n` toplevel commits with a buffer are in the log: the recorder answers when the n-th is there (its
+        /// `wait`), so how long the editor takes to start is the machine's, not a deadline of the test. `HANG` only ends
+        /// a run whose editor never starts.
+        fn wait_first_commit(&self, b: &saman::Blocking) {
+            let reply = self.ask(
+                b,
+                &format!(
+                    r#"{{"cmd":"wait","for":"commits","n":1,"timeout_ms":{}}}"#,
+                    HANG.as_millis()
+                ),
+            );
+            assert!(
+                reply.contains("\"ok\":true"),
+                "the editor never committed a frame: {reply}"
+            );
+        }
+
+        /// One request and its reply line, whatever the reply says.
+        fn ask(&self, b: &saman::Blocking, req: &str) -> String {
+            let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control")).unwrap();
+            writeln!(s, "{req}").unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            line
+        }
+
+        /// The toplevel commit that acked configure SERIAL: the frame the editor drew for the configure it was sent, which
+        /// holds the whole scene for its size (a commit of the right size that came earlier does not prove it). The
+        /// recorder's display presents on a manual clock, so each round presents one frame and waits for the ack on the
+        /// recorder's own `wait` (an event); `HANG` only ends a run that never answers.
+        fn wait_ack(&self, b: &saman::Blocking, serial: u64) -> serde_json::Value {
+            let deadline = Instant::now() + HANG;
+            let seq = loop {
+                self.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
+                let reply: serde_json::Value = serde_json::from_str(&self.ask(
+                    b,
+                    &format!(r#"{{"cmd":"wait","for":"ack","serial":{serial},"timeout_ms":50}}"#),
+                ))
+                .unwrap();
+                if reply["ok"] == true {
+                    break reply["seq"].as_u64().expect("the ack commit's seq");
                 }
                 assert!(
                     Instant::now() < deadline,
-                    "the editor never committed a {w}x{h} frame"
+                    "the editor never drew the frame for configure {serial}: {reply}"
                 );
-                self.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
-                stund::sleep_blocking(Duration::from_millis(10));
-            }
+            };
+            self.buffer_commits(b)
+                .into_iter()
+                .find(|c| c["seq"].as_u64() == Some(seq))
+                .expect("the ack commit is in the log")
         }
 
         /// The output's pixels now: premultiplied ARGB, rows packed.
@@ -276,19 +313,25 @@ mod live_frame_path {
         }
         let ed = raun::proc::TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx")), &args, &env)
             .expect("spawn drgnx");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while rec.buffer_commits(b).is_empty() {
-            assert!(
-                Instant::now() < deadline,
-                "the editor never committed a frame"
-            );
-            stund::sleep_blocking(Duration::from_millis(10));
-        }
-        rec.control(
+        rec.wait_first_commit(b);
+        let sent = rec.control(
             b,
             r#"{"cmd":"configure","surface":"focused","size":[1440,900],"states":[]}"#,
         );
-        let commit = rec.wait_buffer(b, i64::from(w), i64::from(h));
+        let serial = serde_json::from_str::<serde_json::Value>(&sent).unwrap()["serial"]
+            .as_u64()
+            .expect("the configure's serial");
+        let commit = rec.wait_ack(b, serial);
+        assert_eq!(
+            commit["buffer"]["w"],
+            i64::from(w),
+            "the frame for the configure has the output's width"
+        );
+        assert_eq!(
+            commit["buffer"]["h"],
+            i64::from(h),
+            "the frame for the configure has the output's height"
+        );
         let px = rec.snapshot(b);
         drop(ed);
         (commit, px)

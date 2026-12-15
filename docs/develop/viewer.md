@@ -115,5 +115,7 @@ with a gated compose. The backing's rows are in `crates/ui/glitnir/src/backing.r
 zoom rows, driven with records on two outputs at 1.0 and 1.5. `app/tests/scene.rs`: every scene at scale 1 and 2.
 `app/tests/first_frame.rs`: the live window's frame (resize, theme, damage) and, against `ritari` with an output of
 1440×900 at scale 1 and 2, the output's pixels (`snapshot`): three cards on the gap, the title text, and byte-equal to the
-scene. `app/tests/kwin.rs`: the real window under KWin presents and idles (KWin has no screen grab in the GUI image).
+scene. The rows wait on the recorder's `wait` (`for: commits` for the editor's first frame, `for: ack` with the serial of
+their `configure` for the frame drawn for it), so a loaded machine slows a row and never fails it; a size match alone is
+no proof that the frame holds the whole scene. `app/tests/kwin.rs`: the real window under KWin presents and idles (KWin has no screen grab in the GUI image).
 `crates/ui/glitnir/tests/frames.rs` and `crates/ui/skel/tests/csd.rs`: the cards' pixels and the resize bands.
