@@ -809,10 +809,9 @@ mod tests {
             )
             .unwrap_err()
             .reason,
-            Some(WaitReason::DiskLow {
-                step: 0,
-                freeing: 0,
-                quota_holder: None,
+            Some(WaitReason::DiskFloorStop {
+                free_mib: 19 * 1024,
+                stop_mib: 20 * 1024,
             })
         );
         // a broken facts file is a loud refusal, never the host's figures

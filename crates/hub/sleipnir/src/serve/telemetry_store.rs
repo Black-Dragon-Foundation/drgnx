@@ -274,6 +274,9 @@ impl Store {
                 created: day * 86_400,
                 name: None,
                 budget_bytes: None,
+                shared: 0,
+                family: None,
+                sizing: Default::default(),
                 trust: forseti::JobTrust::Private,
             };
             reg.add(b, item, &rel_dir.join(name))?;

@@ -402,6 +402,12 @@ pub enum Frame {
         /// The jobs it refused for room, each with what it needs there by the runner's own sizing.
         #[serde(default)]
         waits: Vec<forseti::resv::WaitRow>,
+        /// What its disk has for jobs: the free space it measured and its stop floor, the same version as the memory.
+        #[serde(default)]
+        disk: Option<forseti::resv::DiskRoom>,
+        /// The jobs it refused for disk, each with what it needs there (its own need and the disk that admitted jobs reserve).
+        #[serde(default)]
+        disk_waits: Vec<forseti::resv::WaitRow>,
     },
 
     // ---- placement

@@ -669,6 +669,9 @@ mod guard {
             created: 0,
             name: None,
             budget_bytes: None,
+            shared: 0,
+            family: None,
+            sizing: Default::default(),
             trust: forseti::JobTrust::Public,
         }
     }

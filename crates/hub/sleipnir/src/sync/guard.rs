@@ -1,9 +1,8 @@
 //! The runner's disk guard (docs/develop/sleipnir.md, "Disk and caches"; runner disk spec §5.3, §6.1, §6.4).
 //!
 //! It removes only what the disk register ([`super::register`]) holds, never by path pattern. A pass plans with
-//! `forseti::disk::plan` over the items at rest (`Kept`), the register's policy and its observed ratios
-//! ([`plan_pass`]), and carries the plan out ([`carry_out`]). Free space comes from `statvfs` (`df`), never from adding
-//! up sizes; steps 1 and 3 re-read it before each removal and stop once their floor is met.
+//! `forseti::disk::plan` over the items at rest (`Kept`), the register's policy ([`plan_pass`]), and carries the plan out
+//! ([`carry_out`]). Free space comes from `statvfs` (`df`), never from adding up sizes; steps 1 and 3 re-read it before each removal and stop once their floor is met.
 //!
 //! A removal re-checks the item first (`live`: a running job, the hub's pins; a slot's locks; a pool folder's hold and
 //! its partition's lock) and records every refusal as the item's state. A folder goes in two halves (spec §6.1): the
@@ -42,8 +41,8 @@ pub fn df(_b: &saman::Blocking, path: &Path) -> io::Result<Df> {
     })
 }
 
-/// The plan of one pass over REG's items at rest (`Kept`) under POLICY with PINS: `forseti`'s six steps, with REG's
-/// observed ratios (runner disk spec §5.3).
+/// The plan of one pass over REG's items at rest (`Kept`) under POLICY with PINS: `forseti`'s six steps
+/// (runner disk spec §5.3). A clone family counts by what its removal frees.
 ///
 /// A cache its tool keeps at its share (`size-env`) that is still over twice that share (`budget_bytes`) goes whole at
 /// step 4, between jobs: the tool did not keep it.
@@ -65,7 +64,7 @@ pub fn plan_pass_noted(
     pins: &PlanPins,
 ) -> (Vec<fplan::Evict>, Option<fplan::Shortfall>) {
     let items = reg.kept();
-    let (mut out, short) = fplan::plan_noted(pass, &items, pins, policy, &reg.ratios());
+    let (mut out, short) = fplan::plan_noted(pass, &items, pins, policy);
     if !pass.idle {
         return (out, short);
     }
@@ -238,11 +237,6 @@ pub fn carry_out(
                 (item.kind, if gone { 0 } else { item.bytes }, refused)
             }
         };
-        if let Some(f) = freed
-            && let Err(err) = reg.observe(b3, kind, bytes, f)
-        {
-            tracing::warn!(error = %err, "the disk register: a freed ratio is not kept");
-        }
         let done = Evicted {
             id: e.id.clone(),
             kind,
@@ -903,6 +897,9 @@ pub fn image_item(id: &str, reference: &str, owner: &str, now: u64) -> DiskItem 
         created: now,
         name: Some(repo),
         budget_bytes: None,
+        shared: 0,
+        family: None,
+        sizing: Default::default(),
         trust: forseti::JobTrust::PrivateKeys,
     }
 }
@@ -980,6 +977,9 @@ mod tests {
             created: NOW - age_s,
             name: None,
             budget_bytes: None,
+            shared: 0,
+            family: None,
+            sizing: Default::default(),
             trust: JobTrust::Private,
         }
     }
@@ -989,6 +989,9 @@ mod tests {
             trust,
             bytes,
             budget_bytes: Some(10 * GB),
+            shared: 0,
+            family: None,
+            sizing: Default::default(),
             ..item(id, ItemKind::Cache, age_s)
         }
     }
@@ -1363,6 +1366,9 @@ mod tests {
                 cache("cache:over", JobTrust::Public, 15 * GB, 4 * DAY),
                 DiskItem {
                     budget_bytes: None,
+                    shared: 0,
+                    family: None,
+                    sizing: Default::default(),
                     ..cache("cache:unbudgeted", JobTrust::Public, 90 * GB, 4 * DAY)
                 },
                 cache("cache:over2-pinned", JobTrust::Public, 21 * GB, 4 * DAY),
@@ -1617,6 +1623,7 @@ mod tests {
                     id: "output:pool/p/private/author/sha256%3Aold/target/o1".to_string(),
                     bytes: 109 * GB,
                     by: forseti::disk::plan::HeldBy::UserPin,
+                    family: None,
                 })
             );
             // the pool folder not a pin (dead): it goes first and alone
@@ -2338,8 +2345,6 @@ mod tests {
             );
             assert_eq!(done.len(), 1);
             assert_eq!((done[0].bytes, done[0].freed), (GB, Some(4 * GB)));
-            // the register keeps what the kind really gives back, for the next plans
-            assert_eq!(reg.ratios().expected(ItemKind::JobFolder, GB), 4 * GB);
             // a refusal frees nothing and reads nothing
             let (_t2, mut reg2) = folder(b, &items);
             let kept = carry_out(
