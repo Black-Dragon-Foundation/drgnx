@@ -723,6 +723,7 @@ fn engine_view(
         machine: None,
         state,
         extra: Vec::new(),
+        bulk_hold: None,
     }));
     (tx, rx)
 }
@@ -773,6 +774,7 @@ fn a_project_follows_the_engines_snapshots_with_no_new_open() {
                     machine: None,
                     state: waiting(WaitCause::OnBattery, "on battery"),
                     extra: Vec::new(),
+                    bulk_hold: None,
                 }))
                 .unwrap();
             until(&p, "followed the second reason", |t| {
@@ -787,6 +789,7 @@ fn a_project_follows_the_engines_snapshots_with_no_new_open() {
                         why: OffWhy::NotInstalled,
                     },
                     extra: Vec::new(),
+                    bulk_hold: None,
                 }))
                 .unwrap();
             until(&p, "followed the engine off", |t| {

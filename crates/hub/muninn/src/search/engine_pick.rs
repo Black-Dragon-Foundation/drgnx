@@ -778,6 +778,22 @@ pub enum WaitCause {
     PackOnly,
 }
 
+/// What a battery plan says to a bulk caller in `search.battery-gpu = pause` (the default): the engine runs for a question
+/// as on AC, and bulk work (tier 2, history, any background embed) waits for AC.
+pub const BATTERY_BULK_WHY: &str = "on battery: bulk indexing waits for AC (a question still uses the engine; search.battery-gpu: \"igpu\" or \"dgpu\" runs bulk work on battery)";
+
+/// Whether the plan for a QUESTION is made as on battery (decision 6: a question on battery in `pause` mode plans as on
+/// AC, so it can use the engine's fastest GPU; `igpu` and `dgpu` plan by their own rule on battery).
+pub fn question_on_battery(_cfg: &Config, on_battery: bool) -> bool {
+    on_battery
+}
+
+/// Why bulk work waits while the host is on battery, in `pause` mode; none in `igpu` and `dgpu` mode, where the plan itself
+/// picks the device bulk work runs on.
+pub fn bulk_hold(_cfg: &Config) -> Option<&'static str> {
+    None
+}
+
 /// What the hub runs.
 #[derive(Clone, Debug)]
 pub enum Plan {

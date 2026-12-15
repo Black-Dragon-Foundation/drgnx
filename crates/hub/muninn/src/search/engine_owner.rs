@@ -236,6 +236,9 @@ pub struct Snapshot<P> {
     pub state: EngineState<P>,
     /// The usable GPUs beyond the chosen one at the last resolve (the one-time notice offers them).
     pub extra: Vec<EngineDevice>,
+    /// Why bulk work waits while a pool serves: the host is on battery and `search.battery-gpu` is `pause`. A question
+    /// still uses the pool (decision 6); the power moves this, never the plan.
+    pub bulk_hold: Option<WaitWhy>,
 }
 
 /// What a reader gets for one purpose: its own value, made from one snapshot.
@@ -458,6 +461,7 @@ impl<P: Pool> Core<P> {
             machine: self.machine.clone(),
             state: self.state.clone(),
             extra: self.extra.clone(),
+            bulk_hold: None,
         }
     }
 
@@ -890,6 +894,7 @@ impl<R: Resolver> EngineOwner<R> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::engine_pick::BatteryGpu;
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -909,10 +914,14 @@ mod tests {
         }
     }
 
+    /// Inputs where the power moves the plan (`igpu`: on battery only the integrated GPU runs, and this world has none);
+    /// the `pause` mode, where the power moves no plan, has its own test.
     fn inputs(consented: bool, installed: bool, battery: bool) -> Inputs {
+        let mut settings = EngineSettings::default();
+        settings.cfg.battery = BatteryGpu::Integrated;
         Inputs {
             consented,
-            settings: EngineSettings::default(),
+            settings,
             on_battery: battery,
             install: installed.then(|| InstallView {
                 version: "v1".into(),
@@ -1373,6 +1382,7 @@ mod tests {
             machine: None,
             state,
             extra: Vec::new(),
+            bulk_hold: None,
         };
         let wait = |cause: WaitCause, text: &str| {
             let why = WaitWhy {
@@ -1421,6 +1431,63 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
+    }
+
+    /// B2-d (decision 6). In `pause` mode the power moves no plan: a question keeps the engine on battery and bulk work
+    /// waits for AC, both from one snapshot, with no new resolve; the charger moves only the snapshot.
+    #[test]
+    fn in_pause_mode_a_question_keeps_the_engine_on_battery_and_bulk_work_waits_for_ac() {
+        let now = crate::clock::now();
+        let pause = |battery: bool| {
+            let mut i = inputs(true, true, battery);
+            i.settings.cfg.battery = BatteryGpu::Pause;
+            i
+        };
+        let mut core: Core<Fake> = Core::new();
+        core.transition(now, Event::Inputs(pause(false)));
+        let effects = core.transition(now, Event::MachineRead(machine(1)));
+        let generation = effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::Resolve { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .expect("the machine is in: a resolve starts");
+        core.transition(
+            now,
+            Event::ResolveDone {
+                generation,
+                outcome: Outcome::Ready {
+                    pool: Fake(1, Arc::new(AtomicU64::new(0))),
+                    devices: "d".into(),
+                },
+                extra: Vec::new(),
+            },
+        );
+        let on_ac = core.snapshot();
+        assert!(on_ac.access(Purpose::Question).pool().is_some());
+        assert!(on_ac.access(Purpose::Bulk).pool().is_some());
+        // the charger is pulled, as a reader's inputs say it
+        let effects = core.transition(now, Event::Inputs(pause(true)));
+        assert!(
+            effects.is_empty(),
+            "a power move alone resolves nothing: {effects:?}"
+        );
+        let on_battery = core.snapshot();
+        assert!(on_battery.version > on_ac.version, "the snapshot moved");
+        assert!(on_battery.access(Purpose::Question).pool().is_some());
+        match on_battery.access(Purpose::Bulk) {
+            Access::Wait { why, .. } => assert_eq!(why.cause, WaitCause::OnBattery),
+            other => panic!("bulk work does not wait on battery: {:?}", other.reason()),
+        }
+        // the same fact by the host watch's event
+        let effects = core.transition(now, Event::Power(false));
+        assert!(effects.is_empty());
+        assert!(core.snapshot().access(Purpose::Bulk).pool().is_some());
+        let effects = core.transition(now, Event::Power(true));
+        assert!(effects.is_empty());
+        assert!(core.snapshot().access(Purpose::Bulk).pool().is_none());
+        assert!(core.snapshot().access(Purpose::Question).pool().is_some());
     }
 
     /// B2-b. The host watch's power event re-resolves when the power moved, and never when it is the power the inputs

@@ -1057,6 +1057,7 @@ fn history_backfill_waits_with_the_file_index() {
                         why: ratatoskr::search::engine_owner::OffWhy::NotInstalled,
                     },
                     extra: Vec::new(),
+                    bulk_hold: None,
                 },
             ));
             p.set_engine_view(view);
