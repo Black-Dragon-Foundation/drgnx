@@ -540,6 +540,7 @@ impl DiskRegister {
             } else {
                 needed.union(&m.user_pins).cloned().collect()
             },
+            user: BTreeSet::new(),
             learned_at: None,
             merged: m.merged.clone(),
         };
@@ -1284,6 +1285,37 @@ mod tests {
         assert_eq!(p.pinned, ["artifacts/a".to_string()].into());
         assert!(reg.user_pin("desk", "nope", true).is_err());
         assert!(reg.user_pin("elsewhere", "cache:c", true).is_err());
+    }
+
+    // [D] pure (`runner pin` on a pool folder): the runner hears the user's pin as the user's, apart from what a queued job
+    // needs, so the plan keeps it over the owner's quota; `off` takes it back out of both sets
+    #[test]
+    fn the_runner_hears_the_users_pin_apart_from_a_queued_one() {
+        let mut reg = DiskRegister::new();
+        reg.report(
+            "desk",
+            &report(
+                500,
+                vec![
+                    item("output:o", ItemKind::Output, 9 * DAY),
+                    item("artifacts/a", ItemKind::Artifact, 9 * DAY),
+                ],
+                vec![],
+            ),
+            NOW,
+        );
+        reg.user_pin("desk", "output:o", true).unwrap();
+        let needed: BTreeSet<String> = ["artifacts/a".to_string()].into();
+        let p = reg.pins_for("desk", &needed, &BTreeSet::new());
+        assert_eq!(p.user, ["output:o".to_string()].into());
+        assert_eq!(
+            p.pinned,
+            ["artifacts/a".to_string(), "output:o".to_string()].into()
+        );
+        reg.user_pin("desk", "output:o", false).unwrap();
+        let p = reg.pins_for("desk", &needed, &BTreeSet::new());
+        assert!(p.user.is_empty(), "{:?}", p.user);
+        assert_eq!(p.pinned, ["artifacts/a".to_string()].into());
     }
 
     // [D] pure

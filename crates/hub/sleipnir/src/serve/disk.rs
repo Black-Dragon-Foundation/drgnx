@@ -1779,6 +1779,58 @@ mod tests {
         .unwrap();
     }
 
+    // [D] pure (`runner pin` on a pool folder, fault 4): the hub's `user` pins reach the plan as the user's, and what a queued
+    // job needs stays a queued pin; over the quota the user's folder stays and the queued one goes
+    #[test]
+    fn the_runner_plans_the_users_pin_apart_from_a_queued_one() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            for id in ["output:usr", "output:que"] {
+                let dir = format!("out/{}", &id[7..]);
+                eitri::fs::create_dir_all(b, t.path().join(&dir)).unwrap();
+                reg.add(
+                    b,
+                    DiskItem {
+                        bytes: 50 * sg::GB,
+                        ..item(id.into(), ItemKind::Output)
+                    },
+                    Path::new(&dir),
+                )
+                .unwrap();
+            }
+            let pins = Pins {
+                pinned: ["output:usr".to_string(), "output:que".to_string()].into(),
+                user: ["output:usr".to_string()].into(),
+                ..Pins::default()
+            };
+            let planned = plan_pins(b, t.path(), &pins, BTreeSet::new());
+            assert_eq!(planned.user, ["output:usr".to_string()].into());
+            assert_eq!(planned.queued, ["output:que".to_string()].into());
+            let quota = DiskPolicy {
+                quota: Some(0),
+                ..builtin(1000 * GB)
+            };
+            let pass = Pass {
+                df: Df {
+                    total: 1000 * GB,
+                    avail: 900 * GB,
+                },
+                trash_pending: 0,
+                idle: false,
+                now: 10 * 86_400,
+            };
+            let plan = sg::plan_pass(&reg, &quota, &pass, &planned);
+            let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+            assert!(
+                !ids.contains(&"output:usr"),
+                "the quota took a user's pin: {ids:?}"
+            );
+            assert!(ids.contains(&"output:que"), "{ids:?}");
+        })
+        .unwrap();
+    }
+
     // [D] pure (spec §6.2): the runner plans a `reclaim` from its own register: what is not in use, not pinned, not
     // unknown, not a `never` kind and unused for its kind's `min-age`; each says it was named by the user's reclaim
     #[test]

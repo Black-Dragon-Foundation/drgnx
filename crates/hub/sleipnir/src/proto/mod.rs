@@ -416,7 +416,8 @@ mod tests {
             Frame::Pins {
                 pins: forseti::disk::Pins {
                     active: ["slot:s1".to_string()].into(),
-                    pinned: ["artifacts/a".to_string()].into(),
+                    pinned: ["artifacts/a".to_string(), "output:o".to_string()].into(),
+                    user: ["output:o".to_string()].into(),
                     learned_at: Some(9),
                     merged: ["slot:m".to_string()].into(),
                 },
