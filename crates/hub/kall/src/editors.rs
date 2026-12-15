@@ -104,6 +104,16 @@ impl Editors {
         Delivery::Gone
     }
 
+    /// Completes when connection CONN's queue holds less than half of [`LOSSY_BACKLOG`] again, so an event that
+    /// [`Editors::send_to_lossy`] dropped can be sent: woken by the writes. At once when CONN is not subscribed (the next
+    /// send says it is gone).
+    pub async fn room(&self, conn: u64) {
+        let out = lock(&self.subscribers).get(&conn).cloned();
+        if let Some(out) = out {
+            out.below(LOSSY_BACKLOG / 2).await;
+        }
+    }
+
     /// EVENT with DATA to connection CONN only; false when it is not subscribed or its connection is closed.
     pub fn send_to(&self, conn: u64, event: &str, data: Value) -> bool {
         let Some(line) = event_line(event, data) else {

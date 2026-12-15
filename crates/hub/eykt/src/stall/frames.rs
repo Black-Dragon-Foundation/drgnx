@@ -41,8 +41,7 @@ mod linux {
     use super::{RAW, SILENT, TOP, UNSAFE_LIBC, WAIT};
     use std::ffi::{CStr, c_void};
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
+    use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
     /// Nothing asked, a capture asked, the handler done.
     const IDLE: usize = 0;
@@ -56,6 +55,10 @@ mod linux {
     static STATE: AtomicUsize = AtomicUsize::new(IDLE);
     static LEN: AtomicUsize = AtomicUsize::new(0);
     static IPS: [AtomicUsize; RAW] = [const { AtomicUsize::new(0) }; RAW];
+    // the handler writes one byte to the write end when it is done: the asking thread polls the read end, so the end of
+    // the capture is an event (made in `install`, before any signal; -1 until then)
+    static DONE_READ: AtomicI32 = AtomicI32::new(-1);
+    static DONE_WRITE: AtomicI32 = AtomicI32::new(-1);
 
     extern "C" fn on_signal(_sig: libc::c_int) {
         if STATE.load(Ordering::Acquire) != ASKED {
@@ -80,6 +83,11 @@ mod linux {
         // SAFETY: as above.
         unsafe { *libc::__errno_location() = errno };
         STATE.store(DONE, Ordering::Release);
+        // write(2) is async-signal-safe; a full pipe means the asker was told already
+        // SAFETY: one byte from a valid buffer to a descriptor that `install` made and never closes.
+        unsafe { libc::write(DONE_WRITE.load(Ordering::Relaxed), [1u8].as_ptr().cast(), 1) };
+        // SAFETY: as above.
+        unsafe { *libc::__errno_location() = errno };
     }
 
     /// Whether the libc's unwinder lookup takes no lock: glibc 2.35 and later.
@@ -91,12 +99,52 @@ mod linux {
         (major, minor) >= (2, 35)
     }
 
+    /// The pipe the handler tells its end on: both ends non-blocking and close-on-exec, kept for the life of the process.
+    fn make_pipe() -> std::io::Result<()> {
+        let mut fds = [0 as libc::c_int; 2];
+        // SAFETY: FDS holds room for the two descriptors pipe2(2) writes.
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        DONE_READ.store(fds[0], Ordering::Release);
+        DONE_WRITE.store(fds[1], Ordering::Release);
+        Ok(())
+    }
+
+    /// Take the bytes that an earlier capture left in the pipe.
+    fn drain_pipe() {
+        let mut buf = [0u8; 16];
+        // SAFETY: BUF is a valid buffer of its length; the descriptor is non-blocking.
+        while unsafe {
+            libc::read(
+                DONE_READ.load(Ordering::Acquire),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
+        } > 0
+        {}
+    }
+
+    /// Wait for the handler's byte, at most WAIT.
+    fn wait_for_handler() {
+        let mut p = libc::pollfd {
+            fd: DONE_READ.load(Ordering::Acquire),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd, the count is 1.
+        // timer: peer-may-vanish — the thread may block the signal or never be scheduled, and says nothing then
+        unsafe { libc::poll(&mut p, 1, WAIT.as_millis() as libc::c_int) };
+    }
+
     /// The handler installed and the unwinder warmed, once: `Err` with the reason a capture cannot be made.
     fn install() -> Result<(), String> {
         static INSTALLED: OnceLock<Option<String>> = OnceLock::new();
         let failed = INSTALLED.get_or_init(|| {
             if !libc_is_safe() {
                 Some(UNSAFE_LIBC.to_owned())
+            } else if let Err(e) = make_pipe() {
+                Some(format!("no frames (the end-of-capture pipe: {e})"))
             } else {
                 // SAFETY: a zeroed sigaction is a valid starting value; the handler is as safe as the module says.
                 let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -173,6 +221,7 @@ mod linux {
         {
             return "no frames (another capture runs)".into();
         }
+        drain_pipe();
         // SAFETY: tgkill(2) of this process's own thread with a signal this module handles.
         let sent = unsafe {
             libc::syscall(
@@ -186,10 +235,9 @@ mod linux {
             STATE.store(IDLE, Ordering::Release);
             return format!("no frames (tgkill: {})", std::io::Error::last_os_error());
         }
-        let started = stund::real::instant();
-        let step = Duration::from_millis(1);
-        while STATE.load(Ordering::Acquire) != DONE && started.elapsed() < WAIT {
-            stund::real::sleep_blocking(step);
+        // a signal that ends the poll early with no byte is looked at once more: the state says whether it is done
+        if STATE.load(Ordering::Acquire) != DONE {
+            wait_for_handler();
         }
         if STATE.load(Ordering::Acquire) != DONE {
             // a late handler finds the state idle and does nothing

@@ -29,9 +29,35 @@ struct Events(
     std::sync::atomic::AtomicBool,
     /// How many input requests were dropped that way.
     std::sync::atomic::AtomicUsize,
+    /// Woken when the backed-up flag is cleared.
+    tokio::sync::Notify,
 );
 
+impl Events {
+    /// The editor takes events again: its queue has room, and `room` completes.
+    fn make_room(&self) {
+        self.2.store(false, Ordering::SeqCst);
+        self.4.notify_waiters();
+    }
+}
+
 impl Sink for Events {
+    fn room(
+        &self,
+        _conn: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            loop {
+                let woken = self.4.notified();
+                tokio::pin!(woken);
+                woken.as_mut().enable();
+                if !self.2.load(Ordering::SeqCst) {
+                    return;
+                }
+                woken.await;
+            }
+        })
+    }
     fn broadcast(&self, _: &str, _: Value, _: Option<u64>) {}
     fn send(&self, conn: u64, event: &str, data: Value) -> bool {
         saman::lock(&self.0).push((conn, event.into(), data));
@@ -1081,6 +1107,30 @@ fn a_backed_up_editor_loses_events_not_its_subscription() {
 }
 
 #[test]
+fn a_dropped_event_waits_for_room_in_the_queue_not_for_a_clock() {
+    use std::future::Future;
+    saman::block_on_current(async {
+        let editors = kall::editors::Editors::default();
+        let out = Arc::new(kall::Outbox::new(5));
+        editors.subscribe(5, out.clone());
+        let big = json!({"text": "x".repeat(1 << 20)});
+        while editors.send_to_lossy(5, "notebook-tail", big.clone()) == Delivery::Sent {}
+        let mut room = Box::pin(Sink::room(&editors, 5));
+        let polled =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(room.as_mut().poll(cx))).await;
+        assert!(polled.is_pending(), "the queue is full: no room yet");
+        // the client writes: the lines leave the queue, and the wait ends with the writes
+        while out.queued_bytes() >= kall::editors::LOSSY_BACKLOG / 2 {
+            let line = out.next().await.expect("a queued line");
+            out.written(line.len());
+        }
+        stund::real::timeout(Duration::from_secs(20), room)
+            .await
+            .expect("room comes with the writes");
+    });
+}
+
+#[test]
 fn a_question_after_the_run_is_over_is_not_forwarded() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
@@ -1224,7 +1274,7 @@ fn a_status_and_an_input_request_a_backed_up_editor_did_not_take_are_sent_again(
             });
             assert!(w.events.of("notebook-input-request").is_empty());
             // the editor takes events again: the latest status and the question come
-            w.events.2.store(false, Ordering::SeqCst);
+            w.events.make_room();
             let ask = skuld::wait_until("the question", 30, || {
                 w.events.of("notebook-input-request").into_iter().next()
             });

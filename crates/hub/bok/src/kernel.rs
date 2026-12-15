@@ -639,21 +639,36 @@ async fn ready(
     ping: Duration,
 ) -> villa::Result<()> {
     let (mut info, mut status) = (false, false);
-    let mut tick = crate::clock::interval(ping);
+    // the first request goes at once; after that a request is asked again only when PING passes with no traffic from the
+    // kernel: one deadline that any message from the kernel moves on, never a fixed tick
+    session.send(
+        Channel::Shell,
+        &Message::request(session_id, "kernel_info_request", json!({})),
+    )?;
+    // timer: peer-may-vanish — a status published before the SUB's subscription took hold is lost, and nothing tells the
+    // subscriber that the subscription arrived: the kernel's silence is the only sign
+    let mut quiet = std::pin::pin!(crate::clock::sleep(ping));
     while !(info && status) {
         tokio::select! {
             biased;
-            e = session.next() => match e {
-                Some(Event::Message { channel: Channel::Shell, message, .. }) if message.header.msg_type == "kernel_info_reply" => info = true,
-                Some(Event::Message { channel: Channel::Iopub, message, .. }) if message.header.msg_type == "status" => status = true,
-                Some(Event::Message { .. }) => {}
-                Some(Event::Closed { channel, why }) => return Err(villa::Error::invalid(format!("the kernel's {} socket failed: {why}", channel.name()))),
-                Some(Event::Flood) => return Err(villa::Error::invalid("the kernel flooded the hub while starting")),
-                None => return Err(villa::Error::invalid("the kernel's sockets ended")),
+            e = session.next() => {
+                match e {
+                    Some(Event::Message { channel: Channel::Shell, message, .. }) if message.header.msg_type == "kernel_info_reply" => info = true,
+                    Some(Event::Message { channel: Channel::Iopub, message, .. }) if message.header.msg_type == "status" => status = true,
+                    Some(Event::Message { .. }) => {}
+                    Some(Event::Closed { channel, why }) => return Err(villa::Error::invalid(format!("the kernel's {} socket failed: {why}", channel.name()))),
+                    Some(Event::Flood) => return Err(villa::Error::invalid("the kernel flooded the hub while starting")),
+                    None => return Err(villa::Error::invalid("the kernel's sockets ended")),
+                }
+                // traffic from the kernel: the silence starts again
+                // timer: peer-may-vanish — the same deadline, moved on by what the kernel said
+                quiet.set(crate::clock::sleep(ping));
             },
             e = exited(exit) => return Err(villa::Error::invalid(format!("the kernel {e} before it was ready"))),
-            _ = tick.tick() => {
+            () = &mut quiet => {
                 session.send(Channel::Shell, &Message::request(session_id, "kernel_info_request", json!({})))?;
+                // timer: peer-may-vanish — the same deadline, after the new request
+                quiet.set(crate::clock::sleep(ping));
             }
         }
     }

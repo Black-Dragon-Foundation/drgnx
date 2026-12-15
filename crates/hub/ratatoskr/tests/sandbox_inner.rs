@@ -140,14 +140,20 @@ fn run_fd(b2: &saman::Blocking, spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outc
     let err_buf = Arc::new(Mutex::new(String::new()));
     let mut err = child.stderr.take().unwrap();
     let eb = Arc::clone(&err_buf);
+    // the reader says that stderr ended by dropping its sender: the tail is asked for after that, not on a clock
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let err = saman::spawn_thread("sandbox-inner-err", move |_b| {
+        let _done = done_tx;
         let mut chunk = [0u8; 4096];
         while let Ok(n @ 1..) = err.read(&mut chunk) {
             saman::lock(&eb).push_str(&String::from_utf8_lossy(&chunk[..n]));
         }
     })
     .unwrap();
-    let tail = || saman::lock(&err_buf).clone();
+    let tail = |d: Duration| {
+        let _ended = saman::recv_timeout(b2, &done_rx, d);
+        saman::lock(&err_buf).clone()
+    };
     let status = inner::read_status(rd, &tail, Duration::from_secs(10));
     let code = child.wait().unwrap().code();
     if o.pgroup || o.setsid {
@@ -156,7 +162,7 @@ fn run_fd(b2: &saman::Blocking, spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outc
     }
     let stdout = saman::join(b2, out).unwrap();
     saman::join(b2, err).unwrap();
-    let stderr = tail();
+    let stderr = tail(Duration::ZERO);
     Outcome {
         status,
         code,

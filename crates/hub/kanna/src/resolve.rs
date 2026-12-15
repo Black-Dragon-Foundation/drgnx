@@ -213,24 +213,19 @@ fn version_output(
     else {
         return Ok(None);
     };
-    // a blocking wait on a program outside the hub: real time, which a virtual clock would never end
-    let deadline = crate::clock::real_now() + limit;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if crate::clock::real_now() < deadline => {
-                stund::real::sleep_blocking(Duration::from_millis(20));
-            }
-            Ok(None) => {
-                annall::done(child.kill(), "resolve");
-                annall::done(child.wait(), "resolve");
-                return Err(stund::Elapsed);
-            }
-            Err(_) => {
-                annall::done(child.kill(), "resolve");
-                annall::done(child.wait(), "resolve");
-                return Ok(None);
-            }
+    // the program's end is the event; LIMIT is the one bound, on the real clock (a virtual one would never end it)
+    // timer: deadline — the program may never end; its end wakes this sooner
+    match crate::proc::wait_within(&mut child, limit) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            annall::done(child.kill(), "resolve");
+            annall::done(child.wait(), "resolve");
+            return Err(stund::Elapsed);
+        }
+        Err(_) => {
+            annall::done(child.kill(), "resolve");
+            annall::done(child.wait(), "resolve");
+            return Ok(None);
         }
     }
     let Ok(out) = child.wait_with_output() else {

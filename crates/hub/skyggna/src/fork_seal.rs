@@ -669,7 +669,7 @@ impl Launcher for SealedLauncher {
             })?;
             if let Some(fd) = prepared.status {
                 let r = crate::clock::blocking(move |_b| {
-                    gleipnir::inner::read_status_for(fd, &String::new, STATUS_WITHIN, false)
+                    gleipnir::inner::read_status_for(fd, &|_| String::new(), STATUS_WITHIN, false)
                 })
                 .await
                 .map_err(|e| villa::Error::internal(e.to_string()))?;

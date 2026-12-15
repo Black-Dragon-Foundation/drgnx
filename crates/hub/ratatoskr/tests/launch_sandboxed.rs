@@ -100,7 +100,7 @@ impl Fx {
             let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
             let deadline = std::time::Duration::from_secs(20);
             if let Some(fd) = launch.status {
-                gleipnir::read_status(fd, &|| child.stderr_tail(), deadline)
+                gleipnir::read_status(fd, &|d| child.stderr().ended(d), deadline)
                     .unwrap_or_else(|r| panic!("the sandbox did not start: {r}"));
             }
             let status = child.wait().await.expect("wait").expect("status");
@@ -206,7 +206,7 @@ fn an_agent_sessions_stdin_reaches_the_program_inside() {
             let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
             let mut stdin = child.take_stdin().expect("a pipe on the agent's stdin");
             if let Some(fd) = launch.status {
-                gleipnir::read_status(fd, &|| child.stderr_tail(), Duration::from_secs(20))
+                gleipnir::read_status(fd, &|d| child.stderr().ended(d), Duration::from_secs(20))
                     .unwrap_or_else(|r| panic!("the sandbox did not start: {r}"));
             }
             stdin.write_all(b"ping\n").await.expect("write");
@@ -344,7 +344,7 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
     let (code, tail) = saman::block_on_current(async {
         let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
         if let Some(fd) = launch.status {
-            gleipnir::read_status(fd, &|| child.stderr_tail(), Duration::from_secs(20))
+            gleipnir::read_status(fd, &|d| child.stderr().ended(d), Duration::from_secs(20))
                 .unwrap_or_else(|r| panic!("the sandbox did not start: {r}"));
         }
         let status = child.wait().await.expect("wait").expect("status");
@@ -459,7 +459,7 @@ fn hub_socket_identifies_its_session() {
         let (code, tail) = saman::block_on_current(async {
             let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
             if let Some(fd) = launch.status {
-                gleipnir::read_status(fd, &|| child.stderr_tail(), Duration::from_secs(20))
+                gleipnir::read_status(fd, &|d| child.stderr().ended(d), Duration::from_secs(20))
                     .unwrap_or_else(|r| panic!("the sandbox did not start: {r}"));
             }
             let status = child.wait().await.expect("wait").expect("status");
@@ -522,7 +522,7 @@ fn a_session_reaches_its_provider_through_the_proxy() {
                 .expect("the proxy");
             let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
             if let Some(fd) = launch.status {
-                gleipnir::read_status(fd, &|| child.stderr_tail(), Duration::from_secs(20))
+                gleipnir::read_status(fd, &|d| child.stderr().ended(d), Duration::from_secs(20))
                     .unwrap_or_else(|r| panic!("the sandbox did not start: {r}"));
             }
             let status = child.wait().await.expect("wait").expect("status");

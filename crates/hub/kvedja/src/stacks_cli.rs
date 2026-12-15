@@ -4,6 +4,7 @@
 //! process still has that start time, and sends `SIGUSR2`; the hub's dump thread writes `stacks-<unix ms>.txt` into the hub's
 //! log folder, and this command waits for the file to appear.
 
+use crate::folder::{Folder, Heard};
 use crate::lock::{self, Holder};
 use runstav::paths::{self, Env};
 use std::collections::BTreeSet;
@@ -107,17 +108,23 @@ pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
         && let Some(file) = a["path"].as_str()
     {
         let file = PathBuf::from(file);
+        // the OS says when the file comes (the watch is made before the first look); WAIT is the one bound
         let waited = eykt::clock::real_now();
+        let watch = match file.parent().map(|d| Folder::of(d, None)) {
+            Some(Ok(w)) => Some(w),
+            _ => None,
+        };
         while !eitri::fs::present(b, &file) {
-            if waited.elapsed() >= WAIT {
+            let left = WAIT.saturating_sub(waited.elapsed());
+            let Some(watch) = watch.as_ref().filter(|_| !left.is_zero()) else {
                 annall::err_line(&format!(
                     "ratatoskr debug stacks: the hub took the request, but {} did not appear within {} s",
                     file.display(),
                     WAIT.as_secs()
                 ));
                 return 1;
-            }
-            stund::real::sleep_blocking(Duration::from_millis(100));
+            };
+            watch.word(b, left);
         }
         annall::out_line(&format!("the hub's state is in {}", file.display()));
         return 0;
@@ -152,23 +159,34 @@ pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
             return 1;
         }
     };
+    // the OS says when a file comes into the log folder, and when the hub ends; both watches are made before the signal
+    let watch = Folder::of(&log_dir, i32::try_from(pid).ok().map(|p| (p, WAIT)));
     let before = dumps_in(b, &log_dir);
     if let Err(e) = send(b, pid, start) {
         annall::err_line(&format!("ratatoskr debug stacks: {e}"));
         return 1;
     }
-    // nothing announces a file from a hub that cannot answer on its socket: a stated schedule, up to WAIT
     let waited = eykt::clock::real_now();
+    let mut ended = false;
     loop {
         let now = dumps_in(b, &log_dir);
         if let Some(new) = now.difference(&before).max() {
             annall::out_line(&format!("hub pid {pid}: its state is in {}", new.display()));
             return 0;
         }
-        if waited.elapsed() >= WAIT {
+        let left = WAIT.saturating_sub(waited.elapsed());
+        let Ok(watch) = watch.as_ref() else {
+            break;
+        };
+        // a hub that ended on the signal writes nothing more: after its end, one last look, then the wait stops
+        if ended || left.is_zero() {
             break;
         }
-        stund::real::sleep_blocking(Duration::from_millis(100));
+        match watch.word(b, left) {
+            Heard::Word => {}
+            Heard::Exited => ended = true,
+            Heard::Bound => break,
+        }
     }
     annall::err_line(&format!(
         "ratatoskr debug stacks: signalled pid {pid}, but no dump appeared in {} within {} s: the hub's dump thread did not answer (a hub older than this command has no handler: it may have ended on the signal)",

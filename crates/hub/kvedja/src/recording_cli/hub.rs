@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::RecordingCommand;
 use crate::client::{self, Client};
+use crate::folder::{Folder, Heard, nearest_existing};
 
 /// One `agents run` against the run's hub: a line of `runs.jsonl`.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,9 +81,8 @@ pub(super) fn finish_manifest(
     Ok(m)
 }
 
-/// `start` looks for the hub's answer this many times, a step apart: 60 s.
-const START_TRIES: u32 = 600;
-const START_STEP: Duration = Duration::from_millis(100);
+/// `start` waits this long for the hub's answer (the socket, the cap file or the hub's end wake it sooner).
+const START_WITHIN: Duration = Duration::from_secs(60);
 
 /// The folder a run's hub is rooted at when `--root` names none: short, so its socket fits, and apart from the run
 /// (the lint reads every file under the run).
@@ -193,7 +193,18 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
         return fail("start", e);
     }
     let socket = runstav::paths::socket_path(b, &hub_env);
-    for _ in 0..START_TRIES {
+    // the hub's socket (or its cap file) coming is the OS's word; so is the hub's end. Made before the first look.
+    let cap = socket.with_extension("cap");
+    let watch = match Folder::toward(
+        &nearest_existing(b, &socket),
+        &[&socket, &cap],
+        Some((i32::try_from(child.id()).unwrap_or(0), START_WITHIN)),
+    ) {
+        Ok(w) => w,
+        Err(e) => return fail("start", e),
+    };
+    let began = stund::real::instant();
+    loop {
         if client::ping(b, &socket, Duration::from_millis(500))
             .pid()
             .is_some()
@@ -208,7 +219,10 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
         if let Ok(Some(status)) = child.try_wait() {
             return fail("start", format!("the hub ended at once ({status})"));
         }
-        stund::real::sleep_blocking(START_STEP);
+        let left = START_WITHIN.saturating_sub(began.elapsed());
+        if left.is_zero() || watch.word(b, left) == Heard::Bound {
+            break;
+        }
     }
     fail("start", "the hub did not answer within 60 s")
 }
