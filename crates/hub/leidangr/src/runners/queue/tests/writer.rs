@@ -341,6 +341,8 @@ fn a_job_is_starting_until_its_offer_is_out() {
             q.settle(b2);
             let hold = q.pause_writer(b2);
             q.tick_soon();
+            // a read after the tick: it is answered once the batch that holds the tick has made its pass
+            q.job_on_owner("xo");
             let phase = q.job_on_owner("xo").expect("the job").phase;
             assert!(
                 matches!(&phase, Phase::Starting { site: jb::Site::Runner(r), attempt: 1, unit, .. }
