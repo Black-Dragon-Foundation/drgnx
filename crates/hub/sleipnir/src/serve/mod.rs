@@ -20,6 +20,8 @@
 
 mod admission;
 pub mod admit;
+#[cfg(test)]
+mod admitted_tests;
 pub mod attempt_phase;
 pub mod attempts;
 mod calls;
@@ -1224,7 +1226,19 @@ impl<W: Write + 'static> Serve<W> {
             }
         };
         m.running = s.running;
-        let b = forseti::budget(&m, &self.limits);
+        // an admitted attempt that has not launched holds its reserve from its admission: the budget the hub hears
+        // counts it, but the ladder and the grows (they work on `m`) never see it, so none is paused or evicted before
+        // it starts
+        let waiting: Vec<Meta> = self
+            .live
+            .values()
+            .filter(|l| l.meta.started.is_none() && !l.ended)
+            .map(|l| l.meta.clone())
+            .collect();
+        let mut held = m.clone();
+        held.running
+            .extend(work::running_of(&waiting, |_| None, |_| None));
+        let b = forseti::budget(&held, &self.limits);
         let running = self
             .live
             .values()

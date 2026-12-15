@@ -39,6 +39,43 @@ impl RedialRound {
     }
 }
 
+/// What woke the redial loop.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Wake {
+    /// A runner's link was lost or said `bye`.
+    Lost,
+    /// The hub's own addresses changed (true), or their source ended (false: ADDRESSES is then none, and the other two
+    /// wake the loop).
+    Address(bool),
+    /// The deadline next due came.
+    Due,
+}
+
+/// Waits for the first of: a link lost on QUEUE, a change of the hub's addresses on ADDRESSES, and WAIT.
+pub(super) async fn wake_on(
+    queue: &super::Queue,
+    addresses: &mut Option<tokio::sync::watch::Receiver<u64>>,
+    wait: Duration,
+) -> Wake {
+    let address_change = async {
+        match addresses.as_mut() {
+            Some(a) => a.changed().await.is_ok(),
+            None => std::future::pending().await,
+        }
+    };
+    let woke = tokio::select! {
+        () = queue.wait_link_lost() => Wake::Lost,
+        changed = address_change => Wake::Address(changed),
+        // a one-shot deadline, never a repeating tick: no event can exist for a peer that vanished with no notice (a
+        // machine that was switched off, a cable pulled), so its backoff is the only timer here
+        () = crate::clock::sleep(wait) => Wake::Due,
+    };
+    if woke == Wake::Address(false) {
+        *addresses = None;
+    }
+    woke
+}
+
 impl Registry {
     /// Every runner whose link is lost dialled again on the backoff of [`super::super::transport::Redial`], for as long
     /// as the hub runs; a login or a host key it needs stays the user's to do (those runners are not `unreachable`).
@@ -48,10 +85,8 @@ impl Registry {
     /// over), and at the one deadline that is next due. That deadline is the only timer: the backoff of a peer that may
     /// have vanished with no notice, which no event can end. An idle hub with every runner in reach wakes for the retry
     /// of a failed bundle copy only.
-    pub async fn redial_lost(
-        self: Arc<Self>,
-        mut addresses: Option<tokio::sync::watch::Receiver<u64>>,
-    ) {
+    pub async fn redial_lost(self: Arc<Self>, addresses: tokio::sync::watch::Receiver<u64>) {
+        let mut addresses = Some(addresses);
         let mut round = RedialRound::new(crate::clock::wall_secs() as u64);
         loop {
             self.redial_round(&mut round, crate::clock::wall_secs() as u64)
@@ -61,25 +96,9 @@ impl Registry {
                     .next_due()
                     .saturating_sub(crate::clock::wall_secs() as u64),
             );
-            let address_change = async {
-                match addresses.as_mut() {
-                    Some(a) => a.changed().await.is_ok(),
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                () = self.cfg.queue.wait_link_lost() => {}
-                changed = address_change => {
-                    if changed {
-                        round.restart(crate::clock::wall_secs() as u64);
-                    } else {
-                        // the source ended: no more address events, the other two wake the loop
-                        addresses = None;
-                    }
-                }
-                // a one-shot deadline, never a repeating tick: no event can exist for a peer that vanished with no
-                // notice (a machine that was switched off, a cable pulled), so its backoff is the only timer here
-                () = crate::clock::sleep(wait) => {}
+            match wake_on(&self.cfg.queue, &mut addresses, wait).await {
+                Wake::Address(true) => round.restart(crate::clock::wall_secs() as u64),
+                Wake::Lost | Wake::Due | Wake::Address(false) => {}
             }
         }
     }

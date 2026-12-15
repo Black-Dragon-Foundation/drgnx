@@ -5339,9 +5339,10 @@ it frees the room); refused, the pick is made again without this machine, so the
 `Pick::Runner` offers it there (a new attempt, a random nonce, `Placed` into the attempt state machine, an `offer`
 frame); `Pick::Wait` is the job's `Waits(Why::Machines(…))` in the job store: every machine with its refusal, its
 class (`Transient`, `NeedsUser(command)`, `Never`) and when it was last heard from. A runner's last `ready` is its budget
-(free memory and CPU, less what the hub offered it since) and the slots and images it holds: a runner whose budget has
-no room for a job's need is passed by (`no room`), so the hub offers only what fits (§6.8.1); one that sent no `ready`
-yet is offered as before. A runner's `admit` is answered with `start`; a `refuse` puts the job back with the runner's
+(free memory and CPU, with every attempt it admitted counted from its admission) and the slots and images it holds. The
+runner is the one admitter of memory: the hub does not pass a runner by for want of room and does not subtract an offer
+from the budget. A runner that has no room refuses (`NoRoom` with its own numbers), and the hub holds the job off it
+until its `room` frame. A runner's `admit` is answered with `start`; a `refuse` puts the job back with the runner's
 reason. A `refuse` for the gap between starts (`WaitReason::Gap { secs }`) is a timed wait on that runner: the queue
 keeps `gap_until` (now + secs) on it, and until then it is a machine kept off before placement (`Gap`, `Transient`), so
 the job is offered nothing there at every tick, waits saying when the next start is, and is offered again when the gap

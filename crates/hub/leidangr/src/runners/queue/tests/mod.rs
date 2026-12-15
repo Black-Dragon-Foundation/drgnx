@@ -7,6 +7,7 @@ mod disk_hold;
 mod disk_pins;
 mod disk_policy;
 mod frozen_move;
+mod head_room;
 mod health_relink;
 mod health_unknown;
 mod jobs_end;
@@ -1452,49 +1453,6 @@ fn a_changed_host_key_puts_the_runner_in_needs_login() {
     .unwrap();
 }
 
-// [D] pure (links fed by hand): the head (priority 1, 3,500 MiB) fits no machine now (r1 has 1,000 MiB free), so
-// it reserves r1 from when r1's running job is expected to end (+300 s). A priority-4 job expected to take 10
-// minutes would still run then, and waits for the head; one whose runs took 100 s ends first and backfills r1
-#[test]
-fn the_head_reserves_a_runner_and_a_short_job_backfills_it() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let (q, _rx) = test_queue(b, dir.path(), None, true);
-            add(&q, "r1", 600);
-            hello(&q, "r1", true, 100);
-            ready(&q, "r1", 8000, &[], &[], 100);
-            q.submit_on_owner(job("xa", Priority::P4, 3000), 100);
-            q.tick(100);
-            let a = current(&q, "xa");
-            admitted(&q, "r1", &a, 3000, 100);
-            started(&q, "r1", &a, 100);
-            ready(&q, "r1", 1000, &[], &[], 400);
-            let short = job("xs2", Priority::P4, 512);
-            {
-                let spec = short.spec.clone();
-                let ran = json!({"verdict": "Pass", "wall_s": 100.0});
-                q.hand(move |_, q, st| q.record_run(st, &spec, "r1", &ran, 50));
-            }
-            q.submit_on_owner(job("xh", Priority::P1, 3500), 400);
-            // the order reads history, so xs2 (100 s) is placed before xs; xs is small enough to fit after it, so only
-            // the head's room keeps it waiting
-            q.submit_on_owner(job("xs", Priority::P4, 256), 400);
-            q.submit_on_owner(short, 400);
-            q.tick(400);
-            let row = |id: &str| q.row_on_owner(id).unwrap();
-            assert_eq!(row("xh").machine, None, "{:?}", row("xh"));
-            assert_eq!(row("xs").machine, None, "{:?}", row("xs"));
-            assert_eq!(
-                row("xs").waiting.as_deref(),
-                Some("local: every job slot of the machine is in use; r1: room is kept for job xh")
-            );
-            assert_eq!(row("xs2").machine.as_deref(), Some("r1"));
-        })
-    })
-    .unwrap();
-}
-
 /// A runner whose control channel the test reads, and the end it would answer on (held, so its link stays up).
 fn add_heard(
     q: &Arc<Queue>,
@@ -1550,76 +1508,6 @@ fn a_hello_ok_eight_seconds_after_the_dial_still_settles_the_link() {
             crate::clock::advance(Duration::from_secs(40)).await;
             feeder.await.unwrap();
             assert_eq!(settled.await.unwrap(), "ready");
-        })
-    })
-    .unwrap();
-}
-
-/// The `head` frames RUNNER was sent up to now, as JSON: read up to a `ping` sent after them (one session sends in
-/// order).
-async fn heads_heard(
-    q: &Queue,
-    runner: &str,
-    lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
-    mark: u64,
-) -> Vec<Value> {
-    let name = runner.to_string();
-    assert!(q.core(move |st| {
-        st.runners[&name]
-            .session
-            .send(Frame::Ping { at: mark, ms: 0 })
-    }));
-    let mut heads = vec![];
-    while let Some(line) = lines.next_line().await.unwrap() {
-        let Ok(f) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if f["t"] == "ping" && f["at"] == mark {
-            return heads;
-        }
-        if f["t"] == "head" {
-            heads.push(f);
-        }
-    }
-    panic!("the link to {runner} ended");
-}
-
-// [D] pure (links fed by hand): the head reserved on r1 (as in the backfill row: from +300 s, needing 3,500 MiB)
-// reaches r1 in a `head` frame once, so a grow there leaves it that room; a tick that changes nothing sends no
-// other; once the head is placed, r1 hears `at` 0
-#[test]
-fn the_heads_runner_hears_its_reservation() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let (q, _rx) = test_queue(b, dir.path(), None, true);
-            let (mut heard, _answer) = add_heard(&q, "r1");
-            hello(&q, "r1", true, 100);
-            ready(&q, "r1", 8000, &[], &[], 100);
-            q.submit_on_owner(job("xa", Priority::P4, 3000), 100);
-            q.tick(100);
-            let a = current(&q, "xa");
-            admitted(&q, "r1", &a, 3000, 100);
-            started(&q, "r1", &a, 100);
-            ready(&q, "r1", 1000, &[], &[], 400);
-            q.submit_on_owner(job("xh", Priority::P1, 3500), 400);
-            q.tick(400);
-            let at = |f: &Value| f["at"].as_u64().unwrap();
-            let hs = heads_heard(&q, "r1", &mut heard, 1).await;
-            assert_eq!(hs.len(), 1, "{hs:?}");
-            assert!(at(&hs[0]) > 400, "{hs:?}");
-            assert_eq!(hs[0]["mem_mib"], 3500, "{hs:?}");
-            q.tick(401);
-            assert_eq!(
-                heads_heard(&q, "r1", &mut heard, 2).await,
-                Vec::<Value>::new()
-            );
-            // r1's job is gone: the head fits now and is offered there
-            ready(&q, "r1", 8000, &[], &[], 402);
-            q.tick(402);
-            assert_eq!(q.row_on_owner("xh").unwrap().machine.as_deref(), Some("r1"));
-            let hs = heads_heard(&q, "r1", &mut heard, 3).await;
-            assert_eq!(hs.iter().map(at).collect::<Vec<_>>(), vec![0], "{hs:?}");
         })
     })
     .unwrap();

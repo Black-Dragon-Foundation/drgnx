@@ -403,7 +403,9 @@ impl skuld::Core for Two {
 }
 
 /// [A] every order: the hub admits a and b and finishes a while jobq admits x and y, each admission under the lock,
-/// in every interleaving. However they fall, what both reserve stays within one machine's budget.
+/// in every interleaving. An admission counts from the admission, with its whole reserve and no use yet, as the runner
+/// counts an attempt that has not launched (`work::running_of`). However they fall, what both reserve stays within one
+/// machine's budget.
 #[test]
 fn admissions_in_every_order_stay_in_the_budget() {
     let mut p = skuld::Partial::new();

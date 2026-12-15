@@ -211,6 +211,13 @@ pub enum LinkEvent {
     Bye { runner: String },
 }
 
+impl LinkEvent {
+    /// Whether EV ends a link: it is lost, or the runner said `bye`.
+    pub fn ends_link(ev: &LinkEvent) -> bool {
+        matches!(ev, LinkEvent::Lost { .. } | LinkEvent::Bye { .. })
+    }
+}
+
 /// One runner's link. Dropping it ends the session (the channels close; the runner's attempts run on).
 #[derive(Clone)]
 pub struct Session(Arc<Shared>);

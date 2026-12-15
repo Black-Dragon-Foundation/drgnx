@@ -270,7 +270,7 @@ impl<W: Write + 'static> Serve<W> {
             started: self
                 .live
                 .values()
-                .filter(|l| l.meta.started.is_some())
+                .filter(|l| l.meta.started.is_some() || !l.ended)
                 .map(|l| (l.meta.clone(), l.dir.clone()))
                 .collect(),
             probes_running: u32::try_from(self.live.values().filter(|l| l.meta.probe).count())

@@ -353,7 +353,7 @@ mod on {
             reg.connect_all().await;
             super::changed(&f).await;
             // the hub's own address changes (a laptop that moved) dial the lost runners at once
-            reg.redial_lost(Some(f.browser_nevers.host_addrs.subscribe()))
+            reg.redial_lost(f.browser_nevers.host_addrs.subscribe())
                 .await;
         });
     }

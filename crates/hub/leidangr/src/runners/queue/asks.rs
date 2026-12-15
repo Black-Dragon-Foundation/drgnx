@@ -503,6 +503,16 @@ impl Queue {
         self.lost.notified().await;
     }
 
+    /// A runner's link event was handled: whoever waits for one is woken ([`Queue::heard`]), and a link that ended
+    /// wakes the redial loop (a permit stays if it is not waiting yet). The one place for both, so the owner thread and
+    /// a hand-fed queue announce the same.
+    pub(super) fn announce_link(&self, ended: bool) {
+        self.heard.notify_waiters();
+        if ended {
+            self.lost.notify_one();
+        }
+    }
+
     /// A runner the queue may place on, over SESSION.
     pub async fn add_runner(&self, r: RemoteRunner, session: Session) -> villa::Result<()> {
         self.ask_owner(move |_, q, st| q.add_runner_in(st, r, session))
