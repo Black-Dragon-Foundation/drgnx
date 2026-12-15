@@ -138,6 +138,7 @@ pub fn resolve(
         match (st.cfg.no_gpu, states.first()) {
             (NoGpu::Cpu | NoGpu::CpuIdle, Some(s)) if s.exe.is_none() => Plan::Wait {
                 why: format!("the CPU engine is not installed: {}", s.asset.id()),
+                cause: engine_pick::WaitCause::AssetMissing,
                 options: Vec::new(),
                 notes: Vec::new(),
             },

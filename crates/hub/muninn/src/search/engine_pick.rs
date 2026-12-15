@@ -760,6 +760,24 @@ pub struct Member {
     pub device: EngineDevice,
 }
 
+/// Why a plan waits, as the engine's owner decides on it (`engine_owner`): what ends the wait, and whether it may be
+/// looked at again with no event. The plan's `why` is the words; this is the type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitCause {
+    /// An installed engine did not list its devices (a driver that was busy, a build that does not answer).
+    Listing,
+    /// The vendor's driver does not answer (`nvidia-smi` fails: after an update, a reload or a reboot).
+    Vendor,
+    /// On battery, with `search.battery-gpu` at `pause`: bulk work waits for AC.
+    OnBattery,
+    /// The engine the plan needs is not installed.
+    AssetMissing,
+    /// No usable GPU, and the user has not chosen what to do (`search.no-gpu`).
+    NoGpuChoice,
+    /// No usable GPU, and the user chose a pack or a remote GPU.
+    PackOnly,
+}
+
 /// What the hub runs.
 #[derive(Clone, Debug)]
 pub enum Plan {
@@ -780,6 +798,8 @@ pub enum Plan {
     /// why).
     Wait {
         why: String,
+        /// The type of WHY.
+        cause: WaitCause,
         options: Vec<String>,
         notes: Vec<String>,
     },
@@ -814,6 +834,7 @@ impl Plan {
                 why,
                 options,
                 notes,
+                ..
             } => json!({"mode": "wait", "why": why, "options": options, "notes": notes}),
         }
     }
@@ -904,6 +925,7 @@ pub fn plan(
         if !waits.is_empty() {
             return Plan::Wait {
                 why: waits.join("; "),
+                cause: WaitCause::Vendor,
                 options: Vec::new(),
                 notes,
             };
@@ -914,11 +936,29 @@ pub fn plan(
                     "the engine is not installed or does not answer: {}",
                     missing.join(", ")
                 ),
+                // an asset with no program is not installed (a program that fails its listing is listed with no devices)
+                cause: WaitCause::AssetMissing,
                 options: Vec::new(),
                 notes,
             };
         }
-        return no_gpu_plan(cfg, notes);
+        let plan = no_gpu_plan(cfg, notes);
+        // a vendor was picked, so its engine was listed and showed no usable device: the listing failed (a driver that
+        // was busy), not the machine without a GPU
+        return match plan {
+            Plan::Wait {
+                why,
+                cause: WaitCause::NoGpuChoice,
+                options,
+                notes,
+            } if !picks.is_empty() => Plan::Wait {
+                why,
+                cause: WaitCause::Listing,
+                options,
+                notes,
+            },
+            other => other,
+        };
     }
     // another vendor runs meanwhile: the wait is a note
     notes.extend(waits);
@@ -961,6 +1001,7 @@ pub fn plan(
             BatteryGpu::Pause => {
                 return Plan::Wait {
                     why: "on battery: bulk indexing waits for AC (search.battery-gpu: \"igpu\" or \"dgpu\" runs on battery)".into(),
+                    cause: WaitCause::OnBattery,
                     options: Vec::new(),
                     notes,
                 };
@@ -975,6 +1016,7 @@ pub fn plan(
                 if chosen.is_empty() {
                     return Plan::Wait {
                         why: "on battery with no integrated GPU: bulk indexing waits for AC".into(),
+                        cause: WaitCause::OnBattery,
                         options: Vec::new(),
                         notes,
                     };
@@ -1010,11 +1052,13 @@ fn no_gpu_plan(cfg: &Config, mut notes: Vec<String>) -> Plan {
         }
         (NoGpu::Pack, _) => Plan::Wait {
             why: "no usable GPU: vectors come from a pack or a remote GPU (search.no-gpu is \"pack\")".into(),
+            cause: WaitCause::PackOnly,
             options: Vec::new(),
             notes,
         },
         _ => Plan::Wait {
             why: "no usable GPU: bulk indexing waits for your choice".into(),
+            cause: WaitCause::NoGpuChoice,
             options: no_gpu_options(),
             notes,
         },

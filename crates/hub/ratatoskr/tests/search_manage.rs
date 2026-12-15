@@ -708,9 +708,15 @@ fn a_waiting_engine_is_the_pause_reason() {
 /// the reason of its probe.
 #[test]
 fn the_no_vectors_notice_names_the_engine_wait() {
+    use ratatoskr::search::engine_owner::{Reason, WaitWhy};
+    use ratatoskr::search::engine_pick::WaitCause;
     use ratatoskr::search::methods::no_vectors_reason;
     let why = "on battery: bulk indexing waits for AC";
-    let said = no_vectors_reason(Some(why), || "built-in model not downloaded".into());
+    let engine = Reason::Wait(WaitWhy {
+        cause: WaitCause::OnBattery,
+        text: why.into(),
+    });
+    let said = no_vectors_reason(Some(&engine), || "built-in model not downloaded".into());
     assert_eq!(said, format!("the engine waits: {why}"));
     assert!(!said.contains("built-in"), "{said}");
     let none = no_vectors_reason(None, || "built-in model not downloaded".into());

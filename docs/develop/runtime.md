@@ -1915,9 +1915,19 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   member is `Live` or `Down{reason, until}` (`MemberState`; `Member::fail` and `live_now` its one writer): a failed one
   gets no batch for `DOWN_FOR`, then gets batches again. One member failing alone is an error, and a text over the
   model's tokens is no member's failure (the pool answers with it, every member live). Its `max_batch` is one engine's
-  batch per member. `Search::engine` resolves under one lock to its end, so concurrent first requests share one
-  resolve and one pool; the pool, or why there is none, is kept per settings, power state and installed assets, and a
-  resolve that picks the same devices keeps the pool and its engines (the power state is not the pool's key).
+  batch per member. The engine's state has one owner, `engine_owner::EngineOwner`, with one writer, the pure
+  `Core::transition`; it publishes a versioned `Snapshot` on a `watch`. States: `Off{why}`, `Resolving`, `Ready`,
+  `Waiting{why, ends}`, `Refused`, `Stopped`; a wait carries a typed `WaitCause` (`Plan::Wait::cause`) and `WaitEnd`,
+  the events that end it. Events: the inputs (consent, settings, power, install row; equal inputs are no event), a
+  device change, the machine read, a resolve's end (by generation: an old result never changes the state, and a pool
+  it made is stopped), `Ask`, the recheck, the pool's end, stop. Every event is one job of one `Ordered` owner, so
+  one resolve runs at a time and concurrent first requests share one resolve and one pool. A resolve that picks the
+  same devices keeps the pool and its engines (the power state is not the pool's key). `Search::access(…, purpose)`
+  gives a reader its own `Access` (`Use`, `Wait`, `Refused`, `Off`, `Starting`, `Stopped`) made from the snapshot at
+  its start, so two queries at the same time hold their own reasons and no shared field says why the engine is down.
+  A failed device listing is the one wait with no event that ends it: it arms one one-shot recheck (30 s, then 5 min,
+  then none), and an `Ask` after 5 s looks again (a check at ask time, not a timer). The machine is read again on a
+  device event, never once for the hub's life.
 - **Limits.** `engine_limits`: CPU is `-t` and `cpu.max`, memory is `memory.max`, both through `systemd-run --user
   --scope` where the user manager runs (else the thread count alone, noted in `doctor`); VRAM is checked against the
   device's free memory and the ceiling before a start (`vram_check`) and after it (`vram_over`); the GPU busy cap rests
@@ -2106,8 +2116,9 @@ hub's clock) without one, and started again, once, when it dies inside a request
      the next batch, and tier 2 wakes when one is due. While every source is down and none is due,
      `SourceChain::step` reads no store rows.
   A `Guarded` wrapper refuses `embed` for a source that may not be sent text, so a lookup-only source never sees one
-  whatever the chain does. `Project::set_sources(sources, engine_wait)` is tier 2's sources from then on (the
-  models' embedders, the engine, the remotes) and why the engine is not among them, written together and one
+  whatever the chain does. `Project::set_sources(sources, wait)` is tier 2's sources from then on (the
+  models' embedders, the engine, the remotes) and why the engine is not among them (the words of the `Access` of
+  the open that made them, not a field the hub keeps), written together and one
   transition: a change of embedders or of the engine never reopens the project (its sig is its base alone), and tier 2
   with no source waits for one. `Project::add_sources` adds sources in tests.
   **Remote sources (`search/remote.rs`, MP-18).** A `vectors` provider (another machine's `ratatoskr embed serve`,
