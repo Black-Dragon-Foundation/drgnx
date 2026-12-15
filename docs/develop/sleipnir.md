@@ -1130,7 +1130,18 @@ lists it) is on the project's image allow-list, the hub's own list of digests (`
 The hub and a runner talk over the hub's SSH sessions to the runner: the control channel (`sleipnir serve`'s stdin
 and stdout) carries every job's frames, its logs and its keys; the bulk channels carry `blob` and `bundle` frames in
 the same format. `PROTO_VERSION` is checked at `hello`: a runner of another version answers with its own, and the
-hub copies its bundle before it sends work.
+hub copies its bundle before it sends work. Version 6: `pins` carries `user` (the user's pins, which the runner's plan
+keeps over the owner's quota; a queued job's need is `pinned` only) and the `probe-result`'s facts carry `net`.
+
+**The host's network facts** (`proto::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
+has `net`: one `NetFact` per interface that is no loopback: its name, kind (`ethernet`, `wireguard`, `tun`, `bridge`,
+`other`, from the link type, `DEVTYPE` in `uevent` and the `bridge` and `tun_flags` entries of `/sys/class/net/IFACE`),
+its addresses with prefix lengths, MTU, whether it is up, and a hint of the overlay tool its name suggests (`tailscale0`,
+`wt0`, `nebula1`, `zt…`; a guess that changes no behaviour). The reader runs no program: `getifaddrs` and the kernel's
+files. The hub gives each address its class. The facts are read at each probe and again at each change of the host's
+network: `serve` starts `linux::netwatch` (a netlink route socket on the link, address and route groups, one thread that
+waits in `poll`, a burst of messages one call; stopped by an eventfd) at the first hello, and the thread sends
+`net-changed` with the new facts as a frame a thread made (`Event::Telemetry`). No interval.
 
 **The wire** (`FrameReader`, `FrameWriter`). One JSON line per frame, tagged by `t`. A frame with bytes (`log`,
 `returned`, `blob`, `bundle`) adds `"len": N` to its line, and the bytes follow the line as one chunk: a 4-byte big-endian length,

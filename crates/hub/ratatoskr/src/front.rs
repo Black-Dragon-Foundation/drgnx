@@ -1275,6 +1275,7 @@ impl Front {
             | Params::RunnersAudit(_)
             | Params::RunnersDisk(_)
             | Params::RunnersDiskWhy(_)
+            | Params::RunnersNet(_)
             | Params::RunnersReclaim(_)
             | Params::RunnersPin(_)
             | Params::JobsCheck(_)

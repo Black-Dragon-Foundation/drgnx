@@ -1912,6 +1912,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `runners/keys` | user | `{keys: RunnerKeys}` | `boolean` | no |
 | `runners/keys-held` | user | `{}` | `{names?: [KeyName]}` | no |
 | `runners/list` | user | `{}` | `{at?: Cursor, runners?: [Runner]}` | no |
+| `runners/net` | user | `{name?: Id}` | `{runners?: [RunnerNet]}` | no |
 | `runners/pin` | user | `{id: string, name: Id, on: boolean}` | `boolean` | no |
 | `runners/probe-host` | user | `{host: string, pin?: [string]}` | `{effective: Effective, facts?: HostFacts, host_key?: "known" \| "unconfirmed" \| "pinned", host_keys?: [HostKeyFp], missing?: [Missing]}` | no |
 | `runners/reclaim` | user | `{dry_run?: boolean, name: Id}` | `{dry_run?: boolean, ids?: [string]}` | no |
@@ -5884,6 +5885,14 @@ minutes). `runners/upgrade` (`runner upgrade NAME`) stays as the override: it li
 again, and answers the copy's failure as its error. The old bundle goes at the runner's
 next cleanup (`serve::cleanup::plan`: older than its own and not in use). At the hub's start every record is linked in the background (`runners::methods::start`); one that can't be
 reached stays recorded and shows `not connected`, and `Registry::redial_lost` dials a lost link again on its backoff.
+The redial is events, not a tick (runner networking design §8): a round runs when a link is lost (`Queue::wait_link_lost`,
+told by the owner at `LinkEvent::Lost` and `Bye`), when the hub's own addresses change (`HostAddrsWatch::subscribe`: a
+laptop that moved dials every lost runner at once, its backoff started over, but not sooner than 5 s after its last
+dial: `RedialClock::restart`), and at the one deadline next due (`RedialRound::next_due`: the earliest backoff of a lost
+runner, or the retry of a failed bundle copy). That deadline is the only timer left: the backoff of a peer that may
+have vanished with no notice, for which no event can exist. The runner's side: `sleipnir serve` watches its host's
+links, addresses and routes through a netlink route socket (`linux::netwatch`, one thread, started at the first
+hello) and sends `net-changed` with the new interfaces at each change; the hub keeps them for `runner net`.
 The list's `checked` is the last passing health check, as the job store keeps the runner's health ("Runners: health").
 
 `runners/list` and the others are the user's alone (`runstav::methods::runners`); each change is a `bus/change` of the store `runners`
@@ -6026,7 +6035,9 @@ report, its items, the pins it was sent and the user's pins.
   `hello-ok`, after each report, when it commits an artifact (`committed`), and on every runner when a job enters the
   queue or ends (`Queue::send_pins_all`). Active, what its open attempts use (their
   folders `jobs/<job>.<attempt>`, and `slot:`/`build:` of their slot family, `sleipnir::sync::slot::SlotFamily::of(spec).id()`; a pin on a family covers its instances `<family>-<n>`); pinned, the
-  slots queued jobs will check out, the artifacts they use, and the user's pins (`pins_for`).
+  slots queued jobs will check out, the artifacts they use, and the user's pins (`pins_for`). The user's pins also go in
+  `Pins::user`: the runner's plan keeps them over the owner's quota (a pool folder too), where a queued job's pin yields
+  (`runner pin NAME ID on|off`; the ID is in `runner disk`).
 - **No order after a report.** The runner plans its own disk (its guard, with its pins and its owner's quota); the hub
   keeps the view and plans no eviction after a report (artifact placement spec §7.1: two planners took a queued job's
   artifact twice). Only the user's `runner reclaim` orders: `evict` with a number, every item past its age and not
@@ -6062,6 +6073,15 @@ free space, what drgnx keeps, the quota and btrfs's unallocated space, the floor
 resolves for the disk; per kind its size, its budget and what may go; every item with its size and state, its reason,
 and its value, cost, uses and style from the runner's `values` in the report), `runner reclaim NAME [--dry-run]`,
 `runner pin NAME ID on|off`.
+`runners/net {name?}` (the user's alone; CLI `runner net [NAME] [--json]`; runner networking design §4.3) answers each
+runner's interfaces from its last probe (`Facts::net`, read by `sleipnir::linux::netfacts` from `getifaddrs` and
+`/sys/class/net`, kept in the queue's runner state and replaced at each probe): kind, state, MTU, each address with its
+class (`gleipnir::net::policy::classify`, the one owner of the classes) and the overlay tool the name suggests, and the
+notes of `leidangr::runners::netfacts::notes` (no interface up with an address; a tunnel that is down; a tunnel MTU under
+IPv6's least or without room for its header under the uplink's MTU). Facts only: nothing is probed on a timer, and
+nothing changes a network. The host policy reads every interface address, overlay ones too, as the host's own
+(`kanna::nevers::interface_addrs`; test `an_overlay_address_of_the_host_is_the_hosts_own`). `PROTO_VERSION` is 6
+(`pins` carries `user`; the facts carry `net`).
 `runners/disk/why {name, id}` (the user and agents; CLI `runner disk-why NAME ID`) answers the lines of `DiskRegister::why`: the
 item's state with its reason, the step and rule that planned it, a refusal, and the policy notices that name its kind.
 The hub's own sources (job folders, models, debug runs; records, recordings, the shadow repositories of the step

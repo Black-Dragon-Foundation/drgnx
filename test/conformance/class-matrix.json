@@ -288,6 +288,7 @@
   "runners/keys": ["user"],
   "runners/keys-held": ["user"],
   "runners/list": ["user"],
+  "runners/net": ["user"],
   "runners/pin": ["user"],
   "runners/probe-host": ["user"],
   "runners/reclaim": ["user"],

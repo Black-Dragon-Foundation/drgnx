@@ -708,6 +708,62 @@ pub struct Disks {
     pub machines: Vec<MachineDisk>,
 }
 
+/// `runners/net`'s params: one runner's network facts, or every runner's.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NetParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<Id>,
+}
+
+/// One address of a runner's interface: `10.0.0.5/24` and its class (`public`, `lan`, `ula`, `link_local`, `cgnat`,
+/// `loopback`, `host_own`, `never`; the classes of the web policy).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NetAddress {
+    pub addr: String,
+    pub class: String,
+}
+
+/// One interface of a runner's host (runner networking design §4.3).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NetInterface {
+    pub iface: String,
+    /// `ethernet`, `wireguard`, `tun`, `bridge` or `other`.
+    pub kind: String,
+    pub up: bool,
+    /// The MTU in bytes (0: not read).
+    pub mtu: u32,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub addrs: Vec<NetAddress>,
+    /// The overlay tool the interface's name suggests (a guess: it changes only this text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+/// One runner's interfaces and what they say.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerNet {
+    pub name: String,
+    /// Whether the runner's probe has answered: until it has, no interface is known.
+    pub probed: bool,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub interfaces: Vec<NetInterface>,
+    /// What the facts say that the user may want to act on (a tunnel's MTU, an interface that is down).
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub notes: Vec<String>,
+}
+
+/// `runners/net`'s answer.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Nets {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub runners: Vec<RunnerNet>,
+}
+
 /// `runners/reclaim`'s params.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1858,6 +1914,11 @@ pub(crate) fn methods() -> Vec<Method> {
             "runners/disk/why", RunnersDiskWhy(DiskWhyParams) -> DiskWhy,
             classes: [User, Agent], writes: false,
             doc: "why one item on a runner's disk is in its state: the state with its reason, the step and the setting that planned it, a refusal, and the settings that name it",
+        ),
+        method!(
+            "runners/net", RunnersNet(NetParams) -> Nets,
+            classes: [User], writes: false,
+            doc: "each runner's network facts as its last probe read them: its interfaces with kind, MTU, state, addresses (each with its class) and the overlay tool the name suggests, and notes on what the facts say; facts only, nothing is changed",
         ),
         method!(
             "runners/reclaim", RunnersReclaim(ReclaimParams) -> Reclaimed,

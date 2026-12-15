@@ -34,6 +34,7 @@ mod ladder_link;
 mod launch;
 #[cfg(test)]
 mod loop_tests;
+mod net_link;
 pub mod outbox;
 pub mod platform;
 #[cfg(test)]
@@ -641,6 +642,8 @@ pub struct Serve<W: Write + 'static> {
     /// to read.
     telemetry: Option<mpsc::Sender<telemetry::Cmd>>,
     telemetry_pushed: Option<Instant>,
+    /// The watch of the host's network, started at the first hello ([`net_link`]).
+    net_watch: net_link::NetHandle,
     /// The rates last given to the sampler (`runner.conf` `[telemetry]`).
     telemetry_rates: telemetry::Rates,
     /// The jobs a `waited` marker was left for since they were last admitted.
@@ -665,6 +668,7 @@ impl<W: Write + 'static> Serve<W> {
     /// The end of the serve: the jobs it paused go on (a call that hangs stays on its thread).
     pub fn end(mut self, b: &saman::Blocking) {
         self.resume_all(b, false);
+        self.net_stop(b);
     }
 
     /// `serve` on this machine's platform.
@@ -769,6 +773,7 @@ impl<W: Write + 'static> Serve<W> {
             disk: disk::DiskState::load(b, &root, now),
             telemetry: None,
             telemetry_pushed: None,
+            net_watch: None,
             telemetry_rates: telemetry::Rates::default(),
             waited: BTreeSet::new(),
         };
@@ -1056,6 +1061,7 @@ impl<W: Write + 'static> Serve<W> {
         }
         self.hello = true;
         self.telemetry_start(b);
+        self.net_start();
         let (ctx, held) = (self.ctx(), self.held());
         self.call(
             &calls::PROBE,

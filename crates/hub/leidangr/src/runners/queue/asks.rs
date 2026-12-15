@@ -259,6 +259,16 @@ impl Queue {
             .await
     }
 
+    /// Every runner's network facts, or RUNNER's, as the last probes read them.
+    pub async fn net_view(
+        &self,
+        runner: Option<&str>,
+    ) -> villa::Result<Vec<runstav::methods::runners::RunnerNet>> {
+        let runner = runner.map(String::from);
+        self.ask_owner(move |_, q, st| q.net_view_in(st, runner.as_deref()))
+            .await?
+    }
+
     /// The user pins item ID on MACHINE (ON) or lets it go; the runner hears its pins again.
     pub async fn disk_pin(&self, machine: &str, id: &str, on: bool) -> villa::Result<()> {
         let (machine, id) = (machine.to_string(), id.to_string());
@@ -485,6 +495,12 @@ impl Queue {
         let name = name.to_string();
         self.ask_owner(move |_, q, st| q.needs_redial_in(st, &name))
             .await
+    }
+
+    /// Returns when a runner's link has been lost or said `bye` since the last return (one permit is kept for a loss that
+    /// came while no one waited): the event the redial loop wakes for.
+    pub async fn wait_link_lost(&self) {
+        self.lost.notified().await;
     }
 
     /// A runner the queue may place on, over SESSION.

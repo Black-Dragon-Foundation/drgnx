@@ -332,6 +332,10 @@ pub struct Pins {
     pub active: BTreeSet<String>,
     #[serde(default)]
     pub pinned: BTreeSet<String>,
+    /// The items the user pinned (`runner pin`): they are in `pinned` too, and the runner's plan keeps them over the
+    /// owner's quota, where a queued job's pin yields.
+    #[serde(default)]
+    pub user: BTreeSet<String>,
     #[serde(default)]
     pub learned_at: Option<u64>,
     /// The items of worktrees that are merged or retired (Task 28): they go first, at any age; never an active or

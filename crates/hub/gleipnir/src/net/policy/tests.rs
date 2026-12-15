@@ -685,6 +685,22 @@ fn classify_table() {
     }
 }
 
+/// [D] pure (runner networking design §9.4): an overlay address on one of the host's own interfaces is the host's own,
+/// whatever its range (`Cgnat`, `Ula`): a job's literal of it is refused as the loopback is; a peer's address in the same
+/// range is not.
+#[test]
+fn an_overlay_address_of_the_host_is_the_hosts_own() {
+    use Class::*;
+    let h: HostAddrs = ["100.64.1.9", "fd7a:115c:a1e0::9"]
+        .into_iter()
+        .map(ip)
+        .collect();
+    assert_eq!(classify(ip("100.64.1.9"), &h), HostOwn);
+    assert_eq!(classify(ip("fd7a:115c:a1e0::9"), &h), HostOwn);
+    assert_eq!(classify(ip("100.64.1.10"), &h), Cgnat);
+    assert_eq!(classify(ip("fd7a:115c:a1e0::a"), &h), Ula);
+}
+
 #[test]
 fn private_target_serde() {
     let rows = [

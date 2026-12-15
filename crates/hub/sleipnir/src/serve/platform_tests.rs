@@ -1900,8 +1900,7 @@ fn without_the_hub_the_guard_keeps_the_last_pins_and_meets_the_floor() {
                 pins: forseti::disk::Pins {
                     active: Default::default(),
                     pinned: ["artifacts/keep".to_string()].into(),
-                    learned_at: None,
-                    merged: Default::default(),
+                    ..Default::default()
                 },
             },
         );

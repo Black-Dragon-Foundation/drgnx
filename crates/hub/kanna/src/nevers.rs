@@ -53,10 +53,22 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     saman::lock(m)
 }
 
-/// The host's own addresses, as the web policy reads them.
-#[derive(Clone, Default)]
+/// The host's own addresses, as the web policy reads them, and the count of their changes for whoever reacts to one
+/// (the runners' redial: a laptop that moved dials its lost runners at once).
+#[derive(Clone)]
 pub struct HostAddrsWatch {
     addrs: Arc<RwLock<HostAddrs>>,
+    /// How many times the set has changed since the hub started: a subscriber wakes on each.
+    changes: Arc<tokio::sync::watch::Sender<u64>>,
+}
+
+impl Default for HostAddrsWatch {
+    fn default() -> Self {
+        Self {
+            addrs: Arc::default(),
+            changes: Arc::new(tokio::sync::watch::channel(0).0),
+        }
+    }
 }
 
 impl HostAddrsWatch {
@@ -65,12 +77,18 @@ impl HostAddrsWatch {
         self.addrs.clone()
     }
 
+    /// A receiver that wakes at each change of the set from now on (the value is the count of changes).
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
     /// Reads the interfaces once into the shared set; a failure keeps the last set (and is logged).
     pub fn refresh(&self) {
         match interface_addrs() {
             Ok(a) => {
                 if *read(&self.addrs) != a {
                     *write(&self.addrs) = a;
+                    self.changes.send_modify(|n| *n += 1);
                 }
             }
             Err(e) => tracing::warn!("cannot read the host's interface addresses: {e}"),
@@ -112,80 +130,20 @@ fn address_changes(_tree: &saman::tree::Tree) -> Changes {
     None
 }
 
-/// A message for each change of an interface's addresses (IPv4 and IPv6), from the kernel's route socket; one thread
-/// owns the read, and is an owner of TREE: it waits (`poll`) on the socket and on an eventfd the stop writes, so the
-/// stop ends it at once, and joins it. None when the socket or the eventfd cannot be made.
+/// A message for each change of the host's network (a link, an address or a route), from the kernel's route socket. The
+/// one reader is the runner's (`sleipnir::linux::netwatch`, one owner for both ends); its thread is an owner of TREE:
+/// the stop wakes it by its descriptor and joins it. None when the socket or the eventfd cannot be made.
 #[cfg(target_os = "linux")]
 fn address_changes(_b2: &saman::Blocking, tree: &saman::tree::Tree) -> Changes {
-    use rustix::net::{AddressFamily, RecvFlags, SocketType, bind, netlink, recv, socket};
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    let fd = socket(
-        AddressFamily::NETLINK,
-        SocketType::RAW,
-        // no protocol: NETLINK_ROUTE
-        None,
-    )
-    .ok()?;
-    let groups = (libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_IPV6_IFADDR) as u32;
-    bind(&fd, &netlink::SocketAddrNetlink::new(0, groups)).ok()?;
-    // SAFETY: eventfd(2) takes no pointer; the descriptor it returns (when not negative) is ours alone.
-    let wake_fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
-    if wake_fd < 0 {
-        return None;
-    }
-    // SAFETY: `wake_fd` is a fresh descriptor that nothing else owns.
-    let wake = Arc::new(unsafe { OwnedFd::from_raw_fd(wake_fd) });
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let waiting = wake.clone();
-    let thread = saman::spawn_thread("host-addrs", move |_b| {
-        let mut buf = [0u8; 4096];
-        loop {
-            let mut fds = [
-                libc::pollfd {
-                    fd: fd.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-                libc::pollfd {
-                    fd: waiting.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-            ];
-            // SAFETY: FDS is two live `pollfd`s, and both descriptors stay open for the call (this thread holds them).
-            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
-            if n < 0 {
-                if std::io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return;
-            }
-            // the stop wrote the wake descriptor: the thread ends at once, not at the next message or a poll period
-            if fds[1].revents != 0 {
-                return;
-            }
-            if fds[0].revents != 0 {
-                match recv(&fd, &mut buf, RecvFlags::empty()) {
-                    Ok(_) => {
-                        if tx.send(()).is_err() {
-                            return;
-                        }
-                    }
-                    Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
-                    Err(_) => return,
-                }
-            }
+    let watch = sleipnir::linux::netwatch::NetWatch::start("host-addrs", move |_b| {
+        if tx.send(()).is_err() {
+            tracing::debug!("the host-address watch has no reader left");
         }
-    })
-    .ok()?;
+    })?;
     tree.blocking(
         saman::tree::Spec::new("browser:host-addrs-thread", saman::tree::Kind::Thread),
-        move |b| {
-            let one = 1u64.to_ne_bytes();
-            // SAFETY: write(2) of eight live bytes to the eventfd, which `wake` keeps open (the thread's copy too).
-            unsafe { libc::write(wake.as_raw_fd(), one.as_ptr().cast(), one.len()) };
-            annall::done(saman::join(b, thread), "host-addrs");
-        },
+        move |b| watch.stop(b),
     );
     Some(rx)
 }
@@ -406,6 +364,20 @@ mod tests {
     }
     use gleipnir::net::host::parse_target;
     use gleipnir::net::policy::{Judgement, PrivateGrant, PrivateTarget, RefuseWhy, WebCtx, judge};
+
+    // [D] this host: the first read of the interfaces changes the empty set, and a subscriber hears it once (the runners'
+    // redial wakes on it); a subscriber made after it hears nothing until the next change
+    #[test]
+    fn a_change_of_the_host_addresses_is_told_to_a_subscriber() {
+        let w = HostAddrsWatch::default();
+        let mut before = w.subscribe();
+        assert!(!before.has_changed().unwrap());
+        w.refresh();
+        assert!(before.has_changed().unwrap(), "the loopback is new");
+        assert_eq!(*before.borrow_and_update(), 1);
+        let after = w.subscribe();
+        assert!(!after.has_changed().unwrap());
+    }
 
     #[test]
     fn held_ports_are_never() {

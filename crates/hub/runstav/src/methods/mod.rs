@@ -493,6 +493,7 @@ params! {
     // a runner's disk (runners W1, §4.8)
     RunnersDisk(runners::DiskParams),
     RunnersDiskWhy(runners::DiskWhyParams),
+    RunnersNet(runners::NetParams),
     RunnersReclaim(runners::ReclaimParams),
     RunnersTelemetrySubscribe(runners::TelemetrySubscribe),
     RunnersTelemetryRange(runners::TelemetryRange),

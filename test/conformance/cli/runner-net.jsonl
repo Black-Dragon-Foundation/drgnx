@@ -1,0 +1,14 @@
+{"scenario": "cli/runner-net", "requires": ["v1", "test-hooks"], "doc": "Pattern C (the CLI as a real child against a real hub, its exit read). `runner net NAME` prints a runner's interfaces as its probe read them: each with kind, state and MTU, each address with its class (a tailnet's is cgnat), and the notes the facts support (a tunnel at the uplink's own MTU); an unknown runner is exit 1; two names are a usage error (exit 2)."}
+{"do": "root"}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "profile": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 6, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "send", "conn": "r1", "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "net": [{"iface": "eth0", "kind": "ethernet", "addrs": [{"ip": "192.168.1.20", "prefix": 24}], "mtu": 1500, "up": true}, {"iface": "wg0", "kind": "wireguard", "addrs": [{"ip": "100.64.1.9", "prefix": 32}], "mtu": 1500, "up": true}]}, "missing": [], "features": [], "mem_available_mib": 4096}}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/net", "params": {"name": "r1"}}, "expect": {"id": 1, "result": {"runners": [{"name": "r1", "probed": true, "interfaces": [{"iface": "eth0", "kind": "ethernet", "mtu": 1500, "up": true, "addrs": [{"addr": "192.168.1.20/24", "class": "lan"}]}, {"iface": "wg0", "kind": "wireguard", "addrs": [{"addr": "100.64.1.9/32", "class": "cgnat"}]}]}]}}, "within_ms": 10000}
+{"do": "run", "args": ["runner", "net", "r1"], "expect_code": 0, "expect_stdout": "192.168.1.20/24 lan"}
+{"do": "run", "args": ["runner", "net", "r1"], "expect_code": 0, "expect_stdout": "wg0: MTU 1500 leaves no room"}
+{"do": "run", "args": ["runner", "net", "nope"], "expect_code": 1, "expect_stderr": "ratatoskr runner"}
+{"do": "run", "args": ["runner", "net", "a", "b"], "expect_code": 2, "expect_stderr": "runner net [NAME]"}

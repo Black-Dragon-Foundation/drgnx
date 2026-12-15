@@ -678,6 +678,8 @@ struct Remote {
     features: Vec<String>,
     /// Whether a probe has answered: what `features` lacks is then known to be missing there, not unknown yet.
     probed: bool,
+    /// The host's interfaces from its last probe (`runner net`); replaced by each probe that has facts.
+    net: Vec<sleipnir::proto::net::NetFact>,
     /// The opt-in container features the user allowed there, as (project, feature) (`runners/feature`).
     enabled: BTreeSet<(Feature, ProjectId)>,
     /// `runner upgrade` drains it first: offered no job meanwhile ([`Queue::upgrade_drain`]).
@@ -1120,6 +1122,8 @@ pub struct Queue {
     wake: tokio::sync::Notify,
     /// Told at every link event, so a caller waiting for a new link to settle ([`Queue::settled`]) looks again.
     heard: tokio::sync::Notify,
+    /// Told when a runner's link is lost or says `bye` ([`Queue::link_lost`]), so the redial loop wakes for it.
+    lost: tokio::sync::Notify,
     /// The job keys the hub holds, and their audit.
     keys: Arc<Keys>,
     /// The logs of keyed attempts, redacted as they are written (by attempt).
@@ -1585,6 +1589,7 @@ impl Queue {
             links,
             wake: tokio::sync::Notify::new(),
             heard: tokio::sync::Notify::new(),
+            lost: tokio::sync::Notify::new(),
             keys: Arc::default(),
             redact: Mutex::default(),
             redact_step: saman::Serial::new(),
@@ -2134,6 +2139,7 @@ impl Queue {
                 synced: vec![],
                 features: vec![],
                 probed: false,
+                net: vec![],
                 enabled: BTreeSet::new(),
                 upgrade: None,
                 gap_until: 0,

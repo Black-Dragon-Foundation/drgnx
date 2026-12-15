@@ -175,7 +175,8 @@ pub fn pass_on(
     };
     let plan_pins = forseti::disk::plan::PlanPins {
         active: pins.active.clone(),
-        queued: pins.pinned.clone(),
+        queued: pins.pinned.difference(&pins.user).cloned().collect(),
+        user: pins.user.clone(),
         ..Default::default()
     };
     let plan = guard::plan_pass(reg, &policy, &pass, &plan_pins);

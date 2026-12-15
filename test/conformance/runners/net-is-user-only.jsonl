@@ -1,0 +1,11 @@
+{"scenario": "runners/net-is-user-only", "requires": ["v1", "test-hooks"], "doc": "[B] runners/net answers the user's connection (no runner yet: an empty list; an unknown runner is invalid-params at the name) and is the user's only: on an agent's connection it is not-allowed."}
+{"do": "root"}
+{"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "runners/net", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"runners": []}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "runners/net", "params": {"name": "desktop"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "a", "json": {"id": 1, "method": "runners/net", "params": {}}}
+{"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}, "within_ms": 10000}

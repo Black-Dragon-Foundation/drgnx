@@ -294,9 +294,14 @@ fn run(
                 #[cfg(test)]
                 q.watch.linked();
                 tick |= needs_tick(&ev);
+                let lost = matches!(&*ev, LinkEvent::Lost { .. } | LinkEvent::Bye { .. });
                 let mut got = core.handle(b, q, Msg::Link(ev), now);
                 fx.outcomes.append(&mut got.outcomes);
                 q.heard.notify_waiters();
+                // a link ended: the redial loop looks at it (a permit stays if it is not waiting yet)
+                if lost {
+                    q.lost.notify_one();
+                }
             }
             Msg::Submit { s, reply } => match Queue::check_kind(&s.spec)
                 .and_then(|()| q.check_needs_in(b, core, &s.spec))

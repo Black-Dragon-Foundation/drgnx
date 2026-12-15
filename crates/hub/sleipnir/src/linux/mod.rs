@@ -32,6 +32,12 @@ pub mod jobexec;
 pub mod jobserver;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod jobwait;
+/// the host's interfaces as facts (`getifaddrs`, the kernel's `/sys/class/net`)
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod netfacts;
+/// the kernel's announcements of a change of the host's network (a netlink route socket)
+#[cfg(target_os = "linux")]
+pub mod netwatch;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod peaks;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

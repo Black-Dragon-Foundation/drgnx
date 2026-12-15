@@ -267,11 +267,17 @@ impl Redial {
 }
 
 /// When a runner that is out of reach is dialled again: [`Redial::delay`] after the loss, then after each dial that
-/// did not bring it back; a runner that is back starts over.
+/// did not bring it back; a runner that is back starts over. The clock holds a deadline, never a tick: its owner
+/// ([`RedialClock::due_at`]) sleeps once to the earliest one, and an event wakes it sooner (a link lost, the hub's
+/// own address changed: [`RedialClock::restart`]).
 #[derive(Debug, Default)]
 pub struct RedialClock {
     tries: u32,
     due: Option<u64>,
+    /// When it was dialled last (none: not since it was in reach).
+    last: Option<u64>,
+    /// The next dial was asked for by an address change: it is no failed try of the backoff, so it is not counted.
+    evented: bool,
 }
 
 impl RedialClock {
@@ -287,9 +293,27 @@ impl RedialClock {
         if now < due {
             return false;
         }
-        self.tries = self.tries.saturating_add(1);
+        if !std::mem::take(&mut self.evented) {
+            self.tries = self.tries.saturating_add(1);
+        }
         self.due = None;
+        self.last = Some(now);
         true
+    }
+
+    /// The second this clock next wants a dial at: none while the runner is in reach, or before the loss is seen.
+    pub fn due_at(&self) -> Option<u64> {
+        self.due
+    }
+
+    /// The hub's own network changed at NOW (an address came or went): a runner that is out of reach is dialled at once and
+    /// its backoff starts over (design §8), but never sooner than [`Redial::delay`] of 0 after its last dial, so a burst of
+    /// changes (a container's interface coming up) is no flood of dials.
+    pub fn restart(&mut self, now: u64) {
+        self.tries = 0;
+        self.evented = true;
+        let floor = self.last.map_or(0, |at| at + Redial::delay(0).as_secs());
+        self.due = Some(now.max(floor));
     }
 }
 
@@ -1407,6 +1431,49 @@ mod tests {
             !c.tick(true, 600) && c.tick(true, 605),
             "a new loss starts at 5 s again"
         );
+    }
+
+    // [D] pure (design §8, an address change): the clock holds a deadline its owner sleeps to; a change of the hub's own
+    // addresses makes the dial due now and starts the backoff over, and the dial it asks for is no failed try
+    #[test]
+    fn an_address_change_dials_a_lost_runner_at_once_and_starts_the_backoff_over() {
+        let mut c = RedialClock::default();
+        assert_eq!(c.due_at(), None, "in reach: no deadline");
+        assert!(!c.tick(true, 100));
+        assert_eq!(
+            c.due_at(),
+            Some(105),
+            "the loss is seen: the first deadline"
+        );
+        assert!(c.tick(true, 105), "the first redial");
+        assert!(!c.tick(true, 106));
+        assert!(c.tick(true, 121), "the second redial, after 15 s");
+        assert!(!c.tick(true, 122));
+        assert_eq!(c.due_at(), Some(167), "the third wait is 45 s");
+        c.restart(130);
+        assert_eq!(c.due_at(), Some(130), "the address changed: due now");
+        assert!(c.tick(true, 130), "dialled at once");
+        assert!(!c.tick(true, 131));
+        assert_eq!(
+            c.due_at(),
+            Some(136),
+            "the event's dial was no failed try: the wait starts at 5 s again"
+        );
+    }
+
+    // [D] pure: a burst of address changes is no flood of dials: not sooner than 5 s after the last dial
+    #[test]
+    fn a_burst_of_address_changes_dials_once_per_five_seconds() {
+        let mut c = RedialClock::default();
+        assert!(!c.tick(true, 100) && c.tick(true, 105));
+        c.restart(106);
+        assert_eq!(c.due_at(), Some(110), "5 s after the dial of 105");
+        assert!(!c.tick(true, 109) && c.tick(true, 110));
+        c.restart(200);
+        assert_eq!(c.due_at(), Some(200), "long after the last dial: at once");
+        // a runner that came back forgets the change
+        assert!(!c.tick(false, 201));
+        assert_eq!(c.due_at(), None);
     }
 
     // [D] pure
