@@ -12,6 +12,7 @@
 
 use std::time::Duration;
 
+use crate::line::MAX_HUB_LINE;
 use serde_json::{Value, json};
 
 /// The longest request line.
@@ -127,10 +128,23 @@ pub fn request_line(id: u64, method: &str) -> String {
     json!({"id": id, "method": method}).to_string()
 }
 
-/// The answer line for ID: RESULT, or the refusal `(code, message)` (no newline).
+/// The answer line for ID: RESULT, or the refusal `(code, message)` (no newline).  The control rows have text params
+/// and results and no schema, so the walker of [`crate::cap`] cannot cut them: a result whose line passes
+/// [`MAX_HUB_LINE`] is answered as the refusal `too-large` (with the size), never sent, so no reader gets a line it
+/// must drop.
 pub fn answer_line(id: &Value, result: Result<Value, (&str, String)>) -> String {
     match result {
-        Ok(v) => json!({"id": id, "result": v}).to_string(),
+        Ok(v) => {
+            let line = json!({"id": id, "result": v}).to_string();
+            if line.len() <= MAX_HUB_LINE {
+                return line;
+            }
+            let message = format!(
+                "the answer is {} bytes; a line is at most {MAX_HUB_LINE}",
+                line.len()
+            );
+            json!({"id": id, "error": {"code": "too-large", "message": message}}).to_string()
+        }
         Err((code, message)) => {
             json!({"id": id, "error": {"code": code, "message": message}}).to_string()
         }
@@ -197,6 +211,18 @@ mod tests {
         for r in ROWS {
             assert!(table.contains(r.doc), "{}", r.name);
         }
+    }
+
+    // a result that would pass the line limit is the refusal `too-large`, on its id
+    #[test]
+    fn an_answer_over_the_line_limit_is_a_too_large_refusal() {
+        let big = json!({"text": "x".repeat(MAX_HUB_LINE)});
+        let line = answer_line(&json!(9), Ok(big));
+        assert!(line.len() < 1024, "{}", line.len());
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["id"], json!(9));
+        assert_eq!(v["error"]["code"], "too-large");
+        assert!(v.get("result").is_none());
     }
 
     // the answer lines carry the id and exactly one of `result` and `error`

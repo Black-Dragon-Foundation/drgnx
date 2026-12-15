@@ -944,8 +944,22 @@ Every method has a size class in the registry (`size:` in `method!`, printed by 
   An event has `truncated` too. A cut also writes one warning in the hub's log (method or event, path, count), because a
   cut means that a cap or a size class is wrong: the lists that grow page, and the others are small by nature.
   `Capped::new` cuts a list where a handler knows its count and returns that count.
+- **How a type sets its caps.** A result type that holds lists carries `#[schemars(transform = crate::cap::lists_256)]`
+  (or `lists_1000`): each list property of the type that has no cap of its own gets that cap (256 by default). A field
+  that needs another cap says it itself, `#[schemars(length(max = N))]` (an inner list: `inner(length(max = N))`), and
+  keeps it. A list whose real size can pass 256 is not capped by the default: it pages (`paged`), or its field has its
+  own, larger cap that the request bounds (a count in the params with `#[schemars(range(max = N))]`).
+- A top-k method (`search/query`, `search/symbols`, `search/commits`, `search/files`) is `small`: the schema's `maximum`
+  of its count (`k` or `n`) is at most the cap of the list it fills, so a request that the schema allows is never cut.
+- `events/since` reads the event log from an id on, so its cursor is `since` and `last`, not the shared page: it is `small`,
+  `limit` is at most 1000 (the cap of `events`), and `more: true` says that the log goes on after `last` (read again
+  with `since` = `last`).
+- **The control socket** (`runstav::control`, `hub-HASH.ctl.sock`) has text rows and no schemas, so the walker does not
+  cut its answers. Its bound is the line: `answer_line` answers a result whose line passes `MAX_HUB_LINE` as the refusal
+  `too-large` (with the size), and never sends it.
 - Registry tests (`runstav::size_check`) check this for every method: each result array has `maxItems` unless its method
-  pages it; a paged method has `limit`, `cursor` and `next`; a ranged one has `max_bytes` or `tail_bytes` inside the budget.
+  pages it; a paged method has `limit`, `cursor` and `next`; a ranged one has `max_bytes` or `tail_bytes` inside the budget;
+  the count of a top-k method fits its list.
 - `too-large` (above) is the answer of last resort for a method that cannot be narrowed.
 
 A notification (no `id`) is dispatched the same way and never answered. Every refusal (steps 1–5, and a handler's own,

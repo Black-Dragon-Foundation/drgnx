@@ -456,6 +456,7 @@ pub struct EventsSinceParams {
     pub since: Option<u64>,
     /// At most this many (default 200, at most 1000).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 1000))]
     pub limit: Option<u64>,
 }
 
@@ -483,12 +484,16 @@ pub struct EventRow {
 /// Events oldest first: those after `since`, up to `last`.  `events/since`'s answer and the `events` event.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = crate::cap::lists_256)]
 pub struct EventsPage {
     pub since: u64,
     pub last: u64,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 1000))]
     pub events: Vec<EventRow>,
+    /// `true` when the log has events after `last`: the client reads again with `since` = `last`.  The cursor of this
+    /// method is `since` and `last`, so it has no `cursor` and `next` of the shared page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
     /// `true` when the retention removed events after `since`: the client reads the log again from 0 (retention, hub
     /// supervisor design S4). Absent when its cursor is whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]

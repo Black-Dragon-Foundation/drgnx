@@ -182,10 +182,12 @@ fn the_count_a_top_k_method_allows_fits_the_list_it_fills() {
             ("search/symbols", "k", "symbols"),
             ("search/commits", "k", "commits"),
             ("search/files", "n", "files"),
+            // read from an id on (`since`, `last`, `more`): a small method that the caller loops on
+            ("events/since", "limit", "events"),
         ];
         let mut bad = Vec::new();
         for (name, count, list) in cases {
-            let Some(m) = registry().into_iter().find(|m| m.name == name) else {
+            let Some(m) = registry().iter().find(|m| m.name == name) else {
                 bad.push(format!("{name}: no such method"));
                 continue;
             };

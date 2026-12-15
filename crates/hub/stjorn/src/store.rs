@@ -182,20 +182,24 @@ impl WorkDb {
             Some(n) if n > 0 => n.min(EVENTS_MAX),
             _ => EVENTS_DEFAULT,
         };
-        let (events, floor) = self
+        // one row more than the page says whether the log goes on
+        let (mut events, floor) = self
             .run(move |c| match c {
                 None => Ok((vec![], 0)),
                 Some(c) => {
-                    let rows = event_rows(c, since, limit)
+                    let rows = event_rows(c, since, limit + 1)
                         .map_err(|e| villa::Error::invalid(e.to_string()))?;
                     Ok((rows, event_floor(c)))
                 }
             })
             .await?;
+        let more = events.len() as u64 > limit;
+        events.truncate(limit as usize);
         Ok(EventsPage {
             since,
             last: events.last().map_or(since, |e| e.id),
             events,
+            more,
             // the retention removed events after this cursor: it reads the log again
             resync: (since > 0 && since < floor).then_some(true),
         })

@@ -12,12 +12,13 @@ use runstav::methods::jobs_q::{
     ProjectAddParams, ProjectRemoveParams, ProjectSend, ProjectSendParams, Projects,
 };
 use runstav::methods::runners::{
-    AddParams, Audit, AuditParams, ByName, DiskBtrfs, DiskClass, DiskEntry, DiskFs, DiskNote,
-    DiskParams, DiskWhy, DiskWhyParams, Disks, FeatureParams, HeldBy, KeyNames, KeysParams,
-    MachineDisk, NetParams, Nets, PinParams, ProbeParams, Probed, QuotaShort, ReclaimParams,
-    Reclaimed, RemoveParams, Removed, Runner, Runners, SetParams, TelemetryHistory, TelemetryRange,
-    TelemetrySubscribe, TelemetryWatching,
+    AUDIT_DEFAULT_LIMIT, AUDIT_MAX_LIMIT, AddParams, Audit, AuditParams, ByName, DiskBtrfs,
+    DiskClass, DiskEntry, DiskFs, DiskNote, DiskParams, DiskWhy, DiskWhyParams, Disks,
+    FeatureParams, HeldBy, KeyNames, KeysParams, MachineDisk, NetParams, Nets, PinParams,
+    ProbeParams, Probed, QuotaShort, ReclaimParams, Reclaimed, RemoveParams, Removed, Runner,
+    Runners, SetParams, TelemetryHistory, TelemetryRange, TelemetrySubscribe, TelemetryWatching,
 };
+use runstav::page::{Page, page_vec};
 use runstav::wire::{Error, ErrorCode};
 #[cfg(all(unix, not(target_os = "android")))]
 fn error(code: ErrorCode, message: impl ToString) -> Error {
@@ -858,11 +859,26 @@ pub async fn audit(f: &Front, _: &Caller, p: AuditParams) -> Result<Audit, Error
             crate::exec::queue(f)?.keys().audit(None, None)
         }
     };
+    let scope = format!("runners/audit|{}|{}", job.unwrap_or(""), key.unwrap_or(""));
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        AUDIT_DEFAULT_LIMIT,
+        AUDIT_MAX_LIMIT,
+        &scope,
+    )?;
+    // oldest first and only appended to: a row's place in the filtered list is its key
+    let rows: Vec<(u64, _)> = rows
+        .into_iter()
+        .filter(|r| job.is_none_or(|j| r.job == j) && key.is_none_or(|k| r.key.as_str() == k))
+        .enumerate()
+        .map(|(i, r)| (i as u64, r))
+        .collect();
+    let (rows, info) = page_vec(rows, &page, &scope, |r| r.0)?;
     Ok(Audit {
-        rows: rows
-            .into_iter()
-            .filter(|r| job.is_none_or(|j| r.job == j) && key.is_none_or(|k| r.key.as_str() == k))
-            .collect(),
+        rows: rows.into_iter().map(|(_, r)| r).collect(),
+        next: info.next,
+        remaining: info.remaining,
     })
 }
 

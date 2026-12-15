@@ -14,7 +14,7 @@
 //!                                           (this machine's switches; `--jobs off`: no job runs here, every one goes to a runner)
 //! runner feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace on|off --project P   (a container feature for one project's jobs there)
 //! runner remove NAME [--yes]
-//! runner audit [--key K] [--job J]          (the keys sent to jobs and read by them, oldest first)
+//! runner audit [--key K] [--job J] [--limit N] [--cursor C]   (the keys sent to jobs and read by them, oldest first, a page at a time; the answer's `next` is the next `--cursor`)
 //! runner disk [NAME] [--json]               (each runner's disk: free, the quota, btrfs, per kind, every item)
 //! runner reclaim NAME [--dry-run]           (its items past their age, not pinned or in use, removed)
 //! runner pin NAME ID on|off                 (an item kept, or let go)
@@ -294,7 +294,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "switch" => &["battery-ok", "heavy-for", "max-job-mib", "jobs"],
         "feature" => &["project"],
         "remove" => &["yes"],
-        "audit" => &["key", "job"],
+        "audit" => &["key", "job", "limit", "cursor"],
         "disk" | "net" => &["json"],
         "top" => &["every"],
         "telemetry" => &["since", "level", "ids", "step", "json"],
@@ -551,12 +551,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             })
         }
         "audit" => {
-            want(0, "audit [--key K] [--job J]")?;
+            want(0, "audit [--key K] [--job J] [--limit N] [--cursor C]")?;
             let mut params = serde_json::Map::new();
-            for k in ["key", "job"] {
+            for k in ["key", "job", "cursor"] {
                 if let Some(v) = opt(k) {
                     params.insert(k.into(), json!(v));
                 }
+            }
+            if let Some(v) = opt("limit") {
+                let n = v.parse::<u32>().map_err(|_| {
+                    villa::Error::invalid(format!("--limit is a number, not {v:?}"))
+                })?;
+                params.insert("limit".into(), json!(n));
             }
             Ok(RunnerCommand::Call {
                 method: "runners/audit",
