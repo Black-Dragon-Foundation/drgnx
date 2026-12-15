@@ -48,6 +48,37 @@ impl Class {
 /// A method's params, decoded, and the dotted paths of the keys it dropped (the answer's `ignored`).
 pub type Decoded = (Params, Vec<String>);
 
+/// How a method's answer stays inside [`crate::line::REPLY_BUDGET`] (docs/develop/hub.md, "Reply size"): each method
+/// declares one class, and the registry's tests read its types to check the class is true.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    /// The result type has no list or text that grows: every array has `maxItems` in its schema.
+    Small,
+    /// The params embed [`crate::page::Page`] and the result [`crate::page::PageInfo`]: a page ends at `limit` items
+    /// (default `default`, at most `max`) or at the byte budget.
+    Paged { default: u32, max: u32 },
+    /// A read of a byte range: the params give where to start and `max_bytes` (default `default_bytes`, at most
+    /// `REPLY_BUDGET`), and the result says where the next read starts.
+    Ranged { default_bytes: u32 },
+    /// The result names a file or an artifact and its size; the client reads the bulk itself.
+    Handle,
+    /// A subscription: the data comes as events, and each event is inside the budget.
+    Live,
+}
+
+impl Size {
+    /// The class as a word, as `ratatoskr methods --json` prints it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Size::Small => "small",
+            Size::Paged { .. } => "paged",
+            Size::Ranged { .. } => "ranged",
+            Size::Handle => "handle",
+            Size::Live => "live",
+        }
+    }
+}
+
 /// One method.
 pub struct Method {
     pub name: &'static str,
@@ -55,6 +86,8 @@ pub struct Method {
     pub classes: &'static [Class],
     /// It writes work.db.
     pub writes: bool,
+    /// How its answer stays inside the reply budget.
+    pub size: Size,
     /// The [`Params`] variant its params decode to (one per method: [`Params::VARIANTS`]).
     pub variant: &'static str,
     pub doc: &'static str,
@@ -173,6 +206,7 @@ pub fn methods_json() -> Value {
                 "name": m.name,
                 "classes": m.classes.iter().map(|c| c.name()).collect::<Vec<_>>(),
                 "writes": m.writes,
+                "size": size_json(m.size),
                 "doc": m.doc,
                 "params": (m.params)().to_value(),
                 "result": (m.result)().to_value(),
@@ -187,6 +221,17 @@ pub fn methods_json() -> Value {
         "proto": PROTO, "proto_min": PROTO_MIN, "records": RECORDS, "schema": SCHEMA,
         "methods": methods, "events": events,
     }))
+}
+
+/// A size class as the JSON of `ratatoskr methods --json` has it.
+fn size_json(s: Size) -> Value {
+    match s {
+        Size::Paged { default, max } => json!({"class": "paged", "default": default, "max": max}),
+        Size::Ranged { default_bytes } => {
+            json!({"class": "ranged", "default_bytes": default_bytes})
+        }
+        other => json!({"class": other.word()}),
+    }
 }
 
 /// `methods_json()` as `ratatoskr methods --json` prints it: pretty, keys sorted, a newline at the end.
