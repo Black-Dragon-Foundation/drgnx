@@ -1828,6 +1828,56 @@ mod tests {
         })
     }
 
+    // [E] events: the watch, not a look on a clock, drops a registration the moment its owner ends: the registration
+    // stays while the owner runs, and goes after the owner's end with no prune called
+    #[test]
+    fn the_watch_drops_a_registration_when_its_owner_ends() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let h = hub().await;
+                let g = &h.front.gate;
+                table(g).await;
+                let mut child = crate::proc::Command::new("sleep")
+                    .arg("600")
+                    .spawn(
+                        b,
+                        crate::proc::Io::Inherit,
+                        crate::proc::Io::Inherit,
+                        crate::proc::Io::Inherit,
+                    )
+                    .unwrap();
+                crate::clock::spawn("gateway:watch-test", watch(h.front.clone()));
+                g.register(
+                    register_params(json!({"chain": [["local", null]], "owner": child.id()})),
+                    None,
+                    &h.front.mcp,
+                )
+                .await
+                .unwrap();
+                assert_eq!(g.status().registrations, 1);
+                for _ in 0..50 {
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(
+                    g.status().registrations,
+                    1,
+                    "its owner runs: the watch keeps it"
+                );
+                child.kill().unwrap();
+                child.wait().unwrap();
+                stund::real::timeout(std::time::Duration::from_secs(20), async {
+                    while g.status().registrations != 0 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("the owner's end is the event that drops it");
+                h.front.end_now().await;
+            })
+        })
+        .unwrap();
+    }
+
     #[test]
     fn a_reused_owner_pid_prunes() {
         saman::entry(|b| {

@@ -1643,3 +1643,6 @@ async fn reached_limit(f: &dyn Host, h: &Hit) {
 
 #[cfg(test)]
 mod kept_tests;
+
+#[cfg(test)]
+mod moved_tests;
