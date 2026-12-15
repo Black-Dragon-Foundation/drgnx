@@ -499,7 +499,7 @@ impl Queue {
 
     /// Returns when a runner's link has been lost or said `bye` since the last return (one permit is kept for a loss that
     /// came while no one waited): the event the redial loop wakes for.
-    pub async fn link_lost(&self) {
+    pub async fn wait_link_lost(&self) {
         self.lost.notified().await;
     }
 

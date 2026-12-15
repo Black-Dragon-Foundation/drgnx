@@ -136,8 +136,11 @@ fn address_changes(_tree: &saman::tree::Tree) -> Changes {
 #[cfg(target_os = "linux")]
 fn address_changes(_b2: &saman::Blocking, tree: &saman::tree::Tree) -> Changes {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let watch =
-        sleipnir::linux::netwatch::NetWatch::start("host-addrs", move |_b| drop(tx.send(())))?;
+    let watch = sleipnir::linux::netwatch::NetWatch::start("host-addrs", move |_b| {
+        if tx.send(()).is_err() {
+            tracing::debug!("the host-address watch has no reader left");
+        }
+    })?;
     tree.blocking(
         saman::tree::Spec::new("browser:host-addrs-thread", saman::tree::Kind::Thread),
         move |b| watch.stop(b),

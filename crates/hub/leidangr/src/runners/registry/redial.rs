@@ -14,7 +14,7 @@ pub(super) struct RedialRound {
 
 impl RedialRound {
     /// A round started at NOW: the first retry of a failed copy is one [`STALE_RETRY`] later.
-    fn new(now: u64) -> Self {
+    pub(super) fn new(now: u64) -> Self {
         Self {
             clocks: Default::default(),
             next_retry: now + STALE_RETRY.as_secs(),
@@ -68,7 +68,7 @@ impl Registry {
                 }
             };
             tokio::select! {
-                () = self.cfg.queue.link_lost() => {}
+                () = self.cfg.queue.wait_link_lost() => {}
                 changed = address_change => {
                     if changed {
                         round.restart(crate::clock::wall_secs() as u64);
@@ -86,7 +86,7 @@ impl Registry {
 
     /// One round of [`Self::redial_lost`] at NOW: a failed bundle copy tried again when its time is due, then every lost
     /// runner whose backoff is up dialled again.
-    async fn redial_round(self: &Arc<Self>, round: &mut RedialRound, now: u64) {
+    pub(super) async fn redial_round(self: &Arc<Self>, round: &mut RedialRound, now: u64) {
         // a failed bundle copy is tried again on its own, every STALE_RETRY (placement spec §11 M8)
         if now >= round.next_retry {
             round.next_retry = now + STALE_RETRY.as_secs();

@@ -2009,6 +2009,70 @@ mod tests {
         .unwrap();
     }
 
+    // [D] tmpfs root, the fake machine (2026-12-15, job x1a277a71e6612): a pass that runs but has announced nothing to
+    // free (its step 0, no bytes: it is reading and planning, with the disk far above its floors) does not hold an offer
+    // as `DiskLow`; it goes on to admission. A refusal "the guard is freeing space" with nothing to free was a wrong hold.
+    #[test]
+    fn an_offer_during_a_pass_that_frees_nothing_is_not_held_as_disk_low() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let out = Arc::new(Mutex::new(Vec::<u8>::new()));
+            let cfg = crate::serve::Config {
+                root: d.path().join("root"),
+                prefix: "t".into(),
+                hub_id: "hubA".into(),
+                profile: forseti::Profile::Dedicated,
+                name: "fake".into(),
+                watchdog: None,
+                allow: Default::default(),
+                reserve_mib: None,
+                io_pct: None,
+                island: None,
+                features: vec![],
+                exe: None,
+                scheduler: None,
+                light: false,
+            };
+            let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
+            let mut s = Serve::with_platform(b, cfg, Sink(out.clone()), Box::new(fake)).unwrap();
+            // a pass runs and has sent no `freeing`
+            s.disk.guarding = true;
+            s.freeing(0, 0);
+            let r = JobRef {
+                job: "j1".into(),
+                attempt: 1,
+                nonce: Nonce([1; 16]),
+            };
+            s.offer(
+                r,
+                super::super::tests_spec(),
+                forseti::Priority::P3,
+                None,
+                String::new(),
+                None,
+            );
+            assert!(
+                !s.disk.refused_offer,
+                "the offer was held for a pass that frees nothing"
+            );
+            let sent = saman::lock(&out).clone();
+            let mut frames = FrameReader::new(std::io::BufReader::new(std::io::Cursor::new(sent)));
+            while let Ok(Some(f)) = frames.read() {
+                assert!(
+                    !matches!(
+                        f,
+                        Frame::Refuse {
+                            reason: Some(forseti::WaitReason::DiskLow { .. }),
+                            ..
+                        }
+                    ),
+                    "{f:?}"
+                );
+            }
+        })
+        .unwrap();
+    }
+
     // [D] tmpfs root, the fake machine: a report read while a pass removes items does not ask podman for the image
     // store's figures (the probe adds disk load to the pass); one read when no pass runs does
     #[test]

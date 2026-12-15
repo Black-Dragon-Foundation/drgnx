@@ -1934,6 +1934,7 @@ fn all_missing(p: &Probe) -> Vec<Missing> {
 
 #[cfg(test)]
 mod tests {
+    use super::redial::RedialRound;
     use super::*;
 
     // [D] a local `sh` runs the wrapper as the runner's shell does

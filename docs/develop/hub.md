@@ -5884,7 +5884,7 @@ minutes). `runners/upgrade` (`runner upgrade NAME`) stays as the override: it li
 again, and answers the copy's failure as its error. The old bundle goes at the runner's
 next cleanup (`serve::cleanup::plan`: older than its own and not in use). At the hub's start every record is linked in the background (`runners::methods::start`); one that can't be
 reached stays recorded and shows `not connected`, and `Registry::redial_lost` dials a lost link again on its backoff.
-The redial is events, not a tick (runner networking design §8): a round runs when a link is lost (`Queue::link_lost`,
+The redial is events, not a tick (runner networking design §8): a round runs when a link is lost (`Queue::wait_link_lost`,
 told by the owner at `LinkEvent::Lost` and `Bye`), when the hub's own addresses change (`HostAddrsWatch::subscribe`: a
 laptop that moved dials every lost runner at once, its backoff started over, but not sooner than 5 s after its last
 dial: `RedialClock::restart`), and at the one deadline next due (`RedialRound::next_due`: the earliest backoff of a lost
