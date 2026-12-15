@@ -1,0 +1,12 @@
+{"scenario": "tracker/find-pages", "requires": ["v1"], "doc": "tasks/find is a page: `limit` (default 50, at most 200) and `cursor`, and the answer has `next` where tasks follow. Following `next` gives every task once, in the order of the first page; a cursor that this hub did not give is invalid-params at `cursor`. (The old numeric `cursor` in the answer is gone: the field is `next`.)"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do":"sqlite","path":"$DATA/work.db","sql":["insert into entity (n, id, kind, title, status, origin, ver, created_tx, updated_tx) values (1, 'task:p1', 'task', 'first', 'open', 'recorded', 1, 1, 1), (2, 'task:p2', 'task', 'second', 'open', 'recorded', 1, 1, 1), (3, 'task:p3', 'task', 'third', 'open', 'recorded', 1, 1, 1)"]}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "tasks/find", "params": {"limit": 2}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"tasks": [{"id": "task:p1"}, {"id": "task:p2"}], "next": "$capture:n1"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "tasks/find", "params": {"limit": 2, "cursor": "$n1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"tasks": [{"id": "task:p3"}]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "tasks/find", "params": {"cursor": "7b7d"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params", "path": "cursor"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "tasks/find", "params": {"limit": 500}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"tasks": [{"id": "task:p1"}, {"id": "task:p2"}, {"id": "task:p3"}]}}, "within_ms": 10000}

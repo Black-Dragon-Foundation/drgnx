@@ -8,7 +8,7 @@
 
 use super::method;
 use crate::registry::Method;
-use crate::types::{AbsPath, Bounded, Status, Text, null_as_empty};
+use crate::types::{AbsPath, Bounded, Capped, Cursor, Status, Text};
 use crate::wire::{Error, ErrorCode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -52,20 +52,30 @@ pub struct FindParams {
     pub labels: Option<Bounded<Vec<Label>, 16>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectName>,
-    /// The `cursor` of the answer before: the next page.
+    /// How many tasks at most: 1 to [`FIND_MAX_LIMIT`]; [`PAGE`] when not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<u64>,
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same filters must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
-/// A page of tasks: each `{id, title, status, priority, assignee, labels, project, ver, lease}`.
+/// The most tasks `limit` of `tasks/find` may ask for (a page also stops at the reply budget).
+pub const FIND_MAX_LIMIT: u32 = 200;
+
+/// A page of tasks: each `{id, title, status, priority, assignee, labels, project, ver, lease}`.  At most
+/// [`FIND_MAX_LIMIT`]: `tasks/find` pages at its `limit`, and `tasks/ready` at its (at most [`PAGE`]).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TaskList {
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub tasks: Vec<Value>,
-    /// More follow: pass it back.
+    #[serde(default)]
+    pub tasks: Capped<Value, 200>,
+    /// The `cursor` of the next page of `tasks/find`; missing at the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<u64>,
+    pub next: Option<Cursor>,
+    /// How many tasks follow this page of `tasks/find`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// A tracker operation.
@@ -256,9 +266,9 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "tasks/find", TasksFind(FindParams) -> TaskList,
-            size: Small,
+            size: Paged { default: PAGE, max: FIND_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "tasks by words (full text), status, assignee, labels and project, 50 a page",
+            doc: "tasks by words (full text), status, assignee, labels and project, 50 a page (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "tasks/write", TasksWrite(WriteParams) -> WriteAnswer,

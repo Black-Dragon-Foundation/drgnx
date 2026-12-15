@@ -44,6 +44,8 @@ use runstav::methods::coord::Settled;
 use runstav::methods::graph as api;
 use runstav::methods::settings as settings_api;
 use runstav::methods::tasks as tasks_api;
+use runstav::page::{Page, after_key, cursor_gone, page_lazy};
+use runstav::types::Capped;
 use runstav::wire::{Error, ErrorCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -2208,16 +2210,29 @@ async fn tasks_ready(w: &Writer, p: tasks_api::ReadyParams) -> Result<Value, Err
         Ok(out)
     })
     .await?;
+    // `limit` is at most `PAGE` (the registry check), so the list never reaches the cap of `TaskList`
+    let (tasks, _) = Capped::new(tasks);
     Ok(json!(tasks_api::TaskList {
         tasks,
-        cursor: None
+        next: None,
+        remaining: None,
     }))
 }
 
 /// `tasks/find`.
 async fn tasks_find(w: &Writer, p: tasks_api::FindParams) -> Result<Value, Error> {
-    let page = tasks_api::PAGE as usize;
-    let offset = usize::try_from(p.cursor.unwrap_or(0)).unwrap_or(usize::MAX);
+    let scope = format!(
+        "tasks/find|{:?}|{:?}|{:?}|{:?}|{:?}",
+        p.query, p.status, p.assignee, p.labels, p.project
+    );
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        tasks_api::PAGE,
+        tasks_api::FIND_MAX_LIMIT,
+        &scope,
+    )?;
+    let after: Option<i64> = after_key(&page)?;
     let words = p
         .query
         .as_ref()
@@ -2246,8 +2261,20 @@ async fn tasks_find(w: &Writer, p: tasks_api::FindParams) -> Result<Value, Error
             }
         };
         let at = now();
-        let (mut tasks, mut seen, mut more) = (Vec::new(), 0usize, false);
-        for n in ns {
+        // the cursor holds the `n` of the last task a page took: the next page starts after it in this order
+        let from = match after {
+            Some(a) => match ns.iter().position(|n| *n == a) {
+                Some(i) => i + 1,
+                None => return Ok(Err(cursor_gone())),
+            },
+            None => 0,
+        };
+        // the tasks that pass every filter, one more than a page holds (that is how the page knows more follow)
+        let mut rows: Vec<(i64, Value)> = Vec::new();
+        for n in ns.into_iter().skip(from) {
+            if rows.len() > page.limit {
+                break;
+            }
             let Some(e) =
                 entity::by_n(c, n)?.filter(|e| e.kind == "task" && e.retired_tx.is_none())
             else {
@@ -2270,22 +2297,20 @@ async fn tasks_find(w: &Writer, p: tasks_api::FindParams) -> Result<Value, Error
             {
                 continue;
             }
-            seen += 1;
-            if seen <= offset {
-                continue;
-            }
-            if tasks.len() == page {
-                more = true;
-                break;
-            }
-            tasks.push(task_view(c, &e, at)?);
+            rows.push((e.n, task_view(c, &e, at)?));
         }
-        Ok(tasks_api::TaskList {
-            tasks,
-            cursor: more.then_some((offset + page) as u64),
-        })
+        // the cursor's refusal is an answer, not a store failure: it leaves the read as its own `Result`
+        Ok(page_lazy(rows, &page, &scope).map(|(tasks, info)| {
+            // a page never holds more than its `limit`, at most `FIND_MAX_LIMIT`, the cap of `TaskList`
+            let (tasks, _) = Capped::new(tasks);
+            tasks_api::TaskList {
+                tasks,
+                next: info.next,
+                remaining: info.remaining,
+            }
+        }))
     })
-    .await?;
+    .await??;
     Ok(json!(list))
 }
 

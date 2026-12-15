@@ -27,8 +27,9 @@ use runstav::methods::matrix::{Limit, Unit};
 use runstav::methods::timeline::{
     BudgetEvent, BudgetGetParams, BudgetHeld, BudgetNode, BudgetRaiseParams, BudgetRaised,
     BudgetScope, BudgetSetParams, BudgetState, BudgetTree, BudgetTreeParams, BudgetView, Pace,
-    PaceParams, Paces,
+    PaceParams, Paces, TREE_DEFAULT_LIMIT, TREE_MAX_LIMIT,
 };
+use runstav::page::{Page, page_seq};
 use runstav::wire::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1284,24 +1285,6 @@ pub async fn get(f: &dyn Host, _: &Caller, p: BudgetGetParams) -> Result<BudgetV
     Ok(f.budgets().view(&p.scope))
 }
 
-/// Nodes in a page of `budget/tree`.
-const TREE_PAGE: usize = 200;
-
-/// The slice of KEYS a page of SIZE after AFTER covers (the start when AFTER is none or unknown), and the `next` to ask
-/// for the page after it.
-pub fn page_of(
-    keys: &[&str],
-    after: Option<&str>,
-    size: usize,
-) -> (std::ops::Range<usize>, Option<String>) {
-    let start = after
-        .and_then(|a| keys.iter().position(|k| *k == a).map(|i| i + 1))
-        .unwrap_or(0);
-    let end = (start + size).min(keys.len());
-    let next = (end < keys.len() && end > start).then(|| keys[end - 1].to_owned());
-    (start..end, next)
-}
-
 /// The titles of the graph's specs, plans and tasks, by entity id.
 async fn titles(f: &dyn Host) -> BTreeMap<String, String> {
     f.writer()
@@ -1367,16 +1350,24 @@ pub async fn tree(f: &dyn Host, _: &Caller, p: BudgetTreeParams) -> Result<Budge
                 .unwrap_or_else(|| i.as_str().to_owned()),
         }
     };
-    let keys: Vec<&str> = all.iter().map(|(k, ..)| k.as_str()).collect();
-    let (range, next) = page_of(&keys, p.after.as_ref().map(|a| a.as_str()), TREE_PAGE);
-    let page: Vec<_> = all[range].iter().collect();
+    let keys: Vec<String> = all.iter().map(|(k, ..)| k.clone()).collect();
+    let scope = format!("budget/tree|{:?}|{:?}", p.root, p.depth);
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        TREE_DEFAULT_LIMIT,
+        TREE_MAX_LIMIT,
+        &scope,
+    )?;
     let at = now();
+    let (nodes, info) = page_seq(&keys, &page, &scope, |i| {
+        let (k, s, parent) = &all[i];
+        Ok(b.node(s, parent.as_ref(), label(k, s, parent), at))
+    })?;
     Ok(BudgetTree {
-        nodes: page
-            .into_iter()
-            .map(|(k, s, parent)| b.node(s, parent.as_ref(), label(k, s, parent), at))
-            .collect(),
-        next,
+        nodes,
+        next: info.next,
+        remaining: info.remaining,
     })
 }
 

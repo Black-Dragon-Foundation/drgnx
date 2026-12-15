@@ -149,6 +149,100 @@ pub fn page_of<T: Serialize, K: Ord + Serialize + serde::de::DeserializeOwned>(
     Ok((f.items, PageInfo { next, remaining }))
 }
 
+/// The key that PAGE starts after, as a `K`; none for the first page.  A key that is not a `K` is invalid-params at
+/// `cursor`.
+pub fn after_key<K: serde::de::DeserializeOwned>(page: &Page) -> Result<Option<K>, Error> {
+    page.after
+        .as_ref()
+        .map(|v| {
+            serde_json::from_value(v.clone()).map_err(|_| bad_cursor("not a cursor of this hub"))
+        })
+        .transpose()
+}
+
+/// The refusal for a cursor whose row is not in the list any more: invalid-params at `cursor`.
+pub fn cursor_gone() -> Error {
+    bad_cursor("the row after which this cursor starts is gone: start again without it")
+}
+
+/// One page of ROWS that a handler read lazily, each with its KEY, starting after the cursor already: at most
+/// `page.limit` of them and `REPLY_BUDGET / 2` bytes of JSON.  The handler reads one row more than `page.limit`
+/// (never more) so that the page can tell that rows follow.  `next` is the cursor of the last row taken; no
+/// `remaining`, since the handler did not count the rest.
+pub fn page_lazy<T: Serialize, K: Serialize>(
+    rows: Vec<(K, T)>,
+    page: &Page,
+    scope: &str,
+) -> Result<(Vec<T>, PageInfo), Error> {
+    let f = fill(rows, page.limit, REPLY_BUDGET / 2, |(_, r)| {
+        serde_json::to_string(r).map_or(0, |s| s.len())
+    });
+    let next = match (f.more, f.items.last()) {
+        (true, Some((k, _))) => Some(cursor_after(
+            &serde_json::to_value(k).map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?,
+            scope,
+        )),
+        _ => None,
+    };
+    Ok((
+        f.items.into_iter().map(|(_, r)| r).collect(),
+        PageInfo {
+            next,
+            remaining: None,
+        },
+    ))
+}
+
+/// One page of the rows that KEYS name, in KEYS' order, which is stable but not sorted (a tree walked depth first):
+/// the page starts after the row whose key the cursor holds, and MAKE builds a row from its index, only for the rows
+/// the page takes (the first error of MAKE ends the page as that error).  A cursor whose row is gone is
+/// invalid-params at `cursor`: start again without it.
+pub fn page_seq<T: Serialize, K: PartialEq + Serialize + serde::de::DeserializeOwned>(
+    keys: &[K],
+    page: &Page,
+    scope: &str,
+    make: impl Fn(usize) -> Result<T, Error>,
+) -> Result<(Vec<T>, PageInfo), Error> {
+    let start = match &page.after {
+        Some(v) => {
+            let after: K = serde_json::from_value(v.clone())
+                .map_err(|_| bad_cursor("not a cursor of this hub"))?;
+            keys.iter()
+                .position(|k| *k == after)
+                .map(|i| i + 1)
+                .ok_or_else(|| {
+                    bad_cursor(
+                        "the row after which this cursor starts is gone: start again without it",
+                    )
+                })?
+        }
+        None => 0,
+    };
+    let mut failed = None;
+    let rows = (start..keys.len()).map_while(|i| match make(i) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            failed.get_or_insert(e);
+            None
+        }
+    });
+    let f = fill_json(rows, page.limit);
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    let end = start + f.items.len();
+    let next = match (f.more, end.checked_sub(1).and_then(|i| keys.get(i))) {
+        (true, Some(last)) => Some(cursor_after(
+            &serde_json::to_value(last)
+                .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?,
+            scope,
+        )),
+        _ => None,
+    };
+    let remaining = f.more.then(|| (keys.len() - end) as u64);
+    Ok((f.items, PageInfo { next, remaining }))
+}
+
 /// [`fill`] with the reply budget and the rows' JSON size.
 pub fn fill_json<T: Serialize>(rows: impl IntoIterator<Item = T>, limit: usize) -> Filled<T> {
     fill(rows, limit, REPLY_BUDGET / 2, |r| {
@@ -233,6 +327,47 @@ mod tests {
             }
         }
         assert_eq!(seen, sorted);
+    }
+
+    #[test]
+    fn page_seq_follows_next_through_an_unsorted_list_and_refuses_a_gone_row() {
+        let keys: Vec<String> = ["m", "c", "z", "a", "q", "b", "y"]
+            .map(String::from)
+            .to_vec();
+        let mut seen = Vec::new();
+        let mut cursor: Option<Cursor> = None;
+        loop {
+            let page = Page::resolve(Some(3), cursor.as_ref(), 3, 10, "s").unwrap();
+            let (items, info) = page_seq(&keys, &page, "s", |i| Ok(keys[i].clone())).unwrap();
+            seen.extend(items);
+            match info.next {
+                Some(c) => cursor = Some(c),
+                None => break,
+            }
+        }
+        assert_eq!(seen, keys);
+        let page = Page::resolve(Some(3), None, 3, 10, "s").unwrap();
+        let (_, info) = page_seq(&keys, &page, "s", |i| Ok(keys[i].clone())).unwrap();
+        let gone: Vec<String> = keys.iter().filter(|k| *k != "z").cloned().collect();
+        let page = Page::resolve(Some(3), info.next.as_ref(), 3, 10, "s").unwrap();
+        let e = page_seq(&gone, &page, "s", |i| Ok(gone[i].clone())).unwrap_err();
+        assert_eq!(e.path.as_deref(), Some("cursor"));
+        // a row that cannot be built ends the page as its error
+        let broken = |i: usize| {
+            if i == 4 {
+                Err(Error::new(ErrorCode::Internal, "no row"))
+            } else {
+                Ok(keys[i].clone())
+            }
+        };
+        let e = page_seq(
+            &keys,
+            &Page::resolve(Some(9), None, 3, 10, "s").unwrap(),
+            "s",
+            broken,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Internal);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use crate::dispatch::Caller;
 use crate::front::Front;
 use runstav::methods::Params;
 use runstav::methods::extensions as w;
+use runstav::page::{Page, page_seq};
 use runstav::paths::{self, Env};
 use runstav::registry::Class;
 use runstav::wire::{Error, ErrorCode};
@@ -226,16 +227,30 @@ impl Hub {
         .into_iter()
         .filter(|&i| !(agent && index.entries[i].row.kind == w::Kind::Pack))
         .collect::<Vec<_>>();
-        let offset = p.offset.unwrap_or(0) as usize;
-        let limit = p.limit.unwrap_or(w::LIMIT_DEFAULT).min(w::LIMIT_MAX) as usize;
+        let scope = format!(
+            "extensions/search|{}|{:?}|{:?}|{agent}",
+            p.query, p.filters, p.sort
+        );
+        let page = Page::resolve(
+            p.limit,
+            p.cursor.as_ref(),
+            w::LIMIT_DEFAULT,
+            w::LIMIT_MAX,
+            &scope,
+        )?;
+        // the hits in the ranked order: the cursor holds the id of the last row a page took
+        let ids: Vec<String> = hits
+            .iter()
+            .map(|&i| index.entries[i].row.id.clone())
+            .collect();
+        let (rows, info) = page_seq(&ids, &page, &scope, |at| {
+            Ok(index.entries[hits[at]].row.clone())
+        })?;
         Ok(w::SearchResult {
             total: hits.len() as u32,
-            rows: hits
-                .into_iter()
-                .skip(offset)
-                .take(limit)
-                .map(|i| index.entries[i].row.clone())
-                .collect(),
+            rows,
+            next: info.next,
+            remaining: info.remaining,
         })
     }
 

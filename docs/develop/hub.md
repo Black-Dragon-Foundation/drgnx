@@ -916,6 +916,32 @@ hub crate defines a line limit of its own. A client's line to the hub is at most
 - `exec/log` stays inside `REPLY_BUDGET` after JSON escaping: a read whose line would be longer is made again for half as
   many bytes (or lines), and `next_at` or `next` says where the next read starts.
 
+### Reply size
+
+Every method has a size class in the registry (`size:` in `method!`, printed by `ratatoskr methods --json` as
+`"size": {"class": ...}`), so a result never grows without a bound:
+
+| Class | Meaning |
+|---|---|
+| `small` | No list of the result grows. Every array of the result type has `maxItems` (`runstav::types::Capped`). |
+| `paged` `{default, max}` | A list that grows: `limit` and `cursor` in the params, the page and `next` (and `remaining`) in the result. |
+| `ranged` `{default_bytes}` | Byte content (a log, a file): the params give the start and `max_bytes` (or `tail_bytes`), at most `REPLY_BUDGET`; the result says where the next read starts. |
+| `handle` | Bulk (artifacts, dumps): the result names a file and its size; the client reads it itself. |
+| `live` | A subscription: the data comes as events, each inside the budget. |
+
+- **One paging form** (`runstav::page`). `limit` is cut down to the method's maximum (not refused); `next` missing is the
+  end of the list. A page stops at `limit` rows or at half of `REPLY_BUDGET` in JSON, so it can be shorter than `limit`
+  and still have `next`; it holds at least one row. `remaining` is how many rows follow, where the store can count them.
+- **The cursor is opaque** (`runstav::types::Cursor`: lower-case hex). It holds the last sort key of the page and a hash of
+  the method's other params, so a cursor sent with other params, or one that this hub did not give, is `invalid-params`
+  at `cursor`; so is a cursor whose row is gone (ask again from the first page). A client never builds or reads one.
+- **A cap never shows as an error.** A result list that has a cap is built only by `Capped::new`, which cuts it and
+  returns the exact count left; the producer puts that count in a typed field of the result where the data can reach the
+  cap, and where it cannot by design, the doc of the field says why.
+- Registry tests (`runstav::size_check`) check this for every method: each result array has `maxItems` unless its method
+  pages it; a paged method has `limit`, `cursor` and `next`; a ranged one has `max_bytes` or `tail_bytes` inside the budget.
+- `too-large` (above) is the answer of last resort for a method that cannot be narrowed.
+
 A notification (no `id`) is dispatched the same way and never answered. Every refusal (steps 1–5, and a handler's own,
 such as a wrong proof or a second hello) is logged at info ("refused a call") and counted. `status.refusals` is
 `{count, last}`, the last 20 newest first, each `{at, method, code, class, path?}`. The log line and the entry carry

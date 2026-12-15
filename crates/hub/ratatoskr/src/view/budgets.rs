@@ -38,6 +38,7 @@ impl Default for Shown {
             tree: BudgetTree {
                 nodes: Vec::new(),
                 next: None,
+                remaining: None,
             },
             paces: Vec::new(),
             forecasts: BTreeMap::new(),
@@ -109,7 +110,7 @@ async fn load(f: &Front, c: &Caller, view: &str) -> Result<(), Error> {
         paces,
         ..Shown::default()
     };
-    let mut after: Option<String> = None;
+    let mut cursor: Option<runstav::types::Cursor> = None;
     loop {
         let page = crate::budget::tree(
             f,
@@ -117,7 +118,8 @@ async fn load(f: &Front, c: &Caller, view: &str) -> Result<(), Error> {
             BudgetTreeParams {
                 root: None,
                 depth: None,
-                after: after.take().map(Bounded),
+                limit: None,
+                cursor: cursor.take(),
             },
         )
         .await?;
@@ -133,7 +135,7 @@ async fn load(f: &Front, c: &Caller, view: &str) -> Result<(), Error> {
                 if lock(&f.core.views.budget_pages.views)
                     .contains_key(&(c.conn_id, view.to_owned())) =>
             {
-                after = Some(n)
+                cursor = Some(n)
             }
             _ => return Ok(()),
         }

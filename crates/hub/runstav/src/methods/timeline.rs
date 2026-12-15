@@ -6,7 +6,7 @@ use super::graph::ParsedId;
 use super::matrix::{Limit, Unit};
 use super::{invalid, method};
 use crate::registry::Method;
-use crate::types::{Bounded, Id, null_as_empty};
+use crate::types::{Bounded, Cursor, Id, null_as_empty};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -295,10 +295,19 @@ pub struct BudgetTreeParams {
     /// How many levels below the root (0: only the root); none: all.
     #[serde(default)]
     pub depth: Option<u8>,
-    /// The `next` of the page before.
+    /// How many nodes at most: 1 to [`TREE_MAX_LIMIT`]; [`TREE_DEFAULT_LIMIT`] when not given.
     #[serde(default)]
-    pub after: Option<Bounded<String, 256>>,
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `root` and `depth` must come with it.
+    #[serde(default)]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many nodes `budget/tree` answers when `limit` is not given.
+pub const TREE_DEFAULT_LIMIT: u32 = 200;
+
+/// The most nodes `limit` may ask for (a page also stops at the reply budget).
+pub const TREE_MAX_LIMIT: u32 = 1000;
 
 /// One scope of the tree.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -326,9 +335,12 @@ pub struct BudgetNode {
 pub struct BudgetTree {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub nodes: Vec<BudgetNode>,
-    /// Pass as `after` for the next page; none at the end.
+    /// Pass as `cursor` for the next page; none at the end.
     #[serde(default)]
-    pub next: Option<String>,
+    pub next: Option<Cursor>,
+    /// How many nodes follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -506,9 +518,9 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "budget/tree", BudgetTreePage(BudgetTreeParams) -> BudgetTree,
-            size: Small,
+            size: Paged { default: TREE_DEFAULT_LIMIT, max: TREE_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "the budget scopes the hub knows as a tree (200 nodes a page, depth first): limits, spend, remaining, state, burn, and a run's share of its plan",
+            doc: "the budget scopes the hub knows as a tree (200 nodes a page, depth first; limit, cursor, next, remaining): limits, spend, remaining, state, burn, and a run's share of its plan",
         ),
         method!(
             "budget/set", BudgetSet(BudgetSetParams) -> BudgetView,

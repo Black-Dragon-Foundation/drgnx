@@ -48,7 +48,7 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr card settle CARD CHOICE [--json]\n\
     \x20      ratatoskr message send TO TEXT [--json]\n\
     \x20      ratatoskr message reply ID TEXT [--json]\n\
-    \x20      ratatoskr task list [--query WORDS] [--status S] [--assignee A] [--label L]... [--project P] [--cursor N] [--json]\n\
+    \x20      ratatoskr task list [--query WORDS] [--status S] [--assignee A] [--label L]... [--project P] [--cursor C] [--json]\n\
     \x20      ratatoskr task ready [--label L]... [--project P] [--limit N] [--json]\n\
     \x20      ratatoskr task show ID [--history] [--json]\n\
     \x20      ratatoskr task status ID STATUS [--reason TEXT] [--json]\n\
@@ -110,7 +110,7 @@ pub enum Sub {
         assignee: Option<String>,
         labels: Vec<String>,
         project: Option<String>,
-        cursor: Option<u64>,
+        cursor: Option<String>,
     },
     /// The ready tracker tasks (`tasks/ready`).
     TaskReady {
@@ -371,9 +371,7 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             assignee: take_opt(&mut opts, "assignee"),
             labels: take_all(&mut opts, "label"),
             project: take_opt(&mut opts, "project"),
-            cursor: take_opt(&mut opts, "cursor")
-                .map(|c| whole(&c, "--cursor"))
-                .transpose()?,
+            cursor: take_opt(&mut opts, "cursor"),
         },
         ("task", ["ready"]) => Sub::TaskReady {
             labels: take_all(&mut opts, "label"),
@@ -1147,7 +1145,7 @@ fn task_rows(a: &Value) -> String {
     if out.is_empty() {
         out.push_str("no tasks\n");
     }
-    if let Some(c) = a["cursor"].as_u64() {
+    if let Some(c) = a["next"].as_str() {
         out.push_str(&format!("more: --cursor {c}\n"));
     }
     out
@@ -1732,26 +1730,26 @@ mod tests {
             "task",
             &[
                 "list", "--query", "doors", "--status", "open", "--label", "a", "--label", "b",
-                "--cursor", "50",
+                "--cursor", "7b7d",
             ],
         )
         .unwrap();
         let page = json!({"tasks": [
             {"id": "task:aa-1", "title": "first", "status": "open", "assignee": "agent:s-1"},
             {"id": "task:aa-2", "title": "second", "status": "open", "assignee": null}],
-            "cursor": 100});
+            "next": "ab12"});
         let (r, seen) = run_fake(&l.sub, vec![Ok(page)]);
         assert_eq!(
             seen,
             [(
                 "tasks/find".into(),
-                json!({"query": "doors", "status": "open", "labels": ["a", "b"], "cursor": 50})
+                json!({"query": "doors", "status": "open", "labels": ["a", "b"], "cursor": "7b7d"})
             )]
         );
         let (t, _, ok) = r.unwrap();
         assert_eq!(
             t,
-            "task:aa-1  open  first  @agent:s-1\ntask:aa-2  open  second\nmore: --cursor 100\n"
+            "task:aa-1  open  first  @agent:s-1\ntask:aa-2  open  second\nmore: --cursor ab12\n"
         );
         assert!(ok);
         let bare = p("task", &["list"]).unwrap();

@@ -7,6 +7,7 @@
 
 use super::{Empty, invalid, method};
 use crate::registry::Method;
+use crate::types::Cursor;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -185,19 +186,26 @@ pub struct SearchParams {
     pub filters: Filters,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort: Option<Sort>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset: Option<u32>,
     /// 1 to 500; default 200.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// The `next` of the page before; the same `query`, `filters` and `sort` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchResult {
     pub rows: Vec<Row>,
-    /// Every row that matched, before `offset` and `limit`.
+    /// Every row that matched, before `limit`.
     pub total: u32,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many rows follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -388,9 +396,9 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "extensions/search", ExtensionsSearch(SearchParams) -> SearchResult,
-            size: Small,
+            size: Paged { default: LIMIT_DEFAULT, max: LIMIT_MAX },
             classes: [User, Agent], writes: false,
-            doc: "rows of the extensions catalog (packages, modules) matching words, filters and an order; reads the refresh job's catalog, the lock and the modules, never the network",
+            doc: "rows of the extensions catalog (packages, modules) matching words, filters and an order, a page at a time (limit, cursor; next and remaining in the answer); reads the refresh job's catalog, the lock and the modules, never the network",
             check: |p| {
                 if p.query.chars().count() > QUERY_MAX {
                     return Err(invalid("query", "the query is too long"));
