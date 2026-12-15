@@ -449,6 +449,54 @@ fn logged_and_clock_frames_coalesce_per_attempt() {
     .unwrap();
 }
 
+// the gate counts the ticks that wait at its start, apart from the ticks that ran before the hold (gate cand4: a test took
+// a tick that an earlier event had asked for as the tick it held, read "the owner waits" at once, sent its frames to an
+// owner that drained them, and waited 60 s for a mailbox depth that never came). A tick that ran with no hold is not parked;
+// a tick that waits is, and the frames then wait in the mailbox behind it.
+#[test]
+fn a_tick_that_ran_before_the_hold_is_not_a_parked_tick() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _out) = owned(b, &rt, dir.path(), false);
+        let gate = q.tick_gate();
+        let base = gate.ticks();
+        q.tick_soon();
+        assert!(
+            reached("the tick ran", || gate.ticks() > base),
+            "the owner ran a tick with no hold"
+        );
+        assert_eq!(gate.parked(), 0, "a tick with no hold waited for nothing");
+        gate.hold();
+        q.tick_soon();
+        assert!(
+            reached("a tick waits at the gate", || gate.parked() == 1),
+            "the held tick is the one parked"
+        );
+        rt.block_on(async {
+            q.send_link(LinkEvent::Logged {
+                runner: "r1".into(),
+                r: JobRef {
+                    job: "x1".into(),
+                    attempt: 1,
+                    nonce: Nonce([7; 16]),
+                },
+                upto: 1,
+            })
+            .await;
+        });
+        assert!(
+            reached("the frame waits", || q.owner_depth() == 1),
+            "the held owner leaves the frame in the mailbox"
+        );
+        gate.release();
+        let barrier = rt.block_on(q.ask_owner(|_, _, _| ()));
+        assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
+        assert_eq!(gate.parked(), 1, "one tick waited");
+    })
+    .unwrap();
+}
+
 // a loss, a `bye` and a result go to the owner with no permit, so they never wait behind a flood of log positions that
 // holds every permit; a log position does wait. Green with B3.
 #[test]

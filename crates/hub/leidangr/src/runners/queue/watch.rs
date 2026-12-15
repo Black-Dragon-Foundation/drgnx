@@ -60,6 +60,12 @@ impl TickGate {
         self.0.ticks.load(Ordering::SeqCst)
     }
 
+    /// How many ticks have waited at their start for [`TickGate::release`]. A tick that started before the hold is not
+    /// one of them, so a test that waits for this count knows the owner is held, whichever tick it is.
+    pub fn parked(&self) -> u64 {
+        self.ticks()
+    }
+
     /// A tick starts: counted, and held while the gate is.
     pub(super) fn enter(&self) {
         self.0.ticks.fetch_add(1, Ordering::SeqCst);
