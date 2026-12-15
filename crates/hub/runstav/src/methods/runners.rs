@@ -1248,17 +1248,47 @@ fn default_waiter_priority() -> u8 {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct JobsStatus {
+    /// A page of the live jobs, by id.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 500))]
     pub jobs: Vec<super::exec::ExecRow>,
+    /// Every machine, whole on each page: one line for each machine of the fleet, at most 256.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 256))]
     pub machines: Vec<MachineLine>,
-    /// Each waiting job's place.
+    /// A page of each waiting job's place.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 500))]
     pub waiters: Vec<WaiterLine>,
     /// The `jobs` store's place when the rows were read: a client that applies bus changes drops each change at or
     /// below `at.version`.
     pub at: straumr::Cursor,
+    /// The `cursor` of the next page: the jobs and the waiters each go on where they ended; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many jobs and waiters follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
+
+/// `jobs/status`'s params: a page of the jobs and of the waiters.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobsStatusParams {
+    /// How many jobs (and, apart, waiters) at most: 1 to [`JOBS_STATUS_MAX_LIMIT`]; [`JOBS_STATUS_DEFAULT_LIMIT`] when
+    /// not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
+}
+
+/// How many jobs `jobs/status` answers in a page when `limit` is not given.
+pub const JOBS_STATUS_DEFAULT_LIMIT: u32 = 100;
+
+/// The most jobs that `limit` of `jobs/status` may ask for.
+pub const JOBS_STATUS_MAX_LIMIT: u32 = 500;
 
 /// `runners/graph`'s params: the resource graph now, or as it was at a time; or the subgraph around a node.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -1615,7 +1645,9 @@ pub struct HistoryLine {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct History {
+    /// One line for each machine of the fleet: at most 256 (small by nature, bounded by the fleet, not by the history).
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 256))]
     pub lines: Vec<HistoryLine>,
 }
 
@@ -1844,7 +1876,23 @@ pub struct TelemetryRange {
     pub to: u64,
     #[serde(default)]
     pub step_ms: u64,
+    /// How many points one series holds at most in the window: 1 to [`TELEMETRY_LIMIT_MAX`] (the cap of `points`);
+    /// [`TELEMETRY_LIMIT_DEFAULT`] when not given.  The answer is the window from FROM (or from the cursor) that holds at
+    /// most that many points in every series and at most half of the reply budget in all; `next` is where the next
+    /// window starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the window before; the same params (but `limit`) must come with it.  It holds the next window's
+    /// start, which stands in for FROM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many points a series holds in a window of `runners/telemetry/range` when `limit` is not given.
+pub const TELEMETRY_LIMIT_DEFAULT: u32 = 1024;
+
+/// The most points `limit` of `runners/telemetry/range` may ask for: the cap of a series' `points`.
+pub const TELEMETRY_LIMIT_MAX: u32 = TELEMETRY_POINTS_MAX as u32;
 
 /// One metric's value in a reading.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -1902,12 +1950,80 @@ pub struct TelemetrySeries {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TelemetryHistory {
+    /// At most 2048: 256 ids (the most a request names) of up to 8 metrics each.
     #[serde(default, deserialize_with = "null_as_empty")]
-    #[schemars(length(max = 256))]
+    #[schemars(length(max = 2048))]
     pub series: Vec<TelemetrySeries>,
     #[serde(default, deserialize_with = "null_as_empty")]
     #[schemars(length(max = 1000))]
     pub markers: Vec<TelemetryMarker>,
+    /// The `cursor` of the next window, which starts at the first instant this one left out; missing when the window
+    /// holds all that is left up to TO.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+}
+
+/// The most points one series of a [`TelemetryHistory`] holds (the `maxItems` of `points`).
+pub const TELEMETRY_POINTS_MAX: usize = 4096;
+
+/// The most markers a [`TelemetryHistory`] holds (the `maxItems` of `markers`).
+pub const TELEMETRY_MARKERS_MAX: usize = 1000;
+
+impl TelemetryHistory {
+    /// This history cut to the window that starts at its first instant and ends before the first instant that would
+    /// pass a bound: MAX_POINTS points in one series, [`TELEMETRY_MARKERS_MAX`] markers, or BUDGET bytes of JSON in all.
+    /// An instant is never split, and the first one is always kept (a window is never empty while the history is not).
+    /// The second value is the start of the next window, the first instant left out; none when nothing is left out.
+    pub fn cut_window(mut self, max_points: usize, budget: usize) -> (Self, Option<u64>) {
+        fn size<T: Serialize>(v: &T) -> usize {
+            serde_json::to_string(v).map_or(0, |s| s.len())
+        }
+        for s in &mut self.series {
+            s.points.sort_by_key(|p| p.t);
+        }
+        self.markers.sort_by_key(|m| m.at_ms);
+        let mut times: Vec<u64> = self
+            .series
+            .iter()
+            .flat_map(|s| s.points.iter().map(|p| p.t))
+            .chain(self.markers.iter().map(|m| m.at_ms))
+            .collect();
+        times.sort_unstable();
+        times.dedup();
+        let mut taken = vec![0usize; self.series.len()];
+        let (mut marks, mut bytes) = (0usize, 0usize);
+        let mut cut = None;
+        for (n, &t) in times.iter().enumerate() {
+            let mut fits = true;
+            let mut add = 0usize;
+            let mut now = taken.clone();
+            for (i, s) in self.series.iter().enumerate() {
+                while let Some(p) = s.points.get(now[i]).filter(|p| p.t <= t) {
+                    add += size(p);
+                    now[i] += 1;
+                }
+                fits &= now[i] <= max_points;
+            }
+            let mut now_marks = marks;
+            while let Some(m) = self.markers.get(now_marks).filter(|m| m.at_ms <= t) {
+                add += size(m);
+                now_marks += 1;
+            }
+            fits &= now_marks <= TELEMETRY_MARKERS_MAX && bytes + add <= budget;
+            if n > 0 && !fits {
+                cut = Some(t);
+                break;
+            }
+            (taken, marks, bytes) = (now, now_marks, bytes + add);
+        }
+        if let Some(t) = cut {
+            for s in &mut self.series {
+                s.points.retain(|p| p.t < t);
+            }
+            self.markers.retain(|m| m.at_ms < t);
+        }
+        (self, cut)
+    }
 }
 
 /// The event `runners-telemetry`: a batch of a stream's samples and markers.
@@ -2096,9 +2212,9 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "runners/telemetry/range", RunnersTelemetryRange(TelemetryRange) -> TelemetryHistory,
-            size: Small,
+            size: Paged { default: TELEMETRY_LIMIT_DEFAULT, max: TELEMETRY_LIMIT_MAX },
             classes: [User], writes: false,
-            doc: "a runner's stored resource history of one level between two times, in points that keep each window's min, max, mean and last, with the markers (admitted, waited, paused, killed, evicted) on the same timeline",
+            doc: "a runner's stored resource history of one level between two times, in points that keep each window's min, max, mean and last, with the markers (admitted, waited, paused, killed, evicted) on the same timeline; paged by time window (limit points a series, cursor, next): a window that would pass its bounds is cut and next says where the next one starts",
             check: check_telemetry_range,
         ),
         method!(
@@ -2152,10 +2268,10 @@ pub(crate) fn methods() -> Vec<Method> {
             check: check_checks,
         ),
         method!(
-            "jobs/status", JobsStatus(Empty) -> JobsStatus,
-            size: Small,
+            "jobs/status", JobsStatus(JobsStatusParams) -> JobsStatus,
+            size: Paged { default: JOBS_STATUS_DEFAULT_LIMIT, max: JOBS_STATUS_MAX_LIMIT },
             classes: [User, Agent], writes: false,
-            doc: "the live jobs with what each waits for, and each machine's free memory, pressure, reservations, island holder and disk classes",
+            doc: "the live jobs with what each waits for (a page of jobs and of waiters at a time: limit, cursor; next and remaining in the answer), and each machine's free memory, pressure, reservations, island holder and disk classes (whole on each page, at most 256 machines)",
         ),
         method!(
             "jobs/why", JobsWhy(super::exec::ById) -> Why,
@@ -2274,6 +2390,8 @@ mod telemetry_tests {
             from,
             to,
             step_ms: 0,
+            limit: None,
+            cursor: None,
         }
     }
 
@@ -2300,6 +2418,165 @@ mod telemetry_tests {
         assert!(check_telemetry_subscribe(&sub("slot", 0)).is_ok());
         assert!(check_telemetry_subscribe(&sub("nope", 5)).is_err());
         assert!(check_telemetry_subscribe(&sub("slot", 3_600_001)).is_err());
+    }
+
+    fn history(points: &[u64], series: usize, markers: &[u64]) -> TelemetryHistory {
+        TelemetryHistory {
+            series: (0..series)
+                .map(|s| TelemetrySeries {
+                    level: "job".into(),
+                    id: format!("j{s}"),
+                    metric: "mem_mib".into(),
+                    points: points
+                        .iter()
+                        .map(|&t| TelemetryPoint {
+                            t,
+                            min: 1.0,
+                            max: 2.0,
+                            mean: 1.5,
+                            last: 2.0,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            markers: markers
+                .iter()
+                .map(|&at_ms| TelemetryMarker {
+                    at_ms,
+                    id: "j0".into(),
+                    kind: "admitted".into(),
+                    detail: String::new(),
+                })
+                .collect(),
+            next: None,
+        }
+    }
+
+    /// Cut WHOLE at each `next` until none is left; the windows, each checked on the way.
+    fn windows(
+        whole: &TelemetryHistory,
+        max_points: usize,
+        budget: usize,
+    ) -> Vec<TelemetryHistory> {
+        let mut out = Vec::new();
+        let mut from = 0u64;
+        loop {
+            let rest = TelemetryHistory {
+                series: whole
+                    .series
+                    .iter()
+                    .map(|s| TelemetrySeries {
+                        points: s.points.iter().filter(|p| p.t >= from).cloned().collect(),
+                        ..s.clone()
+                    })
+                    .collect(),
+                markers: whole
+                    .markers
+                    .iter()
+                    .filter(|m| m.at_ms >= from)
+                    .cloned()
+                    .collect(),
+                next: None,
+            };
+            let (w, next) = rest.cut_window(max_points, budget);
+            assert!(w.series.iter().all(|s| s.points.len() <= max_points));
+            assert!(w.markers.len() <= TELEMETRY_MARKERS_MAX);
+            let first = w.series.iter().flat_map(|s| s.points.first()).count()
+                + w.markers.first().iter().count();
+            assert!(
+                first > 0,
+                "a window is never empty while the history is not"
+            );
+            out.push(w);
+            match next {
+                Some(t) => {
+                    assert!(t > from || from == 0, "the next window starts later");
+                    from = t;
+                }
+                None => return out,
+            }
+        }
+    }
+
+    /// [D] pure: a window that would pass the points a series may hold is cut with the start of the next one, and following
+    /// the starts gives every point and every marker once.
+    #[test]
+    fn a_window_over_the_point_cap_is_cut_with_the_start_of_the_next() {
+        let times: Vec<u64> = (1..=10_000).collect();
+        let whole = history(&times, 2, &[5, 4097, 9000]);
+        let ws = windows(&whole, TELEMETRY_POINTS_MAX, usize::MAX);
+        assert_eq!(
+            ws.len(),
+            3,
+            "10,000 points are three windows of at most 4096"
+        );
+        let (first, next) = whole.clone().cut_window(TELEMETRY_POINTS_MAX, usize::MAX);
+        assert_eq!(first.series[0].points.len(), TELEMETRY_POINTS_MAX);
+        assert_eq!(next, Some(4097), "the first instant left out");
+        assert_eq!(first.markers.len(), 1, "only the marker inside the window");
+        let points: usize = ws.iter().map(|w| w.series[0].points.len()).sum();
+        let markers: usize = ws.iter().map(|w| w.markers.len()).sum();
+        assert_eq!((points, markers), (10_000, 3));
+    }
+
+    /// [D] pure: a history inside every bound is one window and has no next.
+    #[test]
+    fn a_window_inside_the_bounds_has_no_next() {
+        let whole = history(&[1, 2, 3], 2, &[2]);
+        let (w, next) = whole.clone().cut_window(TELEMETRY_POINTS_MAX, usize::MAX);
+        assert_eq!((w, next), (whole, None));
+    }
+
+    /// [D] pure: the byte budget cuts a window too (many series, few points each), and one instant over the budget is a
+    /// window of its own.
+    #[test]
+    fn the_byte_budget_cuts_a_window_and_one_instant_is_never_split() {
+        let whole = history(&(1..=100).collect::<Vec<u64>>(), 50, &[]);
+        let budget = 5_000;
+        let ws = windows(&whole, TELEMETRY_POINTS_MAX, budget);
+        assert!(ws.len() > 10, "{} windows", ws.len());
+        for w in &ws {
+            // the budget counts the points and markers; a series' name is the same in every window
+            let bytes: usize = w
+                .series
+                .iter()
+                .flat_map(|s| s.points.iter())
+                .map(|p| serde_json::to_string(p).unwrap().len())
+                .sum();
+            let instants: std::collections::BTreeSet<u64> = w
+                .series
+                .iter()
+                .flat_map(|s| s.points.iter().map(|p| p.t))
+                .collect();
+            assert!(
+                bytes <= budget || instants.len() == 1,
+                "a window of {} instants holds {bytes} bytes",
+                instants.len()
+            );
+        }
+        let points: usize = ws
+            .iter()
+            .flat_map(|w| w.series.iter())
+            .map(|s| s.points.len())
+            .sum();
+        assert_eq!(points, 5_000);
+        // one instant of 50 series is over a budget of 100 bytes: still a window, never an empty one
+        let (w, next) = whole.cut_window(TELEMETRY_POINTS_MAX, 100);
+        assert_eq!(w.series.iter().map(|s| s.points.len()).sum::<usize>(), 50);
+        assert_eq!(next, Some(2));
+    }
+
+    /// [D] pure: the constants say what the schema says.
+    #[test]
+    fn the_window_bounds_are_the_schemas_caps() {
+        let schema = schemars::schema_for!(TelemetryHistory);
+        let v = serde_json::to_value(&schema).unwrap();
+        assert_eq!(
+            v["properties"]["markers"]["maxItems"],
+            TELEMETRY_MARKERS_MAX
+        );
+        let series = &v["$defs"]["TelemetrySeries"]["properties"]["points"];
+        assert_eq!(series["maxItems"], TELEMETRY_POINTS_MAX);
     }
 
     /// [D] pure (Task 23): the IO limit of `runners/add` and `runners/set` is a percent, 1 to 100, or absent

@@ -183,7 +183,7 @@ impl WorkDb {
             _ => EVENTS_DEFAULT,
         };
         // one row more than the page says whether the log goes on
-        let (mut events, floor) = self
+        let (rows, floor) = self
             .run(move |c| match c {
                 None => Ok((vec![], 0)),
                 Some(c) => {
@@ -193,8 +193,11 @@ impl WorkDb {
                 }
             })
             .await?;
-        let more = events.len() as u64 > limit;
-        events.truncate(limit as usize);
+        // a page ends at `limit` rows or at its byte budget (`data` is any JSON object), and keeps at least one row
+        let runstav::page::Filled {
+            items: events,
+            more,
+        } = runstav::page::fill_json(rows, usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(EventsPage {
             since,
             last: events.last().map_or(since, |e| e.id),
@@ -334,6 +337,48 @@ mod tests {
                 .unwrap();
             eitri::rename_file_async(&next, &path).await.unwrap();
             assert_eq!(w.last_event_id().await.unwrap(), 2);
+        })
+    }
+
+    // a page of events ends at its byte budget: rows with large `data` give a short page with `more`, never a reply over the
+    // budget; reading on from `last` gives every event once
+    #[test]
+    fn a_page_of_large_events_ends_early_with_more() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let big = "x".repeat(300_000);
+            let mut sql = String::from(
+                "create table event (id integer primary key autoincrement, at real, agent text, job text, task text, \
+                 kind text, summary text, data text);",
+            );
+            for i in 1..=5 {
+                sql.push_str(&format!(
+                    "insert into event(id, at, kind, data) values ({i}, {i}, 'note', '{{\"blob\": \"{big}\"}}');"
+                ));
+            }
+            let path = db(dir.path(), &sql);
+            let w = WorkDb::spawn(path).unwrap();
+            let mut seen = Vec::new();
+            let mut since = 0;
+            let mut pages = 0;
+            loop {
+                let page = w.events_since(Some(since), Some(1000)).await.unwrap();
+                let bytes = serde_json::to_string(&page.events).unwrap().len();
+                assert!(
+                    page.events.len() == 1 || bytes <= runstav::line::REPLY_BUDGET,
+                    "a page of {} events holds {bytes} bytes",
+                    page.events.len()
+                );
+                seen.extend(page.events.iter().map(|e| e.id));
+                since = page.last;
+                pages += 1;
+                if !page.more {
+                    break;
+                }
+                assert!(!page.events.is_empty(), "a page with more is not empty");
+            }
+            assert_eq!(seen, [1, 2, 3, 4, 5]);
+            assert!(pages >= 3, "{pages} pages: 300 KB rows do not fit in one");
         })
     }
 

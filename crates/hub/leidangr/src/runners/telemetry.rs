@@ -181,6 +181,7 @@ pub fn history_of(r: Ranged) -> TelemetryHistory {
             })
             .collect(),
         markers: r.markers.into_iter().map(marker_of).collect(),
+        next: None,
     }
 }
 

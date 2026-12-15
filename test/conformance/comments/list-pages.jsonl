@@ -1,0 +1,20 @@
+{"scenario": "comments/list-pages", "requires": ["v1"], "doc": "comments/list is a page: `limit` (default 50, at most 200) and `cursor`, oldest thread first, and the answer has `next` and `remaining` where threads follow. Three threads on a spec with a limit of two are a page of two (with `next` and `remaining` 1) and a page of one; a cursor sent for another record, or one this hub did not give, is invalid-params at `cursor`."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/docs/specs && cd $ROOT/work && git init -q && printf '# S\\n\\nFirst paragraph here.\\n\\nSecond paragraph here.\\n\\nThird paragraph here.\\n' > docs/specs/s.md && printf '# T\\n\\nOther paragraph here.\\n' > docs/specs/t.md && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "records/import", "params": {"root": "$ROOT/work", "only": "specs"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"files": {"$contains": [{"kind": "specs", "entity": "$capture:spec"}]}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "comments/add", "params": {"record": "$spec", "anchor": {"quote": "First paragraph here."}, "text": "c1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"comment": "$capture:c1"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "comments/add", "params": {"record": "$spec", "anchor": {"quote": "Second paragraph here."}, "text": "c2"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"comment": "$capture:c2"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "comments/add", "params": {"record": "$spec", "anchor": {"quote": "Third paragraph here."}, "text": "c3"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"comment": "$capture:c3"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "comments/list", "params": {"record": "$spec", "limit": 2}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"threads": [{"root": {"id": "$c1", "text": "c1"}}, {"root": {"id": "$c2", "text": "c2"}}], "next": "$capture:n1", "remaining": 1}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "comments/list", "params": {"record": "$spec", "limit": 2, "cursor": "$n1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"threads": [{"root": {"id": "$c3", "text": "c3"}}], "next": "$absent", "remaining": "$absent"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "comments/list", "params": {"record": "$spec", "cursor": "7b7d"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "error": {"code": "invalid-params", "path": "cursor"}}, "within_ms": 10000}

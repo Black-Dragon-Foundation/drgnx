@@ -1,0 +1,7 @@
+{"scenario": "runners/telemetry-range-pages", "requires": ["v1"], "doc": "runners/telemetry/range is paged by time window: `limit` (points a series holds at most, default 1024, at most 4096) and `cursor` (the start of the next window), and the answer says `next` when a window was cut. The params are read before the runner is looked up: a cursor that this hub did not give is invalid-params at `cursor`, a limit over the most is cut, and a runner that is not there is invalid-params with no path (not at `limit`). (The cut itself is the unit tests of `TelemetryHistory::cut_window`: the conformance hub has no runner with a history.)"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "runners/telemetry/range", "params": {"runner": "desktop", "level": "job", "from": 1, "to": 2, "cursor": "7b7d"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params", "path": "cursor"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "runners/telemetry/range", "params": {"runner": "desktop", "level": "job", "from": 1, "to": 2, "limit": 100000}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params", "path": "$absent"}}, "within_ms": 10000}

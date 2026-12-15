@@ -275,6 +275,126 @@ pub fn page_seq<T: Serialize, K: PartialEq + Serialize + serde::de::DeserializeO
     Ok((f.items, PageInfo { next, remaining }))
 }
 
+/// One page of ROWS that no key names (a list a handler computes in a fixed order: blame spans, the hunks of a diff, the
+/// rows of a query): the page starts after the row whose index the cursor holds.  `remaining` counts the rows after the
+/// page.  A cursor past the end of the list is invalid-params at `cursor`.
+pub fn page_offset<T: Serialize>(
+    rows: Vec<T>,
+    page: &Page,
+    scope: &str,
+) -> Result<(Vec<T>, PageInfo), Error> {
+    let start = match after_key::<usize>(page)? {
+        Some(i) if i < rows.len() => i + 1,
+        Some(_) => return Err(cursor_gone()),
+        None => 0,
+    };
+    let total = rows.len();
+    let f = fill_json(rows.into_iter().skip(start), page.limit);
+    let end = start + f.items.len();
+    let next = f.more.then(|| cursor_after(&Value::from(end - 1), scope));
+    let remaining = f.more.then(|| (total - end) as u64);
+    Ok((f.items, PageInfo { next, remaining }))
+}
+
+/// ROWS grouped into runs of equal keys: `[(a, 1), (a, 2), (b, 3), (a, 4)]` is `[(a, [1, 2]), (b, [3]), (a, [4])]`.  A
+/// page of rows that belong to files (the hunks of a diff) is made into one entry per file again with it; a file that
+/// goes over two pages is in both.
+pub fn group_runs<K: PartialEq, T>(rows: impl IntoIterator<Item = (K, T)>) -> Vec<(K, Vec<T>)> {
+    let mut out: Vec<(K, Vec<T>)> = Vec::new();
+    for (k, t) in rows {
+        match out.last_mut() {
+            Some((last, run)) if *last == k => run.push(t),
+            _ => out.push((k, vec![t])),
+        }
+    }
+    out
+}
+
+/// The pager of an answer with several lists (a graph entity's links, notes and history): one `limit` for each list and
+/// one cursor for the answer.  The cursor holds, for each list that has more rows, the key of the last row taken; a list
+/// that is not in the cursor ended on an earlier page and gives nothing.  Each list gets an equal share of the page's
+/// byte budget.
+pub struct Multi {
+    limit: usize,
+    budget: usize,
+    after: Option<serde_json::Map<String, Value>>,
+    next: serde_json::Map<String, Value>,
+    remaining: u64,
+}
+
+impl Multi {
+    /// The pager for PAGE over LISTS lists; a cursor that is not an object of list keys is invalid-params at `cursor`.
+    pub fn new(page: &Page, lists: usize) -> Result<Self, Error> {
+        let after = match &page.after {
+            None => None,
+            Some(Value::Object(o)) => Some(o.clone()),
+            Some(_) => return Err(bad_cursor("not a cursor of this hub")),
+        };
+        Ok(Self {
+            limit: page.limit,
+            budget: REPLY_BUDGET / 2 / lists.max(1),
+            after,
+            next: serde_json::Map::new(),
+            remaining: 0,
+        })
+    }
+
+    /// The rows of the list NAME that this page takes.  KEY names a row (its index and the row): it must be unique in
+    /// the list.  A key that is not in the list any more is invalid-params at `cursor`.
+    pub fn take<T: Serialize>(
+        &mut self,
+        name: &str,
+        rows: Vec<T>,
+        key: impl Fn(usize, &T) -> Value,
+    ) -> Result<Vec<T>, Error> {
+        let start = match &self.after {
+            None => 0,
+            // a list that is not in the cursor ended on an earlier page
+            Some(o) => match o.get(name) {
+                None => return Ok(Vec::new()),
+                Some(k) => rows
+                    .iter()
+                    .enumerate()
+                    .position(|(i, r)| key(i, r) == *k)
+                    .map(|i| i + 1)
+                    .ok_or_else(cursor_gone)?,
+            },
+        };
+        let total = rows.len();
+        let f = fill(rows.into_iter().skip(start), self.limit, self.budget, |r| {
+            serde_json::to_string(r).map_or(0, |s| s.len())
+        });
+        if f.more {
+            let end = start + f.items.len();
+            if let Some(last) = f.items.last() {
+                self.next.insert(name.to_owned(), key(end - 1, last));
+            }
+            self.remaining += (total - end) as u64;
+        }
+        Ok(f.items)
+    }
+
+    /// [`Multi::take`] for a list whose rows are named by their index.
+    pub fn take_indexed<T: Serialize>(
+        &mut self,
+        name: &str,
+        rows: Vec<T>,
+    ) -> Result<Vec<T>, Error> {
+        self.take(name, rows, |i, _| Value::from(i))
+    }
+
+    /// The answer's `next` and `remaining`, for SCOPE (see [`Page::resolve`]).
+    pub fn finish(self, scope: &str) -> PageInfo {
+        if self.next.is_empty() {
+            return PageInfo::default();
+        }
+        PageInfo {
+            next: Some(cursor_after(&Value::Object(self.next), scope)),
+            remaining: Some(self.remaining),
+        }
+    }
+}
+
 /// [`fill`] with the reply budget and the rows' JSON size.
 pub fn fill_json<T: Serialize>(rows: impl IntoIterator<Item = T>, limit: usize) -> Filled<T> {
     fill(rows, limit, REPLY_BUDGET / 2, |r| {
@@ -421,6 +541,109 @@ mod tests {
             }
         }
         assert_eq!(seen, rows);
+    }
+
+    #[test]
+    fn page_offset_follows_next_to_every_row_once_and_counts_what_remains() {
+        let rows: Vec<String> = (0..11).map(|i| format!("r{i}")).collect();
+        let mut seen = Vec::new();
+        let mut cursor: Option<Cursor> = None;
+        let mut pages = 0;
+        loop {
+            let page = Page::resolve(Some(4), cursor.as_ref(), 4, 10, "s").unwrap();
+            let (items, info) = page_offset(rows.clone(), &page, "s").unwrap();
+            assert!(items.len() <= 4, "a page holds at most its limit");
+            seen.extend(items);
+            pages += 1;
+            assert_eq!(
+                info.remaining,
+                info.next.as_ref().map(|_| (rows.len() - seen.len()) as u64)
+            );
+            match info.next {
+                Some(c) => cursor = Some(c),
+                None => break,
+            }
+        }
+        assert_eq!((seen, pages), (rows.clone(), 3));
+        // a cursor past the end of a shorter list is refused, not an empty page
+        let page =
+            Page::resolve(Some(4), Some(&cursor_after(&json!(40), "s")), 4, 10, "s").unwrap();
+        let e = page_offset(rows, &page, "s").unwrap_err();
+        assert_eq!(e.path.as_deref(), Some("cursor"));
+    }
+
+    /// Follow `next` through three lists of 5, 0 and 9 rows with a limit of 4: every row of every list comes once, a
+    /// list that ended is not asked for again, and `remaining` is the exact count of all rows left.
+    #[test]
+    fn multi_pages_every_list_with_one_cursor_and_an_exact_remaining() {
+        let lists: [Vec<String>; 3] = [
+            (0..5).map(|i| format!("a{i}")).collect(),
+            Vec::new(),
+            (0..9).map(|i| format!("c{i}")).collect(),
+        ];
+        let names = ["a", "b", "c"];
+        let mut seen: [Vec<String>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut cursor: Option<Cursor> = None;
+        let mut pages = 0;
+        loop {
+            let page = Page::resolve(Some(4), cursor.as_ref(), 4, 10, "m").unwrap();
+            let mut m = Multi::new(&page, 3).unwrap();
+            for (i, name) in names.iter().enumerate() {
+                let got = m.take(name, lists[i].clone(), |_, r| json!(r)).unwrap();
+                assert!(got.len() <= 4);
+                seen[i].extend(got);
+            }
+            let info = m.finish("m");
+            pages += 1;
+            let left: usize = (0..3).map(|i| lists[i].len() - seen[i].len()).sum();
+            assert_eq!(info.remaining, info.next.as_ref().map(|_| left as u64));
+            assert_eq!(info.next.is_some(), left > 0);
+            match info.next {
+                Some(c) => cursor = Some(c),
+                None => break,
+            }
+        }
+        assert_eq!(
+            (&seen[0], &seen[1], &seen[2]),
+            (&lists[0], &lists[1], &lists[2])
+        );
+        assert_eq!(
+            pages, 3,
+            "the longest list (9 rows, 4 a page) sets the pages"
+        );
+    }
+
+    #[test]
+    fn multi_refuses_a_cursor_that_is_not_its_own_and_a_row_that_is_gone() {
+        let rows: Vec<String> = (0..6).map(|i| format!("r{i}")).collect();
+        let first = Page::resolve(Some(2), None, 2, 10, "m").unwrap();
+        let mut m = Multi::new(&first, 1).unwrap();
+        let got = m.take("a", rows.clone(), |_, r| json!(r)).unwrap();
+        assert_eq!(got, ["r0", "r1"]);
+        let info = m.finish("m");
+        let next = info.next.expect("more follow");
+        // the list lost its row r1: the cursor's row is gone
+        let page = Page::resolve(Some(2), Some(&next), 2, 10, "m").unwrap();
+        let mut m = Multi::new(&page, 1).unwrap();
+        let shorter: Vec<String> = rows.iter().filter(|r| *r != "r1").cloned().collect();
+        let e = m.take("a", shorter, |_, r| json!(r)).unwrap_err();
+        assert_eq!(e.path.as_deref(), Some("cursor"));
+        // a cursor whose key is not an object of list keys (a plain row key) is not a Multi cursor
+        let plain = cursor_after(&json!(3), "m");
+        let page = Page::resolve(Some(2), Some(&plain), 2, 10, "m").unwrap();
+        let e = Multi::new(&page, 1).err().expect("refused");
+        assert_eq!(e.path.as_deref(), Some("cursor"));
+    }
+
+    #[test]
+    fn rows_of_one_key_that_are_next_to_each_other_are_one_group() {
+        let g = group_runs([("a", 1), ("a", 2), ("b", 3), ("a", 4)]);
+        assert_eq!(
+            g,
+            vec![("a", vec![1, 2]), ("b", vec![3]), ("a", vec![4])],
+            "a key that comes again after another is a new group"
+        );
+        assert!(group_runs(Vec::<(&str, u8)>::new()).is_empty());
     }
 
     #[test]
