@@ -651,7 +651,8 @@ pub enum Frame {
         r: JobRef,
         result: serde_json::Value,
     },
-    /// hub → runner: stop the attempt.
+    /// hub → runner: stop the attempt. For a job with no attempt here (the runner refused its offer for room) it
+    /// withdraws the refusal: the job was stopped, ended or placed elsewhere, and the runner's wait row for it goes.
     Cancel {
         r: JobRef,
     },

@@ -629,6 +629,8 @@ fn artifact(
     if let Some((min, max)) = int_pair(&canon, "mem") {
         spec.mem_mib = Range { min, max };
     }
+    // sized in cores as a stage's job is (the blank spec has one core: proof run ipf8)
+    spec.cores = cores_range(int_pair(&canon, "cores").map(|(a, b)| (a as u32, b as u32)));
     if let Some(g) = canon.get("disk-gib").and_then(|c| match c {
         Canon::Int(n) => u32::try_from(*n).ok(),
         _ => None,
@@ -1103,6 +1105,16 @@ pub fn exit_code(v: Verdict) -> i32 {
     }
 }
 
+/// The cores a job asks for: the default range is 1 up to the cores the machine can give, so the grant's `cores` and
+/// `{jobs}` follow the machine (job-sizing design §5.3); a pack that names a range keeps it. A stage's job and the job that
+/// builds an artifact are sized by this one function (proof run ipf8: an artifact's build had the blank spec's one core).
+fn cores_range(pack: Option<(u32, u32)>) -> Range<u32> {
+    match pack {
+        Some((min, max)) => Range { min, max },
+        None => Range { min: 1, max: 1024 },
+    }
+}
+
 /// A pack's job as the scheduler runs it: JOB's fields over SPEC (the starter's request keeps its own limits).
 pub fn apply(job: &PackJob, spec: &mut JobSpec) {
     spec.name = job.stage.clone();
@@ -1120,12 +1132,7 @@ pub fn apply(job: &PackJob, spec: &mut JobSpec) {
     if let Some((min, max)) = job.mem_mib {
         spec.mem_mib = Range { min, max };
     }
-    // the default range is 1 up to the cores the machine can give: the grant's `cores` and `{jobs}` follow the machine
-    // (job-sizing design §5.3); a pack that names a range keeps it
-    spec.cores = match job.cores {
-        Some((min, max)) => Range { min, max },
-        None => Range { min: 1, max: 1024 },
-    };
+    spec.cores = cores_range(job.cores);
     if let Some(t) = job.timeout_s {
         spec.timeout_s = t;
     }
@@ -1792,6 +1799,36 @@ run = ["true"]
                 .as_ref()
                 .expect("a build spec");
             assert!(build.features.is_empty(), "{:?}", build.features);
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (proof run ipf8: `conformance-bin` ran a whole cargo build in a container of one core on a 24-core machine,
+    /// 22 minutes and more): the job that builds an artifact is sized as a stage's job is: the range 1 up to what the machine
+    /// gives when the pack names none, and the pack's own `cores` range when it names one.
+    #[test]
+    fn an_artifacts_build_is_sized_in_cores_as_a_stage_is() {
+        saman::entry(|b| {
+            let p = plan(b, &["unit"]);
+            let build = p[0].job.artifacts[0].build.as_ref().expect("a build spec");
+            let stage = cores_range(p[0].job.cores);
+            assert_eq!(
+                (build.cores.min, build.cores.max),
+                (stage.min, stage.max),
+                "an artifact with no `cores` has the range of a stage with none"
+            );
+            assert!(build.cores.max > 1, "{:?}", build.cores);
+            let text = pack_text(D).replace(
+                "caches = [\"ccache\"]\ninputs = [\"src/**\"]",
+                "caches = [\"ccache\"]\ncores = [4, 8]\ninputs = [\"src/**\"]",
+            );
+            assert!(text.contains("cores = [4, 8]"), "the fixture changed");
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            let p = plan_with(b, &f, Role::Author, false, "stamp-a", &["unit"]).unwrap();
+            let build = p[0].job.artifacts[0].build.as_ref().expect("a build spec");
+            assert_eq!((build.cores.min, build.cores.max), (4, 8));
         })
         .unwrap();
     }
@@ -2728,7 +2765,7 @@ run = ["true"]
                                     .or_default()
                                     .push(build.key.clone());
                                 let steps = format!("{:?}", build.steps);
-                                for want in ["cargo build", "--workspace", "-p brokkr", "plugin-fixtures"]
+                                for want in ["cargo build", "--workspace", "--test host", "plugin-fixtures"]
                                 {
                                     if !steps.contains(want) {
                                         faults.push(format!(

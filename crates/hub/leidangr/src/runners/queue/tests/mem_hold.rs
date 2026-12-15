@@ -387,3 +387,70 @@ fn a_pressure_refusal_holds_the_job_off_the_runner_until_a_ready_reads_it_under_
     })
     .unwrap();
 }
+
+/// What r1's last room says it refused (the hub's view of the runner's wait rows), by job.
+fn waits_of(q: &Queue, runner: &str) -> Vec<String> {
+    let runner = runner.to_string();
+    q.core(move |st| {
+        st.runners
+            .get(&runner)
+            .and_then(|r| r.room.as_ref())
+            .map(|room| room.waits.iter().map(|w| w.job.clone()).collect())
+            .unwrap_or_default()
+    })
+}
+
+// [D] pure (the one-owner rule: a wait row must not outlive its job; proof run ipf8b): a job that a runner refused for room
+// is stopped by the user, so the runner's wait row for it goes with the hub's word: the hub sends the runner a `cancel` of
+// the job (no attempt of it is there) and takes the row out of its own view of the room
+#[test]
+fn a_stopped_job_leaves_no_wait_row_on_the_runner_that_refused_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            no_room_refused(&q);
+            assert_eq!(waits_of(&q, "r1"), ["x1"], "the runner says it refused x1");
+            q.stop_on_owner("x1", "the user", 106).unwrap();
+            q.tick(106);
+            assert!(
+                waits_of(&q, "r1").is_empty(),
+                "the stopped job's wait row is gone: {:?}",
+                waits_of(&q, "r1")
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: the same when the user moves the job to another runner: the first runner's row for it goes, and the job is
+// offered to the other
+#[test]
+fn a_moved_job_leaves_no_wait_row_on_the_runner_that_refused_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            no_room_refused(&q);
+            assert_eq!(waits_of(&q, "r1"), ["x1"], "the runner says it refused x1");
+            add(&q, "r2", 600);
+            hello(&q, "r2", true, 105);
+            ready(&q, "r2", 30_000, &[], &[], 105);
+            q.move_job_on_owner("x1", Machine::Runner("r2".into()), "the user")
+                .unwrap();
+            q.tick(106);
+            assert!(
+                waits_of(&q, "r1").is_empty(),
+                "the moved job's wait row is gone: {:?}",
+                waits_of(&q, "r1")
+            );
+        })
+    })
+    .unwrap();
+}

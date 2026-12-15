@@ -655,12 +655,20 @@ impl RoomOut {
         self.last.clone()
     }
 
-    /// JOB is admitted: it is no refused job any more.
-    pub fn admitted(&mut self, job: &str) {
+    /// JOB is admitted, or the hub withdrew it: it is no refused job any more. Whether a wait row went (the next read then
+    /// says a room).
+    pub fn admitted(&mut self, job: &str) -> bool {
         let before = (self.last.waits.len(), self.last.disk_waits.len());
         self.last.waits.retain(|w| w.job != job);
         self.last.disk_waits.retain(|w| w.job != job);
-        self.dirty |= (self.last.waits.len(), self.last.disk_waits.len()) != before;
+        let went = (self.last.waits.len(), self.last.disk_waits.len()) != before;
+        self.dirty |= went;
+        went
+    }
+
+    /// Whether a job refused for room still waits: no room has said that its need now fits.
+    pub fn room_waiting(&self) -> bool {
+        !self.last.waits.is_empty()
     }
 
     /// Whether a job refused for disk still waits: no room has said that its disk covers its need.

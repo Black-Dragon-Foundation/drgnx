@@ -1938,6 +1938,11 @@ impl<W: Write + 'static> Serve<W> {
     /// to cancel.
     fn cancel(&mut self, r: &JobRef) -> Next {
         let Some(l) = self.find(r) else {
+            // no attempt here: the hub withdraws a job this runner refused (it was stopped, ended or placed elsewhere), so
+            // its wait row goes with the hub's word, and the room that says so is read at once; the wait's timer ends
+            if self.room.admitted(&r.job) {
+                self.ready_due = true;
+            }
             return Next::Go;
         };
         if l.ended() {
@@ -2291,8 +2296,9 @@ impl<W: Write + 'static> Serve<W> {
         // timer: no kernel event says that the measured use of a started attempt changed (`memory.current` does not
         // notify); an admission or a refusal for room asks for the read at once (`ready_due`), a PSI trigger replaces the
         // interval in batch 8
-        let timer_due = self.ready_wake() != wait::ReadyWake::Event
-            && !self.started().is_empty()
+        // (and a job refused for room: memory freed outside drgnx says nothing, see `next_wait`)
+        let timer_due = (self.room.room_waiting()
+            || (self.ready_wake() != wait::ReadyWake::Event && !self.started().is_empty()))
             && self.last_ready.elapsed() >= READY_EVERY;
         if self.ready_due || timer_due {
             return self.ready(b);

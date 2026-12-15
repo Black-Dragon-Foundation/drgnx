@@ -59,6 +59,11 @@ impl Out {
         self.core.refused_disk(job, need_mib, disk)
     }
 
+    /// A job waits for room: the machine has a reason to be read again, as memory freed outside drgnx says nothing.
+    pub(super) fn room_waiting(&self) -> bool {
+        self.core.room_waiting()
+    }
+
     /// A job waits for disk: the disk check has a reason to read the free space again.
     pub(super) fn disk_waiting(&self) -> bool {
         self.core.disk_waiting()
@@ -70,9 +75,9 @@ impl Out {
         self.core.refused(job, need_mib, free_mib)
     }
 
-    /// JOB is admitted: it is no refused job any more.
-    pub(super) fn admitted(&mut self, job: &str) {
-        self.core.admitted(job);
+    /// JOB is admitted, or the hub withdrew it: it is no refused job any more. Whether a wait row went.
+    pub(super) fn admitted(&mut self, job: &str) -> bool {
+        self.core.admitted(job)
     }
 }
 

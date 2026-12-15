@@ -1365,6 +1365,14 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   `Unreadable`, it never stays `Measuring`). No clock reads sizes.
 - **The free-space check has a timer only while something waits for disk.** It exists for writers outside drgnx, which send
   no event; a runner with no refused offer waiting has no disk timer (`Serve::disk_check_due`).
+- **The machine read has a timer while a job refused for room waits, even with a pressure trigger.** A process outside
+  drgnx's jobs that frees memory sends no event (the trigger fires when pressure rises, never when it falls), so the
+  `room` that lets the hub offer the job again would never be sent (proof run ipf8b: a job waited hours for memory that was
+  free). `next_wait` and `tick` read `ready` every `READY_EVERY` while `RoomOut::room_waiting` (a wait row in the last
+  room); a runner with no refused job has no such timer. A wait row ends with its job: the hub sends `cancel` of a job
+  that no longer waits for that runner (stopped, ended, running elsewhere, moved), though no attempt of it is there; the
+  runner drops the row, reads at once and says the room. A job that ends on the runner asks for that read too, and the
+  read drops each wait whose need now fits.
 - **The `disk` report is the whole item set.** The hub replaces its list by it; the runner keeps no list of what it
   reported, so no row can outlive the runner's own.
 - **The quota is enforced by events only.** `why_due` also gives `Quota` when what drgnx keeps is over the owner's quota (a

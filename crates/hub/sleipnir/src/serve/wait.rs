@@ -87,6 +87,12 @@ impl<W: std::io::Write + 'static> Serve<W> {
         {
             wait = wait.min(left(every, self.disk.last_pass));
         }
+        // timer: peer-may-vanish: a process outside drgnx's jobs frees memory with no event (a pressure trigger fires when
+        // pressure rises, never when it falls), and only a job refused for room has a reason to look; with none waiting
+        // there is no timer, and the read that finds the room grown ends the wait (proof run ipf8b)
+        if self.room.room_waiting() {
+            wait = wait.min(left(READY_EVERY, self.last_ready));
+        }
         // the measured use of a started attempt: a timer only where no pressure trigger exists
         if !self.started().is_empty() && !self.platform.pressure_trigger() {
             wait = wait.min(left(READY_EVERY, self.last_ready));

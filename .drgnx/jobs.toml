@@ -109,6 +109,11 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 # start beside the hub), and the plugin fixtures that brokkr's tests build (`target/plugin-fixtures`, which the `hooks/*` rows
 # install). The key is the whole tree, so the artifact is made again for each tree and never for a tree it has. The shards
 # use it read-only and build nothing.
+# An artifact builds in a folder of its own, which no stage's pooled folder (`outputs-share`) can seed, so it cannot start
+# from `build`'s output. It runs the same cargo command as `build` (every target, the same `--features`) in the same
+# environment: the unit hashes and the compiler's arguments are the same, so each crate is a hit of the compiler cache that
+# `build` filled, not a compile (proof run ipf7: `--bins` alone compiled 675 crates cold in 14 minutes). The `host` test
+# names the feature it requires (`brokkr/test-support`), as cargo refuses a named target without it.
 [[artifact]]
 name = "conformance-bin"
 kind = "command"
@@ -122,8 +127,8 @@ steps = [["sh", "-c", '''
 set -eu
 sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml"
 export CARGO_HOME="$0" CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$1/target"
-cargo build --locked --workspace --bins --features ratatoskr/test-hooks,ferja/test-hooks
-cargo test --locked -p brokkr --test host every_fixture_that_needs_only_the_provided_interfaces_loads
+cargo build --locked --workspace --all-targets --features ratatoskr/test-hooks,ferja/test-hooks
+cargo test --locked --workspace --features ratatoskr/test-hooks,ferja/test-hooks,brokkr/test-support --test host every_fixture_that_needs_only_the_provided_interfaces_loads
 mkdir -p "$1/bin"
 for f in "$1"/target/debug/*; do
   if [ -f "$f" ] && [ -x "$f" ]; then cp "$f" "$1/bin/"; fi
