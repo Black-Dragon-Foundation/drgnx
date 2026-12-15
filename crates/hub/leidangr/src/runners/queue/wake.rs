@@ -255,7 +255,10 @@ impl Queue {
                     out.push((Deadline::HealthCheck, r.next_check));
                 }
                 Some(c) => {
-                    out.push((Deadline::CheckWait, c.started + health::CHECK_WAIT_S));
+                    // a check parked for the runner's own state has no time limit ([`health::Facts::parked`])
+                    if !c.facts.parked() {
+                        out.push((Deadline::CheckWait, c.started + health::CHECK_WAIT_S));
+                    }
                     let on_battery = r.ready.as_ref().map(|n| n.on_battery);
                     if !jobs_off && c.may_offer(on_battery, u64::MAX) {
                         out.push((Deadline::CanaryGap, c.last_offer + 2));

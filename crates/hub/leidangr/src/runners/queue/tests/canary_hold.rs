@@ -226,9 +226,10 @@ fn a_canary_turned_down_on_battery_gives_the_check_its_reason() {
                 (c.facts.turned_down.clone(), health::judge(&c.facts))
             });
             assert_eq!(said.0.as_deref(), Some("on battery"));
-            // the runner's own answer (turned down) is a failure with its reason, whatever else did not answer yet
-            let health::Judged::Fail(text) = said.1 else {
-                panic!("a canary turned down is a failure: {:?}", said.1);
+            // the runner's own answer (turned down) is no fact of its health, and says its reason, whatever else did not
+            // answer yet
+            let health::Judged::Unknown(text) = said.1 else {
+                panic!("a canary turned down is no failure: {:?}", said.1);
             };
             assert!(text.contains("turned down: on battery"), "{text}");
             assert!(!text.contains("didn't finish"), "{text}");

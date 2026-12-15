@@ -5800,7 +5800,11 @@ or after 120 s (`CHECK_WAIT_S`) with what it has. `judge` answers `Judged`: `Pas
 that answered and failed is a `Fail`. A part that gave **no answer** is `Unknown`: a probe that did not come, a tool
 the runner killed at its bound (`sleipnir::proto::Missing::late`: a `podman info` that took longer than 30 s, the
 caps check), no disk reading (`Facts::disk_free_gb` is none when the probe had no facts, never 0 GB), a canary that did
-not finish, a clock not read. A `Fail` beats an `Unknown` (the check names only what failed). A pass clears the strikes
+not finish, a clock not read, a canary the runner turned down for its own state (`Facts::turned_down`: on battery; the
+canary never ran, so it tells nothing of the runner's health, and a battery is never a fault: proof run ipf5 benched `local` for it). A
+check whose probe answered and whose canary was turned down is parked (`Facts::parked`): it has no time limit and ends by the runner's `ready` that says another battery (the canary is offered again), by a lost link or by a pass. A `Fail` beats an `Unknown` (the check names only what failed). Every bench
+has one writer (`Queue::bench`: the typed reason in `RunnerState::Benched` and one WARN line, `runners: NAME is benched: REASON`); its exits are a passing check
+and `runner unbench`. A pass clears the strikes
 and returns a benched runner to rotation; a failure of a proven runner is a strike (`health check: …`). An `Unknown`
 is no strike, no bench and no new health. `Strikes::unknown` counts the checks in a row that could not tell: at the
 third (`UNKNOWN_LIMIT`) a proven runner is `RunnerState::Unanswered {since, why}` (the runner list says "health not

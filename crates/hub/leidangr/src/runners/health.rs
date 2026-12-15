@@ -292,6 +292,13 @@ impl Facts {
     pub fn complete(&self) -> bool {
         self.probed && self.canary.is_some() && self.skew.is_some()
     }
+
+    /// The probe answered and the runner turned the canary down for its own state (on battery): the check waits for
+    /// that state to change (an event: the runner offers its canary again when its battery does), with no time limit,
+    /// and it is no verdict on the runner's health. A lost link ends it, as it ends any check.
+    pub fn parked(&self) -> bool {
+        self.probed && self.canary.is_none() && self.turned_down.is_some()
+    }
 }
 
 /// The check's verdict on F: a pass; every part that answered and failed, in words (`; ` between them); or, when no part
@@ -324,10 +331,11 @@ pub fn judge(f: &Facts) -> Judged {
         }
     }
     match &f.canary {
-        // the runner answered that it turned the canary down (so it never ran): that is its answer, with a reason; a
-        // canary with no word at all is no fact
+        // the runner answered that it turned the canary down for its own state (on battery): the canary never ran, so it
+        // tells nothing of the runner's health. That is no failure and never a bench (proof run ipf5), and it names its
+        // reason; a canary with no word at all is no fact too
         None => match &f.turned_down {
-            Some(why) => failed.push(format!("the canary `true` was turned down: {why}")),
+            Some(why) => unknown.push(format!("the canary `true` was turned down: {why}")),
             None => unknown.push("the canary `true` didn't finish".into()),
         },
         Some(Verdict::Pass) => {}
@@ -558,7 +566,7 @@ mod tests {
         );
     }
 
-    // [D] pure: a canary the runner turned down never ran: the check says why, never "didn't finish"
+    // [D] pure: a canary the runner turned down never ran: the check says why, never "didn't finish", and it is no failure
     #[test]
     fn a_canary_turned_down_says_why_and_not_that_it_did_not_finish() {
         let turned = Facts {
@@ -569,9 +577,9 @@ mod tests {
                 within_ms: 0,
             })
         };
-        let Judged::Fail(said) = judge(&turned) else {
+        let Judged::Unknown(said) = judge(&turned) else {
             panic!(
-                "a canary turned down is the runner's answer: {:?}",
+                "a canary turned down is no fact of its health: {:?}",
                 judge(&turned)
             );
         };

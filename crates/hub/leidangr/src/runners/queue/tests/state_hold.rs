@@ -111,10 +111,14 @@ fn a_canary_turned_down_on_battery_never_benches_the_runner() {
             add(&q, "r1", 600);
             hello(&q, "r1", true, 100);
             ready_battery(&q, "r1", true, 100);
-            probe_answered(&q, "r1", 100);
             let mut now = 100;
-            for _ in 0..2 {
+            for round in 0..2 {
                 q.check_now_on_owner("r1");
+                q.tick(now);
+                if round == 0 {
+                    // the check began with this tick: its probe is answered
+                    probe_answered(&q, "r1", now);
+                }
                 offers(&q, now, now + health::CHECK_WAIT_S + 4, true);
                 now += health::CHECK_WAIT_S + 6;
                 let state = q.runner_on_owner("r1").unwrap().state.text();

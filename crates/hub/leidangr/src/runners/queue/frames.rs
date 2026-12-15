@@ -36,7 +36,9 @@ impl Queue {
         };
         c.facts.skew = r.skew;
         let offer = !jobs_off && c.may_offer(on_battery, now);
-        let done = c.facts.complete() || now >= c.started + health::CHECK_WAIT_S;
+        // a check parked for the runner's own state has no time limit: its event ends it ([`Facts::parked`])
+        let done =
+            c.facts.complete() || (!c.facts.parked() && now >= c.started + health::CHECK_WAIT_S);
         if offer && !done {
             let id = canary_id(name, now);
             c.canary = Some(id.clone());
@@ -184,7 +186,7 @@ impl Queue {
                 }
                 let reason = format!("{}: {why}", health::CHECK);
                 if r.strikes.strike(now, &reason) {
-                    r.state = RunnerState::Benched(reason);
+                    Self::bench(r, name, reason);
                 }
             }
         }
@@ -293,9 +295,16 @@ impl Queue {
             r.next_check = now.max(1);
         }
         if r.strikes.record(now, v, &ctx) {
-            r.state = RunnerState::Benched(v.to_string());
-            tracing::warn!("runners: {runner} is benched: {v}");
+            Self::bench(r, runner, v.to_string());
         }
+    }
+
+    /// Runner NAME benched for REASON: the one writer of a new bench (a job's strike and a failed health check both
+    /// come here), so every bench has its typed reason in the state and one WARN line in the log. Its exits are a passing
+    /// health check and the user's `runner unbench`.
+    fn bench(r: &mut Remote, name: &str, reason: String) {
+        tracing::warn!("runners: {name} is benched: {reason}");
+        r.state = RunnerState::Benched(reason);
     }
 
     /// The link event EV of [`Msg::Link`] over ST at NOW: what it ended is the outcomes.
