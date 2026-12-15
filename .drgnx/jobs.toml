@@ -205,12 +205,13 @@ split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 # every pass builds the whole workspace here: the units it did not use are removed from the folder (the cargo preset)
 prune = true
-run = [
-  "bash", "-c",
-  'cargo build --locked --workspace --lib --bins -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks',
-]
+# One cargo step builds every target (the libraries and binaries too): a second step of other targets built about 200 crates
+# a second time, as resolver 2 gives the dependencies of a build with dev-dependencies other features than those of a build
+# without. The stages below start from this folder (`outputs-share`) and find all of it built.
+run = ["cargo", "build", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--features", "ratatoskr/test-hooks,ferja/test-hooks"]
 parser = "exit"
 caches = ["sccache"]
+outputs-share = "compiled"
 # `jobs history build` (proof 10e, one cold run: 11141 MiB) times the `cap-margin` 1.2, rounded up
 mem = [2048, 13370]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
@@ -277,6 +278,7 @@ progress = "nextest"
 select = "args:--filterset={?expr:{expr}:?}{?class:binary_id(={class}) & :?}{?test:test(={test}):?}"
 class = "io-heavy"
 caches = ["sccache"]
+outputs-share = "compiled"
 # `jobs history nextest` (proof 10e, one cold run: 11335 MiB) times the `cap-margin` 1.2, rounded up
 mem = [2048, 13602]
 # the tests are 16 threads wide and llvmpipe draws on the CPU: a job placed on one or two cores starves the frame tests
@@ -391,25 +393,31 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
 # The conformance rows, one unit per group folder of test/conformance: an edit to one group's scenarios reruns that
 # group only (any `key-paths` entry switches the stage to per-folder keys; each unit's own folder is claimed by
 # the unit itself); a change to code or to a file no group claims reruns every group.
+#
+# Three shards (the pipeline `conformance` runs them together; the gate needs each): the stage has the same entry three times,
+# and only its name and the share of groups differ (a test of the pack checks it). A group belongs to the shard `cksum(name) mod
+# 3` names (0: `conformance-1`), so a new group changes no other group's shard. Each shard builds nothing: its folder is a copy
+# of build's (`outputs-share`), and `cargo build` here finds everything built.
 [[stage]]
-name = "conformance"
+name = "conformance-1"
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = true
-units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] || echo "$g test/conformance/$g"; done'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
+units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] && continue; [ $(( $(printf %s "$g" | cksum | cut -d" " -f1) % 3 )) = 0 ] && echo "$g test/conformance/$g"; done; true'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 key-paths = { records = ["test/conformance/records"] }
 parser = "exit"
 needs = ["build"]
 run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --workspace --features ratatoskr/test-hooks,ferja/test-hooks && cargo nextest run --locked --no-fail-fast -p brokkr && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --workspace --all-targets --features ratatoskr/test-hooks,ferja/test-hooks && cargo nextest run --locked --no-fail-fast -p brokkr && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
   "{art:hub-grammars}", "{art:test-models}", "{rows}",
 ]
 # the `{rows}` item is where a selection of units goes (`units` above); a whole run has none, which `select` says
 select = "args:--only={name}"
 caches = ["sccache"]
+outputs-share = "compiled"
 class = "io-heavy"
 wall-min = 60
 tools = ["cargo", "bash"]
@@ -417,6 +425,68 @@ mem = [8192, 12288]
 cores = [4, 8]
 # the rows start a hub that parses with the pack-built grammars and reads the pinned models, as the nextest stage's tests do
 # (`drgnx-check.sh` gives its conformance stage the same two: DRGNX_PACK_LOCK, DRGNX_PACK_GRAMMARS, DRGNX_TEST_MODELS)
+uses = [
+  { artifact = "hub-grammars", use = "ro" },
+  { artifact = "test-models", use = "ro" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+[[stage]]
+name = "conformance-2"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] && continue; [ $(( $(printf %s "$g" | cksum | cut -d" " -f1) % 3 )) = 1 ] && echo "$g test/conformance/$g"; done; true'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
+split = "units"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+key-paths = { records = ["test/conformance/records"] }
+parser = "exit"
+needs = ["build"]
+run = [
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --workspace --all-targets --features ratatoskr/test-hooks,ferja/test-hooks && cargo nextest run --locked --no-fail-fast -p brokkr && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
+  "{art:hub-grammars}", "{art:test-models}", "{rows}",
+]
+select = "args:--only={name}"
+caches = ["sccache"]
+outputs-share = "compiled"
+class = "io-heavy"
+wall-min = 60
+tools = ["cargo", "bash"]
+mem = [8192, 12288]
+cores = [4, 8]
+uses = [
+  { artifact = "hub-grammars", use = "ro" },
+  { artifact = "test-models", use = "ro" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+[[stage]]
+name = "conformance-3"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] && continue; [ $(( $(printf %s "$g" | cksum | cut -d" " -f1) % 3 )) = 2 ] && echo "$g test/conformance/$g"; done; true'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
+split = "units"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+key-paths = { records = ["test/conformance/records"] }
+parser = "exit"
+needs = ["build"]
+run = [
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --workspace --all-targets --features ratatoskr/test-hooks,ferja/test-hooks && cargo nextest run --locked --no-fail-fast -p brokkr && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
+  "{art:hub-grammars}", "{art:test-models}", "{rows}",
+]
+select = "args:--only={name}"
+caches = ["sccache"]
+outputs-share = "compiled"
+class = "io-heavy"
+wall-min = 60
+tools = ["cargo", "bash"]
+mem = [8192, 12288]
+cores = [4, 8]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
   { artifact = "test-models", use = "ro" },
@@ -616,9 +686,11 @@ uses = [{ artifact = "workflows-tools", use = "ro" }]
 # The gate is `tooling/drgnx-green.sh`'s list. Its `offline` stage is ghostty-vt-sys's `builds_offline`, which the shell's
 # nextest left out and this file's `nextest` runs.
 [gate]
-stages = ["fmt", "clippy", "build", "nextest", "conformance", "deny", "ship", "workflows"]
+stages = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows"]
 max-age = { deny = "24h" }
 
+# `conformance` is the three shards together (a word for `jobs check`; a row filter names one shard: `conformance-2=GROUP/*`)
 [pipelines]
 quick = ["fmt", "clippy", "build"]
-full = ["fmt", "clippy", "build", "nextest", "conformance", "doctest", "deny", "xtask", "bundle", "registry", "ship", "workflows"]
+conformance = ["conformance-1", "conformance-2", "conformance-3"]
+full = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "doctest", "deny", "xtask", "bundle", "registry", "ship", "workflows"]

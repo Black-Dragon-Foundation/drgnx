@@ -33,6 +33,25 @@ never gives a dependency debug information back. A backtrace through a dependenc
 into dependency code; set `debug = true` for the one package in a local, uncommitted `[profile.dev.package.NAME]` when you
 must. A change of this setting changes every dependency unit hash once (one cold build).
 
+## The workspace is built once
+
+`build` is the one stage that compiles the workspace for the tests: a single `cargo build --workspace --all-targets` (the
+libraries and binaries are among the targets). A first step of libraries and binaries only made about 200 dependency crates
+build a second time, because resolver 2 gives the dependencies of a build that has dev-dependencies other features than those
+of a build without them.
+
+`nextest` and the three `conformance-N` shards name `outputs-share = "compiled"`, as `build` does. Each of them starts in a
+copy (a reflink) of a pool folder of the share, so its `cargo` finds the build output and compiles only what its stage adds
+(the test binaries it alone needs). The copy carries the seed's manifest and the mtimes of its sources, and a borrow gives
+each source equal to the manifest those mtimes back (docs/develop/sleipnir.md, "Stale mtimes"): a seeded folder at an
+unchanged tree compiles no workspace crate, whichever checkout holds the files. `clippy` writes metadata only and is of
+another share. Which folder a stage takes (the freshest of the share, a copy as a shared read) is the runners repair plan's
+batch 7.
+
+The conformance rows run in three shards, `conformance-1` to `conformance-3`: a group folder of `test/conformance` belongs to
+the shard `cksum(name) mod 3` names, so each shard has its own groups and its own pass records. The pipeline `conformance`
+runs the three, and the gate needs each one. A row filter names one shard: `conformance-2=GROUP/*`.
+
 The nested workspaces under `crates/` (`hrista`, the plugin fixtures and template, the fuzz crates) keep the profile of their
 own. The `workspaces` stage only runs `cargo clippy` over them, which writes metadata and no debug information, so the setting
 changes nothing there (the pack test `drgnx_dev_profile_has_no_debug_for_dependencies` keeps this true).

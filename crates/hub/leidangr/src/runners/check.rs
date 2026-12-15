@@ -2442,7 +2442,7 @@ run = ["true"]
                 .unwrap();
             let stage = |n: &str| f.pack.stages.iter().find(|s| s.name == n).unwrap();
             let runs = |n: &str| strs(&f.pack.resolve(n).unwrap(), "run");
-            for n in ["nextest", "conformance"] {
+            for n in ["nextest", "conformance-1", "conformance-2", "conformance-3"] {
                 let uses: Vec<&str> = stage(n).uses.iter().map(|u| u.artifact.as_str()).collect();
                 for a in ["hub-grammars", "test-models"] {
                     assert!(uses.contains(&a), "stage {n} does not use `{a}`: {uses:?}");
@@ -2697,7 +2697,7 @@ run = ["true"]
                     }
                     // the conformance rows start the binaries of the workspace beside the hub (`drgnx-term` for the `term/*`
                     // rows): `drgnx-check.sh` builds all of it, and so must the stage
-                    if pl.stage == "conformance" {
+                    if pl.stage.starts_with("conformance-") {
                         let script = pl.argv.join(" ");
                         if !(script.contains("cargo build") && script.contains("--workspace")) {
                             faults.push(format!(

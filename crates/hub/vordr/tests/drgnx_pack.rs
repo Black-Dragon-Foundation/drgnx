@@ -33,24 +33,23 @@ fn drgnx_project_file_lints_clean() {
     }
 }
 
-/// [D] pure (Task 31): the `build` stage compiles in two steps, so the largest crate's library and its library test
-/// never compile together under the memory cap: the libraries and binaries first, then every target, both at the `{jobs}`
-/// the runner sizes from the stage's runs (a fixed `-j 12` let the last large crates pass the 22 GiB cap; the switch's
-/// proof run, 2026-12-06).
+/// [D] pure (the manager, 2026-12-15: the proof run ipf3 built about 200 crates twice): the `build` stage is one cargo step
+/// over every target, at the `{jobs}` the runner sizes from the stage's runs. A first step of libraries and binaries gave the
+/// dependencies other features than the step of every target (resolver 2: dev-dependencies), so the second step built them
+/// again (9 minutes of 13); the all-targets step builds the binaries as well, and `nextest` and the conformance shards start
+/// from its folder.
 #[test]
-fn drgnx_build_runs_in_two_steps() {
+fn drgnx_build_is_one_cargo_step_over_every_target() {
     let p = pack();
     let run = format!("{:?}", p.resolve("build").unwrap().get("run"));
-    let at = |needle: &str| {
-        run.find(needle)
-            .unwrap_or_else(|| panic!("no {needle:?} in {run}"))
-    };
-    let (first, second) = (at("--lib --bins -j {jobs}"), at("--all-targets -j {jobs}"));
+    assert_eq!(run.matches("\"build\"").count(), 1, "{run}");
     assert!(
-        first < second,
-        "the libraries and binaries come first: {run}"
+        run.contains("\"--all-targets\"") && run.contains("\"{jobs}\""),
+        "{run}"
     );
-    assert_eq!(run.matches("cargo build").count(), 2, "{run}");
+    assert!(!run.contains("--lib") && !run.contains("--bins"), "{run}");
+    assert_eq!(p.entry("build").unwrap().outputs_share, "compiled");
+    assert_eq!(p.entry("nextest").unwrap().outputs_share, "compiled");
 }
 
 /// [D] pure (runners batch 2, the manager 2026-11-28; the proof run 10e, 2026-12-13): the heavy stages' ceilings are
@@ -264,7 +263,9 @@ fn the_full_pipeline_has_every_stage_of_the_checks_full_run() {
         "clippy",
         "build",
         "nextest",
-        "conformance",
+        "conformance-1",
+        "conformance-2",
+        "conformance-3",
         "doctest",
         "deny",
         "xtask",
@@ -300,7 +301,9 @@ fn drgnx_fetches_its_crates_advisory_data_models_and_grammar_sources() {
         "deny",
         "xtask",
         "measure",
-        "conformance",
+        "conformance-1",
+        "conformance-2",
+        "conformance-3",
     ] {
         let s = p.entry(name).unwrap();
         assert!(
@@ -493,10 +496,57 @@ fn every_curl_of_the_packs_scripts_has_time_limits() {
 #[test]
 fn the_conformance_stage_reads_the_exit_code_not_a_nextest_report() {
     let p = pack();
-    assert_eq!(
-        p.entry("conformance").unwrap().parser.as_deref(),
-        Some("exit")
-    );
+    for shard in SHARDS {
+        assert_eq!(
+            p.entry(shard).unwrap().parser.as_deref(),
+            Some("exit"),
+            "{shard}"
+        );
+    }
+}
+
+/// The conformance shards, in the order of the remainder of `cksum(group) mod 3` each one takes.
+const SHARDS: [&str; 3] = ["conformance-1", "conformance-2", "conformance-3"];
+
+/// [D] pure (the manager, 2026-12-15: the warm conformance stage was the critical path, nine minutes of rows one after
+/// another): the conformance rows run in three shards. The three entries are one entry: they differ in their name and in the
+/// remainder their `units` command takes (0, 1, 2), so no shard can drift from another. The pipeline `conformance` runs
+/// all three, the gate needs each, and each shard starts from build's folder (`outputs-share`), as nextest does.
+#[test]
+fn the_conformance_rows_run_in_three_shards_that_are_one_entry() {
+    let p = pack();
+    let text = |name: &str, remainder: usize| {
+        let mut canon = format!("{:?}", p.resolve(name).unwrap());
+        canon = canon.replace(name, "SHARD");
+        canon.replace(&format!(") % 3 )) = {remainder} "), ") % 3 )) = N ")
+    };
+    let first = text(SHARDS[0], 0);
+    assert!(first.contains("% 3 )) = N"), "no remainder in {first}");
+    for (i, shard) in SHARDS.iter().enumerate() {
+        assert_eq!(text(shard, i), first, "{shard} differs from {}", SHARDS[0]);
+        let e = p.entry(shard).unwrap();
+        assert_eq!(e.needs, ["build"], "{shard}");
+        assert_eq!(e.outputs_share, "compiled", "{shard}");
+        let run = format!("{:?}", p.resolve(shard).unwrap().get("run"));
+        assert!(
+            run.contains("--workspace --all-targets") && run.contains("-p brokkr"),
+            "{shard} builds the whole workspace and runs the plugin fixtures' tests first: {run}"
+        );
+    }
+    assert!(p.entry("conformance").is_none(), "the word is a pipeline");
+    let word = p
+        .pipelines
+        .iter()
+        .find(|x| x.name == "conformance")
+        .unwrap();
+    assert_eq!(word.stages, SHARDS);
+    let gate = p.gate.as_ref().unwrap();
+    for shard in SHARDS {
+        assert!(
+            gate.stages.iter().any(|s| s == shard),
+            "the gate lacks {shard}"
+        );
+    }
 }
 
 /// [D] pure (pack fetch Task 11): `.gitlinks` is the `:name`, `:repo` and `:commit` of every grammar of the built-in packs,
@@ -559,7 +609,9 @@ fn drgnx_gate_lists_drgnx_greens_stages() {
         [
             "build",
             "clippy",
-            "conformance",
+            "conformance-1",
+            "conformance-2",
+            "conformance-3",
             "deny",
             "fmt",
             "nextest",
@@ -708,7 +760,9 @@ fn drgnx_dev_stages_build_one_variant_of_each_crate() {
         "check",
         "nextest",
         "doctest",
-        "conformance",
+        "conformance-1",
+        "conformance-2",
+        "conformance-3",
         "xtask",
     ] {
         let r = p.resolve(name).unwrap();
@@ -742,7 +796,7 @@ fn drgnx_dev_stages_build_one_variant_of_each_crate() {
         }
     }
     // conformance builds with features: it names the same ones as the others
-    let run = format!("{:?}", p.resolve("conformance").unwrap().get("run"));
+    let run = format!("{:?}", p.resolve("conformance-1").unwrap().get("run"));
     assert!(run.contains("ferja/test-hooks"), "conformance: {run}");
 }
 
