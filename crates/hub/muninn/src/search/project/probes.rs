@@ -5,6 +5,7 @@
 //! tier 2. A remote server that starts sends no event; only for it there is one one-shot deadline, which doubles for each
 //! failure ([`PROBE_BACKOFF`]).
 
+use super::tier2::PROBE_BACKOFF;
 use crate::search::sources::SourceKind;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -23,19 +24,32 @@ impl Probes {
     }
 
     /// The source ID of KIND did not answer its probe at NOW. A local source records nothing: its events wake tier 2.
-    pub fn failed(&mut self, _id: &str, _kind: SourceKind, _now: Instant) {}
+    pub fn failed(&mut self, id: &str, kind: SourceKind, now: Instant) {
+        if kind.local() {
+            return;
+        }
+        let failures = self.failed.get(id).map_or(0, |(n, _)| *n).saturating_add(1);
+        // timer: a remote server that starts sends no event
+        let due = Deadline::after(now, PROBE_BACKOFF.after(failures));
+        self.failed.insert(id.to_owned(), (failures, due));
+    }
 
     /// The source ID answered.
-    pub fn answered(&mut self, _id: &str) {}
+    pub fn answered(&mut self, id: &str) {
+        self.failed.remove(id);
+    }
 
     /// Whether the source ID is in its backoff at NOW: it is not asked again before its deadline.
-    pub fn waiting(&self, _id: &str, _now: Instant) -> bool {
-        false
+    pub fn waiting(&self, id: &str, now: Instant) -> bool {
+        self.failed.get(id).is_some_and(|(_, due)| !due.passed(now))
     }
 
     /// How long until the first failed source is asked again (none: none has a clock).
-    pub fn due(&self, _now: Instant) -> Option<Duration> {
-        None
+    pub fn due(&self, now: Instant) -> Option<Duration> {
+        self.failed
+            .values()
+            .map(|(_, due)| due.remaining(now))
+            .min()
     }
 
     /// The sources changed (`set_sources`): every backoff ends, a new source is asked at once.

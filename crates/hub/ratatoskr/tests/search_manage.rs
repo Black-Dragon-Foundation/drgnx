@@ -35,7 +35,8 @@ use ratatoskr::search::engine_owner::{EngineState, EngineView, OffWhy, Snapshot,
 use ratatoskr::search::engine_pick::WaitCause;
 use ratatoskr::search::engine_pool::EnginePool;
 use ratatoskr::search::manage::{self, PauseWhy, RootState};
-use ratatoskr::search::project::{PROBE_POLL, Project, ProjectSpec, Tier2, Wait};
+use ratatoskr::search::project::tier2::PROBE_BACKOFF;
+use ratatoskr::search::project::{Project, ProjectSpec, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Source, SourceKind};
 use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use shared_caches::Shared as _;
@@ -1589,9 +1590,10 @@ fn on_hub_runtime<F: std::future::Future>(f: F) -> F::Output {
 }
 
 /// Pattern C (the first real run, Wave 10). An index that waits because no source answers its probe goes on when one
-/// answers again, with no call to wake it: a remote source can come back unannounced, so tier 2 asks again at
-/// [`PROBE_POLL`] (an install's end wakes it at once instead: the projects are reopened). The hub clock moves only by
-/// `advance`: before `PROBE_POLL` the index still waits, after it the vectors are written.
+/// answers again, with no call to wake it: a remote source can come back unannounced and sends no event, so tier 2 asks
+/// that source again at its probe deadline ([`PROBE_BACKOFF`]; the events of an install or the engine wake it at once
+/// instead). The hub clock moves only by `advance`: before the deadline the index still waits, after it the vectors are
+/// written.
 #[test]
 fn no_embedder_waits_then_resumes_when_one_answers() {
     saman::entry(|b| {
@@ -1622,7 +1624,7 @@ fn no_embedder_waits_then_resumes_when_one_answers() {
                 missing(&p, &id).await > 0,
                 "it went on before the probe was due"
             );
-            clock::advance(PROBE_POLL).await;
+            clock::advance(PROBE_BACKOFF.first).await;
             until(&p, "idle", |t| *t == Tier2::Idle).await;
             assert_eq!(missing(&p, &id).await, 0);
             assert_eq!(p.state(), RootState::Idle);

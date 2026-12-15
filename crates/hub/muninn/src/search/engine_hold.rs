@@ -34,8 +34,11 @@ pub const HOLD_POLL_CAP: Duration = Duration::from_secs(30);
 /// How long a held engine waits before it looks again, after the LOOKS-th look in a row that found the device held (1 is
 /// the first): [`HOLD_POLL`], doubling, up to [`HOLD_POLL_CAP`]. A look that finds the device free starts the count
 /// again.
-pub fn hold_wait(_looks: u32) -> Duration {
-    Duration::ZERO
+pub fn hold_wait(looks: u32) -> Duration {
+    let doublings = looks.saturating_sub(1).min(31);
+    HOLD_POLL
+        .checked_mul(1 << doublings)
+        .map_or(HOLD_POLL_CAP, |d| d.min(HOLD_POLL_CAP))
 }
 
 /// One process's DRM client: what `fdinfo` says of one open GPU file.

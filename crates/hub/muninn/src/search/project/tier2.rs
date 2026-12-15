@@ -6,8 +6,9 @@
 //! a wait that has no event is chosen, and the only place that says how long it is. A wait ends on the events that can
 //! change its result; a clock stays only where no such event exists, as one one-shot with its reason.
 
+use super::pressure;
 use super::{Fault, Tier2, Wait};
-use crate::search::manage::UserSet;
+use crate::search::manage::{UserSet, UserState};
 use std::time::Duration;
 use stund::Instant;
 use urdr::pressure::Reading;
@@ -21,8 +22,11 @@ pub struct Backoff {
 
 impl Backoff {
     /// The wait after the FAILURES-th failure in a row (1 is the first).
-    pub fn after(&self, _failures: u32) -> Duration {
-        Duration::ZERO
+    pub fn after(&self, failures: u32) -> Duration {
+        let doublings = failures.saturating_sub(1).min(31);
+        self.first
+            .checked_mul(1 << doublings)
+            .map_or(self.cap, |d| d.min(self.cap))
     }
 }
 
@@ -83,23 +87,48 @@ pub struct Decision {
 /// The state the facts ask for at NOW. The order of the blocks is the order of the reasons: the user's pause or stop,
 /// typing (unless there is a dirty set), the disk floor, a store whose disk is slow. The battery and then the load hold
 /// the local sources, and not for `index now`.
-pub fn decide(_f: &Facts, _now: Instant) -> Decision {
+pub fn decide(f: &Facts, now: Instant) -> Decision {
+    let overriding = f.user.now;
+    let block = |wait: Wait, wake_at: Option<Instant>| Decision {
+        block: Some(wait),
+        hold: None,
+        wake_at,
+    };
+    // the user's pause first: no automatic reason lifts it, only `resume`
+    if f.user.state != UserState::On {
+        return block(Wait::User, None);
+    }
+    // typing holds the backlog only: an edit's dirty set goes on
+    if let Some(until) = f.typing_until
+        && until > now
+        && !f.fresh
+    {
+        return block(Wait::Typing, Some(until));
+    }
+    // the disk floor holds every source, even for `index now`: tier 2 writes vectors
+    if f.host.below_floor {
+        return block(Wait::DiskFloor, None);
+    }
+    // a store whose disk is slow holds every source; the reading goes stale at the time urdr names
+    if let Some(why) = pressure::holds(&f.readings, overriding, now) {
+        let stale = pressure::recheck_in(&f.readings, overriding, now).map(|d| now + d);
+        return block(Wait::StoreSlow(why), stale);
+    }
+    // the battery, then the load: they hold the local sources only, and not for `index now`
+    let hold = if overriding {
+        None
+    } else if !f.battery_engine && f.host.on_battery {
+        Some(Wait::Battery)
+    } else if f.host.busy {
+        Some(Wait::Load)
+    } else {
+        None
+    };
     Decision {
         block: None,
-        hold: None,
+        hold,
         wake_at: None,
     }
-}
-
-/// How a pass ended.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PassEnd {
-    Filled,
-    /// Only the hold of the local sources kept the work back.
-    HeldLocal,
-    /// The files and the history have nothing left.
-    Nothing,
-    Failed(Fault),
 }
 
 /// What the end of a pass is judged by, besides the pass.
@@ -146,15 +175,58 @@ impl Core {
 
     /// The instant a wait must look again by, for the decision D at NOW: the facts' own deadline, and the clock of
     /// each hold that has no event. WATCHED: the host sends power events. None: the wait ends on events only.
-    pub fn wake_at(&mut self, _now: Instant, _d: &Decision, _watched: bool) -> Option<Instant> {
-        None
+    pub fn wake_at(&mut self, now: Instant, d: &Decision, watched: bool) -> Option<Instant> {
+        let mut clock = d.wake_at;
+        let mut arm = |after: Duration| {
+            let at = now + after;
+            clock = Some(clock.map_or(at, |c| c.min(at)));
+        };
+        if d.block == Some(Wait::DiskFloor) {
+            self.floor_waits = self.floor_waits.saturating_add(1);
+            // timer: the kernel sends no event when another program frees disk space
+            arm(FLOOR_BACKOFF.after(self.floor_waits));
+        } else {
+            self.floor_waits = 0;
+        }
+        match d.hold {
+            // timer: a host with no power event cannot say that the charger came
+            Some(Wait::Battery) if !watched => arm(UNWATCHED_POWER),
+            // timer: the load average has no event
+            Some(Wait::Load) => arm(LOAD_RECHECK),
+            _ => {}
+        }
+        clock
     }
 
     /// The state after a pass that ended as PASS (the state the loop left), and the one clock it arms.
-    pub fn settle(&mut self, _now: Instant, _pass: &Tier2, _input: &SettleIn) -> Settled {
-        Settled {
-            state: Tier2::Idle,
-            due: None,
+    pub fn settle(&mut self, now: Instant, pass: &Tier2, input: &SettleIn) -> Settled {
+        if let Tier2::Failed { reason, .. } = pass {
+            self.failures = self.failures.saturating_add(1);
+            let due = match reason {
+                // every source is down: a remote one has its own backoff, a local one is woken by its events
+                Fault::Down(_) => input.chain_due,
+                // timer: a transient IO error of a store or a cache sends no event that says it has passed
+                Fault::Store(_) | Fault::Cache(_) => Some(RETRY_BACKOFF.after(self.failures)),
+            };
+            return Settled {
+                state: Tier2::Failed {
+                    reason: reason.clone(),
+                    retry_at: due.map(|d| now + d),
+                },
+                due,
+            };
+        }
+        self.failures = 0;
+        if input.slots_empty {
+            Settled {
+                state: Tier2::Waiting(Wait::NoSource(None)),
+                due: input.probe_due,
+            }
+        } else {
+            Settled {
+                state: Tier2::Idle,
+                due: input.chain_due,
+            }
         }
     }
 }

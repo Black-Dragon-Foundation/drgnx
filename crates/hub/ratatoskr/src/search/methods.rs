@@ -1060,6 +1060,8 @@ impl Hub {
         // tier 2's state follows the engine owner's snapshots from now on
         if let Some(search) = self.search.get() {
             project.set_engine_view(search.engine_owner().view());
+            let (moved, watched) = search.host_view();
+            project.watch_host(moved, watched);
         }
         project.set_sources(self.sources_of(front, embedders, remotes), names_engine);
         let common = real.join(".git");

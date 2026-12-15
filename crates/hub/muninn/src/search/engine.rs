@@ -44,7 +44,7 @@
 //!   own default (the dedicated GPUs, else the first integrated one); a `GGML_VK_VISIBLE_DEVICES` of the user's is
 //!   passed on.
 
-use super::engine_hold::{self, HOLD_POLL};
+use super::engine_hold;
 use super::engine_limits::{self, Limits};
 use super::sources::SourceKind;
 use hrafn_embed::fingerprint::{FingerprintRecord, Identity};
@@ -448,8 +448,10 @@ struct Job {
     out: Vec<Vec<f32>>,
     /// The device was looked at for the batch at `at` and is free.
     looked: bool,
-    /// The device is held: the next step waits a poll interval.
+    /// The device is held: the next step waits ([`engine_hold::hold_wait`]).
     waits: bool,
+    /// The looks in a row that found the device held: the wait grows with them.
+    hold_looks: u32,
     /// The batch at `at` was sent again after its process died.
     restarted: bool,
 }
@@ -470,6 +472,7 @@ impl Job {
             at: 0,
             looked: false,
             waits: false,
+            hold_looks: 0,
             restarted: false,
         }
     }
@@ -1532,8 +1535,11 @@ impl Owner {
             && let Some(device) = s.device.clone().filter(|d| d != "none")
         {
             if job.waits {
-                return Next::Step(Box::pin(async {
-                    crate::clock::sleep(HOLD_POLL).await;
+                let wait = engine_hold::hold_wait(job.hold_looks);
+                return Next::Step(Box::pin(async move {
+                    // timer: peer-may-vanish — another program's use of the GPU or its memory sends no event; one
+                    // look after a wait that grows while the device stays held, and only while a request waits
+                    crate::clock::sleep(wait).await;
                     Step::Waited
                 }));
             }
@@ -1616,11 +1622,13 @@ impl Owner {
             Step::Counted(_, Err(e)) => return self.finish(job, Err(e)),
             Step::Looked(None) => {
                 job.looked = true;
+                job.hold_looks = 0;
                 self.set_held(None);
             }
             Step::Looked(Some(why)) => {
                 tracing::info!("search: {} waits: {why}", self.spec.label);
                 job.waits = true;
+                job.hold_looks = job.hold_looks.saturating_add(1);
                 self.set_held(Some(why));
             }
             Step::Waited => job.waits = false,

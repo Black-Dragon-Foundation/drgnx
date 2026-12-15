@@ -148,6 +148,8 @@ pub struct Search {
     builtin: Mutex<Option<Arc<worker::WorkerEmbedder>>>,
     /// The kernel's announcements of a change of the GPUs or of the power ([`host_watch`]), while the search runs.
     host: Mutex<Option<host_watch::HostWatch>>,
+    /// Changes with each power event of the host: a project's tier 2 reads the host's facts again ([`Search::host_view`]).
+    host_moved: tokio::sync::watch::Sender<u64>,
     /// The local engine's one state and its one writer (`engine_owner`): every reader gets its own access from it.
     engine: Arc<engine_owner::EngineOwner<EngineResolver>>,
     offer: engine_notice::Offer,
@@ -181,6 +183,7 @@ impl Search {
             installs: Arc::new(install::Installs::new(runtime)),
             builtin: Mutex::new(None),
             host: Mutex::new(None),
+            host_moved: tokio::sync::watch::channel(0).0,
             offer: engine_notice::Offer::new(),
             stopped: std::sync::atomic::AtomicBool::new(false),
         }
@@ -208,11 +211,14 @@ impl Search {
         };
         *saman::lock(&self.host) = Some(watch);
         let engine = self.engine.clone();
+        let moved = self.host_moved.clone();
         crate::clock::spawn_in(&self.owners, "search:host-events", async move {
             while let Some(event) = rx.recv().await {
                 match event {
                     host_watch::HostEvent::Devices => engine.devices_changed().await,
                     host_watch::HostEvent::Power => {
+                        // the projects' tier 2 reads the power again (a hold on the battery ends by this event)
+                        moved.send_modify(|n| *n += 1);
                         let on_battery =
                             crate::clock::blocking(|b| power::on_battery(b, &power::root()))
                                 .await
@@ -222,6 +228,13 @@ impl Search {
                 }
             }
         });
+    }
+
+    /// Changes with each power event of the host, and whether the host sends them (a host with no uevent socket does
+    /// not): a project follows it ([`project::Project::watch_host`]).
+    pub fn host_view(&self) -> (tokio::sync::watch::Receiver<u64>, bool) {
+        let watched = saman::lock(&self.host).is_some();
+        (self.host_moved.subscribe(), watched)
     }
 
     /// The stop tree the search's owners (the worker's and the reranker's turns, a project's tier 1) are started in.

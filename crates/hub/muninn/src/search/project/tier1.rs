@@ -1,0 +1,318 @@
+//! Tier 1's passes (the watcher's events taken, the store's due pass run) and the fresh step of tier 2 (an edit's dirty
+//! set embedded first); a move out of `project.rs` (Hrafn B3).
+
+use super::*;
+
+impl Inner {
+    /// How long until a save or a git change taken has settled, or a failed pass retries (what the store says is due
+    /// by time alone).
+    pub(super) async fn quiet_in(&self) -> Result<Option<Duration>, ProjectError> {
+        let base = self.base.clone();
+        let locked = clock::blocking(move |b| index_locked(b, &base))
+            .await
+            .map_err(io::Error::other)?;
+        // never sooner than one quiet period: a pass that failed to clear what is due is not tried again at once
+        Ok(hrafn::state::due_in(&self.store, now_ms(), &SETTLE, locked)
+            .await?
+            .map(|ms| Duration::from_millis(u64::try_from(ms).unwrap_or(0)).max(SAVE_DEBOUNCE)))
+    }
+
+    /// How long until the events taken have something due by time alone ([`Project::tick_in`]).
+    pub(super) async fn tick_in(&self) -> Result<Option<Duration>, ProjectError> {
+        let quiet = self.quiet_in().await?;
+        let sweep = (*saman::lock(&self.swept))
+            .map(|t| TREE_SWEEP.saturating_sub(clock::now().saturating_duration_since(t)));
+        Ok([quiet, sweep].into_iter().flatten().min())
+    }
+
+    /// The watcher's events that came (copied to the taps): the worktrees' go to their overlays (an overflow lost events
+    /// of every tree), the main checkout's into the store (a save's path dirty, a git change or an overflow a pass over
+    /// everything due). The pass the store says is due now, if any.
+    pub(super) async fn take_events(
+        self: &Arc<Self>,
+        settle: &Settle,
+    ) -> Result<Option<Due>, ProjectError> {
+        let mut hints: HashMap<String, BTreeSet<String>> = HashMap::new();
+        let (mut gits, mut overflow) = (HashSet::new(), false);
+        let (mut saves, mut git) = (BTreeSet::new(), false);
+        let lost: Vec<String> = saman::lock(&self.lost).drain().collect();
+        overflow |= lost.iter().any(|k| k == hrafn::MAIN_TREE);
+        {
+            let events: Vec<WatchEvent> = saman::lock(&self.events)
+                .as_mut()
+                .map_or_else(Vec::new, std::mem::take);
+            {
+                let mut taps = saman::lock(&self.taps);
+                taps.retain(|t| events.iter().all(|e| t.send(e.clone()).is_ok()));
+            }
+            for e in events {
+                // a save in a worktree wakes nothing here: it is its overlay's
+                match e {
+                    WatchEvent::File { tree, rel } if tree == hrafn::MAIN_TREE => {
+                        saves.insert(rel);
+                    }
+                    WatchEvent::File { tree, rel } => {
+                        hints.entry(tree).or_default().insert(rel);
+                    }
+                    WatchEvent::Git { tree } if tree == hrafn::MAIN_TREE => git = true,
+                    WatchEvent::Git { tree } => {
+                        gits.insert(tree);
+                    }
+                    WatchEvent::Overflow => overflow = true,
+                    // the lock is read at need, by the due query's caller
+                    WatchEvent::Lock { .. }
+                    | WatchEvent::Ref { .. }
+                    | WatchEvent::Lost { .. }
+                    | WatchEvent::Cookie { .. } => {}
+                }
+            }
+        }
+        let now = now_ms();
+        if !saves.is_empty() {
+            // each save is one small commit with its row, grams and snapshot; what the fast path cannot vouch for is
+            // dirty for the pass, and a change of the rules' or git's own files makes every path's answers due again
+            let saves: Vec<hrafn::save::Save> = saves
+                .into_iter()
+                .map(|path| hrafn::save::Save {
+                    path,
+                    seq: self
+                        .save_seq
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                        + 1,
+                })
+                .collect();
+            let me = self.clone();
+            let ctx = hrafn::save::SaveCtx {
+                root: &self.base,
+                git: Arc::new(GitCli),
+                door: Arc::new(GitCli),
+                config: &self.config,
+                allow: Arc::new(move |b: &saman::Blocking, p: &str| me.allowed(b, p)),
+                now_ms: now,
+            };
+            let out = hrafn::save::saved(&self.store, &ctx, &saves).await?;
+            if !out.to_pass.is_empty() {
+                hrafn::state::mark_dirty(&self.store, &out.to_pass, Cause::Edit, now).await?;
+            }
+            if out.full_pass {
+                hrafn::state::mark_due(&self.store, Cause::Git, now).await?;
+            }
+            hrafn::maintain(&self.store).await?;
+        }
+        if overflow {
+            hrafn::state::mark_due(&self.store, Cause::Overflow, now).await?;
+        } else if git {
+            hrafn::state::mark_due(&self.store, Cause::Git, now).await?;
+        }
+        // trees the watcher lost: unwatched for a typed reason in the same step, checked now, and their watch asked for
+        // again at their next use. The main checkout's loss is a loss of events: every tree is stale and a pass is due
+        for key in lost {
+            if key == hrafn::MAIN_TREE {
+                continue;
+            }
+            if let Some(r) = self.store.trees().await?.into_iter().find(|r| r.key == key) {
+                self.live(r.id, |l| {
+                    l.watched = false;
+                    l.tried = false;
+                    l.lost = true;
+                });
+                if !r.state.seeding() {
+                    self.store
+                        .tree_mark(r.id, hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Lost))
+                        .await?;
+                }
+                gits.insert(key);
+            }
+        }
+        self.hints(hints, gits, overflow).await?;
+        let base = self.base.clone();
+        let locked = clock::blocking(move |b| index_locked(b, &base))
+            .await
+            .map_err(io::Error::other)?;
+        Ok(hrafn::state::due(&self.store, now, settle, locked).await?)
+    }
+
+    /// Tier 1 now, one pass at a time: the listing (git and a read of every file) and the chunking (CPU work) run on
+    /// the blocking pool, not on a runtime worker. A pass that changed files or left keys missing wakes tier 2.
+    pub(super) async fn refresh_locked(
+        self: &Arc<Self>,
+        cause: Option<Cause>,
+        listed: Option<Vec<Listed>>,
+    ) -> Result<Refresh, ProjectError> {
+        let me = self.clone();
+        self.tier1
+            .run(async move { me.refreshed_once(cause, listed).await })
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    pub(super) async fn refreshed_once(
+        self: &Arc<Self>,
+        cause: Option<Cause>,
+        listed: Option<Vec<Listed>>,
+    ) -> Result<Refresh, ProjectError> {
+        // a row a save wrote after this point is the save's: the pass lists the tree after it
+        let mark = self.save_seq.load(std::sync::atomic::Ordering::SeqCst);
+        // the token steps (git and the listing) on a blocking thread of their own: they may start a runtime of their
+        // own, which they cannot inside the `block_on` that drives the pass below
+        let lister = self.clone();
+        let (head, listed) = crate::clock::blocking(move |b| {
+            let head = GitCli.head(b, &lister.base).ok();
+            let listed = match listed {
+                Some(l) => Ok(l),
+                None => lister.list(b),
+            };
+            (head, listed)
+        })
+        .await
+        .map_err(io::Error::other)?;
+        let job = self.clone();
+        let rt = tokio::runtime::Handle::current();
+        let seen = Seen { mark, head, listed };
+        let r = crate::clock::blocking(move |_b| rt.block_on(job.refresh(cause, seen)))
+            .await
+            .map_err(io::Error::other)??;
+        if r.keys_missing > 0 || r.files_changed > 0 {
+            self.wake.notify_one();
+        }
+        Ok(r)
+    }
+
+    /// The caches fresh edits are embedded into first: those of the main chains' fingerprints (the built-in model's
+    /// fills only while they idle).
+    pub(super) async fn fresh_caches(&self) -> Result<Vec<Arc<VectorCache>>, ProjectError> {
+        let mut out: Vec<Arc<VectorCache>> = Vec::new();
+        for id in self
+            .sources()
+            .iter()
+            .filter(|s| s.kind() != crate::search::sources::SourceKind::Builtin)
+            .filter_map(|s| s.identity())
+        {
+            let c = self.caches.get(&id).await?;
+            if !out.iter().any(|o| o.fp_hex() == c.fp_hex()) {
+                out.push(c);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Some main cache has fresh edits to embed: tier 2 embeds them before the backlog, past the battery and typing
+    /// holds.
+    pub(super) async fn has_fresh(&self) -> bool {
+        let Ok(caches) = self.fresh_caches().await else {
+            return false;
+        };
+        for c in &caches {
+            if self.fresh_paths(c).await.is_ok_and(|p| !p.is_empty()) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The files fresh for CACHE now: an edit's pass wrote them within the window and CACHE lacks their keys.
+    pub(super) async fn fresh_paths(
+        &self,
+        cache: &VectorCache,
+    ) -> Result<Vec<String>, ProjectError> {
+        let since = now_ms() - hrafn::state::FRESH_WINDOW.as_millis() as i64;
+        Ok(hrafn::state::fresh_of(&self.store, cache, since).await?)
+    }
+
+    /// The keys CACHE lacks of PATHS' files (at most [`FRESH_KEYS`]).
+    pub(super) async fn fresh_items(
+        &self,
+        cache: &VectorCache,
+        paths: &[String],
+    ) -> Result<Vec<Item>, ProjectError> {
+        Ok(hrafn::missing_of(
+            &self.store,
+            cache,
+            FRESH_KEYS,
+            hrafn::query::DIR_WEIGHT > 0.0,
+            paths,
+        )
+        .await?)
+    }
+
+    /// Tier 2's fresh step (Hrafn Task 36): each main chain fills its cache's keys of its fresh files past the battery
+    /// rule (the user's pause and the disk floor still hold, in [`Inner::gates`]). A file is fresh for a cache until
+    /// that cache has its keys; nothing is taken out here, and a step that fills nothing leaves them fresh. The chunk
+    /// vectors written.
+    pub(super) async fn fresh_pass(&self, slots: &mut [Slot]) -> Result<usize, ProjectError> {
+        let mut chunks = 0;
+        for slot in slots.iter_mut().filter(|s| !s.chain.is_builtin()) {
+            let read = self.fresh_paths(&slot.cache).await?;
+            if read.is_empty() {
+                continue;
+            }
+            let items = self.fresh_items(&slot.cache, &read).await?;
+            let batch = slot.chain.batch();
+            for part in items.chunks(batch) {
+                let out = slot.chain.fill_fresh(&slot.cache, part, clock::now()).await;
+                slot.chain.record_skipped(&self.store, &slot.cache).await?;
+                match out {
+                    FillOutcome::Filled { n, .. } => chunks += n,
+                    FillOutcome::AllDown | FillOutcome::Nothing => break,
+                }
+            }
+        }
+        Ok(chunks)
+    }
+
+    /// Tier 1's pass for CAUSE (none: a first build, a git change when the commit moved since the last pass, else an
+    /// edit), over what [`Inner::refresh_locked`] SEEN before it. A listing that failed is the pass's failure, kept in
+    /// the store. It runs on a blocking thread, under the `block_on` [`Inner::refresh_locked`] drives it with: it takes
+    /// no token step of its own.
+    pub(super) async fn refresh(
+        &self,
+        cause: Option<Cause>,
+        seen: Seen,
+    ) -> Result<Refresh, ProjectError> {
+        let Seen { mark, head, listed } = seen;
+        let built = self.store.meta_get(hrafn::index::META_BUILT_FROM).await?;
+        let cause = cause.unwrap_or(match &built {
+            None => Cause::Startup,
+            Some(b) if head.as_ref() != Some(b) => Cause::Git,
+            Some(_) => Cause::Edit,
+        });
+        // the files' git recency is read again for the next batch
+        {
+            let mut r = saman::lock(&self.recency);
+            *r = None;
+        }
+        // the pass reads each batch on saman's `FS` class, which gives this reader its token; eitri's read follows no
+        // link in any component of the path
+        let base = self.base.clone();
+        let read = hrafn::read_with(move |b, p| {
+            eitri::fs::read_capped(b, base.join(p), hrafn::files::MAX_FILE_BYTES)
+        });
+        let caches = self.models().await?;
+        let refs: Vec<&VectorCache> = caches.iter().map(|c| c.as_ref()).collect();
+        // the saves this pass serves head tier 2's order
+        let saved: Vec<String> = hrafn::state::dirty(&self.store)
+            .await?
+            .into_iter()
+            .filter(|r| r.cause == Cause::Edit)
+            .map(|r| r.path)
+            .collect();
+        let pass = Pass {
+            cause,
+            head,
+            at: now_ms(),
+            mark,
+        };
+        let r = hrafn::state::apply(&self.store, listed, &read, &refs, &pass).await?;
+        hrafn::maintain(&self.store).await?;
+        // the rows the pass wrote are stamped with their files' status once the racy window has passed (git's racy-clean
+        // rule), so a scan trusts their bytes without a hash
+        let now_ns = (clock::wall_secs() * 1e9) as i128;
+        hrafn::save::restamp(&self.store, &self.base, now_ns).await?;
+        self.note_recent(saved.iter());
+        // the store's live key set, to each cache (MP-21); a fingerprint first proved later is held by tier 2
+        for c in &caches {
+            self.hold(c).await?;
+        }
+        Ok(r)
+    }
+}

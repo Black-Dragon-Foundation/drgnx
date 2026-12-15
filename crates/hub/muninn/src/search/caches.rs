@@ -41,6 +41,9 @@ pub struct Caches {
     /// Projects of this state that were ended ([`Project::close`](super::project::Project::close)), for the hub's test
     /// hook `__test_projects_ended`.
     ended: std::sync::atomic::AtomicU64,
+    /// Counts the times the state freed disk space (a sweep, a tree dropped, an index deleted): a project held by the
+    /// disk floor looks at the floor again when it changes ([`Caches::freed_view`]).
+    freed: tokio::sync::watch::Sender<u64>,
 }
 
 /// Several states' caches in one process, by state directory (a test hub with more than one state): one owner, whose
@@ -79,7 +82,18 @@ impl Caches {
             last_sweep: Mutex::new(None),
             stores: Default::default(),
             ended: Default::default(),
+            freed: tokio::sync::watch::channel(0).0,
         })
+    }
+
+    /// Changes each time the state freed disk space.
+    pub fn freed_view(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.freed.subscribe()
+    }
+
+    /// The state freed disk space: every project held by the disk floor looks at the floor again.
+    pub fn note_freed(&self) {
+        self.freed.send_modify(|n| *n += 1);
     }
 
     /// Every cache's store thread publishes its pressure on BUS from now on, those open and those opened later (the first
@@ -237,6 +251,9 @@ impl Caches {
                 None => default_cap(c.live_bytes().await?),
             };
             gone = gone.saturating_add(c.collect(cap).await?);
+        }
+        if gone > 0 {
+            self.note_freed();
         }
         Ok(Some(gone))
     }
