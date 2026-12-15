@@ -1743,6 +1743,7 @@ pub struct Usage {
     /// The first line it is used on.
     pub line: u32,
     /// The first lines it is used on, at most 8.
+    #[schemars(length(max = 8))]
     pub lines: Vec<u32>,
     /// How often the file uses it.
     pub n: u32,

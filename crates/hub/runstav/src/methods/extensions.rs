@@ -80,6 +80,7 @@ pub enum Signed {
 /// Why a package is wanted or installed.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
+#[schemars(transform = crate::cap::lists_256)]
 pub enum Why {
     /// A module names it.
     Module(String),
@@ -97,6 +98,7 @@ pub enum Why {
 /// One line of the list.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Row {
     /// `pkg:NAME`, `module:NAME`, `plugin:NAME`.
     pub id: String,

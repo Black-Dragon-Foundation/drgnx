@@ -429,6 +429,7 @@ pub struct LogSlice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<u64>,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 1000))]
     pub lines: Vec<String>,
     /// The line after the slice, when there is more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -449,6 +450,7 @@ pub struct LogSlice {
         deserialize_with = "null_as_empty",
         skip_serializing_if = "Vec::is_empty"
     )]
+    #[schemars(length(max = 32768))]
     pub times: Vec<LineTime>,
 }
 

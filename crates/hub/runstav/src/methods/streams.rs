@@ -307,6 +307,7 @@ pub struct SettingRow {
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub version: u64,
+    #[schemars(length(max = 1000))]
     pub values: Vec<SettingRow>,
 }
 
@@ -352,6 +353,7 @@ pub struct WriteParams {
 #[serde(deny_unknown_fields)]
 pub struct Edited {
     pub added: u32,
+    #[schemars(length(max = 256))]
     pub version: Vec<String>,
 }
 

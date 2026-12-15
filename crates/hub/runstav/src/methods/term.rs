@@ -5,6 +5,7 @@
 
 use super::{Empty, invalid, method};
 use crate::registry::Method;
+use crate::types::Capped;
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -606,7 +607,7 @@ pub(crate) fn methods() -> Vec<Method> {
             check: check_id,
         ),
         method!(
-            "term/list", TermList(Empty) -> Vec<TermStatus>,
+            "term/list", TermList(Empty) -> Capped<TermStatus, 256>,
             size: Small,
             classes: [User], writes: false,
             doc: "every terminal: its worker's pid, whether a program runs in it (no answer within 200 ms counts as running), its cwd, title and command, whether it is from before an update, whether it is this session's, orphaned (no live connection carries its session) or detached (since when), and where it was shown",

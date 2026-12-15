@@ -13,7 +13,7 @@
 
 use super::{Empty, invalid, method};
 use crate::registry::Method;
-use crate::types::{Bounded, Id, null_as_empty};
+use crate::types::{Bounded, Capped, Id, null_as_empty};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -849,7 +849,7 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "the machines the hub knows: local, and those reported and not yet expired",
         ),
         method!(
-            "review/effects", ReviewEffects(EffectsParams) -> Vec<TaskEffect>,
+            "review/effects", ReviewEffects(EffectsParams) -> Capped<TaskEffect, 256>,
             size: Small,
             classes: [User], writes: false,
             doc: "what a spec, plan or code change would do to the tasks under way or queued: a removed task (or a retired plan or spec) stops, a running task whose brief changes gets a steer, a task whose agent edits or reads a changed file would need to rebase; tasks not started or done are left out",

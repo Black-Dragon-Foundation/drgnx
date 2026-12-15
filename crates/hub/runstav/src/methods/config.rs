@@ -41,6 +41,7 @@ impl JsonSchema for SettingValue {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({"type": ["object", "array", "string", "number", "boolean", "null"],
+                      "maxItems": 32768,
                       "description": "JSON of the setting's runtime type (an alist is an object): at most 64 KiB (65536 bytes as JSON)"})
     }
 }

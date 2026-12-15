@@ -201,6 +201,7 @@ pub struct RecordParams {
 #[serde(deny_unknown_fields)]
 pub struct RecordAnswer {
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 10000))]
     pub ids: Vec<String>,
 }
 
@@ -625,6 +626,7 @@ pub struct SqlAnswer {
     pub columns: Vec<String>,
     /// Each row's values (a blob as `{"blob": LEN}`).
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(inner(length(max = 256)))]
     pub rows: Vec<Vec<Value>>,
     pub truncated: bool,
 }

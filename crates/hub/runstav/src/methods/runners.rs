@@ -809,6 +809,7 @@ pub struct DiskWhyParams {
 /// rule that planned it, a refusal, the settings that matter).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DiskWhy {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub lines: Vec<String>,
@@ -1297,6 +1298,7 @@ pub struct RunnerWhyParams {
 /// `runners/why`'s answer: the wait chain to its root, a line a step.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RunnerWhy {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub lines: Vec<String>,
@@ -1452,6 +1454,7 @@ pub struct CacheHits {
 /// `jobs/why`'s answer: the job, then what it waits for, to the end of the chain; for a job that ended, its end.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Why {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub steps: Vec<WhyStep>,
@@ -1868,6 +1871,7 @@ pub struct TelemetrySeries {
     pub id: String,
     pub metric: String,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 4096))]
     pub points: Vec<TelemetryPoint>,
 }
 
@@ -1876,8 +1880,10 @@ pub struct TelemetrySeries {
 #[serde(deny_unknown_fields)]
 pub struct TelemetryHistory {
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 256))]
     pub series: Vec<TelemetrySeries>,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 1000))]
     pub markers: Vec<TelemetryMarker>,
 }
 
