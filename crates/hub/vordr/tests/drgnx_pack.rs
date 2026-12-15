@@ -950,3 +950,170 @@ fn drgnx_splits_clippy_build_and_nextest_per_unit() {
     // fmt always runs and records: no split
     assert_eq!(p.entry("fmt").unwrap().split, None);
 }
+
+/// The words of a stage's or artifact's command (`run` or `steps`): the debug text of the list, cut at quotes, spaces,
+/// brackets and the `\n` of a shell script, with the commas between list items dropped.
+fn command_words(p: &JobPack, name: &str) -> Vec<String> {
+    let r = p.resolve(name).unwrap();
+    let text = format!("{:?}", r.get("run").or_else(|| r.get("steps"))).replace("\\n", " ");
+    text.split(|c: char| c.is_whitespace() || "\"'[]()".contains(c))
+        .map(|w| w.trim_matches(',').to_string())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// `(kind, name, required features)` of every `[[test]]`, `[[bin]]` and `[[example]]` with `required-features` in the
+/// manifests under DIR.
+fn required_features(
+    b: &saman::Blocking,
+    dir: &std::path::Path,
+    out: &mut Vec<(String, String, Vec<String>)>,
+) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let path = e.path();
+        if eitri::fs::is_dir(b, &path) {
+            if e.file_name() != "target" {
+                required_features(b, &path, out);
+            }
+        } else if e.file_name() == "Cargo.toml" {
+            let doc: toml_edit::DocumentMut = eitri::fs::read_to_string(b, &path)
+                .unwrap()
+                .parse()
+                .unwrap();
+            for kind in ["test", "bin", "example"] {
+                let Some(targets) = doc.get(kind).and_then(|t| t.as_array_of_tables()) else {
+                    continue;
+                };
+                for t in targets {
+                    let (Some(name), Some(req)) = (
+                        t.get("name").and_then(|n| n.as_str()),
+                        t.get("required-features").and_then(|r| r.as_array()),
+                    ) else {
+                        continue;
+                    };
+                    let feats = req.iter().filter_map(|f| f.as_str()).map(String::from);
+                    out.push((kind.into(), name.into(), feats.collect()));
+                }
+            }
+        }
+    }
+}
+
+/// [D] pure (proof run ipf7: `conformance-bin` ended `error: target `host` in package `brokkr` requires the features:
+/// `test-support``): a cargo command of the pack that names a target (`--test`, `--bin`, `--example`) with
+/// `required-features` enables every one of them, by `--features` (bare or `crate/feature`) or `--all-features`. Cargo
+/// skips such a target silently when it builds all targets, and refuses it when a command names it.
+#[test]
+fn every_cargo_command_that_names_a_target_enables_its_required_features() {
+    let p = pack();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut required = vec![];
+    saman::entry(|b| {
+        required_features(b, &root.join("crates"), &mut required);
+        required_features(b, &root.join("app"), &mut required);
+    })
+    .unwrap();
+    assert!(
+        required.iter().any(|(k, n, _)| k == "test" && n == "host"),
+        "the manifests are read: {required:?}"
+    );
+    let mut named = 0;
+    let names: Vec<String> = p
+        .stages
+        .iter()
+        .map(|s| s.name.clone())
+        .chain(p.artifacts.iter().map(|a| a.name.clone()))
+        .collect();
+    for name in names {
+        let words = command_words(&p, &name);
+        // a command runs from a `cargo` word to the next one, or to a `&&` or `;`
+        for (at, w) in words.iter().enumerate() {
+            if w != "cargo" {
+                continue;
+            }
+            let cmd: Vec<&String> = words[at + 1..]
+                .iter()
+                .take_while(|w| *w != "cargo" && *w != "&&" && !w.ends_with(';'))
+                .collect();
+            let all = cmd.iter().any(|w| *w == "--all-features");
+            let enabled: Vec<&str> = cmd
+                .iter()
+                .zip(cmd.iter().skip(1))
+                .filter(|(f, _)| **f == "--features")
+                .flat_map(|(_, v)| v.split(','))
+                .map(|f| f.rsplit('/').next().unwrap())
+                .collect();
+            for (i, flag) in cmd.iter().enumerate() {
+                let kind = match flag.as_str() {
+                    "--test" => "test",
+                    "--bin" => "bin",
+                    "--example" => "example",
+                    _ => continue,
+                };
+                let Some(target) = cmd.get(i + 1) else {
+                    continue;
+                };
+                for (k, n, feats) in &required {
+                    if k != kind || n != *target {
+                        continue;
+                    }
+                    named += 1;
+                    for f in feats {
+                        assert!(
+                            all || enabled.contains(&f.as_str()),
+                            "{name}: `cargo {}` names {kind} `{target}`, which requires the feature `{f}`, and no \
+                             `--features` enables it (enabled: {enabled:?})",
+                            cmd.iter().map(|w| w.as_str()).collect::<Vec<_>>().join(" ")
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(named > 0, "the test finds the brokkr host test in the pack");
+}
+
+/// [D] pure (proof run ipf7: `conformance-bin` compiled 675 crates cold in 14 minutes after `build` had passed): an
+/// artifact is a content-keyed build in a folder of its own, which no stage's pooled folder can seed (`outputs-share`
+/// is a stage's), so what it can share with `build` is the compile itself: the same cargo command (the same targets and
+/// `--features`, so the same unit hashes) and the same environment, which makes each crate a hit of the compiler cache
+/// that `build` filled.
+#[test]
+fn conformance_bin_compiles_what_build_compiles() {
+    let p = pack();
+    let build = command_words(&p, "build");
+    // the build stage's command without the parallelism word
+    let at = build.iter().position(|w| w == "cargo").unwrap();
+    let mut want: Vec<&str> = vec![];
+    let mut skip = false;
+    for w in &build[at..] {
+        if skip {
+            skip = false;
+        } else if w == "-j" {
+            skip = true;
+        } else {
+            want.push(w);
+        }
+    }
+    let have = command_words(&p, "conformance-bin");
+    let found = have
+        .windows(want.len())
+        .any(|win| win.iter().map(String::as_str).eq(want.iter().copied()));
+    assert!(
+        found,
+        "conformance-bin does not run `{}` as build does: {have:?}",
+        want.join(" ")
+    );
+    let env = |name: &str| format!("{:?}", p.resolve(name).unwrap().get("env"));
+    assert_eq!(env("build"), env("conformance-bin"), "the same environment");
+    for name in ["build", "conformance-bin"] {
+        let caches = &p.entry(name).unwrap().caches;
+        assert!(
+            caches.iter().any(|c| c == "sccache"),
+            "{name} has no compiler cache"
+        );
+    }
+}
