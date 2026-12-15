@@ -545,7 +545,10 @@ every task spawned since has run once, so a timer it started is in the queue. It
   a hub with no client work lives one virtual minute, and every origin that wakes is in one of two tables there. `ALLOWED`
   holds a timer that no event can replace, with its class (`deadline`, `user-schedule`, `peer-may-vanish`) and why. `DEBT`
   holds a tick that an event can replace and that a plan still owns; an entry that no longer wakes fails the test, so the
-  list only shrinks. The minute also sends no frame and writes no file (the log excepted). A process the hub spawns in that
+  list only shrinks. The minute starts after the start's tail: the test advances second by second from the first
+  `__test_barrier` until a second wakes only what the tables name (the start's one-shots, a quiet period after its own
+  writes, are over; a tail longer than 10 s fails), then takes the barrier again. From there every wake counts, the first
+  second's too. The minute also sends no frame and writes no file (the log excepted). A process the hub spawns in that
   minute is not seen by the test: the scanner's `no-poll` and `blocking-without-token` rules cover that side.
 - `busy`: the origins of tasks still running after 5 s of real time: still polled, or woken again and again. The
   advance names them and goes on, never hangs.

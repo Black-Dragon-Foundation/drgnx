@@ -75,7 +75,8 @@ fn start_tail_ended(
     allowed: &[(&str, &str, &str)],
     debt: &[(&str, &str)],
 ) -> bool {
-    woke.is_empty() && allowed.is_empty() && debt.is_empty()
+    woke.iter()
+        .all(|o| allowed.iter().any(|(n, ..)| n == o) || debt.iter().any(|(n, _)| n == o))
 }
 
 /// The origins an `__test_advance` ANSWER names.
