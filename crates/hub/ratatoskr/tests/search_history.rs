@@ -1049,7 +1049,18 @@ fn history_backfill_waits_with_the_file_index() {
             )
             .await;
             let why = "the engine is not installed".to_string();
-            p.set_sources(Vec::new(), Some(why.clone()));
+            let (_owner, view) = tokio::sync::watch::channel(std::sync::Arc::new(
+                ratatoskr::search::engine_owner::Snapshot {
+                    version: 1,
+                    machine: None,
+                    state: ratatoskr::search::engine_owner::EngineState::Off {
+                        why: ratatoskr::search::engine_owner::OffWhy::NotInstalled,
+                    },
+                    extra: Vec::new(),
+                },
+            ));
+            p.set_engine_view(view);
+            p.set_sources(Vec::new(), true);
             p.history_sync().await.unwrap();
             let st = p.history_status().await.unwrap();
             assert_eq!(st.commits, 3);

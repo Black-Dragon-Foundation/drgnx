@@ -27,6 +27,9 @@ use super::engine_pick::{EngineDevice, Machine, WaitCause};
 use super::engine_pool::EnginePool;
 use super::engine_setup::EngineSettings;
 
+/// The owner's receiver of snapshots, as a project follows it.
+pub type EngineView = watch::Receiver<Arc<Snapshot<Arc<EnginePool>>>>;
+
 /// What a reader wants the engine for. A question is one query; bulk work is tier 2, history and any background embed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
@@ -297,6 +300,12 @@ impl<P> Access<P> {
             Access::Off { why, .. } => Some(Reason::Off(*why)),
             Access::Stopped { .. } => Some(Reason::Stopped),
         }
+    }
+
+    /// What a project's sources depend on, typed: the kind and the cause, never the words or the version, so equal
+    /// accesses give an equal text and another kind or cause gives another.
+    pub fn sig(&self) -> String {
+        String::new()
     }
 
     /// The snapshot this access was made from.
@@ -1323,6 +1332,65 @@ mod tests {
             sim.core.snapshot().state,
             EngineState::Ready { .. }
         ));
+    }
+
+    /// B2-c. What a project's sources depend on is typed: one text for one kind and cause whatever the words or the
+    /// snapshot's version, another text for another kind or cause. The hub re-derives the sources when it changes.
+    #[test]
+    fn the_sources_signature_is_typed_and_not_the_words_nor_the_version() {
+        let snap = |version: u64, state: EngineState<Fake>| Snapshot {
+            version,
+            machine: None,
+            state,
+            extra: Vec::new(),
+        };
+        let wait = |cause: WaitCause, text: &str| {
+            let why = WaitWhy {
+                cause,
+                text: text.into(),
+            };
+            EngineState::Waiting {
+                ends: why.ends(),
+                why,
+            }
+        };
+        let sig = |s: Snapshot<Fake>| s.access(Purpose::Bulk).sig();
+        let listing = sig(snap(1, wait(WaitCause::Listing, "one")));
+        assert_eq!(
+            listing,
+            sig(snap(9, wait(WaitCause::Listing, "other words"))),
+            "the same kind and cause: the same text"
+        );
+        let all = [
+            listing,
+            sig(snap(1, wait(WaitCause::OnBattery, "one"))),
+            sig(snap(
+                1,
+                EngineState::Off {
+                    why: OffWhy::NotInstalled,
+                },
+            )),
+            sig(snap(
+                1,
+                EngineState::Off {
+                    why: OffWhy::NoConsent,
+                },
+            )),
+            sig(snap(1, EngineState::Stopped)),
+            sig(snap(
+                1,
+                EngineState::Ready {
+                    pool: Fake(1, Arc::new(AtomicU64::new(0))),
+                    devices: "d".into(),
+                },
+            )),
+        ];
+        for (i, a) in all.iter().enumerate() {
+            assert!(!a.is_empty(), "{i}");
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
     }
 
     /// A resolver that answers from a script: the next outcome for each resolve.

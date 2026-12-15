@@ -31,6 +31,9 @@ mod shared_caches {
         }
     }
 }
+use ratatoskr::search::engine_owner::{EngineState, EngineView, OffWhy, Snapshot, WaitWhy};
+use ratatoskr::search::engine_pick::WaitCause;
+use ratatoskr::search::engine_pool::EnginePool;
 use ratatoskr::search::manage::{self, PauseWhy, RootState};
 use ratatoskr::search::project::{PROBE_POLL, Project, ProjectSpec, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Source, SourceKind};
@@ -690,14 +693,112 @@ fn a_waiting_engine_is_the_pause_reason() {
             .await;
             assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
             let why = "on battery: bulk indexing waits for AC".to_string();
-            p.set_sources(Vec::new(), Some(why.clone()));
+            let (owner, view) = engine_view(waiting(WaitCause::OnBattery, &why), 1);
+            p.set_engine_view(view);
+            p.set_sources(Vec::new(), true);
             let st = p.state();
             assert_eq!(st, RootState::Paused(PauseWhy::Engine(why.clone())));
             let w = st.why().unwrap();
             assert_eq!(w.name(), "engine");
             assert_eq!(w.text(), format!("waits for the engine: {why}"));
-            p.set_sources(Vec::new(), None);
+            // the chain stops naming the engine: it is no reason any more
+            p.set_sources(Vec::new(), false);
             assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
+            drop(owner);
+        })
+    })
+    .unwrap()
+}
+
+/// B2-c. A snapshot of the engine's owner, as the project's view of it.
+fn engine_view(
+    state: EngineState<Arc<EnginePool>>,
+    version: u64,
+) -> (
+    tokio::sync::watch::Sender<Arc<Snapshot<Arc<EnginePool>>>>,
+    EngineView,
+) {
+    let (tx, rx) = tokio::sync::watch::channel(Arc::new(Snapshot {
+        version,
+        machine: None,
+        state,
+        extra: Vec::new(),
+    }));
+    (tx, rx)
+}
+
+fn waiting(cause: WaitCause, text: &str) -> EngineState<Arc<EnginePool>> {
+    let why = WaitWhy {
+        cause,
+        text: text.into(),
+    };
+    EngineState::Waiting {
+        ends: why.ends(),
+        why,
+    }
+}
+
+/// B2-c. A project learns that the engine moved with no new call: its reason follows the owner's snapshots, and the
+/// reason is read from the view when the state is derived, never kept. The chain that does not name the engine never
+/// says "engine", whatever the view holds.
+#[test]
+fn a_project_follows_the_engines_snapshots_with_no_new_open() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 2, false);
+            let permits = Arc::new(Semaphore::new(1000));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                Vec::new(),
+                &no_power(),
+                &permits,
+            )
+            .await;
+            p.start_tier2();
+            let (owner, view) = engine_view(waiting(WaitCause::Listing, "the driver is busy"), 1);
+            p.set_engine_view(view);
+            p.set_sources(Vec::new(), true);
+            until(&p, "named the first reason", |t| {
+                *t == Tier2::Waiting(Wait::NoSource(Some("the driver is busy".into())))
+            })
+            .await;
+            // the owner moves: another reason, then a state with the engine off. No call to the project in between.
+            owner
+                .send(Arc::new(Snapshot {
+                    version: 2,
+                    machine: None,
+                    state: waiting(WaitCause::OnBattery, "on battery"),
+                    extra: Vec::new(),
+                }))
+                .unwrap();
+            until(&p, "followed the second reason", |t| {
+                *t == Tier2::Waiting(Wait::NoSource(Some("on battery".into())))
+            })
+            .await;
+            owner
+                .send(Arc::new(Snapshot {
+                    version: 3,
+                    machine: None,
+                    state: EngineState::Off {
+                        why: OffWhy::NotInstalled,
+                    },
+                    extra: Vec::new(),
+                }))
+                .unwrap();
+            until(&p, "followed the engine off", |t| {
+                *t == Tier2::Waiting(Wait::NoSource(Some("the engine is not installed".into())))
+            })
+            .await;
+            // a chain without the engine says no engine, whatever the view says
+            p.set_sources(Vec::new(), false);
+            until(&p, "dropped the engine's reason", |t| {
+                *t == Tier2::Waiting(Wait::NoSource(None))
+            })
+            .await;
         })
     })
     .unwrap()
@@ -1300,7 +1401,7 @@ proptest::proptest! {
                     T2Ev::Down => e.set_up(false),
                     T2Ev::Up => {
                         e.set_up(true);
-                        p.set_sources(sources.clone(), None);
+                        p.set_sources(sources.clone(), false);
                     }
                     T2Ev::Pause => {
                         p.pause().await.unwrap();
@@ -1327,7 +1428,7 @@ proptest::proptest! {
                         if sources.len() == 1 {
                             sources.push(second.clone());
                         }
-                        p.set_sources(sources.clone(), None);
+                        p.set_sources(sources.clone(), false);
                     }
                 }
                 // every state has its reason: a failure its fault's words, a root's pause its why
@@ -1341,7 +1442,7 @@ proptest::proptest! {
             // the source answers again and nothing is held: tier 2 settles
             e.set_up(true);
             hold.add_permits(1 << 20);
-            p.set_sources(sources.clone(), None);
+            p.set_sources(sources.clone(), false);
             until_settled(&p).await;
             // a restart is idempotent: opened twice over the same state, the same state and keys missing
             drop(p);

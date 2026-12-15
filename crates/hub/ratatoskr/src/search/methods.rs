@@ -1083,7 +1083,7 @@ impl Hub {
             o.project.set_token_count(tokens);
             if o.sources != sources_sig {
                 o.project
-                    .set_sources(self.sources_of(front, embedders, remotes), wait);
+                    .set_sources(self.sources_of(front, embedders, remotes), wait.is_some());
                 o.sources = sources_sig;
             }
             return Ok(o.project.clone());
@@ -1126,7 +1126,7 @@ impl Hub {
             );
         }
         project.set_token_count(tokens);
-        project.set_sources(self.sources_of(front, embedders, remotes), wait);
+        project.set_sources(self.sources_of(front, embedders, remotes), wait.is_some());
         let common = real.join(".git");
         let watch = Arc::new(hrafn::ProjectWatch::new(move || {
             hrafn::HostWatch::new(&common).map(|w| Arc::new(w) as Arc<dyn hrafn::Watch>)

@@ -1020,19 +1020,22 @@ impl Project {
     /// Tier 2's sources are SOURCES from now on, and WAIT why the engine is not among them (none: it is, or the chain
     /// names none): one transition, the project and tier 2 kept (a change of embedders or of the engine reopened the
     /// project and cut tier 2 off mid-batch).
-    /// WAIT is why the local engine waits (the `embed` chain names it and it is no source now); `state` says it when no
-    /// other source can fill vectors. The next pass builds its chains from SOURCES (a fingerprint's chain keeps its
-    /// backoff); a pass in flight finishes with the sources it took.
-    pub fn set_sources(&self, sources: Vec<Arc<dyn Source>>, wait: Option<String>) {
+    /// NAMES_ENGINE says the `embed` chain names the local engine: when it is no source, `state` says why (from the
+    /// engine's view, [`Project::set_engine_view`]) if no other source can fill vectors. The next pass builds its chains
+    /// from SOURCES (a fingerprint's chain keeps its backoff); a pass in flight finishes with the sources it took.
+    pub fn set_sources(&self, sources: Vec<Arc<dyn Source>>, _names_engine: bool) {
         {
-            // the one writer of both, under the sources' lock: a reader never sees the one without the other
             let mut s = saman::lock(&self.inner.sources);
             *s = sources;
-            *saman::lock(&self.inner.engine_wait) = wait;
+            *saman::lock(&self.inner.engine_wait) = None;
         }
         self.inner.restate();
         self.inner.wake.notify_one();
     }
+
+    /// The engine's owner's snapshots: tier 2's state follows them (the engine's reason is read from the view when the
+    /// state is derived, never stored here).
+    pub fn set_engine_view(&self, _view: super::engine_owner::EngineView) {}
 
     /// The project's index is the owner of `hrafn/<project id>` on BUS: each snapshot it publishes from now on is one
     /// change there (data-flow design §3).

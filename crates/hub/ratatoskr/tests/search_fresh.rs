@@ -1144,7 +1144,7 @@ fn f4_new_sources_keep_the_project_and_tier2() {
             })
             .await;
             let b = Meaning::of(SourceKind::LocalEngine, Duration::ZERO, ident_of("other"));
-            fx.p.set_sources(vec![b.clone()], None);
+            fx.p.set_sources(vec![b.clone()], false);
             until("the new source fills its own cache", || {
                 b.texts().iter().any(|t| t.contains("gamma-run"))
             })
