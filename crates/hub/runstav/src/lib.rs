@@ -20,6 +20,7 @@ pub mod events;
 pub mod jsonrpc;
 pub mod line;
 pub mod methods;
+pub mod page;
 pub mod paths;
 pub mod proof;
 pub mod recording;

@@ -128,6 +128,14 @@ named_string!(
 );
 
 named_string!(
+    /// A page cursor: opaque lower-case hex that a method gave in `next`; a client sends it back as it is
+    /// ([`crate::page`]).
+    Cursor, max: 512, pattern: Some("^([0-9a-f]{2})+$"),
+    ok: |s| !s.is_empty() && s.len() % 2 == 0 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+    what: "a page cursor: lower-case hex that a method gave in next, at most 512"
+);
+
+named_string!(
     /// An environment variable's name.
     EnvName, max: 128, pattern: Some("^[A-Za-z_][A-Za-z0-9_]*$"),
     ok: |s| {
