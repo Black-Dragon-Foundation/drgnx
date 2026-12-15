@@ -30,7 +30,6 @@ pub mod git;
 pub mod guard;
 pub mod mirror;
 pub mod outputs;
-pub(crate) mod pick;
 pub mod register;
 pub mod returned;
 pub mod slot;

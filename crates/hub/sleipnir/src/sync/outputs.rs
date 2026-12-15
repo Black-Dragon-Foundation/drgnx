@@ -12,8 +12,11 @@
 //! - **Choice.** The folder that last built the same worktree, else the least recently used, else a new one while
 //!   fewer than `max` exist; else the job waits (`OutputBusy`). Several outputs are borrowed in name order, all or none.
 //! - **Stale mtimes.** For an output whose tool trusts mtimes, a file of the source that differs from the folder's
-//!   manifest (or is new) gets mtime now at borrow, so the tool never takes old output for current. The manifest is
-//!   cleared at borrow and written at release: a folder a crash left is touched whole.
+//!   manifest (or is new) gets mtime now at borrow, so the tool never takes old output for current; a file equal to the
+//!   manifest gets back the mtime the folder was built against (`Meta::times`, recorded at release), whichever checkout
+//!   wrote the file since (a new slot instance writes every file with the time of its checkout), so the tool never takes
+//!   current output for old either. The manifest and the times are cleared at borrow and written at release: a folder a
+//!   crash left is touched whole. A seeded copy takes the seed's manifest and times.
 //! - **Value.** Each folder is a register item of kind `output` (`output:<partition>/<output>/oK`): the disk engine
 //!   keeps or removes it by its value like any other item (runner disk spec §5.1, §7). A release records the job's
 //!   cost in its partition as a cold borrow (a new or empty folder) or a warm one ([`Pool::release_with`]).
@@ -28,6 +31,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use forseti::disk::value::Borrow;
@@ -104,6 +108,8 @@ pub struct Lease {
     pub borrow: Borrow,
     /// For a new folder: the folder it was copied from (`o3`, files cloned); none when it started empty.
     pub seeded_from: Option<String>,
+    /// The mtime of every source file as the job sees it: the folder records it at release.
+    times: BTreeMap<String, Stamp>,
     dir: PathBuf,
     hold: fs::File,
 }
@@ -150,6 +156,10 @@ struct Meta {
     /// The source tree (path to blob id) its content was built from; none: unknown (a job did not end).
     #[serde(default)]
     manifest: Option<BTreeMap<String, String>>,
+    /// The mtime each source file of the manifest had when the folder was built (the job saw these): a borrow gives an equal
+    /// file this time back, whichever checkout wrote the file since. Empty when the manifest is none.
+    #[serde(default)]
+    times: BTreeMap<String, Stamp>,
     #[serde(default)]
     trimmed_at: u64,
     #[serde(default)]
@@ -237,32 +247,71 @@ fn make_writable(b: &saman::Blocking, dir: &Path) {
     }
 }
 
-/// Gives every file of the SOURCE tree that differs from MANIFEST (all of them when there is none and the folder has
-/// files) mtime now; returns how many.
+/// The mtime of a source file: seconds and nanoseconds.
+type Stamp = (i64, i64);
+
+/// The mtime of PATH (a link itself, never what it names).
+fn stamp_of(b: &saman::Blocking, path: &Path) -> Option<Stamp> {
+    let m = eitri::fs::symlink_metadata(b, path).ok()?;
+    Some((m.mtime(), m.mtime_nsec()))
+}
+
+/// Makes the mtimes of the SOURCE tree agree with the folder the job borrows, so the tool takes no old output for current
+/// and no current output for old. A file equal to the folder's MANIFEST gets back the time it had when the folder was built
+/// (TIMES: whichever checkout wrote the file since, a new slot instance among them); a file that differs, a new file, and
+/// every file when there is no manifest (and the folder has files) get mtime now. Returns how many got now, and the time of
+/// every file as the job will see it.
 fn sync_mtimes(
-    _b: &saman::Blocking,
+    b: &saman::Blocking,
     src: &Path,
     tree: &[(String, String)],
-    manifest: Option<&BTreeMap<String, String>>,
+    (manifest, times): (Option<&BTreeMap<String, String>>, &BTreeMap<String, Stamp>),
     has_files: bool,
-) -> usize {
+) -> (usize, BTreeMap<String, Stamp>) {
     let now = Timespec {
         tv_sec: 0,
         tv_nsec: UTIME_NOW as _,
     };
-    let times = Timestamps {
+    let touch_now = Timestamps {
         last_access: now,
         last_modification: now,
     };
-    tree.iter()
-        .filter(|(path, blob)| match manifest {
-            Some(m) => m.get(path) != Some(blob),
-            None => has_files,
-        })
-        .filter(|(path, _)| {
-            utimensat(CWD, src.join(path), &times, AtFlags::SYMLINK_NOFOLLOW).is_ok()
-        })
-        .count()
+    let (mut touched, mut seen) = (0, BTreeMap::new());
+    for (path, blob) in tree {
+        let full = src.join(path);
+        let equal = manifest.is_some_and(|m| m.get(path) == Some(blob));
+        let built_against = if equal {
+            times.get(path).copied()
+        } else {
+            None
+        };
+        if let Some((sec, nsec)) = built_against {
+            if stamp_of(b, &full) != Some((sec, nsec)) {
+                let t = Timespec {
+                    tv_sec: sec,
+                    tv_nsec: nsec,
+                };
+                let at = Timestamps {
+                    last_access: t,
+                    last_modification: t,
+                };
+                // a file that cannot be set keeps its time: the tool then builds it again, never takes it for current
+                annall::done(
+                    utimensat(CWD, &full, &at, AtFlags::SYMLINK_NOFOLLOW),
+                    "give a source file back the time its folder was built against",
+                );
+            }
+        } else if !equal
+            && (manifest.is_some() || has_files)
+            && utimensat(CWD, &full, &touch_now, AtFlags::SYMLINK_NOFOLLOW).is_ok()
+        {
+            touched += 1;
+        }
+        if let Some(s) = stamp_of(b, &full) {
+            seen.insert(path.clone(), s);
+        }
+    }
+    (touched, seen)
 }
 
 /// The pool of runner folder ROOT: at most `max` folders a stage in a partition (`max-folders`; a job with no stage:
@@ -486,6 +535,7 @@ impl Pool {
             return Ok(None);
         }
         p.meta.manifest = from.meta.manifest.clone();
+        p.meta.times = from.meta.times.clone();
         p.meta.trim = from.meta.trim.clone();
         p.meta.share = from.meta.share.clone();
         p.meta.worktree = from.meta.worktree.clone();
@@ -579,14 +629,21 @@ impl Pool {
                 // a list an earlier job left is no word of this one: only a list this job writes may remove a unit
                 self.remove_rel(b2, &data.join(&rule.used))?;
             }
-            let touched = if d.mtime {
-                sync_mtimes(b2, src, tree, p.meta.manifest.as_ref(), has_files)
+            let (touched, times) = if d.mtime {
+                sync_mtimes(
+                    b2,
+                    src,
+                    tree,
+                    (p.meta.manifest.as_ref(), &p.meta.times),
+                    has_files,
+                )
             } else {
-                0
+                (0, BTreeMap::new())
             };
             let mut meta = p.meta;
             // unknown until the job ends well: a crash leaves a folder the next borrow touches whole
             meta.manifest = None;
+            meta.times = BTreeMap::new();
             meta.stage = stage.to_string();
             meta.share = share.to_string();
             meta.trim = d.trim.clone();
@@ -631,6 +688,7 @@ impl Pool {
                     Borrow::Cold
                 },
                 seeded_from,
+                times,
                 dir: p.dir,
                 hold: p.hold,
             });
@@ -768,6 +826,7 @@ impl Pool {
         meta.worktree = worktree.to_string();
         meta.stage = l.stage.clone();
         meta.manifest = Some(tree.iter().cloned().collect());
+        meta.times = l.times.clone();
         write_meta(b, &l.dir, &meta)?;
         let mut reg = Register::open(b, &self.root)?;
         reg.touch(b, &l.id, now)?;
@@ -1559,93 +1618,6 @@ mod tests {
     fn done(b: &saman::Blocking, p: &mut Pool, l: Lease, wt: &str) {
         let (_src, tree) = source(b, &[("a.rs", "1")]);
         p.release(b, l, wt, &tree).unwrap();
-    }
-
-    // [D] (the manager, 2026-12-15: in proof run ipf4 the conformance job copied clippy's folder, which holds metadata only,
-    // because the nextest job held build's folder for its own copy in the same second) A copy is a read: two new folders
-    // may copy one folder at once, and both choose the folder of their share, never the folder of another one.
-    #[test]
-    fn two_new_folders_may_copy_one_seed_at_once() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 6);
-            p.plain_seed = true;
-            let k = key(Role::Author, None);
-            let clippy = staged(b, &mut p, &k, "w", "lint");
-            let build = staged(b, &mut p, &k, "w", "compile");
-            let bn = build.n;
-            done(b, &mut p, clippy, "w");
-            done(b, &mut p, build, "w");
-            let (_src, tree) = source(b, &[("a.rs", "1")]);
-            // both choose before either copies: the copy comes after the choice
-            let first = p.select(b, &k, "w", ("suite", "objects"), &tree).unwrap();
-            let second = p.select(b, &k, "w", ("docs", "objects"), &tree).unwrap();
-            assert_eq!(first.seed.as_ref().map(|s| s.n), Some(bn));
-            assert_eq!(
-                second.seed.as_ref().map(|s| s.n),
-                Some(bn),
-                "the second job copies build's folder too, not clippy's"
-            );
-        })
-        .unwrap();
-    }
-
-    // [D] A folder that a copy reads is not free for a job that writes: the stage's own job copies it, and waits for no one.
-    #[test]
-    fn a_folder_a_copy_reads_is_not_taken_by_a_job_that_writes() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 6);
-            p.plain_seed = true;
-            let k = key(Role::Author, None);
-            let build = staged(b, &mut p, &k, "w", "compile");
-            let bn = build.n;
-            done(b, &mut p, build, "w");
-            let (_src, tree) = source(b, &[("a.rs", "1")]);
-            let copy = p.select(b, &k, "w", ("suite", "objects"), &tree).unwrap();
-            assert_eq!(copy.seed.as_ref().map(|s| s.n), Some(bn));
-            // build's own next job finds its folder read by the copy: it makes a folder of its own, a copy of the same one
-            let again = p.select(b, &k, "w", ("compile", "objects"), &tree).unwrap();
-            assert_eq!(again.pick, Pick::New);
-            assert_eq!(again.seed.as_ref().map(|s| s.n), Some(bn));
-        })
-        .unwrap();
-    }
-
-    // [D] (the manager, 2026-12-15: after an edit nextest and each conformance job compiled again what build had just
-    // compiled) A stage whose own folder is older than the folder of its share that built this tree starts a copy of that
-    // folder, and compiles only what its own stage adds.
-    #[test]
-    fn a_stage_copies_the_folder_that_built_its_tree_instead_of_its_own_older_one() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 6);
-            p.plain_seed = true;
-            let k = key(Role::Author, None);
-            // the run at the first tree: build and nextest each built in a folder of their own
-            let build = staged(b, &mut p, &k, "w", "compile");
-            let suite = staged(b, &mut p, &k, "w", "suite");
-            let bn = build.n;
-            done(b, &mut p, build, "w");
-            done(b, &mut p, suite, "w");
-            // an edit: build builds the second tree
-            let (src2, tree2) = source(b, &[("a.rs", "2")]);
-            let want = [(k.clone(), target())];
-            let build2 = p
-                .borrow_all(b, &want, src2.path(), ("w", "compile", "objects"), &tree2)
-                .unwrap()
-                .remove(0);
-            assert_eq!(build2.n, bn, "build's own folder");
-            p.release(b, build2, "w", &tree2).unwrap();
-            // nextest at the second tree: its own folder is a tree behind, build's is at this one
-            let suite2 = p
-                .borrow_all(b, &want, src2.path(), ("w", "suite", "objects"), &tree2)
-                .unwrap()
-                .remove(0);
-            assert_eq!(suite2.pick, Pick::New, "a copy, not its own old folder");
-            assert_eq!(suite2.seeded_from, Some(format!("o{bn}")));
-        })
-        .unwrap();
     }
 
     // [D] (the proof run of 2026-12-13: six folders of one key, every concurrent stage in a folder of its own that

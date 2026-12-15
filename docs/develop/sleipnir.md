@@ -997,12 +997,11 @@ attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its r
   would lose its warm folder, and the taker would build in the other's variants (before this rule, more than a third of
   the borrows of one machine's day took a folder of another stage). So `max-folders` bounds the folders one stage holds (its jobs that
   run together), not the partition; a job with no stage takes the same worktree's folder, else the least recently used,
-  and counts the partition. A new folder starts as a reflink copy of the closest free folder of the partition (the same
-  `outputs-share` first): its files keep their times and the copy takes the source's manifest, so the borrow touches only
-  the files that differ and cargo's fingerprints decide what builds. Only a reflink is made, never a copy of bytes, and
-  never of a held folder; where the file system cannot clone, the folder starts empty. A new or empty folder is a **cold**
-  borrow, one with earlier work in it a **warm** one (`Lease::borrow`). Several outputs are borrowed in name order, all
-  or none.
+  and counts the partition. A new folder starts as a reflink copy of the closest folder of the partition (the same `outputs-share` first):
+  its files keep their times and the copy takes the source's manifest, so the borrow touches only the files that differ
+  and cargo's fingerprints decide what builds. Only a reflink is made, never a copy of bytes, and never of a folder a job
+  holds; where the file system cannot clone, the folder starts empty. A new or empty folder is a **cold** borrow, one with
+  earlier work in it a **warm** one (`Lease::borrow`). Several outputs are borrowed in name order, all or none.
 - **The attempt's fact.** `lend` writes what it did to the attempt's folder (`lend.json`, `outputs::Lend`) and logs it;
   `finish` returns it in the result as `lend`, the hub keeps it on the attempt (`Attempt::lend`, in its row), and `jobs why`
   prints one line for each attempt that named it (`attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source)`, or `target o4 (warm; a new folder, a copy of o2)`):
@@ -1029,8 +1028,13 @@ attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its r
   are not read yet); a job that finds one busy at its start builds in folders of its own.
 - **Stale mtimes.** For an output whose preset says `mtime = true`, each source file whose blob id differs from the
   folder's manifest (or is new) gets mtime now at borrow, so a tool that trusts mtimes never takes old output for
-  current. The manifest is cleared at borrow and written at release (`finish`, on a pass or a red): a folder a crash
-  left, or one whose job ended otherwise, is touched whole at the next borrow. A fresh empty folder touches nothing.
+  current. The converse holds too (the probes of 2026-12-15: a seeded folder, run on a checkout that git or a new slot
+  instance had written later, built its 92 workspace crates again, because every unchanged source was newer than its
+  output): a file whose blob id equals the manifest's gets back the mtime the folder was built against (`Meta::times`: the
+  mtime of every source file as the job saw it, recorded at release), whichever checkout wrote the file since. The manifest
+  and the times are cleared at borrow and written at release (`finish`, on a pass or a red): a folder a crash left, or one
+  whose job ended otherwise, is touched whole at the next borrow. A fresh empty folder touches nothing. A seeded copy takes
+  the seed's manifest and times with its files, so a copy of a folder at the job's tree builds nothing again.
 - **Writable at borrow.** A folder that has files is made writable by its owner at borrow (`make_writable`: files and
   folders, no link followed). A tool that copies a read-only input (a vendored crate's file) keeps its mode, and the job's
   container has no right to write over such a file, so the next build in the folder would end `Permission denied`.
