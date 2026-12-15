@@ -1811,8 +1811,9 @@ mod tests {
             let planned = plan_pins(b, t.path(), &pins, BTreeSet::new());
             assert_eq!(planned.user, ["output:usr".to_string()].into());
             assert_eq!(planned.queued, ["output:que".to_string()].into());
+            // the user's folder (50 GB) fits the quota alone: the queued one (50 GB) is what is over it
             let quota = DiskPolicy {
-                quota: Some(0),
+                quota: Some(50 * GB),
                 ..builtin(1000 * GB)
             };
             let pass = Pass {
