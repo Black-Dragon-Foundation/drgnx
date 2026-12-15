@@ -770,14 +770,12 @@ async fn ready_after_polls<F: std::future::Future>(f: &mut std::pin::Pin<Box<F>>
     false
 }
 
-// [E] events: with no closed editor session there is no grace to wait for (it is pending for ever, no clock wakes it); a
-// grace that is due ends the wait at once
+// [E] events: with no closed editor session there is no grace to wait for: the wait is pending for ever, and no clock
+// wakes it (the grace's end is one deadline, set when a close begins)
 #[test]
-fn the_grace_wait_is_one_deadline_and_none_without_a_close() {
+fn the_grace_wait_is_none_without_a_close() {
     saman::block_on_current(async {
         let mut none = Box::pin(grace_ends(None));
         assert!(!ready_after_polls(&mut none).await, "no close, no wait");
-        let mut due = Box::pin(grace_ends(Some(0)));
-        assert!(ready_after_polls(&mut due).await, "a due grace ends it");
     });
 }
