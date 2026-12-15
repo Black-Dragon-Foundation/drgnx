@@ -12,7 +12,7 @@
 //!   macros, methods, types, variables), the path, the start.
 //! - **Filters** (kinds, a path glob, the scope) run on the matched rows, of which at most [`FETCH`] are read.
 
-use crate::files::Glob;
+use crate::files::PathGlobs;
 use crate::live::Live;
 use crate::query::{Scope, kind_rank, quoted, seen_through};
 use crate::store::{CodeStore, StoreError};
@@ -66,7 +66,7 @@ pub struct Find {
     pub mode: Match,
     /// Only these kinds; empty: all.
     pub kinds: Vec<String>,
-    /// Only paths this glob matches (a configuration glob, relative to the root).
+    /// Only paths this glob matches (configuration globs, comma-separated, relative to the root).
     pub glob: Option<String>,
     pub scope: Scope,
     pub k: usize,
@@ -402,7 +402,11 @@ pub async fn find_in(
         ),
         _ => None,
     };
-    let glob = f.glob.as_deref().map(Glob::config);
+    // one string may hold several globs, comma-separated, as a query's `include` does
+    let glob = f
+        .glob
+        .as_deref()
+        .map(|g| PathGlobs::new(&[g.to_owned()], &[]));
     let f = f.clone();
     let v = view.tree();
     let live = live.clone();
@@ -416,7 +420,7 @@ pub async fn find_in(
                     .chain(live_rows(&live, mode, &f.name, re.as_ref()))
                     .filter(|r| f.scope.admits(&r.class))
                     .filter(|r| f.kinds.is_empty() || f.kinds.contains(&r.kind))
-                    .filter(|r| glob.as_ref().is_none_or(|g| g.matches(&r.path)))
+                    .filter(|r| glob.as_ref().is_none_or(|g| g.allows(&r.path)))
                     .collect()
             };
             let (matched, mut got) = match f.mode {

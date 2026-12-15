@@ -41,6 +41,13 @@ with a trailing `/` is everything below that folder (`src/`), `*` stays in one f
 one string may hold several globs, comma-separated. A file stays when it matches an `include` (any file, when there is
 none) and no `exclude`. `code op=usages` takes the same two lists for the files that use a name.
 
+For one place, give `path` instead of `include`: a file, a folder (everything below it) or a glob, relative to the
+project (`path: "crates/hub"`, `path: "src/main.rs"`, `path: "**/*.toml"`). `symbols` takes `path` the same way: a plain
+folder name means the folder, not only a file of that name. `path` and `include` together are refused.
+
+`code op=status` and `code op=why` take `worktree` like the other ops: the answer is for that worktree's project, and
+`why` reads the file as that worktree has it.
+
 `git_scope` keeps only the files git sees as `changed` (modified, added or untracked), `staged`, or changed on the
 `branch` since its merge base with `git_base` (the upstream, else `main`, else `master`). The `code op=bases` tool lists the
 current branch, its upstream and the recent branches. The globs and the git scope cut the exact modes (`text`, `regex`,

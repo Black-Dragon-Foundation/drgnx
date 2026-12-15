@@ -14,6 +14,27 @@ pub const OPS: [&str; 15] = [
     "status", "why", "at", "bases", "searches",
 ];
 
+/// What the tool says about itself (a deferred-tool search matches it, and an agent reads it first): each op with its main
+/// arguments, then the rules of use.
+const DESCRIPTION: &str = "Ask the search index about this project's code, docs, notes and plans: it answers what grep, find, sed and \
+reading whole files answer, with line ranges, in one call. Call it as {op, args}. Ops:
+- search: query (a question, a name or an exact string), mode (auto, text, regex, name, pattern, meaning), scope (code, tests, docs, all, history), path (a file, folder or glob), include/exclude globs, k. Exact hits come first, then ranked ones.
+- files: query (words of a file name): files ranked by name.
+- symbols: name or names, match (exact, prefix, contains, regex), kind, path, scope: where a definition is, with its signature.
+- outline: path: a file's definitions (or a doc's headings, a TOML file's tables and keys) with line ranges.
+- read: path with lines \"A-B\", or symbol, or handle (every hit ends with its handle): the text of a range.
+- map: budget, focus: the most-used definitions of the project.
+- usages: name: every use of a name, with its line.
+- commits: the project's history, by symbol, path or text.
+- commit: one commit, by sha.
+- index: every project's index state.
+- status: this project's index state (worktree).
+- why: path: why a file is or is not indexed (git ignores it, a rule, a secret).
+- at: file, line: the definition around a line.
+- bases: the branches for git_scope.
+- searches: the searches you ran or saved.
+Rules: pass `worktree` (absolute path) when you work in a git worktree. Use `search` for an exact string and `usages` for a name before you grep. Get a range from `outline` or `symbols`, then Read that range with offset and limit; do not read a whole code file. Shell grep stays right for docs, git-ignored local files, counts and file lists.";
+
 /// The `code` tool.
 struct Code;
 
@@ -42,7 +63,7 @@ impl Tool<Ctx> for Code {
     }
 
     fn description(&self) -> &str {
-        "Ask about this project's code. op: search, files, symbols, outline, read, map, usages, commits, commit, index, status, why, at, bases, searches."
+        DESCRIPTION
     }
 
     fn input_schema(&self) -> Value {
@@ -50,7 +71,7 @@ impl Tool<Ctx> for Code {
             "type": "object",
             "properties": {
                 "op": {"type": "string", "enum": OPS},
-                "args": {"type": "object", "description": "the op's arguments (`code` with op `search`: query, scope, k, mode, worktree, …)"}
+                "args": {"type": "object", "description": "the op's arguments, as the list in the description gives them; every op also takes `worktree` (the absolute path of the worktree you work in) and the ops that name a file take `path`; `tools op=help args={tool: \"code\", op: \"symbols\"}` shows one op's schema"}
             },
             "required": ["op"],
             "additionalProperties": false

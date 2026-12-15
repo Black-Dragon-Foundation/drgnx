@@ -242,6 +242,23 @@ fn kind_glob_and_scope_filter() {
             pairs(&[("src/b.c", "widget_count")])
         );
 
+        // several globs in one string, as a query's `include` takes them (a folder as `src,src/`)
+        let mut q = f("widget", Match::Contains);
+        q.glob = Some("src,src/".into());
+        let mut got = names(&s, View::Base, &q).await.1;
+        got.sort();
+        assert!(
+            got.iter().all(|(p, _)| p.starts_with("src/")) && got.len() >= 2,
+            "{got:?}"
+        );
+        q.glob = Some("lisp/c.el, src/*.c".into());
+        let mut got = names(&s, View::Base, &q).await.1;
+        got.sort();
+        assert_eq!(
+            got,
+            pairs(&[("lisp/c.el", "widget-mode-on"), ("src/b.c", "widget_count")])
+        );
+
         let mut q = f("make_widget", Match::Prefix);
         q.scope = Scope::Tests;
         assert_eq!(

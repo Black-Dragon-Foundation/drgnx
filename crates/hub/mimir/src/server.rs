@@ -24,7 +24,11 @@ use crate::version;
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// What `initialize` tells an agent about the server: when to use its tools and how.
-pub const INSTRUCTIONS: &str = "";
+pub const INSTRUCTIONS: &str = "drgnx's `code` tool answers questions about this project's code, docs, notes and plans from an index, in one call, with line ranges. \
+Use it before grep, find or reading a whole file. It takes {op, args}. Find a definition: `symbols`. A file's sections (a doc's headings, a TOML file's tables): `outline`. \
+Where something lives, or an exact string or error text: `search` (mode text lists every exact match). Who uses a name: `usages`. Then Read only the line range the answer gives, with offset and limit. \
+When you work in a git worktree, pass its absolute path as `worktree` in args on every call. Shell grep stays right for docs, notes, git-ignored local files, counts and file lists (`grep -c`, `-l`). \
+If a call says a file is not in the index, `why` tells the rule.";
 
 /// The `_meta` key of an argument error in a tool result (design §4.6 item 7).
 pub const ERROR_META: &str = "dev.drgnx/error";
@@ -41,6 +45,9 @@ const QUEUE: usize = 64;
 pub struct ServerInfo {
     pub name: String,
     pub version: String,
+    /// What `initialize` says about the server's tools ([`INSTRUCTIONS`]); an agent CLI puts it in the model's context.
+    /// Empty: none sent.
+    pub instructions: String,
 }
 
 impl Default for ServerInfo {
@@ -48,6 +55,7 @@ impl Default for ServerInfo {
         ServerInfo {
             name: "drgnx".into(),
             version: CRATE_VERSION.into(),
+            instructions: INSTRUCTIONS.into(),
         }
     }
 }
@@ -165,11 +173,15 @@ pub fn initialize_result(
         .ok_or_else(|| {
             ErrorObject::new(INVALID_PARAMS, "initialize needs params.protocolVersion")
         })?;
-    Ok(json!({
+    let mut result = json!({
         "protocolVersion": version::negotiate(requested),
         "capabilities": {"tools": {"listChanged": live}},
         "serverInfo": {"name": info.name, "version": info.version},
-    }))
+    });
+    if !info.instructions.is_empty() {
+        result["instructions"] = json!(info.instructions);
+    }
+    Ok(result)
 }
 
 /// [`serve`], with the tools PROVIDER makes at each request: a request is served the tools as they are then, and the
