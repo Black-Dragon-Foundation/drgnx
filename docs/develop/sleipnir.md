@@ -1225,7 +1225,7 @@ with `AllowedCPUs` only, said once) and moves `<prefix>-work.slice` to the rest;
 at every start) the work slice gets every CPU back. It lives on stdin and stdout and exits at their end, at `bye`, or
 after 45 s without a frame (the hub pings every 10 s, and so does `serve`). Nothing is installed or enabled: between
 connections the runner has its folder and, with linger, the attempts still running in their own units. It is blocking
-and threaded (`serve::frame_loop`): one thread reads frames, the main loop handles them and ticks every 100 ms, and one
+and threaded (`serve::frame_loop`): one thread reads frames, the main loop handles them and ticks after each event or at the nearest deadline no event can replace (`Serve::next_wait`: the ping, the link-lost bound, a held attempt's grace, a parked units plan; an idle runner wakes only for the ping), and one
 writer thread (`serve::outbox`) writes the loop's frames from a bounded queue (1024 frames, a start value). The loop never
 waits on the link: a full queue ends the link at once, and the attempts run on in their units. The fault names what
 filled the queue (frames by kind) and whether the writer was inside a write; it does not claim that the hub did not read
@@ -1500,7 +1500,7 @@ of the hub's process, and the cross-path test runs one gate job through it and t
 with no unit yet (admitted, not yet started) is `running` while this `serve` holds it: serve's own memory of what it
 admitted is that state's one owner (`attempts::scan_held`), so a second `hello` in the gap between `admit` and `start`
 keeps it alive, and a restarted `serve`, which holds nothing, lists it `lost`. A `ready`
-follows, then one every 2 s and at every job end: free memory and CPU from `forseti::budget` over the live machine
+follows, then one at each admission, refusal for room and job end, and at each memory-pressure event (a PSI trigger, `some 150000 1000000`, on the runner's own cgroup `memory.pressure`; `platform::psi_trigger`). Where the cgroup is not delegated or the platform has none (a Mac for now), one every 2 s while an attempt is started, and one log line says so; an idle runner has no read. The read: free memory and CPU from `forseti::budget` over the live machine
 (this hub's running attempts counted, the others' through their reservations), PSI, the running attempts, the slots
 present (the folders under `<root>/slots`, sorted: `sync::slot::present`) and the images the attempts this `serve`
 started ran in. The hub counts a start warm where both are there.

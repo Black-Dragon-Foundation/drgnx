@@ -47,6 +47,14 @@ pub(crate) struct Copies {
     imports: BTreeMap<String, Import>,
 }
 
+impl Copies {
+    /// Whether an export is being sent: the loop's next chunk is due on its beat (no event says the chunk call ended
+    /// before the next is wanted).
+    pub(super) fn sending(&self) -> bool {
+        !self.exports.is_empty()
+    }
+}
+
 /// What a call made of an import's chunk.
 enum Chunked {
     /// Kept (or not this stream's): the import waits for the next chunk.

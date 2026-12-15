@@ -522,6 +522,8 @@ enum Event {
     UnitChanged(Vec<calls::AttemptKey>),
     /// The link's writer took the queue back down to its mark ([`outbox::Backlog`]): the pump may make frames again.
     Drained,
+    /// The platform's memory-pressure trigger fired: `ready` is read ([`Serve::pressure_event`]).
+    Pressure,
 }
 
 /// What the loop does after a frame.
@@ -586,6 +588,10 @@ pub struct Serve<W: Write + 'static> {
     /// The last failure of a cap, as said: the same one is not said again until a cap succeeds.
     io_cap_said: Option<String>,
     last_ready: Instant,
+    /// The log said that `ready` runs on a timer (no pressure trigger): once per runner ([`Serve::ready_wake`]).
+    fallback_said: bool,
+    /// How many times each attempt's end failed ([`pump`]'s `end_failed`): the bound of its retry.
+    end_tries: BTreeMap<calls::AttemptKey, u32>,
     last_ping: Instant,
     last_frame: Instant,
     last_units: Instant,
@@ -741,6 +747,8 @@ impl<W: Write + 'static> Serve<W> {
             io_capped: Vec::new(),
             io_cap_said: None,
             last_ready: now,
+            fallback_said: false,
+            end_tries: BTreeMap::new(),
             last_ping: now,
             last_frame: now,
             last_units: now,
@@ -2283,7 +2291,10 @@ impl<W: Write + 'static> Serve<W> {
         // timer: no kernel event says that the measured use of a started attempt changed (`memory.current` does not
         // notify); an admission or a refusal for room asks for the read at once (`ready_due`), a PSI trigger replaces the
         // interval in batch 8
-        if self.ready_due || self.last_ready.elapsed() >= READY_EVERY {
+        let timer_due = self.ready_wake() != wait::ReadyWake::Event
+            && !self.started().is_empty()
+            && self.last_ready.elapsed() >= READY_EVERY;
+        if self.ready_due || timer_due {
             return self.ready(b);
         }
         Next::Go

@@ -1,7 +1,8 @@
 //! How long the serve loop may sleep (runners repair, batch 8): the loop wakes on an event, or at the next deadline that
 //! no event can replace, never on a fixed 100 ms beat.
 
-use super::{Serve, TICK};
+use super::{CLEANUP_EVERY, LINK_LOST_AFTER, PING_EVERY, READY_EVERY, Serve, TICK, UNITS_WAIT_S};
+use forseti::attempt::Phase;
 use std::time::Duration;
 
 /// What wakes the loop for a `ready` read (the measured use of a started attempt: no file notifies on `memory.current`).
@@ -27,8 +28,11 @@ pub(super) const END_TRIES: u32 = 5;
 /// came (UNIT_DIRTY) or when none is watched for it (the folder's change is then the only word); a loop without watches
 /// looks when the TIMER says. The timer never counts where a watch says.
 pub(super) fn unit_look(watched: bool, unit_watched: bool, unit_dirty: bool, timer: bool) -> bool {
-    // stub: the timer still counts where a watch says
-    timer || unit_dirty || (watched && !unit_watched)
+    if watched {
+        unit_dirty || !unit_watched
+    } else {
+        timer
+    }
 }
 
 impl<W: std::io::Write + 'static> Serve<W> {
@@ -36,19 +40,90 @@ impl<W: std::io::Write + 'static> Serve<W> {
     /// link's ping, the link-lost bound, a held attempt's grace, a parked units plan, the `ready` read), zero when one is
     /// due now.
     pub(super) fn next_wait(&self) -> Duration {
-        TICK
+        // (a read still running ends as an event: no spin until then)
+        if self.ready_due && !self.running("ready") {
+            return Duration::ZERO;
+        }
+        let now = super::now_s();
+        let left = |every: Duration, since: super::Instant| every.saturating_sub(since.elapsed());
+        // the deadlines a protocol or the user sets: the link's bounds, the cleanup's period
+        let mut wait = left(LINK_LOST_AFTER, self.last_frame)
+            .min(left(PING_EVERY, self.last_ping))
+            .min(left(CLEANUP_EVERY, self.last_cleanup));
+        for l in self.live.values() {
+            if let Phase::Held { until, .. } = l.meta.record.phase {
+                // a grace that is over but not yet reaped (its attempt is busy) is retried at the next beat
+                let s = until.saturating_sub(now);
+                wait = wait.min(if s == 0 { TICK } else { Duration::from_secs(s) });
+            }
+        }
+        for (_, since) in self.parked.values() {
+            let s = (since + UNITS_WAIT_S + 1).saturating_sub(now);
+            wait = wait.min(Duration::from_secs(s).max(TICK));
+        }
+        // work that has no event source yet: the beat stays while it lasts
+        if !self.retest.is_empty()
+            || !self.owed_attach.is_empty()
+            || self.disk.copies.sending()
+            || self.telemetry.is_some()
+        {
+            wait = wait.min(TICK);
+        }
+        if self.disk_check_due() {
+            wait = wait.min(TICK);
+        }
+        if let Some(every) = self.disk.next_check
+            && self.room.disk_waiting()
+        {
+            wait = wait.min(left(every, self.disk.last_pass));
+        }
+        // the measured use of a started attempt: a timer only where no pressure trigger exists
+        if !self.started().is_empty() && !self.platform.pressure_trigger() {
+            wait = wait.min(left(READY_EVERY, self.last_ready));
+        }
+        // no folder watch: the units and the logs are looked at on the beat
+        if self.watch.is_none() && !self.live.is_empty() {
+            wait = wait.min(left(READY_EVERY, self.last_units)).min(TICK);
+        }
+        if self.cfg.watchdog.is_some() {
+            wait = wait.min(left(READY_EVERY, self.last_units));
+        }
+        wait
     }
 
     /// What wakes `ready`; the first time the answer is a timer, the log says so once.
     pub(super) fn ready_wake(&mut self) -> ReadyWake {
+        if self.platform.pressure_trigger() {
+            return ReadyWake::Event;
+        }
+        if !self.fallback_said {
+            self.fallback_said = true;
+            annall::eline!(
+                "sleipnir serve: no memory-pressure trigger on this platform: `ready` is read every {} s",
+                READY_EVERY.as_secs()
+            );
+        }
+        // timer: no event source exists on this platform (no PSI, no delegated cgroup, no memory-pressure source)
         ReadyWake::Timer(NoTrigger::Platform)
     }
 
     /// Whether the log said that `ready` runs on a timer.
+    #[cfg(test)]
     pub(super) fn fallback_said(&self) -> bool {
-        false
+        self.fallback_said
+    }
+
+    /// Arms the platform's pressure trigger: WAKE is called at each event; where none arms, `ready` keeps its timer.
+    pub(super) fn arm_pressure(
+        &self,
+        b: &saman::Blocking,
+        wake: impl Fn() -> bool + Send + 'static,
+    ) {
+        self.platform.arm_pressure(b, Box::new(wake));
     }
 
     /// The platform's pressure trigger fired: the next tick reads `ready`.
-    pub(super) fn pressure_event(&mut self) {}
+    pub(super) fn pressure_event(&mut self) {
+        self.ready_due = true;
+    }
 }

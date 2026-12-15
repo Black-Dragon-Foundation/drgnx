@@ -6,6 +6,7 @@
 use super::attempts::{LOG, Meta};
 use super::calls::{self, AttemptKey};
 use super::outbox;
+use super::wait::END_TRIES;
 use super::work::{self, Ctx, Returned};
 use super::{
     CHUNKS_PER_TICK, KEY_USE_SENT, Next, PoolLent, Serve, note, now_ms, platform, read_some,
@@ -529,11 +530,9 @@ impl<W: Write + 'static> Serve<W> {
                 // the 2 s look stays only where nothing watches: the loop has no folder watch (or no live loop at all);
                 // with the watches, a unit is asked after when its own word came, or when none is watched for it (the
                 // folder's change is then the only word, as for an attempt on a platform with no cgroup)
-                let check_unit = if watched {
-                    self.unit_dirty.remove(&key) || !unit_watched
-                } else {
-                    check_unit
-                };
+                let unit_dirty = self.unit_dirty.remove(&key);
+                let check_unit =
+                    super::wait::unit_look(watched, unit_watched, unit_dirty, check_unit);
                 let l = self.live.get_mut(&key)?;
                 Some(PumpIn {
                     dir: l.dir.clone(),
@@ -702,8 +701,27 @@ impl<W: Write + 'static> Serve<W> {
 
     /// An end that failed: the next pump finds it at its end again and tries once more, in a second (a pass of its own
     /// at once would try again for as long as it fails).
+    ///
+    /// Bounded: the [`END_TRIES`]th failure gives the attempt up (`Closed{Swept}`, no longer live): an end that cannot
+    /// be made is not tried for ever.
     pub(super) fn end_failed(&mut self, k: &AttemptKey, e: &villa::Error) -> Next {
         annall::eline!("sleipnir serve: {}'s end: {e}", k.0);
+        let tries = self.end_tries.entry(k.clone()).or_insert(0);
+        *tries += 1;
+        if *tries >= END_TRIES {
+            annall::eline!(
+                "sleipnir serve: {}'s end failed {END_TRIES} times: the attempt is given up",
+                k.0
+            );
+            self.end_tries.remove(k);
+            self.retest.remove(k);
+            let next = self.attempt_step(
+                k,
+                forseti::attempt::Event::Close(forseti::attempt::Release::Swept),
+            );
+            self.live.remove(k);
+            return next;
+        }
         self.retest
             .entry(k.clone())
             .or_insert_with(|| stund::Deadline::after(super::Instant::now(), testfeed::EVERY));
@@ -737,6 +755,7 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Stop;
         }
         self.live.remove(key);
+        self.end_tries.remove(key);
         if self.send(&Frame::Finished {
             r,
             result: std::mem::take(&mut result),
