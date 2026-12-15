@@ -61,7 +61,7 @@ impl SourceKind {
     }
 
     /// Runs on this machine's own hardware (battery matters).
-    fn local(self) -> bool {
+    pub fn local(self) -> bool {
         matches!(self, SourceKind::LocalEngine | SourceKind::Builtin)
     }
 

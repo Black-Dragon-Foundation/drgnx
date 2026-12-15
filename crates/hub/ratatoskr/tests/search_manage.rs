@@ -1028,6 +1028,92 @@ fn the_disk_floor_pauses_even_index_now() {
     .unwrap()
 }
 
+/// Pattern C. The host's event ends a hold with no wake from the user and no clock: tier 2 waits on the battery, the
+/// charger is plugged (the stand-in supply moves, the host's event comes), and tier 2 goes on. The hub's clock never
+/// moves in the test, so no timer ended the hold.
+#[test]
+fn a_power_event_ends_the_battery_hold_with_no_clock() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            power(b, sys.path(), false);
+            let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "held by the battery", |t| {
+                *t == Tier2::Waiting(Wait::Battery)
+            })
+            .await;
+            assert!(
+                local.texts().is_empty(),
+                "on battery, the local source embedded"
+            );
+            power(b, sys.path(), true);
+            p.host_changed().await;
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert!(!local.texts().is_empty());
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern C. Space that the state frees itself is an event: below the floor tier 2 waits, the state frees space (the
+/// project is told), and tier 2 goes on with no wake from the user and no clock.
+#[test]
+fn freed_space_ends_the_disk_floor_hold_with_no_clock() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 0.5, 4, GB, 10 * GB);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "held by the disk floor", |t| {
+                *t == Tier2::Waiting(Wait::DiskFloor)
+            })
+            .await;
+            machine(b, sys.path(), 0.5, 4, 3 * GB, 10 * GB);
+            p.space_freed().await;
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert!(!local.texts().is_empty());
+        })
+    })
+    .unwrap()
+}
+
 /// Puts the project's code store under the pressure of EVENT (its thread takes it as a measurement of its own).
 async fn press(p: &Project, event: urdr::pressure::Event) {
     p.store().observe_pressure(event).await.unwrap();
