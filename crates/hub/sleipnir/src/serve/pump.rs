@@ -702,7 +702,7 @@ impl<W: Write + 'static> Serve<W> {
 
     /// An end that failed: the next pump finds it at its end again and tries once more, in a second (a pass of its own
     /// at once would try again for as long as it fails).
-    fn end_failed(&mut self, k: &AttemptKey, e: &villa::Error) -> Next {
+    pub(super) fn end_failed(&mut self, k: &AttemptKey, e: &villa::Error) -> Next {
         annall::eline!("sleipnir serve: {}'s end: {e}", k.0);
         self.retest
             .entry(k.clone())

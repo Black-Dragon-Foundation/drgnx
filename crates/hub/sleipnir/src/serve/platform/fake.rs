@@ -52,6 +52,8 @@ pub struct Calls {
     pub quota_unreadable: Option<String>,
     /// Whether the fake says it has no IO pressure stall information.
     pub no_psi: bool,
+    /// Whether the fake can arm a memory-pressure trigger for the runner's own cgroup (`ready` then wakes on the event).
+    pub psi_trigger: bool,
     /// The filesystems the fake's adapters read, the runner folder's first.
     pub fs: Vec<forseti::disk::FsReading>,
     /// The kind of storage it says it works on.
@@ -460,6 +462,9 @@ impl Platform for Fake {
     }
     fn disk_quota_unreadable(&self) -> Option<String> {
         saman::lock(&self.calls).quota_unreadable.clone()
+    }
+    fn pressure_trigger(&self) -> bool {
+        saman::lock(&self.calls).psi_trigger
     }
     fn io_pressure_missing(&self, _b: &saman::Blocking) -> bool {
         saman::lock(&self.calls).no_psi

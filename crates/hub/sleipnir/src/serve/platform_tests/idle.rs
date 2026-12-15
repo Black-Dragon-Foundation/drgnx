@@ -96,3 +96,98 @@ fn a_held_attempts_grace_is_the_loops_next_deadline() {
     })
     .unwrap();
 }
+
+use super::super::wait::{END_TRIES, NoTrigger, ReadyWake, unit_look};
+use forseti::attempt::Release;
+
+/// [D] With a pressure trigger on the platform `ready` has no timer: the read follows the trigger's event.
+#[test]
+fn with_a_pressure_trigger_the_ready_has_no_timer() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _, calls, _) = serve(b, d.path());
+        saman::lock(&calls).psi_trigger = true;
+        hello(b, &mut s);
+        assert_eq!(s.ready_wake(), ReadyWake::Event);
+        assert!(!s.fallback_said(), "no fallback, nothing said");
+    })
+    .unwrap();
+}
+
+/// [D] Without one the timer stays, for a typed reason, and the log says so once, not at each look.
+#[test]
+fn without_a_pressure_trigger_the_ready_timer_is_said_once() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        assert_eq!(s.ready_wake(), ReadyWake::Timer(NoTrigger::Platform));
+        assert!(s.fallback_said(), "the fallback was said in the log");
+    })
+    .unwrap();
+}
+
+/// [D] The trigger's event makes the next `ready` due.
+#[test]
+fn a_pressure_event_makes_the_ready_due() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _, calls, _) = serve(b, d.path());
+        saman::lock(&calls).psi_trigger = true;
+        hello(b, &mut s);
+        assert!(!s.ready_due);
+        s.pressure_event();
+        assert!(s.ready_due);
+        assert_eq!(s.next_wait(), Duration::ZERO);
+    })
+    .unwrap();
+}
+
+/// [D] (the pump flake: a timer flag asked after a unit that a watch already covers) The unit look follows its own
+/// `cgroup.events` word, or the folder's word where no unit is watched; the 2 s timer counts only with no watch at all.
+#[test]
+fn a_watched_unit_is_looked_at_on_its_own_word_not_on_the_timer() {
+    // watched loop, watched unit: only its own word
+    assert!(
+        !unit_look(true, true, false, true),
+        "the timer must not count"
+    );
+    assert!(unit_look(true, true, true, false));
+    // watched loop, no unit watch: the folder's word is the only one
+    assert!(unit_look(true, false, false, false));
+    // no watch at all: the timer
+    assert!(unit_look(false, false, false, true));
+    assert!(!unit_look(false, false, false, false));
+}
+
+/// [D] An end that fails again and again is bounded: it is retried `END_TRIES - 1` times, and the last failure gives
+/// the attempt up (`Closed{Swept}`, gone from the live ones, no retry left).
+#[test]
+fn an_end_that_keeps_failing_is_given_up_after_its_tries() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = running_j1(b, d.path()).0;
+        let k = ("j1".to_string(), 1);
+        let e = villa::Error::unavailable("the end fails".to_string());
+        for n in 1..END_TRIES {
+            s.end_failed(&k, &e);
+            assert!(s.retest.contains_key(&k), "try {n} is retried");
+            s.retest.remove(&k);
+        }
+        s.end_failed(&k, &e);
+        assert!(
+            !s.retest.contains_key(&k),
+            "the last failure is not retried"
+        );
+        assert!(!s.live.contains_key(&k), "the attempt is given up");
+        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+        let phase = attempts::read_meta(b, &dir).unwrap().record.phase;
+        assert_eq!(
+            phase,
+            Phase::Closed {
+                why: Release::Swept
+            }
+        );
+    })
+    .unwrap();
+}
