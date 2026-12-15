@@ -473,11 +473,11 @@ fn toml_that_cannot_be_read_turns_search_off() {
                 "why says so too"
             );
         }
-        // readable: fine
+        // readable: fine (the file itself is listed since B1: the tool dot folders are indexed, decision 2)
         eitri::replace_file(b, &toml, b"ignore = []\n").unwrap();
         assert_eq!(
             names(&run(b, d.path(), &Config::default()).unwrap()),
-            ["a.rs"]
+            [".drgnx/search.toml", "a.rs"]
         );
     })
     .unwrap();
@@ -507,6 +507,8 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
     assert_eq!(
         rows,
         [
+            // the repo file is itself listed since B1 (the tool dot folders are indexed, decision 2)
+            (".drgnx/search.toml", true),
             ("a.rs", true),
             ("data/t.json", false),
             ("licence-check/LICENSE", true)
@@ -515,7 +517,7 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
     // an edit of the file takes effect at the next listing, with the same snapshot
     eitri::replace_file(b, &toml, b"ignore = [\"a.rs\"]\n").unwrap();
     let l = files::list_with(b, d.path(), &GitCli, &cfg, &allow_all, &mut snap).unwrap();
-    assert_eq!(names(&l), ["data/t.json", "notes/n.md"]);
+    assert_eq!(names(&l), [".drgnx/search.toml", "data/t.json", "notes/n.md"]);
 }).unwrap();
 }
 

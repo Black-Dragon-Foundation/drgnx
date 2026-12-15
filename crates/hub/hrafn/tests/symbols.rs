@@ -642,9 +642,15 @@ mod listed {
                 eitri::fs::create_dir_async(dir.path().join("src"))
                     .await
                     .unwrap();
+                // a name with "secret" in it hides nothing since B1 (decision 3): a file is hidden by a secret's name
+                // or by a secret inside it. This one holds a (fake, built here) private key block in a string.
+                let leak = format!(
+                    "const K: &str = \"-----{} RSA PRIVATE KEY-----\nQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5\n\";\nfn hidden_fn() {{}}\n",
+                    "BEGIN"
+                );
                 for (p, c) in [
                     ("src/x.rs", "fn shown_fn() {}\n"),
-                    ("src/secret_key.rs", "fn hidden_fn() {}\n"),
+                    ("src/leak.rs", leak.as_str()),
                     ("src/skip.rs", "fn skipped_fn() {}\n"),
                 ] {
                     eitri::replace_file_async(&dir.path().join(p), c.as_bytes())
@@ -683,7 +689,7 @@ mod listed {
                         "{n}"
                     );
                 }
-                for p in ["src/secret_key.rs", "src/skip.rs"] {
+                for p in ["src/leak.rs", "src/skip.rs"] {
                     assert!(matches!(
                         outline(&s, View::Base, p).await,
                         Err(SymbolsError::NotIndexed)

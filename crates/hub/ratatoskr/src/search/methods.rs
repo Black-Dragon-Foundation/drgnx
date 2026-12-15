@@ -308,9 +308,13 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
         lag: wire_lag(&a.lag),
         model: a.model.clone(),
         label: None,
+        // a `not-asked` note is the answer's own (no line about vectors is printed for it): the caller chose a mode that
+        // asks for none, so the wire says nothing about a part that did not answer (conformance
+        // `search/answer-names-the-part-that-did-not-answer`: "the exact modes carry no notice")
         notices: a
             .notices
             .iter()
+            .filter(|n| n.kind != hrafn::NoticeKind::NotAsked)
             .map(|n| w::QueryNotice {
                 kind: n.kind.as_str().to_owned(),
                 detail: n.detail.clone(),
