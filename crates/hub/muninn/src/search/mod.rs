@@ -146,6 +146,8 @@ pub struct Search {
     /// The models' installs: whether a model may be used is its row's.
     installs: Arc<install::Installs>,
     builtin: Mutex<Option<Arc<worker::WorkerEmbedder>>>,
+    /// The kernel's announcements of a change of the GPUs or of the power ([`host_watch`]), while the search runs.
+    host: Mutex<Option<host_watch::HostWatch>>,
     /// The local engine's one state and its one writer (`engine_owner`): every reader gets its own access from it.
     engine: Arc<engine_owner::EngineOwner<EngineResolver>>,
     offer: engine_notice::Offer,
@@ -178,6 +180,7 @@ impl Search {
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ratatoskr")),
             installs: Arc::new(install::Installs::new(runtime)),
             builtin: Mutex::new(None),
+            host: Mutex::new(None),
             offer: engine_notice::Offer::new(),
             stopped: std::sync::atomic::AtomicBool::new(false),
         }
@@ -187,6 +190,38 @@ impl Search {
     /// configuration of the search does it, before any request.
     pub fn start(&self) {
         self.engine.start(&self.owners);
+        self.watch_host();
+    }
+
+    /// Starts the host watch: a change of the GPUs or of the power is one event of the engine's owner, so the owner is
+    /// told when it happens and nothing asks the host on an interval. No watch on a host that has no uevent socket.
+    fn watch_host(&self) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        // the thread only forwards: a send to an unbounded channel never waits
+        let Some(watch) = host_watch::HostWatch::start("search-host", move |e| {
+            annall::done(
+                tx.send(e).map_err(|e| villa::Error::io(e.to_string())),
+                "search: host event",
+            );
+        }) else {
+            return;
+        };
+        *saman::lock(&self.host) = Some(watch);
+        let engine = self.engine.clone();
+        crate::clock::spawn_in(&self.owners, "search:host-events", async move {
+            while let Some(event) = rx.recv().await {
+                match event {
+                    host_watch::HostEvent::Devices => engine.devices_changed().await,
+                    host_watch::HostEvent::Power => {
+                        let on_battery =
+                            crate::clock::blocking(|b| power::on_battery(b, &power::root()))
+                                .await
+                                .unwrap_or(false);
+                        engine.power_changed(on_battery).await;
+                    }
+                }
+            }
+        });
     }
 
     /// The stop tree the search's owners (the worker's and the reranker's turns, a project's tier 1) are started in.
@@ -200,6 +235,14 @@ impl Search {
     pub async fn stop(&self) {
         self.stopped
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        // the host watch first: no event reaches the owner after its stop
+        let watch = saman::lock(&self.host).take();
+        if let Some(w) = watch {
+            annall::done(
+                crate::clock::blocking(move |b| w.stop(b)).await,
+                "search: host watch",
+            );
+        }
         // the owner stops the pool that serves, and any pool that a later resolve makes
         self.engine.stop().await;
         let worker = saman::lock(&self.builtin).take();

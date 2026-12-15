@@ -502,7 +502,18 @@ impl<P: Pool> Core<P> {
                 self.failures = 0;
                 self.evaluate()
             }
-            Event::Power(_on_battery) => Vec::new(),
+            Event::Power(on_battery) => {
+                // the readers push the power with the other inputs; this is the event that does not wait for a reader
+                let Some(inputs) = self.inputs.as_mut() else {
+                    return Vec::new();
+                };
+                if inputs.on_battery == on_battery {
+                    return Vec::new();
+                }
+                inputs.on_battery = on_battery;
+                self.failures = 0;
+                self.evaluate()
+            }
             Event::Devices => {
                 self.failures = 0;
                 self.machine = None;

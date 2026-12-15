@@ -1927,7 +1927,13 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   its start, so two queries at the same time hold their own reasons and no shared field says why the engine is down.
   A failed device listing is the one wait with no event that ends it: it arms one one-shot recheck (30 s, then 5 min,
   then none), and an `Ask` after 5 s looks again (a check at ask time, not a timer). The machine is read again on a
-  device event, never once for the hub's life.
+  device event, never once for the hub's life. The host watch (`host_watch`, Linux) is one thread on the kernel's uevent
+  netlink socket (group 1, the kernel's own messages) that waits in `poll` with a stop eventfd: a GPU driver module
+  (`nvidia`, `amdgpu`, `i915`, `xe`, `nouveau`, …) that loads or unloads, a `drm_minor` card that comes, goes or resets
+  (not a monitor's `HOTPLUG`, `CONNECTOR`, `PROPERTY` or `LEASE` change) is `Event::Devices`; a `power_supply` change is
+  `Event::Power`, which re-resolves only when the power moved. The message is only a trigger: the owner reads the
+  machine and the power again itself. macOS has no uevents; its watch (Metal's device observer, IOKit's power notice)
+  is not built yet.
 - **Limits.** `engine_limits`: CPU is `-t` and `cpu.max`, memory is `memory.max`, both through `systemd-run --user
   --scope` where the user manager runs (else the thread count alone, noted in `doctor`); VRAM is checked against the
   device's free memory and the ceiling before a start (`vram_check`) and after it (`vram_over`); the GPU busy cap rests

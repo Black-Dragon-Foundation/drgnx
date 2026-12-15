@@ -51,19 +51,179 @@ impl Uevent<'_> {
 
 /// MESSAGE as an event; none when it is not a kernel uevent (udev's own messages start with `libudev`, and anything
 /// else has no `@` header or no `ACTION=`, `DEVPATH=` and `SUBSYSTEM=`).
-pub fn parse(_message: &[u8]) -> Option<Uevent<'_>> {
-    None
+pub fn parse(message: &[u8]) -> Option<Uevent<'_>> {
+    let end = message.iter().position(|&b| b == 0)?;
+    let header = std::str::from_utf8(&message[..end]).ok()?;
+    let (action, devpath) = header.split_once('@')?;
+    let mut env = Vec::new();
+    for entry in message[end + 1..].split(|&b| b == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let (key, value) = std::str::from_utf8(entry).ok()?.split_once('=')?;
+        env.push((key, value));
+    }
+    let event = Uevent {
+        action,
+        devpath,
+        env,
+    };
+    // a kernel message names its action, its path and its subsystem in its keys too
+    event.get("ACTION")?;
+    event.get("DEVPATH")?;
+    event.get("SUBSYSTEM")?;
+    Some(event)
 }
 
+/// The keys of a DRM `change` that is about a monitor (`drm_sysfs_hotplug_event` and the connector forms, a lease): no
+/// change of the GPUs.
+const MONITOR_KEYS: [&str; 4] = ["HOTPLUG", "CONNECTOR", "PROPERTY", "LEASE"];
+
 /// What EVENT means for the engine, if anything.
-pub fn classify(_event: &Uevent<'_>) -> Option<HostEvent> {
-    None
+pub fn classify(event: &Uevent<'_>) -> Option<HostEvent> {
+    let changed = matches!(event.action, "add" | "remove");
+    match event.get("SUBSYSTEM")? {
+        "module" => {
+            let name = event.devpath.strip_prefix("/module/")?;
+            (changed && GPU_MODULES.contains(&name)).then_some(HostEvent::Devices)
+        }
+        "drm" => {
+            if event.get("DEVTYPE") != Some("drm_minor") {
+                return None;
+            }
+            let monitor = MONITOR_KEYS.iter().any(|k| event.get(k).is_some());
+            let reset = event.action == "change" && !monitor;
+            (changed || reset).then_some(HostEvent::Devices)
+        }
+        "power_supply" => {
+            matches!(event.action, "add" | "remove" | "change").then_some(HostEvent::Power)
+        }
+        _ => None,
+    }
 }
 
 /// The distinct host events in MESSAGES (each one kernel message), in the order they first came: a burst of messages is
 /// one call per kind.
-pub fn events_of<'a>(_messages: impl IntoIterator<Item = &'a [u8]>) -> Vec<HostEvent> {
-    Vec::new()
+pub fn events_of<'a>(messages: impl IntoIterator<Item = &'a [u8]>) -> Vec<HostEvent> {
+    let mut out: Vec<HostEvent> = Vec::new();
+    for message in messages {
+        if let Some(e) = parse(message).as_ref().and_then(classify)
+            && !out.contains(&e)
+        {
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// A running watch: its thread ends at [`HostWatch::stop`].
+#[cfg(target_os = "linux")]
+pub struct HostWatch {
+    wake: std::sync::Arc<std::os::fd::OwnedFd>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+#[cfg(target_os = "linux")]
+impl HostWatch {
+    /// Starts the watch: CHANGED is called on the thread once per kind of change in a burst of kernel messages. None
+    /// when the socket, the eventfd or the thread cannot be made (a sandbox with no uevent socket): the machine is then
+    /// read at each ask only. The thread is named NAME (at most 15 bytes: the kernel's limit). No interval: the thread
+    /// waits in `poll` on the socket and on an eventfd that the stop writes.
+    pub fn start(name: &str, changed: impl Fn(HostEvent) + Send + 'static) -> Option<HostWatch> {
+        use rustix::net::{AddressFamily, RecvFlags, SocketType, bind, netlink, recv, socket};
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let fd = socket(
+            AddressFamily::NETLINK,
+            SocketType::DGRAM,
+            Some(netlink::KOBJECT_UEVENT),
+        )
+        .ok()?;
+        // group 1: the kernel's own messages (udev's re-sent ones are group 2)
+        bind(&fd, &netlink::SocketAddrNetlink::new(0, 1)).ok()?;
+        // SAFETY: eventfd(2) takes no pointer; the descriptor it returns (when not negative) is ours alone.
+        let wake_fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
+        if wake_fd < 0 {
+            return None;
+        }
+        // SAFETY: `wake_fd` is a fresh descriptor that nothing else owns.
+        let wake = std::sync::Arc::new(unsafe { OwnedFd::from_raw_fd(wake_fd) });
+        let waiting = wake.clone();
+        let thread = saman::spawn_thread(name, move |_b| {
+            let mut buf = vec![0u8; 16 * 1024];
+            loop {
+                let mut fds = [
+                    libc::pollfd {
+                        fd: fd.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: waiting.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                ];
+                // SAFETY: FDS is two live `pollfd`s, and both descriptors stay open for the call (this thread holds them).
+                let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+                if n < 0 {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return;
+                }
+                if fds[1].revents != 0 {
+                    return;
+                }
+                if fds[0].revents == 0 {
+                    continue;
+                }
+                let mut seen: Vec<HostEvent> = Vec::new();
+                let mut take = |n: usize, buf: &[u8]| {
+                    for e in events_of([&buf[..n]]) {
+                        if !seen.contains(&e) {
+                            seen.push(e);
+                        }
+                    }
+                };
+                match recv(&fd, &mut buf, RecvFlags::empty()) {
+                    Ok((n, _)) => take(n.min(buf.len()), &buf),
+                    Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => continue,
+                    Err(_) => return,
+                }
+                // what is queued now is the same burst: one call per kind
+                while let Ok((n, _)) = recv(&fd, &mut buf, RecvFlags::DONTWAIT) {
+                    take(n.min(buf.len()), &buf);
+                }
+                for e in seen {
+                    changed(e);
+                }
+            }
+        })
+        .ok()?;
+        Some(HostWatch { wake, thread })
+    }
+
+    /// Ends the thread and waits for it.
+    pub fn stop(self, b: &saman::Blocking) {
+        use std::os::fd::AsRawFd;
+        let one = 1u64.to_ne_bytes();
+        // SAFETY: write(2) of eight live bytes to the eventfd, which `wake` keeps open (the thread's copy too).
+        unsafe { libc::write(self.wake.as_raw_fd(), one.as_ptr().cast(), one.len()) };
+        annall::done(saman::join(b, self.thread), "host-watch");
+    }
+}
+
+/// No uevents off Linux: the macOS watch is the platform's own (Metal's device observer, IOKit's power notices).
+#[cfg(not(target_os = "linux"))]
+pub struct HostWatch;
+
+#[cfg(not(target_os = "linux"))]
+impl HostWatch {
+    pub fn start(_name: &str, _changed: impl Fn(HostEvent) + Send + 'static) -> Option<HostWatch> {
+        None
+    }
+
+    pub fn stop(self, _b: &saman::Blocking) {}
 }
 
 #[cfg(test)]
@@ -202,6 +362,18 @@ mod tests {
         assert_eq!(event.devpath, "/module/nvidia");
         assert_eq!(event.get("SUBSYSTEM"), Some("module"));
         assert_eq!(event.get("SEQNUM"), Some("4711"));
+    }
+
+    /// A started watch ends at its stop (the eventfd wakes its `poll`), not at the next change of the host. A sandbox with
+    /// no uevent socket has nothing to watch: no watch, nothing to stop.
+    #[test]
+    fn a_started_watch_ends_at_its_stop() {
+        saman::entry(|b| {
+            if let Some(w) = HostWatch::start("host-watch-test", |_| {}) {
+                w.stop(b);
+            }
+        })
+        .unwrap();
     }
 
     /// A burst is one call per kind, in the order of the first message of each kind.
