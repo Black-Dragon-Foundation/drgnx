@@ -44,7 +44,7 @@ use runstav::methods::coord::Settled;
 use runstav::methods::graph as api;
 use runstav::methods::settings as settings_api;
 use runstav::methods::tasks as tasks_api;
-use runstav::page::{Page, after_key, cursor_gone, page_lazy};
+use runstav::page::{Multi, Page, after_key, cursor_gone, page_lazy, page_offset, page_vec};
 use runstav::types::Capped;
 use runstav::wire::{Error, ErrorCode};
 use serde::Serialize;
@@ -566,6 +566,16 @@ async fn entity_of(w: &Writer, p: api::EntityParams) -> Result<Value, Error> {
         .map(|v| v.iter().copied().collect())
         .unwrap_or_default();
     let as_of = p.as_of.map(int);
+    // the cursor is read before the entity: a cursor of other params is refused first
+    let scope = format!("graph/entity|{id}|{as_of:?}|{include:?}");
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        api::ENTITY_DEFAULT_LIMIT,
+        api::ENTITY_MAX_LIMIT,
+        &scope,
+    )?;
+    let mut pager = Multi::new(&page, include.len().max(1))?;
     let found = read(w, move |c| {
         let Some(cur) = entity::by_id(c, &id)? else {
             return Ok(None);
@@ -583,6 +593,8 @@ async fn entity_of(w: &Writer, p: api::EntityParams) -> Result<Value, Error> {
             links: None,
             notes: None,
             history: None,
+            next: None,
+            remaining: None,
         };
         if include.contains(&api::Include::Links) {
             let at = match as_of {
@@ -614,9 +626,23 @@ async fn entity_of(w: &Writer, p: api::EntityParams) -> Result<Value, Error> {
         Ok(Some(a))
     })
     .await?;
-    found
-        .map(|a| json!(a))
-        .ok_or_else(|| invalid("id", missing))
+    let Some(mut a) = found else {
+        return Err(invalid("id", missing));
+    };
+    // each included list is a page of its own under the one cursor
+    if let Some(links) = a.links.take() {
+        a.links = Some(pager.take_indexed("links", links)?);
+    }
+    if let Some(notes) = a.notes.take() {
+        a.notes = Some(pager.take("notes", notes, |_, n| n["id"].clone())?);
+    }
+    if let Some(history) = a.history.take() {
+        a.history = Some(pager.take("history", history, |_, v| v["ver"].clone())?);
+    }
+    let info = pager.finish(&scope);
+    a.next = info.next;
+    a.remaining = info.remaining;
+    Ok(json!(a))
 }
 
 fn direction(d: api::Direction) -> link::Direction {
@@ -640,13 +666,21 @@ fn walk_error(e: walk::WalkError) -> Error {
 }
 
 fn walk_answer(out: walk::WalkOut) -> Value {
+    // the links among the (at most 200) nodes are cut at their own bound, and `truncated` says so like the node bound
+    let cut = out.links.len() > api::WALK_LINKS_MAX;
     json!(api::WalkAnswer {
         nodes: out.nodes.iter().map(|n| json!(n)).collect(),
-        links: out.links.iter().map(|l| json!(l)).collect(),
+        links: out
+            .links
+            .iter()
+            .take(api::WALK_LINKS_MAX)
+            .map(|l| json!(l))
+            .collect(),
         hidden: u64::from(out.hidden),
         truncated: out
             .truncated
-            .and_then(|t| json!(t).as_str().map(str::to_owned)),
+            .and_then(|t| json!(t).as_str().map(str::to_owned))
+            .or_else(|| cut.then(|| "cap".to_owned())),
     })
 }
 
@@ -687,16 +721,47 @@ async fn path(w: &Writer, tools: &Coord, p: api::PathParams) -> Result<Value, Er
 
 /// `graph/history`.
 async fn history(w: &Writer, p: api::HistoryParams) -> Result<Value, Error> {
+    let scope = format!("graph/history|{}|{:?}", *p.id, p.since);
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        api::HISTORY_DEFAULT_LIMIT,
+        api::HISTORY_MAX_LIMIT,
+        &scope,
+    )?;
     let n = n_of(w, &p.id, "id").await?;
     let since = p.since.map(int);
     let versions = read(w, move |c| Ok(hist::history(c, n, since)?)).await?;
+    // a version is named by its number, which is unique in the entity and grows with the log
+    let (versions, info) = page_vec(
+        versions.iter().map(|v| json!(v)).collect(),
+        &page,
+        &scope,
+        |v: &Value| v["ver"].as_i64().unwrap_or(0),
+    )?;
     Ok(json!(api::HistoryAnswer {
-        versions: versions.iter().map(|v| json!(v)).collect(),
+        versions,
+        next: info.next,
+        remaining: info.remaining,
     }))
 }
 
 /// `graph/sql`.
 async fn sql(tools: &Coord, p: api::SqlParams) -> Result<Value, Error> {
+    // the cursor names this query (its text, params and row cap): another query's cursor is refused before it runs
+    let scope = format!(
+        "graph/sql|{}|{}|{:?}",
+        p.sql.as_str(),
+        json!(p.params),
+        p.rows
+    );
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        api::SQL_DEFAULT_LIMIT,
+        api::SQL_MAX_LIMIT,
+        &scope,
+    )?;
     let (g, _) = store(tools)?;
     let params: Vec<Value> = p
         .params
@@ -728,10 +793,15 @@ async fn sql(tools: &Coord, p: api::SqlParams) -> Result<Value, Error> {
             sqlro::SqlRefusal::TooManyStatements => invalid("sql", "one statement only"),
             sqlro::SqlRefusal::Sql(text) => invalid("sql", text),
         })?;
+    // the rows read (at most `rows`) are paged by their place in the result: a query with an `order by` gives the same
+    // order for every page
+    let (rows_page, info) = page_offset(rows.rows, &page, &scope)?;
     Ok(json!(api::SqlAnswer {
         columns: rows.columns,
-        rows: rows.rows,
+        rows: rows_page,
         truncated: rows.truncated,
+        next: info.next,
+        remaining: info.remaining,
     }))
 }
 

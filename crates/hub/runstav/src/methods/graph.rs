@@ -15,7 +15,7 @@
 
 use super::{Empty, method};
 use crate::registry::Method;
-use crate::types::{AbsPath, Bounded, JsonObject, Status, Text, null_as_empty};
+use crate::types::{AbsPath, Bounded, Cursor, JsonObject, Status, Text, null_as_empty};
 use crate::wire::{Error, ErrorCode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -196,12 +196,13 @@ pub struct RecordParams {
     pub collected: Option<CollectedKey>,
 }
 
-/// `graph/record`'s answer: the commits' ids, in the order sent.
+/// `graph/record`'s answer: the commits' ids, in the order sent.  Small by nature: one id for each commit of the
+/// request, which holds at most 1000.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RecordAnswer {
     #[serde(default, deserialize_with = "null_as_empty")]
-    #[schemars(length(max = 10000))]
+    #[schemars(length(max = 1000))]
     pub ids: Vec<String>,
 }
 
@@ -266,7 +267,19 @@ pub struct EntityParams {
     pub as_of: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include: Option<Bounded<Vec<Include>, 3>>,
+    /// How many rows of each included list at most: 1 to [`ENTITY_MAX_LIMIT`]; [`ENTITY_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `id`, `as_of` and `include` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many rows of each list `graph/entity` answers when `limit` is not given.
+pub const ENTITY_DEFAULT_LIMIT: u32 = 50;
+
+/// The most rows of each list that `limit` of `graph/entity` may ask for.
+pub const ENTITY_MAX_LIMIT: u32 = 200;
 
 /// One entity with who wrote it (`by` of its creating and its last tx); the store's columns as they are.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -283,6 +296,12 @@ pub struct EntityAnswer {
     pub notes: Option<Vec<Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<Vec<Value>>,
+    /// The cursor of the next page: each included list goes on where it ended; missing when every list has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many rows follow this page, in all the included lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// Which way links are followed.
@@ -323,19 +342,25 @@ pub struct PathParams {
 }
 
 /// A walk's answer: the nodes and links found, how many were out of scope (`hidden`, never named), and why it
-/// stopped early.
+/// stopped early.  Small by nature: a walk has its own budget (at most 200 nodes, and at most
+/// [`WALK_LINKS_MAX`] links among them), and `truncated` says which one stopped it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct WalkAnswer {
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 200))]
     pub nodes: Vec<Value>,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 1000))]
     pub links: Vec<Value>,
     pub hidden: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated: Option<String>,
 }
+
+/// The most links of a graph walk's answer (the links among its at most 200 nodes).
+pub const WALK_LINKS_MAX: usize = 1000;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct HistoryParams {
@@ -343,15 +368,34 @@ pub struct HistoryParams {
     /// Versions from this tx on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<u64>,
+    /// How many versions at most: 1 to [`HISTORY_MAX_LIMIT`]; [`HISTORY_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `id` and `since` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many versions `graph/history` answers when `limit` is not given.
+pub const HISTORY_DEFAULT_LIMIT: u32 = 100;
+
+/// The most versions that `limit` of `graph/history` may ask for.
+pub const HISTORY_MAX_LIMIT: u32 = 500;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct HistoryAnswer {
-    /// Each version: `{ver, tx, at, actor, class, tool, session, fields}`.
+    /// Each version, oldest first: `{ver, tx, at, actor, class, tool, session, fields}`.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 500))]
     pub versions: Vec<Value>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many versions follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -617,10 +661,22 @@ pub struct SqlParams {
     /// At most 10000 (default 2000).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_ms: Option<u64>,
-    /// At most 10000 (default 1000).
+    /// At most 10000 (default 1000): how many rows the query reads.  A page of them is `limit`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<u64>,
+    /// How many rows a page holds at most: 1 to [`SQL_MAX_LIMIT`]; [`SQL_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `sql`, `params` and `rows` must come with it (the query runs again).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many rows `graph/sql` answers in a page when `limit` is not given.
+pub const SQL_DEFAULT_LIMIT: u32 = 200;
+
+/// The most rows that `limit` of `graph/sql` may ask for.
+pub const SQL_MAX_LIMIT: u32 = 1000;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -630,9 +686,16 @@ pub struct SqlAnswer {
     pub columns: Vec<String>,
     /// Each row's values (a blob as `{"blob": LEN}`).
     #[serde(default, deserialize_with = "null_as_empty")]
-    #[schemars(inner(length(max = 256)))]
+    #[schemars(length(max = 1000), inner(length(max = 256)))]
     pub rows: Vec<Vec<Value>>,
+    /// The query hit its row cap (`rows`): more rows exist that this and no page holds.
     pub truncated: bool,
+    /// The `cursor` of the next page of the rows read; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many of the rows read follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -907,9 +970,9 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "graph/entity", GraphEntity(EntityParams) -> EntityAnswer,
-            size: Small,
+            size: Paged { default: ENTITY_DEFAULT_LIMIT, max: ENTITY_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "an entity (as of a tx) with who wrote it; its links, the notes about it and its history on request",
+            doc: "an entity (as of a tx) with who wrote it; its links, the notes about it and its history on request, each a page of limit rows (cursor, next and remaining in the answer)",
         ),
         method!(
             "graph/neighbors", GraphNeighbors(NeighborsParams) -> WalkAnswer,
@@ -927,9 +990,9 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "graph/history", GraphHistory(HistoryParams) -> HistoryAnswer,
-            size: Small,
+            size: Paged { default: HISTORY_DEFAULT_LIMIT, max: HISTORY_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "every version of an entity, with its tx's author, class and tool",
+            doc: "every version of an entity, oldest first, with its tx's author, class and tool, a page at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "graph/revert", GraphRevert(RevertParams) -> RevertAnswer,
@@ -961,9 +1024,9 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "graph/sql", GraphSql(SqlParams) -> SqlAnswer,
-            size: Small,
+            size: Paged { default: SQL_DEFAULT_LIMIT, max: SQL_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "one read-only SELECT on a hardened connection of its own (no ATTACH, PRAGMA, writes, recursive CTEs or extension loading), with a deadline and a row cap",
+            doc: "one read-only SELECT on a hardened connection of its own (no ATTACH, PRAGMA, writes, recursive CTEs or extension loading), with a deadline and a row cap; the rows come a page at a time (limit, cursor; next and remaining in the answer: the query runs again for each page)",
             check: check_sql,
         ),
         method!(

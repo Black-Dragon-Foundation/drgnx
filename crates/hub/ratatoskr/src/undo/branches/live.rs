@@ -320,6 +320,8 @@ async fn compared(t: &Two, a: &str, b: &str) -> w::Compared {
         w::CompareParams {
             a: a.into(),
             b: b.into(),
+            limit: Some(w::HUNKS_MAX_LIMIT),
+            cursor: None,
         },
     )
     .await
