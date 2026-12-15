@@ -3535,8 +3535,12 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
   case, and lists a `tei` or Ollama server as "did not answer" only when the chain names it (`Gateway::embedders`). The user's pause comes first: an automatic
   reason that clears never lifts it. `search/status` has the same `state` and `why`, and `tier2` says `load` or
   `disk-floor` while one holds.
-- **The automatic pauses** (`search/host.rs`, read before every pass of tier 2, then every `POWER_POLL` while one
-  holds). *Battery*: the local sources (the built-in model, the engine) wait for AC, unless `index now` or
+- **The automatic pauses** (`search/host.rs`, read when something wakes tier 2: a user's call, the host's power event
+  (`Project::host_changed`, from the host watch), the state's freed space (`Project::space_freed`), a store's pressure
+  reading, the sources; never on an interval). The pure decision is `project/tier2.rs` (`Facts`, `decide`). A clock stays
+  only where no event can end the pause, one one-shot with its reason in a `// timer:` comment: the disk floor (free
+  blocks have no kernel event; 10 s doubling to 5 min), the load (30 s), the battery on a host with no power event
+  (60 s), a transient IO error of a store (30 s doubling to 10 min). *Battery*: the local sources (the built-in model, the engine) wait for AC, unless `index now` or
   `drgnx-search-battery-engine`. *Load*: the local sources wait while the 1-minute load average is above 2 per online
   CPU (the machine's CPUs, `/sys/devices/system/cpu/online`, not a container's share), unless `index now`.
   *Disk floor*: every source waits while the state directory's filesystem has less free than 2 GiB or 5% of it,
