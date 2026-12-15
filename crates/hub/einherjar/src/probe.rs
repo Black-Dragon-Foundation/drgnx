@@ -136,7 +136,7 @@ async fn run(
     if let Some(fd) = prep.status {
         let stderr = conn.stderr();
         let read = crate::clock::blocking(move |_b| {
-            gleipnir::read_status(fd, &|| stderr.get(), Duration::from_secs(20))
+            gleipnir::read_status(fd, &|d| stderr.ended(d), Duration::from_secs(20))
         })
         .await;
         match read {

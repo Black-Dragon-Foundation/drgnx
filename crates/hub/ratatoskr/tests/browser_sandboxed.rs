@@ -172,7 +172,7 @@ fn the_host_starts_under_its_layer() {
             let status = prepared.status.expect("a status pipe");
             let layers = gleipnir::inner::read_status_for(
                 status,
-                &|| child.stderr_tail(),
+                &|d| child.stderr().ended(d),
                 Duration::from_secs(20),
                 prepared.browser,
             )
@@ -389,7 +389,7 @@ fn a_hub_restart_leaves_no_chromium() {
                 let mut child = draugr::spawn_pinned(spec).await.expect("spawn");
                 gleipnir::inner::read_status_for(
                     status,
-                    &|| child.stderr_tail(),
+                    &|d| child.stderr().ended(d),
                     Duration::from_secs(20),
                     true,
                 )
@@ -457,7 +457,7 @@ fn there_is_no_listening_cdp_port_inside() {
         let mut child = draugr::spawn_pinned(spec).await.expect("spawn");
         gleipnir::inner::read_status_for(
             status,
-            &|| child.stderr_tail(),
+            &|d| child.stderr().ended(d),
             Duration::from_secs(20),
             true,
         )
@@ -606,7 +606,7 @@ async fn spawn_and_start(l: &mut Launched) -> (draugr::Child, Hub) {
     let child = draugr::spawn_pinned(spec).await.expect("spawn");
     gleipnir::inner::read_status_for(
         status,
-        &|| child.stderr_tail(),
+        &|d| child.stderr().ended(d),
         Duration::from_secs(20),
         true,
     )

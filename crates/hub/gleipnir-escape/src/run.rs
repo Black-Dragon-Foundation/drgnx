@@ -710,22 +710,25 @@ fn find_children(b: &saman::Blocking, pid: u32) -> Vec<u32> {
     out
 }
 
-fn cmdline_matches(b2: &saman::Blocking, needle: &str) -> bool {
+/// The pids whose command line holds NEEDLE (a zombie has an empty one: it is gone).
+fn matching_pids(b2: &saman::Blocking, needle: &str) -> Vec<i32> {
     let Ok(dir) = eitri::fs::read_dir(b2, "/proc") else {
-        return false;
+        return Vec::new();
     };
-    dir.flatten().any(|e| {
-        e.file_name()
-            .to_str()
-            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
-            && eitri::fs::read(b2, e.path().join("cmdline"))
-                .map(|b| {
-                    String::from_utf8_lossy(&b)
-                        .replace('\0', " ")
-                        .contains(needle)
-                })
-                .unwrap_or(false)
-    })
+    dir.flatten()
+        .filter_map(|e| {
+            let pid = e.file_name().to_str()?.parse::<i32>().ok()?;
+            let line = eitri::fs::read(b2, e.path().join("cmdline")).ok()?;
+            String::from_utf8_lossy(&line)
+                .replace('\0', " ")
+                .contains(needle)
+                .then_some(pid)
+        })
+        .collect()
+}
+
+fn cmdline_matches(b2: &saman::Blocking, needle: &str) -> bool {
+    !matching_pids(b2, needle).is_empty()
 }
 
 /// Do what `after` says; return a failure text, if any.
@@ -749,12 +752,28 @@ fn act(b: &saman::Blocking, after: &After, child: &Child) -> Option<String> {
     unsafe { libc::kill(target, after.signal) };
     let g = after.gone.as_ref()?;
     // the processes are the kernel's: real time, not the installed clock
-    let end = stund::real::instant() + Duration::from_millis(g.within_ms);
-    while stund::real::instant() < end {
-        if !cmdline_matches(b, &g.matching) {
+    // the end of each matching process is the event (a pidfd); the row's `within_ms` is the one bound. After they all
+    // ended the command lines are read again: a process that came since is waited for too.
+    let began = stund::real::instant();
+    let within = Duration::from_millis(g.within_ms);
+    loop {
+        let pids = matching_pids(b, &g.matching);
+        if pids.is_empty() {
             return None;
         }
-        stund::real::sleep_blocking(Duration::from_millis(20));
+        for pid in pids {
+            let left = within.saturating_sub(began.elapsed());
+            // timer: deadline — the row's own bound on the wait; the end of the process wakes this sooner
+            if !draugr::exit::ends(pid, Some(left)).unwrap_or(false) {
+                return Some(format!(
+                    "a process matching {:?} was still there {} ms after the kill",
+                    g.matching, g.within_ms
+                ));
+            }
+        }
+        if began.elapsed() >= within {
+            break;
+        }
     }
     Some(format!(
         "a process matching {:?} was still there {} ms after the kill",
@@ -763,74 +782,93 @@ fn act(b: &saman::Blocking, after: &After, child: &Child) -> Option<String> {
 }
 
 /// The `--pause-before-spawn` dance: wait for `opened`, run the swaps, answer with a line. Non-blocking opens, so a
-/// `ratatoskr` that refuses before it gets there cannot hang the harness.
+/// `ratatoskr` that refuses before it gets there cannot hang the harness. The waits are events: a byte on the fifo, or
+/// the end of the child (EXIT, its pidfd); the dance's own bound is the one timer. The answer goes to a fifo that the
+/// harness holds open for reading and writing, so it waits for no reader to come: the returned descriptor keeps the line
+/// until `ratatoskr` has read it, and the caller drops it when the run ends.
 fn pause_dance(
     b: &saman::Blocking,
     fifo: &Path,
     swaps: &[(PathBuf, PathBuf)],
+    exit: Option<&draugr::exit::Watch>,
     exited: &mut dyn FnMut() -> bool,
-) -> villa::Result<()> {
+) -> villa::Result<Option<std::os::fd::OwnedFd>> {
+    use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(fifo.as_os_str().as_bytes())
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let deadline = stund::real::instant() + Duration::from_secs(30);
-    // SAFETY: plain open/read/write/close on a path we made.
-    unsafe {
-        let r = libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK);
-        if r < 0 {
-            return Err(villa::Error::invalid(format!(
-                "open fifo: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        let mut got = Vec::new();
-        let mut buf = [0u8; 64];
-        while !got.ends_with(b"\n") {
-            let n = libc::read(r, buf.as_mut_ptr().cast(), buf.len());
-            if n > 0 {
-                got.extend_from_slice(&buf[..n as usize]);
-                continue;
-            }
-            if exited() {
-                libc::close(r);
-                return Ok(()); // refused before the pause: the result file says why
-            }
-            if stund::real::instant() > deadline {
-                libc::close(r);
-                return Err(villa::Error::invalid(
-                    "ratatoskr never reached --pause-before-spawn",
-                ));
-            }
-            stund::real::sleep_blocking(Duration::from_millis(10));
-        }
-        libc::close(r);
-        for (path, target) in swaps {
-            let mut aside = path.clone().into_os_string();
-            aside.push(".orig");
-            let renamed = if eitri::fs::is_dir(b, path) {
-                eitri::rename_dir(b, path, Path::new(&aside))
-            } else {
-                eitri::rename_file(b, path, Path::new(&aside))
-            };
-            renamed.map_err(|e| villa::Error::invalid(format!("swap {}: {e}", path.display())))?;
-            eitri::fs::symlink(b, target, path)
-                .map_err(|e| villa::Error::invalid(format!("swap {}: {e}", path.display())))?;
-        }
-        loop {
-            let w = libc::open(c.as_ptr(), libc::O_WRONLY | libc::O_NONBLOCK);
-            if w >= 0 {
-                libc::write(w, b"go\n".as_ptr().cast(), 3);
-                libc::close(w);
-                return Ok(());
-            }
-            if exited() || stund::real::instant() > deadline {
-                return Err(villa::Error::invalid(
-                    "ratatoskr stopped waiting at --pause-before-spawn",
-                ));
-            }
-            stund::real::sleep_blocking(Duration::from_millis(10));
-        }
+    let began = stund::real::instant();
+    let within = Duration::from_secs(30);
+    // SAFETY: plain open of a path we made; the result is a new descriptor of ours.
+    let r = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK) };
+    if r < 0 {
+        return Err(villa::Error::invalid(format!(
+            "open fifo: {}",
+            std::io::Error::last_os_error()
+        )));
     }
+    // SAFETY: R is a descriptor that open just made and nothing else owns.
+    let r = unsafe { OwnedFd::from_raw_fd(r) };
+    let mut got = Vec::new();
+    let mut buf = [0u8; 64];
+    // whether the last wait ended on the fifo: a read that then finds nothing means the writer hung up
+    let mut woke = false;
+    while !got.ends_with(b"\n") {
+        // SAFETY: BUF is a valid buffer of its length; R is open and non-blocking.
+        let n = unsafe { libc::read(r.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+        if n > 0 {
+            got.extend_from_slice(&buf[..n as usize]);
+            woke = false;
+            continue;
+        }
+        if exited() {
+            return Ok(None); // refused before the pause: the result file says why
+        }
+        if n == 0 && woke {
+            return Err(villa::Error::invalid(
+                "ratatoskr closed --pause-before-spawn before it said opened",
+            ));
+        }
+        let left = within.saturating_sub(began.elapsed());
+        if left.is_zero() {
+            return Err(villa::Error::invalid(
+                "ratatoskr never reached --pause-before-spawn",
+            ));
+        }
+        let mut fds: Vec<BorrowedFd<'_>> = vec![r.as_fd()];
+        fds.extend(exit.map(AsFd::as_fd));
+        // timer: deadline — the dance's own bound; a byte on the fifo or the end of ratatoskr wakes this sooner
+        let heard = draugr::exit::ready(&fds, Some(left))
+            .map_err(|e| villa::Error::invalid(format!("wait on the fifo: {e}")))?;
+        woke = heard[0];
+    }
+    for (path, target) in swaps {
+        let mut aside = path.clone().into_os_string();
+        aside.push(".orig");
+        let renamed = if eitri::fs::is_dir(b, path) {
+            eitri::rename_dir(b, path, Path::new(&aside))
+        } else {
+            eitri::rename_file(b, path, Path::new(&aside))
+        };
+        renamed.map_err(|e| villa::Error::invalid(format!("swap {}: {e}", path.display())))?;
+        eitri::fs::symlink(b, target, path)
+            .map_err(|e| villa::Error::invalid(format!("swap {}: {e}", path.display())))?;
+    }
+    drop(r);
+    // read and write at once, so that the open waits for no reader (Linux and macOS both allow it)
+    // SAFETY: plain open of a path we made; the result is a new descriptor of ours.
+    let w = unsafe { libc::open(c.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK) };
+    if w < 0 {
+        return Err(villa::Error::invalid(format!(
+            "ratatoskr stopped waiting at --pause-before-spawn: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    // SAFETY: W is a descriptor that open just made and nothing else owns.
+    let w = unsafe { OwnedFd::from_raw_fd(w) };
+    // SAFETY: three bytes from a valid buffer to an open descriptor.
+    unsafe { libc::write(w.as_raw_fd(), b"go\n".as_ptr().cast(), 3) };
+    Ok(Some(w))
 }
 
 /// Ends and reaps a child the harness gives up on; one that is gone already is no trouble.
@@ -907,6 +945,12 @@ impl Cmd {
     }
 }
 
+/// What the run's channel carries: a line of the child's stdout, or the word that the child ended.
+enum Heard {
+    Line(String),
+    Exited,
+}
+
 /// Start `cmd`, stream its stdout lines, act on `after`, and wait (at most a minute).
 fn drive(
     b2: &saman::Blocking,
@@ -918,39 +962,61 @@ fn drive(
     // its stdin is closed, its stdout and stderr are pipes this function reads
     let mut child = draugr::spawn_std(b2, &cmd.spec, &cmd.opts)
         .map_err(|e| villa::Error::invalid(format!("cannot start {:?}: {e}", cmd.spec.program)))?;
-    let (tx, rx) = mpsc::channel::<String>();
+    let run_for = Duration::from_secs(60);
+    let began = stund::real::instant();
+    let pid = i32::try_from(child.id()).unwrap_or(0);
+    let (tx, rx) = mpsc::channel::<Heard>();
     let out = child.stdout.take().expect("piped");
     // a reader of the child's pipe, blocking on the kernel; it ends when the pipe closes or the harness stops listening
+    let lines_tx = tx.clone();
     drop(saman::spawn_thread("drive-stdout", move |_b| {
         for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-            if tx.send(l).is_err() {
+            if lines_tx.send(Heard::Line(l)).is_err() {
                 return;
             }
         }
     })?);
+    // the end of the child is an event too (its pidfd), told on the same channel as the lines
+    drop(saman::spawn_thread("drive-exit", move |_b| {
+        if draugr::exit::ends(pid, Some(run_for)).unwrap_or(false) {
+            // the run may be over: then nobody reads the word
+            annall::done(tx.send(Heard::Exited), "drive");
+        }
+    })?);
     let err = Arc::new(Mutex::new(String::new()));
+    let (err_tx, err_done) = mpsc::channel::<()>();
     let (err2, mut errp) = (err.clone(), child.stderr.take().expect("piped"));
     drop(saman::spawn_thread("drive-stderr", move |_b| {
+        // dropping the sender at the end of the pipe is the word that the last chunk is in
+        let _end = err_tx;
         let mut buf = [0u8; 4096];
         while let Ok(n @ 1..) = errp.read(&mut buf) {
             lock(&err2).push_str(&String::from_utf8_lossy(&buf[..n]));
         }
     })?);
-    if let Some((fifo, swaps)) = pause
-        && let Err(e) = pause_dance(b2, fifo, swaps, &mut || {
-            matches!(child.try_wait(), Ok(Some(_)))
-        })
-    {
-        end_child(&mut child);
-        return Err(e);
-    }
-    let deadline = stund::real::instant() + Duration::from_secs(60);
+    // kept until the run ends: the line that ratatoskr reads at the pause lives in it
+    let _pause_line = match pause {
+        Some((fifo, swaps)) => {
+            let watch = draugr::exit::Watch::of(pid).ok().flatten();
+            match pause_dance(b2, fifo, swaps, watch.as_ref(), &mut || {
+                matches!(child.try_wait(), Ok(Some(_)))
+            }) {
+                Ok(held) => held,
+                Err(e) => {
+                    end_child(&mut child);
+                    return Err(e);
+                }
+            }
+        }
+        None => None,
+    };
     let mut lines = Vec::new();
     let mut acted = false;
     let mut gone_failure = None;
     let status = loop {
-        match saman::recv_timeout(b2, &rx, Duration::from_millis(50)) {
-            Ok(l) => {
+        // timer: deadline — the run's own bound of a minute; a line or the end of the child wakes this sooner
+        match saman::recv_timeout(b2, &rx, run_for.saturating_sub(began.elapsed())) {
+            Ok(Heard::Line(l)) => {
                 lines.push(l);
                 if let Some(a) = after
                     && !acted
@@ -960,24 +1026,40 @@ fn drive(
                     gone_failure = act(b2, a, &child);
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                stund::real::sleep_blocking(Duration::from_millis(20))
+            Ok(Heard::Exited) => match child.wait() {
+                Ok(st) => break st,
+                Err(e) => return Err(villa::Error::invalid(format!("wait for the child: {e}"))),
+            },
+            // the minute is over: the bound is passed on as the timeout it is
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                end_child(&mut child);
+                return Err(villa::Error::timeout("timed out after 60 s"));
             }
-        }
-        if let Ok(Some(st)) = child.try_wait() {
-            break st;
-        }
-        if stund::real::instant() > deadline {
-            end_child(&mut child);
-            return Err(villa::Error::invalid("timed out after 60 s"));
+            // the lines ended and the child's end was never told (its watch failed): read its exit, once
+            Err(mpsc::RecvTimeoutError::Disconnected) => match child.try_wait() {
+                Ok(Some(st)) => break st,
+                _ => {
+                    end_child(&mut child);
+                    return Err(villa::Error::invalid("the child's end was not seen"));
+                }
+            },
         }
     };
-    while let Ok(l) = saman::recv_timeout(b2, &rx, Duration::from_millis(300)) {
-        lines.push(l);
+    // what the reader still holds: until the pipe's end, or a short bound for a process that kept the pipe open
+    // timer: peer-may-vanish — a grandchild of the child may hold the pipe open and say nothing more
+    while let Ok(heard) = saman::recv_timeout(b2, &rx, Duration::from_millis(300)) {
+        if let Heard::Line(l) = heard {
+            lines.push(l);
+        }
     }
-    // the stderr reader's last chunk: the pipe is the kernel's, so real time
-    stund::real::sleep_blocking(Duration::from_millis(50));
+    // the stderr reader's last chunk: its end is the word (the sender drops), bounded for the same reason
+    // timer: peer-may-vanish — a grandchild of the child may hold the pipe open and say nothing more
+    if matches!(
+        saman::recv_timeout(b2, &err_done, Duration::from_millis(300)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ) {
+        tracing::debug!("the child's stderr was still open after its end");
+    }
     let stderr = lock(&err).clone();
     Ok(Driven {
         stdout_lines: lines,

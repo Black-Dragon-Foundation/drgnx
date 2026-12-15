@@ -179,7 +179,7 @@ async fn sandboxed_run(
         .await
         .map_err(|e| format!("the sandbox did not start: {e}"))?;
     if let Some(fd) = l.status {
-        gleipnir::inner::read_status_for(fd, &|| child.stderr_tail(), COMMIT_TIMEOUT, false)
+        gleipnir::inner::read_status_for(fd, &|d| child.stderr().ended(d), COMMIT_TIMEOUT, false)
             .map_err(|r| format!("the sandbox did not start: {r}"))?;
     }
     let exit = match crate::clock::timeout(COMMIT_TIMEOUT, child.wait()).await {

@@ -2,8 +2,7 @@
 //! file or folder that changed (the OS's word, `notify`). Each wait takes a bound: the scenario's own limit, so a hub
 //! that never answers still ends the step. The bound is the only timer in here, and it is one wait, typed at its call.
 //!
-//! The same calls as `draugr::exit` (the hub's own), blocking and with a bound: this harness is std-only, with no
-//! async runtime and no `draugr`.
+//! The wait for a process is `draugr::exit::ends` (the one owner, blocking and with a bound); the folder watch is here.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -23,66 +22,12 @@ pub enum Heard {
     Gone,
 }
 
-/// A bound in milliseconds for `poll(2)`: none is for ever.
-fn poll_ms(within: Option<Duration>) -> i32 {
-    within.map_or(-1, |d| i32::try_from(d.as_millis()).unwrap_or(i32::MAX))
-}
-
 /// Whether the process PID has ended, waiting up to WITHIN (none: for ever). A pid that is gone already has ended. A
 /// process that cannot be watched (a system with no pidfd) stops the run: the harness never guesses by looking again
-/// on a clock.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+/// on a clock. One owner of the exit wait: `draugr::exit::ends` (a pidfd on Linux, a kqueue on macOS).
 pub fn ends(pid: u32, within: Option<Duration>) -> bool {
-    // SAFETY: pidfd_open(2) with plain integers; the result is a new descriptor of ours.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
-    if fd < 0 {
-        let e = std::io::Error::last_os_error();
-        if e.raw_os_error() == Some(libc::ESRCH) {
-            return true;
-        }
-        panic!("pidfd_open({pid}): {e}");
-    }
-    let fd = fd as i32;
-    let mut p = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: one valid pollfd, the count is 1.
-    let n = unsafe { libc::poll(&mut p, 1, poll_ms(within)) };
-    // SAFETY: FD is ours and open.
-    unsafe { libc::close(fd) };
-    n > 0
-}
-
-/// Whether the process PID has ended, waiting up to WITHIN (none: for ever).
-#[cfg(target_os = "macos")]
-pub fn ends(pid: u32, within: Option<Duration>) -> bool {
-    // SAFETY: kqueue(2) takes no argument.
-    let kq = unsafe { libc::kqueue() };
-    if kq < 0 {
-        panic!("kqueue: {}", std::io::Error::last_os_error());
-    }
-    let change = libc::kevent {
-        ident: pid as libc::uintptr_t,
-        filter: libc::EVFILT_PROC,
-        flags: libc::EV_ADD | libc::EV_ONESHOT,
-        fflags: libc::NOTE_EXIT,
-        data: 0,
-        udata: std::ptr::null_mut(),
-    };
-    let mut out: libc::kevent = unsafe { std::mem::zeroed() };
-    let ts = within.map(|d| libc::timespec {
-        tv_sec: d.as_secs() as libc::time_t,
-        tv_nsec: d.subsec_nanos() as libc::c_long,
-    });
-    let ts_ptr = ts.as_ref().map_or(std::ptr::null(), |t| t as *const _);
-    // SAFETY: one valid change in, room for one event out, a timeout or none; KQ is open.
-    let n = unsafe { libc::kevent(kq, &change, 1, &mut out, 1, ts_ptr) };
-    let gone = std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-    // SAFETY: KQ is ours and open.
-    unsafe { libc::close(kq) };
-    n > 0 || (n < 0 && gone)
+    draugr::exit::ends(i32::try_from(pid).unwrap_or(0), within)
+        .unwrap_or_else(|e| panic!("watch of process {pid}: {e}"))
 }
 
 /// The OS's word that something in some folders changed. It tells only that a change came; the reader looks again.

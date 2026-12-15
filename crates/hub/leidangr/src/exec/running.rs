@@ -536,7 +536,7 @@ impl Inner {
             let read = crate::clock::blocking(move |b| {
                 gleipnir::read_status(
                     fd,
-                    &|| {
+                    &|_| {
                         eitri::fs::read_to_string(b, &log)
                             .map(|t| t.lines().next().unwrap_or("").to_string())
                             .unwrap_or_default()
