@@ -1,0 +1,158 @@
+//! An admitted attempt holds its memory from its admission, not from its launch (runners audit F1, repair batch 0b):
+//! between the two it waits for its slot, its image and its sync, and the next offer must see the memory as taken.
+//!
+//! test-pattern: [D] `serve` driven by hand over the fake machine; no clock.
+
+use super::*;
+use crate::proto::{FrameReader, Nonce};
+use std::sync::{Arc, Mutex};
+
+/// What `serve` wrote, shared with the test.
+#[derive(Clone, Default)]
+struct Out(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Out {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        saman::lock(&self.0).extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Out {
+    /// The frames written since the last call.
+    fn take(&self) -> Vec<Frame> {
+        let bytes = std::mem::take(&mut *saman::lock(&self.0));
+        let mut r = FrameReader::new(&bytes[..]);
+        let mut v = vec![];
+        while let Some(f) = r.read().unwrap() {
+            v.push(f);
+        }
+        v
+    }
+}
+
+fn offer(s: &mut Serve<Out>, b: &saman::Blocking, job: &str) {
+    s.handle(
+        b,
+        Frame::Offer {
+            r: JobRef {
+                job: job.into(),
+                attempt: 1,
+                nonce: Nonce([1; 16]),
+            },
+            spec: Box::new(tests_spec()),
+            priority: forseti::Priority::P3,
+            expected: None,
+            input_key: String::new(),
+            grant_hint: None,
+            sizing: None,
+        },
+    );
+}
+
+/// [D] (the desktop's "-1261 MiB free for jobs", 2026-12-15) a machine with room for one job (200 MiB over its floor; a
+/// job needs 128 MiB at least) admits the first offer; the second one, offered before the first has launched, is
+/// refused as `NoRoom` against what the first holds. Without the first's grant counted, both were admitted and their
+/// grants together passed the budget at launch.
+#[test]
+fn a_second_offer_before_the_first_launches_sees_the_firsts_memory_taken() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = crate::serve::Config {
+            root: d.path().join("root"),
+            prefix: "t".into(),
+            hub_id: "hubA".into(),
+            profile: forseti::Profile::Dedicated,
+            name: "fake".into(),
+            watchdog: None,
+            allow: Default::default(),
+            reserve_mib: None,
+            io_pct: None,
+            island: None,
+            features: vec![],
+            exe: None,
+            scheduler: None,
+            light: false,
+        };
+        let fake = super::platform::fake::Fake::new(d.path().join("run"));
+        // the floor of a dedicated machine is 2048 MiB: 200 MiB are left for jobs
+        *saman::lock(&fake.avail_mib) = 2048 + 200;
+        let out = Out::default();
+        let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.handle(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        );
+        out.take();
+        offer(&mut s, b, "j1");
+        let first = out.take();
+        assert!(
+            matches!(first.first(), Some(Frame::Admit { .. })),
+            "{first:?}"
+        );
+        offer(&mut s, b, "j2");
+        let second = out.take();
+        assert!(
+            matches!(
+                second.first(),
+                Some(Frame::Refuse {
+                    reason: Some(forseti::WaitReason::NoRoom { .. }),
+                    ..
+                })
+            ),
+            "{second:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] pure: an admitted attempt that has not launched counts in `running_of` with its whole reserve and no use yet,
+/// from its admission time; a launched one counts as before.
+#[test]
+fn an_admitted_attempt_that_has_not_launched_counts_with_its_whole_reserve() {
+    let meta = |started: Option<u64>| attempts::Meta {
+        hub_id: "hubA".into(),
+        r: JobRef {
+            job: "j1".into(),
+            attempt: 1,
+            nonce: Nonce([1; 16]),
+        },
+        spec: tests_spec(),
+        priority: forseti::Priority::P3,
+        grant: forseti::Grant {
+            cores: 1,
+            mem_cap_mib: 900,
+            reserve_mib: 700,
+        },
+        jobs: 1,
+        probe: false,
+        follow: Default::default(),
+        expected: None,
+        bundle: String::new(),
+        unit: None,
+        admitted: 7,
+        started,
+        input_key: String::new(),
+        slot: None,
+    };
+    let running =
+        |m: &attempts::Meta| work::running_of(std::slice::from_ref(m), |_| None, |_| None);
+    let waiting = running(&meta(None));
+    assert_eq!(waiting.len(), 1, "an admitted attempt counts");
+    assert_eq!(
+        (
+            waiting[0].reserve_mib,
+            waiting[0].current_mib,
+            waiting[0].started
+        ),
+        (700, 0, 7)
+    );
+    let launched = running(&meta(Some(9)));
+    assert_eq!((launched[0].reserve_mib, launched[0].started), (700, 9));
+}

@@ -84,8 +84,9 @@ impl Queue {
     /// until a restore (a hand-fed queue that was never restored would wait for it for ever).
     pub fn try_on_link(&self, ev: LinkEvent, now: u64) -> villa::Result<Vec<Outcome>> {
         self.hand(move |b, q, st| {
+            let lost = LinkEvent::ends_link(&ev);
             let out = st.handle(b, q, Msg::Link(Box::new(ev)), now).outcomes;
-            q.heard.notify_waiters();
+            q.announce_link(lost);
             if st.answer_held {
                 return Err(villa::Error::new(villa::Kind::Conflict, NOT_RESTORED));
             }

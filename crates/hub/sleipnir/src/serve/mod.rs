@@ -20,6 +20,8 @@
 
 mod admission;
 pub mod admit;
+#[cfg(test)]
+mod admitted_tests;
 pub mod attempt_phase;
 pub mod attempts;
 mod calls;

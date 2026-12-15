@@ -2177,6 +2177,55 @@ mod tests {
     use super::super::local::{Admission, LocalRunner};
     use super::super::queue::QueueCfg;
     use super::budgeted::{Budgeted, NOW};
+    use super::redial::{Wake, wake_on};
+
+    // [D] (runner networking design §8; no tick): the redial loop wakes for a lost link, a change of the hub's addresses
+    // and its one deadline, each alone; a source that ended is told once and is not waited on again. Each wait is
+    // bounded, so a wake that does not come fails in seconds.
+    #[test]
+    fn the_redial_wait_wakes_on_a_lost_link_an_address_change_and_its_deadline() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig(b).await;
+                let q = &r.reg.cfg.queue;
+                let (tx, rx) = tokio::sync::watch::channel(0u64);
+                let mut addresses = Some(rx);
+                let hour = Duration::from_secs(3600);
+                let bound = Duration::from_secs(10);
+                // nothing came: only the deadline wakes it
+                assert_eq!(
+                    crate::clock::timeout(bound, wake_on(q, &mut addresses, Duration::ZERO)).await,
+                    Ok(Wake::Due)
+                );
+                // the hub's addresses changed
+                tx.send_modify(|n| *n += 1);
+                assert_eq!(
+                    crate::clock::timeout(bound, wake_on(q, &mut addresses, hour)).await,
+                    Ok(Wake::Address(true))
+                );
+                // a runner's link was lost
+                r.q.on_link(
+                    crate::runners::link::LinkEvent::Lost {
+                        runner: "r1".into(),
+                        why: "test".into(),
+                    },
+                    0,
+                );
+                assert_eq!(
+                    crate::clock::timeout(bound, wake_on(q, &mut addresses, hour)).await,
+                    Ok(Wake::Lost)
+                );
+                // the source of the addresses ended: told once, then not waited on
+                drop(tx);
+                assert_eq!(
+                    crate::clock::timeout(bound, wake_on(q, &mut addresses, hour)).await,
+                    Ok(Wake::Address(false))
+                );
+                assert!(addresses.is_none());
+            })
+        })
+        .unwrap();
+    }
 
     /// A registry over [`Budgeted`] with runner `r1` recorded (not linked yet), its queue fed by its links' events.
     struct Rig {
