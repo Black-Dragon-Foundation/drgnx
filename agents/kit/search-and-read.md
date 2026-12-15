@@ -19,12 +19,17 @@ args={tool: "code", op: "symbols"}` shows an op's arguments.
 | a definition | `code op=symbols args={name, match: "exact"}`; several at once: `args={names: ["a","b"]}` |
 | where something lives, how it works | `code op=search args={query}` (a question or a name) |
 | who calls it | `code op=usages args={name}` |
-| an exact string or name in files (an error text, a setting key) | shell grep is fine: `-F`, plain words, `a\|b` |
+| an exact string or name in code (an error text, a setting key) | `code op=search args={query, mode: "text"}` lists every exact match with its line; `code op=usages args={name}` for a name |
 | part of a file | your Read tool with an offset and a limit |
 
 - `code` serves the project you started in (its docs, notes, plans and code). When you work in a git worktree, pass
   `worktree` (its absolute path) in `args` on every call: the answer is that worktree's, its uncommitted changes
   included.
-- Shell grep stays right for one exact string or file name, and for filtering a command's own output (git, a log).
+- The hook judges your native Grep tool as it judges the shell's grep, and your Glob tool is always allowed (it lists
+  names). A content search over code is refused with the call to make; a file list or a count is not.
+- Grep stays right for docs, kb and plans (one exact string), for a file Hrafn does not hold (a git-ignored local file,
+  a secret, a binary: before it refuses, the hook asks Hrafn, and a file Hrafn "does not hold" is allowed), for counts and
+  file lists (`grep -c`, `grep -l`), and for filtering a command's own output (git, a log). `code op=why args={path}`
+  says why a file is or is not in the index.
 - If `symbols` answers "no definitions" for code that exists, the hub has no grammars for that language yet
   (`ratatoskr packs install`).
