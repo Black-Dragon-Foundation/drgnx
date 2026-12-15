@@ -367,6 +367,9 @@ fn the_blob_store_never_goes_by_age_or_budget() {
         created: 0,
         name: None,
         budget_bytes: None,
+        shared: 0,
+        family: None,
+        sizing: Default::default(),
         trust: JobTrust::PrivateKeys,
     };
     let none = BTreeSet::new();

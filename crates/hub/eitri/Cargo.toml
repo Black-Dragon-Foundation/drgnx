@@ -13,13 +13,14 @@ test-support = []
 
 [dependencies]
 rustix.workspace = true
+# the `FS_IOC_FIEMAP` request of the extents walk (rustix has no wrapper for it)
+libc.workspace = true
 villa.workspace = true
 tracing.workspace = true
 # the `&Blocking` token every blocking call takes, and the `FS` class the async forms run on
 saman.workspace = true
 
 [dev-dependencies]
-libc.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 stund.workspace = true

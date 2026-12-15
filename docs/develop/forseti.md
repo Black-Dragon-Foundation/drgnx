@@ -130,7 +130,19 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
   (`decay`) and a use adds one (`used`); a `decayed_at` in the future counts as now. With no measured cost the kind's
   prior stands in and the value is marked `prior`. `PartitionCost` keeps the last five cold and warm borrows of a pool
   partition; `saving` is the median cold cost less the median warm cost. A clone counts as neither.
-- **Plan** (`plan`). `plan(pass, items, pins, policy, ratios)` returns at most `max_removals` removals, in the order of
+- **What a removal frees** (`freed`, one rule for the quota, the budgets, the plan's bytes and the report). A seed and its
+  reflink clones hold the same extents, so `st_blocks` counts them twice. An item has `bytes`, its exclusive bytes (the
+  extents no other file holds), and `shared`, the bytes of its shared extents; a family (`DiskItem::family`: a seed and its
+  clones) frees its shared bytes only when its last member goes. `freed(S)` is Σ exclusive of S plus the shared bytes of
+  each family wholly in S; `Freeing` is the same rule one removal at a time, which the plan uses. Step 2 (the quota)
+  takes a family whole or not at all, never one with a pinned or running member, and the `Shortfall` then names that
+  member and its family. `Sizing` says whether `bytes` is a size: `Measuring` (made or written, not read yet: never
+  planned), `Known{extents or blocks}`, or `Unreadable{why}` (the read hit its bound: its blocks count and a pass may
+  remove it). A filesystem without extent sharing reads `Blocks` and `shared` 0.
+- **The pass** (`pass`). `PassState` is `Idle`, `Planning{why}` or `Freeing{why, step, planned_bytes}`; `step` is its
+  one writer. `why_due` gives the reason a pass is due (`Floor`, `Clean`, `Quota`, `Budget`; an order from the hub is
+  `Order`). The disk hold (`hold::disk_hold`) takes no pass: a pass that runs holds no job.
+- **Plan** (`plan`). `plan(pass, items, pins, policy)` returns at most `max_removals` removals, in the order of
   spec §5.3: 1 below `S` (everything not active or user-pinned, lowest value first, no `min-age`; the queued jobs' pins
   after every unpinned item, `never` items last of all), 2 over the quota (everything not active or pinned: a queued
   job's pin goes only at step 1, a user's pin never; artifact placement spec §7.2; by what an item costs to make again,
@@ -207,9 +219,10 @@ carves its share at start.
   6. the PSI limits, each reading strictly below its limit (`Pressure` naming `memory`, `app memory`, `cpu` or `io`).
      The app gate (the user's apps' memory `some`, 2 % on a workstation) holds every job; the IO gate holds only an
      `io_heavy` job;
-  7. the disk: `disk_fits(disk_gib, free, disk_unused_gib, 0, limits.disk)`, the stop floor free after the job's need
-     and the running jobs' unused need (`DiskLow`). The warm build dir a job would reuse counts once slots are leased
-     by tree key.
+  7. the disk: `disk::hold::disk_hold(free, need, reserved, stop)`, the stop floor free after the job's need and the
+     running jobs' unused need (`DiskFloorStop` when free space is under the floor, `DiskNeed` with the numbers when the
+     need does not fit above it). It reads the measured free space only: no disk pass holds a job. The runner's policy
+     sets the floor (`limits.disk.stop_below_gb` is taken from `DiskPolicy::stop_floor` at each offer).
 
   8. IO bandwidth: the running jobs' expected MiB/s plus this job's must fit `limits.io_device_mbps` (`runner.conf`
      `[io] device_mbps`); with no figure, or a job without IO history, nothing is counted (`IoBandwidth`).

@@ -25,39 +25,16 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
+use super::freed::Freeing;
 use super::policy::{DiskPolicy, KindPolicy, Style, child_budgets, class_of};
 use super::value::{Entry, value};
-use super::{GB, ItemKind, names};
+use super::{ItemKind, names};
 
 /// What `statvfs` says of the runner folder's filesystem, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Df {
     pub total: u64,
     pub avail: u64,
-}
-
-/// How much of an item's measured size an eviction really gave back, per kind: on btrfs `st_blocks` overcounts shared
-/// extents, so the `df` delta is the truth and the plan counts with the observed share.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Ratios(BTreeMap<ItemKind, (u64, u64)>);
-
-impl Ratios {
-    /// An eviction of an item MEASURED bytes gave back FREED.
-    pub fn observe(&mut self, kind: ItemKind, measured: u64, freed: u64) {
-        let seen = self.0.entry(kind).or_default();
-        seen.0 = seen.0.saturating_add(freed);
-        seen.1 = seen.1.saturating_add(measured);
-    }
-
-    /// What an item of KIND measured at MEASURED bytes is expected to give back (all of it before any observation).
-    pub fn expected(&self, kind: ItemKind, measured: u64) -> u64 {
-        match self.0.get(&kind) {
-            Some(&(freed, seen)) if seen > 0 => {
-                (u128::from(measured) * u128::from(freed) / u128::from(seen)) as u64
-            }
-            _ => measured,
-        }
-    }
 }
 
 /// What holds items: the ids a running job uses (never planned), what a queued job will need (yields only to the
@@ -114,9 +91,15 @@ impl HeldBy {
 /// The biggest item that stays over an unmet quota: its id, its size and what holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Holder {
+    /// The item that is held: for a family, the member that a pin or a job holds.
     pub id: String,
+    /// What the item, or its whole family, would free ([`super::freed`]).
     pub bytes: u64,
     pub by: HeldBy,
+    /// The family of clones it belongs to, when it has one: the quota takes a family whole or not at all, so one held
+    /// member keeps all of it.
+    #[serde(default)]
+    pub family: Option<String>,
 }
 
 /// Why an item goes.
@@ -190,14 +173,8 @@ pub struct Shortfall {
 }
 
 /// The plan of one pass over ITEMS: the removals in order, at most `max_removals` of them.
-pub fn plan(
-    pass: &Pass,
-    items: &[Entry],
-    pins: &PlanPins,
-    p: &DiskPolicy,
-    ratios: &Ratios,
-) -> Vec<Evict> {
-    plan_noted(pass, items, pins, p, ratios).0
+pub fn plan(pass: &Pass, items: &[Entry], pins: &PlanPins, p: &DiskPolicy) -> Vec<Evict> {
+    plan_noted(pass, items, pins, p).0
 }
 
 /// [`plan`], and the [`Shortfall`] of the quota when step 2 could not meet it.
@@ -206,7 +183,6 @@ pub fn plan_noted(
     items: &[Entry],
     pins: &PlanPins,
     p: &DiskPolicy,
-    ratios: &Ratios,
 ) -> (Vec<Evict>, Option<Shortfall>) {
     let held = newest_held(items, p);
     let cands: Vec<Cand> = items
@@ -215,8 +191,10 @@ pub fn plan_noted(
         .filter(|e| {
             !matches!(e.item.kind, ItemKind::Unknown | ItemKind::Blobs)
                 && !names(&pins.active, &e.item.id)
+                // a size not read yet is not a size: the item is not planned until it is
+                && e.item.sizing.settled()
         })
-        .map(|e| Cand::new(e, pins, p, ratios, &held, pass.now))
+        .map(|e| Cand::new(e, pins, p, &held, pass.now))
         .collect();
     let mut run = Run::new(pass, items, p);
     let starts_below_f_low = run.free < p.clean_below;
@@ -287,8 +265,6 @@ struct Cand<'a> {
     e: &'a Entry,
     k: KindPolicy,
     per_gb: f64,
-    /// What its removal is expected to give back.
-    expected: u64,
     user: bool,
     queued: bool,
     /// Nothing can use it again ([`PlanPins::dead`]): taken before any other item.
@@ -306,7 +282,6 @@ impl<'a> Cand<'a> {
         e: &'a Entry,
         pins: &PlanPins,
         p: &DiskPolicy,
-        ratios: &Ratios,
         newest: &BTreeSet<&str>,
         now: u64,
     ) -> Cand<'a> {
@@ -321,10 +296,8 @@ impl<'a> Cand<'a> {
             k.max_age_s = child.max_age_s;
         }
         let age = now.saturating_sub(e.item.last_used);
-        let ratio = ratios.expected(e.item.kind, GB) as f64 / GB as f64;
         Cand {
-            per_gb: value(e, now, &k, ratio).per_gb,
-            expected: ratios.expected(e.item.kind, e.item.bytes),
+            per_gb: value(e, now, &k).per_gb,
             user: names(&pins.user, &e.item.id),
             // the newest pool folder of a stage yields as a queued job's pin does
             queued: names(&pins.queued, &e.item.id) || names(&pins.newest, &e.item.id),
@@ -359,21 +332,27 @@ impl<'a> Cand<'a> {
 /// first, then the user's pin, the newest folder of its stage, a queued job's pin, the blob store, its `min-age`). An item
 /// that none of these holds is not in the plan's way: it never reaches here.
 fn held_by(e: &Entry, pins: &PlanPins, cands: &[Cand]) -> HeldBy {
+    real_hold(e, pins, cands).unwrap_or(HeldBy::Running)
+}
+
+/// [`held_by`], or none when no pin, job, kind rule or `min-age` names the item itself (a family member that only its
+/// family holds).
+fn real_hold(e: &Entry, pins: &PlanPins, cands: &[Cand]) -> Option<HeldBy> {
     let id = &e.item.id;
     if names(&pins.active, id) {
-        HeldBy::Running
+        Some(HeldBy::Running)
     } else if names(&pins.user, id) {
-        HeldBy::UserPin
+        Some(HeldBy::UserPin)
     } else if names(&pins.newest, id) {
-        HeldBy::NewestOfStage
+        Some(HeldBy::NewestOfStage)
     } else if names(&pins.queued, id) {
-        HeldBy::QueuedJob
+        Some(HeldBy::QueuedJob)
     } else if e.item.kind == ItemKind::Blobs {
-        HeldBy::BlobStore
+        Some(HeldBy::BlobStore)
     } else if cands.iter().any(|c| c.id() == id && c.young) {
-        HeldBy::Young
+        Some(HeldBy::Young)
     } else {
-        HeldBy::Running
+        None
     }
 }
 
@@ -453,6 +432,8 @@ struct Run<'p> {
     gone: BTreeSet<String>,
     free: u64,
     ours: u64,
+    /// What each removal frees, family by family ([`Freeing`]): the one bytes rule.
+    freeing: Freeing,
     class_use: BTreeMap<ItemKind, u64>,
     kind_use: BTreeMap<ItemKind, u64>,
     /// What each project (owner) uses of each class, by (class, owner).
@@ -473,6 +454,12 @@ impl<'p> Run<'p> {
             gone: BTreeSet::new(),
             free: pass.df.avail.saturating_add(pass.trash_pending),
             ours: 0,
+            freeing: Freeing::new(
+                items
+                    .iter()
+                    .filter(|e| e.item.kind != ItemKind::Unknown)
+                    .map(|e| &e.item),
+            ),
             class_use: BTreeMap::new(),
             kind_use: BTreeMap::new(),
             owner_use: BTreeMap::new(),
@@ -480,15 +467,17 @@ impl<'p> Run<'p> {
             child: BTreeMap::new(),
             short: None,
         };
+        run.ours = run.freeing.total();
         for e in items.iter().filter(|e| e.item.kind != ItemKind::Unknown) {
             let (kind, owner) = (e.item.kind, &e.item.owner);
-            run.ours += e.item.bytes;
-            *run.class_use.entry(class_of(kind)).or_default() += e.item.bytes;
-            *run.kind_use.entry(kind).or_default() += e.item.bytes;
+            // a family's shared bytes count once, with its first member (a family is one kind of one owner)
+            let weight = run.freeing.weight(&e.item.id);
+            *run.class_use.entry(class_of(kind)).or_default() += weight;
+            *run.kind_use.entry(kind).or_default() += weight;
             *run.owner_use
                 .entry((class_of(kind), owner.clone()))
-                .or_default() += e.item.bytes;
-            *run.owner_kind_use.entry((kind, owner.clone())).or_default() += e.item.bytes;
+                .or_default() += weight;
+            *run.owner_kind_use.entry((kind, owner.clone())).or_default() += weight;
         }
         for class in ItemKind::ALL {
             if class_of(class) != class || p.kind(class).share <= 0.0 {
@@ -541,11 +530,13 @@ impl<'p> Run<'p> {
 
     /// Taking C would leave drgnx under its reserve.
     fn under_reserve(&self, c: &Cand) -> bool {
-        self.ours.saturating_sub(c.e.item.bytes) < self.p.reserve
+        self.ours.saturating_sub(self.freeing.would_free(c.id())) < self.p.reserve
     }
 
     fn take(&mut self, c: &Cand, step: u8, why: Why, rule: String) {
-        let bytes = c.e.item.bytes;
+        // what its removal frees now, after the removals before it: its exclusive bytes, and its family's shared bytes
+        // when it is the last of the family
+        let bytes = self.freeing.take(c.id());
         self.out.push(Evict {
             id: c.id().to_string(),
             step,
@@ -554,7 +545,7 @@ impl<'p> Run<'p> {
             rule,
         });
         self.gone.insert(c.id().to_string());
-        self.free = self.free.saturating_add(c.expected);
+        self.free = self.free.saturating_add(bytes);
         self.ours = self.ours.saturating_sub(bytes);
         let class = self.class_use.entry(class_of(c.kind())).or_default();
         *class = class.saturating_sub(bytes);
@@ -607,19 +598,40 @@ impl<'p> Run<'p> {
     /// Step 2: over the owner's quota: everything not active or pinned, `never` last. A queued job's pin goes only at
     /// step 1, a user's pin never. A quota that all of these together cannot meet takes nothing (a [`Shortfall`] says
     /// so): what a pass removes for a quota it cannot meet is lost for nothing, and the next job needs it.
+    ///
+    /// The quota counts what a removal frees ([`super::freed`]): a clone family frees its shared bytes only when its last
+    /// member goes. So the step takes a family whole or not at all: a family with one member that may not go (a pin, a
+    /// running job, a size not read yet) stays whole, and the [`Shortfall`] names that member and its family.
     fn step2(&mut self, cands: &[Cand], quota: u64, items: &[Entry], pins: &PlanPins) {
-        let mut list: Vec<&Cand> = cands
-            .iter()
-            .filter(|c| !c.young && !c.user && !c.queued && self.open(c))
-            .collect();
+        let free_to_go = |c: &&Cand| !c.young && !c.user && !c.queued && self.open(c);
         // A pool folder that only a keep reason holds (the newest of its stage, a queued job's pin, its `min-age`) is
         // not held for ever: over the quota it goes too, the least recently used first, and only a running job's folder
         // and a user's pin stay. These come before the rest: they are what keeps the pool over the quota.
+        let keep_only = |c: &&Cand| {
+            c.kind() == ItemKind::Output && (c.young || c.queued) && !c.user && self.open(c)
+        };
+        let may: BTreeSet<&str> = cands
+            .iter()
+            .filter(free_to_go)
+            .chain(cands.iter().filter(keep_only))
+            .map(|c| c.id())
+            .collect();
+        // a family stays whole when one of its members may not go
+        let whole = |id: &str| {
+            self.freeing
+                .family_of(id)
+                .iter()
+                .all(|m| may.contains(m.as_str()))
+        };
+        let mut list: Vec<&Cand> = cands
+            .iter()
+            .filter(free_to_go)
+            .filter(|c| whole(c.id()))
+            .collect();
         let mut kept: Vec<&Cand> = cands
             .iter()
-            .filter(|c| {
-                c.kind() == ItemKind::Output && (c.young || c.queued) && !c.user && self.open(c)
-            })
+            .filter(keep_only)
+            .filter(|c| whole(c.id()))
             .collect();
         kept.sort_by_key(|c| {
             (
@@ -628,25 +640,39 @@ impl<'p> Run<'p> {
                 c.id().to_string(),
             )
         });
-        let plain_bytes: u64 = list.iter().map(|c| c.e.item.bytes).sum();
-        let removable: u64 = plain_bytes + kept.iter().map(|c| c.e.item.bytes).sum::<u64>();
+        let plain_bytes = self.freeing.freed_of(list.iter().map(|c| c.id()));
+        let removable = self
+            .freeing
+            .freed_of(list.iter().chain(&kept).map(|c| c.id()));
         let over = self.ours.saturating_sub(quota);
         if over > removable {
-            let may: BTreeSet<&str> = list.iter().chain(&kept).map(|c| c.id()).collect();
+            let go: BTreeSet<&str> = list.iter().chain(&kept).map(|c| c.id()).collect();
             let holder = items
                 .iter()
                 .filter(|e| e.item.kind != ItemKind::Unknown)
-                .filter(|e| !may.contains(e.item.id.as_str()) && !self.gone.contains(&e.item.id))
+                .filter(|e| !go.contains(e.item.id.as_str()) && !self.gone.contains(&e.item.id))
                 .max_by(|a, b| {
-                    a.item
-                        .bytes
-                        .cmp(&b.item.bytes)
+                    (a.item.bytes + a.item.shared)
+                        .cmp(&(b.item.bytes + b.item.shared))
                         .then_with(|| b.item.id.cmp(&a.item.id))
                 })
-                .map(|e| Holder {
-                    id: e.item.id.clone(),
-                    bytes: e.item.bytes,
-                    by: held_by(e, pins, cands),
+                .map(|e| {
+                    // the member of its family that a pin or a job holds is the holder, and its family is named
+                    let held = self
+                        .freeing
+                        .family_of(&e.item.id)
+                        .iter()
+                        .filter_map(|m| items.iter().find(|x| x.item.id == *m))
+                        .find_map(|x| real_hold(x, pins, cands).map(|by| (x, by)));
+                    let (at, by) = held.unwrap_or((e, held_by(e, pins, cands)));
+                    Holder {
+                        id: at.item.id.clone(),
+                        bytes: self
+                            .freeing
+                            .freed_of(self.freeing.family_of(&e.item.id).iter()),
+                        by,
+                        family: e.item.family.clone(),
+                    }
                 });
             self.short = Some(Shortfall {
                 over: over - removable,
@@ -663,19 +689,47 @@ impl<'p> Run<'p> {
                 .then_with(|| by_value(a, b))
         });
         // the items that may go freely meet the quota alone: the held pool folders stay; else they go first
+        let by_id: BTreeMap<&str, &Cand> = list.iter().chain(&kept).map(|c| (c.id(), *c)).collect();
         if over > plain_bytes {
             for c in kept {
                 if self.ours <= quota || self.full() {
                     return;
                 }
-                self.take(c, 2, Why::Quota, "disk.quota".into());
+                self.take_family(c, &by_id, 2, &Why::Quota, "disk.quota");
             }
         }
         for c in list {
             if self.ours <= quota || self.full() {
                 return;
             }
-            self.take(c, 2, Why::Quota, "disk.quota".into());
+            self.take_family(c, &by_id, 2, &Why::Quota, "disk.quota");
+        }
+    }
+
+    /// C goes with its whole family (the members that stay; BY_ID: the candidates that may go): all of them or, when the
+    /// removal count would run out half way, none. A removal of part of a family frees none of its shared bytes.
+    fn take_family(
+        &mut self,
+        c: &Cand,
+        by_id: &BTreeMap<&str, &Cand>,
+        step: u8,
+        why: &Why,
+        rule: &str,
+    ) {
+        if !self.open(c) {
+            return;
+        }
+        let members: Vec<&Cand> = self
+            .freeing
+            .family_of(c.id())
+            .iter()
+            .filter_map(|m| by_id.get(m.as_str()).copied())
+            .collect();
+        if self.out.len() + members.len() > self.p.max_removals as usize {
+            return;
+        }
+        for m in members {
+            self.take(m, step, why.clone(), rule.into());
         }
     }
 

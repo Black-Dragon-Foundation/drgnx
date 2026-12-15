@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 use saman::Blocking;
 
 mod cow;
+mod extents;
 pub mod fs;
 mod open;
 mod read;
@@ -41,6 +42,7 @@ mod tree;
 mod trusted;
 mod write;
 
+pub use extents::{Extents, tree_extents};
 pub use open::{Kind, Meta, Pinned};
 pub use token::{
     exchange, exchange_async, open_path, open_path_async, read_regular, read_regular_async,
