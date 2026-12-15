@@ -1,7 +1,7 @@
 //! How long the serve loop may sleep (runners repair, batch 8): the loop wakes on an event, or at the next deadline that
 //! no event can replace, never on a fixed 100 ms beat.
 
-use super::{CLEANUP_EVERY, LINK_LOST_AFTER, PING_EVERY, READY_EVERY, Serve, TICK, UNITS_WAIT_S};
+use super::{LINK_LOST_AFTER, PING_EVERY, READY_EVERY, Serve, TICK, UNITS_WAIT_S};
 use forseti::attempt::Phase;
 use std::time::Duration;
 
@@ -55,10 +55,8 @@ impl<W: std::io::Write + 'static> Serve<W> {
         }
         let now = super::now_s();
         let left = |every: Duration, since: super::Instant| every.saturating_sub(since.elapsed());
-        // the deadlines a protocol or the user sets: the link's bounds, the cleanup's period
-        let mut wait = left(LINK_LOST_AFTER, self.last_frame)
-            .min(left(PING_EVERY, self.last_ping))
-            .min(left(CLEANUP_EVERY, self.last_cleanup));
+        // the deadlines a protocol sets: the link's bounds (the cleanup has no timer: it runs on events)
+        let mut wait = left(LINK_LOST_AFTER, self.last_frame).min(left(PING_EVERY, self.last_ping));
         for l in self.live.values() {
             if let Phase::Held { until, .. } = l.meta.record.phase {
                 wait = wait.min(grace_wait(until, now));
