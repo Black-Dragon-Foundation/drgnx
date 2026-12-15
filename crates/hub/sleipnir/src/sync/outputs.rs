@@ -1561,6 +1561,93 @@ mod tests {
         p.release(b, l, wt, &tree).unwrap();
     }
 
+    // [D] (the manager, 2026-12-15: in proof run ipf4 the conformance job copied clippy's folder, which holds metadata only,
+    // because the nextest job held build's folder for its own copy in the same second) A copy is a read: two new folders
+    // may copy one folder at once, and both choose the folder of their share, never the folder of another one.
+    #[test]
+    fn two_new_folders_may_copy_one_seed_at_once() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 6);
+            p.plain_seed = true;
+            let k = key(Role::Author, None);
+            let clippy = staged(b, &mut p, &k, "w", "lint");
+            let build = staged(b, &mut p, &k, "w", "compile");
+            let bn = build.n;
+            done(b, &mut p, clippy, "w");
+            done(b, &mut p, build, "w");
+            let (_src, tree) = source(b, &[("a.rs", "1")]);
+            // both choose before either copies: the copy comes after the choice
+            let first = p.select(b, &k, "w", ("suite", "objects"), &tree).unwrap();
+            let second = p.select(b, &k, "w", ("docs", "objects"), &tree).unwrap();
+            assert_eq!(first.seed.as_ref().map(|s| s.n), Some(bn));
+            assert_eq!(
+                second.seed.as_ref().map(|s| s.n),
+                Some(bn),
+                "the second job copies build's folder too, not clippy's"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] A folder that a copy reads is not free for a job that writes: the stage's own job copies it, and waits for no one.
+    #[test]
+    fn a_folder_a_copy_reads_is_not_taken_by_a_job_that_writes() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 6);
+            p.plain_seed = true;
+            let k = key(Role::Author, None);
+            let build = staged(b, &mut p, &k, "w", "compile");
+            let bn = build.n;
+            done(b, &mut p, build, "w");
+            let (_src, tree) = source(b, &[("a.rs", "1")]);
+            let copy = p.select(b, &k, "w", ("suite", "objects"), &tree).unwrap();
+            assert_eq!(copy.seed.as_ref().map(|s| s.n), Some(bn));
+            // build's own next job finds its folder read by the copy: it makes a folder of its own, a copy of the same one
+            let again = p.select(b, &k, "w", ("compile", "objects"), &tree).unwrap();
+            assert_eq!(again.pick, Pick::New);
+            assert_eq!(again.seed.as_ref().map(|s| s.n), Some(bn));
+        })
+        .unwrap();
+    }
+
+    // [D] (the manager, 2026-12-15: after an edit nextest and each conformance job compiled again what build had just
+    // compiled) A stage whose own folder is older than the folder of its share that built this tree starts a copy of that
+    // folder, and compiles only what its own stage adds.
+    #[test]
+    fn a_stage_copies_the_folder_that_built_its_tree_instead_of_its_own_older_one() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 6);
+            p.plain_seed = true;
+            let k = key(Role::Author, None);
+            // the run at the first tree: build and nextest each built in a folder of their own
+            let build = staged(b, &mut p, &k, "w", "compile");
+            let suite = staged(b, &mut p, &k, "w", "suite");
+            let bn = build.n;
+            done(b, &mut p, build, "w");
+            done(b, &mut p, suite, "w");
+            // an edit: build builds the second tree
+            let (src2, tree2) = source(b, &[("a.rs", "2")]);
+            let want = [(k.clone(), target())];
+            let build2 = p
+                .borrow_all(b, &want, src2.path(), ("w", "compile", "objects"), &tree2)
+                .unwrap()
+                .remove(0);
+            assert_eq!(build2.n, bn, "build's own folder");
+            p.release(b, build2, "w", &tree2).unwrap();
+            // nextest at the second tree: its own folder is a tree behind, build's is at this one
+            let suite2 = p
+                .borrow_all(b, &want, src2.path(), ("w", "suite", "objects"), &tree2)
+                .unwrap()
+                .remove(0);
+            assert_eq!(suite2.pick, Pick::New, "a copy, not its own old folder");
+            assert_eq!(suite2.seeded_from, Some(format!("o{bn}")));
+        })
+        .unwrap();
+    }
+
     // [D] (the proof run of 2026-12-13: six folders of one key, every concurrent stage in a folder of its own that
     // changed from run to run, so a `build` stage compiled all its crates again) A stage borrows the folder it built in
     // before, not the least recently used one.
