@@ -27,10 +27,23 @@ pub const PACE: Duration = Duration::from_millis(250);
 /// The most event rows one `events` event carries.
 pub const EVENTS_BATCH: u64 = 200;
 
+/// The commit counter of [`Signals`] (a `watch` sender made with a default).
+struct Commits(tokio::sync::watch::Sender<u64>);
+
+impl Default for Commits {
+    fn default() -> Commits {
+        Commits(tokio::sync::watch::channel(0).0)
+    }
+}
+
 /// What a write wakes, and the writes counted for `status`.
 #[derive(Default)]
 pub struct Signals {
     events: Notify,
+    /// Counts the commits that may change what a reader of the graph sees: [`Signals::wrote`] and
+    /// [`Signals::events_soon`] (another process's write) bump it. Many readers wake on it ([`Signals::watch_commits`]);
+    /// the `Notify`s above wake one reader each.
+    commits: Commits,
     /// A message may be waiting for a hub session (delivery, Task 24).
     pub deliver: Notify,
     writes: AtomicU64,
@@ -61,6 +74,13 @@ impl Signals {
     /// A transaction of the front's methods committed: counted, and its events go out.
     pub fn wrote(&self) {
         self.writes.fetch_add(1, Ordering::Relaxed);
+        self.outside();
+    }
+
+    /// The graph's file changed: this hub's own commit ([`Signals::wrote`], which also counts it) or another process's
+    /// write that the folder watch saw. Every reader that looks at the graph looks again; none is counted as a write of
+    /// this hub.
+    pub fn outside(&self) {
         self.records.notify_one();
         self.map.notify_one();
         self.trail.notify_one();
@@ -70,7 +90,14 @@ impl Signals {
 
     /// New `event` rows may be there: the broadcaster looks (once, however often it is woken meanwhile).
     pub fn events_soon(&self) {
+        self.commits.0.send_modify(|n| *n += 1);
         self.events.notify_one();
+    }
+
+    /// A receiver that wakes at each commit of the graph that a reader may look at ([`Signals::wrote`], and another
+    /// process's write that [`Signals::events_soon`] was told of).
+    pub fn watch_commits(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.commits.0.subscribe()
     }
 
     /// Until [`Signals::events_soon`] was called (at once when it was since the last wait): the broadcaster's wait.

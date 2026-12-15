@@ -11,6 +11,7 @@ mod hub;
 mod matcher;
 mod report;
 mod scenario;
+mod wait;
 
 use annall::{err_line, out_line};
 use report::{Outcome, Report};

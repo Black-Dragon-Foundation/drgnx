@@ -168,6 +168,7 @@ impl SessionCell {
     /// runs with a process or without one.
     pub fn changed(&self) {
         self.life_tx.send_modify(|n| *n += 1);
+        self.host.moved();
         if !self.armed.swap(true, Ordering::AcqRel)
             && let Some(cell) = self.me.upgrade()
         {

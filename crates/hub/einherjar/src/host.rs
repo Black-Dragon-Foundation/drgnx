@@ -92,14 +92,37 @@ impl<H: Host + ?Sized> Host for Arc<H> {
 }
 
 /// The hub once it is in its `Arc`, held weakly: set once when the hub starts serving (`coord::ToolHub::bind`).
-#[derive(Default)]
 pub struct HubCell {
     hub: OnceLock<Weak<dyn Host>>,
     /// The trusted-folder files this hub has read (one per hub, shared by its sessions).
     pub trust: fylgja::trust::Trust,
+    /// Counts the moves of any session: its one writer is [`HubCell::moved`], called by `SessionCell::changed`. It holds
+    /// no state of a session, only the word that something moved, so a reader looks at the sessions again on it, never on
+    /// an interval.
+    moves: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for HubCell {
+    fn default() -> HubCell {
+        HubCell {
+            hub: OnceLock::new(),
+            trust: fylgja::trust::Trust::default(),
+            moves: tokio::sync::watch::channel(0).0,
+        }
+    }
 }
 
 impl HubCell {
+    /// A session changed (an event applied to its row, a turn started or ended, its process replaced).
+    pub(crate) fn moved(&self) {
+        self.moves.send_modify(|n| *n += 1);
+    }
+
+    /// The moves of the sessions: a receiver that wakes when any session changed.
+    pub fn watch_sessions(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.moves.subscribe()
+    }
+
     /// The hub is HUB from now on (a second bind is ignored).
     pub fn bind(&self, hub: Weak<dyn Host>) {
         // the first bind holds: the hub is in one Arc for its life

@@ -755,3 +755,27 @@ fn an_unanswered_clipboard_read_is_denied_on_the_hubs_clock() {
     })
     .unwrap();
 }
+
+/// Whether F is ready after some polls, with the other tasks run in between.
+async fn ready_after_polls<F: std::future::Future>(f: &mut std::pin::Pin<Box<F>>) -> bool {
+    for _ in 0..50 {
+        if std::future::poll_fn(|cx| std::task::Poll::Ready(f.as_mut().poll(cx)))
+            .await
+            .is_ready()
+        {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
+}
+
+// [E] events: with no closed editor session there is no grace to wait for: the wait is pending for ever, and no clock
+// wakes it (the grace's end is one deadline, set when a close begins)
+#[test]
+fn the_grace_wait_is_none_without_a_close() {
+    saman::block_on_current(async {
+        let mut none = Box::pin(grace_ends(None));
+        assert!(!ready_after_polls(&mut none).await, "no close, no wait");
+    });
+}

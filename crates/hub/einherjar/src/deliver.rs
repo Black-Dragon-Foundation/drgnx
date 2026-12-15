@@ -18,10 +18,6 @@ use runstav::wire::{Error, ErrorCode};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
-
-/// A pass at least this often (a session turning free is not announced).
-const EVERY: Duration = Duration::from_secs(1);
 
 /// `messages/retract`: the user's message taken back while it is still `queued`; once anyone was given it, the answer
 /// says `retracted: false` and the state it has.
@@ -219,15 +215,21 @@ pub async fn pass(front: &dyn Host, told: &mut HashMap<String, u64>) {
     }
 }
 
-/// Until the hub ends: a pass whenever a write may have added a message, and every second.
+/// Until the hub ends: a pass at the start, then whenever a write may have added a message or a session changed (one
+/// turning free is such a change). No pass on a clock.
 pub async fn run(front: Arc<dyn Host>) {
     let mut told = HashMap::new();
+    let mut moved = front.hub_cell().watch_sessions();
     loop {
+        pass(&front, &mut told).await;
         tokio::select! {
             () = front.writer().signals.deliver.notified() => {}
-            () = crate::clock::sleep(EVERY) => {}
+            changed = moved.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
         }
-        pass(&front, &mut told).await;
     }
 }
 
