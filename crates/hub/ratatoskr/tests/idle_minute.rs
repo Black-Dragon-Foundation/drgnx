@@ -20,6 +20,8 @@ use crate::support;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use support::{Client, Hub, Root};
 
 /// The classes of a timer's typed reason.
@@ -176,16 +178,23 @@ fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
     saman::entry(|b| {
         let root = Root::new(b);
         let socket = root.socket(b);
-        let mut hub = Hub::start_with(b, &root, 1, &["--test-clock"]);
+        // the sequencer (it means the test clock too): `__test_barrier` is the hub's own word that its start-up work
+        // (the history store, the first mirror render) is done and every task is parked, so what the minute writes is
+        // idle work and not the start's
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-sequencer"]);
         hub.wait_ready(b, &socket);
-        let mut c = Client::open(b, &socket);
+        let seq = Arc::new(AtomicU64::new(0));
+        let mut c = Client::gated(b, &socket, &seq);
         c.hello(b, &socket);
+        c.send(json!({"id": 1, "method": "__test_barrier"}));
+        let (settled, _) = c.answer(1);
+        assert_eq!(settled["result"]["busy"], json!([]), "{settled}");
         let (log, base) = (root.log_dir(), root.dir.path().to_path_buf());
         let mut before = BTreeMap::new();
         files(b, &base, &log, &mut before, &base);
 
-        c.send(json!({"id": 1, "method": "__test_advance", "params": {"ms": 60_000}}));
-        let (answer, frames) = c.answer(1);
+        c.send(json!({"id": 2, "method": "__test_advance", "params": {"ms": 60_000}}));
+        let (answer, frames) = c.answer(2);
         let r = &answer["result"];
         let origins: Vec<String> = r["origins"]
             .as_array()
