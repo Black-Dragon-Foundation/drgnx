@@ -204,6 +204,7 @@ fn a_ready_says_when_its_values_were_read() {
 
 mod backlog;
 mod disk_pass;
+mod idle;
 mod net_watch;
 mod psi;
 mod record;

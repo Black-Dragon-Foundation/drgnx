@@ -51,6 +51,7 @@ mod telemetry_link;
 pub mod telemetry_nvml;
 pub mod telemetry_store;
 mod testfeed;
+mod wait;
 #[cfg_attr(not(target_os = "linux"), path = "watch_none.rs")]
 mod watch;
 mod work;
