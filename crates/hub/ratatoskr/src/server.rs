@@ -1477,21 +1477,31 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
     let mut privacy = norn::privacy::Watch::default();
     // told by the nightly copy's task when it ends: the schedule is looked at again
     let copied = Arc::new(tokio::sync::Notify::new());
-    let dirs: Vec<PathBuf> = front
+    let graph_dir: Vec<PathBuf> = front
         .writer
         .db
         .graph_writer()
         .and_then(|w| w.path().parent().map(Path::to_path_buf))
         .into_iter()
-        .chain(front.dirs.get().map(|d| d.config.clone()))
         .collect();
-    let mut files = match crate::dirwatch::DirWatch::of(&dirs, |_| true) {
-        Ok(f) => f,
-        Err(e) => {
+    let config_dir: Vec<PathBuf> = front
+        .dirs
+        .get()
+        .map(|d| d.config.clone())
+        .into_iter()
+        .collect();
+    let (mut files, mut conf) = match (
+        crate::dirwatch::DirWatch::of(&graph_dir, |_| true),
+        crate::dirwatch::DirWatch::of(&config_dir, |_| true),
+    ) {
+        (Ok(f), Ok(c)) => (f, c),
+        (Err(e), _) | (_, Err(e)) => {
             tracing::warn!("work.db's folder is not watched: {}", e.message());
             return;
         }
     };
+    // the first look is the start's, and tells the readers
+    let mut graph_changed = true;
     loop {
         // the graph writer first: it runs its opening rule again while not ready, and on a replaced file
         if let Some(w) = front.writer.db.graph_writer() {
@@ -1531,15 +1541,25 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
         let wait = nightly_backup(&front, &shots, &copied);
         // the look is the folder's word that the file changed (this hub's commit or another process's write): every reader
         // of the graph looks again
-        front.writer.signals.outside();
+        if graph_changed {
+            front.writer.signals.outside();
+        }
         tokio::select! {
             more = files.changed() => {
                 if !more {
                     return;
                 }
+                graph_changed = true;
             }
-            () = copied.notified() => {}
-            () = until(wait) => {}
+            more = conf.changed() => {
+                if !more {
+                    return;
+                }
+                // a config file moved (the opt-ins): no row of the graph changed, so no reader of it looks again
+                graph_changed = false;
+            }
+            () = copied.notified() => graph_changed = false,
+            () = until(wait) => graph_changed = false,
         }
     }
 }

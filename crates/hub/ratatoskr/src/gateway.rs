@@ -1835,7 +1835,16 @@ mod tests {
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let h = hub().await;
-                let g = &h.front.gate;
+                // the watch takes the front as an Arc: the rest of the hub's parts stay alive in `_keep`
+                let Hub {
+                    dir,
+                    front,
+                    coord,
+                    _store,
+                } = h;
+                let _keep = (dir, coord, _store);
+                let front = Arc::new(front);
+                let g = &front.gate;
                 table(g).await;
                 let mut child = crate::proc::Command::new("sleep")
                     .arg("600")
@@ -1846,11 +1855,11 @@ mod tests {
                         crate::proc::Io::Inherit,
                     )
                     .unwrap();
-                crate::clock::spawn("gateway:watch-test", watch(h.front.clone()));
+                crate::clock::spawn("gateway:watch-test", watch(front.clone()));
                 g.register(
                     register_params(json!({"chain": [["local", null]], "owner": child.id()})),
                     None,
-                    &h.front.mcp,
+                    &front.mcp,
                 )
                 .await
                 .unwrap();
@@ -1872,7 +1881,7 @@ mod tests {
                 })
                 .await
                 .expect("the owner's end is the event that drops it");
-                h.front.end_now().await;
+                front.end_now().await;
             })
         })
         .unwrap();
