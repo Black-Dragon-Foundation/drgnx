@@ -287,7 +287,8 @@ reserved: a pack that uses one is refused with "not built yet (after launch)" an
 
 drgnx builds and tests itself with this file: `.drgnx/jobs.toml` in this repository. Its toolchain is an `image` artifact
 (the container `test/container/Containerfile.rust` builds, keyed by the files its tag hashes), `CARGO_HOME` and sccache
-are named caches, and the stages are `fmt`, `clippy`, `build`, `nextest` (the `junit` parser, its report from nextest's
+are named caches, and the stages are `fmt`, `clippy` (every feature, `--all-features`: the one type-check, the same on
+every machine), `build`, `nextest` (the `junit` parser, its report from nextest's
 `ci` profile in `.config/nextest.toml`, and `select = "args:--filterset={?class:binary_id(={class}) & :?}test(={test})"`),
 `doctest`, `deny`, `xtask`, `bundle` (the runner bundle for the musl target, `xtask/runner-bundle.sh --arch x86_64`: a
 change that breaks that build is red; it is in `full`, not in the gate), `ship` (clippy `-D warnings` over the shipped packages for both musl targets), `registry` (the wire registry's test), `workflows` (the workflow files' check, with its tools from the `workflows-tools` fetch) and `measure` (the timing lane). `full` has every stage but `measure`. Every stage that runs cargo names the `cargo` preset, so its

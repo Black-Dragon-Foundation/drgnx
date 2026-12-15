@@ -182,7 +182,9 @@ split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 # every pass builds the whole workspace here: the units it did not use are removed from the folder (the cargo preset)
 prune = true
-run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
+# The one type-check: every feature (test-hooks, fake-platform, fuzzing, fleet, ghostty, ...), so code behind a feature
+# that no build or test names is still checked. This line is the only definition: the local tools read it from here.
+run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--all-features", "--", "-D", "warnings"]
 parser = "exit"
 caches = ["sccache"]
 # the ceiling is the peak that `jobs history clippy` measured (proof 10e, one cold run: 3736 MiB) times the
