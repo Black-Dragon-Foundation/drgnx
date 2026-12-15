@@ -80,7 +80,7 @@ pub use place::{
     RunnerState, cloud_counts, filter, finish, finish_with, need_state, pick, pick_with, trust_ok,
     why_here,
 };
-pub use priority::{check_no_cycle, effective_priorities, promote, queue_order};
+pub use priority::{check_no_cycle, effective_priorities, ordered_priority, promote, queue_order};
 pub use reserve::{count_others, ladder_actor, ladder_acts};
 pub use safety::{
     Action, CALM_TICKS, CapOrder, CapWrite, Level, Resume, calm, cap_step, cap_target,

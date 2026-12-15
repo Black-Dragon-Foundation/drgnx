@@ -42,6 +42,7 @@ pub const SCHEDULING_ONLY: &[&str] = &[
     "progress",
     "stats",
     "outputs-share",
+    "priority",
 ];
 
 /// Every field of a pack's stages, artifacts, toolchains and caches (their TOML names): what `vordr::jobs` accepts, and
@@ -121,6 +122,7 @@ pub const FIELDS: &[&str] = &[
     "prune",
     "key-toolchain",
     "stats",
+    "priority",
 ];
 
 /// An artifact's key: 64 hex digits.
@@ -581,8 +583,8 @@ mod tests {
 
     #[test]
     fn scheduling_only_fields_keep_the_key() {
-        // [D] pure: each of the 21 changed (or added) at the top and inside a cache: the same key
-        assert_eq!(SCHEDULING_ONLY.len(), 21);
+        // [D] pure: each of the 22 changed (or added) at the top and inside a cache: the same key
+        assert_eq!(SCHEDULING_ONLY.len(), 22);
         let entry = |extra: Option<(&str, Canon)>| {
             let mut kv = vec![("steps".to_string(), Canon::List(vec![s("make")]))];
             let mut cache = vec![("env".to_string(), s("A=1"))];

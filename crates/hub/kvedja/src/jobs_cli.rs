@@ -29,8 +29,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use runstav::methods::runners::{
-    Artifacts, CheckRole, CheckStarted, CheckState, GreenAnswer, History, JobsStatus, Peaks, Pins,
-    RecordsPruned, Verdict, Why,
+    Artifacts, CheckPriority, CheckRole, CheckStarted, CheckState, GreenAnswer, History,
+    JobsStatus, Peaks, Pins, RecordsPruned, Verdict, Why,
 };
 use runstav::paths::Env;
 use serde_json::{Value, json};
@@ -90,6 +90,8 @@ pub enum Sub {
         role: CheckRole,
         /// `--image NAME` or `image=NAME`: the toolchain image of every stage, instead of the project file's.
         image: Option<String>,
+        /// `--priority urgent|gate|author|background`: the priority of every stage with no `STAGE@PRIORITY` word.
+        priority: Option<CheckPriority>,
     },
     Run {
         light: bool,
@@ -202,7 +204,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     // options that take a value
     const VALUED: &[&str] = &[
         "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "top",
-        "over", "tag", "wall", "name", "limit",
+        "over", "tag", "wall", "name", "limit", "priority",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -319,7 +321,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
             Sub::Peaks { job, top, over_mib }
         }
         Some("check") => {
-            allowed(&["wait", "detach", "out", "fresh", "role", "image"])?;
+            allowed(&[
+                "wait", "detach", "out", "fresh", "role", "image", "priority",
+            ])?;
             if has("wait") && has("detach") {
                 return Err(bad("--wait and --detach are opposites"));
             }
@@ -372,6 +376,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 Some("gate") => CheckRole::Gate,
                 Some(other) => return Err(bad(format!("--role is author or gate, not {other:?}"))),
             };
+            let priority = match val("priority") {
+                None => None,
+                Some(w) => Some(CheckPriority::parse(&w).ok_or_else(|| {
+                    bad(format!(
+                        "--priority is urgent, gate, author or background, not {w:?}"
+                    ))
+                })?),
+            };
             Sub::Check {
                 worktree: worktree.into(),
                 tag,
@@ -381,6 +393,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 fresh,
                 role,
                 image,
+                priority,
             }
         }
         Some("run") => {
@@ -586,9 +599,13 @@ impl JobsCommand {
                 fresh,
                 role,
                 image,
+                priority,
                 ..
             } => {
                 let mut p = json!({"worktree": absolute(cwd, worktree), "stages": stages});
+                if let Some(pr) = priority {
+                    p["priority"] = json!(pr.name());
+                }
                 if let Some(i) = image {
                     p["image"] = json!(i);
                 }
@@ -739,7 +756,30 @@ pub fn render_status(s: &JobsStatus) -> String {
             let tests = j.tests.map_or(String::new(), |t| {
                 format!("  {}", tests_text(t.ran, t.total, t.failed))
             });
-            out.push_str(&format!("  {}  {state}  {name}  {detail}{tests}\n", j.id));
+            // its priority, and the worktree and the tag of the check it belongs to: whose job waits
+            let mut who: Vec<String> = vec![];
+            if let Some(p) = j.priority {
+                who.push(leidangr::runners::waits::priority_word(p).to_string());
+            }
+            if let Some(w) = &j.worktree {
+                who.push(
+                    std::path::Path::new(w)
+                        .file_name()
+                        .map_or_else(|| w.clone(), |n| n.to_string_lossy().into_owned()),
+                );
+            }
+            if let Some(t) = &j.tag {
+                who.push(format!("tag {t}"));
+            }
+            let who = if who.is_empty() {
+                String::new()
+            } else {
+                format!("  [{}]", who.join(", "))
+            };
+            out.push_str(&format!(
+                "  {}  {state}  {name}  {detail}{tests}{who}\n",
+                j.id
+            ));
             if let Some(q) = j.quiet_since {
                 out.push_str(&format!(
                     "      quiet since {} (no CPU, output or test progress)\n",
@@ -761,7 +801,8 @@ pub fn render_status(s: &JobsStatus) -> String {
                     leidangr::runners::waits::place_line(
                         w.place as usize,
                         w.total as usize,
-                        w.head_need_mib
+                        w.priority,
+                        w.head.as_deref().zip(w.head_need_mib)
                     )
                 ));
             }

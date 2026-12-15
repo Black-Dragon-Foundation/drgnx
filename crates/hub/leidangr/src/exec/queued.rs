@@ -191,6 +191,8 @@ impl Inner {
             attempt: q.as_ref().and_then(|q| q.attempt),
             waiting: q.as_ref().and_then(|q| q.waiting.clone()),
             priority: job.as_ref().map(|j| j.own.number()),
+            worktree: job.as_ref().and_then(|j| j.place.worktree.clone()),
+            tag: job.as_ref().and_then(|j| j.place.tag.clone()),
             placed_why: q.as_ref().and_then(|q| q.placed_why.clone()),
             end_reason: store_end.as_ref().map(crate::runners::job::end_reason),
             artifact,

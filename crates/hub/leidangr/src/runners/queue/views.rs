@@ -161,14 +161,22 @@ impl Queue {
         eitri::fs::present(b, &dir).then(|| dir.display().to_string())
     }
 
-    /// The job in flight with IDENTITY under ROLE: a job with that identity joins it.
+    /// The job in flight with IDENTITY under ROLE: a job with that identity joins it. Its own priority goes up to RAISE
+    /// when that is higher (the one write: the job store's `own`, here on the owner).
     pub(super) fn find_live_in(
         &self,
         st: &mut Core,
         identity: &str,
         role: forseti::Role,
+        raise: forseti::Priority,
     ) -> Option<super::checks::LiveJob> {
-        super::checks::join(&st.in_flight(), identity, role)
+        let live = super::checks::join(&st.in_flight(), identity, role)?;
+        if st.job(&live.id).is_some_and(|j| j.own < raise)
+            && let Err(e) = st.store.edit(&live.id, |j| j.own = raise)
+        {
+            tracing::warn!("runners: job {}: {}", live.id, e.message());
+        }
+        Some(live)
     }
 
     /// A check under way. REUSED are the stages a reused pass answered; the rest end as their jobs do in the store (a
@@ -974,38 +982,44 @@ impl Queue {
         lines
     }
 
-    /// `jobs/status`'s waiters: each queued job's place, oldest first, and what the head needs.
+    /// `jobs/status`'s waiters: each queued job's place in the order the scheduler reads at its tick (the effective
+    /// priority, lifted by what waits on a job and by its own wait, then the shortest expected job first;
+    /// `forseti::queue_order`, less the fairness between projects that the tick adds), the priority that order reads,
+    /// and the head of the queue with what it needs. Read from the store each time, never kept.
     pub(super) fn waiter_lines_in(
         &self,
         st: &mut Core,
     ) -> Vec<runstav::methods::runners::WaiterLine> {
-        let queued: Vec<QJob> = st
-            .store
-            .live()
-            .into_iter()
+        let live = st.store.live();
+        let all: Vec<Job> = live.iter().map(Self::forseti_job).collect();
+        let eff = forseti::effective_priorities(&all, &[], &[], &Self::input_makes(st));
+        let queued: Vec<Job> = live
+            .iter()
             .filter(|j| j.phase.queued())
+            .map(Self::forseti_job)
             .collect();
-        let waiting: Vec<(String, u64)> =
-            queued.iter().map(|j| (j.id.clone(), j.submitted)).collect();
-        let head_need = super::waits::places(&waiting)
-            .into_iter()
-            .find(|(_, p, _)| *p == 1)
-            .and_then(|(id, _, _)| {
-                queued
-                    .iter()
-                    .find(|j| j.id == id)
-                    .map(|j| j.spec.mem_mib.min)
-            });
-        super::waits::places(&waiting)
-            .into_iter()
-            .map(
-                |(job, place, total)| runstav::methods::runners::WaiterLine {
-                    job,
-                    place: place as u32,
-                    total: total as u32,
-                    head_need_mib: head_need,
-                },
-            )
+        let now = crate::clock::wall_secs() as u64;
+        let expected: HashMap<JobId, Expected> = queued
+            .iter()
+            .map(|j| (j.id.clone(), st.expected_on(&j.spec, LOCAL)))
+            .collect();
+        let order = forseti::queue_order(&queued, &eff, &|id| expected[id], now);
+        let by_id: HashMap<&JobId, &Job> = queued.iter().map(|j| (&j.id, j)).collect();
+        let head = order
+            .first()
+            .map(|id| (id.0.clone(), by_id[id].spec.mem_mib.min));
+        let total = order.len() as u32;
+        order
+            .iter()
+            .enumerate()
+            .map(|(i, id)| runstav::methods::runners::WaiterLine {
+                job: id.0.clone(),
+                place: i as u32 + 1,
+                total,
+                head_need_mib: head.as_ref().map(|(_, mib)| *mib),
+                priority: forseti::ordered_priority(by_id[id], &eff, now).number(),
+                head: head.as_ref().map(|(h, _)| h.clone()),
+            })
             .collect()
     }
 

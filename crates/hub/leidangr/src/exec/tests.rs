@@ -54,6 +54,29 @@ fn spec(starter: Starter, cwd: &Path, script: &str, timebox: Duration) -> ExecSp
     }
 }
 
+/// [D] pure (runners repair batch 1): a check's stage goes with the priority `jobs/check` resolved, whoever started it
+/// (the request was authorized there); a command an agent starts never takes a priority of its own, and the user's
+/// command takes the one the user named.
+#[test]
+fn a_stages_priority_is_the_checks_and_an_agents_command_has_none_of_its_own() {
+    let d = tempfile::tempdir().unwrap();
+    let (agent, user) = (Starter::Session("s1".into()), Starter::User);
+    let with = |starter: Starter, pack: bool, n: Option<u8>| {
+        let mut s = spec(starter, d.path(), "true", Duration::from_secs(30));
+        s.place.priority = n;
+        s.place.pack = pack.then(crate::runners::check::PackJob::default);
+        s.priority()
+    };
+    assert_eq!(with(agent.clone(), true, Some(2)), forseti::Priority::P2);
+    assert_eq!(with(user.clone(), true, Some(5)), forseti::Priority::P5);
+    // a command: an agent's is its session's (P3), the user's is the user's choice or P1
+    assert_eq!(with(agent.clone(), false, Some(1)), forseti::Priority::P3);
+    assert_eq!(with(user.clone(), false, Some(4)), forseti::Priority::P4);
+    assert_eq!(with(user, false, None), forseti::Priority::P1);
+    // a stage that was given none goes by its starter, as before
+    assert_eq!(with(agent, true, None), forseti::Priority::P3);
+}
+
 /// A sealed job (the hub's run of a command it doesn't trust) names no session: not in its meta, its queue record or
 /// its events, so it never reaches an agent; queued, it stays sealed (never the user's job, never a session's).
 #[test]

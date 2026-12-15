@@ -23,6 +23,7 @@ pub mod allow;
 pub mod artifact;
 pub mod attempts;
 pub mod check;
+pub mod check_priority;
 pub mod checks;
 pub mod cloud;
 pub mod disk;

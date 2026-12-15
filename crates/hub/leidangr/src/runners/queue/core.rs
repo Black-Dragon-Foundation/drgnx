@@ -314,7 +314,12 @@ impl Core {
     /// [`Core::local_running`] outside a tick: each job lifted as the store's jobs lift it now.
     pub(super) fn local_running_now(&self) -> Vec<RunningJob> {
         let all: Vec<Job> = self.store.live().iter().map(Queue::forseti_job).collect();
-        self.local_running(&forseti::effective_priorities(&all, &[], &[]))
+        self.local_running(&forseti::effective_priorities(
+            &all,
+            &[],
+            &[],
+            &Queue::input_makes(self),
+        ))
     }
 
     /// The frozen inputs of job Q: by the key it names, kept here ([`Core::sync_inputs`]); else read from the store.

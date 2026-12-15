@@ -75,6 +75,10 @@ pub struct PackJob {
     /// The stage's `machine`: a runner's name, or `local`; none: anywhere allowed ([`PackJob::pinned`]).
     #[serde(default)]
     pub machine: Option<String>,
+    /// The stage's `priority` (`gate`, `author` or `background`; its own, else the project's `[defaults]`), as the pack
+    /// wrote it: what a check's request does not name ([`super::check_priority::resolve`]).
+    #[serde(default)]
+    pub priority: Option<String>,
     /// The stage's one identity, built once here ([`forseti::stage::StageId`]): what a job of it joins, what a pass of
     /// it is kept under, where it may be placed (its arch).
     #[serde(default)]
@@ -985,6 +989,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         env,
         dir: str_of(&canon, "dir"),
         machine: str_of(&canon, "machine"),
+        priority: str_of(&canon, "priority"),
         stage_id,
         tree_key: cx.facts.tree_key.to_string(),
         // a timing run measures, so it never skips

@@ -28,6 +28,8 @@ fn row(id: &str, status: ExecStatus, machine: Option<&str>, waiting: Option<&str
         attempt: None,
         waiting: waiting.map(String::from),
         priority: Some(3),
+        worktree: None,
+        tag: None,
         placed_why: None,
         end_reason: None,
         artifact: None,
@@ -121,14 +123,69 @@ fn a_frame_shows_what_each_waiting_job_waits_for() {
     assert_eq!(
         render_status(&s),
         "jobs\n  \
-             j1  running  stage-j1  on r1\n  \
-             j2  waiting  stage-j2  waits for job j1\n  \
-             j3  waiting  stage-j3  r1: needs 4096 MiB of memory; 512 MiB is free for jobs\n  \
-             j4  waiting  stage-j4  the timing island is busy\n\
+             j1  running  stage-j1  on r1  [author]\n  \
+             j2  waiting  stage-j2  waits for job j1  [author]\n  \
+             j3  waiting  stage-j3  r1: needs 4096 MiB of memory; 512 MiB is free for jobs  [author]\n  \
+             j4  waiting  stage-j4  the timing island is busy  [author]\n\
              machines\n  \
              r1: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island held by j9, \
              disk job-folder 3.0 GiB, cache 2.5 GiB\n"
     );
+}
+
+/// [D] pure (runners repair batch 1, F17): a job's row says its priority, the worktree and the tag of its check
+#[test]
+fn a_row_names_the_priority_the_worktree_and_the_tag() {
+    let mut j = row("j1", ExecStatus::Queued, None, Some("needs 8000 MiB"));
+    j.priority = Some(2);
+    j.worktree = Some("/w/wt/runners2".into());
+    j.tag = Some("ad-gate".into());
+    let s = JobsStatus {
+        jobs: vec![j],
+        machines: vec![],
+        waiters: vec![],
+        at: at(),
+    };
+    assert_eq!(
+        render_status(&s),
+        "jobs\n  \
+             j1  waiting  stage-j1  needs 8000 MiB  [gate, runners2, tag ad-gate]\n\
+             machines\n"
+    );
+}
+
+/// [D] pure: `--priority` names one of the four words; a stage word `STAGE@PRIORITY` goes to the hub as it is
+#[test]
+fn check_takes_a_priority_word_and_a_flag() {
+    saman::entry(|b| {
+        let c = p(&[
+            "check",
+            "wt",
+            "conformance@urgent",
+            "fmt",
+            "--priority",
+            "gate",
+        ])
+        .unwrap();
+        assert!(matches!(
+            &c.sub,
+            Sub::Check {
+                priority: Some(CheckPriority::Gate),
+                ..
+            }
+        ));
+        assert_eq!(
+            c.request(b, Path::new("/w")).unwrap().1,
+            json!({"worktree": "/w/wt", "stages": ["conformance@urgent", "fmt"], "priority": "gate"})
+        );
+        let e = p(&["check", "wt", "--priority", "soon"]).unwrap_err();
+        assert!(
+            e.message().contains("urgent, gate, author or background"),
+            "{}",
+            e.message()
+        );
+    })
+    .unwrap();
 }
 
 /// [D] pure (Task 33, golden): a waiter's place line, and a machine's btrfs line with its alarm.
@@ -152,12 +209,16 @@ fn a_frame_shows_each_waiters_place_and_the_btrfs_alarm() {
                 place: 1,
                 total: 2,
                 head_need_mib: Some(8000),
+                priority: 2,
+                head: Some("j2".into()),
             },
             WaiterLine {
                 job: "j3".into(),
                 place: 2,
                 total: 2,
                 head_need_mib: Some(8000),
+                priority: 3,
+                head: Some("j2".into()),
             },
         ],
         at: at(),
@@ -165,10 +226,10 @@ fn a_frame_shows_each_waiters_place_and_the_btrfs_alarm() {
     assert_eq!(
         render_status(&s),
         "jobs\n  \
-             j2  waiting  stage-j2  needs 8000 MiB\n      \
-             1st of 2, oldest first\n  \
-             j3  waiting  stage-j3  needs 4000 MiB\n      \
-             2nd of 2, oldest first; the head needs 8000 MiB\n\
+             j2  waiting  stage-j2  needs 8000 MiB  [author]\n      \
+             1st of 2 (priority gate, then shortest first)\n  \
+             j3  waiting  stage-j3  needs 4000 MiB  [author]\n      \
+             2nd of 2 (priority author, then shortest first); the head is j2, it needs 8000 MiB\n\
              machines\n  \
              desk: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island free, \
              disk job-folder 3.0 GiB, cache 2.5 GiB\n    \
@@ -996,6 +1057,7 @@ fn check_takes_stage_words_tag_and_flags() {
                 fresh: true,
                 role: CheckRole::Author,
                 image: None,
+                priority: None,
             }
         );
         let (m, params) = c.request(b, Path::new("/w")).unwrap();

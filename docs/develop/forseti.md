@@ -158,10 +158,12 @@ adds it). `WaitReason` is why a job waits; the runners added `Trust`, `Pinned`, 
 
 ## Priority (`priority`)
 
-- **`effective_priorities(jobs, locks, waits_on_lock)`**: a job's effective priority is the highest of its own and of
-  everything that waits on it. The waiters are the jobs that need it, the jobs waiting for a state lock it holds
-  (`locks` are `(path, holder)`, `waits_on_lock` `(waiter, path)`), the user (P1, when `for_user` is set) and a blocked
-  caller (P3). A user who bumps a gate's chunk lifts the prefix build it needs to P1, and a P1 job waiting for a build
+- **`effective_priorities(jobs, locks, waits_on_lock, makes)`**: a job's effective priority is the highest of its own
+  and of everything that waits on it. The waiters are the jobs that need it, the jobs waiting for a state lock it holds
+  (`locks` are `(path, holder)`, `waits_on_lock` `(waiter, path)`), the consumers held for an input it makes (`makes`
+  are `(consumer, maker)`: the build or copy of an input, `deps-cargo` for example), the user (P1, when `for_user` is
+  set) and a blocked caller (P3). `ordered_priority(job, eff, now)` is the priority the order reads for a job (the
+  effective one or its own promoted by its wait). A user who bumps a gate's chunk lifts the prefix build it needs to P1, and a P1 job waiting for a build
   dir lifts the P5 job holding it.
 - **`check_no_cycle(jobs, new)`** refuses, at submit, a job whose needs reach a cycle, and names the cycle.
 - **`promote(own, waited_s)`**: one step up per 3600 s waited, never into P1.
@@ -170,7 +172,10 @@ adds it). `WaitReason` is why a job waits; the runners added `Trust`, `Pinned`, 
   `expected minutes − waited minutes`. P5 goes oldest first, and shortest first only within the same minute.
 
 The properties in `tests/props.rs`: `inheritance_is_monotone` (no job falls below its own priority or below a
-waiter's, and raising one job never lowers another) and `no_starvation` (a job a minute arrives and one starts, so
+waiter's, and raising one job never lowers another), `a_maker_goes_with_the_highest_consumer_that_waits_for_it`,
+`the_order_never_puts_a_lower_priority_ahead`, `a_higher_priority_that_fits_is_never_held_behind_a_lower_one` (one tick
+on one machine: a job that fits and is not held for the head starts, and a job that starts beside the head's
+reservation is over by the head's start) and `no_starvation` (a job a minute arrives and one starts, so
 higher work never stops; every job still starts within three promotions, its expected time and the backlog).
 
 ## Admission (`admit`)

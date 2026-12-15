@@ -56,14 +56,16 @@ impl Queue {
         Ok(self.checks_from(&read, listed, now, limit))
     }
 
-    /// The job in flight with IDENTITY under ROLE: a job with that identity joins it.
+    /// The job in flight with IDENTITY under ROLE: a job with that identity joins it, and it goes with the higher of its
+    /// own priority and RAISE, the joiner's (never lower: the waiting job is the same work).
     pub async fn find_live(
         &self,
         identity: &str,
         role: forseti::Role,
+        raise: forseti::Priority,
     ) -> villa::Result<Option<super::checks::LiveJob>> {
         let identity = identity.to_string();
-        self.ask_owner(move |_, q, st| q.find_live_in(st, &identity, role))
+        self.ask_owner(move |_, q, st| q.find_live_in(st, &identity, role, raise))
             .await
     }
 

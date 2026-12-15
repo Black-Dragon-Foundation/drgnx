@@ -764,6 +764,17 @@ fn entry(
             Class::default()
         }),
     };
+    // how soon the stage goes: `urgent` is the user's and the manager's, never a file's
+    if let Some(p) = t.get("priority").and_then(str_of)
+        && !matches!(p, "gate" | "author" | "background")
+    {
+        cx.err(
+            line_of("priority", t),
+            format!(
+                "`priority` is gate, author or background, not `{p}` (`urgent` is asked for in the request: `jobs check --priority urgent`)"
+            ),
+        );
+    }
     // steps and run hold placeholders; so do dir and env
     for k in ["run", "steps", "dir"] {
         if let Some(v) = t.get(k) {
@@ -1914,6 +1925,37 @@ run = ["true"]
             })
         };
         assert_eq!(key(&text), key(&text.replace("io-heavy", "light")));
+    }
+
+    /// [D] pure (runners repair batch 1): a stage's `priority` is gate, author or background, and `urgent` is no file's
+    /// word; it stays out of the key
+    #[test]
+    fn priority_parses_refuses_urgent_and_stays_out_of_the_key() {
+        let with = |p: &str| {
+            hello_c()
+                + &format!("\n[[stage]]\nname = \"io\"\npriority = \"{p}\"\nrun = [\"true\"]\n")
+        };
+        for ok in ["gate", "author", "background"] {
+            assert!(load(&with(ok), FILE).is_ok(), "{ok}");
+        }
+        let e = refused(&with("urgent"));
+        assert!(e[0].msg.contains("gate, author or background"), "{e:?}");
+        assert!(!refused(&with("soon")).is_empty());
+        assert!(forseti::SCHEDULING_ONLY.contains(&"priority"));
+        let key = |t: &str| {
+            let p = load(t, FILE).unwrap();
+            forseti::artifact_key(&forseti::KeyInputs {
+                entry: p.resolve("io").unwrap(),
+                toolchain: String::new(),
+                blobs: vec![],
+                overlay: vec![],
+                used: vec![],
+                inputs: vec![],
+                recipe_files: vec![],
+                period: 0,
+            })
+        };
+        assert_eq!(key(&with("gate")), key(&with("background")));
     }
 
     /// [D] pure

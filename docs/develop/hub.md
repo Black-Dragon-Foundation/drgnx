@@ -1816,7 +1816,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `job/unblock` | user | `{task: TaskRef}` | `JobSummary` | yes |
 | `jobs/allow` | user | `{class: string, on?: boolean, project: string, value?: string}` | `{class: string, project: string, replaced?: [string], values?: [string]}` | yes |
 | `jobs/artifacts` | user, agent | `{kind?: string}` | `{artifacts?: [ArtifactLine]}` | no |
-| `jobs/check` | user, agent | `{fresh?: boolean, image?: string, role?: "author" \| "gate", stages?: [string], tag?: string, worktree: AbsPath}` | `{check: string, project: string, stages?: [StageStarted]}` | no |
+| `jobs/check` | user, agent | `{fresh?: boolean, image?: string, priority?: "urgent" \| "gate" \| "author" \| "background", role?: "author" \| "gate", stages?: [string], tag?: string, worktree: AbsPath}` | `{check: string, project: string, stages?: [StageStarted]}` | no |
 | `jobs/check-state` | user, agent | `{check: string}` | `{check: string, done: boolean, ended?: CheckEnded, stages?: [StageState]}` | no |
 | `jobs/checks` | user, agent | `{limit?: natnum}` | `{at: Cursor, checks?: [CheckLine]}` | no |
 | `jobs/green` | user, agent | `{commit?: string, role?: "author" \| "gate", run?: boolean, tag?: string, worktree?: AbsPath}` | `{missing?: [GreenMissing], ran?: [string]}` | no |

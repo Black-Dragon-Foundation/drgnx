@@ -7,10 +7,10 @@ use crate::front::Front;
 use runstav::methods::Empty;
 use runstav::methods::exec::{ById, ExecStatus};
 use runstav::methods::runners::{
-    Artifacts, ArtifactsParams, CheckParams, CheckRef, CheckRole, CheckStarted, CheckState, Checks,
-    ChecksParams, History, HistoryParams, JobsPinParams, JobsStatus, PeakLine, Peaks, PeaksParams,
-    Pins, RetireParams, Retired, TestsAnswer, TestsParams, TestsSubscribe, TestsSubscribed,
-    TestsUnsubscribed, Why,
+    Artifacts, ArtifactsParams, CheckParams, CheckPriority, CheckRef, CheckRole, CheckStarted,
+    CheckState, Checks, ChecksParams, History, HistoryParams, JobsPinParams, JobsStatus, PeakLine,
+    Peaks, PeaksParams, Pins, RetireParams, Retired, TestsAnswer, TestsParams, TestsSubscribe,
+    TestsSubscribed, TestsUnsubscribed, Why,
 };
 use runstav::wire::{Error, ErrorCode};
 
@@ -44,6 +44,22 @@ pub fn authorize_role(c: &Caller, role: CheckRole) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whether C may ask for the priorities of P (decision D4, 2026-12-15): `urgent` is the user's and the manager's (the
+/// user's connections); an agent's session goes up to `gate`. A pack's `priority` is never `urgent` (the lint refuses it).
+pub fn authorize_priority(c: &Caller, p: &CheckParams) -> Result<(), Error> {
+    let urgent = p.priority == Some(CheckPriority::Urgent)
+        || p.stages.iter().any(|s| {
+            crate::runners::check_priority::split_word(s.as_str()).1 == Some(CheckPriority::Urgent)
+        });
+    if urgent && is_session(c) {
+        return Err(error(
+            ErrorCode::NotAllowed,
+            "priority: urgent is the user's and the manager's: ask for gate or lower",
+        ));
+    }
+    Ok(())
+}
+
 /// Whether C may change what the hub keeps (a pin, a retire): the user's connection only.
 pub fn user_only(c: &Caller, what: &str) -> Result<(), Error> {
     if is_session(c) {
@@ -58,6 +74,7 @@ pub fn user_only(c: &Caller, what: &str) -> Result<(), Error> {
 /// `jobs/check`.
 pub async fn check(f: &Front, c: &Caller, p: CheckParams) -> Result<CheckStarted, Error> {
     authorize_role(c, p.role.unwrap_or_default())?;
+    authorize_priority(c, &p)?;
     // the check's start is a large future (the freeze, the pack, the graph): on the heap, so the arm's own stays small
     Box::pin(crate::exec::check::start(f, c, p)).await
 }
@@ -486,6 +503,28 @@ mod tests {
         assert!(authorize_role(&agent, CheckRole::Author).is_ok());
         // the user's connection may mark a gate
         assert!(authorize_role(&caller(None, Class::User), CheckRole::Gate).is_ok());
+    }
+
+    /// [D] pure (decision D4): urgent, by the request or by one stage's word, is the user's alone; an agent asks up to
+    /// gate.
+    #[test]
+    fn urgent_from_an_agent_is_refused_and_gate_is_not() {
+        let agent = caller(Some("s-1"), Class::Agent);
+        let user = caller(None, Class::User);
+        let params = |v: serde_json::Value| -> CheckParams { serde_json::from_value(v).unwrap() };
+        let by_flag = params(serde_json::json!({"worktree": "/w", "priority": "urgent"}));
+        let by_word =
+            params(serde_json::json!({"worktree": "/w", "stages": ["fmt", "nextest@urgent"]}));
+        let gate = params(
+            serde_json::json!({"worktree": "/w", "stages": ["fmt@gate"], "priority": "gate"}),
+        );
+        for p in [&by_flag, &by_word] {
+            let e = authorize_priority(&agent, p).unwrap_err();
+            assert_eq!(e.code, ErrorCode::NotAllowed);
+            assert!(e.message.contains("urgent"), "{}", e.message);
+            assert!(authorize_priority(&user, p).is_ok());
+        }
+        assert!(authorize_priority(&agent, &gate).is_ok());
     }
 
     /// [D] pure

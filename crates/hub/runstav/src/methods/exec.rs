@@ -122,6 +122,12 @@ pub struct ExecRow {
     /// Its priority, 1 (the user's) to 5 (background work), as the hub set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<u8>,
+    /// The worktree and the tag of the check that a stage's job belongs to (`jobs check WORKTREE tag=TAG`); none for a job
+    /// that is no stage of a check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
     /// Why it was placed on `machine` and not elsewhere ("r1: about 4 min, warm cache; local: …", or "pinned by
     /// you"); absent while it waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]

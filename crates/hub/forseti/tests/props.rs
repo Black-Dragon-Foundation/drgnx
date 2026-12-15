@@ -178,7 +178,7 @@ proptest! {
     #[test]
     fn inheritance_is_monotone(g in graph(), lift in any::<prop::sample::Index>(), to in 1u8..=5) {
         let (jobs, locks, waits) = build(&g);
-        let eff = effective_priorities(&jobs, &locks, &waits);
+        let eff = effective_priorities(&jobs, &locks, &waits, &[]);
         for j in &jobs {
             prop_assert!(eff[&j.id] >= j.own, "{} fell below its own priority", j.id);
             for t in &j.spec.needs {
@@ -194,7 +194,7 @@ proptest! {
         let mut lifted = jobs.clone();
         let i = lift.index(lifted.len());
         lifted[i].own = lifted[i].own.max(Priority::from_number(to));
-        let eff2 = effective_priorities(&lifted, &locks, &waits);
+        let eff2 = effective_priorities(&lifted, &locks, &waits, &[]);
         for j in &jobs {
             prop_assert!(eff2[&j.id] >= eff[&j.id], "lifting {} lowered {}", lifted[i].id, j.id);
         }
@@ -1031,5 +1031,151 @@ proptest! {
         prop_assert_eq!(state_of(&item, now, &active, &pins, &r), ItemState::Active);
         let s = state_of(&item, now, &BTreeSet::new(), &pins, &r);
         prop_assert!(!(pinned && s == ItemState::Evictable));
+    }
+}
+
+// A build or copy that a held consumer waits for takes the consumer's priority (runners repair batch 1: an input build,
+// `deps-cargo`, goes with the highest priority of the jobs that wait for it), and a raise anywhere never lowers
+// anyone.
+proptest! {
+    #[test]
+    fn a_maker_goes_with_the_highest_consumer_that_waits_for_it(
+        g in graph(),
+        pairs in prop::collection::vec((any::<prop::sample::Index>(), any::<prop::sample::Index>()), 0..6),
+    ) {
+        let (jobs, locks, waits) = build(&g);
+        let makes: Vec<(JobId, JobId)> = pairs
+            .iter()
+            .map(|(c, m)| (jobs[c.index(jobs.len())].id.clone(), jobs[m.index(jobs.len())].id.clone()))
+            .collect();
+        let eff = effective_priorities(&jobs, &locks, &waits, &makes);
+        let without = effective_priorities(&jobs, &locks, &waits, &[]);
+        for (consumer, maker) in &makes {
+            prop_assert!(eff[maker] >= eff[consumer], "{maker} is below its consumer {consumer}");
+        }
+        for j in &jobs {
+            prop_assert!(eff[&j.id] >= without[&j.id], "a maker edge lowered {}", j.id);
+        }
+    }
+}
+
+// The queue order never puts a job behind one of a lower priority (the priority the order reads: the effective one, or
+// the own one promoted by its wait).
+proptest! {
+    #[test]
+    fn the_order_never_puts_a_lower_priority_ahead(
+        g in graph(),
+        waited in prop::collection::vec(0u64..(6 * 3600), 12),
+    ) {
+        let (mut jobs, locks, waits) = build(&g);
+        let now = 100_000u64;
+        for (j, w) in jobs.iter_mut().zip(&waited) {
+            j.submitted = now - w;
+        }
+        let eff = effective_priorities(&jobs, &locks, &waits, &[]);
+        let exp = |_: &JobId| Expected { minutes: 5.0, cpu: 1.0, mem_p95_mib: None, io_p95_mbps: None };
+        let order = queue_order(&jobs, &eff, &exp, now);
+        prop_assert_eq!(order.len(), jobs.len());
+        let prio = |id: &JobId| {
+            let j = jobs.iter().find(|j| &j.id == id).unwrap();
+            ordered_priority(j, &eff, now)
+        };
+        for pair in order.windows(2) {
+            prop_assert!(prio(&pair[0]) >= prio(&pair[1]), "{} is ahead of {}", pair[0], pair[1]);
+        }
+    }
+}
+
+// One tick on one machine, as the hub's `place` runs it: the queue in order, the head's reservation, then each job in
+// order starts when it fits what is left and the reservation lets it ([`head_protection`]). A job of higher priority
+// that fits and is not held for the head always starts before a lower one takes the room; and a job that starts while
+// the head waits ends by the head's reserved start, so the head's start never moves.
+proptest! {
+    #[test]
+    fn a_higher_priority_that_fits_is_never_held_behind_a_lower_one(
+        avail in 4000u64..40_000,
+        running_jobs in prop::collection::vec((500u64..4000, 60u64..3600), 0..4),
+        queued in prop::collection::vec((1u8..=5, 128u64..9000, 1u32..120, 0u64..7200), 1..10),
+    ) {
+        let now = 100_000u64;
+        let limits = Limits::for_profile(Profile::Dedicated, avail + 8192, 64);
+        let mut m = machine(Profile::Dedicated, avail, now);
+        let mut ends: HashMap<JobId, u64> = HashMap::new();
+        for (i, (mem, end_in)) in running_jobs.iter().enumerate() {
+            let name = format!("run{i}");
+            let g = Grant { cores: 1, mem_cap_mib: *mem, reserve_mib: *mem };
+            m.running.push(running(&name, Priority::P4, now - 100, &g, 10.0));
+            ends.insert(JobId(name), now + end_in);
+        }
+        let b0 = budget(&m, &limits);
+        let jobs: Vec<Job> = queued
+            .iter()
+            .enumerate()
+            .map(|(i, (p, mem, _, w))| {
+                let mut j = job(&format!("q{i}"), Priority::from_number(*p), now - w);
+                j.spec.mem_mib = Range { min: *mem, max: *mem };
+                j.spec.cores = Range { min: 1, max: 1 };
+                j
+            })
+            .collect();
+        let minutes = |id: &JobId| {
+            let i: usize = id.0[1..].parse().unwrap();
+            f64::from(queued[i].2)
+        };
+        let exp = |id: &JobId| Expected { minutes: minutes(id), cpu: 1.0, mem_p95_mib: None, io_p95_mbps: None };
+        let eff = effective_priorities(&jobs, &[], &[], &[]);
+        let order = queue_order(&jobs, &eff, &exp, now);
+        let need_of = |id: &JobId| {
+            let j = jobs.iter().find(|j| &j.id == id).unwrap();
+            Need { mem_mib: j.spec.mem_mib.min, cpu: 1.0 }
+        };
+        let needs: Vec<(JobId, Need)> = order.iter().map(|id| (id.clone(), need_of(id))).collect();
+        let prio = |id: &JobId| {
+            let j = jobs.iter().find(|j| &j.id == id).unwrap();
+            ordered_priority(j, &eff, now)
+        };
+        let ordered: HashMap<JobId, Priority> = order.iter().map(|id| (id.clone(), prio(id))).collect();
+        let r = reservation(&needs, &ordered, &[(&m, b0)], &ends).filter(|r| r.at > now);
+        let mut left = b0;
+        let mut started: Vec<JobId> = vec![];
+        // (job, fits what is left at its turn, held for the head)
+        let mut turns: Vec<(JobId, bool, bool)> = vec![];
+        for id in &order {
+            let need = need_of(id);
+            let fits = left.mem_mib >= need.mem_mib as i64 && left.cpu >= need.cpu;
+            let held = fits
+                && head_protection(id, ordered[id], "m", minutes(id) * 60.0, r.as_ref(), now).is_err();
+            if fits && !held {
+                left.mem_mib -= need.mem_mib as i64;
+                left.cpu -= need.cpu;
+                started.push(id.clone());
+            }
+            turns.push((id.clone(), fits, held));
+        }
+        // a job that fits and is not held for the head starts, whatever follows it
+        for (id, fits, held) in &turns {
+            prop_assert_eq!(started.contains(id), *fits && !*held);
+        }
+        // no job started ahead of a higher one that fit and was held for something else than the head
+        for (j, fits, held) in &turns {
+            if started.contains(j) || !fits {
+                continue;
+            }
+            prop_assert!(*held, "{j} fits and is not held, and did not start");
+        }
+        if let Some(r) = &r {
+            // the head's start never moves: whatever starts beside it is over by then (it is of lower priority, or it
+            // is the head itself)
+            for id in &started {
+                if *id == r.job {
+                    continue;
+                }
+                prop_assert!(
+                    expected_end(now, minutes(id) * 60.0) <= r.at || ordered[id] > r.priority,
+                    "{id} starts beside the head {} and ends after its start",
+                    r.job
+                );
+            }
+        }
     }
 }
