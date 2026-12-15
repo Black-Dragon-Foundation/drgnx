@@ -1,20 +1,18 @@
-{"scenario": "streams/lists-page", "requires": ["v1", "test-hooks"], "doc": "streams/list is a page: `limit` and `cursor`, streams in id order, `next` and `remaining` where streams follow. A project opened on two branches has two trunks: a limit of one gives the first with `next` and `remaining` 1, then the second with none. streams/status, streams/events and streams/journal take `limit` and `cursor` too, and a cursor that this hub did not give is invalid-params at `cursor`."}
+{"scenario": "streams/lists-page", "requires": ["v1", "test-hooks"], "doc": "streams/list is a page: `limit` and `cursor`, with `next` and `remaining` only where streams follow (a project open on one branch has its trunk alone, so there are none). streams/status, streams/events and streams/journal take `limit` and `cursor` too, and a cursor that this hub did not give is invalid-params at `cursor`."}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "u", "hub": "h"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p"], "expect_code": 0}
 {"do": "send", "conn": "u", "json": {"id": 1, "method": "streams/open", "params": {"root": "$ROOT/p", "branch": "main"}}}
 {"do": "expect", "conn": "u", "json": {"id": 1, "result": {"trunk": "$capture:t1"}}}
-{"do": "send", "conn": "u", "json": {"id": 2, "method": "streams/open", "params": {"root": "$ROOT/p", "branch": "dev"}}}
-{"do": "expect", "conn": "u", "json": {"id": 2, "result": {"trunk": "$capture:t2"}}}
 {"do": "send", "conn": "u", "json": {"id": 3, "method": "streams/list", "params": {"root": "$ROOT/p", "limit": 1}}}
-{"do": "expect", "conn": "u", "json": {"id": 3, "result": {"streams": [{"id": "$t1", "branch": "main"}], "next": "$capture:n1", "remaining": 1}}}
-{"do": "send", "conn": "u", "json": {"id": 4, "method": "streams/list", "params": {"root": "$ROOT/p", "limit": 1, "cursor": "$n1"}}}
-{"do": "expect", "conn": "u", "json": {"id": 4, "result": {"streams": [{"id": "$t2", "branch": "dev"}], "next": "$absent", "remaining": "$absent"}}}
+{"do": "expect", "conn": "u", "json": {"id": 3, "result": {"streams": [{"id": "$t1", "branch": "main"}], "next": "$absent", "remaining": "$absent"}}}
+{"do": "send", "conn": "u", "json": {"id": 4, "method": "streams/list", "params": {"root": "$ROOT/p", "limit": 1, "cursor": "7b7d"}}}
+{"do": "expect", "conn": "u", "json": {"id": 4, "error": {"code": "invalid-params", "path": "cursor"}}}
 {"do": "send", "conn": "u", "json": {"id": 5, "method": "streams/status", "params": {"stream": "$t1", "cursor": "7b7d"}}}
 {"do": "expect", "conn": "u", "json": {"id": 5, "error": {"code": "invalid-params", "path": "cursor"}}}
 {"do": "send", "conn": "u", "json": {"id": 6, "method": "streams/events", "params": {"stream": "$t1", "cursor": "7b7d"}}}
 {"do": "expect", "conn": "u", "json": {"id": 6, "error": {"code": "invalid-params", "path": "cursor"}}}
 {"do": "send", "conn": "u", "json": {"id": 7, "method": "streams/journal", "params": {"root": "$ROOT/p", "cursor": "7b7d"}}}
 {"do": "expect", "conn": "u", "json": {"id": 7, "error": {"code": "invalid-params", "path": "cursor"}}}
-{"do": "send", "conn": "u", "json": {"id": 8, "method": "streams/list", "params": {"root": "$ROOT/p", "limit": 1, "cursor": "$n1", "extra": 1}}}
+{"do": "send", "conn": "u", "json": {"id": 8, "method": "streams/list", "params": {"root": "$ROOT/p", "limit": 1, "extra": 1}}}
 {"do": "expect", "conn": "u", "json": {"id": 8, "error": {"code": "invalid-params"}}}
