@@ -417,6 +417,7 @@ impl Probe {
             battery: self.power(b).battery,
             swap_max_settable: self.swap_max_settable(b),
             others_present: self.others_present(b),
+            net: super::netfacts::read(b, Path::new("/sys")),
         }
     }
 
@@ -841,6 +842,8 @@ pub struct FileFacts {
     pub battery: bool,
     pub swap_max_settable: bool,
     pub others_present: Vec<String>,
+    /// The host's interfaces ([`super::netfacts`]).
+    pub net: Vec<crate::proto::net::NetFact>,
 }
 
 /// What a host is once it meets the contract, and one thing it lacks with its fix: the protocol's types, since the
@@ -1039,6 +1042,7 @@ pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
         swap_max_settable: f.swap_max_settable,
         cpuset_by_systemd: o.cpuset_by_systemd,
         others_present: f.others_present.clone(),
+        net: f.net.clone(),
     })
 }
 

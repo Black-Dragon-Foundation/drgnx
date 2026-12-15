@@ -128,7 +128,8 @@ See and steer it from a terminal:
 | `drgnx runner disk [NAME] [--json]` | each runner's free space, what drgnx keeps, your quota, btrfs's unallocated space, the floors `S`, `F_low` and `F_high` and the most drgnx may keep, the use per kind (with its budget, and how much may go now), and every item with its size and state: `active`, `idle`, `evictable`, `pinned`, its reason, its value per gigabyte (`(prior)` until a cost is measured), cost, uses and style |
 | `drgnx runner reclaim NAME [--dry-run]` | removes now what is past its age and not pinned or in use; `--dry-run` only lists it |
 | `drgnx runner disk-why NAME ID` | says why an item (its id from `runner disk`) is in its state: the state and its reason, the step and the setting that planned it, a refusal, and the `disk.*` settings that name it |
-| `drgnx runner pin NAME ID on\|off` | keeps an item (its id from `runner disk`) whatever its age, or lets it go again |
+| `drgnx runner pin NAME ID on\|off` | keeps an item (its id from `runner disk`) whatever its age, or lets it go again; a pin of yours holds even over your quota, where a queued job's need does not |
+| `drgnx runner net [NAME] [--json]` | each runner's network as its last probe read it: every interface with its kind (`ethernet`, `wireguard`, `tun`, `bridge`), state and MTU, each address with its class (`lan`, `cgnat` for a tailnet, `public`, ...), the overlay tool its name suggests (a guess), and notes: a tunnel that is down, a tunnel MTU that leaves no room for its header. It reads facts and changes nothing |
 
 A folder in the runner's folder that drgnx didn't make or record is listed and kept. On a btrfs disk `runner disk`
 also shows the unallocated space, since the free space it reports may not all be usable.

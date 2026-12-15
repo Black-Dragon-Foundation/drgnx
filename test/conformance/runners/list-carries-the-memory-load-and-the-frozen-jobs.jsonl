@@ -4,7 +4,7 @@
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
 {"do": "runner_accept", "runner": "r1", "within_ms": 15000}
 {"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
-{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 5, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 6, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
 {"do": "expect", "conn": "r1", "json": {"t": "named", "attempts": []}, "within_ms": 10000}
 {"do": "send", "conn": "r1", "json": {"t": "ready", "free_mib": 5000, "mem_available_mib": 14000, "ours_mib": 4000, "others_mib": 9000}}
 {"do": "send", "conn": "r1", "json": {"t": "froze", "r": {"job": "x-1", "attempt": 1, "nonce": "00000000000000000000000000000001"}, "available_mib": 1500, "floor_mib": 2048, "ours_mib": 4000, "others_mib": 9000, "box_left_s": 3000}}

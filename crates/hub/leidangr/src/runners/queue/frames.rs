@@ -796,6 +796,14 @@ impl Queue {
                 }
                 return;
             }
+            // the runner's host said its network changed (its kernel announced it): the facts `runner net` shows are
+            // these now; the hub does nothing else (a link that the change cut ends by itself and is dialled again)
+            Frame::NetChanged { net } => {
+                if let Some(r) = st.runners.get_mut(runner) {
+                    r.net = net;
+                }
+                return;
+            }
             Frame::ProbeResult {
                 facts,
                 missing,
@@ -807,6 +815,10 @@ impl Queue {
                 if let Some(r) = st.runners.get_mut(runner) {
                     r.features = features;
                     r.probed = true;
+                    // an answer without facts (the contract failed) says nothing of the network: the last facts stay
+                    if let Some(f) = &facts {
+                        r.net = f.net.clone();
+                    }
                 }
                 if let Some(c) = st.runners.get_mut(runner).and_then(|r| r.check.as_mut()) {
                     c.facts.probed = true;
@@ -1317,6 +1329,28 @@ impl Queue {
         now: u64,
     ) -> Vec<super::disk::DiskView> {
         st.disk.view(machine, now)
+    }
+
+    /// Every runner's network facts, or RUNNER's (`runners/net`), sorted by name; `not_found` for a runner the queue does
+    /// not hold.
+    pub(super) fn net_view_in(
+        &self,
+        st: &mut Core,
+        runner: Option<&str>,
+    ) -> villa::Result<Vec<runstav::methods::runners::RunnerNet>> {
+        if let Some(n) = runner
+            && !st.runners.contains_key(n)
+        {
+            return Err(villa::Error::not_found(format!("no runner {n}")));
+        }
+        let mut out: Vec<_> = st
+            .runners
+            .iter()
+            .filter(|(n, _)| runner.is_none_or(|w| w == n.as_str()))
+            .map(|(n, r)| crate::runners::netfacts::runner_net(n, r.probed, &r.net))
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
     }
 
     /// The user pins item ID on MACHINE (ON) or lets it go; the runner hears its pins again.

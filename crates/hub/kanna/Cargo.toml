@@ -17,6 +17,7 @@ eykt = { path = "../eykt", version = "0.1.0" }
 hattr = { path = "../hattr", version = "0.1.0" }  # the browser settings
 runstav = { path = "../runstav", version = "0.1.0" }
 gleipnir = { path = "../gleipnir", version = "0.1.0" }
+sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }  # the one reader of the kernel's network announcements
 eitri = { path = "../eitri", version = "0.1.0" }
 mimir = { path = "../mimir", version = "0.1.0" }  # BoxFuture
 bifrost = { path = "../bifrost", version = "0.1.0" }

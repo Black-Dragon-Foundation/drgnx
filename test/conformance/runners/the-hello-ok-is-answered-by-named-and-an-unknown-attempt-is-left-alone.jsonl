@@ -4,5 +4,5 @@
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
 {"do": "runner_accept", "runner": "r1", "within_ms": 15000}
 {"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
-{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 5, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [{"r": {"job": "x-never-given", "attempt": 1, "nonce": "00000000000000000000000000000001"}, "state": "running", "log_offset": 0}], "missing": []}}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 6, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [{"r": {"job": "x-never-given", "attempt": 1, "nonce": "00000000000000000000000000000001"}, "state": "running", "log_offset": 0}], "missing": []}}
 {"do": "expect", "conn": "r1", "json": {"t": "named", "attempts": []}, "within_ms": 10000}

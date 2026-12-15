@@ -18,6 +18,7 @@
 //! runner disk [NAME] [--json]               (each runner's disk: free, the quota, btrfs, per kind, every item)
 //! runner reclaim NAME [--dry-run]           (its items past their age, not pinned or in use, removed)
 //! runner pin NAME ID on|off                 (an item kept, or let go)
+//! runner net [NAME] [--json]                (each runner's interfaces: kind, MTU, addresses with their class; notes)
 //! runner top [NAME] [--every MS]            (live: the machine, its slots and jobs; redrawn until ended)
 //! runner telemetry NAME [--since 1h] [--level runner|slot|reservation|job] [--ids A,B] [--step MS] [--json]
 //!                                           (the stored history; --json for scripts)
@@ -58,6 +59,11 @@ pub enum RunnerCommand {
     },
     /// `disk`: one runner's disk or every runner's, as text ([`format_disk`]) or JSON.
     Disk {
+        name: Option<String>,
+        json: bool,
+    },
+    /// `net`: one runner's network facts or every runner's, as text ([`format_net`]) or JSON.
+    Net {
         name: Option<String>,
         json: bool,
     },
@@ -289,7 +295,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "feature" => &["project"],
         "remove" => &["yes"],
         "audit" => &["key", "job"],
-        "disk" => &["json"],
+        "disk" | "net" => &["json"],
         "top" => &["every"],
         "telemetry" => &["since", "level", "ids", "step", "json"],
         "reclaim" => &["dry-run"],
@@ -562,6 +568,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
                 return Err(villa::Error::invalid("usage: runner disk [NAME] [--json]"));
             }
             Ok(RunnerCommand::Disk {
+                name: words.first().cloned(),
+                json: json_out,
+            })
+        }
+        "net" => {
+            if words.len() > 1 {
+                return Err(villa::Error::invalid("usage: runner net [NAME] [--json]"));
+            }
+            Ok(RunnerCommand::Net {
                 name: words.first().cloned(),
                 json: json_out,
             })
@@ -874,6 +889,57 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
 /// BYTES in GB (10⁹), one decimal.
 fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / 1e9)
+}
+
+/// `runner net` as text of at most [`WIDTH`] columns: per runner its interfaces with kind, state and MTU, under each its
+/// addresses with their class, then the notes the facts support.
+pub fn format_net(v: &Value) -> String {
+    let runners = v["runners"].as_array().cloned().unwrap_or_default();
+    if runners.is_empty() {
+        return "no runners\n".into();
+    }
+    let mut out = String::new();
+    let mut line = |l: String| {
+        out.push_str(&l.chars().take(WIDTH).collect::<String>());
+        out.push('\n');
+    };
+    for r in &runners {
+        let name = r["name"].as_str().unwrap_or("");
+        if !r["probed"].as_bool().unwrap_or(false) {
+            line(format!("{name} · not probed yet: no interface is known"));
+            continue;
+        }
+        line(name.to_string());
+        for i in r["interfaces"].as_array().cloned().unwrap_or_default() {
+            let kind = match i["hint"].as_str() {
+                Some(h) => format!("{} ({h})", i["kind"].as_str().unwrap_or("")),
+                None => i["kind"].as_str().unwrap_or("").to_string(),
+            };
+            line(format!(
+                "  {} · {kind} · {} · mtu {}",
+                i["iface"].as_str().unwrap_or(""),
+                if i["up"].as_bool().unwrap_or(false) {
+                    "up"
+                } else {
+                    "down"
+                },
+                i["mtu"].as_u64().unwrap_or(0)
+            ));
+            for a in i["addrs"].as_array().cloned().unwrap_or_default() {
+                line(format!(
+                    "    {} {}",
+                    a["addr"].as_str().unwrap_or(""),
+                    a["class"].as_str().unwrap_or("")
+                ));
+            }
+        }
+        for n in r["notes"].as_array().cloned().unwrap_or_default() {
+            for l in wrap(&format!("note: {}", n.as_str().unwrap_or("")), 6) {
+                line(l);
+            }
+        }
+    }
+    out
 }
 
 /// `runner disk` as text of at most [`WIDTH`] columns: per runner its free space, what drgnx keeps, the owner's quota
@@ -1329,6 +1395,13 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
             };
             ("runners/disk", params, CALL, json)
         }
+        RunnerCommand::Net { name, json } => {
+            let params = match name {
+                Some(n) => json!({"name": n}),
+                None => json!({}),
+            };
+            ("runners/net", params, CALL, json)
+        }
         RunnerCommand::Top { name, every_ms } => return top(b, env, name, every_ms),
         RunnerCommand::Telemetry {
             name,
@@ -1429,7 +1502,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
             if json_out
                 || !matches!(
                     method,
-                    "runners/list" | "runners/disk" | "runners/telemetry/range"
+                    "runners/list" | "runners/disk" | "runners/net" | "runners/telemetry/range"
                 )
             {
                 annall::out_line(&a.to_string());
@@ -1437,6 +1510,8 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
                 annall::out_text(&format_history(&a));
             } else if method == "runners/disk" {
                 annall::out_text(&format_disk(&a));
+            } else if method == "runners/net" {
+                annall::out_text(&format_net(&a));
             } else {
                 annall::out_text(&format_list(&a));
             }
@@ -1455,6 +1530,48 @@ mod tests {
 
     fn p(args: &[&str]) -> villa::Result<RunnerCommand> {
         parse(args.iter().map(OsString::from))
+    }
+
+    /// [D] pure: `runner net` takes at most one runner and `--json`; its text shows each interface with its kind, state and
+    /// MTU, each address with its class, and the notes; a runner not probed yet says so
+    #[test]
+    fn runner_net_parses_and_prints_the_interfaces_and_the_notes() {
+        assert_eq!(
+            p(&["net"]),
+            Ok(RunnerCommand::Net {
+                name: None,
+                json: false
+            })
+        );
+        assert_eq!(
+            p(&["net", "box", "--json"]),
+            Ok(RunnerCommand::Net {
+                name: Some("box".into()),
+                json: true
+            })
+        );
+        assert!(p(&["net", "a", "b"]).is_err());
+        let v = json!({"runners": [
+            {"name": "box", "probed": true, "notes": ["wg0: MTU 1500 leaves no room for the tunnel header under the uplink's 1500"],
+             "interfaces": [
+                {"iface": "eth0", "kind": "ethernet", "up": true, "mtu": 1500,
+                 "addrs": [{"addr": "192.168.1.20/24", "class": "lan"}]},
+                {"iface": "tailscale0", "kind": "tun", "up": true, "mtu": 1280, "hint": "tailscale",
+                 "addrs": [{"addr": "100.64.1.9/32", "class": "cgnat"}]}]},
+            {"name": "new", "probed": false, "interfaces": []}]});
+        let text = format_net(&v);
+        for want in [
+            "box\n",
+            "  eth0 · ethernet · up · mtu 1500\n",
+            "    192.168.1.20/24 lan\n",
+            "  tailscale0 · tun (tailscale) · up · mtu 1280\n",
+            "    100.64.1.9/32 cgnat\n",
+            "note: wg0: MTU 1500",
+            "new · not probed yet",
+        ] {
+            assert!(text.contains(want), "{want:?} not in\n{text}");
+        }
+        assert!(text.lines().all(|l| l.chars().count() <= WIDTH), "{text}");
     }
 
     /// Pattern D (Task 33, 39): `runner why`, `uses`, `graph`, `switch` and `profile local --heavy-until` are one call

@@ -134,6 +134,7 @@ pub fn facts(raw: &Raw, others_present: Vec<String>) -> Facts {
         swap_max_settable: false,
         cpuset_by_systemd: false,
         others_present,
+        net: Vec::new(),
     }
 }
 

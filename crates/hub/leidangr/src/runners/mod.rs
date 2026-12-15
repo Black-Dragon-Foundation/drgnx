@@ -39,6 +39,7 @@ pub mod jobpack;
 pub mod keys;
 pub mod link;
 pub mod local;
+pub mod netfacts;
 #[cfg(all(unix, not(target_os = "android"), feature = "test-hooks"))]
 pub mod played;
 pub mod projects;

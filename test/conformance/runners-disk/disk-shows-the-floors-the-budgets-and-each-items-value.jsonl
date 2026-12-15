@@ -5,6 +5,6 @@
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "runner_accept", "runner": "r1", "within_ms": 15000}
 {"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
-{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 5, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 6, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
 {"do": "send", "conn": "r1", "json": {"t": "disk", "free": 800000000000, "total": 1000000000000, "ours": 2000000000, "round": 1, "changed": [{"id": "cache:c1", "kind": "cache", "owner": "p", "machine": "", "bytes": 2000000000, "last_used": 1, "created": 1, "trust": "Private"}], "states": {"cache:c1": {"doomed": {"evict": {"id": "cache:c1", "step": 3, "why": "total", "score": 0.5, "rule": "disk.total"}}}}, "values": {"cache:c1": {"per_gb": 2.5, "prior": true, "cost_s": 12.0, "uses": 3.0}}}}
 {"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/disk", "params": {"name": "r1"}}, "expect": {"id": 1, "result": {"machines": [{"name": "r1", "stop_floor": "$number", "clean_below": "$number", "clean_to": "$number", "budget": "$number", "classes": [{"kind": "cache", "budget": "$number"}], "items": [{"id": "cache:c1", "reason": "$string", "value": 2.5, "prior": true, "cost_s": 12.0, "uses": 3.0, "style": "$string"}]}]}}, "within_ms": 10000}

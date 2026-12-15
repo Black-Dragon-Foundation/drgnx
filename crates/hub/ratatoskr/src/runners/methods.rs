@@ -13,8 +13,8 @@ use runstav::methods::jobs_q::{
 use runstav::methods::runners::{
     AddParams, Audit, AuditParams, ByName, DiskBtrfs, DiskClass, DiskEntry, DiskFs, DiskNote,
     DiskParams, DiskWhy, DiskWhyParams, Disks, FeatureParams, HeldBy, KeyNames, KeysParams,
-    MachineDisk, PinParams, ProbeParams, Probed, QuotaShort, ReclaimParams, Reclaimed,
-    RemoveParams, Removed, Runner, Runners, SetParams, TelemetryHistory, TelemetryRange,
+    MachineDisk, NetParams, Nets, PinParams, ProbeParams, Probed, QuotaShort, ReclaimParams,
+    Reclaimed, RemoveParams, Removed, Runner, Runners, SetParams, TelemetryHistory, TelemetryRange,
     TelemetrySubscribe, TelemetryWatching,
 };
 use runstav::wire::{Error, ErrorCode};
@@ -352,7 +352,9 @@ mod on {
             }
             reg.connect_all().await;
             super::changed(&f).await;
-            reg.redial_lost().await;
+            // the hub's own address changes (a laptop that moved) dial the lost runners at once
+            reg.redial_lost(Some(f.browser_nevers.host_addrs.subscribe()))
+                .await;
         });
     }
 }
@@ -712,6 +714,17 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
         })
         .collect();
     Ok(Disks { machines })
+}
+
+/// `runners/net`: each runner's network facts as its last probe read them (runner networking design §4.3); an unknown
+/// runner is `invalid-params` at `name`.
+pub async fn net(f: &Front, _: &Caller, p: NetParams) -> Result<Nets, Error> {
+    let q = crate::exec::queue(f)?;
+    let runners = q
+        .net_view(p.name.as_ref().map(|n| n.as_str()))
+        .await
+        .map_err(disk_error)?;
+    Ok(Nets { runners })
 }
 
 /// `runners/disk/why`: why one item is in its state.

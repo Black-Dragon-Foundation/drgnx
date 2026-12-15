@@ -19,6 +19,7 @@ mod local_runner;
 mod log_copy;
 mod machine_block;
 mod mem_hold;
+mod net_view;
 mod never_hold;
 mod old_protocol;
 mod owner_end;

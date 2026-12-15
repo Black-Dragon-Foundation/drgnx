@@ -155,6 +155,9 @@ pub struct Facts {
     pub cpuset_by_systemd: bool,
     /// Other schedulers with a live reservation here (`jobq`, another hub).
     pub others_present: Vec<String>,
+    /// The host's interfaces (runner networking design §4.3), read when the host is probed; empty where the host cannot
+    /// say (a Mac).
+    pub net: Vec<super::net::NetFact>,
 }
 
 /// One thing the host lacks, and what the user runs there to fix it.
@@ -344,6 +347,12 @@ pub enum Frame {
         /// The memory the machine has available now, MiB (0 when it can't be read): with the profile's floor and
         /// reserve, the hub tells a user whose machine leaves no room for jobs.
         mem_available_mib: u64,
+    },
+    /// runner → hub: the host's network changed (the kernel announced a change of a link, an address or a route): its
+    /// interfaces now, the facts of `probe-result` again. Sent at the change only, never on an interval.
+    NetChanged {
+        #[serde(default)]
+        net: Vec<super::net::NetFact>,
     },
     /// runner → hub, every 2 s and at every job end.
     Ready {

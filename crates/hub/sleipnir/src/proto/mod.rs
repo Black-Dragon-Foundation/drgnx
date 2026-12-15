@@ -7,6 +7,7 @@
 
 mod codec;
 mod frame;
+pub mod net;
 pub mod telemetry;
 mod testprogress;
 
@@ -23,7 +24,8 @@ pub use testprogress::{RunningTest, TestProgress};
 /// (artifact placement spec §6, §7.2, §9.1). 4: `ready`'s sample time and `pong`'s slow call (serve frame loop
 /// design, item 5). 5: `disk-policy`, `reclaim` and `reclaimed`; the `disk` report's `round`, `policy_hash`, `states`
 /// and `foreign` (runner disk spec §6.2). 6: `pins` carries `user`, the user's pins apart from a queued job's (an old runner
-/// would take them as queued pins, which a quota takes).
+/// would take them as queued pins, which a quota takes); `probe-result`'s facts carry `net`, the host's interfaces
+/// (runner networking design §4.3).
 pub const PROTO_VERSION: u32 = 6;
 
 #[cfg(test)]
@@ -236,6 +238,19 @@ mod tests {
                 limits: Some("no controllers".into()),
                 features: vec!["podman".into()],
                 mem_available_mib: 5376,
+            },
+            Frame::NetChanged {
+                net: vec![net::NetFact {
+                    iface: "wg0".into(),
+                    kind: net::NetKind::Wireguard,
+                    addrs: vec![net::NetAddr {
+                        ip: "10.9.0.2".parse().unwrap(),
+                        prefix: 24,
+                    }],
+                    mtu: 1420,
+                    up: true,
+                    hint: None,
+                }],
             },
             Frame::Ready {
                 free_mib: -12,
