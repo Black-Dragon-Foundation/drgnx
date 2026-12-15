@@ -60,6 +60,7 @@ mod routes;
 mod stored;
 mod tests_feed;
 mod views;
+mod wake;
 mod watch;
 
 use self::core::{Core, Msg};

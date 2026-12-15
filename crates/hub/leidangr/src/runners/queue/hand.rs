@@ -73,6 +73,26 @@ impl Queue {
         })
     }
 
+    /// The end of a batch at NOW, as the owner makes it after the messages it took: the pass they asked for, none (so
+    /// `None`) when they asked for none. What a message asks is set by [`Core::handle`] (a link event) and by the
+    /// door's own submit; the hand-fed `tick` asks for both.
+    pub fn batch_end(&self, now: u64) -> Option<Ticked> {
+        self.hand(move |b, q, st| {
+            q.take_check_ends_in(b, st);
+            st.end_batch(b, q, now)
+        })
+    }
+
+    /// The least time the queue waits for at NOW ([`Queue::next_due_in`]): what the owner publishes for its clock task.
+    pub fn next_due_on_owner(&self, now: u64) -> Option<u64> {
+        self.hand(move |_, q, st| q.next_due_in(st, now))
+    }
+
+    /// The clock reached the published deadline at NOW: the pass the owner makes for [`Msg::Due`].
+    pub fn due(&self, now: u64) -> Ticked {
+        self.hand(move |b, q, st| st.handle(b, q, Msg::Due, now))
+    }
+
     /// A runner's link event at NOW: frames into the attempt state machine, its effects carried out. A panic names the
     /// refusal of [`Queue::try_on_link`].
     pub fn on_link(&self, ev: LinkEvent, now: u64) -> Vec<Outcome> {
@@ -100,7 +120,11 @@ impl Queue {
     }
 
     pub fn submit_on_owner(&self, s: Submit, now: u64) {
-        self.hand(move |b, q, st| q.submit_in(b, st, s, now))
+        self.hand(move |b, q, st| {
+            q.submit_in(b, st, s, now);
+            // as the owner's `Submit` arm asks
+            st.wake = st.wake.or(super::wake::Wake::BOTH);
+        })
     }
 
     pub fn set_disk_policy_on_owner(&self, f: super::disk::PolicyFn) {

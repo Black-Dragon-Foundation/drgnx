@@ -290,6 +290,7 @@ fn run(
                 q.tick_pending.store(false, Ordering::SeqCst);
                 tick = true;
             }
+            Msg::Due => tick = true,
             Msg::Link(ev) => {
                 #[cfg(test)]
                 q.watch.linked();
@@ -381,7 +382,7 @@ fn run(
         let began_tick = crate::clock::real_now();
         // the checks that ended since the last batch are told before this one's own work
         ends = q.untold_ends(b, core, sent);
-        let mut t = core.handle(b, q, Msg::Tick, now);
+        let mut t = core.pass(b, q, now);
         fx.starts = std::mem::take(&mut t.starts);
         fx.outcomes.append(&mut t.outcomes);
         fx.evict = std::mem::take(&mut t.evict);
@@ -492,6 +493,7 @@ fn run(
 fn kind_of(m: &Msg) -> String {
     match m {
         Msg::Tick => "tick".into(),
+        Msg::Due => "due".into(),
         Msg::Link(ev) => match &**ev {
             LinkEvent::Frame { frame, .. } => match frame {
                 Frame::Key(_) => "key".into(),

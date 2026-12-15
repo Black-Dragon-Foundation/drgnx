@@ -9,8 +9,11 @@ pub(super) type SubmitReply = tokio::sync::oneshot::Sender<Result<Option<Slot>, 
 /// What the owner thread takes, one batch at a time (`super::owner`). [`Core::handle`] takes the two that change the
 /// state alone; the others need the queue's own methods, so the owner runs them.
 pub(super) enum Msg {
-    /// One tick: graces that ended, every queued job placed or told why it waits ([`Queue::tick_in`]).
+    /// A pass and a placement are asked for (a job ended, a test, the job layer): graces that ended, every queued job
+    /// placed or told why it waits ([`Queue::tick_in`]).
     Tick,
+    /// The clock reached the deadline the owner published ([`Queue::next_due_in`]): the pass, and the placement.
+    Due,
     /// A runner's link event ([`Queue::link_in`]).
     Link(Box<LinkEvent>),
     /// A job enters the queue; the reply is its own start (its slot) when the batch's tick placed it here, none when it
@@ -153,6 +156,9 @@ pub(crate) struct Core {
     /// A turn before the restore filed work whose answer ([`Msg::FileDone`]) the owner would hold until a restore that a
     /// hand-fed queue never has: the test door refuses that turn ([`Queue::on_link`]).
     pub(super) answer_held: bool,
+    /// What the messages of this batch asked of the owner at its end ([`super::wake`]). Its one writer is the owner's
+    /// thread; a pass clears it. A new or rebuilt state asks for one pass.
+    pub(super) wake: super::wake::Wake,
 }
 
 impl Core {
@@ -160,12 +166,7 @@ impl Core {
     /// for the job layer.
     pub(super) fn handle(&mut self, b: &saman::Blocking, q: &Queue, msg: Msg, now: u64) -> Effects {
         match msg {
-            // one look at the live jobs for the whole tick, and for the graph's look after it; dropped at its end
-            Msg::Tick => {
-                let t = q.tick_in(b, self, now);
-                q.graph_in(self, now);
-                t
-            }
+            Msg::Tick | Msg::Due => self.pass(b, q, now),
             Msg::Link(ev) => Effects {
                 outcomes: q.link_in(b, self, *ev, now),
                 ..Effects::default()
@@ -248,6 +249,7 @@ impl Core {
             routes: Default::default(),
             restored: false,
             answer_held: false,
+            wake: super::wake::Wake::BOTH,
         }
     }
 

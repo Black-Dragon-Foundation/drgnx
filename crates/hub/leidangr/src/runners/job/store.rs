@@ -281,6 +281,10 @@ pub struct Store {
     batch: Batch,
     /// How many times a call changed or asked for something that an answer must wait for ([`Store::touched`]).
     touched: u64,
+    /// How many times a call copied whole job bodies ([`Store::jobs`], [`Store::live`], [`Store::live_all`]); the test seam
+    /// that proves a placement pass copies none.
+    #[cfg(test)]
+    copies: std::sync::atomic::AtomicU64,
     poison: bool,
     views: ViewSlot,
     snaps: VecDeque<(u64, Arc<BTreeMap<String, Entry>>)>,
@@ -430,6 +434,8 @@ impl Store {
             found: Some(found),
             batch: Batch::default(),
             touched: 0,
+            #[cfg(test)]
+            copies: Default::default(),
             poison: false,
             views: Arc::new(Mutex::new(views)),
             snaps: VecDeque::new(),
@@ -722,12 +728,46 @@ impl Store {
 
     /// Every job, by id.
     pub fn jobs(&self) -> Vec<Job> {
+        self.copied();
         self.jobs.values().map(|e| (*e.job).clone()).collect()
+    }
+
+    /// How many calls copied whole job bodies so far.
+    #[cfg(test)]
+    pub(in crate::runners) fn copies(&self) -> u64 {
+        self.copies.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A call copies whole job bodies: counted for the test that proves a placement pass copies none.
+    fn copied(&self) {
+        #[cfg(test)]
+        self.copies
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// [`Store::live`] without a copy of any body: each job as the store holds it (an `Arc`, so a pass that reads the
+    /// jobs four times copies four pointers per job, not four bodies of 0.5 to 0.9 MB).
+    pub fn live_arcs(&self) -> Vec<Arc<Job>> {
+        self.jobs
+            .values()
+            .filter(|e| e.job.phase.ended().is_none() && e.job.kind != Kind::Canary)
+            .map(|e| e.job.clone())
+            .collect()
+    }
+
+    /// [`Store::live_all`] without a copy of any body.
+    pub fn live_all_arcs(&self) -> Vec<Arc<Job>> {
+        self.jobs
+            .values()
+            .filter(|e| e.job.phase.ended().is_none())
+            .map(|e| e.job.clone())
+            .collect()
     }
 
     /// The jobs that have not ended, by id, but a runner's canary: that is its health check's, never placed, counted or
     /// shown with the user's jobs ([`Store::live_all`] has it).
     pub fn live(&self) -> Vec<Job> {
+        self.copied();
         self.jobs
             .values()
             .filter(|e| e.job.phase.ended().is_none() && e.job.kind != Kind::Canary)
@@ -737,6 +777,7 @@ impl Store {
 
     /// Every job that has not ended, by id: a canary too.
     pub fn live_all(&self) -> Vec<Job> {
+        self.copied();
         self.jobs
             .values()
             .filter(|e| e.job.phase.ended().is_none())

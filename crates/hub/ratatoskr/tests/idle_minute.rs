@@ -173,24 +173,90 @@ fn files(
     }
 }
 
+/// A woken origin of a hub WITH a local runner that is a tick an event can replace: the runner's own timers (its `ready`
+/// every 2 s, its look at its units, its 10 s `ping`, its telemetry), which are the plan's batch 8. Each entry names the
+/// plan file that owns the fix; an entry that no longer wakes fails the test.
+const DEBT_RUNNER: &[(&str, &str)] = &[];
+
+/// The bundle of the hub BIN: the `sleipnir` built beside it (one workspace build, so one commit), copied as
+/// `<root>/bundle/<arch>/sleipnir`, the place the hub's own runner is installed from. The test fails, and does not skip,
+/// where the build has no `sleipnir` beside the hub: a skipped idle minute is no proof.
+fn own_bundle(b: &saman::Blocking, root: &Root) -> String {
+    let bin = Path::new(support::BIN);
+    let sleipnir = eitri::fs::canonicalize(b, bin.parent().unwrap().join("sleipnir"))
+        .unwrap_or_else(|e| panic!("no `sleipnir` beside the hub binary {bin:?}: {e}"));
+    let dir = root.dir.path().join("bundle");
+    let arch = dir.join(std::env::consts::ARCH);
+    eitri::fs::create_dir_all(b, &arch).unwrap();
+    // a copy, not a link: the hub never follows a link in the bundle's path
+    eitri::fs::copy(b, &sleipnir, arch.join("sleipnir")).unwrap();
+    dir.display().to_string()
+}
+
+/// The hub's log text: every file of its log folder.
+fn log_text(b: &saman::Blocking, log: &Path) -> String {
+    let Ok(entries) = eitri::fs::read_dir(b, log) else {
+        return String::new();
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| eitri::fs::read_to_string(b, e.path()).ok())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Waits until the hub's own runner `local` has passed its check (the hub's log says it), so that its start-up frames are
+/// not in the minute. The look ends after 3000 looks (30 s) and then says what the log and the hub's stderr held.
+fn wait_local_runner(b: &saman::Blocking, log: &Path, dir: &Path) {
+    let mut looks = 0;
+    let passed = skuld::wait_until("the local runner's check", 60, || {
+        looks += 1;
+        let seen = log_text(b, log).contains("local: the health check passed");
+        (seen || looks >= 3000).then_some(seen)
+    });
+    assert!(
+        passed,
+        "the hub's own runner `local` did not pass its check before the minute (hub stderr: {})",
+        eitri::fs::read_to_string(b, dir.join("hub-1.err")).unwrap_or_default()
+    );
+}
+
 #[test]
 fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
-    saman::entry(|b| {
+    idle_minute(false);
+}
+
+/// The same minute with the hub's own runner installed and passed: the queue is idle with a runner (F3 of the runners
+/// audit: it ticked every 2 s for good), so `exec:queue-tick` and the queue's clock do not wake, and the hub sends no frame
+/// on its own. What the runner itself wakes is named in [`DEBT_RUNNER`].
+#[test]
+fn an_idle_hub_with_a_local_runner_wakes_only_what_the_tables_name() {
+    idle_minute(true);
+}
+
+/// One idle minute of a hub, with its own runner or with none.
+fn idle_minute(runner: bool) {
+    saman::entry(move |b| {
         let mut root = Root::new(b);
         // This machine runs a local runner only where the hub finds a built runner bundle: `DRGNX_RUNNER_BUNDLES`, else
-        // `bundle/` beside the hub's own build folder, which a build machine may or may not have. With a runner the queue
-        // is busy for good (its 2 s tick, and its health check's frames on the link), so the minute's wakes would differ
-        // from one machine to the next. The test names no bundle: the hub has no runner, whatever the build folder holds.
-        // The idle minute WITH a runner is the runners repair plan's (batches 5 and 6: the queue and the runner on
-        // events); its wakes join `DEBT` there, and this test then starts the hub with a built bundle.
-        let no_bundles = root.dir.path().join("no-bundles").display().to_string();
-        root.extra.push(("DRGNX_RUNNER_BUNDLES".into(), no_bundles));
+        // `bundle/` beside the hub's own build folder, which a build machine may or may not have. A hub with no runner
+        // names a bundle folder that does not exist, whatever the build folder holds; one with a runner names the bundle
+        // made from the `sleipnir` beside the hub binary.
+        let bundles = if runner {
+            own_bundle(b, &root)
+        } else {
+            root.dir.path().join("no-bundles").display().to_string()
+        };
+        root.extra.push(("DRGNX_RUNNER_BUNDLES".into(), bundles));
         let socket = root.socket(b);
         // the sequencer (it means the test clock too): `__test_barrier` is the hub's own word that its start-up work
         // (the history store, the first mirror render) is done and every task is parked, so what the minute writes is
         // idle work and not the start's
         let mut hub = Hub::start_with(b, &root, 1, &["--test-sequencer"]);
         hub.wait_ready(b, &socket);
+        if runner {
+            wait_local_runner(b, &root.log_dir(), root.dir.path());
+        }
         let seq = Arc::new(AtomicU64::new(0));
         let mut c = Client::gated(b, &socket, &seq);
         c.hello(b, &socket);
@@ -217,7 +283,12 @@ fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
         );
         assert_eq!(r["busy"], json!([]), "{answer}");
         assert_eq!(r["unnamed"], json!(0), "{answer}");
-        let errors = table_errors(&origins, ALLOWED, DEBT);
+        let debt: Vec<(&str, &str)> = if runner {
+            DEBT.iter().chain(DEBT_RUNNER).copied().collect()
+        } else {
+            DEBT.to_vec()
+        };
+        let errors = table_errors(&origins, ALLOWED, &debt);
         assert!(errors.is_empty(), "{errors:?} (all woken: {origins:?})");
 
         let mut after = BTreeMap::new();
