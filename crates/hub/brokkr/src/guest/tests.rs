@@ -8,14 +8,16 @@ use crate::limits::EPOCH_TICK;
 
 #[test]
 fn no_tick_comes_while_no_call_runs() {
-    let epoch = Epoch::new(&wasmtime::Engine::default()).expect("ticker");
+    let engine = wasmtime::Engine::default();
+    let epoch = Epoch::new(&engine).expect("ticker");
     skuld::window(EPOCH_TICK * 10, "no call runs: the ticker is parked");
     assert_eq!(epoch.ticks(), 0);
 }
 
 #[test]
 fn ticks_come_during_a_call_and_stop_when_it_ends() {
-    let epoch = Epoch::new(&wasmtime::Engine::default()).expect("ticker");
+    let engine = wasmtime::Engine::default();
+    let epoch = Epoch::new(&engine).expect("ticker");
     let call = epoch.enter();
     skuld::wait_until("the ticker ticks during a call", 20, || {
         (epoch.ticks() >= 3).then_some(())
