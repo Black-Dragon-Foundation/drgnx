@@ -74,7 +74,7 @@ spegill = { clean = true, state = true }
 las = { clean = true, state = true }
 kanna = { clean = true, state = true, state_later = ["no-poll"] }
 dromi = { clean = true, state = true }
-bok = { clean = true, state = true }
+bok = { clean = true, state = true, state_later = ["no-poll"] }
 muninn = { clean = true, state = true, state_later = ["no-poll"] }
 skynja = { clean = true, state = true }
 skyggna = { clean = true, state = true }

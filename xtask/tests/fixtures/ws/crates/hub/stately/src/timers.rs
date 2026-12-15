@@ -127,3 +127,61 @@ pub fn constructor() {
         let _ = villa::Error::timeout("gave up");
     }
 }
+
+pub async fn ticked() {
+    let mut every = interval(TICK);
+    loop {
+        every.tick().await;
+    }
+}
+
+pub async fn ticked_in_select(rx: Rx) {
+    let mut every = clock::interval(TICK);
+    loop {
+        select! {
+            _ = every.tick() => {}
+            _ = rx.recv() => {}
+        }
+    }
+}
+
+pub async fn ticked_field(this: This) {
+    loop {
+        this.every.tick().await;
+    }
+}
+
+pub async fn ticked_typed(this: This) {
+    loop {
+        // timer: user-schedule — the user set this interval
+        this.every.tick().await;
+    }
+}
+
+pub async fn ticked_once() {
+    let mut every = interval(TICK);
+    every.tick().await;
+}
+
+pub fn tick_of_a_model(map: Map) {
+    loop {
+        map.tick();
+    }
+}
+
+pub async fn leased() {
+    let mut lease = stund::Lease::new("a port that opens when it opens", TICK, TICK);
+    loop {
+        if lease.tick().await.is_err() {
+            return;
+        }
+    }
+}
+
+pub async fn handler_tick(rx: Rx, beat: Beat) {
+    loop {
+        select! {
+            _ = rx.recv() => beat.tick(),
+        }
+    }
+}

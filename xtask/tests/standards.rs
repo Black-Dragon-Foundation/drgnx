@@ -1209,12 +1209,14 @@ fn a_timer_in_a_loop_is_a_poll_in_every_form_and_a_typed_reason_clears_it() {
         let (_, out) = run(b, ws.path(), &[]);
         // select! arm (9) and handler (17), park_timeout (24), recv_timeout (30), wait_timeout and its `_while` (36, 37),
         // an awaited `clock::timeout` (43) and `sleep` (49), a deadline set again (55, 56); then the three bad comments
-        // (95 unknown class, 102 no reason, 109 other text). Not: the typed ones (64, 70, 79, 88), nor a timer outside a
+        // (95 unknown class, 102 no reason, 109 other text); then an awaited `.tick()` of an interval bound in the function
+        // (134), a `.tick()` in a `select!` arm (142) and an awaited `.tick()` on a field (150). Not: the typed ones (64, 70, 79, 88), nor a timer outside a
         // loop or a deadline from a variable.
         assert_eq!(
             state_lines(&out, "timers.rs", "no-poll"),
             [
-                "9", "17", "24", "30", "36", "37", "43", "49", "55", "56", "95", "102", "109"
+                "9", "17", "24", "30", "36", "37", "43", "49", "55", "56", "95", "102", "109",
+                "134", "142", "150"
             ],
             "{out}"
         );
