@@ -286,6 +286,7 @@ pub struct HunkConflict {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct HunkReverted {
     pub state: HunkRevertState,
     /// The `revert` record (applied).
@@ -512,6 +513,7 @@ pub struct LinePosition {
 /// tracked or its text is over the marks' limit.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct LinePositions {
     pub tracked: bool,
     pub positions: Vec<LinePosition>,
@@ -553,6 +555,7 @@ pub struct EolFitted {
 /// is over the marks' limit.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct EolFits {
     pub tracked: bool,
     pub items: Vec<EolFitted>,
@@ -684,6 +687,7 @@ pub struct TakeParams {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Taken {
     pub op: i64,
     pub written: Vec<String>,
@@ -700,6 +704,7 @@ pub struct RedoParams {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Redone {
     pub op: i64,
     pub written: Vec<String>,
@@ -754,6 +759,7 @@ pub struct RevertSkipped {
 /// `history/revert/preview`: the revert card.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RevertCard {
     pub preview_id: i64,
     pub session: String,
@@ -816,6 +822,7 @@ pub struct RevertApplyParams {
 /// `history/revert/apply`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Applied {
     /// The revert's record in the edit history.
     pub op: i64,
@@ -848,6 +855,7 @@ pub enum RestoreLevel {
 /// A commit made after the step that a remote already has: the remote-tracking refs that contain it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Pushed {
     pub commit: String,
     pub refs: Vec<String>,
@@ -864,6 +872,7 @@ pub struct Spent {
 /// What a revert to a step cannot undo, each from a hub record after the step began: listed first on the card.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RevertEffects {
     pub pushed: Vec<Pushed>,
     /// Messages the session sent that their recipient has read.

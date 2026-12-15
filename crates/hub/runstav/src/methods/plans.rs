@@ -33,6 +33,7 @@ pub struct PlanStep {
 /// A plan's task as `plan_read` gives it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PlanTask {
     pub id: String,
     pub number: String,
@@ -157,6 +158,7 @@ pub struct TaskId {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PlanWritten {
     pub plan: String,
     pub tx: u64,
@@ -202,6 +204,7 @@ pub struct BriefPartText {
 /// A task's brief (at most 16 KiB; over it the plan section is cut at a heading with a pointer).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Brief {
     pub task: String,
     pub text: String,
@@ -290,6 +293,7 @@ pub struct ReportSubmit {
 /// A report as the graph keeps it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Report {
     pub id: String,
     pub task: String,
@@ -352,6 +356,7 @@ pub struct Hunk {
 /// What a decision's commits went on to touch, computed from git (nothing inferred): labelled `computed`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Effects {
     pub decision: String,
     /// The commits that implement it.

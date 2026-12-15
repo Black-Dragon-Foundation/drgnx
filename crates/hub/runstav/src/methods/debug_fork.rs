@@ -102,6 +102,7 @@ pub struct DebugCompare {
 /// (how the run and the fork went on: `{kind: stop|exit|probe, …}`), CHANGED (the files a code what-if changed).
 /// Never an environment value.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugForkView {
     pub fork: String,
     pub run: String,

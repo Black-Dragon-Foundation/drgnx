@@ -50,6 +50,7 @@ pub enum RpcId {
 /// A permission request the agent waits on.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Permission {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<RpcId>,
@@ -88,6 +89,7 @@ pub struct Usage {
 /// `agents/list` gets only `{id, name, job, task}`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Snapshot {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -443,6 +445,7 @@ pub struct HuddleReply {
 /// the replies, the proposed decision of an agreement, the user's decision, and its card.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Huddle {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -496,6 +499,7 @@ pub struct Grant {
 /// `agents/grants`: a session's Always grants, revoked ones included, oldest first.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Grants {
     pub grants: Vec<Grant>,
 }
@@ -550,6 +554,7 @@ pub struct WheelSaved {
 /// `compact-preview`, `before-tool`) and its last `_drgnx/context`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Panel {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub features: Vec<String>,
@@ -683,6 +688,7 @@ pub struct Fact {
 /// The facts behind a chip, as the hub knows them (nothing is guessed; an unknown value is not listed).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Explained {
     pub item: ExplainItem,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -694,6 +700,7 @@ pub struct Explained {
 /// agent runs them without asking). Fixed at the session's start; never faked.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Hooked {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub before_tool: Vec<String>,
@@ -777,6 +784,7 @@ pub struct Started {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Sessions {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub sessions: Vec<Snapshot>,

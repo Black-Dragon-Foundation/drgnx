@@ -124,6 +124,7 @@ pub struct ExactHit {
 /// Which view answered: the base, or a linked worktree's rows over it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct QueryView {
     /// The worktree's key (history's worktree id); absent in the base view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,6 +149,7 @@ pub struct QueryView {
 /// One thing that lags in an answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct QueryViewLag {
     /// Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget` or
     /// `no-grammar` (the packs whose grammar is not built are the `files`).
@@ -221,6 +223,7 @@ impl QueryViewLag {
 /// One hit.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Hit {
     pub path: String,
     pub line_start: u32,
@@ -260,6 +263,7 @@ pub struct QueryNotice {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct QueryAnswer {
     pub hits: Vec<Hit>,
     pub lag: Lag,
@@ -328,6 +332,7 @@ pub struct WorkerStatus {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct StatusAnswer {
     /// The root's index id: the hub's own name for it, as `search/list` gives it. Its bus stores are `hrafn/<id>` and
     /// `hrafn-state/<id>`.
@@ -505,6 +510,7 @@ pub struct RootInfo {
 /// `search/list`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ListAnswer {
     pub roots: Vec<RootInfo>,
 }
@@ -522,6 +528,7 @@ pub struct ManageParams {
 /// The roots a pause, resume or stop reached, as they are after it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ManageAnswer {
     pub roots: Vec<RootInfo>,
 }
@@ -546,6 +553,7 @@ pub struct ExtraGpusParams {
 /// The GPUs the answer was for (none: there was nothing to answer, and nothing changed).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ExtraGpusAnswer {
     pub gpus: Vec<String>,
     pub changed: bool,
@@ -671,6 +679,7 @@ pub struct ServerInfo {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct EmbeddersAnswer {
     pub builtin: BuiltinInfo,
     pub servers: Vec<ServerInfo>,
@@ -726,6 +735,7 @@ pub struct ModelImportParams {
 /// The model installed by an import.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ModelImportAnswer {
     pub model: String,
     /// What was verified: the model's revision, or the GGUF's sum.
@@ -1532,6 +1542,7 @@ pub struct Fresh {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SymbolsAnswer {
     /// The match that answered (never `auto`).
     pub matched: NameMatch,
@@ -1546,6 +1557,7 @@ pub struct SymbolsAnswer {
 /// The definitions of one of `search/symbols`' NAMES.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SymbolsOfName {
     pub name: String,
     pub matched: NameMatch,
@@ -1582,6 +1594,7 @@ pub struct OutlineEntry {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct OutlineAnswer {
     pub path: String,
     /// The language the index parsed it as (`rust`, `elisp`, `text`, …).
@@ -1670,6 +1683,7 @@ pub struct MapParams {
 /// One file of a map: its rank and the definitions shown.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct MapFile {
     pub path: String,
     pub rank: f64,
@@ -1678,6 +1692,7 @@ pub struct MapFile {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct MapAnswer {
     /// The map as the agent reads it; its last line gives the counts and the estimate.
     pub text: String,
@@ -1808,6 +1823,7 @@ pub struct CommitHunk {
 /// One commit of a `search/commits` answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct CommitHitWire {
     pub sha: String,
     pub subject: String,
@@ -1849,6 +1865,7 @@ pub struct HistoryState {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct CommitsAnswer {
     pub commits: Vec<CommitHitWire>,
     pub history: HistoryState,
@@ -1879,6 +1896,7 @@ pub struct CommitFile {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct CommitAnswer {
     pub sha: String,
     pub subject: String,
@@ -1902,6 +1920,7 @@ pub struct FilesStarted {
 /// `search/files`' answer: the paths, relative to the root, best first.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct FilesAnswer {
     pub files: Vec<String>,
 }
@@ -1956,6 +1975,7 @@ pub struct ExplorerStarted {
 /// What the Search view's Find means: the mode and what was typed, with the mode's toggles.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub enum FindQuery {
     /// Text or a regular expression (`hrafn::exact`).
     Text {
@@ -2023,6 +2043,7 @@ pub enum ScopeKind {
 /// in changed lines count (Changed, Staged, Branch), and the files of File and Open (the editor's state, never saved).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SearchScope {
     pub kind: ScopeKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2036,6 +2057,7 @@ pub struct SearchScope {
 /// A search as the user made it: what recent and saved searches keep, and what a click runs again.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SearchSpec {
     pub query: FindQuery,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2067,6 +2089,7 @@ pub struct SavedSearch {
 /// `search/recent`'s answer: ROOT's recent searches, newest first (at most 50).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RecentAnswer {
     pub recent: Vec<SearchSpec>,
 }
@@ -2075,6 +2098,7 @@ pub struct RecentAnswer {
 /// `.drgnx/searches.eld` that was refused, and why.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SavedList {
     pub saved: Vec<SavedSearch>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2112,6 +2136,7 @@ pub struct SavedShared {
 /// most recently committed to.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ScopeBases {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<String>,

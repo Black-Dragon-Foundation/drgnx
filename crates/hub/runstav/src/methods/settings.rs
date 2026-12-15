@@ -213,6 +213,7 @@ pub struct Layer {
 /// A setting's value in effect, where it comes from, and every level that sets it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Got {
     pub key: String,
     /// The value in effect.

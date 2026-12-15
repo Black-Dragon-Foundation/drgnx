@@ -152,6 +152,7 @@ pub struct Refusal {
 /// `graph/put-parsed`'s answer: entities made or given a new version, entities retired, and what was refused.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PutParsedAnswer {
     pub changed: u64,
     pub retired: u64,
@@ -368,6 +369,7 @@ pub struct RevertParams {
 /// that block it (nothing written).  `listed`: a `cascade` look, nothing written either way.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RevertAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reverted: Option<Reverted>,
@@ -379,6 +381,7 @@ pub struct RevertAnswer {
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Reverted {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub entities: Vec<i64>,
@@ -437,6 +440,7 @@ pub struct ExciseParams {
 /// it), and the files outside `work.db` that hold the excised text.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ExciseAnswer {
     pub tx: i64,
     pub entities: u64,
@@ -545,6 +549,7 @@ pub struct GrantsParams {
 /// A grant as the user sees it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct GrantView {
     pub id: String,
     pub who: String,
@@ -567,6 +572,7 @@ pub struct GrantView {
 /// `graph/grants`' answer: the list, the new grant, or whether a grant was revoked.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct GrantsAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grants: Option<Vec<GrantView>>,
@@ -649,6 +655,7 @@ pub struct ImportParams {
 /// What an export or import did.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PortAnswer {
     pub dir: String,
     pub entities: u64,
@@ -665,6 +672,7 @@ pub struct PortAnswer {
 /// What a backup did: the checked copy, and the old copies rotation removed.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct BackupAnswer {
     pub path: String,
     pub ok: bool,
@@ -739,6 +747,7 @@ pub struct PrivacyParams {
 /// What applying a change of the opt-ins did (`norn::privacy::PrivacyReport`), and the copies deleted.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PrivacyAnswer {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub added: Vec<String>,

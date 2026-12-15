@@ -51,6 +51,7 @@ pub struct Runtime {
 /// The hub's answer to `hello`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct HelloReply {
     pub proto: u64,
     pub proto_min: u64,
@@ -97,6 +98,7 @@ pub struct BrowserCheckResult {
 /// The refusals the hub counted, and the last ones (method, code, class, path; never params).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Refusals {
     pub count: u64,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -136,6 +138,7 @@ pub struct StoreOutcome {
 /// work.db as the front's writer has it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct StoreStatus {
     /// `meta.schema` at the last look (0: no file).
     pub schema: u64,
@@ -204,6 +207,7 @@ pub struct McpStatus {
 /// The hub's status: the Lisp hub's keys and the front's.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct HubStatus {
     pub pid: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -363,6 +367,7 @@ impl StorePressure {
 /// `status.watch`: the inotify budget and each open project's watches.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct WatchStatus {
     /// `fs.inotify.max_user_watches` (none off Linux or when unreadable).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -423,6 +428,7 @@ pub struct SettingsStatus {
 /// provider table's size, the ids whose key the hub holds (never a key) and the clear-text warnings.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct GatewayStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u64>,
@@ -546,6 +552,7 @@ fn check_env(p: &EnvSetParams) -> Result<(), Error> {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct EnvSetResult {
     /// The names the hub allowed and applied.
     #[serde(default, deserialize_with = "null_as_empty")]

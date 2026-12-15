@@ -80,6 +80,7 @@ pub struct ExecSummary {
 /// One job.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ExecRow {
     pub id: String,
     /// The session that started it; none: the user.

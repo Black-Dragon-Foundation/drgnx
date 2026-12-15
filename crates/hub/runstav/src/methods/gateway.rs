@@ -126,6 +126,7 @@ pub struct RevokeKeyParams {
 /// event `gateway/keys-changed`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct KeysHeld {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub providers: Vec<Id>,

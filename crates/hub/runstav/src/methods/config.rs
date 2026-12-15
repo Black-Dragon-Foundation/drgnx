@@ -67,6 +67,7 @@ pub struct SettingsParams {
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SettingsApplied {
     pub applied: u64,
     /// The overrides of trust keys the hub holds for the user's answer (`config/settings-confirm`); the value of

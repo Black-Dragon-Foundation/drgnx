@@ -126,6 +126,7 @@ pub struct SurfaceParams {
 /// One tool of a surface.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SurfaceTool {
     pub name: String,
     /// In the tool list now (a rare tool is served from the start and listed once loaded).
@@ -137,6 +138,7 @@ pub struct SurfaceTool {
 /// `tools/surface`'s answer: the tools the caller is served, in table order, and the tools it lists.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SurfaceAnswer {
     pub tools: Vec<SurfaceTool>,
 }

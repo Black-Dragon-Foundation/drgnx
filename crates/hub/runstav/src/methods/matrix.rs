@@ -390,6 +390,7 @@ pub struct EffectiveRow {
 /// effective verdicts.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct MatrixView {
     pub preset: Preset,
     /// The preset in force now (a time preset may replace the base).
@@ -411,6 +412,7 @@ pub struct MatrixView {
 /// them).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct OutsideCaps {
     /// The actions an outside agent never gets.
     #[serde(default, deserialize_with = "null_as_empty")]

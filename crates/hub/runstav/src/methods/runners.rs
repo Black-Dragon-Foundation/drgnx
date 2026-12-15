@@ -148,6 +148,7 @@ pub struct RemoveParams {
 /// What reaches a host over ssh under the generated config (`ssh -G`): shown before the user adds it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Effective {
     pub forward_agent: bool,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -182,6 +183,7 @@ pub struct Missing {
 /// `runners/probe-host`'s answer: what applies to the connection, and the host's facts or what it lacks.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Probed {
     pub effective: Effective,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -222,6 +224,7 @@ pub struct HostKeyFp {
 /// [`RunnerStatus::text`], made at the edge (the runner list, the map): nobody parses them.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub enum RunnerStatus {
     /// The hub has no link to it (not linked yet).
     NotConnected,
@@ -319,6 +322,7 @@ impl RunnerStatus {
 /// A runner as the registry lists it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Runner {
     pub name: String,
     pub host: String,
@@ -425,6 +429,7 @@ pub struct LinkHealth {
 /// `runners/list`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Runners {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub runners: Vec<Runner>,
@@ -452,6 +457,7 @@ pub struct KeysParams {
 /// event `runners/need-keys`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct KeyNames {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub names: Vec<KeyName>,
@@ -559,6 +565,7 @@ pub struct DiskEntry {
 /// One machine's disk, as its runner last reported it (bytes; GB is 10⁹).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct MachineDisk {
     pub name: String,
     pub free: u64,
@@ -632,6 +639,7 @@ pub enum HeldBy {
 /// One filesystem of a machine (bytes). `level` is `ok`, `warn` or `alarm`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DiskFs {
     pub mount: String,
     pub fstype: String,
@@ -703,6 +711,7 @@ pub struct DiskNote {
 /// `runners/disk`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Disks {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub machines: Vec<MachineDisk>,
@@ -728,6 +737,7 @@ pub struct NetAddress {
 /// One interface of a runner's host (runner networking design §4.3).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct NetInterface {
     pub iface: String,
     /// `ethernet`, `wireguard`, `tun`, `bridge` or `other`.
@@ -745,6 +755,7 @@ pub struct NetInterface {
 /// One runner's interfaces and what they say.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RunnerNet {
     pub name: String,
     /// Whether the runner's probe has answered: until it has, no interface is known.
@@ -759,6 +770,7 @@ pub struct RunnerNet {
 /// `runners/net`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Nets {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub runners: Vec<RunnerNet>,
@@ -777,6 +789,7 @@ pub struct ReclaimParams {
 /// `runners/reclaim`'s answer: the items ordered removed (or, dry, that would be), in order.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Reclaimed {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub ids: Vec<String>,
@@ -907,6 +920,7 @@ pub struct TestRow {
 /// One stage's end, as `runners/check-ended` carries it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct StageEnded {
     pub job: String,
     pub stage: String,
@@ -940,6 +954,7 @@ pub struct StageEnded {
 /// `Queue::on_check_ended`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct CheckEnded {
     pub check: String,
     pub project: String,
@@ -1001,6 +1016,7 @@ pub struct StageStarted {
 /// `jobs/check`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct CheckStarted {
     pub check: String,
     pub project: String,
@@ -1018,6 +1034,7 @@ pub struct CheckRef {
 /// One stage's state: what `jobs check --wait` prints and writes (`summary.txt`'s `STAGE rc=N`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct StageState {
     pub stage: String,
     pub job: String,
@@ -1055,6 +1072,7 @@ pub enum NeedsUser {
 /// `jobs/check-state`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct CheckState {
     pub check: String,
     /// Every stage ended.
@@ -1117,6 +1135,7 @@ pub struct StageCell {
 /// One check in `jobs/checks`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct CheckLine {
     pub check: String,
     /// Who asked for it: the session's id, or `user`.
@@ -1153,6 +1172,7 @@ fn check_checks(p: &ChecksParams) -> Result<(), Error> {
 /// One machine's line in `jobs/status`: what `slot-status.sh` showed.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct MachineLine {
     pub name: String,
     pub free_mib: u64,
@@ -1292,6 +1312,7 @@ pub struct RunnerUsesParams {
 /// `runners/uses`'s answer: who holds or uses it, a line each.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RunnerUses {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub holders: Vec<String>,
@@ -1346,6 +1367,7 @@ pub struct WhyStep {
 /// store's end is `leidangr::runners::job::end_reason`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(transform = crate::cap::lists_256)]
 pub enum EndReason {
     /// It ran to its end and passed.
     Passed,
@@ -1402,6 +1424,7 @@ pub enum EndReason {
 /// How an ended job ended: the typed reason, when, and the last lines of its log.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct JobEnd {
     pub reason: EndReason,
     /// Seconds since the epoch.
@@ -1444,6 +1467,7 @@ pub struct Why {
 /// How far a test run is (`jobs/tests`, and the `jobs/tests` event): what the job's runner read from the tool's output.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct TestProgress {
     /// The tests that ended.
     #[serde(default)]
@@ -1635,6 +1659,7 @@ fn yes() -> bool {
 /// `jobs/pin`'s answer: every pin now.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Pins {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub pins: Vec<String>,
@@ -1666,6 +1691,7 @@ pub struct ArtifactLine {
 /// `jobs/artifacts`' answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Artifacts {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub artifacts: Vec<ArtifactLine>,
@@ -1716,6 +1742,7 @@ pub struct GreenMissing {
 /// `jobs/green`'s answer: what is still missing (none: green) and the stages `run` submitted.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct GreenAnswer {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub missing: Vec<GreenMissing>,

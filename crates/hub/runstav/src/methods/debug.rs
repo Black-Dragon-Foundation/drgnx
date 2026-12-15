@@ -79,6 +79,7 @@ pub struct DebugFileError {
 /// `debug/configs`' answer: the list in the picker's order, the configuration last started in ROOT, and launch.json's
 /// syntax error.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugConfigList {
     pub configs: Vec<DebugConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,6 +134,7 @@ pub struct DebugAnswer {
 /// (`[{input: {id, kind, description, default, options, password}} | "pickProcess"]`). A compound's start answers
 /// every member's session in SESSIONS, in the compound's order (SESSION is the first).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugStarted {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -208,6 +210,7 @@ pub struct BreakpointLocation {
 /// `debug/breakpoint-locations`' answer: the LOCATIONS in the adapter's order; none when it cannot say
 /// (`supportsBreakpointLocationsRequest`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugBreakpointLocationsList {
     pub locations: Vec<BreakpointLocation>,
 }
@@ -247,6 +250,7 @@ pub struct DisassembledInstruction {
 
 /// `debug/disassemble`'s answer: the INSTRUCTIONS in address order.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugDisassembly {
     pub instructions: Vec<DisassembledInstruction>,
 }
@@ -268,6 +272,7 @@ pub struct HotReloadSkip {
 /// `debug/hot-reload`'s answer: the functions PATCHED (qualified names), those SKIPPED, and whether the selected
 /// frame RESTARTED with the new code (else running frames keep the old code until their next call).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugHotReloaded {
     pub patched: Vec<String>,
     pub skipped: Vec<HotReloadSkip>,
@@ -303,6 +308,7 @@ pub struct CompletionTarget {
 /// `debug/completions`' answer: the TARGETS in the adapter's order; none when it has no completions
 /// (`supportsCompletionsRequest`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugCompletionList {
     pub targets: Vec<CompletionTarget>,
 }
@@ -619,6 +625,7 @@ pub struct DebugChild {
 /// BREAKPOINTS (`{id, line, enabled, condition?, hit?, log?, verified, message?, bound_line?, unsupported}`), with the
 /// project's ROOT; the answer also has the function breakpoints and the id ADDED.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugBreakpointsView {
     pub root: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -61,6 +61,7 @@ pub struct DebugBisectStates {
 
 /// The states: `{id, kind, at, label, author?, step?, decision?, record?}`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugBisectStateList {
     pub states: Vec<Value>,
 }
@@ -77,6 +78,7 @@ pub struct DebugBisect {
 
 /// A bisect started: its id, its states and the estimate (`{runs, slots, states}`); `debug-bisect` events follow.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugBisectStarted {
     pub bisect: String,
     pub states: Vec<Value>,

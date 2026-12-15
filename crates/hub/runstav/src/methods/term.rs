@@ -20,6 +20,7 @@ pub const TEXT_MAX: usize = 1 << 20;
 /// A setting's value: a number, a flag or a string.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(transform = crate::cap::lists_256)]
 pub enum SettingValue {
     Flag(bool),
     Number(i64),
@@ -300,6 +301,7 @@ pub struct TermAttach {
 /// connection's session; ORPHANED: no live connection carries its session; DETACHED_AT (ms since the epoch): its
 /// session went past the grace, or quit keeping it. Only an orphaned or detached terminal can be taken (`term/attach`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct TermStatus {
     pub id: String,
     pub pid: i32,

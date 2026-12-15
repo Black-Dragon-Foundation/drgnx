@@ -105,6 +105,7 @@ pub struct StreamRef {
 /// A conflict no `Resolve` event answers yet.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ConflictRow {
     pub id: String,
     pub doc: u64,
@@ -244,6 +245,7 @@ pub struct JournalParams {
 /// The document id the editor gives one file (`skra::doc_id_of`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct JournalDoc {
     pub path: String,
     /// The document of the file: the stream's own when it has one (a tool made it), else the editor's id of the path.

@@ -74,6 +74,7 @@ pub struct Slots {
 /// One row of the `step` table.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Step {
     pub id: i64,
     pub session: String,
@@ -204,6 +205,7 @@ pub struct Tokens {
 /// Time by class, cost by unit (never summed across units) and tokens.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Rollup {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub secs: Vec<ClassSecs>,
@@ -311,6 +313,7 @@ pub const TREE_MAX_LIMIT: u32 = 1000;
 
 /// One scope of the tree.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct BudgetNode {
     pub scope: BudgetScope,
     pub parent: Option<BudgetScope>,
@@ -359,6 +362,7 @@ pub struct BudgetSetParams {
 /// A scope's budget: its own limits, what it spent and what remains (least over its ancestors), each by unit.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct BudgetView {
     pub scope: BudgetScope,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -394,6 +398,7 @@ pub struct BudgetHeld {
 /// What `budget/raise` did: the card's scope as it is now, what went on and what a limit still holds.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct BudgetRaised {
     pub view: BudgetView,
     /// The sessions sent the continue ("resumed by you"), or the job resumed.
@@ -440,6 +445,7 @@ pub struct Pace {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Paces {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub meters: Vec<Pace>,

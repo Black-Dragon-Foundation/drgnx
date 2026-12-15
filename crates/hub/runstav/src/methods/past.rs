@@ -83,6 +83,7 @@ pub struct PastRef {
 /// `agents/history/open`'s answer: the view that shows the transcript (`agent-history/PROVIDER:ID`) and the session.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PastOpened {
     pub view: String,
     pub session: PastSession,
@@ -141,6 +142,7 @@ pub struct PastDrift {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PastStatus {
     pub on: bool,
     pub sessions: u64,

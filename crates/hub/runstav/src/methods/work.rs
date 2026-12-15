@@ -55,6 +55,7 @@ pub struct MachineReport {
 /// A machine as the hub lists it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Machine {
     pub machine: String,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -69,6 +70,7 @@ pub struct Machine {
 /// `machines/list`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct MachinesList {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub machines: Vec<Machine>,
@@ -196,6 +198,7 @@ pub struct ConclusionSource {
 /// The steps a conclusion links back to (timeline step ids).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ConclusionLinks {
     /// The steps its named sources match ("named").
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -211,6 +214,7 @@ pub struct ConclusionLinks {
 /// A decision or a finding, as the Work space shows it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Conclusion {
     /// Its number in the session, from 1.
     pub n: u32,
@@ -305,6 +309,7 @@ pub struct PresenceEntry {
 /// Who is in FILE now; the data of `agent-presence`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct FilePresence {
     pub file: String,
     /// FILE relative to the top of its git checkout, so a badge lands on the user's tree whatever worktree the agent
@@ -342,6 +347,7 @@ pub struct PresenceGet {
 /// The files with someone in them now, each with its entries.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PresenceFiles {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub files: Vec<FilePresence>,

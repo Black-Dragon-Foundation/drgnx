@@ -150,6 +150,7 @@ pub struct Proposal {
 /// A view's frame: `agents/buffer/watch`'s answer, and the data of `agent-buffer`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct BufferFrame {
     pub view: String,
     pub version: u64,

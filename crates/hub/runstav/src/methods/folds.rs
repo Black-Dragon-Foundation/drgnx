@@ -66,6 +66,7 @@ pub struct FoldsLoad {
 /// The answer of `folds/load`, in the order they were saved.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct FoldsLoaded {
     pub anchors: Vec<Anchor>,
 }

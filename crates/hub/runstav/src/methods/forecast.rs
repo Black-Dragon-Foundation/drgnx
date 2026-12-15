@@ -68,6 +68,7 @@ pub struct Basis {
 /// One task's forecast.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct TaskForecast {
     /// The task's number in its plan.
     pub n: u64,
@@ -106,6 +107,7 @@ pub enum TaskAt {
 /// The cold wakes in a forecast: "of which", already inside the totals (the history holds its wakes).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct WakeLine {
     pub cold_wakes: Range,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -149,6 +151,7 @@ pub struct PaceEffect {
 /// A plan's forecast, or one session's.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Forecast {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub tasks: Vec<TaskForecast>,
@@ -214,6 +217,7 @@ pub struct RunningPlan {
 /// The joint forecast of the plans not running (its `tasks` are numbered `plan index * 1000 + n`), and the plans that
 /// are.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PlanForecast {
     pub forecast: Forecast,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -246,6 +250,7 @@ pub struct StartField {
 /// mixed plan), the warning that the week runs out at p90 (never a block) and whether some task was forecast from the prior.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct StartView {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub fields: Vec<StartField>,
@@ -295,6 +300,7 @@ pub struct AccuracyRow {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Accuracy {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub rows: Vec<AccuracyRow>,

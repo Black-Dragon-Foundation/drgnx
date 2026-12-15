@@ -139,6 +139,7 @@ pub struct NotebookHeadPart {
 
 /// A cell's head: its parts (run button, count, language or kind), the same as plain TEXT, and STATE (`idle`, `queued`, `running`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct NotebookHead {
     pub text: String,
     pub state: String,
@@ -149,6 +150,7 @@ pub struct NotebookHead {
 /// (`more_lines` are left out), the head that goes with it, the cell's execution count, VERSION (counts up with each change) and
 /// whether the output is `stale` (the file's own, no kernel ran it in this hub).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct NotebookTail {
     pub id: String,
     pub cell: String,
@@ -200,6 +202,7 @@ pub struct NotebookSkipped {
 
 /// `notebook/kernels`' answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct NotebookKernels {
     pub kernels: Vec<NotebookKernel>,
     pub skipped: Vec<NotebookSkipped>,
@@ -285,6 +288,7 @@ pub struct NotebookLog {
 
 /// `notebook/output`'s answer: the cell's whole output as nbformat objects (within the hub's limits).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct NotebookOutput {
     pub outputs: Vec<Value>,
 }

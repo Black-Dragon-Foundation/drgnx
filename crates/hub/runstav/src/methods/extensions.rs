@@ -224,6 +224,7 @@ pub struct Requirement {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DetailsResult {
     pub row: Row,
     pub requires: Vec<Requirement>,

@@ -59,6 +59,7 @@ pub struct ImportedFile {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ImportReport {
     pub dry_run: bool,
     /// Where every file was copied before the import (none on a dry run).
@@ -82,6 +83,7 @@ pub struct ByPath {
 /// One view file and where it stands.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ViewStatus {
     pub path: String,
     pub kind: RecordKind,
@@ -264,6 +266,7 @@ pub struct SectionId {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RecordWritten {
     pub record: String,
     pub path: String,
@@ -352,6 +355,7 @@ pub struct AdoptProblem {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct AdoptReport {
     pub dry_run: bool,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -379,6 +383,7 @@ pub struct MirrorRow {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Mirrors {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub mirrors: Vec<MirrorRow>,
