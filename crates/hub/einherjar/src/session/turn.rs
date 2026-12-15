@@ -299,6 +299,13 @@ impl Session {
                         self.changed();
                         return;
                     }
+                    tracing::info!(
+                        sid = self.id,
+                        ?code,
+                        ?signal,
+                        stop_due,
+                        "a session's agent exited"
+                    );
                     // its exit, as the row has it: `Exited`, ended or relaunched as `agents.after-exit` says.  A
                     // process the row no longer runs (closed on purpose, swapped, replaced) is dropped there: what was
                     // bound to it went with its `ProcessGone`.

@@ -481,8 +481,22 @@ impl Hub {
         self.find_process(p.id.as_str())?.do_op(p)
     }
 
+    /// Session ID as it is now.  The cell owns the session's state and stays in the table until the session's list has
+    /// run, so a cell whose process is gone (the agent exited, a relaunch or a close is under way, a stop or a kill has
+    /// ended the row) answers with its own snapshot: the typed state (`exit`, `closed`, `ended`) and no entries (the
+    /// transcript was written with the process's end).  Only a session the hub does not hold is `no session`.
     pub fn get(&self, id: &str) -> Result<Transcript, Error> {
-        Ok(self.find_process(id)?.transcript())
+        let cell = self.find_cell(id)?;
+        if let Some(p) = cell.process() {
+            return Ok(p.transcript());
+        }
+        cell.snapshot()
+            .map(|session| Transcript {
+                session,
+                entries: Vec::new(),
+                seq: 0,
+            })
+            .ok_or_else(|| session::no_session(id))
     }
 
     /// Every session the hub holds, as snapshots, oldest first (the plan runner's view: no shaping, no copy of the

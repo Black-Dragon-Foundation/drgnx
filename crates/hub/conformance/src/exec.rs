@@ -1209,7 +1209,7 @@ impl Runner<'_> {
         )
     }
 
-    /// Run the program with ARGS in ROOT, COPIES at once, and wait for all (30 s): each one's exit code and output.
+    /// Run the program with ARGS in ROOT, COPIES at once, and wait for all (WITHIN): each one's exit code and output.
     fn run_copies(
         &mut self,
         b: &saman::Blocking,
@@ -1217,7 +1217,7 @@ impl Runner<'_> {
         args: &[String],
         env: &BTreeMap<String, String>,
         root: &Root,
-        copies: u64,
+        (copies, within): (u64, Duration),
     ) -> R<Vec<(Option<i32>, String, String)>> {
         let mut children = Vec::new();
         for _ in 0..copies {
@@ -1240,8 +1240,6 @@ impl Runner<'_> {
                 .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
             children.push((child, out_path, err_path));
         }
-        // the window counts the time this run ran, not the time a loaded host took to run it
-        let within = Duration::from_secs(30);
         let mut deadline = hub::Deadline::new(within, None);
         let mut done = Vec::new();
         for (mut child, out_path, err_path) in children {
@@ -1250,9 +1248,8 @@ impl Runner<'_> {
                     break s;
                 }
                 if deadline.left(b).is_zero() {
-                    // where the hub waits while the copy still runs: its dump, kept with the row's evidence
+                    // the hub's dump (where it waits while the copy runs) is kept with the row's evidence
                     let dumped = self.ask_dump(b, env, root);
-                    // the child is ended; it may have exited in the meantime
                     annall::done(child.kill(), "end a copy that overran");
                     annall::done(child.wait(), "reap a copy that overran");
                     return Err(format!(
@@ -1276,9 +1273,8 @@ impl Runner<'_> {
 
     /// `run`: the program with `args` in the hub's root (else the `root` step's, else a new one), its environment
     /// the root's (and `DRGNX_HUB_PARENT_PID` the harness's, so a hub it starts detached ends with the scenario).
-    /// `concurrent` N starts N copies at once; `retry_ms` tries again until `expect_code` and `expect_stdout` hold.
-    /// `drop_ptrace` runs it without `CAP_SYS_PTRACE` when the harness has it (root on a CI host): under `setpriv`
-    /// (a row with it is skipped where `setpriv` is missing, `scenario::gate`).
+    /// `concurrent` N starts N copies at once; `retry_ms` tries again until `expect_code` and `expect_stdout` hold;
+    /// `within_ms` (30 s) is one run's window, above the command's own deadline. `drop_ptrace`: no `CAP_SYS_PTRACE`.
     fn run(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let hub_name = str_of(&step.obj, "hub");
         let idx = match hub_name {
@@ -1315,8 +1311,9 @@ impl Runner<'_> {
             .and_then(Value::as_u64)
             .unwrap_or(1);
         let retry_until = Instant::now() + ms(&step.obj, "retry_ms", 0);
+        let within = ms(&step.obj, "within_ms", 30_000);
         loop {
-            let outs = self.run_copies(b, &bin, &args, &env, &root, copies)?;
+            let outs = self.run_copies(b, &bin, &args, &env, &root, (copies, within))?;
             match self.check_run(b, idx, step, &outs) {
                 Ok(()) => return Ok(()),
                 Err(_) if Instant::now() < retry_until => {

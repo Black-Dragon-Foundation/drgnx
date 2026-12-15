@@ -1080,7 +1080,7 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "agents/get", AgentsGet(ById) -> Transcript,
             classes: [User], writes: false,
-            doc: "a session's snapshot, whole transcript and change number",
+            doc: "a session's snapshot, whole transcript and change number; a session with no process (exited, closed, ended and not yet out of the table) answers its snapshot with `exit`, `closed` or `ended` and no entries",
         ),
         method!(
             "agents/send", AgentsSend(SendParams) -> bool,
