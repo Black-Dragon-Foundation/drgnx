@@ -37,7 +37,7 @@ The `ratatoskr` package has three test executables: the lib's unit tests, the bi
 `tests/*.rs` as a module, a row is `<file>::<test>`). The fleet files are the only other binaries, and they build only with
 `--features fleet`. Each executable links the whole hub, and eleven of them linking together (the files that had a
 binary of their own: the timing, sandbox, browser, macOS and search-engine files) were the peak of the test build's
-memory (A2: 19 to 22 GiB of the container; 13.7 GiB with them as modules).
+memory (A2: 19 to 22 GiB of the container; 13.7 to 14.4 GiB with them as modules).
 
 So the files that needed "a process of their own" are modules of `it`, and nextest gives them that: it runs each test in a
 process of its own. What they relied on holds there: the process-wide virtual clock that the `search_index`,
