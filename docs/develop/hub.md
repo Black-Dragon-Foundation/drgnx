@@ -1912,6 +1912,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `runners/keys` | user | `{keys: RunnerKeys}` | `boolean` | no |
 | `runners/keys-held` | user | `{}` | `{names?: [KeyName]}` | no |
 | `runners/list` | user | `{}` | `{at?: Cursor, runners?: [Runner]}` | no |
+| `runners/net` | user | `{name?: Id}` | `{runners?: [RunnerNet]}` | no |
 | `runners/pin` | user | `{id: string, name: Id, on: boolean}` | `boolean` | no |
 | `runners/probe-host` | user | `{host: string, pin?: [string]}` | `{effective: Effective, facts?: HostFacts, host_key?: "known" \| "unconfirmed" \| "pinned", host_keys?: [HostKeyFp], missing?: [Missing]}` | no |
 | `runners/reclaim` | user | `{dry_run?: boolean, name: Id}` | `{dry_run?: boolean, ids?: [string]}` | no |

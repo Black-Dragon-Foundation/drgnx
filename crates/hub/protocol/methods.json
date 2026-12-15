@@ -47769,6 +47769,152 @@
       "classes": [
         "user"
       ],
+      "doc": "each runner's network facts as its last probe read them: its interfaces with kind, MTU, state, addresses (each with its class) and the overlay tool the name suggests, and notes on what the facts say; facts only, nothing is changed",
+      "name": "runners/net",
+      "params": {
+        "$defs": {
+          "Id": {
+            "description": "an id: ASCII letters, digits and ._:+- (not first), at most 128",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:+-]*$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`runners/net`'s params: one runner's network facts, or every runner's.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Id"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "NetParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "NetAddress": {
+            "additionalProperties": false,
+            "description": "One address of a runner's interface: `10.0.0.5/24` and its class (`public`, `lan`, `ula`, `link_local`, `cgnat`,\n`loopback`, `host_own`, `never`; the classes of the web policy).",
+            "properties": {
+              "addr": {
+                "type": "string"
+              },
+              "class": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "addr",
+              "class"
+            ],
+            "type": "object"
+          },
+          "NetInterface": {
+            "additionalProperties": false,
+            "description": "One interface of a runner's host (runner networking design §4.3).",
+            "properties": {
+              "addrs": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/NetAddress"
+                },
+                "type": "array"
+              },
+              "hint": {
+                "description": "The overlay tool the interface's name suggests (a guess: it changes only this text).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "iface": {
+                "type": "string"
+              },
+              "kind": {
+                "description": "`ethernet`, `wireguard`, `tun`, `bridge` or `other`.",
+                "type": "string"
+              },
+              "mtu": {
+                "description": "The MTU in bytes (0: not read).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "up": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "iface",
+              "kind",
+              "up",
+              "mtu"
+            ],
+            "type": "object"
+          },
+          "RunnerNet": {
+            "additionalProperties": false,
+            "description": "One runner's interfaces and what they say.",
+            "properties": {
+              "interfaces": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/NetInterface"
+                },
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "notes": {
+                "default": [],
+                "description": "What the facts say that the user may want to act on (a tunnel's MTU, an interface that is down).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "probed": {
+                "description": "Whether the runner's probe has answered: until it has, no interface is known.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "probed"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`runners/net`'s answer.",
+        "properties": {
+          "runners": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/RunnerNet"
+            },
+            "type": "array"
+          }
+        },
+        "title": "Nets",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "an item on a runner's disk kept (on) or let go: a pinned item goes only to the owner's quota",
       "name": "runners/pin",
       "params": {
