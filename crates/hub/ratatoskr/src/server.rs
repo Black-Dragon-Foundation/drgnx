@@ -955,6 +955,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
                     crate::clock::sleep(Duration::from_millis(50)).await;
                 }
             },
+            // timer: peer-may-vanish — the accept loop's beat is how a runtime that stopped running this task is seen
             _ = accept_tick.tick() => accept_beat.tick(),
             how = front.stopped() => {
                 tracing::info!(exit = how as u8, "shutdown or restart asked: stopping");

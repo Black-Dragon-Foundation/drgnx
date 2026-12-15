@@ -250,6 +250,7 @@ fn start_to(
             let mut tick = crate::clock::real_interval(CANARY);
             let mut probe = None;
             loop {
+                // timer: peer-may-vanish — the canary is how a stalled runtime is seen: a stalled task sends no notice
                 tick.tick().await;
                 beat.tick();
                 let Some(stamp) = &stamp else { continue };
