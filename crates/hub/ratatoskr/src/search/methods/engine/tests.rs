@@ -147,7 +147,10 @@ fn an_engine_event_reaches_the_follow_task_and_the_open_project_gets_its_sources
             .await
             .expect("the follow task gave the open project its sources again")
             .unwrap();
-            assert!(back.version > moved.version);
+            // the guard holds the channel's read lock: it ends before the owner is stopped below
+            let version = back.version;
+            drop(back);
+            assert!(version > moved.version);
             front.search.close_projects().await;
             front.end_now().await;
         })
