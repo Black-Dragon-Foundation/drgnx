@@ -37,6 +37,30 @@ restart = "queued jobs are kept, running ones end as `lost`"
 marked `state` in `[crates]`; for the others the findings are listed with a count until their plan's batch fixes them.
 Test code (a `tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is not scanned.
 
+**Timers: the typed reason.** "Events, not timers" ([AGENTS.md](../../../AGENTS.md)) allows a timer only where no event
+source can exist. `no-poll` checks that: a timer in a loop is a finding unless the call carries a line comment with the
+class of its reason and why no event exists, on the call's line or in the comment block directly above it:
+
+```rust
+// timer: peer-may-vanish — a client that stops reading sends no notice; a write with no progress is stuck
+r = clock::timeout(STUCK_AFTER, w.write(rest)) => r,
+```
+
+The classes are `deadline` (a bound that the user or a protocol sets: a request or reply limit, a grace period, a quiet
+period that closes a burst), `user-schedule` (a schedule the user set) and `peer-may-vanish` (a peer, a thread or a link
+that can stop with no notice). An unknown class, no reason or another comment is a finding. A loop that wakes on a constant
+interval to look at state is never one of these: wait on the event (a pidfd, inotify, a channel, the bus).
+
+**`state_later`.** A `state` crate whose `no-poll` findings are ticks that an event can replace lists the rule in its
+`[crates]` row: `state_later = ["no-poll"]`. Its findings are then counted in the output and not enforced, the other
+state rules stay enforced on the crate, and a crate with no entry fails on a new finding. The plan that owns the ticks
+fixes them and drops the entry. An entry whose rule has no finding is itself a finding (`xtask standards` of the whole
+tree), so the list can only shrink.
+
+**The idle minute.** `crates/hub/ratatoskr/tests/idle_minute.rs` is the run-time proof: a hub on the test clock lives one
+virtual minute with no client work, and every origin it wakes is in a table with its timer class and why (`ALLOWED`) or
+in a table of ticks that a plan still owns (`DEBT`); it sends no frame and writes no file.
+
 A table that several stores name (`meta`, which `urdr::schema` makes in every store) may be written from the writer
 modules of any of them: the scanner reads SQL text, not the connection it runs on. This leaves no hole: `one-door` keeps
 a module from naming another store's file, so a writer module has no connection to another store's `meta`.
@@ -47,7 +71,7 @@ a module from naming another store's file, so a writer module has no connection 
 | `one-door` | a store's database file name (`db`), or the folder of its files (`dir`: `.join("code")`, `.join("vectors")`), outside its owner's modules |
 | `raw-graph-write` | `entity::create`, `update`, `retire`, `link::add`, `retire` or an `EntityNew` outside `[raw_graph]` |
 | `no-global-state` | in hub crates, a `static` holding a `Mutex`, `RwLock` or `RefCell`, `thread_local!` with a `RefCell`, `lazy_static`, `once_cell`, `Box::leak` (atomics are fine) |
-| `no-poll` | in hub crates, `sleep` or an interval inside a loop |
+| `no-poll` | in hub crates, a timer inside a loop: `sleep`, `sleep_until`, `sleep_blocking`, an interval, `park_timeout`, `timeout(..)`, `.recv_timeout()`, `.wait_timeout()`, `.wait_timeout_while()`, a `Deadline::after(CONSTANT)` or `Instant::now() + CONSTANT` that the loop sets again on each turn; the same in the arms of a `select!`, `select_biased!`, `join!` or `try_join!`. An associated function of a type (`Error::timeout`) makes a value and is not a timer. A timer with a typed reason at the call (below) is not a finding |
 | `no-ttl` | in hub crates, a map or list that holds an `Instant` |
 | `no-blocking-in-async` | in hub crates, `std::fs`, `rusqlite`, `block_on` and a blocking `recv`, `join` or `wait` in `async` code |
 | `blocking-without-token` | in hub crates, a call of a `rustix::fs` function or of a `rustix::net` call that waits for the peer (`connect`, `accept`, `recv`, `send` and kin), or a `.spawn()` or `.output()` with no argument, in code with no `&Blocking` in scope (a parameter of the function, or of a closure around the call): a function that blocks takes the token, so its callers must hold one (`docs/develop/standards/concurrency.md`); eitri (the file primitives) and draugr (the process primitives) make these calls behind a public face that takes the token, so all of eitri and the private functions of draugr are not scanned |
