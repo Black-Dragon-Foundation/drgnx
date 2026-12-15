@@ -1,12 +1,14 @@
-{"scenario": "term/search-finds-in-scrollback", "requires": ["v1", "linux"], "doc": "term/search finds text in every row the terminal holds, rows the buffer never received too (those are not in its model). The program prints only after a key the case sends once the first patch (a reset) came; the case never acknowledges it, so no later patch goes (one patch in flight) and NEEDLE's row is in no row the buffer holds, whatever the timing."}
+{"scenario": "term/search-finds-in-scrollback", "requires": ["v1", "linux"], "doc": "term/search finds text in every row the terminal holds, rows the buffer never received too (those are not in its model). The buffer's rows are those of the last reset (the case never acknowledges a patch, so no later patch goes): once the program's last line is in the terminal, a resync makes the reset, and NEEDLE's row, scrolled off by then, is in none of its rows, whatever the timing."}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
-{"do": "send", "conn": "e", "json": {"id": 2, "method": "term/open", "params": {"dir": "/", "command": ["/bin/sh", "-c", "read y; echo NEEDLE-42; seq 1 50; exec sleep 600"], "env": [["PATH", "/usr/bin:/bin"]], "cols": 40, "rows": 5, "cell_px": [8, 16], "class": "gui-1"}}}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "term/open", "params": {"dir": "/", "command": ["/bin/sh", "-c", "echo NEEDLE-42; seq 1 50; exec sleep 600"], "env": [["PATH", "/usr/bin:/bin"]], "cols": 40, "rows": 5, "cell_px": [8, 16], "class": "gui-1"}}}
 {"do": "expect", "conn": "e", "json": {"id": 2, "result": {"id": "$capture:t", "view": "$capture:tv"}}, "within_ms": 10000}
 {"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"view": "$tv", "base": 0, "ops": [{"reset": "$any"}]}}, "within_ms": 10000}
-{"do": "send", "conn": "e", "json": {"id": 7, "method": "term/text", "params": {"id": "$t", "text": "\r"}}}
-{"do": "expect", "conn": "e", "json": {"id": 7, "result": true}}
+{"do": "poll", "conn": "e", "json": {"id": 5, "method": "term/search", "params": {"id": "$t", "query": "50"}}, "expect": {"id": 5, "result": {"found": 1, "model": "$any"}}, "within_ms": 10000}
+{"do": "send", "conn": "e", "json": {"id": 6, "method": "view/resync", "params": {"view": "$tv", "class": "gui-1", "version": 1}}}
+{"do": "expect", "conn": "e", "json": {"id": 6, "result": true}}
+{"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"view": "$tv", "base": 0, "ops": [{"reset": "$any"}]}}, "within_ms": 10000}
 {"do": "poll", "conn": "e", "json": {"id": 3, "method": "term/search", "params": {"id": "$t", "query": "NEEDLE-42"}}, "expect": {"id": 3, "result": {"found": 1, "held": 0, "model": "$any"}}, "within_ms": 10000}
 {"do": "poll", "conn": "e", "json": {"id": 4, "method": "term/search", "params": {"id": "$t", "query": "EEDLE", "dir": "down"}}, "expect": {"id": 4, "result": {"found": 1, "held": 0, "model": "$any"}}, "within_ms": 10000}
