@@ -82,8 +82,7 @@ const MAILBOX: usize = 1024;
 /// How many messages the owner takes in one batch.
 const BATCH: usize = 256;
 
-/// How often the queue ticks when nothing happens.
-pub const TICK: Duration = Duration::from_secs(2);
+pub use wake::{Clock, SAMPLE};
 /// This machine's name in rows and placement.
 pub const LOCAL: &str = "local";
 
@@ -1131,8 +1130,9 @@ pub struct Queue {
     /// What the owner thread spent on each kind of message ([`kinds`]), for the stall dump and the warning of a slow batch.
     kinds: kinds::Kinds,
     links: mpsc::UnboundedSender<LinkEvent>,
-    /// Told when a job enters the queue, so an idle tick loop wakes.
-    wake: tokio::sync::Notify,
+    /// What the owner publishes for the tasks that wait on the clock at the end of each batch: the least time the queue
+    /// waits for, and whether a job runs here ([`Queue::clock_rx`]).
+    clock: tokio::sync::watch::Sender<Clock>,
     /// Told at every link event, so a caller waiting for a new link to settle ([`Queue::settled`]) looks again.
     heard: tokio::sync::Notify,
     /// Told when a runner's link is lost or says `bye` ([`Queue::link_lost`]), so the redial loop wakes for it.
@@ -1600,7 +1600,7 @@ impl Queue {
             tests_feed: Default::default(),
             kinds: Default::default(),
             links,
-            wake: tokio::sync::Notify::new(),
+            clock: tokio::sync::watch::channel(Clock::default()).0,
             heard: tokio::sync::Notify::new(),
             lost: tokio::sync::Notify::new(),
             keys: Arc::default(),
@@ -2006,7 +2006,7 @@ impl Queue {
                 annall::done(tx.send(Ok(())).map_err(|_| "gone"), "upgrade");
             }
         }
-        self.wake.notify_one();
+        st.ask_place();
         rx
     }
 
@@ -2055,17 +2055,6 @@ impl Queue {
         let running = st.local_running_now().len();
         let all = self.local.slots(b).max(running);
         (all, all - running)
-    }
-
-    /// Whether a tick has work: a job waits or is stopping, an attempt is on a runner (its grace may end), or an end
-    /// is still to be told.
-    pub(super) fn busy_in(&self, st: &mut Core) -> bool {
-        !st.runners.is_empty() || !st.outbox.is_empty() || st.store.any_busy()
-    }
-
-    /// Returns once the queue may have become busy (a job entered it) since the last call.
-    pub async fn woken(&self) {
-        self.wake.notified().await
     }
 
     /// This hub's id: what its `hello` says, and what the in-process runner's `serve` is configured with (a `serve`
@@ -2834,13 +2823,13 @@ impl Queue {
         })
     }
 
-    /// A job enters the queue at NOW, and the queue's tick is woken. With frozen inputs, its trust is theirs (design
+    /// A job enters the queue at NOW, and a pass with a placement is asked for. With frozen inputs, its trust is theirs (design
     /// §6.6: from what the public origin has, and the keys it names), whatever the spec said, and they are kept in
     /// `rq_input`. Only the test door (`hand`) and the tests call it.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn submit_in(&self, b: &saman::Blocking, st: &mut Core, s: Submit, now: u64) {
         self.enter_in(b, st, s, now);
-        self.wake_tick();
+        st.ask_place();
     }
 
     /// [`submit`](Self::submit) without waking the tick: a caller that ticks at once itself (`exec`'s start, so a job
@@ -2884,11 +2873,6 @@ impl Queue {
         st.outbox.extend(out);
         // what the queued job will need is kept on every runner from now on
         Self::send_pins_all(st);
-    }
-
-    /// Wakes the queue's tick: a job may wait.
-    pub fn wake_tick(&self) {
-        self.wake.notify_one();
     }
 }
 

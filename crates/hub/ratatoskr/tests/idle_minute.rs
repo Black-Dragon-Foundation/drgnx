@@ -40,6 +40,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "the kernel sends no notice of an address change here, and a podman machine's control ports have no change event",
     ),
     (
+        "runners:link-write",
+        "peer-may-vanish",
+        "a runner's machine that is switched off or whose cable is pulled sends no notice: the hub's `ping` every 10 s and the missing `pong` are how the link's loss is found",
+    ),
+    (
         "machines:run",
         "deadline",
         "a machine's report expires by time: the sweep that ends expired reports and local slots",

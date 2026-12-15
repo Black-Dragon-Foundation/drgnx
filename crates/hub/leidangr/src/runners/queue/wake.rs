@@ -1,14 +1,29 @@
-//! What wakes the queue's owner (the queue on events, `drgnx/AGENTS.md` "Events, not timers"). A stub: the pass runs at the
-//! end of every batch and the deadline is now.
+//! What wakes the queue's owner (the queue on events, `drgnx/AGENTS.md` "Events, not timers").
+//!
+//! The owner has two kinds of work at the end of a batch. The pass (the clock half of the old tick: graces, the wall
+//! maximum, the health check, the store's deadlines) and the placement (the queued jobs, in order, each placed or told
+//! why it waits). Neither runs on a timer of 2 s any more:
+//!
+//! - A message says what it wants as a [`Wake`]. A link frame says it by its kind ([`LinkWake`]); a frame that may
+//!   change what placement reads (`ready`, `room`) and an ask say it by [`Core::wake_key`], a fingerprint of what
+//!   placement reads, taken before and after the message. Only the owner thread writes [`Core::wake`].
+//! - Time reaches the owner as one deadline: [`Queue::next_due_in`] is the least of the typed [`Deadline`]s of the
+//!   state, and the task `exec:queue-clock` sleeps to it once. The owner publishes it at the end of each batch
+//!   ([`Queue::publish_clock`]).
+//! - What no event can say, the measured use of the jobs that run here, is read by the task `exec:queue-sample` while a
+//!   job runs here, and only then ([`Clock::sampling`]).
+//!
+//! Nothing here is stored: a rebuilt state asks for one pass and gives the same deadline.
 
 use super::*;
+use std::hash::{Hash, Hasher};
 
 /// What a message or a deadline asks of the owner at the end of its batch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Wake {
-    /// The clock half runs.
+    /// The clock half runs: graces, the wall maximum, the health check, the store's deadlines.
     pub(super) pass: bool,
-    /// The placement runs.
+    /// The placement runs: the queued jobs are ordered, each placed or told why it waits.
     pub(super) place: bool,
 }
 
@@ -24,6 +39,11 @@ impl Wake {
         place: true,
     };
 
+    /// Whether anything is asked.
+    pub(super) fn any(self) -> bool {
+        self.pass || self.place
+    }
+
     /// What either asks.
     pub(super) fn or(self, other: Wake) -> Wake {
         Wake {
@@ -33,29 +53,267 @@ impl Wake {
     }
 }
 
+/// What a link event asks, by what it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LinkWake {
+    /// A log position, a clock reading, a test row or a sign of life: no state that a pass reads changes.
+    Never,
+    /// A frame that may or may not change what placement reads: it asks when [`Core::wake_key`] moved.
+    ByKey,
+    /// Any other frame is an event of a job, a runner or a link.
+    Always,
+}
+
+impl LinkWake {
+    /// What link event EV asks. A frame of a kind that is not named here asks for both: a new frame is an event until
+    /// someone says it is not.
+    pub(super) fn of(ev: &LinkEvent) -> LinkWake {
+        match ev {
+            LinkEvent::Logged { .. } | LinkEvent::Clock { .. } => LinkWake::Never,
+            LinkEvent::Frame { frame, .. } => match frame {
+                Frame::Row { .. }
+                | Frame::Tests { .. }
+                | Frame::Active { .. }
+                | Frame::Log { .. }
+                | Frame::Logged { .. }
+                | Frame::Telemetry { .. }
+                | Frame::TelemetryRange { .. }
+                | Frame::TelemetryRanged { .. }
+                | Frame::Ping { .. }
+                | Frame::Pong { .. }
+                | Frame::Unknown => LinkWake::Never,
+                Frame::Ready { .. } | Frame::Room { .. } => LinkWake::ByKey,
+                _ => LinkWake::Always,
+            },
+            LinkEvent::LogGap { .. } | LinkEvent::Lost { .. } | LinkEvent::Bye { .. } => {
+                LinkWake::Always
+            }
+        }
+    }
+}
+
+/// What the owner publishes for the tasks that wait on the clock ([`Queue::clock_rx`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Clock {
+    /// The least time the state waits for (seconds since the epoch); none: it waits for no time.
+    pub due: Option<u64>,
+    /// A job runs here: its use of memory has no event, so it is read on the interval of [`SAMPLE`].
+    pub sampling: bool,
+}
+
+/// How often the use of the jobs that run here is read while one runs: no kernel event says that `memory.current`
+/// changed (a PSI trigger and the cgroup's memory events are the plan's batch 8).
+pub const SAMPLE: Duration = Duration::from_secs(2);
+
+/// What the clock waits for: each time a state of the queue changes by itself. One variant for each source in
+/// [`Queue::deadlines_in`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Deadline {
+    /// A detached attempt's grace ends.
+    Grace,
+    /// A running attempt's silence passes its wall maximum.
+    WallMax,
+    /// An attempt asked for its log gets no word.
+    Ask,
+    /// A job of the store has a time (a deadline, a stop's wait).
+    StoreDue,
+    /// A runner's health check is due.
+    HealthCheck,
+    /// A health check's wait ends.
+    CheckWait,
+    /// The gap between two canaries is over.
+    CanaryGap,
+    /// A runner's gap between starts is over.
+    RunnerGap,
+    /// A drain of a machine passes a bound.
+    Drain,
+    /// The store's retention runs (daily).
+    Retention,
+}
+
+/// The wall maximum is looked at on this grid (seconds): an attempt that is heard from moves its deadline at each frame,
+/// and the deadline moves the owner's published value only when it crosses a step.
+const WALL_GRID_S: u64 = 5;
+
 impl Core {
     /// The end of a batch: the pass that the batch's messages asked for, none when they asked for none.
     pub(super) fn end_batch(&mut self, b: &saman::Blocking, q: &Queue, now: u64) -> Option<Ticked> {
-        Some(self.pass(b, q, now))
+        self.wake.any().then(|| self.pass(b, q, now))
     }
 
-    /// The pass that the messages so far asked for, at NOW.
+    /// The pass that the messages so far asked for, at NOW: the clock half always, the placement when it was asked for
+    /// or when the clock half changed what it reads.
     pub(super) fn pass(&mut self, b: &saman::Blocking, q: &Queue, now: u64) -> Ticked {
-        self.wake = Wake::NONE;
-        let t = q.tick_in(b, self, now);
+        let asked = std::mem::take(&mut self.wake);
+        let t = q.tick_in(b, self, now, asked.place);
         q.graph_in(self, now);
         t
     }
 
-    /// A fingerprint of what placement reads.
+    /// A fingerprint of what placement reads that no message names: the version of the job store (a job's phase
+    /// moved), each runner's state, link, room, slots, images, battery and holds. The same value before and after a
+    /// message says that the message changed none of it. The figures only a view or the ladder reads (the memory a
+    /// `ready` says, the time it was sampled) and a newer room with the same content are not in it.
     pub(super) fn wake_key(&self) -> u64 {
-        0
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.store.version().hash(&mut h);
+        self.on.len().hash(&mut h);
+        self.local_enabled.len().hash(&mut h);
+        self.prefs.len().hash(&mut h);
+        for (name, r) in &self.runners {
+            name.hash(&mut h);
+            format!("{:?}", r.state).hash(&mut h);
+            r.session.id().hash(&mut h);
+            r.hello_link.hash(&mut h);
+            r.next_check.hash(&mut h);
+            r.check.is_some().hash(&mut h);
+            r.gap_until.hash(&mut h);
+            r.upgrade.is_some().hash(&mut h);
+            r.enabled.len().hash(&mut h);
+            r.features.len().hash(&mut h);
+            r.linger.hash(&mut h);
+            match &r.room {
+                Some(room) => format!(
+                    "{:?}",
+                    (room.free_mib, room.stopped, &room.held, &room.waits)
+                )
+                .hash(&mut h),
+                None => 0u8.hash(&mut h),
+            }
+            match &r.ready {
+                Some(rd) => {
+                    rd.slots.hash(&mut h);
+                    rd.images.hash(&mut h);
+                    rd.on_battery.hash(&mut h);
+                }
+                None => 0u8.hash(&mut h),
+            }
+            for held in [&r.probe_held, &r.disk_held, &r.pressure_held, &r.never_held] {
+                held.keys().for_each(|k| k.hash(&mut h));
+                held.len().hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
+    /// A state that placement reads changed: the batch ends with a pass and a placement.
+    pub(super) fn ask_place(&mut self) {
+        self.wake = self.wake.or(Wake::BOTH);
+    }
+
+    /// What an ask changed, as one value: [`Core::wake_key`] and the store's count of writes (an ask that writes a row
+    /// placement reads, a switch or an allow, moves it).
+    pub(super) fn ask_key(&self) -> (u64, u64) {
+        (self.wake_key(), self.store.touched())
+    }
+
+    /// F run over this state as the message ASK_KEY says, then what it changed asks for a pass and a placement.
+    pub(super) fn around(&mut self, f: impl FnOnce(&mut Core)) {
+        let before = self.ask_key();
+        f(self);
+        if self.ask_key() != before {
+            self.wake = self.wake.or(Wake::BOTH);
+        }
     }
 }
 
 impl Queue {
+    /// Every time the state waits for, each with its source. A time that no pass would act on is not here (a check
+    /// due on a runner whose link is down), so a published deadline is never one that the clock would fire for nothing.
+    pub(super) fn deadlines_in(&self, st: &Core, now: u64) -> Vec<(Deadline, u64)> {
+        let mut out = vec![];
+        for (kind, at) in st.attempts.deadlines() {
+            let d = match kind {
+                attempts::Due::Grace => Deadline::Grace,
+                attempts::Due::WallMax => Deadline::WallMax,
+                attempts::Due::Ask => Deadline::Ask,
+            };
+            // the wall maximum moves with each frame of its attempt: on a grid, so the published value moves rarely
+            let at = if d == Deadline::WallMax {
+                at.div_ceil(WALL_GRID_S) * WALL_GRID_S
+            } else {
+                at
+            };
+            out.push((d, at));
+        }
+        out.extend(st.store.next_due().map(|t| (Deadline::StoreDue, t)));
+        for (name, r) in &st.runners {
+            let jobs_off = name == LOCAL && !self.local.jobs_on();
+            let up = matches!(
+                r.state,
+                RunnerState::Ready
+                    | RunnerState::Benched(_)
+                    | RunnerState::Unproven { .. }
+                    | RunnerState::Unanswered { .. }
+            );
+            match &r.check {
+                None if up && !jobs_off && r.next_check != 0 && r.next_check != u64::MAX => {
+                    out.push((Deadline::HealthCheck, r.next_check));
+                }
+                Some(c) => {
+                    out.push((Deadline::CheckWait, c.started + health::CHECK_WAIT_S));
+                    let on_battery = r.ready.as_ref().map(|n| n.on_battery);
+                    if !jobs_off && c.may_offer(on_battery, u64::MAX) {
+                        out.push((Deadline::CanaryGap, c.last_offer + 2));
+                    }
+                }
+                None => {}
+            }
+            if r.gap_until > now {
+                out.push((Deadline::RunnerGap, r.gap_until));
+            }
+        }
+        for began in st.drain_since.values() {
+            out.push((Deadline::Drain, began + forseti::drain::DRAIN_EVICT_P5_S));
+            out.push((Deadline::Drain, began + forseti::drain::DRAIN_ABANDON_S));
+        }
+        out.extend(
+            st.drain_off
+                .values()
+                .filter(|until| **until > now)
+                .map(|until| (Deadline::Drain, *until)),
+        );
+        out.push((Deadline::Retention, st.store_pruned + 24 * 3600));
+        out
+    }
+
     /// The least time the state waits for, none when it waits for none.
-    pub(super) fn next_due_in(&self, _st: &Core, now: u64) -> Option<u64> {
-        Some(now)
+    pub(super) fn next_due_in(&self, st: &Core, now: u64) -> Option<u64> {
+        self.deadlines_in(st, now)
+            .into_iter()
+            .map(|(_, at)| at)
+            .min()
+    }
+
+    /// What the owner tells the tasks that wait on the clock, at the end of a batch: the deadline, and whether a job
+    /// runs here. The value moves only when it differs.
+    pub(super) fn publish_clock(&self, st: &Core, now: u64) {
+        let c = Clock {
+            due: self.next_due_in(st, now),
+            sampling: st.store.any_here(),
+        };
+        self.clock.send_if_modified(|cur| {
+            if *cur == c {
+                false
+            } else {
+                *cur = c;
+                true
+            }
+        });
+    }
+
+    /// The published clock, for a task that waits on it.
+    pub fn clock_rx(&self) -> tokio::sync::watch::Receiver<Clock> {
+        self.clock.subscribe()
+    }
+
+    /// The clock reached the published deadline: one `Due` for the owner.
+    pub fn due_soon(&self) {
+        self.mail.tell(Msg::Due);
+    }
+
+    /// A reading of the use of the jobs that run here is due: one `Sample` for the owner.
+    pub fn sample_soon(&self) {
+        self.mail.tell(Msg::Sample);
     }
 }

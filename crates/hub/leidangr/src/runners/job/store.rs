@@ -785,6 +785,14 @@ impl Store {
             .collect()
     }
 
+    /// Whether a job runs here now (starting, running or stopping on this machine): what its use of memory needs a reading
+    /// for.
+    pub fn any_here(&self) -> bool {
+        self.jobs
+            .values()
+            .any(|e| e.job.phase.ended().is_none() && e.job.phase.here())
+    }
+
     /// Whether a live job (a canary left out) is anywhere but running here.
     pub fn any_busy(&self) -> bool {
         self.jobs.values().any(|e| {

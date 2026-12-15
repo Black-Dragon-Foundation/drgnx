@@ -120,11 +120,7 @@ impl Queue {
     }
 
     pub fn submit_on_owner(&self, s: Submit, now: u64) {
-        self.hand(move |b, q, st| {
-            q.submit_in(b, st, s, now);
-            // as the owner's `Submit` arm asks
-            st.wake = st.wake.or(super::wake::Wake::BOTH);
-        })
+        self.hand(move |b, q, st| q.submit_in(b, st, s, now))
     }
 
     pub fn set_disk_policy_on_owner(&self, f: super::disk::PolicyFn) {

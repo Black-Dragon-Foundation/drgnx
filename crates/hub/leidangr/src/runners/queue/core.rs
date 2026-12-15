@@ -1,6 +1,7 @@
 //! The queue state: one [`Core`], everything the queue keeps beside the job store. [`Core::handle`] takes the messages
 //! that change it; the queue's owner thread holds it and no other thread does ([`super::owner`]).
 
+use super::wake::{LinkWake, Wake};
 use super::*;
 
 /// A submit's reply: its own start, or why the job may not enter.
@@ -14,6 +15,9 @@ pub(super) enum Msg {
     Tick,
     /// The clock reached the deadline the owner published ([`Queue::next_due_in`]): the pass, and the placement.
     Due,
+    /// The use of the jobs that run here is read (the interval of [`super::wake::SAMPLE`], while one runs): the machine's
+    /// ladder acts on it ([`Queue::sample_in`]).
+    Sample,
     /// A runner's link event ([`Queue::link_in`]).
     Link(Box<LinkEvent>),
     /// A job enters the queue; the reply is its own start (its slot) when the batch's tick placed it here, none when it
@@ -158,7 +162,9 @@ pub(crate) struct Core {
     pub(super) answer_held: bool,
     /// What the messages of this batch asked of the owner at its end ([`super::wake`]). Its one writer is the owner's
     /// thread; a pass clears it. A new or rebuilt state asks for one pass.
-    pub(super) wake: super::wake::Wake,
+    pub(super) wake: Wake,
+    /// The last placement stopped because the job store's writer was behind: its next ack places again.
+    pub(super) behind_hold: bool,
 }
 
 impl Core {
@@ -166,11 +172,28 @@ impl Core {
     /// for the job layer.
     pub(super) fn handle(&mut self, b: &saman::Blocking, q: &Queue, msg: Msg, now: u64) -> Effects {
         match msg {
-            Msg::Tick | Msg::Due => self.pass(b, q, now),
-            Msg::Link(ev) => Effects {
-                outcomes: q.link_in(b, self, *ev, now),
-                ..Effects::default()
-            },
+            // a pass and a placement were asked for: a job ended, the job layer, the clock, a test
+            Msg::Tick | Msg::Due => {
+                self.wake = self.wake.or(Wake::BOTH);
+                self.pass(b, q, now)
+            }
+            // what the local jobs use, read on the interval of the sample: the ladder acts on it
+            Msg::Sample => q.sample_in(b, self, now),
+            Msg::Link(ev) => {
+                let kind = LinkWake::of(&ev);
+                let before = (kind == LinkWake::ByKey).then(|| self.wake_key());
+                let outcomes = q.link_in(b, self, *ev, now);
+                self.wake = self.wake.or(match kind {
+                    LinkWake::Never => Wake::NONE,
+                    LinkWake::Always => Wake::BOTH,
+                    LinkWake::ByKey if before == Some(self.wake_key()) => Wake::NONE,
+                    LinkWake::ByKey => Wake::BOTH,
+                });
+                Effects {
+                    outcomes,
+                    ..Effects::default()
+                }
+            }
             // the owner thread takes these itself
             Msg::Submit { .. }
             | Msg::Ask(_)
@@ -249,7 +272,8 @@ impl Core {
             routes: Default::default(),
             restored: false,
             answer_held: false,
-            wake: super::wake::Wake::BOTH,
+            wake: Wake::BOTH,
+            behind_hold: false,
         }
     }
 
@@ -293,11 +317,11 @@ impl Core {
     /// at every look: a job holds its room until the transition that sees its process exit.
     pub(super) fn local_running(&self, eff: &HashMap<JobId, Priority>) -> Vec<RunningJob> {
         self.store
-            .live()
+            .live_arcs()
             .into_iter()
             .filter(|j| j.phase.here())
             .filter_map(|j| {
-                let room = j.room?;
+                let room = j.room.as_ref()?;
                 let lifted = eff.get(&JobId(j.id.clone())).copied();
                 let mut rj = place::running(
                     &j.id,
@@ -315,7 +339,12 @@ impl Core {
 
     /// [`Core::local_running`] outside a tick: each job lifted as the store's jobs lift it now.
     pub(super) fn local_running_now(&self) -> Vec<RunningJob> {
-        let all: Vec<Job> = self.store.live().iter().map(Queue::forseti_job).collect();
+        let all: Vec<Job> = self
+            .store
+            .live_arcs()
+            .iter()
+            .map(|j| Queue::forseti_job(j))
+            .collect();
         self.local_running(&forseti::effective_priorities(
             &all,
             &[],
@@ -346,7 +375,7 @@ impl Core {
     /// The start of a tick: the entry of a key that no live job uses goes (a job id submitted again may carry other
     /// inputs, and a job past its end needs none), and a live job's inputs that are not here yet are read, once.
     pub(super) fn sync_inputs(&mut self) {
-        let live = self.store.live_all();
+        let live = self.store.live_all_arcs();
         let used: BTreeSet<&String> = live.iter().filter_map(|j| j.input.as_ref()).collect();
         self.inputs.retain(|k, _| used.contains(k));
         for j in &live {
@@ -391,7 +420,7 @@ impl Core {
     /// How many jobs are on runner NAME (offered, running, detached or stopping there).
     pub(super) fn on_runner(&self, name: &str) -> usize {
         self.store
-            .live()
+            .live_arcs()
             .iter()
             .filter(|j| j.phase.runner() == Some(name))
             .count()
@@ -485,7 +514,7 @@ impl Core {
     /// The store's jobs in flight that carry a stage's identity: what a job of that identity joins.
     pub(super) fn in_flight(&self) -> Vec<super::checks::InFlight> {
         self.store
-            .live()
+            .live_arcs()
             .into_iter()
             .filter_map(|j| {
                 let p = j.place.pack.as_ref()?;
@@ -522,7 +551,7 @@ impl Core {
             return None;
         }
         self.store
-            .live()
+            .live_arcs()
             .into_iter()
             .filter(|j| !j.phase.queued() && j.id != id)
             .find_map(|j| {

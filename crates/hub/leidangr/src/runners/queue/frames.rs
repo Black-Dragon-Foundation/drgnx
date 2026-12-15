@@ -1189,7 +1189,7 @@ impl Queue {
     pub(super) fn disk_pins(st: &mut Core, runner: &str) -> forseti::disk::Pins {
         let mut running = BTreeSet::new();
         let mut needed = BTreeSet::new();
-        for j in st.store.live() {
+        for j in st.store.live_arcs() {
             let id = &j.id;
             let sid = j
                 .input
@@ -2264,10 +2264,10 @@ impl Queue {
     ) {
         let on: Vec<String> = st
             .store
-            .live()
+            .live_arcs()
             .into_iter()
             .filter(|j| j.phase.runner() == Some(runner))
-            .map(|j| j.id)
+            .map(|j| j.id.clone())
             .collect();
         for id in on {
             self.sync_phase(b, st, &id, now, out);

@@ -10,6 +10,7 @@
 //! argument. There is no lock on it. The thread holds the queue itself, so no last handle ever drops on this thread: the
 //! queue ends only through [`Queue::stop`], which joins the thread and with it the job store's writer.
 
+use super::wake::Wake;
 use super::*;
 use saman::owner::{Batch, Hold, Inbox, Phase};
 use std::collections::HashSet;
@@ -274,9 +275,7 @@ fn run(
     // one `now` for the whole batch
     let now = crate::clock::wall_secs() as u64;
     let mut fx = Ticked::default();
-    let mut tick = false;
     let mut stop = false;
-    let mut woken = false;
     let mut waiting: Vec<(String, core::SubmitReply)> = vec![];
     let mut restores = vec![];
     // what this batch spent on each kind of message, for the warning of a slow batch
@@ -288,13 +287,20 @@ fn run(
         match m {
             Msg::Tick => {
                 q.tick_pending.store(false, Ordering::SeqCst);
-                tick = true;
+                core.wake = core.wake.or(Wake::BOTH);
             }
-            Msg::Due => tick = true,
+            // the clock reached the deadline that was published: the pass and a placement
+            Msg::Due => core.wake = core.wake.or(Wake::BOTH),
+            // the use of the local jobs is read; what the ladder decides is carried out with this batch
+            Msg::Sample => {
+                let mut got = q.sample_in(b, core, now);
+                fx.starts.append(&mut got.starts);
+                fx.outcomes.append(&mut got.outcomes);
+                fx.evict.append(&mut got.evict);
+            }
             Msg::Link(ev) => {
                 #[cfg(test)]
                 q.watch.linked();
-                tick |= needs_tick(&ev);
                 let lost = LinkEvent::ends_link(&ev);
                 let mut got = core.handle(b, q, Msg::Link(ev), now);
                 fx.outcomes.append(&mut got.outcomes);
@@ -314,15 +320,15 @@ fn run(
                         panic!("a test panic after a submit entered the store");
                     }
                     waiting.push((id, reply));
-                    tick = true;
-                    woken = true;
+                    core.wake = core.wake.or(Wake::BOTH);
                 }
             },
-            Msg::Ask(f) | Msg::Setup(f) => f(b, q, core),
+            // an ask that changed what placement reads asks for a pass; one that only read does not
+            Msg::Ask(f) | Msg::Setup(f) => core.around(|core| f(b, q, core)),
             Msg::FileDone { what, then } => {
                 tracing::trace!("runners: file work done: {what}");
                 // the second transition is the owner's: its outcomes go out with this batch, after its ack
-                fx.outcomes.append(&mut then(b, q, core));
+                core.around(|core| fx.outcomes.append(&mut then(b, q, core)));
             }
             Msg::Told(checks) => {
                 for c in checks {
@@ -340,7 +346,7 @@ fn run(
                 fx.outcomes
                     .append(&mut q.restart_in(b, core, &|id| alive.contains(id), now));
                 restores.push(reply);
-                tick = true;
+                core.wake = core.wake.or(Wake::BOTH);
             }
             Msg::Acked => {
                 // cleared before the reading: an ack that comes after it sends another message
@@ -353,6 +359,10 @@ fn run(
                     );
                     core.gate.drop_all();
                     return false;
+                }
+                // the writer caught up: what its lag held back is placed
+                if core.behind_hold && !core.store.behind().holds_starts() {
+                    core.wake = core.wake.or(Wake::BOTH);
                 }
             }
             Msg::Stop => {
@@ -368,7 +378,7 @@ fn run(
     // the owner ends: no tick. A submit that entered the store is answered "it waits", as the store holds it (a restart
     // takes it up): `Cancelled` would tell its asker the job does not exist
     if stop {
-        tick = false;
+        core.wake = Wake::NONE;
         for (_, reply) in waiting.drain(..) {
             // the store holds it as far as the owner decided: the answer waits for the ack like any other
             core.gate.push(Box::new(move |_, _, _| {
@@ -376,7 +386,7 @@ fn run(
             }));
         }
     }
-    if tick {
+    if core.wake.any() {
         report.set_phase(Phase::Tick);
         q.kinds.begin("tick");
         let began_tick = crate::clock::real_now();
@@ -425,9 +435,6 @@ fn run(
                 }
                 Err(_) => {}
             }));
-    }
-    if woken {
-        q.wake_tick();
     }
     if !(fx.starts.is_empty() && fx.outcomes.is_empty() && fx.evict.is_empty() && ends.is_empty())
         || !holds.is_empty()
@@ -478,6 +485,8 @@ fn run(
         }
     }
     q.writer_look(core);
+    // what the clock waits for, and whether a job here needs its use read: told to the tasks that wait on it
+    q.publish_clock(core, now);
     let took = began.elapsed();
     report.batch_took(u64::try_from(took.as_millis()).unwrap_or(u64::MAX));
     if took > Duration::from_millis(100) {
@@ -494,6 +503,7 @@ fn kind_of(m: &Msg) -> String {
     match m {
         Msg::Tick => "tick".into(),
         Msg::Due => "due".into(),
+        Msg::Sample => "sample".into(),
         Msg::Link(ev) => match &**ev {
             LinkEvent::Frame { frame, .. } => match frame {
                 Frame::Key(_) => "key".into(),

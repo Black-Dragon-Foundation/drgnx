@@ -28,7 +28,7 @@ impl Queue {
     /// The jobs the store holds frozen on this machine.
     pub(super) fn frozen_here(st: &Core) -> std::collections::BTreeSet<String> {
         st.store
-            .live()
+            .live_arcs()
             .into_iter()
             .filter(|j| {
                 matches!(
@@ -39,7 +39,7 @@ impl Queue {
                     }
                 )
             })
-            .map(|j| j.id)
+            .map(|j| j.id.clone())
             .collect()
     }
 
@@ -80,7 +80,7 @@ impl Queue {
         };
         let frozen: Vec<(String, u64)> = st
             .store
-            .live()
+            .live_arcs()
             .into_iter()
             .filter_map(|j| match &j.phase {
                 Phase::Frozen {
@@ -120,7 +120,7 @@ impl Queue {
     ) {
         let frozen: Vec<(String, String, u64, u64)> = st
             .store
-            .live()
+            .live_arcs()
             .into_iter()
             .filter_map(|j| match &j.phase {
                 Phase::Frozen {
@@ -179,7 +179,7 @@ impl Queue {
         // the job store's `Frozen` phase is the one truth of what is frozen where
         let frozen: Vec<(String, String)> = st
             .store
-            .live()
+            .live_arcs()
             .into_iter()
             .filter_map(|j| match &j.phase {
                 Phase::Frozen {
@@ -230,7 +230,7 @@ impl Queue {
                 },
             );
             self.apply(b, st, effects, now, out);
-            self.wake_tick();
+            st.ask_place();
         }
     }
 }
