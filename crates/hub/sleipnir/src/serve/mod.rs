@@ -614,6 +614,9 @@ pub struct Serve<W: Write + 'static> {
     /// Of those, the attempts whose unit may have ended: the pass asks the platform whether it is up, and an attempt whose
     /// unit is gone with no result gets one (`infra: killed`).
     unit_dirty: BTreeSet<calls::AttemptKey>,
+    /// The ends whose rows wait for the link's writer ([`pump`]): each goes on when the queue is under its mark, and the
+    /// writer's [`Event::Drained`] is the word (the tick that follows it runs [`Serve::ending_step`]).
+    ending: BTreeMap<calls::AttemptKey, pump::Ending>,
     /// An attempt whose last pass left a test frame waiting for its one-a-second spacing, and when that pass ended: it is
     /// taken again then (no event can say that a second has passed).
     retest: BTreeMap<calls::AttemptKey, stund::Deadline>,
@@ -759,6 +762,7 @@ impl<W: Write + 'static> Serve<W> {
             ready_due: false,
             dirty: BTreeSet::new(),
             unit_dirty: BTreeSet::new(),
+            ending: BTreeMap::new(),
             retest: BTreeMap::new(),
             cleaning: false,
             clean_again: false,
@@ -1093,7 +1097,14 @@ impl<W: Write + 'static> Serve<W> {
 
     /// The hello's probe H: the running attempts taken on, then `hello-ok`, `ready`, the inventory and the whole disk.
     fn helloed(&mut self, b: &saman::Blocking, h: Hello) -> Next {
-        let attempts = h.found.iter().map(attempts::Found::info).collect();
+        // a record closed with the hub (it took the result, or no hub wants it) is the runner's own to clean: the hub forgot
+        // the job and has nothing to say of it (proof run ipf7: 25 old folders listed, each logged and ignored)
+        let attempts = h
+            .found
+            .iter()
+            .filter(|f| !f.settled_with_hub())
+            .map(attempts::Found::info)
+            .collect();
         self.take_running(h.found);
         let ok = Frame::HelloOk {
             version: PROTO_VERSION,
@@ -2288,6 +2299,9 @@ impl<W: Write + 'static> Serve<W> {
             }
         }
         self.watch_sync();
+        if self.ending_step(b) == Next::Stop {
+            return Next::Stop;
+        }
         // the logs and ends ([`pump`]): an end sets off a cleanup, a disk event and a `ready`. CHECK_UNITS (the 2 s look)
         // counts only where no watch can say a unit ended: a watched unit's `cgroup.events` is that word.
         if self.pump(b, check_units) == Next::Stop {

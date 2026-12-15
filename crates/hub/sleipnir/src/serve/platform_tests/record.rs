@@ -191,6 +191,48 @@ fn a_cancelled_attempt_is_kept_for_the_hub_and_closed_by_its_done() {
     .unwrap();
 }
 
+/// [D] (proof run ipf7, 2026-12-15T19:49:38Z: after a redial the hub logged "a listed attempt ... which the hub never gave
+/// it: ignored" for 25 old folders) The hello's inventory lists what the hub may still want: an attempt whose result the
+/// hub has not taken is listed (kept), and one the hub took (`done`, the record closed) is not: its folder waits for its
+/// cleanup and says nothing to a hub that forgot the job.
+#[test]
+fn the_hello_lists_no_attempt_whose_record_is_closed() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _, up) = running_j1(b, d.path());
+        s.handle(b, Frame::Cancel { r: jr() });
+        saman::lock(&up).clear();
+        assert!(s.pump(b, true) == Next::Go);
+        let listed = |b: &saman::Blocking, up: &Up| {
+            let (mut s2, out2, _, _) = again(b, d.path(), up.clone());
+            hello(b, &mut s2);
+            out2.take()
+                .into_iter()
+                .find_map(|f| match f {
+                    Frame::HelloOk { attempts, .. } => Some(attempts),
+                    _ => None,
+                })
+                .expect("a hello-ok")
+        };
+        assert!(
+            listed(b, &up).iter().any(|a| a.r == jr()),
+            "the kept attempt is listed: the hub may still want its result"
+        );
+        s.handle(b, Frame::Done { r: jr() });
+        assert_eq!(
+            on_disk(b, d.path()),
+            Phase::Closed {
+                why: Release::Collected
+            }
+        );
+        assert!(
+            listed(b, &up).iter().all(|a| a.r != jr()),
+            "a closed attempt is not listed"
+        );
+    })
+    .unwrap();
+}
+
 /// [D] A cancel of an attempt that never launched ends it at once: it is collecting with no launch, then its result
 /// (cancelled) is kept for the hub.
 #[test]
