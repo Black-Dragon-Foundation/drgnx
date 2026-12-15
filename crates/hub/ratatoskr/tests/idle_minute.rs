@@ -176,7 +176,15 @@ fn files(
 #[test]
 fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
     saman::entry(|b| {
-        let root = Root::new(b);
+        let mut root = Root::new(b);
+        // This machine runs a local runner only where the hub finds a built runner bundle: `DRGNX_RUNNER_BUNDLES`, else
+        // `bundle/` beside the hub's own build folder, which a build machine may or may not have. With a runner the queue
+        // is busy for good (its 2 s tick, and its health check's frames on the link), so the minute's wakes would differ
+        // from one machine to the next. The test names no bundle: the hub has no runner, whatever the build folder holds.
+        // The idle minute WITH a runner is the runners repair plan's (batches 5 and 6: the queue and the runner on
+        // events); its wakes join `DEBT` there, and this test then starts the hub with a built bundle.
+        let no_bundles = root.dir.path().join("no-bundles").display().to_string();
+        root.extra.push(("DRGNX_RUNNER_BUNDLES".into(), no_bundles));
         let socket = root.socket(b);
         // the sequencer (it means the test clock too): `__test_barrier` is the hub's own word that its start-up work
         // (the history store, the first mirror render) is done and every task is parked, so what the minute writes is
