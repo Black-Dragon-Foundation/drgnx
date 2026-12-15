@@ -552,7 +552,7 @@ impl Queue {
         match forseti::place::filter(
             &job,
             c,
-            moved.place.send.forseti(self.local.jobs_on()),
+            moved.place.send.forseti(self.local_takes_jobs(st)),
             moved.place.machines_cell,
             ahead,
         ) {

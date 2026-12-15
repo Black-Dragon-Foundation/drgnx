@@ -166,13 +166,15 @@ impl SendMode {
         }
     }
 
-    /// The mode placement reads. `heavy` keeps a light job on this machine only while this machine takes jobs: with
-    /// its jobs switched off (`runner switch --jobs off`) every job goes to a runner (docs/guide/jobs.md), so `heavy`
-    /// then sends all. `none` stays `none`: the project's own word that nothing leaves, and the job waits for the switch.
-    fn forseti(self, local_jobs_on: bool) -> forseti::place::Send {
+    /// The mode placement reads. `heavy` keeps a light job on this machine only while this machine can take jobs now
+    /// (LOCAL_TAKES, [`Queue::local_takes_jobs`]): with its jobs switched off (`runner switch --jobs off`), its runner
+    /// benched or not ready, or the machine on battery with `--battery-ok off`, every job goes to a runner
+    /// (docs/guide/jobs.md), so `heavy` then sends all. `none` stays `none`: the project's own word that nothing
+    /// leaves, and the job waits for this machine.
+    fn forseti(self, local_takes: bool) -> forseti::place::Send {
         match self {
             SendMode::All => forseti::place::Send::All,
-            SendMode::Heavy if !local_jobs_on => forseti::place::Send::All,
+            SendMode::Heavy if !local_takes => forseti::place::Send::All,
             SendMode::Heavy => forseti::place::Send::Heavy,
             SendMode::None => forseti::place::Send::None,
         }

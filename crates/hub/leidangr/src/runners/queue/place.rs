@@ -437,12 +437,13 @@ impl Queue {
         // a runner in its gap between starts still holds the head's reservation: the gap is seconds
         let (cands, _) = self.candidates(st, head, &q, None);
         let (mut machines, mut ends) = (vec![], HashMap::new());
+        let local_takes = self.local_takes_jobs(st);
         // only whether it passes: the commits ahead change a refusal's words, never the verdict
         for c in cands.iter().filter(|c| {
             forseti::filter(
                 head,
                 c,
-                q.place.send.forseti(self.local.jobs_on()),
+                q.place.send.forseti(local_takes),
                 q.place.machines_cell,
                 0,
             )
@@ -768,6 +769,21 @@ impl Queue {
         })
     }
 
+    /// Whether this machine can take a job now: its jobs are on, its own runner (if it has one) is `Ready`, and it is
+    /// not on battery unless the user allowed that (`runner switch --battery-ok on`). Send mode `heavy` keeps a light
+    /// job here only while this holds ([`SendMode::forseti`]); the same facts are read at every try, never kept.
+    pub(super) fn local_takes_jobs(&self, st: &Core) -> bool {
+        if !self.local.jobs_on() {
+            return false;
+        }
+        let Some(r) = st.runners.get(LOCAL) else {
+            return true;
+        };
+        let (battery_ok, _, _) = self.local.switches();
+        matches!(r.state, RunnerState::Ready)
+            && (battery_ok || !r.ready.as_ref().is_some_and(|n| n.on_battery))
+    }
+
     /// Why this machine may not take JOB, with how that ends: this machine's jobs switched off
     /// ([`Self::jobs_off_here`]), a container job without podman here
     /// ([`Self::no_podman_here`]), or an image build it can't make (it needs podman here and, built from the tree,
@@ -805,7 +821,8 @@ impl Queue {
 
     /// Every machine, this one first, with why it doesn't take JOB (QJOB in the store) now and how that ends: what kept
     /// it off before placement (OFF), else its placement filter, else what the pick met there (SEEN: admission or the
-    /// head's reservation here, a runner's room, a drain), else the pick's own reason (PICKED). A runner that can't be
+    /// head's reservation here, a runner's room, a drain), else the pick's own reason (PICKED, with whether this machine
+    /// could take jobs when it picked). A runner that can't be
     /// heard is away for now, with when it was last heard from. With no runner at all, one that may leave names the
     /// command that adds one.
     fn refusals(
@@ -815,11 +832,10 @@ impl Queue {
         cands: &[Candidate],
         off: &[Refusal],
         seen: &BTreeMap<String, WaitReason>,
-        picked: &WaitReason,
+        (picked, local_takes): (&WaitReason, bool),
     ) -> Vec<Refusal> {
-        // the send mode the pick read: this machine's switch is `off`'s `JobsOff` row (`Self::jobs_off_here`)
-        let jobs_on = !off.iter().any(|r| r.reason == WaitReason::JobsOff);
-        let send = q.place.send.forseti(jobs_on);
+        // the send mode the pick read (LOCAL_TAKES: [`Self::local_takes_jobs`])
+        let send = q.place.send.forseti(local_takes);
         let ahead = st
             .frozen(q)
             .as_deref()
@@ -949,10 +965,11 @@ impl Queue {
         let place = q.place.clone();
         let all = cands.clone();
         let send = q.place.send;
+        let local_takes = self.local_takes_jobs(st);
         let inputs = st.frozen(&q);
         let ctx = PlaceCtx {
             eff,
-            send: send.forseti(self.local.jobs_on()),
+            send: send.forseti(local_takes),
             machines_cell_allows: q.place.machines_cell,
             gates_allowed: false,
             cloud_after_s: CLOUD_AFTER_S,
@@ -1102,7 +1119,7 @@ impl Queue {
                 self.offer(b, st, to, now, &mut t.outcomes)
             }
             Placed::Wait(r) => {
-                let each = Self::refusals(st, job, &q, &all, &off, &seen, &r);
+                let each = Self::refusals(st, job, &q, &all, &off, &seen, (&r, local_takes));
                 let fx = st.apply(&id, jb::Event::Waits(Why::Machines(each)), now);
                 self.carry(b, st, fx, None, now, &mut t.outcomes);
             }

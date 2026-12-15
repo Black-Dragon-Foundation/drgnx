@@ -157,8 +157,13 @@ Only your own connection changes them (an agent's session may not set one). The 
 laptop-only mode, and every try reads the current switches, so a change reaches jobs already waiting.
 
 With `--jobs off` every job goes to a runner, and no build or copy of an artifact is made here. That includes a light
-job of a project whose send mode is `heavy` (the default), which stays on this machine only while its jobs are on; the
-send mode `none` still keeps every job here, so a job of such a project waits for the switch. A job that you fixed to
+job of a project whose send mode is `heavy` (the default), which stays on this machine only while this machine can take
+jobs. It can not when its jobs are off, when its own runner is benched or not ready, and when it is on battery with
+`--battery-ok off` (a battery is a normal state, never a fault: a health check that finds the machine on battery waits
+for the mains and benches nothing, and every bench is logged as a warning with its reason): in each of these states a light job goes to a runner, as with `--jobs off`. When no machine can take
+a job in the states it has now (for example `local` is benched and the only runner is away), the job waits and says why
+for each machine (`local: its runner is benched`, `desktop: away since 14:02Z`), and `jobs check --wait` prints that at
+once. The send mode `none` still keeps every job here, so a job of such a project waits for this machine. A job that you fixed to
 this machine (`jobs run --machine local`, a pack pinned here) waits and never starts: `jobs why J` says `local: this
 machine's jobs are switched off (`ratatoskr runner switch --jobs on`)`, and the job starts at the next try after you
 switch jobs on. `ratatoskr jobs` shows the machine as `jobs off`, and `status` and `doctor` list a `jobs-off` part.
