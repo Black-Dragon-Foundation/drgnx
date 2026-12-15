@@ -242,7 +242,12 @@ pub struct Snapshot<P> {
 #[derive(Clone, Debug)]
 pub enum Access<P> {
     /// A pool answers.
-    Use { pool: P, version: u64 },
+    Use {
+        pool: P,
+        /// The device set the pool runs on: another set is another pool.
+        devices: String,
+        version: u64,
+    },
     /// A resolve runs and no pool serves meanwhile.
     Starting { version: u64 },
     /// It waits, and why.
@@ -305,7 +310,14 @@ impl<P> Access<P> {
     /// What a project's sources depend on, typed: the kind and the cause, never the words or the version, so equal
     /// accesses give an equal text and another kind or cause gives another.
     pub fn sig(&self) -> String {
-        String::new()
+        match self {
+            Access::Use { devices, .. } => format!("use:{devices}"),
+            Access::Starting { .. } => "starting".into(),
+            Access::Wait { why, .. } => format!("wait:{:?}", why.cause),
+            Access::Refused { why, .. } => format!("refused:{:?}", why.cause),
+            Access::Off { why, .. } => format!("off:{why:?}"),
+            Access::Stopped { .. } => "stopped".into(),
+        }
     }
 
     /// The snapshot this access was made from.
@@ -326,15 +338,13 @@ impl<P: Pool> Snapshot<P> {
     pub fn access(&self, _purpose: Purpose) -> Access<P> {
         let version = self.version;
         match &self.state {
-            EngineState::Ready { pool, .. } => Access::Use {
-                pool: pool.clone(),
-                version,
-            },
-            EngineState::Resolving {
-                serving: Some((_, pool)),
+            EngineState::Ready { pool, devices }
+            | EngineState::Resolving {
+                serving: Some((devices, pool)),
                 ..
             } => Access::Use {
                 pool: pool.clone(),
+                devices: devices.clone(),
                 version,
             },
             EngineState::Resolving { serving: None, .. } => Access::Starting { version },

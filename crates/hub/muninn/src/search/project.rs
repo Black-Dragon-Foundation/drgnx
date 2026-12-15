@@ -416,8 +416,11 @@ struct Inner {
     sources: Mutex<Vec<Arc<dyn Source>>>,
     /// `search.battery-engine`: the local sources run on battery.
     battery_engine: std::sync::atomic::AtomicBool,
-    /// Why the local engine waits, when the `embed` chain names it and it is not a source now.
-    engine_wait: Mutex<Option<String>>,
+    /// The engine owner's snapshots (none until [`Project::set_engine_view`]): when the `embed` chain names the engine and
+    /// it is no source, tier 2's state reads why from here at each derivation, so nothing about the engine is copied.
+    engine_view: Mutex<Option<super::engine_owner::EngineView>>,
+    /// The `embed` chain names the local engine (written with the sources by [`Project::set_sources`]).
+    names_engine: std::sync::atomic::AtomicBool,
     /// Open files, edited files (newest first) and the git recency of the paths, for the order of work (MP-14).
     open_paths: Mutex<Vec<String>>,
     recent_paths: Mutex<Vec<String>>,
@@ -632,7 +635,8 @@ impl Project {
                         .collect(),
                 ),
                 battery_engine: false.into(),
-                engine_wait: Mutex::new(None),
+                engine_view: Mutex::new(None),
+                names_engine: false.into(),
                 open_paths: Mutex::new(Vec::new()),
                 recent_paths: Mutex::new(Vec::new()),
                 recency: Mutex::new(None),
@@ -1023,11 +1027,14 @@ impl Project {
     /// NAMES_ENGINE says the `embed` chain names the local engine: when it is no source, `state` says why (from the
     /// engine's view, [`Project::set_engine_view`]) if no other source can fill vectors. The next pass builds its chains
     /// from SOURCES (a fingerprint's chain keeps its backoff); a pass in flight finishes with the sources it took.
-    pub fn set_sources(&self, sources: Vec<Arc<dyn Source>>, _names_engine: bool) {
+    pub fn set_sources(&self, sources: Vec<Arc<dyn Source>>, names_engine: bool) {
         {
+            // the one writer of both, under the sources' lock: a reader never sees the one without the other
             let mut s = saman::lock(&self.inner.sources);
             *s = sources;
-            *saman::lock(&self.inner.engine_wait) = None;
+            self.inner
+                .names_engine
+                .store(names_engine, std::sync::atomic::Ordering::SeqCst);
         }
         self.inner.restate();
         self.inner.wake.notify_one();
@@ -1035,7 +1042,19 @@ impl Project {
 
     /// The engine's owner's snapshots: tier 2's state follows them (the engine's reason is read from the view when the
     /// state is derived, never stored here).
-    pub fn set_engine_view(&self, _view: super::engine_owner::EngineView) {}
+    pub fn set_engine_view(&self, view: super::engine_owner::EngineView) {
+        let mut changes = view.clone();
+        *saman::lock(&self.inner.engine_view) = Some(view);
+        self.inner.restate();
+        let inner = self.inner.clone();
+        // each snapshot of the owner is an event of this project's state: no timer, no poll
+        self.own_task(clock::spawn("search:engine-view", async move {
+            while changes.changed().await.is_ok() {
+                inner.restate();
+                inner.wake.notify_one();
+            }
+        }));
+    }
 
     /// The project's index is the owner of `hrafn/<project id>` on BUS: each snapshot it publishes from now on is one
     /// change there (data-flow design §3).
@@ -2461,7 +2480,18 @@ impl Inner {
             return Tier2::Waiting(Wait::User);
         }
         let pass = saman::lock(&self.pass).clone();
-        let engine = || saman::lock(&self.engine_wait).clone();
+        // why the engine is no source, read now from the owner's snapshot (none when the chain does not name it)
+        let engine = || {
+            if !self.names_engine.load(std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
+            let view = saman::lock(&self.engine_view);
+            let access = view
+                .as_ref()?
+                .borrow()
+                .access(super::engine_owner::Purpose::Bulk);
+            access.reason().map(|why| why.text())
+        };
         match pass {
             _ if self.sources().is_empty() => Tier2::Waiting(Wait::NoSource(engine())),
             Tier2::Waiting(Wait::NoSource(_)) => Tier2::Waiting(Wait::NoSource(engine())),

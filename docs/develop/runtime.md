@@ -2116,9 +2116,11 @@ hub's clock) without one, and started again, once, when it dies inside a request
      the next batch, and tier 2 wakes when one is due. While every source is down and none is due,
      `SourceChain::step` reads no store rows.
   A `Guarded` wrapper refuses `embed` for a source that may not be sent text, so a lookup-only source never sees one
-  whatever the chain does. `Project::set_sources(sources, wait)` is tier 2's sources from then on (the
-  models' embedders, the engine, the remotes) and why the engine is not among them (the words of the `Access` of
-  the open that made them, not a field the hub keeps), written together and one
+  whatever the chain does. `Project::set_sources(sources, names_engine)` is tier 2's sources from then on (the
+  models' embedders, the engine, the remotes) and whether the `embed` chain names the engine; why the engine is not among
+  them is read from the engine owner's snapshots (`Project::set_engine_view`; a task of the project restates on each
+  one), never stored. The hub's task `search:engine-follow` gives each open project its sources again when the engine's
+  access changes kind, cause or device set (`Access::sig`), with no new open; written together and one
   transition: a change of embedders or of the engine never reopens the project (its sig is its base alone), and tier 2
   with no source waits for one. `Project::add_sources` adds sources in tests.
   **Remote sources (`search/remote.rs`, MP-18).** A `vectors` provider (another machine's `ratatoskr embed serve`,
