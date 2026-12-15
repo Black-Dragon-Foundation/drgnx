@@ -531,8 +531,11 @@ pub fn render_at(a: &w::QueryAnswer, hashes: &Hashes) -> String {
     out.push('\n');
     out.push_str(&a.view.line());
     out.push('\n');
-    out.push_str(&a.lag_line);
-    out.push('\n');
+    // a question that asked for no vectors (text, regex, pattern) has no vectors line
+    if !a.lag_line.is_empty() {
+        out.push_str(&a.lag_line);
+        out.push('\n');
+    }
     out
 }
 

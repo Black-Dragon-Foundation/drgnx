@@ -216,27 +216,37 @@ impl Answer {
         };
         match &self.model {
             None => {
-                // the reasons for no vectors go in the brackets; every other notice follows with its kind
-                let explains =
-                    |k: NoticeKind| matches!(k, NoticeKind::NoModel | NoticeKind::EmbedDown);
+                // the reasons for no vectors go in the brackets; every other notice follows with its kind. No reason is
+                // made up: an answer that says none says only that no vectors were used
+                let explains = |k: NoticeKind| {
+                    matches!(
+                        k,
+                        NoticeKind::NoModel | NoticeKind::EmbedDown | NoticeKind::NotAsked
+                    )
+                };
                 let why: Vec<&str> = self
                     .notices
                     .iter()
-                    .filter(|n| explains(n.kind))
+                    .filter(|n| matches!(n.kind, NoticeKind::NoModel | NoticeKind::EmbedDown))
                     .map(|n| n.detail.as_str())
                     .collect();
-                let why = if why.is_empty() {
-                    "no embedding model answered".to_string()
-                } else {
-                    why.join("; ")
-                };
                 let rest: String = self
                     .notices
                     .iter()
                     .filter(|n| !explains(n.kind))
                     .map(|n| format!("; {}: {}", n.kind.as_str(), n.detail))
                     .collect();
-                format!("vectors: not used ({why}){stale}{rest}")
+                let not_asked = self.notices.iter().any(|n| n.kind == NoticeKind::NotAsked);
+                if not_asked && why.is_empty() {
+                    // a question that asked for no vectors lacks nothing: no vectors line
+                    return rest.trim_start_matches("; ").to_string();
+                }
+                let why = if why.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", why.join("; "))
+                };
+                format!("vectors: not used{why}{stale}{rest}")
             }
             Some(m) if l.files_behind == 0 => {
                 format!("vectors: current ({m}){stale}{}", said())
@@ -1116,19 +1126,13 @@ pub async fn search(
     }
     let model = qvec.map(|(c, _)| c.fp_hex().to_string());
     let lag = lag(store, qvec.map(|(c, _)| c), view).await?;
-    let notices = if model.is_none() {
-        vec![Notice::new(
-            NoticeKind::NoModel,
-            "no embedding model answered",
-        )]
-    } else {
-        Vec::new()
-    };
+    // this search was given a query vector or none: why none is the caller's to say (it asked, or it did not), so no
+    // notice is made up here
     Ok(Answer {
         hits,
         lag,
         model,
-        notices,
+        notices: Vec::new(),
     })
 }
 

@@ -281,7 +281,10 @@ and the lag line says
 A part that is down or reduced is named, never skipped quietly. An answer lists each one as a notice, with its kind and
 reason, at the end of its vectors line: `no-model` (no embedding model answered), `embed-down` (an embedder that was
 asked did not answer, with its error, also when another one gave the vectors), `rerank` (the reranker is missing or
-failed, and the fused order stands) and `cpu-fallback` (the built-in model lost its GPU and runs on the CPU). The same
+failed, and the fused order stands) and `cpu-fallback` (the built-in model lost its GPU and runs on the CPU). A
+question that asks for no vectors (`mode: text`, `regex` or `pattern`) carries the notice `not-asked` and prints no
+vectors line: nothing is missing from it. Any other answer with no vectors gives the reason as `no-model` or
+`embed-down`; the text of a reason is never a default. The same
 rows are in `ratatoskr doctor --json` as `degraded`, with the machine's job admission (`probe-down`, `probe-missing`:
 jobs are admitted by count) and in `jobs --once` under the machine.
 

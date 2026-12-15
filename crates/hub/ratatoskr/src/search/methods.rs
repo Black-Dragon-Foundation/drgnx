@@ -1244,7 +1244,11 @@ impl Hub {
                 hits: Vec::new(),
                 lag,
                 model: None,
-                notices: Vec::new(),
+                // a text, regex or pattern question never asks for vectors: nothing is missing, and no vectors line
+                notices: vec![hrafn::Notice::new(
+                    hrafn::NoticeKind::NotAsked,
+                    "this mode asks for no vectors",
+                )],
             };
             let mut out = wire_answer(&a, wire_view(&of, &a));
             put_exact(&mut out, ex, &of);
@@ -1591,13 +1595,24 @@ impl Hub {
         )
         .await
         .map_err(internal)?;
-        // the specific reason for no vectors takes the place of the search's generic one
-        if let Some(why) = no_model
-            && a.model.is_none()
-        {
-            a.notices.retain(|n| n.kind != hrafn::NoticeKind::NoModel);
-            a.notices
-                .insert(0, hrafn::Notice::new(hrafn::NoticeKind::NoModel, why));
+        // an answer with no vectors says why, always: the reason the engine's wait or the built-in model gave, else the
+        // reason of a part that was asked and did not answer (its notice), else the built-in model's own state
+        if a.model.is_none() {
+            let explained = a.notices.iter().chain(&notices).any(|n| {
+                matches!(
+                    n.kind,
+                    hrafn::NoticeKind::NoModel | hrafn::NoticeKind::EmbedDown
+                )
+            });
+            let why = match no_model {
+                Some(why) => Some(why),
+                None if !explained => Some(self.builtin_reason(front).await),
+                None => None,
+            };
+            if let Some(why) = why {
+                a.notices
+                    .insert(0, hrafn::Notice::new(hrafn::NoticeKind::NoModel, why));
+            }
         }
         for n in notices {
             a.say(n);
