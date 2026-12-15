@@ -428,6 +428,16 @@ fn a_name_s_history_says_the_highest_peak_of_each_machine() {
                 q.record_run(st, &spec, "r1", &ran(peak), 10 + i as u64);
             }
             q.record_run(st, &spec, "r2", &ran(300), 50);
+            // a row of the older peak definition (it counted the page cache) says nothing of memory: no figure counts it
+            let rows = st
+                .history
+                .get_mut(&forseti::history_key(&spec))
+                .and_then(|m| m.get_mut("r1"))
+                .unwrap();
+            let mut old = rows[0].clone();
+            old.mem_peak_mib = 50_000;
+            old.sz.mem_basis = 0;
+            rows.push(old);
             q.history_by_name_in(st, "nextest")
         });
         let max_of = |m: &str| lines.iter().find(|l| l.machine == m).map(|l| l.mem_max_mib);

@@ -1575,6 +1575,7 @@ pub struct History {
 pub struct PeaksParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<Bounded<String, 64>>,
+    /// The page: how many lines to answer, 1 to [`PEAKS_MAX_TOP`]; [`PEAKS_DEFAULT_TOP`] when not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top: Option<u32>,
     /// Only the units whose peak is above this many MiB.

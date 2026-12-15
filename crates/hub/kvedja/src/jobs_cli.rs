@@ -1840,6 +1840,10 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
                     let mem = l
                         .mem_p95_mib
                         .map_or(String::new(), |m| format!(", p95 memory {m} MiB"));
+                    let peak = l
+                        .mem_max_mib
+                        .map_or(String::new(), |m| format!(", highest peak {m} MiB"));
+                    let mem = format!("{mem}{peak}");
                     let usual = l
                         .p50_minutes
                         .map_or(String::new(), |m| format!(", p50 {m:.1} min"));
@@ -1862,6 +1866,12 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
                     say(&format!(
                         "{:>7} MiB  {}  {}  ({})",
                         l.peak_mib, l.comm, l.unit, l.job
+                    ));
+                }
+                if p.omitted > 0 {
+                    say(&format!(
+                        "{} more: ask a bigger page with --top N (up to 1000), or fewer with --over",
+                        p.omitted
                     ));
                 }
                 0

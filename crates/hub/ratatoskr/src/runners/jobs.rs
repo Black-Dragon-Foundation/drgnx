@@ -8,9 +8,9 @@ use runstav::methods::Empty;
 use runstav::methods::exec::{ById, ExecStatus};
 use runstav::methods::runners::{
     Artifacts, ArtifactsParams, CheckParams, CheckPriority, CheckRef, CheckRole, CheckStarted,
-    CheckState, Checks, ChecksParams, History, HistoryParams, JobsPinParams, JobsStatus, PeakLine,
-    Peaks, PeaksParams, Pins, RetireParams, Retired, TestsAnswer, TestsParams, TestsSubscribe,
-    TestsSubscribed, TestsUnsubscribed, Why,
+    CheckState, Checks, ChecksParams, History, HistoryParams, JobsPinParams, JobsStatus,
+    PEAKS_DEFAULT_TOP, PEAKS_MAX_TOP, PeakLine, Peaks, PeaksParams, Pins, RetireParams, Retired,
+    TestsAnswer, TestsParams, TestsSubscribe, TestsSubscribed, TestsUnsubscribed, Why,
 };
 use runstav::wire::{Error, ErrorCode};
 
@@ -233,12 +233,21 @@ pub fn pick_peaks(
     top: Option<u32>,
     over_mib: Option<u64>,
 ) -> Result<(Vec<PeakLine>, u64), Error> {
+    if let Some(n) = top
+        && n > PEAKS_MAX_TOP
+    {
+        return Err(Error {
+            code: ErrorCode::InvalidParams,
+            message: format!("top: at most {PEAKS_MAX_TOP} lines in one answer"),
+            path: Some("top".into()),
+        });
+    }
     lines.retain(|l| over_mib.is_none_or(|o| l.peak_mib > o));
     lines.sort_by(|a, b| b.peak_mib.cmp(&a.peak_mib).then_with(|| a.job.cmp(&b.job)));
-    if let Some(n) = top {
-        lines.truncate(n as usize);
-    }
-    Ok((lines, 0))
+    let kept = top.unwrap_or(PEAKS_DEFAULT_TOP) as usize;
+    let omitted = lines.len().saturating_sub(kept) as u64;
+    lines.truncate(kept);
+    Ok((lines, omitted))
 }
 
 /// `jobs/pin`: the user's pin on an artifact key (or a disk item) added or let go; with no id, the pins listed.
@@ -561,7 +570,6 @@ mod tests {
     /// `top` over `PEAKS_MAX_TOP` is refused with the most it may be.
     #[test]
     fn jobs_peaks_is_one_page_that_fits_a_client_line() {
-        use runstav::methods::runners::{PEAKS_DEFAULT_TOP, PEAKS_MAX_TOP};
         let l = |n: u64| PeakLine {
             job: format!("x{n}"),
             comm: "rustc".into(),

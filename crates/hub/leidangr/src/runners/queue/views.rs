@@ -1048,7 +1048,12 @@ impl Queue {
                 let runs = rows.len() as u32;
                 let minutes =
                     rows.iter().map(|r| r.wall_s).sum::<f64>() / f64::from(runs.max(1)) / 60.0;
-                let mut peaks: Vec<u64> = rows.iter().map(|r| r.mem_peak_mib).collect();
+                // a row of the older peak definition (it counted the page cache) says nothing of memory
+                let mut peaks: Vec<u64> = rows
+                    .iter()
+                    .filter(|r| r.sz.mem_basis >= forseti::history::MEM_BASIS)
+                    .map(|r| r.mem_peak_mib)
+                    .collect();
                 peaks.sort_unstable();
                 let p95 = (!peaks.is_empty()).then(|| {
                     peaks[((peaks.len() as f64 * 0.95).ceil() as usize).clamp(1, peaks.len()) - 1]
@@ -1058,7 +1063,7 @@ impl Queue {
                     runs,
                     minutes,
                     mem_p95_mib: p95,
-                    mem_max_mib: None,
+                    mem_max_mib: peaks.last().copied(),
                     p50_minutes: p50_minutes(
                         &rows.iter().map(|r| (r.at, r.wall_s)).collect::<Vec<_>>(),
                     ),
