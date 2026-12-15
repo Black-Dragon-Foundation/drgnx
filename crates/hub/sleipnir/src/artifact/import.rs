@@ -308,6 +308,68 @@ mod tests {
         .unwrap();
     }
 
+    // [D] tmpfs roots (runners repair batch 11: a 40 934-file import ran 65 s in its last chunk, four reads of every
+    // file): the end of an import reads each file once, for the digest, the blob store and the register together; the
+    // register holds the digest, so the `imported` frame needs no read; a wrong digest still commits nothing
+    #[test]
+    fn an_import_reads_each_file_once() {
+        saman::entry(|b2| {
+            let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let (done, digest, tar) = source(b2, a.path(), 'c');
+            let files: u64 = crate::artifact::store::entries(b2, &done)
+                .unwrap()
+                .into_iter()
+                .map(|(_, _, e)| match e {
+                    crate::artifact::store::Entry::File { size, .. } => size,
+                    _ => 0,
+                })
+                .sum();
+            let store = Store::at(b.path());
+            let mut reg = Register::open(b2, b.path()).unwrap();
+            let k = key('c');
+            let mut i = Import::begin(
+                &store,
+                "p",
+                Variant::Gate,
+                "command",
+                &k,
+                tar.len() as u64,
+                &digest,
+            )
+            .unwrap();
+            i.write(b2, 0, &tar).unwrap();
+            let before = crate::artifact::store::hashed_bytes();
+            i.finish(b2, &mut reg, 20).unwrap();
+            let read = crate::artifact::store::hashed_bytes() - before;
+            assert_eq!(
+                read, files,
+                "bytes read for hashing, of {files} in the files"
+            );
+            assert_eq!(
+                reg.digest_of(&item_id(Variant::Gate, "p", &k)),
+                Some(digest.clone()),
+                "the register holds the digest"
+            );
+            // a wrong digest: caught by that one read, nothing committed
+            let c = key('d');
+            let mut bad = Import::begin(
+                &store,
+                "p",
+                Variant::Gate,
+                "command",
+                &c,
+                tar.len() as u64,
+                "sha256:0000",
+            )
+            .unwrap();
+            bad.write(b2, 0, &tar).unwrap();
+            assert!(bad.finish(b2, &mut reg, 21).is_err());
+            assert_eq!(store.path(b2, "p", Variant::Gate, "command", &c), None);
+            assert!(reg.get(&item_id(Variant::Gate, "p", &c)).is_none());
+        })
+        .unwrap();
+    }
+
     // [D] tmpfs roots (spec §6.2): a stream whose artifact has another digest than the source's commits nothing: no
     // artifact, no item, no part and no stream file are left
     #[test]

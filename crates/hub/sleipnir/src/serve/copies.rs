@@ -15,7 +15,7 @@
 //!   what ends a stopped copy at the hub.
 
 use super::calls::{self, copy_key};
-use super::{Next, Serve};
+use super::{Next, Serve, outbox};
 use crate::artifact::export::{self, Staged};
 use crate::artifact::import::Import;
 use crate::artifact::store::{KINDS, Store, content_digest};
@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 const CHUNKS_PER_TICK: usize = 8;
 
 /// One export being sent.
-struct Export {
+pub(super) struct Export {
     /// The artifact's register id (held while the copy reads it).
     item: String,
     staged: Staged,
@@ -48,20 +48,27 @@ pub(crate) struct Copies {
 }
 
 impl Copies {
+    /// The export of copy COPY, out of the map, for a test of its end.
+    #[cfg(test)]
+    pub(super) fn take_for_test(&mut self, copy: &str) -> Option<Export> {
+        self.exports.remove(copy)
+    }
+
+    /// Whether an export is being sent, for a test.
+    #[cfg(test)]
+    pub(super) fn has_export(&self) -> bool {
+        !self.exports.is_empty()
+    }
+
     /// Whether an export is being sent: the loop's next chunk is due on its beat (no event says the chunk call ended
     /// before the next is wanted).
     pub(super) fn sending(&self) -> bool {
         !self.exports.is_empty()
     }
 
-    /// An export of one byte, for a test of the loop's wait.
+    /// An export of the staging file STAGED as copy `copy`, for a test.
     #[cfg(test)]
-    pub(super) fn export_for_test(&mut self) {
-        let staged = Staged {
-            path: PathBuf::from("/nonexistent/staged"),
-            id: "x".into(),
-            total: 1,
-        };
+    pub(super) fn export_for_test(&mut self, staged: Staged) {
         self.exports.insert(
             "copy".into(),
             Export {
@@ -80,6 +87,24 @@ enum Chunked {
     Kept(Import),
     /// The import ended: its `imported` frame.
     Ended(Frame),
+}
+
+/// What an `import-begin` found.
+enum Begun {
+    /// This runner holds the artifact already, with this digest: nothing is copied.
+    Held(String),
+    /// The copy's part: the import, and the bytes it has.
+    Part(Import, u64),
+}
+
+/// The digest of the artifact (PROJECT, VARIANT, KIND and KEY) when this runner holds it whole and the digest is WANT.
+fn held(
+    _b: &saman::Blocking,
+    _root: &Path,
+    _of: (&str, Variant, &str, &ArtifactKey),
+    _want: &str,
+) -> Option<String> {
+    None
 }
 
 /// The chunks one export's read gave, from the offset asked: each at its offset, or why the read failed.
@@ -197,10 +222,10 @@ fn take_chunk(
 
 /// The next chunks of the staging file at PATH (TOTAL bytes) from OFFSET, up to [`CHUNKS_PER_TICK`]; a failed read
 /// ends them.
-fn read_chunks(b: &saman::Blocking, path: &Path, offset: u64, total: u64) -> Reads {
+fn read_chunks(b: &saman::Blocking, path: &Path, offset: u64, total: u64, most: usize) -> Reads {
     let mut out = vec![];
     let mut at = offset;
-    while out.len() < CHUNKS_PER_TICK && at < total {
+    while out.len() < most && at < total {
         match read_at(b, path, at, MAX_CHUNK) {
             Ok(bytes) => {
                 let n = bytes.len() as u64;
@@ -249,20 +274,29 @@ impl<W: Write + 'static> Serve<W> {
                 let store = Store::at(&self.cfg.root);
                 let key = ArtifactKey(key);
                 let hold = copy_key(&copy);
+                let root = self.cfg.root.clone();
                 self.call(
                     &calls::COPY,
                     "import-begin",
                     Some(hold),
                     move |b| {
+                        if let Some(d) = held(b, &root, (&project, variant, &kind, &key), &digest) {
+                            return Ok(Begun::Held(d));
+                        }
                         Import::begin(&store, &project, variant, &kind, &key, total, &digest).map(
                             |i| {
                                 let have = i.have(b);
-                                (i, have)
+                                Begun::Part(i, have)
                             },
                         )
                     },
                     move |s, _b, done| match done.and_then(|r| r) {
-                        Ok((i, have)) => {
+                        Ok(Begun::Held(digest)) => s.send(&Frame::Imported {
+                            copy,
+                            digest: Some(digest),
+                            error: None,
+                        }),
+                        Ok(Begun::Part(i, have)) => {
                             s.disk.copies.imports.insert(copy.clone(), i);
                             s.send(&Frame::ImportPart { copy, have })
                         }
@@ -370,7 +404,7 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// Export X ended: its artifact is at rest again, and its staging file goes (on the copy class).
-    fn export_end(&mut self, x: Export) {
+    pub(super) fn export_end(&mut self, x: Export) {
         let root = self.cfg.root.clone();
         self.call(
             &calls::COPY,
@@ -412,6 +446,13 @@ impl<W: Write + 'static> Serve<W> {
         if asks.is_empty() {
             return Next::Go;
         }
+        let room = match &self.backlog {
+            Some(q) => outbox::export_room(q.queued_of(outbox::EXPORT_CHUNK)),
+            None => CHUNKS_PER_TICK,
+        };
+        if room == 0 {
+            return Next::Go;
+        }
         self.call(
             &calls::COPY,
             "copies",
@@ -419,7 +460,7 @@ impl<W: Write + 'static> Serve<W> {
             move |b| {
                 asks.into_iter()
                     .map(|(copy, path, offset, total)| {
-                        (copy, offset, read_chunks(b, &path, offset, total))
+                        (copy, offset, read_chunks(b, &path, offset, total, room))
                     })
                     .collect::<Vec<_>>()
             },

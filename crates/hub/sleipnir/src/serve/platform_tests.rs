@@ -203,6 +203,7 @@ fn a_ready_says_when_its_values_were_read() {
 }
 
 mod backlog;
+mod copies;
 mod disk_pass;
 mod idle;
 mod net_watch;

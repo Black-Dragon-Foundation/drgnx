@@ -299,6 +299,27 @@ mod tests {
             .collect()
     }
 
+    // [D] pure (runners repair batch 11): a target that holds the artifact answers `import-begin` with `imported`; the
+    // copy ends with that digest, the source is asked for nothing and no byte is relayed
+    #[test]
+    fn a_target_that_holds_the_artifact_ends_the_copy_without_asking_the_source() {
+        let (mut r, _) = Relay::start("cp", "s", "t", item(), TOTAL, "sha256:d", 0);
+        let out = r.on_frame(
+            "t",
+            &Frame::Imported {
+                copy: "cp".into(),
+                digest: Some("sha256:d".into()),
+                error: None,
+            },
+            1,
+        );
+        assert!(sends(&out).is_empty(), "the source was asked: {out:?}");
+        assert!(
+            matches!(&out[..], [Out::End(Ok(d))] if d == "sha256:d"),
+            "{out:?}"
+        );
+    }
+
     // [D] pure (spec §6.3 resume, Review Focus 1): the target's link is lost after one chunk; on its new link it is
     // asked again, its part (one chunk) is where the source reads from, and only the rest goes; the copy ends with the
     // target's digest, and a chunk the old stream still sends is dropped

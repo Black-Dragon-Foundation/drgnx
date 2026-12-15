@@ -14,7 +14,7 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use super::store::{Entry, entries, hex};
+use super::store::{Entry, entries, sha_of_file};
 
 /// The folder of the store under the runner folder.
 pub const DIR: &str = "blobs";
@@ -58,22 +58,6 @@ pub fn name(sha: &str, mode: u32) -> String {
 
 fn io_err(what: &str, p: &Path, e: std::io::Error) -> villa::Error {
     villa::Error::io(format!("the blob store: {what} {}: {e}", p.display())).with_source(e)
-}
-
-/// The `sha256` of the file at PATH, as 64 hex digits.
-fn sha_of_file(b: &saman::Blocking, path: &Path) -> villa::Result<String> {
-    use sha2::{Digest, Sha256};
-    let mut f = eitri::fs::open(b, path).map_err(|e| io_err("reading", path, e))?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let n = std::io::Read::read(&mut f, &mut buf).map_err(|e| io_err("reading", path, e))?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(hex(&h.finalize()))
 }
 
 /// Every regular file under TREE linked to its blob under ROOT: a file whose content and mode have a blob becomes a

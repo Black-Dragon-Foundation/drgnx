@@ -366,23 +366,42 @@ pub fn content_digest(b: &saman::Blocking, dir: &Path) -> villa::Result<String> 
             Entry::Dir => format!("d\t{rel}\n"),
             Entry::Link(target) => format!("l {}\t{rel}\n", target.to_string_lossy()),
             Entry::File { mode, size } => {
-                let mut f = eitri::fs::open(b, &path).map_err(|e| io_err("reading", &path, e))?;
-                let mut fh = Sha256::new();
-                let mut buf = vec![0u8; 64 * 1024];
-                loop {
-                    let n = std::io::Read::read(&mut f, &mut buf)
-                        .map_err(|e| io_err("reading", &path, e))?;
-                    if n == 0 {
-                        break;
-                    }
-                    fh.update(&buf[..n]);
-                }
-                format!("f {mode:o} {size} {}\t{rel}\n", hex(&fh.finalize()))
+                format!("f {mode:o} {size} {}\t{rel}\n", sha_of_file(b, &path)?)
             }
         };
         h.update(line.as_bytes());
     }
     Ok(format!("sha256:{}", hex(&h.finalize())))
+}
+
+/// The `sha256` of the file at PATH, as 64 hex digits.
+pub(crate) fn sha_of_file(b: &saman::Blocking, path: &Path) -> villa::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut f = eitri::fs::open(b, path).map_err(|e| io_err("reading", path, e))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = std::io::Read::read(&mut f, &mut buf).map_err(|e| io_err("reading", path, e))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        #[cfg(test)]
+        HASHED.set(HASHED.get() + n as u64);
+    }
+    Ok(hex(&h.finalize()))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The bytes this thread hashed with [`sha_of_file`] (a test's count of file reads for hashing).
+    static HASHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The bytes this thread hashed so far (tests count the difference around a step).
+#[cfg(test)]
+pub(crate) fn hashed_bytes() -> u64 {
+    HASHED.get()
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
