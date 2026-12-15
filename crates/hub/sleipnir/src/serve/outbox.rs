@@ -617,6 +617,9 @@ mod tests {
             let frame = |t: &str| format!(r#"{{"t":"{t}"}}"#).into_bytes();
             out.write_all(&frame(EXPORT_CHUNK)).unwrap();
             saman::recv(b, &entered).unwrap();
+            // taking the first chunk was told already
+            saman::recv_timeout(b, &low, std::time::Duration::from_secs(20))
+                .expect("the take of the first chunk is told");
             for _ in 0..3 {
                 out.write_all(&frame(EXPORT_CHUNK)).unwrap();
             }
