@@ -223,14 +223,18 @@ fn ready(q: &Queue, runner: &str, free_mib: i64, slots: &[String], images: &[&st
     ready_listing(q, runner, free_mib, slots, images, now, None);
 }
 
-/// What a runner of this test says of its room: its own pure core ([`forseti::resv::RoomOut`]), the free memory it last
+/// What a runner of this test says of its room: its own pure core ([`forseti::attempt::RoomOut`]), the free memory it last
 /// read, and what it holds.
-type RunnerRoom = (forseti::resv::RoomOut, i64, Vec<forseti::resv::HeldRow>);
+type RunnerRoom = (
+    forseti::attempt::RoomOut,
+    i64,
+    Vec<forseti::attempt::HeldRow>,
+);
 
 thread_local! {
     static ROOMS: std::cell::RefCell<std::collections::BTreeMap<String, RunnerRoom>> = Default::default();
     /// What each test runner's disk has for jobs, as its next machine read says it (none: it says nothing of its disk).
-    static DISKS: std::cell::RefCell<std::collections::BTreeMap<String, forseti::resv::DiskRoom>> = Default::default();
+    static DISKS: std::cell::RefCell<std::collections::BTreeMap<String, forseti::attempt::DiskRoom>> = Default::default();
 }
 
 /// Runner RUNNER's disk, from its next machine read on: FREE_MIB free and a stop floor of STOP_MIB.
@@ -238,13 +242,13 @@ fn set_disk(runner: &str, free_mib: u64, stop_mib: u64) {
     DISKS.with(|d| {
         d.borrow_mut().insert(
             runner.to_string(),
-            forseti::resv::DiskRoom { free_mib, stop_mib },
+            forseti::attempt::DiskRoom { free_mib, stop_mib },
         );
     });
 }
 
 /// Runner RUNNER says room ROOM at NOW.
-fn send_room(q: &Queue, runner: &str, room: forseti::resv::RoomView, now: u64) {
+fn send_room(q: &Queue, runner: &str, room: forseti::attempt::RoomView, now: u64) {
     let f = Frame::Room {
         version: room.version,
         free_mib: room.free_mib,
@@ -264,7 +268,7 @@ fn read_room(q: &Queue, runner: &str, free_mib: i64, stopped: bool, now: u64) {
         let mut r = r.borrow_mut();
         let e = r
             .entry(runner.to_string())
-            .or_insert_with(|| (forseti::resv::RoomOut::new(1, 64), 0, vec![]));
+            .or_insert_with(|| (forseti::attempt::RoomOut::new(1, 64), 0, vec![]));
         e.1 = free_mib;
         let held = e.2.clone();
         let disk = DISKS.with(|d| d.borrow().get(runner).copied());
@@ -281,9 +285,9 @@ fn hold_room(q: &Queue, runner: &str, job: &str, reserve_mib: u64, now: u64) {
         let mut r = r.borrow_mut();
         let e = r
             .entry(runner.to_string())
-            .or_insert_with(|| (forseti::resv::RoomOut::new(1, 64), 0, vec![]));
+            .or_insert_with(|| (forseti::attempt::RoomOut::new(1, 64), 0, vec![]));
         e.2.retain(|h| h.job != job);
-        e.2.push(forseti::resv::HeldRow {
+        e.2.push(forseti::attempt::HeldRow {
             job: job.into(),
             reserve_mib,
         });
@@ -304,7 +308,7 @@ fn refuse_room(q: &Queue, runner: &str, job: &str, need_mib: u64, free_mib: i64,
         let mut r = r.borrow_mut();
         let e = r
             .entry(runner.to_string())
-            .or_insert_with(|| (forseti::resv::RoomOut::new(1, 64), 0, vec![]));
+            .or_insert_with(|| (forseti::attempt::RoomOut::new(1, 64), 0, vec![]));
         e.1 = free_mib;
         e.0.refused(job, need_mib, free_mib)
     });

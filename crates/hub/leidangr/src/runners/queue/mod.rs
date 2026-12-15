@@ -683,7 +683,7 @@ struct Remote {
     /// The last `room` the hub took from it (the runner's own count of what a job may take, what it holds, whether it
     /// admits). Replaced whole by a newer one, never changed by a delta, and gone with its link. The hub offers a job
     /// only where this covers the job's need.
-    room: Option<forseti::resv::RoomView>,
+    room: Option<forseti::attempt::RoomView>,
     /// The input keys its attempts synced, newest last (at most [`SYNCED_KEPT`]): their bytes are there.
     synced: Vec<String>,
     /// The features its last probe offered (`probe-result`): what it has as a candidate (none before its first probe).

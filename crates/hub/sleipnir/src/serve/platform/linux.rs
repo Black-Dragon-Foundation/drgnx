@@ -52,6 +52,8 @@ pub struct LinuxPlatform {
     io_device_mbps: Option<f64>,
     /// The timing slice's partition fallback was said (once per runner).
     partition_said: AtomicBool,
+    /// A PSI trigger on the runner's own cgroup is armed ([`Platform::arm_pressure`]).
+    psi_armed: AtomicBool,
 }
 
 impl LinuxPlatform {
@@ -98,6 +100,7 @@ impl LinuxPlatform {
             io_device_mbps: super::io_device_mbps(&conf),
             exe: exe.to_path_buf(),
             partition_said: AtomicBool::new(false),
+            psi_armed: AtomicBool::new(false),
         })
     }
 
@@ -121,6 +124,7 @@ impl LinuxPlatform {
             io_device_mbps: None,
             features: vec![],
             partition_said: AtomicBool::new(false),
+            psi_armed: AtomicBool::new(false),
         }
     }
 
@@ -169,6 +173,17 @@ impl LinuxPlatform {
 }
 
 impl Platform for LinuxPlatform {
+    fn pressure_trigger(&self) -> bool {
+        self.psi_armed.load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn arm_pressure(&self, b: &saman::Blocking, wake: Box<dyn Fn() -> bool + Send>) -> bool {
+        let text = eitri::read_string(b, Path::new("/proc/self/cgroup"), eitri::SMALL_FILE)
+            .unwrap_or_default();
+        let armed = super::psi_trigger::arm(&text, wake);
+        self.psi_armed
+            .store(armed, std::sync::atomic::Ordering::Release);
+        armed
+    }
     fn machine(&self, b: &saman::Blocking, now: u64, limits: &Limits) -> io::Result<MachineState> {
         let mut state = self.probe.machine(b, now, limits)?;
         // what admission reads of the work disk: a read-only flip, a network filesystem, btrfs's unallocated bytes
@@ -902,6 +917,8 @@ impl Platform for LinuxPlatform {
             root: root.to_path_buf(),
             work_dir: self.probe.slice_dir(&format!("{SLICE_ROOT}-work.slice")),
             timing_dir: self.probe.slice_dir(&format!("{SLICE_ROOT}-timing.slice")),
+            reservations: self.probe.reservations(),
+            scheduler: self.probe.scheduler.clone(),
         };
         let owner = cleanup::OwnerBuf::of(owner);
         Box::new(move |b| cleanup::pass(b, &host, &owner.owner()))

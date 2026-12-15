@@ -25,6 +25,8 @@ mod darwin;
 pub mod fake;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod psi_trigger;
 
 #[cfg(target_os = "macos")]
 pub use darwin::DarwinPlatform;
@@ -312,6 +314,15 @@ pub trait Platform: Send + Sync {
     /// None: the ladder reads the machine (`forseti::ladder_level`).
     fn pressure(&self) -> Option<forseti::safety::Level> {
         None
+    }
+    /// Whether the platform can wake the loop when this runner's memory pressure changes (a PSI trigger on its own
+    /// delegated cgroup's `memory.pressure`, or a macOS memory-pressure source). False: `ready` has a timer fallback.
+    fn pressure_trigger(&self) -> bool {
+        false
+    }
+    /// Arms that trigger: WAKE is called at each event (false: the loop is gone, the watcher ends). False: no trigger.
+    fn arm_pressure(&self, _b: &saman::Blocking, _wake: Box<dyn Fn() -> bool + Send>) -> bool {
+        false
     }
     /// Whether ISLAND (`--island`) may be this machine's timing island: whole L3 groups. A platform without a timing
     /// lane refuses any.

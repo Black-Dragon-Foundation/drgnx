@@ -1,0 +1,229 @@
+//! An attempt's record on the runner (runners repair, batch 6 part 2): `attempt.json` is the one place an attempt's
+//! phase is kept, and `Serve::attempt_step` is the one writer. The hub's list holds and reaps, a cancel and an end move
+//! the record, the hub's `done` closes it, and a restart reads it back.
+//!
+//! test-pattern: [D] `serve` driven by hand over the fake platform; no clock (a deadline is set in the record).
+
+use super::*;
+use forseti::attempt::{Cause, Phase, Release};
+
+/// The files the runner kept as an attempt's state before its record held it all.
+const OLD_STATE_FILES: [&str; 4] = ["held", "collected", "cancelled", "unit-look-failed"];
+
+fn key() -> (String, u32) {
+    ("j1".to_string(), 1)
+}
+
+/// The phase of attempt j1 in S's memory.
+fn phase(s: &Serve<Out>) -> Option<Phase> {
+    s.live.get(&key()).map(|l| l.meta.record.phase)
+}
+
+/// The phase of attempt j1 in its folder (what a restart reads).
+fn on_disk(b: &saman::Blocking, d: &Path) -> Phase {
+    let dir = attempts::dir(&d.join("root"), "j1", 1);
+    attempts::read_meta(b, &dir).unwrap().record.phase
+}
+
+/// Panics when the attempt's folder holds a file that was state before the record.
+fn no_old_state_file(b: &saman::Blocking, d: &Path, when: &str) {
+    let dir = attempts::dir(&d.join("root"), "j1", 1);
+    for name in OLD_STATE_FILES {
+        assert!(
+            !eitri::fs::present(b, dir.join(name)),
+            "{when}: the folder holds `{name}`: the record is the one state"
+        );
+    }
+}
+
+/// A serve that starts again beside the runner folder of D.
+fn again(b: &saman::Blocking, d: &Path, up: Up) -> Started {
+    serve_up(b, d, Profile::Dedicated, Shared::default(), None, None, up)
+}
+
+/// [D] (the restart story of a hold: the record is the memory) A running attempt the hub's list does not name is held,
+/// with a deadline that the next list does not grow, and the hold is in its record: a `serve` that starts again beside
+/// it holds it with the same deadline, and one the hub names again is held no more, after a restart either.
+#[test]
+fn a_hold_stands_across_a_serve_restart_with_its_deadline() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _, _, up) = running_j1(b, d.path());
+        let Some(Phase::Started { at: launched }) = phase(&s) else {
+            panic!("a running attempt is started: {:?}", phase(&s));
+        };
+        s.handle(b, Frame::Named { attempts: vec![] });
+        let Some(Phase::Held { until, .. }) = phase(&s) else {
+            panic!("the attempt the hub does not name is held: {:?}", phase(&s));
+        };
+        s.handle(b, Frame::Named { attempts: vec![] });
+        assert_eq!(
+            phase(&s),
+            Some(Phase::Held { launched, until }),
+            "the next list does not grow the deadline"
+        );
+        assert_eq!(
+            on_disk(b, d.path()),
+            Phase::Held { launched, until },
+            "the hold is in the record"
+        );
+        no_old_state_file(b, d.path(), "held");
+        drop(s);
+        let (mut s2, _, _, _) = again(b, d.path(), up.clone());
+        assert_eq!(
+            phase(&s2),
+            Some(Phase::Held { launched, until }),
+            "a restart reads the hold and its deadline from the record"
+        );
+        hello(b, &mut s2);
+        s2.handle(
+            b,
+            Frame::Named {
+                attempts: vec![jr()],
+            },
+        );
+        assert_eq!(phase(&s2), Some(Phase::Started { at: launched }));
+        drop(s2);
+        let (s3, _, _, _) = again(b, d.path(), up);
+        assert_eq!(
+            phase(&s3),
+            Some(Phase::Started { at: launched }),
+            "a hold the hub ended stays ended after a restart"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (the attempt's end after its grace) A held attempt whose grace has ended is killed as reaped, and once its kill is
+/// done its record is closed (the hub does not want it), so the disk plan may take its folder.
+#[test]
+fn a_held_attempt_past_its_grace_is_reaped_and_its_record_closed() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _, calls, up) = running_j1(b, d.path());
+        s.handle(b, Frame::Named { attempts: vec![] });
+        assert!(matches!(phase(&s), Some(Phase::Held { .. })), "held");
+        assert!(s.reap_held() == Next::Go);
+        assert!(
+            saman::lock(&calls).killed.is_empty(),
+            "its grace has not ended"
+        );
+        // the grace ran out
+        let Some(Phase::Held { launched, .. }) = phase(&s) else {
+            panic!("held");
+        };
+        if let Some(l) = s.live.get_mut(&key()) {
+            l.meta.record.phase = Phase::Held { launched, until: 0 };
+        }
+        assert!(s.reap_held() == Next::Go);
+        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        assert_eq!(
+            phase(&s),
+            Some(Phase::Cancelling {
+                launched,
+                cause: Cause::Reaped
+            })
+        );
+        no_old_state_file(b, d.path(), "reaped");
+        // its unit is down: its end is read, its outputs are given back, and nobody waits for its result
+        saman::lock(&up).clear();
+        assert!(s.pump(b, true) == Next::Go);
+        assert_eq!(
+            on_disk(b, d.path()),
+            Phase::Closed {
+                why: Release::HubDropped
+            }
+        );
+        no_old_state_file(b, d.path(), "closed");
+    })
+    .unwrap();
+}
+
+/// [D] A cancel of a running attempt stops its unit, and its end keeps the result for the hub (as cancelled); the hub's
+/// `done` closes the record. At each step the folder holds no `held`, `collected`, `cancelled` or `unit-look-failed`.
+#[test]
+fn a_cancelled_attempt_is_kept_for_the_hub_and_closed_by_its_done() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, up) = running_j1(b, d.path());
+        s.handle(b, Frame::Cancel { r: jr() });
+        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        assert!(matches!(
+            phase(&s),
+            Some(Phase::Cancelling {
+                cause: Cause::Cancelled,
+                ..
+            })
+        ));
+        assert!(matches!(
+            on_disk(b, d.path()),
+            Phase::Cancelling {
+                cause: Cause::Cancelled,
+                ..
+            }
+        ));
+        no_old_state_file(b, d.path(), "cancelling");
+        saman::lock(&up).clear();
+        assert!(s.pump(b, true) == Next::Go);
+        assert!(
+            out.take()
+                .iter()
+                .any(|f| matches!(f, Frame::Finished { .. })),
+            "the hub hears the end"
+        );
+        assert_eq!(
+            on_disk(b, d.path()),
+            Phase::Kept {
+                cause: Cause::Cancelled
+            }
+        );
+        no_old_state_file(b, d.path(), "kept");
+        assert!(phase(&s).is_none(), "nothing of it is live");
+        s.handle(b, Frame::Done { r: jr() });
+        assert_eq!(
+            on_disk(b, d.path()),
+            Phase::Closed {
+                why: Release::Collected
+            }
+        );
+        no_old_state_file(b, d.path(), "collected");
+    })
+    .unwrap();
+}
+
+/// [D] A cancel of an attempt that never launched ends it at once: it is collecting with no launch, then its result
+/// (cancelled) is kept for the hub.
+#[test]
+fn a_cancel_before_the_start_ends_the_attempt_and_keeps_its_result() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        offer(b, &mut s);
+        out.take();
+        s.handle(b, Frame::Cancel { r: jr() });
+        assert!(matches!(
+            phase(&s),
+            Some(Phase::Collecting {
+                launched: None,
+                cause: Cause::Cancelled,
+                ..
+            })
+        ));
+        assert!(s.pump(b, true) == Next::Go);
+        assert!(
+            out.take()
+                .iter()
+                .any(|f| matches!(f, Frame::Finished { .. })),
+            "the hub hears the end"
+        );
+        assert_eq!(
+            on_disk(b, d.path()),
+            Phase::Kept {
+                cause: Cause::Cancelled
+            }
+        );
+        no_old_state_file(b, d.path(), "cancelled before its start");
+    })
+    .unwrap();
+}

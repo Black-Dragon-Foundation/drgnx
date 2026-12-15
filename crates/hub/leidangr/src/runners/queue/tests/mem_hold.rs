@@ -138,7 +138,7 @@ fn an_older_room_is_not_taken_and_a_restarted_runners_room_is() {
             ready(&q, "r1", 8000, &[], &[], 100);
             no_room_refused(&q);
             // a late frame of an older room that had room for everything
-            let old = forseti::resv::Version {
+            let old = forseti::attempt::Version {
                 epoch: 1,
                 counter: 1,
             };
@@ -162,7 +162,7 @@ fn an_older_room_is_not_taken_and_a_restarted_runners_room_is() {
                 &q,
                 "r1",
                 Frame::Room {
-                    version: forseti::resv::Version {
+                    version: forseti::attempt::Version {
                         epoch: 2,
                         counter: 1,
                     },
@@ -219,13 +219,13 @@ fn a_restarted_hub_reads_what_the_runner_holds_from_its_room() {
                 &q,
                 "r1",
                 Frame::Room {
-                    version: forseti::resv::Version {
+                    version: forseti::attempt::Version {
                         epoch: 5,
                         counter: 1,
                     },
                     free_mib: 8000,
                     stopped: false,
-                    held: vec![forseti::resv::HeldRow {
+                    held: vec![forseti::attempt::HeldRow {
                         job: "ghost".into(),
                         reserve_mib: 6000,
                     }],

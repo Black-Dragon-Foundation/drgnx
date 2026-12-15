@@ -1167,7 +1167,7 @@ does not parse.
 | Frame | Direction | Fields |
 |---|---|---|
 | `hello` / `hello-ok` | hub → runner / back | the version, the hub id; the bundle version, the runner id, the boot id, linger, the attempts in the runner's folder (`{r, state, log_offset}`, state `running`, `finished` or `lost`), what the contract finds missing (re-probed at every hello) |
-| `named` | hub → runner | after each `hello-ok`: the attempts the hub holds on this runner, whole references (the nonce included). A running attempt of the runner that the list does not name is held for its grace (its time box, at least 60 s) and then ended (its unit killed, its folder marked collected); one the list names is taken back from a hold. The hub sends no `done` or `cancel` for an attempt it does not hold: it may only have lost its record. A hold is kept in the attempt's folder (`held`, below), so a restart of `serve` keeps it with its deadline |
+| `named` | hub → runner | after each `hello-ok`: the attempts the hub holds on this runner, whole references (the nonce included). A launched attempt of the runner that the list does not name is held for its grace (its time box, at least 60 s: the record's phase `Held { until }`) and then reaped (its unit stopped, its record closed as `HubDropped`); one the list names is taken back from a hold. A list never touches an attempt that has not launched. The hub sends no `done` or `cancel` for an attempt it does not hold: it may only have lost its record. A hold is in the attempt's record (`attempt.json`, below), so a restart of `serve` keeps it with its deadline |
 | `logged` | hub → runner | `{r, upto}`: the hub's copy of the attempt's log now ends at `upto` (the runner's offsets). The ack of the log's flow control: the runner sends an attempt's log only while the bytes sent past the last ack are under 4 MiB (`outbox::CREDIT_WINDOW`), and an `attach` (at the length of the hub's own copy) sets sent and acked to that length, so a restarted hub or `serve` starts with a whole window. The outbox queues events in order and keeps only the newest `ready`, and one `ping` stamped when it is written (`outbox::Slots`) |
 | `probe` / `probe-result` | hub → runner / back | the facts (`linux::probe::Facts`), what is missing, why container caps don't hold (`check_limits`), the features, the memory available now |
 | `ready` | runner → hub | free CPU, PSI, running attempts, slots and images present, `on_battery`, the memory available; what a job may take is the `room` frame |
@@ -1191,7 +1191,7 @@ does not parse.
 | `telemetry-watch` / `telemetry-unwatch` | hub → runner | a viewer's stream: its id, the level (`runner`, `slot`, `reservation`, `job`), the ids (none: all) and the rate asked, ms; the viewer under an id is gone |
 | `telemetry` | runner → hub | a batch for stream ID: the rate the runner settled on, the samples (`{at_ms, level, id, values}`) and the markers (`{at_ms, id, kind, detail}`) since the last batch, batched per 16 ms |
 | `telemetry-range` / `telemetry-ranged` | hub → runner / back | the stored history of a level between two epoch-ms times in `step_ms` points (0: as stored); the series (`{level, id, metric, points[{t, min, max, mean, last}]}`) and the markers |
-| `room` | runner → hub | on every change of what a job may take here, of what the runner holds, or of its stop (an admission, an end, a grow or shrink, a refusal for room, a `hello`): `version` (the runner's start epoch, then a counter, which only grows, restarts included), `free_mib`, `stopped`, `held` (job and MiB) and `waits` (the jobs it refused for room, with the need it sized each at). The hub replaces its view whole by a newer version and offers a job only where it fits (`forseti::resv::RoomView::offerable_job`); the decisions are `forseti::resv::RoomOut`'s, the epoch is kept in `<root>/room-epoch` (`serve::room`) |
+| `room` | runner → hub | on every change of what a job may take here, of what the runner holds, or of its stop (an admission, an end, a grow or shrink, a refusal for room, a `hello`): `version` (the runner's start epoch, then a counter, which only grows, restarts included), `free_mib`, `stopped`, `held` (job and MiB) and `waits` (the jobs it refused for room, with the need it sized each at). The hub replaces its view whole by a newer version and offers a job only where it fits (`forseti::attempt::RoomView::offerable_job`); the decisions are `forseti::attempt::RoomOut`'s, the epoch is kept in `<root>/room-epoch` (`serve::room`) |
 | `ping` / `pong` | both | every 10 s: `ping` has the sender's clock (`at`, s; `ms`, ms), `pong` echoes both and adds the answerer's `now_ms`, from which the hub reads the runner's clock; `slow` names its oldest call in flight; `watch` says why it has no file watches (absent: it has them) |
 | `bye` | both | a clean end: an EOF without it is `link-lost` |
 
@@ -1225,7 +1225,7 @@ with `AllowedCPUs` only, said once) and moves `<prefix>-work.slice` to the rest;
 at every start) the work slice gets every CPU back. It lives on stdin and stdout and exits at their end, at `bye`, or
 after 45 s without a frame (the hub pings every 10 s, and so does `serve`). Nothing is installed or enabled: between
 connections the runner has its folder and, with linger, the attempts still running in their own units. It is blocking
-and threaded (`serve::frame_loop`): one thread reads frames, the main loop handles them and ticks every 100 ms, and one
+and threaded (`serve::frame_loop`): one thread reads frames, the main loop handles them and ticks after each event or at the nearest deadline no event can replace (`Serve::next_wait`: the ping, the link-lost bound, a held attempt's grace, a parked units plan; an idle runner wakes only for the ping), and one
 writer thread (`serve::outbox`) writes the loop's frames from a bounded queue (1024 frames, a start value). The loop never
 waits on the link: a full queue ends the link at once, and the attempts run on in their units. The fault names what
 filled the queue (frames by kind) and whether the writer was inside a write; it does not claim that the hub did not read
@@ -1486,15 +1486,13 @@ of the hub's process, and the cross-path test runs one gate job through it and t
 
 | File | What |
 |---|---|
-| `attempt.json` | the hub id, the `JobRef` with its nonce, the spec, priority, grant and expected figures, the bundle its job-exec runs from, its unit |
+| `attempt.json` | the hub id, the `JobRef` with its nonce, the spec, priority, grant and expected figures, the bundle its job-exec runs from, its unit, and its record (`forseti::attempt::Attempt`): the one place where the attempt is (`Admitted`, `Started`, `Held`, `Cancelling`, `Collecting`, `Kept`, `Closed`), written by `serve::attempt_step` (a hub's `done` and the restart's settle write the same record) |
 | `job.json`, `log`, `result.json`, `kill_reason` | job-exec's (above) |
 | `helper.sock`, `helper.pid`, `helper.log`, `disk-start`, `key-use`, `key-timeout` | the job helper's (above) |
 | `drgnx-key`, `net-allow`, `key-use.sent` | the job's own copy of the bundle's `drgnx-key`, the hub's allow-list, the `key-use` lines sent |
 | `src/`, `outputs/` | an attempt the hub synced nothing for: its (empty) source; its output folders, one per declared output |
 | `tree/` | a synced job that writes its tree: its private copy of the slot |
 | `base/`, `returned.patch`, `returned.tar` | a job that declares `writes`: the slot as it started from, which its changes are read against; what was sent back (below) |
-| `cancelled`, `collected` | the hub cancelled it; the hub has its result (`done`), so the folder may go |
-| `held` | the second (unix time) until which a running attempt that no hub names is kept: written when the hub's `named` list first leaves it out, removed when a list names it, read back by a `serve` that starts again beside it (the attempt phase is read from the folder, `attempt_phase::restore`) |
 
 **`hello`** must come first; a hub id other than `--hub-id` gets `bye`. Each `hello` re-probes the runner contract
 (`missing`) and linger (logind's live answer), and lists this hub's attempts from the folder: `finished` when
@@ -1502,7 +1500,7 @@ of the hub's process, and the cross-path test runs one gate job through it and t
 with no unit yet (admitted, not yet started) is `running` while this `serve` holds it: serve's own memory of what it
 admitted is that state's one owner (`attempts::scan_held`), so a second `hello` in the gap between `admit` and `start`
 keeps it alive, and a restarted `serve`, which holds nothing, lists it `lost`. A `ready`
-follows, then one every 2 s and at every job end: free memory and CPU from `forseti::budget` over the live machine
+follows, then one at each admission, refusal for room and job end, and at each memory-pressure event (a PSI trigger, `some 150000 1000000`, on the runner's own cgroup `memory.pressure`; `platform::psi_trigger`). Where the cgroup is not delegated or the platform has none (a Mac for now), one every 2 s while an attempt is started, and one log line says so; an idle runner has no periodic read (the decision of 2026-12-15): the hub gets fresh numbers by events, at the hello, at each admission, at each refusal for room (it carries fresh numbers), at each end and at each pressure event. The beats that remain (a retest, an unanswered attach, an export's chunks, the telemetry push, the watchdog's files, the loop with no folder watch) are the DEBT rows of `serve/platform_tests/idle.rs`, each with a `// timer:` reason in `serve/wait.rs`, an owner plan and a test that it still beats. The read: free memory and CPU from `forseti::budget` over the live machine
 (this hub's running attempts counted, the others' through their reservations), PSI, the running attempts, the slots
 present (the folders under `<root>/slots`, sorted: `sync::slot::present`) and the images the attempts this `serve`
 started ran in. The hub counts a start warm where both are there.
@@ -1565,7 +1563,7 @@ each with its reason, and the copy's `.git` is never read. `outputs` makes a ust
 `outputs` globs match and of `reports/`, folders first. Each goes back in `returned` frames before `finished`; one
 over its limit (16 MiB for the patch, 256 MiB for the outputs) is sent `kept`, without its bytes. Glob matching is
 `returned::glob_ok`, which the hub's `patch_ok` calls too, so both sides pick the same files. A unit that ended without job-exec's result was killed from outside: its
-result is written as `infra: killed`. `cancel` writes `cancelled` and the kill reason, then kills the container, so
+result is written as `infra: killed`. `cancel` moves the record to `Cancelling` and writes the kill reason, then kills the container, so
 job-exec writes the verdict, which `serve` reports as `Cancelled`.
 
 **The ladder** runs at every `ready` on the runner's slice tree: `tight` stops admissions (an offer is refused with the
@@ -1602,7 +1600,12 @@ crashed is cleaned at its next start. Its pass (`Platform::cleanup_pass`: `podma
 folder scan, the cgroup tree and the removals, each up to 30 s on a busy machine) reads and removes through the `Host`
 trait (`SystemHost` on the machine, a fake world in the tests) and runs on a thread of its own (`serve-cleanup`), never in the
 loop that answers pings and frames: a pass inline once kept a runner under load silent past the hub's 45 s. One pass
-runs at a time; one asked for meanwhile runs when it ends (`Event::Cleaned`). What it removes:
+runs at a time; one asked for meanwhile runs when it ends (`Event::Cleaned`). An attempt is alive for the pass while its
+record's phase counts (`forseti::attempt::Attempt::counts`: admitted, started, held, cancelling), not by its files or its
+unit; the pass reads the records as they are written (`attempts::scan` settles nothing: only the `serve` that holds the
+attempts does, at its hello). The one removal of an attempt's reservation file is the pass's (`Remove::Reservation`, for
+an attempt whose `Attempt::owed().reservation` says it holds no memory); the one other place is an offer refused before
+its record exists. What it removes:
 
 - containers of its prefix labelled `drgnx.runner=<hub id>` whose `drgnx.job` attempt doesn't run, the job's
   container (`<prefix>-<id>`) before its relay sidecar (`<prefix>-px-<id>`): `linux::sweep::leftovers`, the sweep the
@@ -1659,8 +1662,8 @@ without credentials. In the image the unit (`drgnx-watchdog.service`) runs it wi
 /var/lib/drgnx/watchdog` (its `StateDirectory`), so `serve` on that machine runs with the same root and
 `--watchdog /var/lib/drgnx/watchdog`. Every 5 s (`watchdog::POLL`) it looks at three things:
 
-- **the jobs:** the attempt folders under `RUNNER_ROOT/jobs/` without `collected`: running, or a result waiting for the
-  hub. It reads the folder, so it needs no `serve`.
+- **the jobs:** the attempt folders under `RUNNER_ROOT/jobs/` whose record is not closed: running, or a result waiting
+  for the hub. It reads the folder, so it needs no `serve`.
 - **the hub:** `RUNNER_ROOT/heartbeat.json`, `{contact, offer}` in Unix seconds, which `serve --watchdog DIR` writes:
   `contact` at the hub's frames (at most every 5 s), `offer` at each offer (at once).
 - **the provider's notice:** AWS IMDSv2 (`PUT /latest/api/token`, then `spot/instance-action` with the token; the

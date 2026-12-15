@@ -459,7 +459,7 @@ impl Queue {
 
     /// The `room` VIEW of runner NAME: taken when it is newer than the last, which it then replaces whole (the memory the
     /// hub plans with is that room's free memory). Says whether it was taken.
-    fn take_room(st: &mut Core, name: &str, view: forseti::resv::RoomView) -> bool {
+    fn take_room(st: &mut Core, name: &str, view: forseti::attempt::RoomView) -> bool {
         let Some(r) = st.runners.get_mut(name) else {
             return false;
         };
@@ -708,7 +708,7 @@ impl Queue {
                 }
                 // it has no room for this job now, or its memory ladder stops admissions: nothing is kept here. The
                 // runner's `room` frame that follows the refusal says what it has, and the job is offered again only where
-                // a newer room covers its need ([`forseti::resv::RoomView::offerable`]), never for a tick or a loop of
+                // a newer room covers its need ([`forseti::attempt::RoomView::offerable`]), never for a tick or a loop of
                 // offers (proof run 10i: 90 offers in a minute, up to 10 a second)
                 // (its pressure over a limit: held until a `ready` reads the figure under it, or a job ends there)
                 if let Some(held @ WaitReason::Pressure { .. }) = &reason
@@ -766,7 +766,7 @@ impl Queue {
                 disk,
                 disk_waits,
             } => {
-                let view = forseti::resv::RoomView {
+                let view = forseti::attempt::RoomView {
                     version,
                     free_mib,
                     stopped,

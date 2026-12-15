@@ -487,7 +487,7 @@ impl Queue {
     /// Why a runner with ROOM (its last `room`, none until it has told one) may not be offered JOB, which needs at least MIN_MIB
     /// of memory and DISK_NEED_MIB of disk, if it may not. What the runner said JOB needs there counts when it is more.
     pub(super) fn room_refusal(
-        room: Option<&forseti::resv::RoomView>,
+        room: Option<&forseti::attempt::RoomView>,
         job: &str,
         min_mib: u64,
         disk_need_mib: u64,

@@ -442,7 +442,7 @@ pub fn job_folder_holds(
         let id = rel.display().to_string();
         if f.state == crate::proto::AttemptState::Running {
             active.insert(id);
-        } else if !f.collected && f.age_s < keep_uncollected_s {
+        } else if !f.collected() && f.age_s < keep_uncollected_s {
             queued.insert(id);
         }
     }

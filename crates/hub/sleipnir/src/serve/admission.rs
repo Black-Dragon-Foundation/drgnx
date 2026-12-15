@@ -66,7 +66,7 @@ fn refuse(r: JobRef, why: impl Into<String>, reason: Option<forseti::WaitReason>
 /// reads the instance it leased; an admitted one that has not started reads none yet, but it will lease one at its
 /// input key once its inputs are synced, so it counts as well.
 fn slot_reader(l: &Live, family: &str) -> Option<(String, String)> {
-    if l.ended || l.meta.spec.writes_tree {
+    if l.ended() || l.meta.spec.writes_tree {
         return None;
     }
     let reads = if l.meta.started().is_some() {
@@ -209,7 +209,7 @@ impl Ctx {
             expected: o.expected,
             bundle: self.bundle.clone(),
             unit: None,
-            resv: forseti::resv::Resv::admitted(
+            record: forseti::attempt::Attempt::admitted(
                 &o.r.job,
                 o.r.attempt,
                 need_mib,
@@ -270,7 +270,7 @@ impl<W: Write + 'static> Serve<W> {
             started: self
                 .live
                 .values()
-                .filter(|l| l.meta.started().is_some() || !l.ended)
+                .filter(|l| l.meta.started().is_some() || !l.ended())
                 .map(|l| (l.meta.clone(), l.dir.clone()))
                 .collect(),
             probes_running: u32::try_from(self.live.values().filter(|l| l.meta.probe).count())
@@ -296,7 +296,7 @@ impl<W: Write + 'static> Serve<W> {
                 continue;
             };
             let id = l.meta.r.job.clone();
-            if l.ended || self.paused.contains(&id) {
+            if l.ended() || self.paused.contains(&id) {
                 continue;
             }
             let g = admit::Grow {
@@ -425,7 +425,7 @@ impl<W: Write + 'static> Serve<W> {
                     }) => Some(self.room.refused_disk(
                         &r.job,
                         need_mib + reserved_mib,
-                        forseti::resv::DiskRoom {
+                        forseti::attempt::DiskRoom {
                             free_mib: *free_mib,
                             stop_mib: *stop_mib,
                         },
@@ -434,7 +434,7 @@ impl<W: Write + 'static> Serve<W> {
                         Some(self.room.refused_disk(
                             &r.job,
                             0,
-                            forseti::resv::DiskRoom {
+                            forseti::attempt::DiskRoom {
                                 free_mib: *free_mib,
                                 stop_mib: *stop_mib,
                             },
@@ -525,35 +525,54 @@ mod tests {
                 expected: None,
                 bundle: "v1".into(),
                 unit: None,
-                resv: forseti::resv::Resv::restored("j", 1, 0, 0, started.then_some(0)),
+                record: forseti::attempt::Attempt::restored("j", 1, 0, 0, started.then_some(0)),
                 input_key: key.into(),
                 slot: started.then_some(slot),
             },
         )
     }
 
-    // [D] pure: an attempt that has its result holds nothing: a launched one is collecting (and was launched), one that
-    // never launched is released with its launch refused; ended twice is ended once
+    // [D] pure: an attempt that has its result holds nothing and reads no slot: a launched one is collecting (and was
+    // launched), one that never launched is collecting too, and was not
     #[test]
     fn an_ended_attempt_holds_nothing() {
-        use forseti::resv::{Phase, Release};
+        use forseti::attempt::{Cause, Event, Phase};
+        let family = SlotFamily::of(&live("j0", "k0", true).meta.spec).id();
+        let end = |l: &mut Live| {
+            l.meta
+                .record
+                .step(Event::Ended {
+                    at: 20,
+                    cause: Cause::Finished,
+                })
+                .unwrap();
+        };
         let mut launched = live("j1", "k1", true);
-        launched.end();
-        launched.end();
-        assert!(launched.ended);
-        assert!(matches!(
-            launched.meta.resv.phase,
-            Phase::Collecting { launched: 0, .. }
-        ));
-        assert_eq!(forseti::resv::held_mib([&launched.meta.resv]), 0);
-        let mut waiting = live("j2", "k2", false);
-        waiting.end();
-        assert_eq!(
-            waiting.meta.resv.phase,
-            Phase::Released {
-                why: Release::LaunchRefused
-            }
+        assert!(
+            slot_reader(&launched, &family).is_some(),
+            "it reads its slot"
         );
+        end(&mut launched);
+        assert!(launched.meta.record.ended());
+        assert!(matches!(
+            launched.meta.record.phase,
+            Phase::Collecting {
+                launched: Some(0),
+                ..
+            }
+        ));
+        assert_eq!(forseti::attempt::held_mib([&launched.meta.record]), 0);
+        assert!(
+            slot_reader(&launched, &family).is_none(),
+            "an ended attempt reads no slot"
+        );
+        let mut waiting = live("j2", "k2", false);
+        end(&mut waiting);
+        assert!(matches!(
+            waiting.meta.record.phase,
+            Phase::Collecting { launched: None, .. }
+        ));
+        assert!(waiting.meta.started().is_none());
     }
 
     // [D] pure (the switch's proof 10: "every slot of its family is in use by jobs at other inputs" ended an attempt): two
@@ -581,7 +600,11 @@ mod tests {
         );
         // once it has ended, the place is free again
         let mut ended = live("j1", "k1", false);
-        ended.ended = true;
+        ended
+            .meta
+            .record
+            .step(forseti::attempt::Event::Cancel { at: 20 })
+            .unwrap();
         assert_eq!(
             slot_reader(&ended, &family),
             None,

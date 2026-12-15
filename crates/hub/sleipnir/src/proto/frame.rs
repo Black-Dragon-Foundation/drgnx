@@ -390,7 +390,7 @@ pub enum Frame {
     /// where FREE_MIB covers its need and the runner does not STOP admitting.
     Room {
         #[serde(default)]
-        version: forseti::resv::Version,
+        version: forseti::attempt::Version,
         #[serde(default)]
         free_mib: i64,
         /// The memory ladder stops admissions here, whatever is free.
@@ -398,16 +398,16 @@ pub enum Frame {
         stopped: bool,
         /// What the runner holds, by job (an admitted attempt from its admission).
         #[serde(default)]
-        held: Vec<forseti::resv::HeldRow>,
+        held: Vec<forseti::attempt::HeldRow>,
         /// The jobs it refused for room, each with what it needs there by the runner's own sizing.
         #[serde(default)]
-        waits: Vec<forseti::resv::WaitRow>,
+        waits: Vec<forseti::attempt::WaitRow>,
         /// What its disk has for jobs: the free space it measured and its stop floor, the same version as the memory.
         #[serde(default)]
-        disk: Option<forseti::resv::DiskRoom>,
+        disk: Option<forseti::attempt::DiskRoom>,
         /// The jobs it refused for disk, each with what it needs there (its own need and the disk that admitted jobs reserve).
         #[serde(default)]
-        disk_waits: Vec<forseti::resv::WaitRow>,
+        disk_waits: Vec<forseti::attempt::WaitRow>,
     },
 
     // ---- placement

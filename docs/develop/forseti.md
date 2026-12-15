@@ -355,23 +355,30 @@ each admission).
 every interleaving of two schedulers' admissions under the lock) check that what both reserve stays within one
 machine's budget; `a_job_is_evicted_at_most_once` checks the eviction limit over repeated rounds.
 
-## One reservation per attempt (`resv`)
+## One record per attempt (`attempt`)
 
-The runner is the one admitter of memory (runners repair, batches 0b and 3). Each attempt it admits has one `Resv` in its
-`Meta` (`serve::attempts`): `Phase` is `Admitted` (counts its whole reserve from its admission), `Started`, `Collecting`
-(holds nothing) or `Released { why }` with a typed `Release` (`Finished`, `Failed`, `LaunchRefused`, `HubDropped`,
-`LinkLost`, `Swept`). `Resv::step` is the only change of the phase, and a bad step is an error. `held_mib` is what a set
-holds. `sweep` is the restart rule: an admitted attempt that did not launch is swept (its launch state was in memory),
-a started one whose unit systemd says is gone failed; run twice it gives the same. The reservation files of
-`linux::reserve` are a projection of the records (rebuilt at the start by removing every file of ours that no attempt
-holding memory names).
+The runner is the one admitter of memory (runners repair, batches 0b and 3), and each attempt it admits has one `Attempt`
+in its `Meta` (`serve::attempts`): the one record of where the attempt is (batch 6 part 2). `Phase` is `Admitted` (counts
+its whole reserve from its admission), `Started`, `Held { until }` (launched, and no list of the hub names it: kept until
+the deadline, which is set once), `Cancelling { cause }` (its unit is being stopped; `Cancelled` or `Reaped`),
+`Collecting` (its job ended; holds nothing; its outputs are given back), `Kept` (its result is kept for the hub) or
+`Closed { why }` with a typed `Release` (`Collected`, `HubDropped`, `LinkLost`, `Swept`). `Attempt::step` is the only
+change of the phase, and a bad step is an error. The hub's list (`Event::Named`) is the truth: it holds a launched
+attempt it does not name and takes the hold when it names it again; only the clock past the deadline (`Event::Tick`)
+cancels it, as reaped, and a reaped attempt closes as `HubDropped` when its outputs are given back. `held_mib` is what a
+set holds. `owed` says what the runner removes at a phase: the reservation file and the job slice once the unit is down,
+the folder once the record is closed. `settle` (and `sweep` over a set) is the restart rule, read off the machine (`Seen`:
+the unit is up, the result is there): an admitted attempt the serve does not hold is swept (its launch state was in
+memory); a launched one whose unit is gone, or that has its result, ended and keeps its result; a hold stays with its
+deadline; run twice it gives the same. The reservation files of `linux::reserve` are a projection of the records (rebuilt
+at the start by removing every file of ours that no attempt holding memory names).
 
 `RoomOut` is what a runner says of its room (pure): a `RoomView { version, free_mib, stopped, held, waits }` on each
 change (a step of free memory, the stop, what is held, a refused job whose need now fits) and at each refusal for room
 (`refused`, with the need the runner sized the job at). `Version` is `(epoch, counter)`: the epoch is the runner's start
 and never goes back (`epoch(now, stored)`), so a restarted runner's room is newer than any of its last life. The hub
 keeps one `RoomView` per runner, replaced whole by a newer version (`RoomView::take`), and offers a job where
-`offerable_job(job, minimum)` says it fits. `props.rs`' sibling `resv_props.rs` runs random sequences of admissions,
+`offerable_job(job, minimum)` says it fits. `props.rs`' sibling `attempt_props.rs` runs random sequences of admissions,
 refusals, launches, ends, link loss, runner and hub restarts with the hub's frames in any order: the runner holds no
 more than it has, no phase goes back, a sweep twice is a sweep once, the hub never takes an older room, a hub that has
 not heard its list of attempts ends none, and a refused job is offered no more by its minimum than by the need said.

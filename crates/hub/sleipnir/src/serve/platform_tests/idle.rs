@@ -1,0 +1,303 @@
+//! The runner's idle minute (runners repair, batch 8; the rule: events, not timers). An idle runner wakes only at the
+//! deadlines the ALLOWED table names; a deadline that an event can replace is DEBT, with its owner and a check that the
+//! debt is still owed.
+//!
+//! test-pattern: [D] `serve` driven by hand on `stund::Manual`; the loop's wait is `next_wait`.
+
+use super::*;
+use forseti::attempt::Phase;
+
+/// What may wake an idle runner in a minute (a protocol's own period: no event can replace it).
+const ALLOWED: [(&str, u32); 1] = [("ping", 6)];
+
+/// The plan file and batch that turn the beats that can be events into events.
+const BATCH_8B: &str = "2026-12-15-runners-repair.md batch 8b";
+/// The plan file that owns the folder watch.
+const WATCH_OWNER: &str = "2026-12-15-file-watch-owner.md";
+
+/// Makes a runner (a hello done, the link up, nothing else) in which the beat of a DEBT row stands.
+type Beating = fn(&saman::Blocking, &Path) -> Serve<Out>;
+
+/// A runner with its hello done.
+fn idle(b: &saman::Blocking, d: &Path) -> Serve<Out> {
+    let (mut s, out, _, _) = serve(b, d);
+    hello(b, &mut s);
+    out.take();
+    s
+}
+
+fn key() -> (String, u32) {
+    ("j1".to_string(), 1)
+}
+
+/// What wakes an idle runner today for want of an event source: its site (a `// timer:` comment in `wait.rs`), the
+/// plan that removes it, and a runner in which it beats. `a_debt_row_still_beats` checks each: when a row stops
+/// beating (its fix landed), the row must go.
+const DEBT: [(&str, &str, Beating); 6] = [
+    ("retest: a failed end is tried again", BATCH_8B, |b, d| {
+        let mut s = idle(b, d);
+        let at = stund::Instant::now();
+        s.retest
+            .insert(key(), stund::Deadline::after(at, Duration::from_secs(1)));
+        s
+    }),
+    ("owed attach: an unanswered attach", BATCH_8B, |b, d| {
+        let mut s = idle(b, d);
+        s.owed_attach.insert(key(), (jr(), 0));
+        s
+    }),
+    ("export: the next chunk of a copy", BATCH_8B, |b, d| {
+        let mut s = idle(b, d);
+        s.disk.copies.export_for_test();
+        s
+    }),
+    ("telemetry: the sampler's push", BATCH_8B, |b, d| {
+        let mut s = idle(b, d);
+        s.telemetry = Some(std::sync::mpsc::channel().0);
+        s
+    }),
+    ("watchdog: its files are read", BATCH_8B, |b, d| {
+        let mut s = idle(b, d);
+        std::sync::Arc::make_mut(&mut s.cfg).watchdog = Some(d.join("watchdog"));
+        s
+    }),
+    (
+        "no folder watch with a live attempt",
+        WATCH_OWNER,
+        |b, d| {
+            let (mut s, _, calls, _) = running_j1(b, d);
+            saman::lock(&calls).psi_trigger = true;
+            s.ready_due = false;
+            s.watch = None;
+            s
+        },
+    ),
+];
+
+/// The wakes of one idle minute of S (a hello done, no attempt, the link up): the loop waits `next_wait`, the clock
+/// moves by it, one frame is read (the link stays up), then a tick.
+fn wakes_in_a_minute(b: &saman::Blocking, s: &mut Serve<Out>, clock: &stund::Manual) -> u32 {
+    let mut left = Duration::from_secs(60);
+    let mut wakes = 0;
+    while !left.is_zero() && wakes < 2000 {
+        let w = s.next_wait().min(left);
+        clock.advance(w);
+        left -= w;
+        s.last_frame = stund::Instant::now();
+        assert!(s.tick(b) == Next::Go);
+        wakes += 1;
+    }
+    wakes
+}
+
+/// [D] An idle runner (the link up, no attempt) wakes only for the hub's ping: no 100 ms beat, no `ready` every 2 s.
+#[test]
+fn an_idle_runner_wakes_only_for_the_ping() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        let allowed: u32 = ALLOWED.iter().map(|(_, n)| n).sum();
+        let wakes = wakes_in_a_minute(b, &mut s, &clock);
+        assert!(
+            wakes <= allowed + 1,
+            "{wakes} wakes in an idle minute; allowed {ALLOWED:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (the stale check) Each DEBT row has its owner plan and still beats: in its runner the loop waits no longer than
+/// `READY_EVERY`, where the idle runner waits for its ping. A row whose fix landed fails here, and goes.
+#[test]
+fn a_debt_row_still_beats() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let base = idle(b, d.path()).next_wait();
+        assert!(
+            base > super::super::READY_EVERY,
+            "an idle runner waits: {base:?}"
+        );
+        for (site, owner, beating) in DEBT {
+            assert!(
+                owner == BATCH_8B || owner == WATCH_OWNER,
+                "{site}: no owner plan"
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let s = beating(b, dir.path());
+            let w = s.next_wait();
+            assert!(
+                w <= super::super::READY_EVERY,
+                "{site} no longer beats ({w:?}): its row is paid and must go"
+            );
+        }
+    })
+    .unwrap();
+}
+
+/// [D] A `ready` that is due (an admission or a refusal for room asked for it) is read at once: the wait is zero.
+#[test]
+fn a_ready_that_is_due_makes_the_wait_zero() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        s.ready_due = true;
+        assert_eq!(s.next_wait(), Duration::ZERO);
+    })
+    .unwrap();
+}
+
+/// [D] A held attempt's grace is a deadline: the loop sleeps to it, not to the next 100 ms beat.
+#[test]
+fn a_held_attempts_grace_is_the_loops_next_deadline() {
+    // (the fake's loop has no folder watch and keeps its beat, so the grace is read as its own deadline)
+    assert_eq!(grace_wait(1003, 1000), Duration::from_secs(3));
+    assert_eq!(
+        grace_wait(1000, 1000),
+        super::super::TICK,
+        "over, not reaped"
+    );
+    assert_eq!(grace_wait(990, 1000), super::super::TICK);
+    // a held attempt in the loop's own memory is read by `next_wait` through it
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _, _, _) = running_j1(b, d.path());
+        s.ready_due = false;
+        let l = s.live.get_mut(&("j1".to_string(), 1)).unwrap();
+        l.meta.record.phase = Phase::Held {
+            launched: 1,
+            until: super::super::now_s() + 3,
+        };
+        assert!(s.next_wait() <= Duration::from_secs(3));
+    })
+    .unwrap();
+}
+
+use super::super::wait::{END_TRIES, NoTrigger, ReadyWake, grace_wait, unit_look};
+use forseti::attempt::Release;
+
+/// [D] With a pressure trigger on the platform `ready` has no timer: the read follows the trigger's event.
+#[test]
+fn with_a_pressure_trigger_the_ready_has_no_timer() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _, calls, _) = serve(b, d.path());
+        saman::lock(&calls).psi_trigger = true;
+        hello(b, &mut s);
+        assert_eq!(s.ready_wake(), ReadyWake::Event);
+        assert!(!s.fallback_said(), "no fallback, nothing said");
+    })
+    .unwrap();
+}
+
+/// [D] Without one the timer stays, for a typed reason, and the log says so once, not at each look.
+#[test]
+fn without_a_pressure_trigger_the_ready_timer_is_said_once() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        assert_eq!(s.ready_wake(), ReadyWake::Timer(NoTrigger::Platform));
+        assert!(s.fallback_said(), "the fallback was said in the log");
+    })
+    .unwrap();
+}
+
+/// [D] The trigger's event makes the next `ready` due.
+#[test]
+fn a_pressure_event_makes_the_ready_due() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _, calls, _) = serve(b, d.path());
+        saman::lock(&calls).psi_trigger = true;
+        hello(b, &mut s);
+        assert!(!s.ready_due);
+        s.pressure_event();
+        assert!(s.ready_due);
+        assert_eq!(s.next_wait(), Duration::ZERO);
+    })
+    .unwrap();
+}
+
+/// [D] (the pump flake: a timer flag asked after a unit that a watch already covers) The unit look follows its own
+/// `cgroup.events` word, or the folder's word where no unit is watched; the 2 s timer counts only with no watch at all.
+#[test]
+fn a_watched_unit_is_looked_at_on_its_own_word_not_on_the_timer() {
+    // watched loop, watched unit: only its own word
+    assert!(
+        !unit_look(true, true, false, true),
+        "the timer must not count"
+    );
+    assert!(unit_look(true, true, true, false));
+    // watched loop, no unit watch: the folder's word is the only one
+    assert!(unit_look(true, false, false, false));
+    // no watch at all: the timer
+    assert!(unit_look(false, false, false, true));
+    assert!(!unit_look(false, false, false, false));
+}
+
+/// [D] An end that fails again and again is bounded: it is retried `END_TRIES - 1` times, and the last failure gives
+/// the attempt up (`Closed{Swept}`, gone from the live ones, no retry left).
+#[test]
+fn an_end_that_keeps_failing_is_given_up_after_its_tries() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = running_j1(b, d.path()).0;
+        let k = ("j1".to_string(), 1);
+        let e = villa::Error::unavailable("the end fails".to_string());
+        for n in 1..END_TRIES {
+            s.end_failed(&k, &e);
+            assert!(s.retest.contains_key(&k), "try {n} is retried");
+            s.retest.remove(&k);
+        }
+        s.end_failed(&k, &e);
+        assert!(
+            !s.retest.contains_key(&k),
+            "the last failure is not retried"
+        );
+        assert!(!s.live.contains_key(&k), "the attempt is given up");
+        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+        let phase = attempts::read_meta(b, &dir).unwrap().record.phase;
+        assert_eq!(
+            phase,
+            Phase::Closed {
+                why: Release::Swept
+            }
+        );
+    })
+    .unwrap();
+}
+
+/// [D] A good end clears the failure count of its attempt: the tries of an end that failed and then went well are not
+/// held against the next end (here, the attempt is made live again by a new run of the same key).
+#[test]
+fn a_good_end_clears_the_failure_count() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = running_j1(b, d.path()).0;
+        let k = key();
+        let e = villa::Error::unavailable("the end fails".to_string());
+        for _ in 1..END_TRIES {
+            s.end_failed(&k, &e);
+        }
+        assert_eq!(s.end_tries.get(&k), Some(&(END_TRIES - 1)));
+        s.end_done_for_test(b, &k);
+        assert!(!s.end_tries.contains_key(&k), "a good end clears the count");
+    })
+    .unwrap();
+}

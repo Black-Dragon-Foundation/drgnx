@@ -3,7 +3,7 @@
 //! ([`Queue::batch_end`]: the pass the batch's messages asked for, none when they asked for none).
 
 use super::*;
-use forseti::resv::{RoomView, Version};
+use forseti::attempt::{RoomView, Version};
 
 /// When the retention is next due on a queue whose store was never pruned: a day from the epoch (the test clock starts there).
 const RETENTION: u64 = 24 * 3600;

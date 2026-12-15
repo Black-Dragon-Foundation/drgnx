@@ -16,6 +16,9 @@ pub struct SystemHost {
     /// The cgroup folder of `<slice root>-work.slice` and of `<slice root>-timing.slice` under the user manager.
     pub work_dir: PathBuf,
     pub timing_dir: PathBuf,
+    /// This scheduler's reservation files, and its name in them.
+    pub reservations: crate::linux::reserve::Reservations,
+    pub scheduler: String,
 }
 
 impl SystemHost {
@@ -123,6 +126,12 @@ impl Host for SystemHost {
             timing: cleanup::slices(b, root, "timing").unwrap_or_default(),
             scopes: self.scopes(b),
             cgroups,
+            reservations: self
+                .reservations
+                .read_own(b, &self.scheduler)
+                .into_iter()
+                .map(|r| r.job)
+                .collect(),
         }
     }
 
@@ -140,6 +149,10 @@ impl Host for SystemHost {
                 run::systemctl_ok(b, &["reset-failed", name]).map(|_| ())
             }
             Remove::Slice(name) => run::systemctl_ok(b, &["stop", name]).map(|_| ()),
+            Remove::Reservation(job) => self
+                .reservations
+                .remove(b, &self.scheduler, job)
+                .map_err(|e| villa::Error::io(format!("reservation {job}: {e}"))),
             // `rmdir` only: the kernel refuses a cgroup that holds a process or a child, so a live one never goes
             Remove::Cgroup(dir) => eitri::fs::remove_dir(b, dir)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display()))),

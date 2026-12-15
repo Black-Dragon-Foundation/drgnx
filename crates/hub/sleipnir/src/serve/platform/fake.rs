@@ -52,6 +52,8 @@ pub struct Calls {
     pub quota_unreadable: Option<String>,
     /// Whether the fake says it has no IO pressure stall information.
     pub no_psi: bool,
+    /// Whether the fake can arm a memory-pressure trigger for the runner's own cgroup (`ready` then wakes on the event).
+    pub psi_trigger: bool,
     /// The filesystems the fake's adapters read, the runner folder's first.
     pub fs: Vec<forseti::disk::FsReading>,
     /// The kind of storage it says it works on.
@@ -131,6 +133,8 @@ pub struct Fake {
     pub avail_mib: Shared<u64>,
     /// Whether a look at an attempt's unit fails now (the tool does not answer): a test changes it while `serve` runs.
     pub look_fails: Shared<bool>,
+    /// The wake `serve` armed for the pressure trigger (`calls.psi_trigger` set): a test calls it as the kernel would.
+    pub pressure_wake: Shared<Option<Box<dyn Fn() -> bool + Send>>>,
 }
 
 impl Fake {
@@ -169,6 +173,7 @@ impl Fake {
             ends: true,
             avail_mib: Arc::new(Mutex::new(16_384)),
             look_fails: Shared::default(),
+            pressure_wake: Shared::default(),
         }
     }
 
@@ -399,17 +404,42 @@ impl Platform for Fake {
     fn cleanup_pass(
         &self,
         b2: &saman::Blocking,
-        _root: &Path,
-        _owner: &cleanup::Owner,
+        root: &Path,
+        owner: &cleanup::Owner,
     ) -> Box<dyn FnOnce(&saman::Blocking) + Send> {
         // made on the loop itself: a test holds it here to hold the loop
         self.at(b2, "cleanup-pass");
         let mut c = saman::lock(&self.calls);
         c.cleanups += 1;
         let threads = c.cleanup_threads.clone();
-        Box::new(move |_b| {
+        // the one removal of a reservation file is the plan's (what the real host does with `Remove::Reservation`)
+        let (root, own, up) = (
+            root.to_path_buf(),
+            cleanup::OwnerBuf::of(owner),
+            self.up.clone(),
+        );
+        let reservations = Reservations::at(&self.runtime);
+        let scheduler = format!("drgnx-{}", owner.hub_id);
+        Box::new(move |b| {
             let name = std::thread::current().name().unwrap_or("").to_string();
             saman::lock(&threads).push(name);
+            let seen = cleanup::Seen {
+                folders: crate::serve::attempts::scan(b, &root, &|u| saman::lock(&up).contains(u)),
+                reservations: reservations
+                    .read_own(b, &scheduler)
+                    .into_iter()
+                    .map(|r| r.job)
+                    .collect(),
+                ..Default::default()
+            };
+            for r in cleanup::plan(&own.owner(), &seen) {
+                if let cleanup::Remove::Reservation(job) = r {
+                    annall::done(
+                        reservations.remove(b, &scheduler, &job),
+                        "the fake's reservation",
+                    );
+                }
+            }
         })
     }
     fn pressure(&self) -> Option<Level> {
@@ -435,6 +465,16 @@ impl Platform for Fake {
     }
     fn disk_quota_unreadable(&self) -> Option<String> {
         saman::lock(&self.calls).quota_unreadable.clone()
+    }
+    fn pressure_trigger(&self) -> bool {
+        saman::lock(&self.calls).psi_trigger
+    }
+    fn arm_pressure(&self, _b: &saman::Blocking, wake: Box<dyn Fn() -> bool + Send>) -> bool {
+        if !saman::lock(&self.calls).psi_trigger {
+            return false;
+        }
+        *saman::lock(&self.pressure_wake) = Some(wake);
+        true
     }
     fn io_pressure_missing(&self, _b: &saman::Blocking) -> bool {
         saman::lock(&self.calls).no_psi

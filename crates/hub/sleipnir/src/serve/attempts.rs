@@ -5,8 +5,10 @@
 //! - `job.json`, `log`, `result.json`, `kill_reason`: job-exec's (`linux::jobexec`);
 //! - `src/`, `target/`: the job's source (when the hub synced none: an empty folder) and its target dir; a synced
 //!   attempt reads its slot (`<root>/slots/<id>/`), named with its input key in `slot-hold` for job-exec's read lock
-//!   (`sync::slot::hold_for_job`), or its private copy `tree/` when it writes the tree;
-//! - `cancelled`: the hub cancelled it; `collected`: the hub has its result, so the folder may go.
+//!   (`sync::slot::hold_for_job`), or its private copy `tree/` when it writes the tree.
+//!
+//! The phase of the attempt (held, cancelling, kept for the hub, closed) is in `attempt.json`, the one record
+//! ([`forseti::attempt::Attempt`]); no other file says where the attempt is.
 //!
 //! The folders are the runner's whole memory of its attempts: a new `serve` lists them at `hello`.
 
@@ -18,35 +20,12 @@ use std::path::{Path, PathBuf};
 
 pub const META: &str = "attempt.json";
 pub const LOG: &str = "log";
-pub const COLLECTED: &str = "collected";
-pub const CANCELLED: &str = "cancelled";
-/// The `held` file: the second (unix time) until which a running attempt that no hub names is kept ([`write_held`]).
-pub const HELD: &str = "held";
 
-/// Writes the hold of the attempt in DIR: it is kept until UNTIL (seconds), by rename, so a reader sees the whole number.
-pub fn write_held(b: &saman::Blocking, dir: &Path, until: u64) -> io::Result<()> {
-    Ok(eitri::replace_file(
-        b,
-        Path::new(&dir.join(HELD)),
-        until.to_string().as_bytes(),
-    )?)
-}
-
-/// Ends the hold of the attempt in DIR (the hub names it again): the file goes; one that is not there is no fault.
-pub fn clear_held(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
-    match eitri::fs::remove_file(b, dir.join(HELD)) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        done => done,
-    }
-}
-
-/// The hold of the attempt in DIR: until when (seconds), none when it is not held (or its file is not a number).
-pub fn read_held(b: &saman::Blocking, dir: &Path) -> Option<u64> {
-    eitri::read_string(b, Path::new(&dir.join(HELD)), eitri::SMALL_FILE)
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
+/// Whether the hub's list NAMED names R: the whole reference, the nonce included, never the job's id and attempt alone.
+pub fn is_named(named: &[JobRef], r: &JobRef) -> bool {
+    named
+        .iter()
+        .any(|n| n.job == r.job && n.attempt == r.attempt && n.nonce == r.nonce)
 }
 
 /// What `serve` records about an attempt when it admits it.
@@ -74,8 +53,8 @@ pub struct Meta {
     #[serde(default)]
     pub unit: Option<String>,
     /// The attempt's reservation: the memory it holds here, and where it is (admitted, started, collecting, released).
-    /// The one record of both; `serve::admit` creates it and [`forseti::resv::Resv::step`] is its only change.
-    pub resv: forseti::resv::Resv,
+    /// The one record of both; `serve::admit` creates it and [`forseti::attempt::Attempt::step`] is its only change.
+    pub record: forseti::attempt::Attempt,
     /// The offer's frozen input key (empty: the hub sent none).
     #[serde(default)]
     pub input_key: String,
@@ -87,26 +66,30 @@ pub struct Meta {
 impl Meta {
     /// When the attempt launched, if it has and is not over (the reservation's own phase says).
     pub fn started(&self) -> Option<u64> {
-        self.resv.started()
+        self.record.started()
     }
 
     /// When the attempt was admitted (the start of the phase it was admitted in; 0 after it).
     pub fn admitted(&self) -> u64 {
-        self.resv.since()
+        self.record.since()
     }
 
-    /// What the folder says of the attempt, in its reservation (the restart story, one rule): its result is there, so
-    /// it is collecting (a launched one); it is lost, so it is swept (not launched) or failed (launched). A running one
-    /// stays as it is. `at` is now, seconds.
-    pub fn settle(&mut self, state: AttemptState, at: u64) -> Result<(), forseti::resv::BadStep> {
-        use forseti::resv::{Event, Phase, Release};
-        let event = match (self.resv.phase, state) {
-            (Phase::Started { .. }, AttemptState::Finished) => Some(Event::Ended { at }),
-            (Phase::Admitted { .. }, AttemptState::Lost) => Some(Event::Release(Release::Swept)),
-            (Phase::Started { .. }, AttemptState::Lost) => Some(Event::Release(Release::Failed)),
-            _ => None,
-        };
-        event.map_or(Ok(()), |e| self.resv.step(e))
+    /// What the folder says of the attempt, in its record (the restart story, one rule:
+    /// [`forseti::attempt::Attempt::settle`]): its result is there, or it is lost, so it ended and its result is kept;
+    /// an admitted one that this serve does not hold is swept; a running one stays as it is, a hold with its deadline
+    /// too. `at` is now, seconds.
+    pub fn settle(
+        &mut self,
+        state: AttemptState,
+        at: u64,
+    ) -> Result<(), forseti::attempt::BadStep> {
+        self.record.settle(
+            forseti::attempt::Seen {
+                unit_alive: state == AttemptState::Running,
+                result: state == AttemptState::Finished,
+            },
+            at,
+        )
     }
 }
 
@@ -140,6 +123,18 @@ pub fn write_meta(b: &saman::Blocking, dir: &Path, meta: &Meta) -> io::Result<()
     .map_err(io::Error::from)
 }
 
+/// Writes RECORD as the record of the attempt in DIR: the record is read again from the folder, replaced and written
+/// back, so a writer of another field of the file (the launch) is not undone. The one way a phase reaches the folder.
+pub fn write_record(
+    b: &saman::Blocking,
+    dir: &Path,
+    record: &forseti::attempt::Attempt,
+) -> io::Result<()> {
+    let mut meta = read_meta(b, dir)?;
+    meta.record = record.clone();
+    write_meta(b, dir, &meta)
+}
+
 /// One attempt folder as `serve` finds it.
 #[derive(Clone, Debug)]
 pub struct Found {
@@ -149,12 +144,14 @@ pub struct Found {
     pub log_len: u64,
     /// Seconds since its record was last written.
     pub age_s: u64,
-    pub collected: bool,
-    /// The `held` file ([`HELD`]): until when (seconds) the attempt is kept though no hub names it.
-    pub held_until: Option<u64>,
 }
 
 impl Found {
+    /// The hub took the result, or no hub wants it: the record is closed, so the folder may go.
+    pub fn collected(&self) -> bool {
+        self.meta.record.over()
+    }
+
     pub fn info(&self) -> AttemptInfo {
         AttemptInfo {
             r: self.meta.r.clone(),
@@ -188,17 +185,32 @@ pub fn state(
 }
 
 /// Every attempt folder under ROOT with a readable record, of any hub.
+///
+/// A read: the records stand as they are written. The `serve` that holds the attempts settles them
+/// ([`scan_held`]); a reader that does not hold them (the cleanup, the disk pass) must not end a starting attempt that
+/// its owner has not yet given a unit.
 pub fn scan(b: &saman::Blocking, root: &Path, active: &dyn Fn(&str) -> bool) -> Vec<Found> {
-    scan_held(b, root, active, &|_| false)
+    scan_with(b, root, active, &|_| false, false)
 }
 
 /// [`scan`] by the `serve` that holds the attempts HELD says (its own memory of what it admitted): one of those with
-/// no unit yet is running ([`state`]).
+/// no unit yet is running ([`state`]). What the folders say settles the records (the restart's one rule), and what it
+/// changed is written back.
 pub fn scan_held(
     b2: &saman::Blocking,
     root: &Path,
     active: &dyn Fn(&str) -> bool,
     held: &dyn Fn(&JobRef) -> bool,
+) -> Vec<Found> {
+    scan_with(b2, root, active, held, true)
+}
+
+fn scan_with(
+    b2: &saman::Blocking,
+    root: &Path,
+    active: &dyn Fn(&str) -> bool,
+    held: &dyn Fn(&JobRef) -> bool,
+    settled: bool,
 ) -> Vec<Found> {
     let Ok(rd) = eitri::fs::read_dir(b2, jobs(root)) else {
         return vec![];
@@ -210,13 +222,22 @@ pub fn scan_held(
             let dir = e.path();
             let mut meta = read_meta(b2, &dir).ok()?;
             let state = state(b2, &dir, &meta, active, held(&meta.r));
-            // what the folder says (its result, its unit asked of systemd) is the reservation's phase
-            if let Err(e) = meta.settle(
-                state,
-                now.duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs()),
-            ) {
+            // what the folder says (its result, its unit asked of systemd) settles the record: the restart's one rule,
+            // and what it changed is written back, so the file says what this scan found
+            let before = meta.record.phase;
+            if settled
+                && let Err(e) = meta.settle(
+                    state,
+                    now.duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs()),
+                )
+            {
                 annall::eline!("sleipnir serve: {}: {e}", dir.display());
+            }
+            if meta.record.phase != before
+                && let Err(e) = write_record(b2, &dir, &meta.record)
+            {
+                annall::eline!("sleipnir serve: {}: the settled record: {e}", dir.display());
             }
             let age_s = eitri::fs::metadata(b2, dir.join(META))
                 .and_then(|m| m.modified())
@@ -229,8 +250,6 @@ pub fn scan_held(
                 log_len: eitri::fs::metadata(b2, dir.join(LOG))
                     .map(|m| m.len())
                     .unwrap_or(0),
-                collected: eitri::fs::present(b2, dir.join(COLLECTED)),
-                held_until: read_held(b2, &dir),
                 age_s,
                 dir,
                 meta,
