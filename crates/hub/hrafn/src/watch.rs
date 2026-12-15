@@ -111,7 +111,8 @@ pub trait Watch: Send + Sync {
     fn cookie(&self, _b: &saman::Blocking, _key: &str) -> Option<u64> {
         None
     }
-    /// The watcher ends: its watches are gone and no event is taken after this returns. The holder calls it once, at the
+    /// The watcher ends: its watches are gone, no event is taken after this returns, and the stream of [`Watch::events`]
+    /// ends (its sender is dropped), so a reader that blocks on it wakes with no clock. The holder calls it once, at the
     /// project's close.
     fn end(&self) {}
 }
@@ -792,7 +793,8 @@ mod inotify_backend {
         /// shared by all trees; in the turn the walker is out of `trees` and the router is a copy, so no lock spans a read.
         step: saman::Serial,
         state: Arc<Mutex<WatchState>>,
-        tx: Sender<WatchEvent>,
+        /// The stream's sender; [`Watch::end`] drops it, so the stream's reader wakes on the disconnect.
+        tx: Mutex<Option<Sender<WatchEvent>>>,
         /// The ids of the cookies written whose events have not come back: (tree, id).
         cookies: Mutex<HashSet<(String, u64)>>,
         /// The next cookie's id.
@@ -886,7 +888,7 @@ mod inotify_backend {
                 router: Mutex::new(Router::new(common)),
                 step: saman::Serial::new(),
                 state: Arc::default(),
-                tx,
+                tx: Mutex::new(Some(tx)),
                 cookies: Mutex::default(),
                 next_cookie: 1.into(),
                 next_walker: 1.into(),
@@ -927,6 +929,13 @@ mod inotify_backend {
     }
 
     impl Shared {
+        /// Sends E to the stream; nothing after [`Watch::end`] dropped the sender.
+        fn send(&self, e: WatchEvent) {
+            if let Some(tx) = lock(&self.tx).as_ref() {
+                saman::delivered(tx.send(e), "watch event");
+            }
+        }
+
         fn refresh_state(&self, trees: &[Tree]) {
             lock(&self.state).watched = trees
                 .iter()
@@ -996,13 +1005,10 @@ mod inotify_backend {
         fn lose(&self, key: &str, why: String) {
             self.unwatch(key, why.clone());
             lock(&self.cookies).retain(|(k, _)| k != key);
-            saman::delivered(
-                self.tx.send(WatchEvent::Lost {
-                    tree: key.to_string(),
-                    why,
-                }),
-                "watch event",
-            );
+            self.send(WatchEvent::Lost {
+                tree: key.to_string(),
+                why,
+            });
         }
 
         /// The cookie file of tree KEY's event path PATH: its (tree, id) while the cookie is outstanding.
@@ -1135,13 +1141,15 @@ mod inotify_backend {
             // the watches are dropped outside the lock that the owner's thread may take through a handler
             let held = std::mem::take(&mut *lock(&self.shared.by_path));
             drop(held);
+            // the stream ends: its reader wakes on the disconnect (no clock)
+            drop(lock(&self.shared.tx).take());
         }
     }
 
     fn handle(b: &saman::Blocking, s: &Shared, raw: Raw) {
         match raw {
             Raw::Overflow => {
-                saman::delivered(s.tx.send(WatchEvent::Overflow), "watch event");
+                s.send(WatchEvent::Overflow);
             }
             Raw::SelfGone(dir) | Raw::DirGone(dir) => {
                 // the walkers are all in: created directories are stepped on this same thread
@@ -1161,16 +1169,13 @@ mod inotify_backend {
                     if let Err(e) = eitri::fs::remove_file(b, &path) {
                         tracing::debug!("a cookie file that was gone already: {e}");
                     }
-                    saman::delivered(
-                        s.tx.send(WatchEvent::Cookie { tree: c.0, id: c.1 }),
-                        "watch event",
-                    );
+                    s.send(WatchEvent::Cookie { tree: c.0, id: c.1 });
                 }
             }
             Raw::Changed(path) => {
                 let turn = s.step.enter(b);
                 for e in s.route(&turn, b, &path) {
-                    saman::delivered(s.tx.send(e), "watch event");
+                    s.send(e);
                 }
             }
             Raw::DirCreated(dir) => created(b, s, &dir),
@@ -1249,7 +1254,7 @@ mod inotify_backend {
             Ok(files) => {
                 for f in files {
                     for e in s.route(turn, b, &f) {
-                        saman::delivered(s.tx.send(e), "watch event");
+                        s.send(e);
                     }
                 }
             }
@@ -1273,6 +1278,8 @@ mod macos {
         rx: Mutex<Option<Receiver<WatchEvent>>>,
         /// The watches of the trees' roots and git dirs; they end as they drop.
         held: Mutex<Vec<OsWatch>>,
+        /// The stream's sender, shared with the handler; [`Watch::end`] drops it, so the reader wakes on the disconnect.
+        tx: Arc<Mutex<Option<Sender<WatchEvent>>>>,
         handler: eitri::watch::Handler,
         router: Arc<Mutex<Router>>,
         /// The steps that read the router's HEADs and refs (a change, a tree that joins, a branch watched) take turns
@@ -1285,13 +1292,20 @@ mod macos {
     impl NotifyWatch {
         pub fn new(common: &Path) -> std::io::Result<NotifyWatch> {
             let (tx, rx): (Sender<WatchEvent>, _) = channel();
+            let tx = Arc::new(Mutex::new(Some(tx)));
+            let sink = tx.clone();
+            let send = move |e: WatchEvent| {
+                if let Some(tx) = saman::lock(&sink).as_ref() {
+                    saman::delivered(tx.send(e), "watch event");
+                }
+            };
             let router = Arc::new(Mutex::new(Router::new(common)));
             let ignored: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
             let step: Arc<saman::Serial> = Arc::default();
             let (r, ig, st) = (router.clone(), ignored.clone(), step.clone());
             let handler: eitri::watch::Handler = Arc::new(move |ev: Event| {
                 if ev.kinds.intersects(Kinds::OVERFLOW) {
-                    saman::delivered(tx.send(WatchEvent::Overflow), "watch event");
+                    send(WatchEvent::Overflow);
                     return;
                 }
                 // the owner's own thread: no runtime owns it, so it makes its token here
@@ -1305,15 +1319,16 @@ mod macos {
                 match routed {
                     Ok(events) => {
                         for e in events {
-                            saman::delivered(tx.send(e), "watch event");
+                            send(e);
                         }
                     }
-                    Err(_) => saman::delivered(tx.send(WatchEvent::Overflow), "watch event"),
+                    Err(_) => send(WatchEvent::Overflow),
                 }
             });
             Ok(NotifyWatch {
                 rx: Mutex::new(Some(rx)),
                 held: Mutex::new(Vec::new()),
+                tx,
                 handler,
                 router,
                 step,
@@ -1383,6 +1398,13 @@ mod macos {
         fn watch_ref(&self, b: &saman::Blocking, branch: &str) {
             let _turn = self.step.enter(b);
             super::ref_watched(&self.router, b, branch);
+        }
+
+        fn end(&self) {
+            let held = std::mem::take(&mut *saman::lock(&self.held));
+            drop(held);
+            // the stream ends: its reader wakes on the disconnect (no clock)
+            drop(saman::lock(&self.tx).take());
         }
     }
 }

@@ -13,20 +13,18 @@ impl Project {
             *e = Some(Vec::new());
         }
         // the watcher's stream is read by one thread that owns the blocking read; each event is pushed to the project
-        // and wakes whoever waits on [`Inner::arrived`]. It ends with the stream (the watcher dropped) or the project:
-        // it looks at the project's end every 100 ms (as the watcher's own thread does), and [`Project::close`] joins it.
+        // and wakes whoever waits on [`Inner::arrived`]. It blocks on the stream with no clock and ends with it:
+        // [`Project::close`] ends the watcher ([`hrafn::Watch::end`] drops the stream's sender), and a watcher that
+        // keeps its sender (a test's) ends the thread at its next event, which finds the project ended. The thread is
+        // not joined: it holds the project only for the length of one event.
         let weak = Arc::downgrade(&self.inner);
         match saman::spawn_thread("search:watch", move |b| {
             loop {
+                let Ok(ev) = saman::recv(b, &rx) else { return };
                 let Some(inner) = weak.upgrade() else { return };
                 if inner.ending.load(std::sync::atomic::Ordering::Acquire) {
                     return;
                 }
-                let ev = match saman::recv_timeout(b, &rx, Duration::from_millis(100)) {
-                    Ok(ev) => ev,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-                };
                 match ev {
                     // a cookie is a proof for the gate that asked: kept apart, so that no pass that takes the events
                     // meanwhile can lose it
@@ -46,7 +44,8 @@ impl Project {
                 inner.arrived.send_modify(|n| *n += 1);
             }
         }) {
-            Ok(t) => self.own_thread(t),
+            // the handle is let go: the thread ends with its stream, never by a join
+            Ok(_) => {}
             Err(e) => tracing::warn!(
                 "search: the watcher of {} is not read: {e}",
                 self.inner.root.display()
