@@ -5287,7 +5287,8 @@ state: never a `Logged` or a `Clock` frame, which also coalesce per attempt), an
 `exec:queue-out`. That task carries them out in order (the callbacks of ended checks, the starts, the evictions, the
 outcomes) and never asks the owner. A reply that nobody awaits leaves the start to `exec:queue-out`, which launches the
 job once. The owner never spawns a task and never asks its own mailbox (an `ask` on the owner thread is an error). The
-2 s timer and every `pump` send `Tick` through `Queue::tick_soon`, which keeps at most one in the mailbox. The link read
+job layer's `pump` sends `Tick` through `Queue::tick_soon`, which keeps at most one in the mailbox; no timer of 2 s ticks the
+queue (see "The queue waits on events" below). The link read
 loop answers `Ping` and writes logs first; `exec:queue-links` sends `Logged` and `Clock` with a permit and every other
 event with none. A `Slot` carries the queue's generation, so a release after a rebuild is ignored. Every public method
 of `Queue` is an ask (`runners/queue/asks.rs`): its body is the method of the same name with the suffix `_in`, which
@@ -5328,8 +5329,36 @@ at its end, after the look at the resource graph (`Queue::graph_in`). While it i
 no cache: a tick opens its own, and every write of the store (`enter`, `submit_ended`, `edit` and `apply`, the jobs a
 cascade wrote too) puts the jobs it wrote back in the same call. A job's frozen inputs are kept in `Core::inputs`,
 by their input key: written when the job enters, read from the store when a live job has none, and dropped at the start of
-a tick when no live job names the key. `Queue::busy` reads a set of ids that the store writes through (`Store::any_busy`)
-and decodes no job.
+a tick when no live job names the key.
+
+**The queue waits on events** (`runners/queue/wake.rs`; the plan `2026-12-15-runners-repair.md`, batch 5). The owner is the
+only driver: it alone decides when a pass runs, and an idle queue with a proven local runner wakes nothing.
+- *A pass* is the clock half of the old tick (graces, the wall maximum, the outbox, the health checks, the store's due jobs, the
+  local disk pass) and, when something asked for it or the clock half changed what placement reads, the placement half
+  (held inputs, drains, the queue's order, the head's reservation, each job placed). `Core::wake` (`Wake { pass, place }`)
+  holds what the batch asked; only the owner thread writes it, and a pass clears it. A new or rebuilt state asks for one
+  pass, and the restore message asks for one. There is no pass before the restore.
+- *What asks:* a submit, a restore, a `Tick` (the job layer: a job ended, a start went out), a `Due`, and a link event by the
+  kind of frame (`LinkWake`): `Logged`, `Clock` and the frames that carry nothing placement reads never; a `ready` or a `room`
+  frame only when `Core::wake_key` (a hash of the store's version and of each runner's state, link, room content, slots,
+  images, battery and holds) changed across it; every other event always. An ask over the state (`Core::around`) asks when
+  that key or the store's write count changed.
+- *Time:* `Queue::deadlines_in` gives each time the state waits for, typed (`Deadline`: a grace, a wall maximum, an ask's wait,
+  a stored job's time, a health check, a check's wait, a canary gap, a runner's gap, a drain, the day's retention), and
+  the owner publishes the least of them at the end of each batch on a `watch` (`Clock { due, sampling }`). The task
+  `exec:queue-clock` sleeps to that one deadline and sends `Msg::Due`; with none it sets no timer. The local disk pass (10 min)
+  has no deadline of its own: it runs in the first pass after it is due.
+- *Memory of the jobs here:* no event tells it (`memory.current` does not notify), so while a job runs here the task
+  `exec:queue-sample` sends `Msg::Sample` every 2 s: the machine's ladder and the use count. It is the one interval left,
+  listed by the `no-poll` scanner under leidangr's `state_later`; the plan's batch 8 (a PSI trigger and the cgroup's memory
+  events) replaces it.
+- *Copies:* a pass reads the jobs as the store holds them (`Store::live_arcs`: pointers) and copies no body (the test counts
+  `Store::copies`). The residual is `Core::job`, a clone of one job's queue view for each job placed.
+- *Tests* feed the queue as the hub does: `hand.rs` sends real messages to the real owner and `settle_owner` answers when the
+  owner has ended its batch. A hand-fed queue (`for_test`) is in step mode: it passes only for a message that drives it (a
+  `Tick`, `Due`, `Sample`, the restore, or a settle that asks for a pass), reads the time its helpers name
+  (`Queue::sync_clock`, never back) and takes link events before a restore. A test of the owner's own loop calls
+  `free_run`.
 
 **Priority** (`priority_of(starter, background, from: Origin)`, design §6.8.1): 1 for the user's request, 2 for the
 splitter's (`Origin::Splitter`), 3 for an agent's `job_start`, 4 for a plan's or gate's bulk (`Origin::Bulk`), 5 for
