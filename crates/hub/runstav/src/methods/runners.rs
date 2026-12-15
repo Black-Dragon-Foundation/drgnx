@@ -1552,6 +1552,9 @@ pub struct HistoryLine {
     /// The p95 of its peak memory, MiB, the figure admission uses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_p95_mib: Option<u64>,
+    /// The highest peak memory of any of its runs, MiB (a limit is set above this, never above the p95).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_max_mib: Option<u64>,
     /// The median wall time of its last 10 ended runs, minutes: the usual time an alert rule compares a run with; none
     /// with fewer than 3 runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1589,12 +1592,26 @@ pub struct PeakLine {
     pub peak_mib: u64,
 }
 
-/// `jobs/peaks`'s answer, the biggest first.
+/// How many lines `jobs/peaks` answers when `top` is not given: a page, so the answer fits a client's line (1 MiB).
+pub const PEAKS_DEFAULT_TOP: u32 = 200;
+
+/// The most lines `top` may ask for: 1000 lines of the longest unit name still fit a client's line.
+pub const PEAKS_MAX_TOP: u32 = 1000;
+
+/// `jobs/peaks`'s answer, the biggest first: one page ([`PEAKS_DEFAULT_TOP`] lines, or `top`), and how many more the
+/// filter left.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Peaks {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub lines: Vec<PeakLine>,
+    /// How many lines the page leaves out (ask a smaller set with `over_mib`, or a bigger page with `top`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// `jobs/pin`'s params: an item of a runner's register, or an artifact key, kept (ON) or let go; without an `id` the

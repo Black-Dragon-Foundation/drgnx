@@ -1058,6 +1058,7 @@ impl Queue {
                     runs,
                     minutes,
                     mem_p95_mib: p95,
+                    mem_max_mib: None,
                     p50_minutes: p50_minutes(
                         &rows.iter().map(|r| (r.at, r.wall_s)).collect::<Vec<_>>(),
                     ),
