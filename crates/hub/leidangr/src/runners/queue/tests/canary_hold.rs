@@ -6,7 +6,7 @@
 use super::*;
 
 /// Runner NAME says it is ready, ON_BATTERY or not, at NOW.
-fn ready_battery(q: &Queue, name: &str, on_battery: bool, now: u64) {
+pub(super) fn ready_battery(q: &Queue, name: &str, on_battery: bool, now: u64) {
     let f = Frame::Ready {
         mem_available_mib: 7000,
         free_cpu: 8.0,
@@ -25,7 +25,7 @@ fn ready_battery(q: &Queue, name: &str, on_battery: bool, now: u64) {
 
 /// Every canary the check on r1 offers from FROM to TO (a ready frame saying ON_BATTERY and a tick every 2 s),
 /// each refused as the runner does on battery. The ids, in order.
-fn offers(q: &Queue, from: u64, to: u64, on_battery: bool) -> Vec<String> {
+pub(super) fn offers(q: &Queue, from: u64, to: u64, on_battery: bool) -> Vec<String> {
     let mut seen: Vec<String> = vec![];
     for now in (from..=to).step_by(2) {
         ready_battery(q, "r1", on_battery, now);
@@ -95,7 +95,7 @@ fn a_runner_on_battery_gets_one_canary_in_one_check() {
 }
 
 /// Whether runner NAME has a check under way.
-fn checking(q: &Queue, name: &str) -> bool {
+pub(super) fn checking(q: &Queue, name: &str) -> bool {
     let name = name.to_string();
     q.core(move |st| st.runners[&name].check.is_some())
 }
