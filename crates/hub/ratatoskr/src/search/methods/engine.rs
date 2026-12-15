@@ -67,6 +67,13 @@ impl Hub {
         access.pool().cloned().map(|pool| (id, pool))
     }
 
+    /// The local engine for bulk work (the index's embeds, the entity embedder): none while the host is on battery in
+    /// `search.battery-gpu = pause`, where only a question uses the engine.
+    pub async fn engine_bulk(&self, front: &Front) -> Option<(String, Arc<EnginePool>)> {
+        let (id, access) = self.engine_access(front, Purpose::Bulk).await?;
+        access.pool().cloned().map(|pool| (id, pool))
+    }
+
     /// The local engine's access for PURPOSE, with the provider id its step goes by: one value of the engine owner's
     /// snapshot, so each caller holds its own reason (a query's notice, a project's pause) and no shared field says it.
     /// None when the `embed` chain does not name the engine or the hub has no search.

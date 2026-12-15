@@ -31,7 +31,7 @@ impl Hub {
         let dirs = self.dirs()?;
         let state = paths::state_dir(&dirs.env);
         let mut embedders: Vec<Arc<dyn DocEmbedder>> = Vec::new();
-        if let Some((_, e)) = self.engine(front).await {
+        if let Some((_, e)) = self.engine_bulk(front).await {
             embedders.push(e);
         }
         if Self::builtin_on(front)

@@ -23,7 +23,9 @@ use stund::Instant;
 use tokio::sync::watch;
 use urdr::graph::search::BoxFuture;
 
-use super::engine_pick::{EngineDevice, Machine, WaitCause};
+use super::engine_pick::{
+    BatteryGpu, EngineDevice, Machine, WaitCause, bulk_hold, question_on_battery,
+};
 use super::engine_pool::EnginePool;
 use super::engine_setup::EngineSettings;
 
@@ -140,7 +142,8 @@ pub struct InstallView {
 impl PartialEq for Inputs {
     fn eq(&self, other: &Inputs) -> bool {
         self.consented == other.consented
-            && self.on_battery == other.on_battery
+            // in `pause` mode the power moves no plan (a question plans as on AC): it is no new resolve
+            && (self.on_battery == other.on_battery || self.settings.cfg.battery == BatteryGpu::Pause)
             && self.install == other.install
             && self.settings.key() == other.settings.key()
     }
@@ -338,8 +341,25 @@ impl<P> Access<P> {
 
 impl<P: Pool> Snapshot<P> {
     /// The access PURPOSE has on this snapshot: a pure function of the two.
-    pub fn access(&self, _purpose: Purpose) -> Access<P> {
+    pub fn access(&self, purpose: Purpose) -> Access<P> {
         let version = self.version;
+        if purpose == Purpose::Bulk
+            && let Some(why) = &self.bulk_hold
+            && matches!(
+                self.state,
+                EngineState::Ready { .. }
+                    | EngineState::Resolving {
+                        serving: Some(_),
+                        ..
+                    }
+            )
+        {
+            return Access::Wait {
+                why: why.clone(),
+                ends: why.ends(),
+                version,
+            };
+        }
         match &self.state {
             EngineState::Ready { pool, devices }
             | EngineState::Resolving {
@@ -461,8 +481,20 @@ impl<P: Pool> Core<P> {
             machine: self.machine.clone(),
             state: self.state.clone(),
             extra: self.extra.clone(),
-            bulk_hold: None,
+            bulk_hold: self.bulk_hold(),
         }
+    }
+
+    /// Why bulk work waits now, apart from the plan: on battery in `pause` mode (a question still uses the pool).
+    fn bulk_hold(&self) -> Option<WaitWhy> {
+        let inputs = self.inputs.as_ref()?;
+        if !inputs.on_battery {
+            return None;
+        }
+        bulk_hold(&inputs.settings.cfg).map(|text| WaitWhy {
+            cause: WaitCause::OnBattery,
+            text: text.to_string(),
+        })
     }
 
     /// The failed listings in a row, for the tests.
@@ -500,6 +532,13 @@ impl<P: Pool> Core<P> {
         match event {
             Event::Inputs(inputs) => {
                 if self.inputs.as_ref() == Some(&inputs) {
+                    // equal for the plan: in `pause` mode the power may still have moved, and that is the snapshot's
+                    if let Some(held) = self.inputs.as_mut()
+                        && held.on_battery != inputs.on_battery
+                    {
+                        held.on_battery = inputs.on_battery;
+                        self.version += 1;
+                    }
                     return Vec::new();
                 }
                 self.inputs = Some(inputs);
@@ -515,6 +554,11 @@ impl<P: Pool> Core<P> {
                     return Vec::new();
                 }
                 inputs.on_battery = on_battery;
+                if inputs.settings.cfg.battery == BatteryGpu::Pause {
+                    // the power moves the bulk hold only, never the plan
+                    self.version += 1;
+                    return Vec::new();
+                }
                 self.failures = 0;
                 self.evaluate()
             }
@@ -630,6 +674,9 @@ impl<P: Pool> Core<P> {
             generation: self.generation,
             serving: serving.clone(),
         });
+        // a question plans as on AC in `pause` mode: the power is the bulk hold's, not the plan's
+        let mut inputs = inputs;
+        inputs.on_battery = question_on_battery(&inputs.settings.cfg, inputs.on_battery);
         vec![
             Effect::DisarmDeadline,
             Effect::Resolve {

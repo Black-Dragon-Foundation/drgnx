@@ -1909,7 +1909,10 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   list, the driver and the engine tag: another key measures again.
 - **Never the CPU, silently.** No usable GPU (a software rasteriser is none) gives `Plan::Wait`: the engine does not
   start, bulk indexing waits and `doctor` offers a pack or remote GPU, the CPU within a limit, or the CPU when idle
-  (`drgnx-search-no-gpu`). On battery `drgnx-search-battery-gpu` decides.
+  (`drgnx-search-no-gpu`). On battery `drgnx-search-battery-gpu` decides: in `pause` the power moves no plan (the
+  resolve plans as on AC) and only `Access` for `Purpose::Bulk` waits (`Snapshot.bulk_hold`, cause `OnBattery`; the
+  charger moves the snapshot's version, no resolve); `igpu` and `dgpu` re-resolve on a power move. Background embeds ask
+  `Hub::engine_bulk`, queries `Hub::engine`.
 - **Pool.** `engine_pool::EnginePool` holds one `LocalEngine` per member, hands each a share of a batch by its rate
   (`split_weighted`, a moving average of vectors per second), and moves a failed member's share to the others. A
   member is `Live` or `Down{reason, until}` (`MemberState`; `Member::fail` and `live_now` its one writer): a failed one

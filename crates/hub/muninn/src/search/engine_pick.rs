@@ -784,14 +784,14 @@ pub const BATTERY_BULK_WHY: &str = "on battery: bulk indexing waits for AC (a qu
 
 /// Whether the plan for a QUESTION is made as on battery (decision 6: a question on battery in `pause` mode plans as on
 /// AC, so it can use the engine's fastest GPU; `igpu` and `dgpu` plan by their own rule on battery).
-pub fn question_on_battery(_cfg: &Config, on_battery: bool) -> bool {
-    on_battery
+pub fn question_on_battery(cfg: &Config, on_battery: bool) -> bool {
+    on_battery && cfg.battery != BatteryGpu::Pause
 }
 
 /// Why bulk work waits while the host is on battery, in `pause` mode; none in `igpu` and `dgpu` mode, where the plan itself
 /// picks the device bulk work runs on.
-pub fn bulk_hold(_cfg: &Config) -> Option<&'static str> {
-    None
+pub fn bulk_hold(cfg: &Config) -> Option<&'static str> {
+    (cfg.battery == BatteryGpu::Pause).then_some(BATTERY_BULK_WHY)
 }
 
 /// What the hub runs.
