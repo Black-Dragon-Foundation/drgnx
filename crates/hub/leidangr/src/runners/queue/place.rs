@@ -433,7 +433,7 @@ impl Queue {
     /// time its inputs take to be made present there, and one where an input can't be is kept off
     /// ([`Self::cost_inputs`]). The second value is every machine kept off before placement, each with its refusal. Each runner's transfer counts its overlay's bytes unless an attempt there synced these inputs
     /// before. The hub does not judge memory here: the runner is the one admitter, and a refusal it made is held by
-    /// `mem_held` until its `room` frame.
+    /// `mem_held` until its `room` frame (a call with no AT, the head's reservation, ignores that hold).
     pub(super) fn candidates(
         &self,
         st: &Core,
@@ -569,8 +569,12 @@ impl Queue {
                 off.push(refusal(name, why.clone(), Class::Transient, None));
                 continue;
             }
-            // it had no room for this job when it refused it: offered nothing before memory is freed there
-            if let Some(why) = r.mem_held.get(&job.id.0) {
+            // it had no room for this job when it refused it: offered nothing before memory is freed there. A call
+            // without AT (the head's reservation, a move's check) still counts it: the head waits on the runner that
+            // refused it, and its reservation keeps the room from the jobs behind it
+            if at.is_some()
+                && let Some(why) = r.mem_held.get(&job.id.0)
+            {
                 off.push(refusal(name, why.clone(), Class::Transient, None));
                 continue;
             }

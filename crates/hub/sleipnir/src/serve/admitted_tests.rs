@@ -34,7 +34,15 @@ impl Out {
     }
 }
 
+/// What each offer of these tests needs, MiB (a fixed size: the grant is this, whatever the budget).
+const NEED_MIB: u64 = 1200;
+
 fn offer(s: &mut Serve<Out>, b: &saman::Blocking, job: &str) {
+    let mut spec = tests_spec();
+    spec.mem_mib = forseti::Range {
+        min: NEED_MIB,
+        max: NEED_MIB,
+    };
     s.handle(
         b,
         Frame::Offer {
@@ -43,7 +51,7 @@ fn offer(s: &mut Serve<Out>, b: &saman::Blocking, job: &str) {
                 attempt: 1,
                 nonce: Nonce([1; 16]),
             },
-            spec: Box::new(tests_spec()),
+            spec: Box::new(spec),
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
@@ -53,10 +61,10 @@ fn offer(s: &mut Serve<Out>, b: &saman::Blocking, job: &str) {
     );
 }
 
-/// [D] (the desktop's "-1261 MiB free for jobs", 2026-12-15) a machine with room for one job (200 MiB over its floor; a
-/// job needs 128 MiB at least) admits the first offer; the second one, offered before the first has launched, is
-/// refused as `NoRoom` against what the first holds. Without the first's grant counted, both were admitted and their
-/// grants together passed the budget at launch.
+/// [D] (the desktop's "-1261 MiB free for jobs", 2026-12-15) a machine with room for one job (2,152 MiB over its floor
+/// for jobs of 1,200 MiB; at 4,096 MiB available or more the ladder does not stop admissions) admits the first offer;
+/// the second one, offered before the first has launched, is refused as `NoRoom` against what the first holds. Without
+/// the first's grant counted, both were admitted and their grants together passed the budget at launch.
 #[test]
 fn a_second_offer_before_the_first_launches_sees_the_firsts_memory_taken() {
     saman::entry(|b| {
@@ -78,8 +86,9 @@ fn a_second_offer_before_the_first_launches_sees_the_firsts_memory_taken() {
             light: false,
         };
         let fake = super::platform::fake::Fake::new(d.path().join("run"));
-        // the floor of a dedicated machine is 2048 MiB: 200 MiB are left for jobs
-        *saman::lock(&fake.avail_mib) = 2048 + 200;
+        // the floor of a dedicated machine is 2048 MiB: 2,152 MiB are left for jobs, and the ladder's stop needs less
+        // than 4,096 MiB available
+        *saman::lock(&fake.avail_mib) = 4200;
         let out = Out::default();
         let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
         s.handle(
