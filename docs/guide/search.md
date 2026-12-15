@@ -88,6 +88,13 @@ to the next heading of the same or a higher level. Both forms count: `#` to `###
 or `---` (a `---` after a blank line is a rule, and a `#` line inside a fenced block is code). `symbols` finds them as
 kind `heading` by their text, so `symbols name="Task 23" match=prefix scope=docs` gives a plan's task and its lines.
 
+## TOML tables and keys are definitions
+
+A `.toml` file needs no grammar either: `outline` lists its tables (`[a.b]` and `[[a]]`, kind `table`) and its keys (kind
+`key`), each key nested under its table. A table runs to the line before the next table; a key runs to the end of its
+value, also when the value is a multi-line string or an array over several lines. `symbols name=edition` finds a key by
+its name. The scan is by line, so a file that is not valid TOML still has the tables and keys it shows.
+
 ## Several names in one call
 
 `symbols` and `code op=usages` take `names`, a list of up to 20, instead of `name`: each is answered under its own name, in
