@@ -49,8 +49,8 @@ pub(super) fn peak_told(b: &saman::Blocking, root: &Path, m: &Meta) -> Option<u6
     .ok()
 }
 
-/// Our running attempts METAS (each started) as `forseti` counts them, with CURRENT their memory in use and PEAK the
-/// peak of each so far. A probe reserved its whole ceiling at its start; its reservation then follows its peak
+/// Our running attempts METAS as `forseti` counts them (an admitted attempt that has not launched yet counts from its
+/// admission, with its whole reserve and no use), with CURRENT their memory in use and PEAK the peak of each so far. A probe reserved its whole ceiling at its start; its reservation then follows its peak
 /// ([`forseti::grant::probe_reserve`]): the memory it does not need frees the budget at every look, and the offer that
 /// waited on it is judged again.
 pub(super) fn running_of(
@@ -60,14 +60,14 @@ pub(super) fn running_of(
 ) -> Vec<RunningJob> {
     metas
         .iter()
-        .filter_map(|m| {
-            let started = m.started?;
+        .map(|m| {
+            let started = m.started.unwrap_or(m.admitted);
             let reserve_mib = if m.probe {
                 forseti::grant::probe_reserve(m.grant.reserve_mib, peak(m).unwrap_or(0), &m.follow)
             } else {
                 m.grant.reserve_mib
             };
-            Some(RunningJob {
+            RunningJob {
                 id: JobId(m.r.job.clone()),
                 priority: m.priority,
                 started,
@@ -79,7 +79,7 @@ pub(super) fn running_of(
                 evicted_once: false,
                 // the ladder pauses builds and evicts the rest
                 long_build: m.spec.kind == Kind::Build,
-            })
+            }
         })
         .collect()
 }

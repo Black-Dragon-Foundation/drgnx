@@ -391,7 +391,7 @@ impl Queue {
         let head = by_id[head_id];
         let q = st.job(&head.id.0)?;
         // a runner in its gap between starts still holds the head's reservation: the gap is seconds
-        let (cands, _, _) = self.candidates(st, head, &q, false, None);
+        let (cands, _) = self.candidates(st, head, &q, None);
         let (mut machines, mut ends) = (vec![], HashMap::new());
         // only whether it passes: the commits ahead change a refusal's words, never the verdict
         for c in cands.iter().filter(|c| {
@@ -432,16 +432,15 @@ impl Queue {
     /// hub's key socket, `exec::keys`), then every runner, but a `shared` one its overlay may not reach; each waits the
     /// time its inputs take to be made present there, and one where an input can't be is kept off
     /// ([`Self::cost_inputs`]). The second value is every machine kept off before placement, each with its refusal. Each runner's transfer counts its overlay's bytes unless an attempt there synced these inputs
-    /// before. With FIT a runner whose last `ready` has no room for the job's need now is passed by too (the third
-    /// value: why it waits there): the hub offers only what fits.
+    /// before. The hub does not judge memory here: the runner is the one admitter, and a refusal it made is held by
+    /// `mem_held` until its `room` frame.
     pub(super) fn candidates(
         &self,
         st: &Core,
         job: &Job,
         q: &QJob,
-        fit: bool,
         at: Option<u64>,
-    ) -> (Vec<Candidate>, Vec<Refusal>, Option<(String, WaitReason)>) {
+    ) -> (Vec<Candidate>, Vec<Refusal>) {
         // the job's runs on every machine: each candidate's estimate reads them, with what placement learned
         let history = st.history_of(&forseti::history_key(&job.spec));
         // the kind pin: a job that acts in place (a session's, a sealed, a keyed, a progress-watched one, a server) is
@@ -471,8 +470,7 @@ impl Queue {
                 cloud: None,
             });
         }
-        let need = need_of(job);
-        let (mut off, mut no_room) = (vec![], None);
+        let mut off = vec![];
         let never = |m: &str, why: String| refusal(m, WaitReason::Trust(why), Class::Never, None);
         // an artifact build this machine can't make, or an artifact on a runner, keeps the job off this machine
         // the stage's architecture is the plan's choice: a machine of another one never takes the job
@@ -517,7 +515,7 @@ impl Queue {
                 }
             }
             if !only_local {
-                return (cands, off, no_room);
+                return (cands, off);
             }
         }
         let inputs = st.frozen(q);
@@ -581,19 +579,6 @@ impl Queue {
                 off.push(refusal(name, why.clone(), Class::Never, None));
                 continue;
             }
-            if fit
-                && let Some(rd) = &r.ready
-                && !fits(&need, &rd.budget)
-            {
-                no_room.get_or_insert((
-                    name.clone(),
-                    WaitReason::NoRoom {
-                        need_mib: need.mem_mib,
-                        free_mib: rd.budget.mem_mib,
-                    },
-                ));
-                continue;
-            }
             let missing_bytes = match &inputs {
                 Some(f) if !r.synced.contains(&f.input_key) => overlay_bytes(f),
                 _ => 0,
@@ -626,7 +611,7 @@ impl Queue {
         }
         // each candidate waits for its inputs to be made present there, or is refused where they can't be
         self.cost_inputs(st, job, at, &mut cands, &mut off);
-        (cands, off, no_room)
+        (cands, off)
     }
 
     /// Whether JOB is a runner job: a stage of a check (its pack) or an artifact build. It is offered runners only,
@@ -851,12 +836,9 @@ impl Queue {
             self.carry(b, st, fx, None, now, &mut t.outcomes);
             return;
         }
-        let (mut cands, off, no_room) = self.candidates(st, job, &q, true, Some(now));
+        let (mut cands, off) = self.candidates(st, job, &q, Some(now));
         // what the pick met on each machine, for the wait's words
         let mut seen: BTreeMap<String, WaitReason> = BTreeMap::new();
-        if let Some((name, why)) = no_room {
-            seen.insert(name, why);
-        }
         // a drained machine takes no job but its whole-machine run
         for c in &cands {
             if st.drains.get(&c.name).is_some_and(|j| *j != id) {
@@ -1085,8 +1067,8 @@ impl Queue {
         busy.then(|| Why::Drain(on.clone()))
     }
 
-    /// Offers the job of offer O to its runner: a new attempt with a nonce. Until the runner's next `ready`, its budget
-    /// counts the job's need as taken.
+    /// Offers the job of offer O to its runner: a new attempt with a nonce. The runner is the one admitter: it counts
+    /// the attempt from its admission, and the hub does not change the budget the runner told.
     fn offer(
         &self,
         b: &saman::Blocking,
@@ -1132,11 +1114,6 @@ impl Queue {
             .get_mut(name)
             .expect("the runner, there before the placement");
         let grace_s = rr.grace();
-        let need = need_of(job);
-        if let Some(rd) = rr.ready.as_mut() {
-            rd.budget.mem_mib -= need.mem_mib as i64;
-            rd.budget.cpu -= need.cpu;
-        }
         st.on.insert(
             id.clone(),
             OnMachine {
