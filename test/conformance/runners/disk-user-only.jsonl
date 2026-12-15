@@ -1,6 +1,6 @@
-{"scenario": "runners/disk-user-only", "requires": ["v1", "test-hooks"], "doc": "[B] runners/disk answers the user's connection and an agent's (no runner has reported yet: no machine); runners/reclaim and runners/pin are the user's only, not-allowed on an agent's connection, and on the user's an unknown runner is invalid-params."}
+{"scenario": "runners/disk-user-only", "requires": ["v1", "test-hooks"], "doc": "[B] runners/disk answers the user's connection and an agent's (the hub starts no local runner, so no runner reports: no machine); runners/reclaim and runners/pin are the user's only, not-allowed on an agent's connection, and on the user's an unknown runner is invalid-params."}
 {"do": "root"}
-{"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
+{"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"], "env": {"DRGNX_RUNNER_BUNDLES": "/nonexistent/no-runner-bundles"}}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "runners/disk", "params": {}}}
