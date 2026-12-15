@@ -283,7 +283,7 @@ and reaches nothing else unless `HostIo`, the hub's side, gives it.
   the default is 100 000). Arguments, results, hook inputs and verdicts are JSON of at most 256 KiB each way. An
   ability's deadline is 30 s; a hook's is what the engine hands it. There is no fuel.
 - **Where guests run.** `Host::new` starts a runtime of its own, `guest_calls` (4) threads named `brokkr-guest`, and
-  an epoch ticker thread (10 ms). A call first takes its plugin's permit (2 per plugin), then a global one (4), each
+  an epoch ticker thread (10 ms; it is parked while no call runs, and ticks only while one does). A call first takes its plugin's permit (2 per plugin), then a global one (4), each
   by its deadline, else `CallError::Busy`; the plugin's comes first, so one plugin's queued calls never hold global
   permits. The guest then runs on the guest runtime, stopped by an epoch deadline that traps and a timeout around the
   call, and its permits are released when it ends. The caller only awaits the result, up to the deadline plus 50 ms,

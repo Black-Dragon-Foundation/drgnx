@@ -3,12 +3,12 @@
 //! A guest in a tight loop never yields to its executor until its epoch deadline traps, so a guest on the hub's two
 //! workers would hold one of them for its whole deadline. Every call is admitted by two semaphores (the plugin's,
 //! then the global one), each waited for up to the call's deadline, and then runs on the guest runtime; the caller
-//! only awaits its result. The epoch ticker is a thread that bumps the engine's epoch every [`EPOCH_TICK`].
+//! only awaits its result. The epoch ticker is a thread that bumps the engine's epoch every [`EPOCH_TICK`] while a call runs, and sleeps otherwise.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -35,43 +35,97 @@ pub(crate) struct Permits {
     _running: Running,
 }
 
-/// The epoch ticker. STUB: it ticks always, as the old ticker did.
+/// The epoch ticker: a thread that bumps the engine's epoch every [`EPOCH_TICK`] while a guest call runs, and is parked
+/// while none does (`drgnx/AGENTS.md`, "Events, not timers"). A running guest has no other deadline source: wasmtime
+/// traps it at an epoch count, so the tick is its deadline clock, and it exists only for the time of a call. Its one
+/// writer is [`Running`] (a call starts: wake; a call ends: wake), so an idle host has no wake at all.
 pub(crate) struct Epoch {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
     ticks: AtomicU64,
 }
 
-/// A call that runs: the ticker ticks while one exists.
-pub(crate) struct Running;
-
-impl Drop for Running {
-    fn drop(&mut self) {}
+struct State {
+    running: usize,
+    closed: bool,
 }
+
+/// A call that runs: the ticker ticks while one exists.
+pub(crate) struct Running(Arc<Shared>);
 
 impl Epoch {
     pub(crate) fn new(engine: &wasmtime::Engine) -> std::io::Result<Arc<Epoch>> {
-        let epoch = Arc::new(Epoch {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                running: 0,
+                closed: false,
+            }),
+            changed: Condvar::new(),
             ticks: AtomicU64::new(0),
         });
-        let (weak, told) = (engine.weak(), epoch.clone());
-        saman::spawn_thread("brokkr-epoch", move |_b| {
-            while let Some(engine) = weak.upgrade() {
-                engine.increment_epoch();
-                told.ticks.fetch_add(1, Ordering::Relaxed);
-                drop(engine);
-                stund::real::sleep_blocking(EPOCH_TICK);
-            }
-        })
-        .map_err(std::io::Error::other)?;
-        Ok(epoch)
+        let (weak, told) = (engine.weak(), shared.clone());
+        // the ticker keeps real time whatever clock a test installs: a guest's epoch deadline is a real one
+        saman::spawn_thread("brokkr-epoch", move |_b| told.run(&weak))
+            .map_err(std::io::Error::other)?;
+        Ok(Arc::new(Epoch { shared }))
     }
 
+    /// A call starts: the ticker ticks until the returned guard is dropped.
     pub(crate) fn enter(self: &Arc<Epoch>) -> Running {
-        Running
+        saman::lock(&self.shared.state).running += 1;
+        self.shared.changed.notify_all();
+        Running(self.shared.clone())
     }
 
     #[cfg(test)]
     pub(crate) fn ticks(&self) -> u64 {
-        self.ticks.load(Ordering::Relaxed)
+        self.shared.ticks.load(Ordering::Relaxed)
+    }
+}
+
+impl Shared {
+    /// Parked while no call runs; ticks while one does; ends once the host is closed and no call runs, or the engine is
+    /// gone (so a guest still running after its host was dropped is still stopped at its deadline).
+    fn run(&self, weak: &wasmtime::EngineWeak) {
+        let mut st = saman::lock(&self.state);
+        loop {
+            while st.running == 0 {
+                if st.closed {
+                    return;
+                }
+                st = self.changed.wait(st).unwrap_or_else(|e| e.into_inner());
+            }
+            let Some(engine) = weak.upgrade() else {
+                return;
+            };
+            engine.increment_epoch();
+            self.ticks.fetch_add(1, Ordering::Relaxed);
+            drop(engine);
+            // timer: deadline — the guest's epoch deadline is counted in ticks; a call's end wakes this sooner
+            st = self
+                .changed
+                .wait_timeout_while(st, EPOCH_TICK, |s| s.running > 0)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        saman::lock(&self.0.state).running -= 1;
+        self.0.changed.notify_all();
+    }
+}
+
+impl Drop for Epoch {
+    fn drop(&mut self) {
+        saman::lock(&self.shared.state).closed = true;
+        self.shared.changed.notify_all();
     }
 }
 
