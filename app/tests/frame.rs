@@ -307,7 +307,10 @@ mod window {
             let editor_wakes: Vec<_> = w
                 .per_thread
                 .iter()
-                .filter(|(name, n)| !name.starts_with("notify-rs") && *n > 0)
+                // the watch's own thread: `eitri::watch`'s owner (one per process), or notify's on macOS
+                .filter(|(name, n)| {
+                    !name.starts_with("eitri-watch") && !name.starts_with("notify-rs") && *n > 0
+                })
                 .collect();
             assert!(editor_wakes.is_empty(), "{:?}", w.per_thread);
             close(b, &rec, ed);
