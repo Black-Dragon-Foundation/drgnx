@@ -22,8 +22,9 @@ pub use testprogress::{RunningTest, TestProgress};
 /// artifact's project. 3: artifacts by variant with their kind and content digest; `evicting`; the copy frames
 /// (artifact placement spec §6, §7.2, §9.1). 4: `ready`'s sample time and `pong`'s slow call (serve frame loop
 /// design, item 5). 5: `disk-policy`, `reclaim` and `reclaimed`; the `disk` report's `round`, `policy_hash`, `states`
-/// and `foreign` (runner disk spec §6.2).
-pub const PROTO_VERSION: u32 = 5;
+/// and `foreign` (runner disk spec §6.2). 6: `pins` carries `user`, the user's pins apart from a queued job's (an old runner
+/// would take them as queued pins, which a quota takes).
+pub const PROTO_VERSION: u32 = 6;
 
 #[cfg(test)]
 mod tests {
