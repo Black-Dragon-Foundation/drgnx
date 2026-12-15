@@ -130,6 +130,10 @@ fn the_runner_says_room_on_a_change_with_a_version_that_only_grows() {
             more[0].1 >= 20_000,
             "the room covers the refused need: {more:?}"
         );
+        assert!(
+            matches!(sent.first(), Some(Frame::Room { .. })),
+            "the room goes before the `ready` of its read: {sent:?}"
+        );
         last = more[0].0;
         for _ in 0..2 {
             assert!(s.ready(b) == Next::Go);
