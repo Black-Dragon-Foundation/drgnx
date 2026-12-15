@@ -1043,8 +1043,13 @@ mod virt {
         /// Wait until WOKEN and the tasks it spawned are parked, every task spawned before has run once, and no task
         /// runs or holds a deferred wake; at most [`BUSY_AFTER`] of real time, after which those still running are
         /// named in BUSY and not waited for again.
+        ///
+        /// The limit is the hub's own time: what the stall watchdog found the machine holding the hub meanwhile
+        /// ([`crate::stall::machine_held`]) is added to it, so a task that waits on a page of the disk is not named busy
+        /// for the machine's slowness. A task that runs for [`BUSY_AFTER`] with no such hold is named as before.
         async fn settle(&self, woken: Option<Arc<Task>>, busy: &mut BTreeSet<String>) {
-            let give_up = real_instant() + BUSY_AFTER;
+            let mut give_up = real_instant() + BUSY_AFTER;
+            let mut held_seen = crate::stall::machine_held();
             // the tasks last seen running: named if the limit passes while a deferred wake hides them
             let mut last: Vec<Arc<Task>> = woken.iter().cloned().collect();
             let mut polls = HashMap::new();
@@ -1078,6 +1083,9 @@ mod virt {
                 }
                 // the limit after every look, however the last wait ended: wakes that never stop (a worker that
                 // parks between this settle's looks) never hold it past the limit
+                let held = crate::stall::machine_held();
+                give_up += held.saturating_sub(held_seen);
+                held_seen = held;
                 if real_instant() >= give_up {
                     self.gave_up(&last, busy, before.is_none());
                     return;
@@ -1094,6 +1102,9 @@ mod virt {
                 {
                     Ok(_) => {}
                     Err(stund::Elapsed) => {
+                        let held = crate::stall::machine_held();
+                        give_up += held.saturating_sub(held_seen);
+                        held_seen = held;
                         if real_instant() >= give_up {
                             self.gave_up(&last, busy, before.is_none());
                             return;

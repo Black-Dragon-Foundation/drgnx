@@ -1015,6 +1015,7 @@ impl Runner<'_> {
             }
             "expect" | "expect_next" => self.expect(b, step),
             "poll" => self.poll(b, step),
+            "expect_entries" => self.expect_entries(b, step),
             "expect_closed" => {
                 let silent = step
                     .obj
@@ -1741,11 +1742,12 @@ impl Runner<'_> {
         );
         let line = format!("{request}\n");
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
+        let hub_pid = idx.and_then(|i| self.hubs.get(i)).map(|h| h.pid);
         let conn = self
             .conns
             .get_mut(&name)
             .ok_or_else(|| format!("no connection named {name:?}"))?;
-        let mut deadline = hub::Deadline::new(within, None);
+        let mut deadline = hub::Deadline::new(within, hub_pid);
         loop {
             conn.send_bytes(line.as_bytes())?;
             let left = deadline.left(b);
@@ -2099,7 +2101,8 @@ impl Runner<'_> {
             .unwrap_or(true);
         if want && step.obj.contains_key("contains") {
             let text = self.text(b, idx, step, "contains")?;
-            let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 5000), None);
+            let hub_pid = idx.and_then(|i| self.hubs.get(i)).map(|h| h.pid);
+            let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 5000), hub_pid);
             // "count" N: at least N times
             let need = step.obj.get("count").and_then(Value::as_u64).unwrap_or(1) as usize;
             // a log is written a moment later: wait for its folder to say so (the watch is made before each look)
@@ -2672,7 +2675,10 @@ impl Runner<'_> {
         let child = cmd
             .spawn(b, Io::Pipe, Io::Pipe, stderr)
             .map_err(|e| format!("cannot start {prog}: {e}"))?;
-        self.conns.insert(name, Conn::from_child(child)?);
+        let mut conn = Conn::from_child(child)?;
+        // a bridge's wait is on the hub it works with: the window counts that hub's own time ([`hub::Deadline`])
+        conn.hub_pid = idx.and_then(|i| self.hubs.get(i)).map(|h| h.pid);
+        self.conns.insert(name, conn);
         Ok(())
     }
 
@@ -2728,7 +2734,8 @@ impl Runner<'_> {
             step.obj.get("rows").ok_or("sql_expect needs \"rows\"")?,
             false,
         );
-        let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 0), None);
+        let hub_pid = idx.and_then(|i| self.hubs.get(i)).map(|h| h.pid);
+        let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 0), hub_pid);
         loop {
             // the store's folder says when it changed (its file or its log): the watch is made before the look
             let folder = watch_near(b, &path)?;
@@ -2830,7 +2837,8 @@ impl Runner<'_> {
             .ok_or("\"capture\" names the value")?
             .to_string();
         let jp = str_of(&step.obj, "json_path").unwrap_or("$");
-        let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 5000), None);
+        let hub_pid = idx.and_then(|i| self.hubs.get(i)).map(|h| h.pid);
+        let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 5000), hub_pid);
         loop {
             // the watch is made before the look, so a change in between is never missed
             let folder = watch_near(b, Path::new(&path))?;
@@ -2980,5 +2988,6 @@ fn agent_socket(hub: &Hub, sid: &str) -> R<PathBuf> {
         .map_err(|e| e.to_string())
 }
 
+mod entries;
 #[cfg(test)]
 mod tests;

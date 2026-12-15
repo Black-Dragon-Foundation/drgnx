@@ -170,6 +170,26 @@ fn a_task_that_never_parks_is_named_busy() {
     });
 }
 
+/// The limit is the hub's own time: a task that runs 6 s of real time is named busy at 5 s, unless the watchdog found
+/// the machine holding the hub meanwhile; then the settle waits that much longer and the task parks inside it.
+#[test]
+fn a_task_held_by_the_machine_is_not_named_busy_for_its_time() {
+    on_virtual(async {
+        // the watchdog's word: the hub was held for 3 s (the task below runs 6 s of real time)
+        crate::stall::add_machine_held(3000);
+        spawn("held", async move {
+            sleep(ms(10)).await;
+            let began = stund::real::instant();
+            while began.elapsed() < Duration::from_secs(6) {
+                tokio::task::yield_now().await;
+            }
+        });
+        let a = advance(ms(10)).await;
+        assert_eq!(a.woken, 1);
+        assert!(a.busy.is_empty(), "{a:?}");
+    });
+}
+
 #[test]
 fn a_task_idle_on_a_channel_after_its_wake_is_parked() {
     // Pattern B: a loop that sleeps, then waits for its next signal on a channel nothing fills (a hub loop between

@@ -28,7 +28,7 @@
 use saman::owner::ThreadEnd;
 use std::borrow::Cow;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -160,6 +160,22 @@ fn also_to(b: &saman::Blocking, line: &str) {
     }
 }
 
+/// The lateness (ms) that the watchdog judged to be the machine's, summed over this process's life: a late episode that
+/// no task of the hub held (`late, held by the machine`). The virtual clock's settle reads it, so its limit counts the
+/// hub's own time and not the machine's ([`machine_held`]).
+static MACHINE_HELD_MS: AtomicU64 = AtomicU64::new(0);
+
+/// How long the watchdog has found the hub held by the machine so far. It never goes back. Zero where no watchdog runs.
+pub fn machine_held() -> Duration {
+    Duration::from_millis(MACHINE_HELD_MS.load(Ordering::Relaxed))
+}
+
+/// The machine held the hub for MS more (what the watchdog does at each late look; for the tests of what reads it).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn add_machine_held(ms: u64) {
+    MACHINE_HELD_MS.fetch_add(ms, Ordering::Relaxed);
+}
+
 /// The running watchdog, held by the server's run: dropped (or [`Watchdog::stop`]ped) as the run returns, it ends its
 /// thread before the runtime ends, whose shutdown stops the canaries (the thread reported that as a stall that never
 /// ended, the hub's exit).
@@ -280,6 +296,8 @@ fn start_to(
             let mut stalled: Option<stund::real::Instant> = None;
             // the episode of late: the one place that counts looks and tells each cause once
             let mut episode = Episode::default();
+            // the lateness of the running late episode that [`machine_held`] already holds
+            let mut counted: u64 = 0;
             loop {
                 // timer: peer-may-vanish — a thread that stalls sends no notice; only a look on a clock can see it
                 stund::real::sleep_blocking(TICK);
@@ -346,8 +364,18 @@ fn start_to(
                         own.age.as_millis()
                     ));
                 }
+                if late < threshold {
+                    counted = 0;
+                }
                 match episode.step(&judged) {
                     Event::Late(line) => {
+                        // the machine held the hub for this long: a wait of the virtual clock does not count it
+                        let late_ms = late.as_millis() as u64;
+                        MACHINE_HELD_MS.fetch_add(
+                            late_ms.saturating_sub(counted.min(late_ms)),
+                            Ordering::Relaxed,
+                        );
+                        counted = late_ms;
                         let mut line = line;
                         // a worker that ran on the CPU through the lateness: where it is, once for the episode
                         if let (true, Some(Evidence::Read { workers, .. })) = (frames, &evidence)

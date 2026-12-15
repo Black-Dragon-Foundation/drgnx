@@ -87,21 +87,34 @@ impl Client {
         writeln!(self.stream, "{v}").unwrap();
     }
 
-    pub fn line(&mut self) -> Option<Value> {
+    /// The next line: `Ok(None)` when the hub closed the connection, `Err` when the read failed (a timeout: the hub did
+    /// not send for [`FAILED_AFTER`]).
+    pub fn read(&mut self) -> std::io::Result<Option<Value>> {
         let mut s = String::new();
-        match self.reader.read_line(&mut s) {
-            Ok(0) | Err(_) => None,
-            Ok(_) => Some(serde_json::from_str(&s).unwrap()),
+        match self.reader.read_line(&mut s)? {
+            0 => Ok(None),
+            _ => Ok(Some(serde_json::from_str(&s).unwrap())),
         }
     }
 
-    /// The answer with ID; the lines before it are returned too.
+    pub fn line(&mut self) -> Option<Value> {
+        self.read().ok().flatten()
+    }
+
+    /// The answer with ID; the lines before it are returned too. A close and a read that timed out are two failures,
+    /// and each says which it is.
     pub fn answer(&mut self, id: u64) -> (Value, Vec<Value>) {
         let mut before = vec![];
         loop {
-            let v = self
-                .line()
-                .expect("the connection closed before the answer");
+            let v = match self.read() {
+                Ok(Some(v)) => v,
+                Ok(None) => {
+                    panic!("the connection closed before the answer {id}; lines before: {before:?}")
+                }
+                Err(e) => panic!(
+                    "no answer {id} within {FAILED_AFTER:?} ({e}): the hub did not send; lines before: {before:?}"
+                ),
+            };
             if v["id"] == json!(id) {
                 return (v, before);
             }

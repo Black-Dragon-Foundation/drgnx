@@ -551,7 +551,9 @@ every task spawned since has run once, so a timer it started is in the queue. It
   second's too. The minute also sends no frame and writes no file (the log excepted). A process the hub spawns in that
   minute is not seen by the test: the scanner's `no-poll` and `blocking-without-token` rules cover that side.
 - `busy`: the origins of tasks still running after 5 s of real time: still polled, or woken again and again. The
-  advance names them and goes on, never hangs.
+  advance names them and goes on, never hangs. The 5 s are the hub's own time: the lateness that the stall watchdog
+  judged to be the machine's (`late, held by the machine`: a disk that reads a page of the hub's code for seconds,
+  `eykt::stall::machine_held`) is added to the limit. A task that runs 5 s with no such hold is named as before.
 - `unnamed`: woken sleepers in a task not started by `clock::spawn`. The advance cannot wait for those, so a test
   that sees `unnamed > 0` is not deterministic there.
 
