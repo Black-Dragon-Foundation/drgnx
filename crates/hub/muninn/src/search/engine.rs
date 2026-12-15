@@ -848,6 +848,9 @@ async fn start(
         let mut tick = crate::clock::real_interval(START_POLL);
         let mut port = None;
         loop {
+            // timer: peer-may-vanish — whether a server that is starting accepts `/health` has no event: llama-server
+            // sends none, and its stderr tail has no change notice. Its exit is an event (the exit task sets `dead`),
+            // read at the same look; the wait is bound by START_WAIT
             tick.tick().await;
             if r.dead.load(Ordering::SeqCst) {
                 return Err(format!(

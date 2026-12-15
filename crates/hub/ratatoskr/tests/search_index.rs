@@ -2036,7 +2036,7 @@ fn a_grammar_built_later_makes_the_tick_parse_again_without_an_edit() {
             p.refresh_now().await.unwrap();
             assert_eq!(symbol_count(&p, "make_widget").await, 0);
             assert!(
-                p.tick().await.unwrap().is_none(),
+                p.run_due().await.unwrap().is_none(),
                 "no file and no grammar changed"
             );
 
@@ -2047,12 +2047,12 @@ fn a_grammar_built_later_makes_the_tick_parse_again_without_an_edit() {
                     .moved()
             );
             assert!(
-                p.tick().await.unwrap().is_some(),
+                p.run_due().await.unwrap().is_some(),
                 "the moved stamp runs tier 1"
             );
             assert_eq!(symbol_count(&p, "make_widget").await, 1);
             assert!(
-                p.tick().await.unwrap().is_none(),
+                p.run_due().await.unwrap().is_none(),
                 "and then nothing is stale"
             );
         })

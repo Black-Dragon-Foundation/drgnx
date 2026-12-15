@@ -1119,7 +1119,7 @@ impl Hub {
             // of a save or a git change that was taken is over (a deadline each new event moves), never by looking again
             loop {
                 let Some(p) = weak.upgrade() else { return };
-                if let Err(e) = p.tick().await {
+                if let Err(e) = p.run_due().await {
                     tracing::warn!("search: tier 1 of {}: {e}", p.root().display());
                 }
                 let wait = p.tick_in().await.ok().flatten();

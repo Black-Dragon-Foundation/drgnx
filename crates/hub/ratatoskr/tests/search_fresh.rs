@@ -839,11 +839,14 @@ fn a_burst_of_saves_embeds_the_last_text_once() {
                 .unwrap();
                 heard(&fx.p, &tx, saved("core/alpha.el")).await;
                 clock::advance(Duration::from_millis(30)).await;
-                assert!(fx.p.tick().await.unwrap().is_none(), "not while it saves");
+                assert!(
+                    fx.p.run_due().await.unwrap().is_none(),
+                    "not while it saves"
+                );
             }
             clock::advance(Duration::from_millis(100)).await;
             let r =
-                fx.p.tick()
+                fx.p.run_due()
                     .await
                     .unwrap()
                     .expect("one refresh after the last save settled");
@@ -891,10 +894,13 @@ fn a_branch_switch_goes_through_the_batch_path() {
             };
             heard(&fx.p, &tx, git_moved).await;
             clock::advance(Duration::from_millis(100)).await;
-            assert!(fx.p.tick().await.unwrap().is_none(), "not on the save path");
+            assert!(
+                fx.p.run_due().await.unwrap().is_none(),
+                "not on the save path"
+            );
             clock::advance(ratatoskr::search::project::GIT_QUIET).await;
             let r =
-                fx.p.tick()
+                fx.p.run_due()
                     .await
                     .unwrap()
                     .expect("the batch path after git's quiet");
@@ -1049,7 +1055,7 @@ fn f1a_a_save_survives_a_kill_before_its_pass() {
             append(b, &fx.root, "core/alpha.el", SUITCASE);
             heard(&fx.p, &tx, saved("core/alpha.el")).await;
             clock::advance(Duration::from_millis(30)).await;
-            assert!(fx.p.tick().await.unwrap().is_none(), "not settled yet");
+            assert!(fx.p.run_due().await.unwrap().is_none(), "not settled yet");
             assert_eq!(
                 dirty(&fx.p).await,
                 ["core/alpha.el"],
@@ -1058,7 +1064,7 @@ fn f1a_a_save_survives_a_kill_before_its_pass() {
             let fx = reopen(b, fx, vec![m.clone()], Path::new("/nonexistent"), 0, |_| {}).await;
             assert_eq!(dirty(&fx.p).await, ["core/alpha.el"], "and after the kill");
             clock::advance(ratatoskr::search::project::SAVE_DEBOUNCE).await;
-            let r = fx.p.tick().await.unwrap().expect("the save's pass");
+            let r = fx.p.run_due().await.unwrap().expect("the save's pass");
             assert_eq!(r.files_changed, 1);
             assert!(dirty(&fx.p).await.is_empty());
         })
@@ -1087,7 +1093,7 @@ fn f1b_an_edit_while_the_hub_was_down_is_caught_up_at_open() {
             .await;
             assert_eq!(dirty(&fx.p).await, ["core/beta.el"]);
             clock::advance(ratatoskr::search::project::SAVE_DEBOUNCE).await;
-            let r = fx.p.tick().await.unwrap().expect("the catch-up's pass");
+            let r = fx.p.run_due().await.unwrap().expect("the catch-up's pass");
             assert_eq!(r.files_changed, 1);
             assert!(dirty(&fx.p).await.is_empty());
             let fx = reopen(b, fx, vec![m.clone()], Path::new("/nonexistent"), 0, |_| {}).await;

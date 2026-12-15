@@ -7,7 +7,7 @@
 //! - **The deny-list.** A root `DenyList::check_root` refuses is refused before any file is listed; inside an allowed
 //!   root, every file is checked again on its way into the list.
 //! - **Tier 1** is the store's (`hrafn::state`): a watcher's save marks its path dirty in the store at once, a git
-//!   change or an overflow makes a pass over everything due, and [`Project::tick`] runs the pass the store says is due
+//!   change or an overflow makes a pass over everything due, and [`Project::run_due`] runs the pass the store says is due
 //!   (git after `index.lock` and 2 s of quiet, a save after [`SAVE_DEBOUNCE`], 100 ms, a pass a kill cut at once, a
 //!   failed one at its retry); idle tier 2 takes a watched project's events itself, so a save is refreshed without a
 //!   tick from outside. At open, the catch-up marks what changed while the hub was down. Without watches,
@@ -803,23 +803,23 @@ impl Project {
         Ok(r)
     }
 
-    /// Changes when the watcher pushed an event: tier 1's driver waits on it, then [`tick`](Self::tick)s.
+    /// Changes when the watcher pushed an event: tier 1's driver waits on it, then runs [`run_due`](Self::run_due).
     pub fn arrivals(&self) -> watch::Receiver<u64> {
         self.inner.arrived.subscribe()
     }
 
-    /// How long until [`tick`](Self::tick) has something to do by time alone: the quiet period a save or a git change
+    /// How long until [`run_due`](Self::run_due) has something to do by time alone: the quiet period a save or a git change
     /// still has to run, a failed pass's retry, or the worktree sweep. None when only an event or a query can start it.
     pub async fn tick_in(&self) -> Result<Option<Duration>, ProjectError> {
         self.inner.tick_in().await
     }
 
     /// Tier 1 when the watcher's events are due (or the index was never built).
-    pub async fn tick(&self) -> Result<Option<Refresh>, ProjectError> {
+    pub async fn run_due(&self) -> Result<Option<Refresh>, ProjectError> {
         self.tick_with(&SETTLE).await
     }
 
-    /// [`tick`](Self::tick) with the settle periods SETTLE: a query's gate applies none.
+    /// [`run_due`](Self::run_due) with the settle periods SETTLE: a query's gate applies none.
     async fn tick_with(&self, settle: &Settle) -> Result<Option<Refresh>, ProjectError> {
         let due = self.inner.take_events(settle).await?;
         let sweep = {
