@@ -27,6 +27,8 @@ pub mod recording;
 pub mod registry;
 pub mod secret_text;
 pub mod secrets;
+#[cfg(test)]
+mod size_check;
 pub mod text;
 pub mod types;
 pub mod url;

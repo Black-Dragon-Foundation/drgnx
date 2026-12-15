@@ -79,7 +79,9 @@ pub enum Sub {
     },
     Peaks {
         job: Option<String>,
+        /// The page size, the wire's `limit`.
         top: Option<u32>,
+        cursor: Option<String>,
         over_mib: Option<u64>,
     },
     Check {
@@ -222,7 +224,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     // options that take a value
     const VALUED: &[&str] = &[
         "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "top",
-        "over", "tag", "wall", "name", "limit", "priority",
+        "over", "tag", "wall", "name", "limit", "priority", "cursor",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -322,7 +324,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
             }
         }
         Some("peaks") => {
-            allowed(&["top", "over"])?;
+            allowed(&["top", "over", "cursor"])?;
             let job = match rest.as_slice() {
                 [] => None,
                 [j] => Some(j.clone()),
@@ -336,7 +338,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 None => None,
             };
             let over_mib = val("over").map(|o| mib_of(&o)).transpose()?;
-            Sub::Peaks { job, top, over_mib }
+            let cursor = val("cursor");
+            Sub::Peaks {
+                job,
+                top,
+                cursor,
+                over_mib,
+            }
         }
         Some("check") => {
             allowed(&[
@@ -624,13 +632,21 @@ impl JobsCommand {
             Sub::Log { id, .. } => ("exec/log", json!({"id": id, "tail_bytes": 65536})),
             Sub::Stop { id } => ("exec/stop", json!({"id": id})),
             Sub::History { job } => ("jobs/history", json!({"job": job})),
-            Sub::Peaks { job, top, over_mib } => {
+            Sub::Peaks {
+                job,
+                top,
+                cursor,
+                over_mib,
+            } => {
                 let mut p = json!({});
                 if let Some(j) = job {
                     p["job"] = json!(j);
                 }
                 if let Some(t) = top {
-                    p["top"] = json!(t);
+                    p["limit"] = json!(t);
+                }
+                if let Some(c) = cursor {
+                    p["cursor"] = json!(c);
                 }
                 if let Some(o) = over_mib {
                     p["over_mib"] = json!(o);
@@ -1868,10 +1884,11 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
                         l.peak_mib, l.comm, l.unit, l.job
                     ));
                 }
-                if p.omitted > 0 {
+                if let Some(next) = &p.next {
                     say(&format!(
-                        "{} more: ask a bigger page with --top N (up to 1000), or fewer with --over",
-                        p.omitted
+                        "{} more: the next page is --cursor {} (a page of --top N, up to 1000), or fewer lines with --over",
+                        p.remaining.unwrap_or(0),
+                        next.as_str()
                     ));
                 }
                 0

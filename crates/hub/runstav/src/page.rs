@@ -114,6 +114,41 @@ pub fn fill<T>(
     Filled { items, more: false }
 }
 
+/// One page of ROWS, which are sorted by KEY ascending: the rows after the page's cursor, at most `page.limit` of them
+/// and `REPLY_BUDGET / 2` bytes of JSON, and the [`PageInfo`] (`next` when rows follow, `remaining` their count).
+/// SCOPE names what the cursor is for (see [`Page::resolve`]).  A cursor key that does not decode as a `K` is
+/// invalid-params at `cursor`.
+pub fn page_of<T: Serialize, K: Ord + Serialize + serde::de::DeserializeOwned>(
+    rows: Vec<T>,
+    page: &Page,
+    scope: &str,
+    key: impl Fn(&T) -> K,
+) -> Result<(Vec<T>, PageInfo), Error> {
+    let after: Option<K> = match &page.after {
+        Some(v) => Some(
+            serde_json::from_value(v.clone())
+                .map_err(|_| bad_cursor("not a cursor of this hub"))?,
+        ),
+        None => None,
+    };
+    let rows: Vec<T> = rows
+        .into_iter()
+        .skip_while(|r| after.as_ref().is_some_and(|a| key(r) <= *a))
+        .collect();
+    let total = rows.len();
+    let f = fill_json(rows, page.limit);
+    let next = match (f.more, f.items.last()) {
+        (true, Some(last)) => Some(cursor_after(
+            &serde_json::to_value(key(last))
+                .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?,
+            scope,
+        )),
+        _ => None,
+    };
+    let remaining = f.more.then(|| (total - f.items.len()) as u64);
+    Ok((f.items, PageInfo { next, remaining }))
+}
+
 /// [`fill`] with the reply budget and the rows' JSON size.
 pub fn fill_json<T: Serialize>(rows: impl IntoIterator<Item = T>, limit: usize) -> Filled<T> {
     fill(rows, limit, REPLY_BUDGET / 2, |r| {
@@ -171,6 +206,33 @@ mod tests {
             let seen = walk(&sizes, limit, 1000);
             assert_eq!(seen, (0..n).collect::<Vec<_>>(), "round {round}");
         }
+    }
+
+    #[test]
+    fn page_of_follows_next_to_every_row_once_with_an_exact_remaining() {
+        let rows: Vec<(u32, String)> = (0..23).map(|i| (i / 3, format!("r{i}"))).collect();
+        let key = |r: &(u32, String)| (std::cmp::Reverse(r.0), r.1.clone());
+        let mut sorted = rows.clone();
+        sorted.sort_by_key(key);
+        let mut seen: Vec<(u32, String)> = Vec::new();
+        let mut cursor: Option<Cursor> = None;
+        loop {
+            let page = Page::resolve(Some(5), cursor.as_ref(), 5, 10, "scope").unwrap();
+            let (items, info) = page_of(sorted.clone(), &page, "scope", key).unwrap();
+            assert!(items.len() <= 5);
+            seen.extend(items.iter().cloned());
+            assert_eq!(
+                info.remaining,
+                info.next
+                    .as_ref()
+                    .map(|_| (sorted.len() - seen.len()) as u64)
+            );
+            match info.next {
+                Some(c) => cursor = Some(c),
+                None => break,
+            }
+        }
+        assert_eq!(seen, sorted);
     }
 
     #[test]

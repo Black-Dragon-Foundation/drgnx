@@ -5,7 +5,7 @@
 
 use super::{Empty, invalid, method};
 use crate::registry::Method;
-use crate::types::{AbsPath, Bounded, Id, KeyName, RunnerKeys, null_as_empty};
+use crate::types::{AbsPath, Bounded, Cursor, Id, KeyName, RunnerKeys, null_as_empty};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1569,15 +1569,19 @@ pub struct History {
     pub lines: Vec<HistoryLine>,
 }
 
-/// `jobs/peaks`'s params: one job's memory peaks, or every job's; the `top` biggest, and only those over `over_mib`.
+/// `jobs/peaks`'s params: one job's memory peaks, or every job's, biggest first, a page at a time; only those over
+/// `over_mib`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PeaksParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<Bounded<String, 64>>,
-    /// The page: how many lines to answer, 1 to [`PEAKS_MAX_TOP`]; [`PEAKS_DEFAULT_TOP`] when not given.
+    /// How many lines at most: 1 to [`PEAKS_MAX_LIMIT`]; [`PEAKS_DEFAULT_LIMIT`] when not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub top: Option<u32>,
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `job` and `over_mib` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
     /// Only the units whose peak is above this many MiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub over_mib: Option<u64>,
@@ -1593,26 +1597,24 @@ pub struct PeakLine {
     pub peak_mib: u64,
 }
 
-/// How many lines `jobs/peaks` answers when `top` is not given: a page, so the answer fits a client's line (1 MiB).
-pub const PEAKS_DEFAULT_TOP: u32 = 200;
+/// How many lines `jobs/peaks` answers when `limit` is not given.
+pub const PEAKS_DEFAULT_LIMIT: u32 = 200;
 
-/// The most lines `top` may ask for: 1000 lines of the longest unit name still fit a client's line.
-pub const PEAKS_MAX_TOP: u32 = 1000;
+/// The most lines `limit` may ask for (a page also stops at the reply budget).
+pub const PEAKS_MAX_LIMIT: u32 = 1000;
 
-/// `jobs/peaks`'s answer, the biggest first: one page ([`PEAKS_DEFAULT_TOP`] lines, or `top`), and how many more the
-/// filter left.
+/// `jobs/peaks`'s answer, the biggest first: one page, the cursor of the next, and how many lines follow.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Peaks {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub lines: Vec<PeakLine>,
-    /// How many lines the page leaves out (ask a smaller set with `over_mib`, or a bigger page with `top`).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub omitted: u64,
-}
-
-fn is_zero(n: &u64) -> bool {
-    *n == 0
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many lines follow this page (ask fewer with `over_mib`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// `jobs/pin`'s params: an item of a runner's register, or an artifact key, kept (ON) or let go; without an `id` the
@@ -2131,9 +2133,9 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "jobs/peaks", JobsPeaks(PeaksParams) -> Peaks,
-            size: Small,
+            size: Paged { default: PEAKS_DEFAULT_LIMIT, max: PEAKS_MAX_LIMIT },
             classes: [User, Agent], writes: false,
-            doc: "the biggest processes by memory peak, by command and the unit they work on (a crate, a source file), of one job or of every job a runner ran; the top n, and only those over over_mib",
+            doc: "the biggest processes by memory peak, by command and the unit they work on (a crate, a source file), of one job or of every job a runner ran, a page at a time (limit, cursor; next and remaining in the answer); only those over over_mib",
         ),
         method!(
             "jobs/pin", JobsPin(JobsPinParams) -> Pins,

@@ -9,9 +9,10 @@ use runstav::methods::exec::{ById, ExecStatus};
 use runstav::methods::runners::{
     Artifacts, ArtifactsParams, CheckParams, CheckPriority, CheckRef, CheckRole, CheckStarted,
     CheckState, Checks, ChecksParams, History, HistoryParams, JobsPinParams, JobsStatus,
-    PEAKS_DEFAULT_TOP, PEAKS_MAX_TOP, PeakLine, Peaks, PeaksParams, Pins, RetireParams, Retired,
-    TestsAnswer, TestsParams, TestsSubscribe, TestsSubscribed, TestsUnsubscribed, Why,
+    PEAKS_DEFAULT_LIMIT, PEAKS_MAX_LIMIT, PeakLine, Peaks, PeaksParams, Pins, RetireParams,
+    Retired, TestsAnswer, TestsParams, TestsSubscribe, TestsSubscribed, TestsUnsubscribed, Why,
 };
+use runstav::page::{Page, PageInfo, page_of};
 use runstav::wire::{Error, ErrorCode};
 
 pub(super) fn error(code: ErrorCode, message: impl ToString) -> Error {
@@ -218,32 +219,43 @@ pub async fn peaks(f: &Front, c: &Caller, p: PeaksParams) -> Result<Peaks, Error
             .map(|r| r.id)
             .collect(),
     };
-    let (lines, omitted) = pick_peaks(f.core.exec.peaks_of(ids).await, p.top, p.over_mib)?;
-    Ok(Peaks { lines, omitted })
+    let (lines, info) = pick_peaks(f.core.exec.peaks_of(ids).await, &p)?;
+    Ok(Peaks {
+        lines,
+        next: info.next,
+        remaining: info.remaining,
+    })
 }
 
-/// LINES biggest first, only those over OVER_MIB, the TOP first of them (a page of `PEAKS_DEFAULT_TOP` when TOP is not
-/// given), and how many more the filter left.
+/// One page of LINES for P: only those over `over_mib`, biggest first (then by job, command and unit), after the
+/// cursor, at most `limit` of them and a reply budget of bytes.
 pub fn pick_peaks(
     mut lines: Vec<PeakLine>,
-    top: Option<u32>,
-    over_mib: Option<u64>,
-) -> Result<(Vec<PeakLine>, u64), Error> {
-    if let Some(n) = top
-        && n > PEAKS_MAX_TOP
-    {
-        return Err(Error::new(
-            ErrorCode::InvalidParams,
-            format!("top: at most {PEAKS_MAX_TOP} lines in one answer"),
+    p: &PeaksParams,
+) -> Result<(Vec<PeakLine>, PageInfo), Error> {
+    let scope = format!(
+        "jobs/peaks|{}|{:?}",
+        p.job.as_ref().map_or("", |j| j.as_str()),
+        p.over_mib
+    );
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        PEAKS_DEFAULT_LIMIT,
+        PEAKS_MAX_LIMIT,
+        &scope,
+    )?;
+    lines.retain(|l| p.over_mib.is_none_or(|o| l.peak_mib > o));
+    let key = |l: &PeakLine| {
+        (
+            std::cmp::Reverse(l.peak_mib),
+            l.job.clone(),
+            l.comm.clone(),
+            l.unit.clone(),
         )
-        .with_path("top"));
-    }
-    lines.retain(|l| over_mib.is_none_or(|o| l.peak_mib > o));
-    lines.sort_by(|a, b| b.peak_mib.cmp(&a.peak_mib).then_with(|| a.job.cmp(&b.job)));
-    let kept = top.unwrap_or(PEAKS_DEFAULT_TOP) as usize;
-    let omitted = lines.len().saturating_sub(kept) as u64;
-    lines.truncate(kept);
-    Ok((lines, omitted))
+    };
+    lines.sort_by_key(key);
+    page_of(lines, &page, &scope, key)
 }
 
 /// `jobs/pin`: the user's pin on an artifact key (or a disk item) added or let go; with no id, the pins listed.
@@ -550,20 +562,29 @@ mod tests {
             l("a", "bar", 3072),
             l("b", "mid", 3500),
         ];
-        let (picked, omitted) = pick_peaks(all.clone(), None, Some(3072)).unwrap();
+        let over_only = PeaksParams {
+            over_mib: Some(3072),
+            ..PeaksParams::default()
+        };
+        let (picked, info) = pick_peaks(all.clone(), &over_only).unwrap();
         let over: Vec<&str> = picked.iter().map(|p| p.unit.as_str()).collect();
         assert_eq!(over, ["big", "mid"]);
-        assert_eq!(omitted, 0);
-        let (top, omitted) = pick_peaks(all, Some(3), None).unwrap();
+        assert_eq!(info, PageInfo::default());
+        let three = PeaksParams {
+            limit: Some(3),
+            ..PeaksParams::default()
+        };
+        let (top, info) = pick_peaks(all, &three).unwrap();
         let top: Vec<u64> = top.iter().map(|p| p.peak_mib).collect();
         assert_eq!(top, [5000, 3500, 3072]);
-        assert_eq!(omitted, 1, "the page leaves one out");
+        assert_eq!(info.remaining, Some(1), "the page leaves one out");
+        assert!(info.next.is_some());
     }
 
     /// [D] (gate 2026-12-15: `jobs peaks` of the installed hub ended "EOF while parsing a string at column 1048576": the
     /// answer for every job was longer than the client's line, 1 MiB, and the client cut it) the answer is one page, never
-    /// longer than a client reads: with no `top` it holds `PEAKS_DEFAULT_TOP` lines and says how many it left out, and a
-    /// `top` over `PEAKS_MAX_TOP` is refused with the most it may be.
+    /// longer than a client reads: with no `limit` it holds `PEAKS_DEFAULT_LIMIT` lines and a `next`; a `limit` over
+    /// `PEAKS_MAX_LIMIT` is cut to it, and a page stops at the byte budget; following `next` gives every line once.
     #[test]
     fn jobs_peaks_is_one_page_that_fits_a_client_line() {
         let l = |n: u64| PeakLine {
@@ -573,27 +594,64 @@ mod tests {
             peak_mib: n,
         };
         let all: Vec<PeakLine> = (0..5000).map(l).collect();
-        let (page, omitted) = pick_peaks(all.clone(), None, None).unwrap();
-        assert_eq!(page.len(), PEAKS_DEFAULT_TOP as usize);
-        assert_eq!(omitted, 5000 - u64::from(PEAKS_DEFAULT_TOP));
+        let (page, info) = pick_peaks(all.clone(), &PeaksParams::default()).unwrap();
+        assert_eq!(page.len(), PEAKS_DEFAULT_LIMIT as usize);
+        assert_eq!(info.remaining, Some(5000 - u64::from(PEAKS_DEFAULT_LIMIT)));
         assert_eq!(page[0].peak_mib, 4999, "the biggest first");
-        let (most, omitted) = pick_peaks(all.clone(), Some(PEAKS_MAX_TOP), None).unwrap();
+        let big = PeaksParams {
+            limit: Some(PEAKS_MAX_LIMIT + 1),
+            ..PeaksParams::default()
+        };
+        let (most, info) = pick_peaks(all.clone(), &big).unwrap();
+        assert!(most.len() <= PEAKS_MAX_LIMIT as usize);
         let answer = Peaks {
             lines: most,
-            omitted,
+            next: info.next,
+            remaining: info.remaining,
         };
         let text = serde_json::to_string(&answer).unwrap();
         assert!(
-            text.len() < runstav::line::MAX_CLIENT_LINE,
+            text.len() < runstav::line::REPLY_BUDGET,
             "the biggest page is {} bytes",
             text.len()
         );
-        let e = pick_peaks(all, Some(PEAKS_MAX_TOP + 1), None).unwrap_err();
-        assert_eq!(e.code, ErrorCode::InvalidParams);
-        assert!(
-            e.message.contains(&PEAKS_MAX_TOP.to_string()),
-            "{}",
-            e.message
+        let mut seen = 0;
+        let mut p = PeaksParams::default();
+        loop {
+            let (lines, info) = pick_peaks(all.clone(), &p).unwrap();
+            seen += lines.len();
+            match info.next {
+                Some(c) => p.cursor = Some(c),
+                None => break,
+            }
+        }
+        assert_eq!(seen, 5000, "every line once");
+    }
+
+    /// A cursor from other params is refused at `cursor`.
+    #[test]
+    fn jobs_peaks_refuses_a_cursor_of_other_params() {
+        let l = |n: u64| PeakLine {
+            job: format!("x{n}"),
+            comm: "c".into(),
+            unit: "u".into(),
+            peak_mib: n,
+        };
+        let all: Vec<PeakLine> = (0..10).map(l).collect();
+        let first = PeaksParams {
+            limit: Some(3),
+            ..PeaksParams::default()
+        };
+        let (_, info) = pick_peaks(all.clone(), &first).unwrap();
+        let other = PeaksParams {
+            cursor: info.next,
+            over_mib: Some(1),
+            ..PeaksParams::default()
+        };
+        let e = pick_peaks(all, &other).unwrap_err();
+        assert_eq!(
+            (e.code, e.path.as_deref()),
+            (ErrorCode::InvalidParams, Some("cursor"))
         );
     }
 }

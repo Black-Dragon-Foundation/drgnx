@@ -1233,8 +1233,12 @@ fn every_other_subcommand_maps_to_its_method() {
             m(&["peaks", "j1", "--top", "5", "--over", "3G"]),
             Some((
                 "jobs/peaks",
-                json!({"job": "j1", "top": 5, "over_mib": 3072})
+                json!({"job": "j1", "limit": 5, "over_mib": 3072})
             ))
+        );
+        assert_eq!(
+            m(&["peaks", "--cursor", "7b7d"]),
+            Some(("jobs/peaks", json!({"cursor": "7b7d"})))
         );
         assert_eq!(m(&["peaks"]), Some(("jobs/peaks", json!({}))));
         assert!(p(&["peaks", "--over", "lots"]).is_err());
