@@ -23,6 +23,9 @@ fn item(prefix: &str, name: &str, kind: ItemKind, bytes: u64, md: &std::fs::Meta
         created: used,
         name: None,
         budget_bytes: None,
+        shared: 0,
+        family: None,
+        sizing: Default::default(),
         trust: JobTrust::Private,
     }
 }

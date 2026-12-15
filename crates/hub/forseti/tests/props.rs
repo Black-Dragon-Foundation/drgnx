@@ -1023,6 +1023,9 @@ proptest! {
             created: last_used,
             name: None,
             budget_bytes: None,
+            shared: 0,
+            family: None,
+            sizing: Default::default(),
             trust: JobTrust::Private,
         };
         let r = DiskRules { build_idle_s, other_idle_s, recording_idle_s: 0, ..DiskRules::standard() };

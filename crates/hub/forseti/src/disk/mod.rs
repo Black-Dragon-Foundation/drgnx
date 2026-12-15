@@ -1,8 +1,8 @@
 //! The disk rules (editing-model design §4.8): what drgnx keeps on a machine's disk, when each kind of item may go,
-//! and whether a job's disk need fits.
+//! and whether a job's disk need fits ([`hold::disk_hold`]).
 //!
 //! - Every machine evicts below [`DiskRules::evict_below_gb`] free and stops running jobs below
-//!   [`DiskRules::stop_below_gb`]; admission keeps the stop floor free after the job's need ([`disk_fits`]).
+//!   [`DiskRules::stop_below_gb`]; admission keeps the stop floor free after the job's need ([`hold::disk_hold`]).
 //! - Build output may go after [`DiskRules::build_idle_s`] unused, a recording after
 //!   [`DiskRules::recording_idle_s`], everything else after [`DiskRules::other_idle_s`] ([`rule_of`]).
 //! - An active item is never evictable; a pinned one only to the owner's quota, never by age ([`state_of`]).
@@ -19,13 +19,20 @@
 //! - [`plan`]: the plan of one pass in six steps, and the version rule;
 //! - [`state`]: the item's lifecycle state, its one transition and its restart table.
 
+pub mod freed;
+pub mod hold;
+pub mod pass;
 pub mod plan;
 pub mod policy;
 pub mod state;
 pub mod value;
 
 #[cfg(test)]
+mod freed_tests;
+#[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+mod pass_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]
@@ -40,6 +47,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::model::JobTrust;
+
+pub use freed::{Measure, Sizing};
 
 /// The compiler cache's budget, GB (the shared `sccache` of a machine).
 pub const COMPILER_CACHE_GB: u64 = 15;
@@ -255,7 +264,18 @@ pub struct DiskItem {
     /// Its owner: the project, or the source that made it.
     pub owner: String,
     pub machine: String,
+    /// Its exclusive bytes: what its removal frees at once ([`freed`]). 0 while `sizing` is `Measuring`.
     pub bytes: u64,
+    /// The bytes of its extents that other files hold (a clone's, a seed's): they come free with the last holder
+    /// of its [`DiskItem::family`].
+    #[serde(default)]
+    pub shared: u64,
+    /// The seed lineage it holds shared extents with; none: it shares with no item of drgnx.
+    #[serde(default)]
+    pub family: Option<String>,
+    /// Whether `bytes` is a size.
+    #[serde(default)]
+    pub sizing: Sizing,
     pub last_used: u64,
     pub created: u64,
     /// An image's repository, a cache's name.
@@ -306,21 +326,6 @@ pub fn state_of(
     } else {
         ItemState::Idle
     }
-}
-
-/// Whether a job needing NEED_GIB fits a disk with FREE_GIB free: the running jobs' need they have not yet used
-/// (RUNNING_UNUSED_GIB) counts as taken, and the warm build dir the job would reuse (WARM_REUSE_GIB) as already held:
-/// `free − running_unused − (need − warm_reuse)⁺ ≥ stop_below_gb`.
-pub fn disk_fits(
-    need_gib: u64,
-    free_gib: u64,
-    running_unused_gib: u64,
-    warm_reuse_gib: u64,
-    r: &DiskRules,
-) -> bool {
-    let need = need_gib.saturating_sub(warm_reuse_gib);
-    i128::from(free_gib) - i128::from(running_unused_gib) - i128::from(need)
-        >= i128::from(r.stop_below_gb)
 }
 
 /// What the hub tells a runner to keep: the items in use (`active`: running and queued jobs' slots and artifacts) and
@@ -428,6 +433,8 @@ pub struct ClassUse {
 
 /// ITEMS per kind at NOW under PINS, in [`ItemKind::ALL`]'s order; a kind with no item is left out.
 pub fn classes(items: &[DiskItem], now: u64, pins: &Pins, r: &DiskRules) -> Vec<ClassUse> {
+    // a clone family's shared bytes count once, with its first member ([`freed`])
+    let weights = freed::Freeing::new(items);
     ItemKind::ALL
         .iter()
         .filter_map(|&kind| {
@@ -441,12 +448,12 @@ pub fn classes(items: &[DiskItem], now: u64, pins: &Pins, r: &DiskRules) -> Vec<
                     kind != ItemKind::Unknown
                         && state_of(i, now, &pins.active, &pins.pinned, r) == ItemState::Evictable
                 })
-                .map(|i| i.bytes)
+                .map(|i| weights.weight(&i.id))
                 .sum();
             Some(ClassUse {
                 kind,
                 items: of.len() as u32,
-                bytes: of.iter().map(|i| i.bytes).sum(),
+                bytes: of.iter().map(|i| weights.weight(&i.id)).sum(),
                 evictable_bytes,
             })
         })
@@ -464,7 +471,7 @@ pub fn owners_quota(machine_gb: Option<u64>, hub_gb: Option<u64>) -> Option<u64>
 
 /// A runner's disk report (`Frame::Disk`; the laptop's local runner builds it in-process): free and total bytes of its
 /// folder's filesystem, the bytes drgnx keeps there, the owner's quota (bytes), btrfs's unallocated bytes where the
-/// filesystem is btrfs, the use per kind, and the items changed or gone since its last report.
+/// filesystem is btrfs, the use per kind, and every item it keeps (the whole set: the hub replaces what it had).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DiskReport {
     pub free: u64,
@@ -476,10 +483,10 @@ pub struct DiskReport {
     pub btrfs_unallocated: Option<u64>,
     #[serde(default)]
     pub classes: Vec<ClassUse>,
+    /// Every item the runner's register holds, each with its size, family and sizing. The hub replaces its own list by
+    /// this one: the report is a whole, never a delta (an older report never replaces a newer: [`DiskReport::round`]).
     #[serde(default)]
-    pub changed: Vec<DiskItem>,
-    #[serde(default)]
-    pub gone: Vec<String>,
+    pub items: Vec<DiskItem>,
     /// Every registered root's filesystem as the adapters read it (the runner folder's first).
     #[serde(default)]
     pub fs: Vec<FsReading>,
@@ -499,7 +506,7 @@ pub struct DiskReport {
     /// The runner's profile: the policy the hub resolves for its disk depends on it.
     #[serde(default)]
     pub profile: Option<crate::model::Profile>,
-    /// The state of each changed item, with its reason (`kept: in budget`, `doomed`, `held by a job`).
+    /// The state of each item, with its reason (`kept: in budget`, `doomed`, `held by a job`).
     #[serde(default)]
     pub states: BTreeMap<String, state::ItemState>,
     /// The value of each item (spec §5.5), by id.
@@ -523,6 +530,9 @@ pub struct QuotaShort {
     pub holder: String,
     pub holder_bytes: u64,
     pub held_by: plan::HeldBy,
+    /// The clone family of the holder, when it has one: the quota takes a family whole or not at all.
+    #[serde(default)]
+    pub family: Option<String>,
 }
 
 /// Disk use that is not drgnx's, as a runner reads it: the container engine's total, a path of `disk.report-paths`.
@@ -850,6 +860,9 @@ mod tests {
             created: last_used,
             name: None,
             budget_bytes: None,
+            shared: 0,
+            family: None,
+            sizing: Default::default(),
             trust: JobTrust::Private,
         }
     }
@@ -974,40 +987,6 @@ mod tests {
             state(&item("l", ItemKind::StreamLog, 0), &["l"], &[]),
             ItemState::Active
         );
-    }
-
-    /// [D] §4.8: admission keeps the stop floor free after the job's need.
-    #[test]
-    fn admission_keeps_the_stop_floor_after_the_need() {
-        let r = DiskRules::standard();
-        assert!(!disk_fits(11, 30, 0, 0, &r));
-        assert!(disk_fits(10, 30, 0, 0, &r));
-        assert!(!disk_fits(0, 19, 0, 0, &r));
-    }
-
-    /// [D] old Task 48's two rows in one: the running jobs' unused need counts as taken, and a warm build dir the job
-    /// would reuse counts as already held.
-    #[test]
-    fn running_jobs_unused_need_counts_and_a_warm_dir_counts_as_held() {
-        let r = DiskRules::standard();
-        assert!(disk_fits(10, 40, 10, 0, &r));
-        assert!(!disk_fits(10, 40, 11, 0, &r));
-        assert!(disk_fits(15, 30, 0, 5, &r));
-        assert!(!disk_fits(15, 30, 0, 4, &r));
-        // a warm dir bigger than the need holds nothing more, and frees nothing
-        assert!(disk_fits(5, 20, 0, 50, &r));
-        assert!(!disk_fits(5, 19, 0, 50, &r));
-        // more unused need than free: never fits
-        assert!(!disk_fits(
-            0,
-            5,
-            10,
-            0,
-            &DiskRules {
-                stop_below_gb: 0,
-                ..r
-            }
-        ));
     }
 
     /// [D] the report's classes: per kind, the bytes and the evictable bytes; an unknown folder is never evictable.

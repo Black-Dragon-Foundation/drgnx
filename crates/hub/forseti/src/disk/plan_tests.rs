@@ -24,6 +24,9 @@ fn e(id: &str, kind: ItemKind, mb: u64, last_used: u64, cost_s: f64) -> Entry {
             created: last_used,
             name: None,
             budget_bytes: None,
+            shared: 0,
+            family: None,
+            sizing: Default::default(),
             trust: JobTrust::Private,
         },
         cost_s: Some(cost_s),
@@ -86,7 +89,7 @@ fn pins(active: &[&str], queued: &[&str], user: &[&str]) -> PlanPins {
 }
 
 fn run(p: &Pass, items: &[Entry], pn: &PlanPins, pol: &DiskPolicy) -> Vec<Evict> {
-    plan(p, items, pn, pol, &Ratios::default())
+    plan(p, items, pn, pol)
 }
 
 fn ids(plan: &[Evict]) -> Vec<&str> {
@@ -173,7 +176,7 @@ fn a_quota_that_cannot_be_met_takes_nothing_and_names_its_biggest_holder() {
         e("running", ItemKind::JobFolder, 300, OLD, 1.0),
     ];
     let live = pins(&["running"], &[], &["big"]);
-    let (got, short) = plan_noted(&pass(90, false), &items, &live, &p, &Ratios::default());
+    let (got, short) = plan_noted(&pass(90, false), &items, &live, &p);
     assert!(
         got.is_empty(),
         "nothing goes for a quota it cannot meet: {:?}",
@@ -186,12 +189,13 @@ fn a_quota_that_cannot_be_met_takes_nothing_and_names_its_biggest_holder() {
             id: "big".to_string(),
             bytes: 109_000 * MB,
             by: HeldBy::UserPin,
+            family: None,
         })
     );
     // 112.8 GB kept, 10 GB quota, 3.5 GB may go
     assert_eq!(short.over, 112_800 * MB - 10 * GB - 3_500 * MB);
     // the same pass at free space below F_low still acts by its own step: the quota's refusal is for the quota only
-    let (got, _) = plan_noted(&pass(5, true), &items, &live, &p, &Ratios::default());
+    let (got, _) = plan_noted(&pass(5, true), &items, &live, &p);
     assert!(got.iter().all(|x| x.step != 2), "{got:?}");
 }
 
@@ -213,7 +217,7 @@ fn over_the_quota_the_pool_folders_a_keep_reason_holds_go_least_recently_used_fi
     let mut pn = pins(&["run"], &[], &["usr"]);
     pn.newest.insert("n1".into());
     pn.newest.insert("n2".into());
-    let (got, short) = plan_noted(&pass(90, true), &items, &pn, &p, &Ratios::default());
+    let (got, short) = plan_noted(&pass(90, true), &items, &pn, &p);
     assert_eq!(
         ids(&got),
         ["n1", "n2"],
@@ -226,7 +230,7 @@ fn over_the_quota_the_pool_folders_a_keep_reason_holds_go_least_recently_used_fi
     assert_eq!(short, None);
     // a quota under what a running job's folder and a user's pin hold stays unmet, and says so
     p.quota = Some(5 * GB);
-    let (_, short) = plan_noted(&pass(90, true), &items, &pn, &p, &Ratios::default());
+    let (_, short) = plan_noted(&pass(90, true), &items, &pn, &p);
     assert!(
         short.is_none_or(|s| s.holder.is_some()),
         "a holder is named"
@@ -259,7 +263,7 @@ fn the_holder_of_an_unmet_quota_names_what_holds_it() {
             e("big", ItemKind::Output, 109_000, last_used, 500.0),
             e("jobs/x.1", ItemKind::JobFolder, 1000, OLD, 1.0),
         ];
-        let (_, short) = plan_noted(&pass(90, false), &items, pn, &p, &Ratios::default());
+        let (_, short) = plan_noted(&pass(90, false), &items, pn, &p);
         short.expect("the shortfall is told").holder.map(|h| h.by)
     };
     let with = |f: fn(&mut PlanPins)| {
@@ -304,7 +308,7 @@ fn a_dead_folder_over_the_quota_goes_first_and_alone() {
         &["jobs/x.1", "cache:cargo-home", "artifact:gate:p:k"],
         &[],
     );
-    let (got, short) = plan_noted(&pass(90, true), &items, &live, &p, &Ratios::default());
+    let (got, short) = plan_noted(&pass(90, true), &items, &live, &p);
     assert_eq!(
         ids(&got),
         ["output:pool/p/private/author/sha256:old/target/o1"]

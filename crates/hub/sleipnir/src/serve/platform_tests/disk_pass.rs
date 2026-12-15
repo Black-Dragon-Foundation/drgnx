@@ -1,0 +1,108 @@
+//! The disk guard as `serve` drives it over the fake platform (runners repair batch 4). test-pattern: [D] `serve` driven by
+//! hand; no clock, no thread.
+
+use super::*;
+
+/// [D] btrfs with under 16 GiB unallocated runs a pass as if the disk were below the floor, though `df` reads plenty:
+/// build output idle over two hours goes; with 40 GiB unallocated it stays.
+#[test]
+fn a_btrfs_under_16_gib_runs_a_pass_as_if_below_the_floor() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(10 * 3600));
+        let _clock = clock.on_this_thread();
+        let btrfs = |gib: u64| forseti::disk::FsReading {
+            mount: "/".into(),
+            fstype: "btrfs".into(),
+            free: 500 * GB,
+            total: 1000 * GB,
+            adapter: true,
+            btrfs: Some(forseti::disk::Btrfs {
+                unallocated: gib << 30,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _, calls, _) = serve(b, d.path());
+        let root = d.path().join("root");
+        let idle = crate::sync::register::epoch_s() - 3 * 3600;
+        put(b, d.path(), "outputs/idle3h", ItemKind::Output, idle);
+        saman::lock(&calls).fs = vec![btrfs(40)];
+        s.guard_pass_now();
+        assert!(
+            eitri::fs::present(b, root.join("outputs/idle3h")),
+            "plenty unallocated: nothing goes"
+        );
+        saman::lock(&calls).fs = vec![btrfs(10)];
+        s.guard_pass_now();
+        assert!(
+            !eitri::fs::present(b, root.join("outputs/idle3h")),
+            "under 16 GiB: the idle build output goes"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] An eviction's frame carries what the filesystem gave back: the `df` delta around the removal.
+#[test]
+fn a_guard_pass_reports_what_the_filesystem_gave_back() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        put(b, d.path(), "artifacts/old", ItemKind::Artifact, 0);
+        // the pass's own read, then around the removal: 10 GB free before, 14 GB after
+        saman::lock(&calls).disk_free = [10 * GB, 10 * GB, 14 * GB].into();
+        s.guard_pass_now();
+        let frames = out.take();
+        let freed = frames.iter().find_map(|f| match f {
+            Frame::Evicted { done, .. } => done
+                .iter()
+                .find(|e| e.id == "artifacts/old")
+                .map(|e| e.freed),
+            _ => None,
+        });
+        assert_eq!(freed, Some(Some(4 * GB)), "{frames:?}");
+    })
+    .unwrap();
+}
+
+/// [D] (batch 4, the idle-minute rule) The free-space check has a timer only while a job or an offer waits for disk: an
+/// idle runner, even with its last pass a day old, wakes nothing and sends no `disk` frame; with a refused offer waiting
+/// for disk the same age starts the check, which reports the whole disk.
+#[test]
+fn the_free_space_check_has_a_timer_only_while_something_waits_for_disk() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(48 * 3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        // a day since the last pass, and nothing waits: no timer
+        s.disk.last_pass = s.disk.last_pass - Duration::from_secs(24 * 3600);
+        assert!(!s.disk_check_due());
+        assert!(s.tick(b) == Next::Go);
+        let frames = out.take();
+        assert!(
+            !frames.iter().any(|f| matches!(f, Frame::Disk(_))),
+            "an idle runner reports no disk at a tick: {frames:?}"
+        );
+        // an offer refused for disk waits: the check is due, and its report is the whole disk
+        s.room.refused_disk("w1", 0, Default::default());
+        assert!(s.disk_check_due());
+        assert!(s.tick(b) == Next::Go);
+        let frames = out.take();
+        assert!(
+            frames.iter().any(|f| matches!(f, Frame::Disk(_))),
+            "the check reports: {frames:?}"
+        );
+        // the job is admitted elsewhere or its need is covered: the wait ends, and so does the timer
+        s.room.admitted("w1");
+        assert!(!s.disk_check_due());
+    })
+    .unwrap();
+}

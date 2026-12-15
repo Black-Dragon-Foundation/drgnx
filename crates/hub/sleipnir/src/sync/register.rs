@@ -2,7 +2,7 @@
 //! guard reads what it may remove from here, never from path patterns (docs/develop/sleipnir.md, "Disk and caches").
 //!
 //! `<root>/register.json` holds `{"version": 3, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
-//! …]}` with the hub's last policy, the observed freed ratios, each pool partition's borrow costs and the next trash number.
+//! …]}` with the hub's last policy, each pool partition's borrow costs and the next trash number.
 //! Every change is made under `<root>/register.lock` (an `flock`, so `serve` and other processes of the runner take
 //! turns): the file is read again, changed, and written whole as a new file renamed over the old one, so a crash
 //! mid-write leaves the old register. A register that does not parse is an error, never an empty register; a version 1
@@ -16,11 +16,10 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use forseti::disk::plan::Ratios;
 use forseti::disk::policy::{DiskPolicy, defaults_kind};
 use forseti::disk::state::{self, Event, ItemState, KeptWhy};
 use forseti::disk::value::{self, Borrow, PartitionCost};
-use forseti::disk::{DiskItem, ItemKind};
+use forseti::disk::{DiskItem, ItemKind, Measure, Sizing};
 use rustix::fs::FlockOperation;
 use serde::{Deserialize, Serialize};
 
@@ -37,8 +36,12 @@ pub enum Change {
     },
     /// A job used it: its last use and its use count.
     Used,
-    /// A walk measured it at these bytes.
-    Sized(u64),
+    /// A read of its folder found this size ([`Size`]).
+    Sized(Size),
+    /// Its content changed (a job wrote in it): its size is read again at the next event; until then it is not a size.
+    Measuring,
+    /// It shares extents with the items of this family (a seed and its clones).
+    Family(String),
     /// Making it again costs this many seconds (`max(cpu_s, wall_s)` of the job that made it).
     Cost(f64),
     /// Its state changes (`forseti::disk::state::transition`); `Gone` drops the entry.
@@ -50,6 +53,29 @@ pub enum Change {
     Image(String),
     /// An artifact's content digest, as its commit computed it.
     Digest(String),
+}
+
+/// What a read of an item's folder found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Size {
+    /// The exclusive bytes: what a removal of the item frees at once.
+    pub bytes: u64,
+    /// The bytes of extents that other files hold too.
+    pub shared: u64,
+    /// How it was read, or why it could not be.
+    pub sizing: Sizing,
+}
+
+/// The kinds whose folder a job writes in: a use of one makes its size unknown until it is read again.
+fn written_by_jobs(kind: ItemKind) -> bool {
+    matches!(
+        kind,
+        ItemKind::Output
+            | ItemKind::Slot
+            | ItemKind::BuildDir
+            | ItemKind::Cache
+            | ItemKind::JobFolder
+    )
 }
 
 /// The register's file under the runner folder.
@@ -125,8 +151,6 @@ struct OnDisk {
     /// The hub's last `disk-policy`.
     #[serde(default)]
     policy: Option<DiskPolicy>,
-    #[serde(default)]
-    ratios: Ratios,
     /// Each pool partition's borrow costs, by its path under the runner folder.
     #[serde(default)]
     partitions: BTreeMap<String, PartitionCost>,
@@ -140,9 +164,7 @@ pub struct Register {
     root: PathBuf,
     entries: BTreeMap<String, Entry>,
     round: u64,
-    gone: Vec<String>,
     policy: Option<DiskPolicy>,
-    ratios: Ratios,
     partitions: BTreeMap<String, PartitionCost>,
     trash_next: u64,
 }
@@ -164,9 +186,7 @@ impl Register {
             root: root.to_path_buf(),
             entries: BTreeMap::new(),
             round: 0,
-            gone: Vec::new(),
             policy: None,
-            ratios: Ratios::default(),
             partitions: BTreeMap::new(),
             trash_next: 0,
         };
@@ -191,7 +211,6 @@ impl Register {
                 self.entries.clear();
                 self.round = d.round;
                 self.policy = d.policy;
-                self.ratios = d.ratios;
                 self.partitions = d.partitions;
                 self.trash_next = d.trash_next;
                 return Ok(false);
@@ -210,7 +229,6 @@ impl Register {
         let v1 = d.version == 1;
         self.round = d.round;
         self.policy = d.policy;
-        self.ratios = d.ratios;
         self.partitions = d.partitions;
         self.trash_next = d.trash_next;
         self.entries = d
@@ -317,7 +335,6 @@ impl Register {
             round: self.round,
             items: self.entries.values().cloned().collect(),
             policy: self.policy.clone(),
-            ratios: self.ratios.clone(),
             partitions: self.partitions.clone(),
             trash_next: self.trash_next,
         };
@@ -405,7 +422,11 @@ impl Register {
             let e = match self.entries.remove(id) {
                 Some(mut old) => {
                     item.created = old.item.created;
-                    item.bytes = item.bytes.max(old.item.bytes);
+                    // the size and the family are the register's own: only `Sized`, `Measuring` and `Family` change them
+                    item.bytes = old.item.bytes;
+                    item.shared = old.item.shared;
+                    item.sizing = old.item.sizing.clone();
+                    item.family = old.item.family.clone().or(item.family);
                     item.last_used = item.last_used.max(old.item.last_used);
                     old.item = item;
                     old.rel = rel;
@@ -413,7 +434,15 @@ impl Register {
                 }
                 None => Entry {
                     decayed_at: item.last_used,
-                    item,
+                    // a folder added with no bytes has no size yet: it is read at its next event, and is not a size until then
+                    item: DiskItem {
+                        sizing: if item.bytes == 0 && !rel.as_os_str().is_empty() {
+                            Sizing::Measuring
+                        } else {
+                            item.sizing
+                        },
+                        ..item
+                    },
                     rel,
                     measured: 0,
                     cost_s: None,
@@ -438,7 +467,9 @@ impl Register {
             return Ok(Some(s));
         }
         if c == Change::Forget {
-            self.entries.remove(id);
+            if let Some(old) = self.entries.remove(id) {
+                self.peers_unread(old.item.kind, old.item.family.as_deref());
+            }
             return Ok(None);
         }
         let half_life = |r: &Register, k: ItemKind| {
@@ -459,6 +490,9 @@ impl Register {
         match c {
             Change::Used => {
                 e.item.last_used = e.item.last_used.max(now);
+                if written_by_jobs(e.item.kind) && !e.rel.as_os_str().is_empty() {
+                    e.item.sizing = Sizing::Measuring;
+                }
                 let mut v = value::Entry {
                     item: e.item.clone(),
                     cost_s: e.cost_s,
@@ -468,10 +502,14 @@ impl Register {
                 value::used(&mut v, now, half_life_s);
                 (e.uses, e.decayed_at) = (v.uses, v.decayed_at);
             }
-            Change::Sized(bytes) => {
-                e.item.bytes = bytes;
+            Change::Sized(size) => {
+                e.item.bytes = size.bytes;
+                e.item.shared = size.shared;
+                e.item.sizing = size.sizing;
                 e.measured = round;
             }
+            Change::Measuring => e.item.sizing = Sizing::Measuring,
+            Change::Family(f) => e.item.family = Some(f),
             Change::Cost(s) => e.cost_s = Some(s),
             Change::Image(id) => {
                 e.digest = Some(crate::artifact::image::digest_of(&id));
@@ -481,7 +519,9 @@ impl Register {
             Change::State(ev) => {
                 let next = state::transition(&e.state, &ev)?;
                 if let ItemState::Gone { .. } = next {
-                    self.entries.remove(id);
+                    if let Some(old) = self.entries.remove(id) {
+                        self.peers_unread(old.item.kind, old.item.family.as_deref());
+                    }
                     return Ok(None);
                 }
                 e.state = next;
@@ -489,6 +529,20 @@ impl Register {
             Change::Add { .. } | Change::Forget => {}
         }
         Ok(Some(e.state.clone()))
+    }
+
+    /// What a removal of an item of KIND (of family FAMILY) changes for the others: the files an artifact copy and the blob
+    /// store hold by hard link count at the one holder that is left, and the extents a clone family shared with it. Their
+    /// sizes are read again at the next event; until then they are no size.
+    fn peers_unread(&mut self, kind: ItemKind, family: Option<&str>) {
+        let linked = |k: ItemKind| matches!(k, ItemKind::Artifact | ItemKind::Blobs);
+        for e in self.entries.values_mut() {
+            let peer = (linked(kind) && linked(e.item.kind))
+                || (family.is_some() && e.item.family.as_deref() == family);
+            if peer && !e.rel.as_os_str().is_empty() {
+                e.item.sizing = Sizing::Measuring;
+            }
+        }
     }
 
     /// The podman image that is a part of artifact item ID (an `image` artifact's), none for any other item.
@@ -566,25 +620,6 @@ impl Register {
         })
     }
 
-    /// What removals really gave back, per kind, kept across restarts.
-    pub fn ratios(&self) -> Ratios {
-        self.ratios.clone()
-    }
-
-    /// A removal of an item of KIND measured at MEASURED bytes gave back FREED.
-    pub fn observe(
-        &mut self,
-        b: &saman::Blocking,
-        kind: ItemKind,
-        measured: u64,
-        freed: u64,
-    ) -> villa::Result<()> {
-        self.change(b, |r| {
-            r.ratios.observe(kind, measured, freed);
-            Ok(())
-        })
-    }
-
     /// The cost record of pool partition PART (its path under the runner folder).
     pub fn partition(&self, part: &str) -> PartitionCost {
         self.partitions.get(part).cloned().unwrap_or_default()
@@ -649,43 +684,31 @@ impl Register {
         }
     }
 
-    /// The items removed from the register by `reconcile` since the last call (their folders were gone).
-    pub fn take_gone(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.gone)
-    }
-
-    /// Sizes items, the least recently sized first, until BUDGET has passed on the installed clock (`stund::now`): each
-    /// by a walk that adds up `st_blocks` and never follows a link (never `du`). Returns how many it sized.
+    /// Reads the size of every item whose size is not known (`Measuring`: made, or written by a job since), at the item's
+    /// own event (a job's end, a start, a removal in its family), never on a clock. Items go one by one until BUDGET has
+    /// passed on the installed clock (`stund::now`); the first item always goes, so each call makes progress and a later
+    /// call finishes the rest. Returns how many it read.
+    ///
+    /// A folder is read by its extent map ([`eitri::tree_extents`]): the exclusive bytes are the item's `bytes` and the
+    /// shared ones its `shared`. A filesystem with no extent map gives the allocated blocks and nothing shared
+    /// ([`Measure::Blocks`]). A walk that reaches its bound ([`ITEM_BUDGET`], [`ITEM_EXTENTS`]) ends as `Unreadable`, with the
+    /// blocks it could count: the item is no longer `Measuring`, and a pass may remove it.
     pub fn measure(&mut self, b: &saman::Blocking, budget: Duration) -> usize {
         let start = stund::now();
-        let mut order: Vec<(u64, String, PathBuf, ItemKind)> = self
+        let mut pending: Vec<(String, PathBuf, ItemKind)> = self
             .entries
             .values()
-            .filter(|e| !e.rel.as_os_str().is_empty())
-            .map(|e| (e.measured, e.item.id.clone(), e.rel.clone(), e.item.kind))
+            .filter(|e| e.item.sizing == Sizing::Measuring && !e.rel.as_os_str().is_empty())
+            .map(|e| (e.item.id.clone(), e.rel.clone(), e.item.kind))
             .collect();
-        order.sort();
-        let mut sized: Vec<(String, u64)> = Vec::new();
-        for (_, id, rel, kind) in order {
-            if stund::now().saturating_sub(start) >= budget {
+        pending.sort();
+        let mut sized: Vec<(String, Size)> = Vec::new();
+        for (id, rel, kind) in pending {
+            if !sized.is_empty() && stund::now().saturating_sub(start) >= budget {
                 break;
             }
             let at = self.root.join(rel);
-            // each byte is counted once, at the holder that its removal frees (disk budget, option B): a file that a copy
-            // and its blob alone hold (link count 2, or 1) is the copy's; a file of two copies or more (link count 3 and up)
-            // and a blob that no copy holds (link count 1) are the store's. A copy's size is what its removal frees.
-            let bytes = match kind {
-                ItemKind::Artifact => {
-                    eitri::tree_blocks_links(b, &at, &|| false, eitri::Links::UpTo(2))
-                        .map_or(0, |s| s.bytes)
-                }
-                ItemKind::Blobs => {
-                    eitri::tree_blocks_links(b, &at, &|| false, eitri::Links::Except(2))
-                        .map_or(0, |s| s.bytes)
-                }
-                _ => blocks_bytes(b, &at),
-            };
-            sized.push((id, bytes));
+            sized.push((id, read_size(b, &at, kind)));
         }
         let n = sized.len();
         if n == 0 {
@@ -694,10 +717,13 @@ impl Register {
         let now = epoch_s();
         let done = self.change(b, |r| {
             r.round += 1;
-            for (id, bytes) in sized {
-                // an item removed while it was walked is not sized
-                if r.entries.contains_key(&id) {
-                    r.apply(&id, Change::Sized(bytes), now)?;
+            for (id, size) in sized {
+                // an item removed while it was walked is not sized; one a job wrote in meanwhile is read again
+                if r.entries
+                    .get(&id)
+                    .is_some_and(|e| e.item.sizing == Sizing::Measuring)
+                {
+                    r.apply(&id, Change::Sized(size), now)?;
                 }
             }
             Ok(())
@@ -710,7 +736,7 @@ impl Register {
 
     /// The folders under the runner folder where items live that the register does not know: each is added as an
     /// `unknown` item (reported and kept: only the one-time prune removes those) and returned. Items whose folder is
-    /// gone leave the register ([`Register::take_gone`]). A link is never followed or listed.
+    /// gone leave the register (the hub hears the whole item set, so no list of them is kept). A link is never followed or listed.
     pub fn reconcile(&mut self, b: &saman::Blocking) -> Vec<PathBuf> {
         let now = epoch_s();
         let machine = String::new();
@@ -779,6 +805,9 @@ impl Register {
                         created: now,
                         name: None,
                         budget_bytes: None,
+                        shared: 0,
+                        family: None,
+                        sizing: Default::default(),
                         trust: forseti::JobTrust::PrivateKeys,
                     };
                     let add = Change::Add {
@@ -790,13 +819,10 @@ impl Register {
                 }
                 unknown.push(rel);
             }
-            Ok((gone, unknown))
+            Ok(unknown)
         });
         match r {
-            Ok((gone, unknown)) => {
-                self.gone.extend(gone);
-                unknown
-            }
+            Ok(unknown) => unknown,
             Err(e) => {
                 tracing::warn!(error = %e, "the disk register: not reconciled");
                 vec![]
@@ -848,6 +874,73 @@ fn children(b: &saman::Blocking, root: &Path, rel: &Path, files: bool) -> Vec<Pa
     out
 }
 
+/// The time one folder's read may take, on the installed clock (a read that needs more ends as `Unreadable`).
+pub const ITEM_BUDGET: Duration = Duration::from_secs(30);
+/// The extents one folder's read may count (a read that needs more ends as `Unreadable`).
+pub const ITEM_EXTENTS: u64 = 5_000_000;
+
+/// The size of the folder AT of an item of KIND. Always a size, never a wait: a read that cannot finish is `Unreadable`.
+fn read_size(b: &saman::Blocking, at: &Path, kind: ItemKind) -> Size {
+    let start = stund::now();
+    let out_of_time = || stund::now().saturating_sub(start) >= ITEM_BUDGET;
+    let blocks = |sizing: Sizing, links: Option<eitri::Links>| {
+        let walk = match links {
+            Some(l) => eitri::tree_blocks_links(b, at, &out_of_time, l),
+            None => eitri::tree_blocks(b, at, &out_of_time),
+        };
+        match walk {
+            Ok(s) if s.complete => Size {
+                bytes: s.bytes,
+                shared: 0,
+                sizing,
+            },
+            Ok(s) => Size {
+                bytes: s.bytes,
+                shared: 0,
+                sizing: Sizing::Unreadable {
+                    why: "the walk took longer than its bound".into(),
+                },
+            },
+            Err(e) => Size {
+                bytes: 0,
+                shared: 0,
+                sizing: Sizing::Unreadable {
+                    why: format!("the walk failed: {e}"),
+                },
+            },
+        }
+    };
+    let by_blocks = Sizing::Known {
+        measure: Measure::Blocks,
+    };
+    // each byte is counted once, at the holder that its removal frees (disk budget, option B): a file that a copy and its
+    // blob alone hold (link count 2, or 1) is the copy's; a file of two copies or more (link count 3 and up) and a blob
+    // that no copy holds (link count 1) are the store's. A copy's size is what its removal frees.
+    match kind {
+        ItemKind::Artifact => blocks(by_blocks, Some(eitri::Links::UpTo(2))),
+        ItemKind::Blobs => blocks(by_blocks, Some(eitri::Links::Except(2))),
+        _ => match eitri::tree_extents(at, ITEM_EXTENTS, &out_of_time) {
+            Ok(e) if e.complete && e.mapped => Size {
+                bytes: e.exclusive,
+                shared: e.shared,
+                sizing: Sizing::Known {
+                    measure: Measure::Extents,
+                },
+            },
+            // no extent map here, or the map walk did not finish: the allocated blocks (a walk of its own, with its own
+            // bound); a map walk that stopped on its bound says so
+            Ok(e) if e.mapped => {
+                let mut s = blocks(by_blocks, None);
+                s.sizing = Sizing::Unreadable {
+                    why: "the extent walk reached its bound".into(),
+                };
+                s
+            }
+            _ => blocks(by_blocks, None),
+        },
+    }
+}
+
 /// The bytes PATH takes on the disk: `st_blocks` × 512 of it and everything under it, no link followed.
 pub fn blocks_bytes(b: &saman::Blocking, path: &Path) -> u64 {
     eitri::tree_blocks(b, path, &|| false).map_or(0, |s| s.bytes)
@@ -870,6 +963,9 @@ mod tests {
             created: 100,
             name: None,
             budget_bytes: None,
+            shared: 0,
+            family: None,
+            sizing: Default::default(),
             trust: JobTrust::Private,
         }
     }
@@ -1102,7 +1198,10 @@ mod tests {
                     PathBuf::from("cache/p/public/gate/cargo")
                 ]
             );
-            assert_eq!(r.take_gone(), ["jobs/went.1"]);
+            assert!(
+                r.get("jobs/went.1").is_none(),
+                "its folder is gone: it left the register"
+            );
             let (u, rel) = r.get("unknown:jobs/stray.1").unwrap();
             assert_eq!(
                 (u.kind, rel),
@@ -1171,9 +1270,11 @@ mod tests {
                 .unwrap_or(lines.len());
             start..end
         };
-        // `step_variants` is `load`'s version step: only `load` calls it
+        // `step_variants` is `load`'s version step: only `load` calls it; `peers_unread` is `apply`'s own (a removal
+        // makes the sizes of the items that shared with the removed one unknown)
         let allowed = [
             body("fn apply("),
+            body("fn peers_unread("),
             body("fn load("),
             body("fn step_variants("),
         ];
@@ -1201,10 +1302,9 @@ mod tests {
         );
     }
 
-    /// [D] tmpfs root (F7): the policy the hub sent, what removals gave back and each pool partition's costs survive a
-    /// restart of the runner.
+    /// [D] tmpfs root (F7): the policy the hub sent and each pool partition's costs survive a restart of the runner.
     #[test]
-    fn the_policy_and_ratios_survive_a_restart() {
+    fn the_policy_survives_a_restart() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let (policy, _) = forseti::disk::policy::resolve(
@@ -1216,7 +1316,6 @@ mod tests {
             {
                 let mut r = Register::open(b, t.path()).unwrap();
                 r.set_policy(b, &policy).unwrap();
-                r.observe(b, ItemKind::Cache, 100, 50).unwrap();
                 r.record_borrow(b, "pool/p/private/author/tc/out", Borrow::Cold, 30.0)
                     .unwrap();
                 r.record_borrow(b, "pool/p/private/author/tc/out", Borrow::Warm, 5.0)
@@ -1224,7 +1323,6 @@ mod tests {
             }
             let again = Register::open(b, t.path()).unwrap();
             assert_eq!(again.policy(), Some(policy));
-            assert_eq!(again.ratios().expected(ItemKind::Cache, 100), 50);
             let c = again.partition("pool/p/private/author/tc/out");
             assert_eq!((c.cold, c.warm), (vec![30.0], vec![5.0]));
         })
@@ -1360,8 +1458,8 @@ mod tests {
         .unwrap();
     }
 
-    /// [D] sizes come from `st_blocks`, lazily: a round stops at its budget and the next starts with the items not
-    /// yet sized; a link is never followed.
+    /// [D] sizes are read for the items whose size is not known only: a round stops at its budget and the next reads the
+    /// rest, a read round later finds nothing to read; a link is never followed.
     #[test]
     fn measure_sizes_lazily_by_blocks() {
         saman::entry(|b| {
@@ -1384,7 +1482,8 @@ mod tests {
             // each reading moves 1 s: a 2 s budget sizes the first item only (start, then one check passes)
             let _clock = stund::on_this_thread(std::sync::Arc::new(Ticking(AtomicU64::new(0))));
             assert_eq!(r.measure(b, Duration::from_secs(2)), 1);
-            assert_eq!(r.measure(b, Duration::from_secs(100)), 3);
+            assert_eq!(r.measure(b, Duration::from_secs(100)), 2);
+            assert_eq!(r.measure(b, Duration::from_secs(100)), 0, "all are read");
             for i in r.items() {
                 assert!(
                     i.bytes >= 64 << 10 && i.bytes < 1 << 20,
@@ -1392,6 +1491,7 @@ mod tests {
                     i.id,
                     i.bytes
                 );
+                assert!(i.sizing.settled(), "{}: {:?}", i.id, i.sizing);
             }
         })
         .unwrap();
@@ -1428,6 +1528,77 @@ mod tests {
             annall::eline!("measure: {sized} items, 100000 files in {took:?}");
             assert_eq!(sized, 100);
             assert!(took < Duration::from_secs(60), "{took:?}");
+        })
+        .unwrap();
+    }
+
+    /// Makes folder REL under ROOT with N small files and adds it as an item of KIND.
+    fn folder(b: &saman::Blocking, r: &mut Register, rel: &str, kind: ItemKind, n: usize) {
+        let dir = r.root().join(rel);
+        eitri::fs::create_dir_all(b, &dir).unwrap();
+        for f in 0..n {
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&dir.join(f.to_string())),
+                &[1u8; 4096],
+            )
+            .unwrap();
+        }
+        r.add(b, item(rel, kind), Path::new(rel)).unwrap();
+    }
+
+    /// [D] (batch 4, F9) a folder added with no bytes is `Measuring`, not a size of 0; a read settles it; a job's use makes
+    /// it `Measuring` again until the next read; a read never keeps the size it had (an item that shrank shrinks).
+    #[test]
+    fn a_new_folder_is_not_a_size_until_it_is_read_and_a_use_makes_it_unread_again() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut r = Register::open(b, t.path()).unwrap();
+            folder(b, &mut r, "outputs/a", ItemKind::Output, 3);
+            let it = r.get("outputs/a").unwrap().0;
+            assert_eq!((it.bytes, it.sizing.clone()), (0, Sizing::Measuring));
+            assert_eq!(r.measure(b, Duration::from_secs(10)), 1);
+            let it = r.get("outputs/a").unwrap().0;
+            assert!(it.sizing.settled() && it.bytes >= 3 * 4096, "{it:?}");
+            // a job used it: its size is not known until it is read again
+            r.touch(b, "outputs/a", epoch_s()).unwrap();
+            assert_eq!(r.get("outputs/a").unwrap().0.sizing, Sizing::Measuring);
+            // the job removed its files: the next read is what is there now, not the most it ever was
+            eitri::fs::remove_dir_all(b, t.path().join("outputs/a")).unwrap();
+            eitri::fs::create_dir_all(b, t.path().join("outputs/a")).unwrap();
+            assert_eq!(r.measure(b, Duration::from_secs(10)), 1);
+            let it = r.get("outputs/a").unwrap().0;
+            assert!(it.sizing.settled() && it.bytes < 4096, "{it:?}");
+        })
+        .unwrap();
+    }
+
+    /// [D] (batch 4, change 2) a read that cannot finish ends: it is `Unreadable`, counts the blocks it saw, and is no
+    /// longer `Measuring`. Every item leaves `Measuring` within as many rounds as there are items, whatever the budget.
+    #[test]
+    fn every_item_leaves_measuring_even_when_its_read_reaches_the_bound() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut r = Register::open(b, t.path()).unwrap();
+            folder(b, &mut r, "outputs/big", ItemKind::Output, 60);
+            folder(b, &mut r, "outputs/small", ItemKind::Output, 2);
+            // every reading moves 1 s: the 60-file folder takes more than the item bound (30 s)
+            let _clock = stund::on_this_thread(std::sync::Arc::new(Ticking(AtomicU64::new(0))));
+            // a budget of nothing: each round reads one item (the first always goes)
+            let mut rounds = 0;
+            while r.items().iter().any(|i| !i.sizing.settled()) {
+                assert_eq!(r.measure(b, Duration::ZERO), 1);
+                rounds += 1;
+                assert!(rounds <= 2, "an item stays Measuring");
+            }
+            let big = r.get("outputs/big").unwrap().0;
+            assert!(
+                matches!(big.sizing, Sizing::Unreadable { .. }),
+                "{:?}",
+                big.sizing
+            );
+            let small = r.get("outputs/small").unwrap().0;
+            assert!(matches!(small.sizing, Sizing::Known { .. }), "{small:?}");
         })
         .unwrap();
     }

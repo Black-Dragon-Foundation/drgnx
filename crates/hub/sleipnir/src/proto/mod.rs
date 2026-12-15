@@ -25,8 +25,8 @@ pub use testprogress::{RunningTest, TestProgress};
 /// design, item 5). 5: `disk-policy`, `reclaim` and `reclaimed`; the `disk` report's `round`, `policy_hash`, `states`
 /// and `foreign` (runner disk spec §6.2). 6: `pins` carries `user`, the user's pins apart from a queued job's (an old runner
 /// would take them as queued pins, which a quota takes); `probe-result`'s facts carry `net`, the host's interfaces
-/// (runner networking design §4.3).
-pub const PROTO_VERSION: u32 = 7;
+/// (runner networking design §4.3). 7: the `room` frame (runners repair batch 3). 8: the `room` carries the disk (`disk`, `disk_waits`), and the `disk` report is the whole item set (`items`, no `gone`), each item with its exclusive and shared bytes, family and sizing (batch 4).
+pub const PROTO_VERSION: u32 = 8;
 
 #[cfg(test)]
 mod tests {
@@ -151,7 +151,7 @@ mod tests {
                 bytes: 5 << 30,
                 evictable_bytes: 5 << 30,
             }],
-            changed: vec![DiskItem {
+            items: vec![DiskItem {
                 id: "build:s1".into(),
                 kind: ItemKind::BuildDir,
                 owner: "p".into(),
@@ -161,9 +161,11 @@ mod tests {
                 created: 50,
                 name: None,
                 budget_bytes: Some(1 << 30),
+                shared: 0,
+                family: None,
+                sizing: Default::default(),
                 trust: forseti::JobTrust::Private,
             }],
-            gone: vec!["slot:old".into()],
             round: 9,
             policy_hash: "abc123".into(),
             profile: Some(forseti::Profile::Dedicated),
@@ -189,6 +191,7 @@ mod tests {
                 holder: "output:pool/p/private/author/sha256%3Aaa/target/o1".into(),
                 holder_bytes: 109 << 30,
                 held_by: forseti::disk::plan::HeldBy::NewestOfStage,
+                family: None,
             }),
         }
     }
@@ -637,6 +640,11 @@ mod tests {
                     job: "j2".into(),
                     need_mib: 30_000,
                 }],
+                disk: Some(forseti::resv::DiskRoom {
+                    free_mib: 90_000,
+                    stop_mib: 20_480,
+                }),
+                disk_waits: vec![],
             },
             Frame::Ping { at: 7, ms: 7_001 },
             Frame::Pong {

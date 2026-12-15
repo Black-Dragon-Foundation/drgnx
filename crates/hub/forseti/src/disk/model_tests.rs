@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 
 use super::plan::Pass;
-use super::plan::{Df, Evict, PlanPins, Ratios, Shortfall, Why, plan_noted};
+use super::plan::{Df, Evict, PlanPins, Shortfall, Why, plan_noted};
 use super::policy::{DiskPolicy, Style, defaults_kind};
 use super::state::{Event, ItemState, KeptWhy, RestartStep, on_restart, transition};
 use super::value::{Entry, used};
@@ -168,6 +168,9 @@ impl World {
                         created: self.now,
                         name: None,
                         budget_bytes: None,
+                        shared: 0,
+                        family: None,
+                        sizing: Default::default(),
                         trust: JobTrust::Private,
                     },
                     cost_s: measured.then_some(f64::from(*mb) / 10.0),
@@ -290,13 +293,7 @@ impl World {
             idle: true,
             now: self.now,
         };
-        plan_noted(
-            &pass,
-            &self.planned_items(),
-            &self.pins(),
-            &self.pol,
-            &Ratios::default(),
-        )
+        plan_noted(&pass, &self.planned_items(), &self.pins(), &self.pol)
     }
 
     /// What the host does first in every pass: empty the trash of what an earlier pass or a failed making left.

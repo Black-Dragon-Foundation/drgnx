@@ -227,6 +227,18 @@ type RunnerRoom = (forseti::resv::RoomOut, i64, Vec<forseti::resv::HeldRow>);
 
 thread_local! {
     static ROOMS: std::cell::RefCell<std::collections::BTreeMap<String, RunnerRoom>> = Default::default();
+    /// What each test runner's disk has for jobs, as its next machine read says it (none: it says nothing of its disk).
+    static DISKS: std::cell::RefCell<std::collections::BTreeMap<String, forseti::resv::DiskRoom>> = Default::default();
+}
+
+/// Runner RUNNER's disk, from its next machine read on: FREE_MIB free and a stop floor of STOP_MIB.
+fn set_disk(runner: &str, free_mib: u64, stop_mib: u64) {
+    DISKS.with(|d| {
+        d.borrow_mut().insert(
+            runner.to_string(),
+            forseti::resv::DiskRoom { free_mib, stop_mib },
+        );
+    });
 }
 
 /// Runner RUNNER says room ROOM at NOW.
@@ -237,6 +249,8 @@ fn send_room(q: &Queue, runner: &str, room: forseti::resv::RoomView, now: u64) {
         stopped: room.stopped,
         held: room.held,
         waits: room.waits,
+        disk: room.disk,
+        disk_waits: room.disk_waits,
     };
     frame(q, runner, f, now);
 }
@@ -251,7 +265,8 @@ fn read_room(q: &Queue, runner: &str, free_mib: i64, stopped: bool, now: u64) {
             .or_insert_with(|| (forseti::resv::RoomOut::new(1, 64), 0, vec![]));
         e.1 = free_mib;
         let held = e.2.clone();
-        e.0.changed(free_mib, stopped, held)
+        let disk = DISKS.with(|d| d.borrow().get(runner).copied());
+        e.0.changed(free_mib, stopped, held, disk)
     });
     if let Some(room) = room {
         send_room(q, runner, room, now);
