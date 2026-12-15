@@ -6,7 +6,7 @@
 use super::hub::EnvVar;
 use super::{invalid, method};
 use crate::registry::Method;
-use crate::types::{AbsPath, Bounded, Id, null_as_empty};
+use crate::types::{AbsPath, Bounded, Cursor, Id, null_as_empty};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -357,13 +357,31 @@ pub struct ListParams {
     /// Only running jobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
+    /// How many jobs at most: 1 to [`LIST_MAX_LIMIT`]; [`LIST_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `session` and `running` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many jobs `exec/list` answers when `limit` is not given.
+pub const LIST_DEFAULT_LIMIT: u32 = 50;
+/// The most jobs `limit` of `exec/list` may ask for.
+pub const LIST_MAX_LIMIT: u32 = 200;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Jobs {
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 200))]
     pub jobs: Vec<ExecRow>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many jobs follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -616,7 +634,7 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "exec/list", ExecList(ListParams) -> Jobs,
-            size: Small,
+            size: Paged { default: LIST_DEFAULT_LIMIT, max: LIST_MAX_LIMIT },
             classes: [User], writes: false,
             doc: "the jobs (a session's, or the running ones), newest first",
         ),

@@ -14,9 +14,10 @@ use crate::front::Front;
 use crate::runners::projects::Projects;
 use crate::runners::queue::{self, Machine, Placement, Queue};
 use runstav::methods::exec::{
-    ById, ExecKind, ExecRow, ExecStatus, Jobs, ListParams, LogParams, LogSlice, StartParams,
-    Started,
+    ById, ExecKind, ExecRow, ExecStatus, Jobs, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT, ListParams,
+    LogParams, LogSlice, StartParams, Started,
 };
+use runstav::page::{Page, page_vec};
 use runstav::wire::{Error, ErrorCode};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -790,13 +791,29 @@ pub async fn get(f: &Front, c: &Caller, p: ById) -> Result<ExecRow, Error> {
 pub async fn list(f: &Front, _: &Caller, p: ListParams) -> Result<Jobs, Error> {
     let r = runner(f)?;
     r.restored().await;
+    let scope = format!(
+        "exec/list|{}|{}",
+        p.session.as_ref().map_or("", |s| s.as_str()),
+        p.running == Some(true)
+    );
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        LIST_DEFAULT_LIMIT,
+        LIST_MAX_LIMIT,
+        &scope,
+    )?;
+    let all = r
+        .list(
+            p.session.as_ref().map(|s| s.as_str()),
+            p.running == Some(true),
+        )
+        .await?;
+    let (jobs, info) = page_vec(all, &page, &scope, |j| j.id.clone())?;
     Ok(Jobs {
-        jobs: r
-            .list(
-                p.session.as_ref().map(|s| s.as_str()),
-                p.running == Some(true),
-            )
-            .await?,
+        jobs,
+        next: info.next,
+        remaining: info.remaining,
     })
 }
 
