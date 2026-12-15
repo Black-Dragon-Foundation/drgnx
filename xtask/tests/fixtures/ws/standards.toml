@@ -118,12 +118,14 @@ scan = [
     "blocking-without-token",
     "sync-transition",
     "publish-in-transition",
-    "one-writer",
-    "one-door",
-    "raw-graph-write",
-    "no-sqlite-open",
     "no-content-length-framing",
 ]
+conformance = "crates/owner/tests/conformance.rs"
+
+[[standard]]
+id = "store"
+owner = "owner"
+scan = ["one-writer", "one-door", "raw-graph-write", "no-sqlite-open"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]

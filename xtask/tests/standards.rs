@@ -1154,12 +1154,25 @@ fn open_options_open_fails_scan_like_clippy_does() {
     .unwrap();
 }
 
-/// The line numbers of the findings of RULE (`[state/RULE]`) in FILE of the fixture's hub crate, in order.
+/// The line numbers of the findings of RULE (`[state/RULE]`, or `[store/RULE]` for a store rule) in FILE of the fixture's
+/// hub crate, in order.
 fn state_lines(out: &str, file: &str, rule: &str) -> Vec<String> {
+    let id = if [
+        "one-writer",
+        "one-door",
+        "raw-graph-write",
+        "no-sqlite-open",
+    ]
+    .contains(&rule)
+    {
+        "store"
+    } else {
+        "state"
+    };
     lines(
         out,
         &format!("crates/hub/stately/src/{file}"),
-        &format!("[state/{rule}]"),
+        &format!("[{id}/{rule}]"),
     )
     .iter()
     .map(|l| l.split(':').nth(1).unwrap().to_string())
@@ -1567,6 +1580,58 @@ fn a_sqlite_file_is_opened_only_through_urdr() {
         assert_eq!(
             state_lines(&out, "sqlite.rs", "no-sqlite-open"),
             ["4", "8"],
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// The crate that owns the `store` row is scanned by `one-writer` as any other: a file of it that is not its store's
+/// writer, and writes a table, is a finding. Only `no-sqlite-open` skips it (it is the crate that opens).
+#[test]
+fn the_owner_of_the_store_row_is_scanned_for_a_write_outside_its_writers() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let file = "crates/owner/src/outside_writer.rs";
+        assert_eq!(lines(&out, file, "[store/one-writer]").len(), 1, "{out}");
+        assert!(
+            lines(&out, file, "[store/no-sqlite-open]").is_empty(),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// The owner of the store rules is the `store` row's `owner` (no path in the scanner): its crate is skipped by
+/// `no-sqlite-open`, and a finding names it.
+#[test]
+fn the_store_rules_take_their_owner_from_the_store_row() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        assert!(out.contains("opened through `owner`"), "{out}");
+        let table = ws.path().join("standards.toml");
+        let text = get(b, &table).unwrap();
+        let own = |name: &str| {
+            text.replace(
+                "id = \"store\"\nowner = \"owner\"",
+                &format!("id = \"store\"\nowner = \"{name}\""),
+            )
+        };
+        put(b, &table, own("villa")).unwrap();
+        let (_, out) = run(b, ws.path(), &[]);
+        assert!(out.contains("opened through `villa`"), "{out}");
+        assert!(!out.contains("opened through `owner`"), "{out}");
+        assert_eq!(
+            state_lines(&out, "sqlite.rs", "no-sqlite-open"),
+            ["4", "8"],
+            "{out}"
+        );
+        put(b, &table, own("stately")).unwrap();
+        let (_, out) = run(b, ws.path(), &[]);
+        assert!(
+            state_lines(&out, "sqlite.rs", "no-sqlite-open").is_empty(),
             "{out}"
         );
     })
