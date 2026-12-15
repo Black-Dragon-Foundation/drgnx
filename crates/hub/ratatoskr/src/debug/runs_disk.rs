@@ -67,6 +67,9 @@ impl DiskSource for RunsSource {
                     created: m.started.max(0.0) as u64,
                     name: None,
                     budget_bytes: None,
+                    shared: 0,
+                    family: None,
+                    sizing: Default::default(),
                     trust: JobTrust::Private,
                 }
             })

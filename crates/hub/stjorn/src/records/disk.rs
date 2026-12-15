@@ -66,6 +66,9 @@ fn item(
         created: mtime(md),
         name: None,
         budget_bytes: None,
+        shared: 0,
+        family: None,
+        sizing: Default::default(),
         trust: JobTrust::Private,
     }
 }

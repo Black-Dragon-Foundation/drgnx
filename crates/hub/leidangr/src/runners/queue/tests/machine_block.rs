@@ -68,6 +68,9 @@ fn the_machine_block_shows_the_pool_and_the_ladder() {
                 created: 100,
                 name: None,
                 budget_bytes: None,
+                shared: 0,
+                family: None,
+                sizing: Default::default(),
                 trust: forseti::JobTrust::Private,
             };
             q.core(move |st| {
@@ -80,8 +83,7 @@ fn the_machine_block_shows_the_pool_and_the_ladder() {
                         quota: None,
                         btrfs_unallocated: None,
                         classes: vec![],
-                        changed: vec![item],
-                        gone: vec![],
+                        items: vec![item],
                         fs: vec![],
                         ephemeral: false,
                         hosted: false,
@@ -174,6 +176,9 @@ fn graph_nodes_body(b: &saman::Blocking, dir: tempfile::TempDir) {
         created: 100,
         name: None,
         budget_bytes: None,
+        shared: 0,
+        family: None,
+        sizing: Default::default(),
         trust: forseti::JobTrust::Private,
     };
     let report = |free_gb: u64, changed: Vec<DiskItem>| DiskReport {
@@ -183,8 +188,7 @@ fn graph_nodes_body(b: &saman::Blocking, dir: tempfile::TempDir) {
         quota: None,
         btrfs_unallocated: None,
         classes: vec![],
-        changed,
-        gone: vec![],
+        items: changed,
         fs: vec![],
         ephemeral: false,
         hosted: false,

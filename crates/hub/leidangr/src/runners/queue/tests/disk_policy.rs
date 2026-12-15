@@ -141,43 +141,25 @@ fn a_reclaim_wait_that_runs_out_is_a_timeout_not_a_verdict_on_the_runner() {
     });
 }
 
-/// [D] pure (spec §5.5): a job that waits for disk space says which step of the pass is freeing it and how much; before
-/// a pass runs, it says only that the disk is below its floor
+/// [D] pure (runners repair batch 4, F13): a job that waits for disk says the numbers of the hold: the free space and the
+/// floor, or the need with what admitted jobs reserve; never a step of a pass (a pass holds no job)
 #[test]
-fn the_wait_text_names_the_step() {
+fn the_wait_text_names_the_numbers() {
     use crate::runners::queue::wait_text;
     use forseti::WaitReason;
-    let idle = wait_text(&WaitReason::DiskLow {
-        step: 0,
-        freeing: 0,
-        quota_holder: None,
+    let floor = wait_text(&WaitReason::DiskFloorStop {
+        free_mib: 18 * 1024,
+        stop_mib: 20 * 1024,
     });
-    assert_eq!(idle, "the disk is below its floor");
-    let busy = wait_text(&WaitReason::DiskLow {
-        step: 1,
-        freeing: 12_500_000_000,
-        quota_holder: None,
+    assert!(floor.contains("18.0 GB free"), "{floor}");
+    assert!(floor.contains("floor of 20.0 GB"), "{floor}");
+    let need = wait_text(&WaitReason::DiskNeed {
+        free_mib: 60 * 1024,
+        need_mib: 15 * 1024,
+        reserved_mib: 30 * 1024,
+        stop_mib: 20 * 1024,
     });
-    assert!(busy.contains("below its floor"), "{busy}");
-    assert!(busy.contains("step 1"), "{busy}");
-    assert!(busy.contains("12.5 GB"), "{busy}");
-    // a quota that nothing may be removed for names its biggest holder (the proof run 10g: 109 GB of a dead key)
-    let held = wait_text(&WaitReason::DiskLow {
-        step: 0,
-        freeing: 0,
-        quota_holder: Some(forseti::disk::plan::Holder {
-            id: "output:pool/p/private/author/x/target/o1".into(),
-            bytes: 109_000_000_000,
-            by: forseti::disk::plan::HeldBy::NewestOfStage,
-        }),
-    });
-    assert!(held.contains("quota is not met"), "{held}");
-    // the true reason, not a guess between a job and a pin
-    assert!(held.contains("newest folder of its stage"), "{held}");
-    assert!(!held.contains("held by a job or a pin"), "{held}");
-    assert!(
-        held.contains("output:pool/p/private/author/x/target/o1"),
-        "{held}"
-    );
-    assert!(held.contains("109.0 GB"), "{held}");
+    assert!(need.contains("needs 15.0 GB of disk"), "{need}");
+    assert!(need.contains("30.0 GB of it reserved"), "{need}");
+    assert!(!need.contains("pass"), "{need}");
 }

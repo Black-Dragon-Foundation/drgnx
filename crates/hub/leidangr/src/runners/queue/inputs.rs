@@ -283,7 +283,8 @@ impl Queue {
         }
         // its memory is the runner's word (its last room), the one admitter's; its CPU is its last `ready`'s
         let room = st.runners.get(m).and_then(|r| r.room.as_ref());
-        if let Some(why) = Self::room_refusal(room, "", b.mem_mib.min) {
+        if let Some(why) = Self::room_refusal(room, "", b.mem_mib.min, u64::from(b.disk_gib) * 1024)
+        {
             return cant(why);
         }
         if rd.budget.cpu < f64::from(b.cores.min) {

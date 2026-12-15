@@ -129,6 +129,9 @@ fn item(id: String, kind: ItemKind, bytes: u64, md: Option<&std::fs::Metadata>) 
         created: time,
         name: None,
         budget_bytes: None,
+        shared: 0,
+        family: None,
+        sizing: Default::default(),
         trust: JobTrust::Private,
     }
 }
