@@ -1166,10 +1166,16 @@ pub struct Queue {
     /// The pass count at the last look of [`Queue::batch_end`].
     #[cfg(any(test, feature = "test-support"))]
     passes_seen: std::sync::atomic::AtomicU64,
-    /// The virtual clock of a hand-fed queue (the owner and its threads read it): the test helpers move it to the `now` they
-    /// are given, so the owner and the test share one clock. None where the test installed its own.
+    /// The time of day a hand-fed queue's owner reads (0: the clock's own): the test helpers move it to the `now` they are
+    /// given, never back. The owner reads one clock, the one the test names; a virtual clock that jumped would expire the
+    /// bounded waits of every thread that reads it.
     #[cfg(any(test, feature = "test-support"))]
-    test_clock: Mutex<Option<stund::Manual>>,
+    test_now: std::sync::atomic::AtomicU64,
+    /// A hand-fed queue passes only for a message that drives it (a tick, a due, a sample, the restore, a settle that asks
+    /// for the pass): what the others ask waits for it, so a test stages its facts first, as the hub's job layer ticks on its
+    /// own events.
+    #[cfg(any(test, feature = "test-support"))]
+    step: std::sync::atomic::AtomicBool,
     /// A `Tick` is in the mailbox: another is not sent ([`Queue::tick_soon`]).
     tick_pending: std::sync::atomic::AtomicBool,
     /// How many messages the owner holds until its restore has run.
@@ -1537,20 +1543,6 @@ impl Queue {
         b2: &saman::Blocking,
         cfg: QueueCfg,
     ) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
-        // a test with no clock of its own gets one that starts at the epoch (the real clock reads after 2001): the owner,
-        // writer and file threads read it as this thread does, and the helpers move it to the `now` a test gives them
-        thread_local! {
-            static OURS: std::cell::RefCell<Option<stund::Manual>> = const { std::cell::RefCell::new(None) };
-        }
-        let manual = OURS.with(|o| o.borrow().clone()).or_else(|| {
-            (crate::clock::wall_secs() > 1.0e9).then(|| {
-                let m = stund::Manual::with_wall(std::time::UNIX_EPOCH);
-                // kept on this thread for the test's life: a test runs on a thread of its own
-                std::mem::forget(m.on_this_thread());
-                OURS.with(|o| *o.borrow_mut() = Some(m.clone()));
-                m
-            })
-        });
         // the open thread reads the clock its caller reads, and the owner, writer and file threads it starts read it too:
         // `saman::spawn_thread` carries it
         let opened = saman::spawn_thread("runners-queue-for-test", move |b| Queue::open(b, cfg))
@@ -1559,7 +1551,16 @@ impl Queue {
             });
         match opened {
             Ok(Ok((owner, rx))) => {
-                *saman::lock(&owner.share().test_clock) = manual;
+                let q = owner.share();
+                q.step.store(true, std::sync::atomic::Ordering::SeqCst);
+                // a test on the real clock gets the time its helpers name; one on a clock of its own keeps that clock
+                #[cfg(feature = "test-hooks")]
+                let virtual_clock = crate::clock::is_virtual();
+                #[cfg(not(feature = "test-hooks"))]
+                let virtual_clock = false;
+                if crate::clock::wall_secs() > 1.0e9 && !virtual_clock {
+                    q.test_now.store(1, std::sync::atomic::Ordering::SeqCst);
+                }
                 (TestQueue::of(owner), rx)
             }
             Ok(Err(e)) | Err(e) => panic!("runners: the queue did not open: {}", e.message()),
@@ -1648,7 +1649,9 @@ impl Queue {
             #[cfg(any(test, feature = "test-support"))]
             passes_seen: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
-            test_clock: Mutex::default(),
+            test_now: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            step: Default::default(),
             tick_pending: Default::default(),
             held: Default::default(),
             generation: std::sync::atomic::AtomicU64::new(1),

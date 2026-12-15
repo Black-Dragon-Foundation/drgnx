@@ -61,22 +61,25 @@ impl Queue {
         }
     }
 
-    /// The test's clock moved to NOW, never back: the owner and the test read one clock, so what the owner stamps (a pass, a
-    /// deadline) is the time the test names. Where the test installed a clock of its own, that one stays the test's to move.
+    /// The time of day the owner reads moved to NOW, never back: the owner and the test read one time, so what the owner
+    /// stamps (a pass, a deadline) is the time the test names. A queue on a clock of its own (a test that installed one)
+    /// keeps that clock.
     pub(super) fn sync_clock(&self, now: u64) {
-        if let Some(c) = saman::lock(&self.test_clock).as_ref() {
-            let at = c.elapsed().as_secs();
-            if now > at {
-                c.advance(Duration::from_secs(now - at));
-            }
+        if self.test_now.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+            self.test_now
+                .fetch_max(now.max(1), std::sync::atomic::Ordering::SeqCst);
         }
     }
 
     /// Returns when the owner has ended every batch that holds a message sent before this call: its pass made, its output
     /// sent. What the owner sent out since the last look is the answer (starts, outcomes, evictions, in order). The one
-    /// way a test reads what the one driver made of the events it fed.
-    pub fn settle_owner(&self) -> Ticked {
-        if let Err(e) = self.mail.ask_within(Msg::Settle, jb::ASK_ACK_BOUND) {
+    /// way a test reads what the one driver made of the events it fed. A hand-fed owner passes for the messages that drive
+    /// it; PASS makes this settle one of them (what the others asked is made then).
+    pub fn settle_owner(&self, pass: bool) -> Ticked {
+        if let Err(e) = self
+            .mail
+            .ask_within(|reply| Msg::Settle(pass, reply), jb::ASK_ACK_BOUND)
+        {
             panic!("the queue's owner did not settle: {}", e.message());
         }
         let mut seen = Ticked::default();
@@ -96,7 +99,7 @@ impl Queue {
         self.sync_clock(now);
         self.hand(|b, q, st| q.take_check_ends_in(b, st));
         self.mail.tell(Msg::Tick);
-        self.settle_owner()
+        self.settle_owner(true)
     }
 
     /// What the owner made of the messages since the last look at NOW: its output, and `None` when it made no pass (the
@@ -104,7 +107,7 @@ impl Queue {
     pub fn batch_end(&self, now: u64) -> Option<Ticked> {
         self.sync_clock(now);
         self.hand(|b, q, st| q.take_check_ends_in(b, st));
-        let seen = self.settle_owner();
+        let seen = self.settle_owner(true);
         let passes = self.passes.load(std::sync::atomic::Ordering::SeqCst);
         (self
             .passes_seen
@@ -123,7 +126,7 @@ impl Queue {
     pub fn due(&self, now: u64) -> Ticked {
         self.sync_clock(now);
         self.mail.tell(Msg::Due);
-        self.settle_owner()
+        self.settle_owner(true)
     }
 
     /// A runner's link event at NOW: fed to the owner, settled; what the owner sent out since the last look. A panic names
@@ -137,7 +140,7 @@ impl Queue {
     pub fn try_on_link(&self, ev: LinkEvent, now: u64) -> villa::Result<Vec<Outcome>> {
         self.sync_clock(now);
         self.mail.tell(Msg::Link(Box::new(ev)));
-        Ok(self.settle_owner().outcomes)
+        Ok(self.settle_owner(false).outcomes)
     }
 
     /// The checks that ended and were not told yet, told to their callbacks and returned, then acknowledged.

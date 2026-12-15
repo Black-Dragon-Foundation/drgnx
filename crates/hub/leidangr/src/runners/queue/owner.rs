@@ -273,12 +273,18 @@ fn run(
     let report = q.mail.report();
     let began = crate::clock::now();
     // one `now` for the whole batch
-    let now = crate::clock::wall_secs() as u64;
+    let now = q.now_secs();
     let mut fx = Ticked::default();
     let mut stop = false;
     let mut waiting: Vec<(String, core::SubmitReply)> = vec![];
     #[cfg(any(test, feature = "test-support"))]
     let mut settles: Vec<tokio::sync::oneshot::Sender<()>> = vec![];
+    // a hand-fed queue passes only for a message that drives it ([`Queue::step`]); the hub's owner for each batch
+    let mut driven = true;
+    #[cfg(any(test, feature = "test-support"))]
+    if q.step.load(Ordering::SeqCst) {
+        driven = false;
+    }
     let mut restores = vec![];
     // what this batch spent on each kind of message, for the warning of a slow batch
     let mut spent: std::collections::BTreeMap<String, kinds::Spent> = Default::default();
@@ -290,11 +296,16 @@ fn run(
             Msg::Tick => {
                 q.tick_pending.store(false, Ordering::SeqCst);
                 core.wake = core.wake.or(Wake::BOTH);
+                driven = true;
             }
             // the clock reached the deadline that was published: the pass and a placement
-            Msg::Due => core.wake = core.wake.or(Wake::BOTH),
+            Msg::Due => {
+                core.wake = core.wake.or(Wake::BOTH);
+                driven = true;
+            }
             // the use of the local jobs is read; what the ladder decides is carried out with this batch
             Msg::Sample => {
+                driven = true;
                 let mut got = q.sample_in(b, core, now);
                 fx.starts.append(&mut got.starts);
                 fx.outcomes.append(&mut got.outcomes);
@@ -333,7 +344,10 @@ fn run(
                 core.around(|core| fx.outcomes.append(&mut then(b, q, core)));
             }
             #[cfg(any(test, feature = "test-support"))]
-            Msg::Settle(reply) => settles.push(reply),
+            Msg::Settle(pass, reply) => {
+                driven |= pass;
+                settles.push(reply);
+            }
             Msg::Told(checks) => {
                 for c in checks {
                     sent.remove(&c);
@@ -351,6 +365,7 @@ fn run(
                     .append(&mut q.restart_in(b, core, &|id| alive.contains(id), now));
                 restores.push(reply);
                 core.wake = core.wake.or(Wake::BOTH);
+                driven = true;
             }
             Msg::Acked => {
                 // cleared before the reading: an ack that comes after it sends another message
@@ -390,7 +405,7 @@ fn run(
             }));
         }
     }
-    if core.wake.any() {
+    if core.wake.any() && driven {
         report.set_phase(Phase::Tick);
         q.kinds.begin("tick");
         let began_tick = crate::clock::real_now();
@@ -536,7 +551,7 @@ fn kind_of(m: &Msg) -> String {
         Msg::Ask(_) => "ask".into(),
         Msg::Setup(_) => "setup".into(),
         #[cfg(any(test, feature = "test-support"))]
-        Msg::Settle(_) => "settle".into(),
+        Msg::Settle(..) => "settle".into(),
         Msg::FileDone { what, .. } => format!("file: {what}"),
         Msg::Told(_) => "told".into(),
         Msg::Restore { .. } => "restore".into(),
@@ -1016,12 +1031,27 @@ impl Msg {
     /// Whether this is a test's settle ([`Queue::settle_owner`]): answered before a restore, as a setup is.
     #[cfg(any(test, feature = "test-support"))]
     fn is_settle(&self) -> bool {
-        matches!(self, Msg::Settle(_))
+        matches!(self, Msg::Settle(..))
     }
 
     /// Whether this is a test's settle: none outside a test.
     #[cfg(not(any(test, feature = "test-support")))]
     fn is_settle(&self) -> bool {
         false
+    }
+}
+
+impl Queue {
+    /// The time of day the owner stamps its batch with: the clock's, and in a hand-fed test the one its helpers name
+    /// ([`Queue::sync_clock`]).
+    pub(super) fn now_secs(&self) -> u64 {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let t = self.test_now.load(Ordering::SeqCst);
+            if t != 0 {
+                return t;
+            }
+        }
+        crate::clock::wall_secs() as u64
     }
 }
