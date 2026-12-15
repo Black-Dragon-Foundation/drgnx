@@ -575,7 +575,7 @@ fn the_conformance_shards_run_no_cargo_and_start_from_the_one_artifact() {
         "cargo build",
         "--workspace",
         "ratatoskr/test-hooks,ferja/test-hooks",
-        "-p brokkr",
+        "brokkr/test-support --test host",
         "plugin-fixtures",
     ] {
         assert!(
@@ -952,13 +952,14 @@ fn drgnx_splits_clippy_build_and_nextest_per_unit() {
 }
 
 /// The words of a stage's or artifact's command (`run` or `steps`): the debug text of the list, cut at quotes, spaces,
-/// brackets and the `\n` of a shell script, with the commas between list items dropped.
+/// brackets and the `\n` of a shell script, with the commas between list items and the names of the value types
+/// dropped.
 fn command_words(p: &JobPack, name: &str) -> Vec<String> {
     let r = p.resolve(name).unwrap();
     let text = format!("{:?}", r.get("run").or_else(|| r.get("steps"))).replace("\\n", " ");
     text.split(|c: char| c.is_whitespace() || "\"'[]()".contains(c))
         .map(|w| w.trim_matches(',').to_string())
-        .filter(|w| !w.is_empty())
+        .filter(|w| !w.is_empty() && !["Str", "List", "Some"].contains(&w.as_str()))
         .collect()
 }
 
