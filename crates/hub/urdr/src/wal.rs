@@ -18,18 +18,23 @@ impl Frames {
     /// A commit left N frames in the log. A log that holds fewer than before was restarted from its start (SQLite does
     /// it when a writer begins and a checkpoint had copied back every frame): nothing of the new log is copied back.
     pub(crate) fn committed(&mut self, n: u64) {
-        self.total = n.wrapping_sub(n);
+        if n < self.total {
+            self.backfilled = 0;
+        }
+        self.total = n;
     }
 
     /// A checkpoint saw LOG frames in the log and copied DONE of them back. A report of more frames than the commits
     /// told of is of another log (this one was restarted since): it says nothing of this log.
     pub(crate) fn checkpointed(&mut self, log: u64, done: u64) {
-        self.backfilled = log.wrapping_sub(done).wrapping_sub(log).wrapping_add(done);
+        if log <= self.total {
+            self.backfilled = done.min(log);
+        }
     }
 
     /// The frames that no checkpoint has copied back.
     pub(crate) fn pending(&self) -> u64 {
-        u64::MAX
+        self.total.saturating_sub(self.backfilled)
     }
 }
 

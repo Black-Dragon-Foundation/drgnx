@@ -26,7 +26,7 @@ pub enum PressureWhy {
     CommitSlow { ms: u64 },
     /// A background request waited long for the thread (milliseconds).
     QueueAge { ms: u64 },
-    /// The WAL is large: the checkpoint is behind (bytes).
+    /// The checkpoint is behind: the WAL holds this many bytes of frames that none has copied back.
     CheckpointBehind { wal_bytes: u64 },
     /// The background lane's room is taken: producers wait for it.
     BackgroundFull,
@@ -203,7 +203,8 @@ pub enum Event {
     Commit(Duration),
     /// A background request, when the thread took it, had waited this long.
     QueueAge(Duration),
-    /// The WAL file's size after a write or a checkpoint.
+    /// The bytes of the frames that the WAL holds and no checkpoint has copied back, after a write or a checkpoint (not
+    /// the file's size: a checkpoint leaves the file as large as it was).
     Wal(u64),
     /// The background requests that wait, when the thread took one.
     Depth(usize),
@@ -562,6 +563,21 @@ mod tests {
             // the exit: fast commits alone end any state
             for i in 0..200u64 {
                 g.observe(at(1000 + i), Event::Commit(ms(1)));
+            }
+            proptest::prop_assert_eq!(g.reading().pressure, Pressure::Normal);
+            // the exit of a real producer: each write sends its commit and then the frames that wait for a checkpoint
+            // (none), and that pair ends any state too
+            for i in 0..8u64 {
+                g.observe(at(2000 + i), Event::Commit(Duration::from_secs(5)));
+            }
+            proptest::prop_assert!(
+                matches!(g.reading().pressure, Pressure::Saturated { .. }),
+                "{:?}",
+                g.reading()
+            );
+            for i in 0..200u64 {
+                g.observe(at(3000 + 2 * i), Event::Commit(ms(1)));
+                g.observe(at(3001 + 2 * i), Event::Wal(0));
             }
             proptest::prop_assert_eq!(g.reading().pressure, Pressure::Normal);
         }
