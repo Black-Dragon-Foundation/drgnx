@@ -152,26 +152,31 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "agents/history/search", PastSearch(PastSearch) -> PastHits,
+            size: Small,
             classes: [User], writes: false,
             doc: "past sessions whose title or transcript holds every word of the query, best first, with a snippet",
         ),
         method!(
             "agents/history/open", PastOpen(PastRef) -> PastOpened,
+            size: Small,
             classes: [User], writes: false,
             doc: "a past session's transcript as a read-only view, and how it resumes",
         ),
         method!(
             "agents/history/resume", PastResume(PastResume) -> PastResumed,
+            size: Small,
             classes: [User], writes: true,
             doc: "a past session continued as a drgnx agent through its provider's ACP adapter: on a copy, or writing that one original file",
         ),
         method!(
             "agents/history/rescan", PastRescan(super::Empty) -> PastScanned,
+            size: Small,
             classes: [User], writes: false,
             doc: "the CLIs' folders read again for past sessions (read-only)",
         ),
         method!(
             "agents/history/status", PastStatus(super::Empty) -> PastStatus,
+            size: Small,
             classes: [User], writes: false,
             doc: "whether past sessions are on, how many are indexed, and the CLIs whose files read with many unknown lines (format drift)",
         ),

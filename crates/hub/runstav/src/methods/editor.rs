@@ -254,23 +254,27 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "agents/buffer/watch", AgentsBufferWatch(BufferWatch) -> BufferFrame,
+            size: Small,
             classes: [User], writes: false,
             doc: "one buffer view of this connection shows a file: the answer is its full frame (the agents in it, the gutter), and agent-buffer events follow, to this connection only; a watch again with a newer doc_version says the user changed the buffer",
             check: check_watch,
         ),
         method!(
             "agents/buffer/unwatch", AgentsBufferUnwatch(BufferUnwatch) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "end one buffer view of this connection (false: none was open; a connection's views end with it)",
             check: check_unwatch,
         ),
         method!(
             "agents/follow", AgentsFollow(FollowParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "this connection's view follows a session: agent-follow events to it alone (at most one move per 200 ms; a read's file switch after a 500 ms dwell; a search never switches; an edit at once), the session's latest place first",
         ),
         method!(
             "agents/unfollow", AgentsUnfollow(UnfollowParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "this connection's view follows nothing any more (true when it followed a session)",
         ),

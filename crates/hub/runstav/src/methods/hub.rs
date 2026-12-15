@@ -556,46 +556,55 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "hello", Hello(HelloParams) -> HelloReply,
+            size: Small,
             classes: [User, Agent, Service], writes: false,
             doc: "a connection's first line: versions, and the proofs that make it a user connection",
         ),
         method!(
             "ping", Ping(Empty) -> PingResult,
+            size: Small,
             classes: [User, Agent, Service], writes: false,
             doc: "the hub's pid",
         ),
         method!(
             "status", Status(Empty) -> HubStatus,
+            size: Small,
             classes: [User, Agent, Service], writes: false,
             doc: "the hub's state: versions, refusals, read-only, the gateway",
         ),
         method!(
             "browser/check", BrowserCheck(Empty) -> BrowserCheckResult,
+            size: Small,
             classes: [User], writes: false,
             doc: "runs a throwaway browser session (a screenshot of a data: page) and caches the result for the doctor",
         ),
         method!(
             "restart", Restart(Empty) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "answers true, then the hub exits 75 for its supervisor to start it again",
         ),
         method!(
             "shutdown", Shutdown(Empty) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "answers true, then the hub exits",
         ),
         method!(
             "subscribe", Subscribe(Empty) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "this connection receives the events from now on",
         ),
         method!(
             "events/since", EventsSince(EventsSinceParams) -> EventsPage,
+            size: Small,
             classes: [User], writes: false,
             doc: "the event log after since (0), oldest first, at most limit (200; at most 1000)",
         ),
         method!(
             "env/set", EnvSet(EnvSetParams) -> EnvSetResult,
+            size: Small,
             classes: [User], writes: false,
             doc: "Emacs-era, re-decide at B1: the user's login-shell variables the hub allows (never a key), for the agents and jobs it starts next",
             check: check_env,

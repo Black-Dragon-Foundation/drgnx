@@ -136,22 +136,26 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "config/style", ConfigStyle(StyleParams) -> StyleAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "the writing style in effect (the setting `ai.writing-style` for the project): its name and text, for the editor's `chat` request; none when the setting is empty; a name that no style has is refused with the names that exist",
         ),
         method!(
             "config/settings", ConfigSettings(SettingsParams) -> SettingsApplied,
+            size: Small,
             classes: [User], writes: false,
             doc: "Emacs-era, re-decide at B1: the editor's runtime settings values per project (or global), each set kept as last good; a bad value is refused with its path; replaces config/providers",
             check: check_settings,
         ),
         method!(
             "config/settings-confirm", ConfigSettingsConfirm(SettingsConfirmParams) -> SettingsConfirmed,
+            size: Small,
             classes: [User], writes: false,
             doc: "the user's answer to an override `config/settings` held (its `pending` id): allowed, the value applies; denied, it is dropped with a notice; an id nothing waits on (answered, timed out after two minutes, lost in a restart) is refused",
         ),
         method!(
             "config/changed", ConfigChanged(Empty) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "Emacs-era, re-decide at B1: settings.el may have changed: its stamp is checked now",
         ),

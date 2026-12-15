@@ -287,41 +287,49 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "spend", Spend(SpendParams) -> Spend,
+            size: Small,
             classes: [User, Agent, Service], writes: false,
             doc: "what a job's, task's or agent's requests came to (an agent: its own job's)",
         ),
         method!(
             "gateway/register", GatewayRegister(RegisterParams) -> Registration,
+            size: Small,
             classes: [User], writes: false,
             doc: "an agent's token and where it is good (the URL, or a session's socket); its keys go to the hub's memory",
         ),
         method!(
             "gateway/unregister", GatewayUnregister(UnregisterParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "the token no longer forwards",
         ),
         method!(
             "gateway/keys", GatewayKeys(KeysParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "provider keys to the hub's memory (never a file)",
         ),
         method!(
             "gateway/revoke-key", GatewayRevokeKey(RevokeKeyParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "the hub forgets one provider's key (true when it held one): the next request finds none, one already sent finishes",
         ),
         method!(
             "gateway/set-budget", GatewaySetBudget(SetBudgetParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "seam: every registration of the job gets the budget (drgnx-gateway-set-budget)",
         ),
         method!(
             "gateway/editor-token", GatewayEditorToken(Empty) -> EditorToken,
+            size: Small,
             classes: [User], writes: false,
             doc: "the caller's editor token (loopback only, the /p/PROVIDER/… paths; one per owner, kept across a restart)",
         ),
         method!(
             "gateway/keys-held", GatewayKeysHeld(Empty) -> KeysHeld,
+            size: Small,
             classes: [User], writes: false,
             doc: "the providers whose key the hub holds (ids only)",
         ),

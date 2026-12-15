@@ -194,24 +194,28 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "debug/compare", DebugCompare(DebugCompare) -> DebugForkView,
+            size: Small,
             classes: [User], writes: false,
             doc: "a what-if fork beside its recorded run: matched on N of M hits before the point, the first difference, each probe's values after it, and how each went on",
             check: check_compare,
         ),
         method!(
             "debug/fork", DebugFork(DebugFork) -> DebugForked,
+            size: Small,
             classes: [User], writes: false,
             doc: "fork a recorded run in a sealed copy (Linux): from a stop or a line's N-th pass, setting a value there or editing the code, until the next stop, the end or a probe's next hit; the fork's id, or a question first (a slow replay, an input)",
             check: check_fork,
         ),
         method!(
             "debug/fork/drop", DebugForkDrop(DebugForkId) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "a what-if fork goes, with its tree",
             check: check_fork_id,
         ),
         method!(
             "debug/fork/run", DebugForkRun(DebugForkId) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "run a code what-if whose tree was edited (Run Fork): the files it changed are what Take Fork's Change offers",
             check: check_fork_id,

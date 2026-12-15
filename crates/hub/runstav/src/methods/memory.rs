@@ -139,16 +139,19 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "records/mirror-kind", RecordsMirrorKind(MirrorKindParams) -> MirrorKind,
+            size: Small,
             classes: [User], writes: false,
             doc: "what a file is to the records: a memory, a research, the memory index, or none",
         ),
         method!(
             "memory/write", MemoryWriteOp(MemoryWrite) -> MemoryWritten,
+            size: Small,
             classes: [User], writes: true,
             doc: "memories changed: forget, confirm, an agent's hooked file write made a record write, a recap boundary",
         ),
         method!(
             "memory/read", MemoryReadOp(MemoryRead) -> MemoryRows,
+            size: Small,
             classes: [User], writes: false,
             doc: "memories read: the list, one, the weekly check, a session's brief, recall, findings, why",
         ),

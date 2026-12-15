@@ -121,21 +121,25 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "lanes/list", LanesList(LaneList) -> Lanes,
+            size: Small,
             classes: [User], writes: false,
             doc: "the lanes (of a plan, or all): branch, worktree, head, uncommitted count, task, next step, state",
         ),
         method!(
             "lanes/brief", LanesBrief(LaneId) -> LaneBrief,
+            size: Small,
             classes: [User], writes: false,
             doc: "a lane's resume brief: plan and wave, branch and worktree, last run, task and next step, waits, notes, owned paths",
         ),
         method!(
             "flakes/list", FlakesList(super::Empty) -> Flakes,
+            size: Small,
             classes: [User], writes: false,
             doc: "the flake register: tests that failed where nothing touched them, with their runs, owner and state",
         ),
         method!(
             "flakes/write", FlakesWrite(FlakeWrite) -> FlakeWritten,
+            size: Small,
             classes: [User], writes: true,
             doc: "the flake register changed: own a flake, mark it fixed at a commit (proved by green runs with the fix), or won't fix with a reason",
         ),

@@ -304,26 +304,31 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "forecast/get", ForecastGet(ForecastParams) -> Forecast,
+            size: Small,
             classes: [User], writes: false,
             doc: "a job's forecast: tokens, time and cost per task and for the plan, from the history of similar tasks, with the effect on the week's pace; with remaining, what is left of a running job from now",
         ),
         method!(
             "forecast/start", ForecastStart(StartParams) -> StartView,
+            size: Small,
             classes: [User], writes: false,
             doc: "the start step of a proposed job: its budget fields prefilled with the forecast's p90 rounded up in the plan's unit (% wk, usd, or both), the warning that the week runs out at p90, whether a task rests on the prior",
         ),
         method!(
             "forecast/plan", ForecastPlan(ForecastPlanParams) -> PlanForecast,
+            size: Small,
             classes: [User], writes: false,
             doc: "one forecast over the plans given (up to 32), drawn together on the runner's slots (not a sum of each plan's p90); a plan with a running job is in `running`, with its own forecast, and not in the draw; nothing is recorded",
         ),
         method!(
             "forecast/session", ForecastSession(SessionForecastParams) -> Forecast,
+            size: Small,
             classes: [User], writes: false,
             doc: "what one more run like a session would take (one task of its role and profile); records nothing",
         ),
         method!(
             "forecast/accuracy", ForecastAccuracy(AccuracyParams) -> Accuracy,
+            size: Small,
             classes: [User], writes: false,
             doc: "how past forecasts fared against the finished tasks: coverage of the p90 and the median actual over p50, per role and profile",
         ),

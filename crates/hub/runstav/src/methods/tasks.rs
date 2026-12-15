@@ -243,22 +243,26 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "tasks/approve", TasksApprove(ApproveParams) -> ApproveAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user approves a task's spec or plan: the gate is recorded and the task moves on from each stage that only gates decide (brainstorm, spec, plan); the answer is the stage it rests in",
         ),
         method!(
             "tasks/ready", TasksReady(ReadyParams) -> TaskList,
+            size: Small,
             classes: [User], writes: false,
             doc: "the ready tracker tasks (open, nothing open blocks them, no live lease), by priority then age",
             check: check_ready,
         ),
         method!(
             "tasks/find", TasksFind(FindParams) -> TaskList,
+            size: Small,
             classes: [User], writes: false,
             doc: "tasks by words (full text), status, assignee, labels and project, 50 a page",
         ),
         method!(
             "tasks/write", TasksWrite(WriteParams) -> WriteAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "one tracker operation as the user (create, update, claim, heartbeat, release, handoff, reassign, split, complete, link, unlink, label, tools, note): done, a conflict with what changed, a lost lease, or a close proposal",
             check: check_write,

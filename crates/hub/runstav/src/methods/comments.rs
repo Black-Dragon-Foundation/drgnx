@@ -112,21 +112,25 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "comments/add", CommentsAdd(AddParams) -> Added,
+            size: Small,
             classes: [User], writes: true,
             doc: "a comment on a paragraph of a spec, plan, decision or task: a new thread, steered to the agent writing the record (never cancelling its turn); with none, it waits",
         ),
         method!(
             "comments/reply", CommentsReply(ReplyParams) -> Comment,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user's reply in a comment's thread, steered to the agent it was sent to",
         ),
         method!(
             "comments/list", CommentsList(ListParams) -> Threads,
+            size: Small,
             classes: [User], writes: false,
             doc: "a record's comment threads: each one's anchor (here, moved or removed), replies, and the agent it went to",
         ),
         method!(
             "comments/resolve", CommentsResolve(ResolveParams) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "a comment's thread marked resolved",
         ),

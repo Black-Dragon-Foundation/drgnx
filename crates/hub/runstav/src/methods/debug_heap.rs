@@ -174,12 +174,14 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "debug/heap", DebugHeap(DebugHeap) -> DebugHeapGraph,
+            size: Small,
             classes: [User], writes: false,
             doc: "the objects reachable from an expression, or from a frame's locals (the frame the first card), at the current stop as cards and edges laid out in cells (each adapter's object identity: a shared object is one card, a cycle closes); with an open graph, it read again at the current stop with what was added, changed and gone",
             check: check,
         ),
         method!(
             "debug/heap/close", DebugHeapClose(DebugHeapClose) -> DebugHeapClosed,
+            size: Small,
             classes: [User], writes: false,
             doc: "forget an open heap graph",
             check: check_close,

@@ -494,33 +494,39 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "timeline/get", TimelineGet(TimelineParams) -> Timeline,
+            size: Small,
             classes: [User], writes: false,
             doc: "the steps of a session, task, plan or project (500 a page), or their rollup: time by class, cost by unit, tokens",
         ),
         method!(
             "budget/get", BudgetGet(BudgetGetParams) -> BudgetView,
+            size: Small,
             classes: [User], writes: false,
             doc: "a scope's budget: its limits, spend and what remains (the least over its ancestors), by unit",
         ),
         method!(
             "budget/tree", BudgetTreePage(BudgetTreeParams) -> BudgetTree,
+            size: Small,
             classes: [User], writes: false,
             doc: "the budget scopes the hub knows as a tree (200 nodes a page, depth first): limits, spend, remaining, state, burn, and a run's share of its plan",
         ),
         method!(
             "budget/set", BudgetSet(BudgetSetParams) -> BudgetView,
+            size: Small,
             classes: [User], writes: true,
             doc: "a scope's limits, one per unit (empty clears); the gateway admits usd against the nested minimum",
             check: check_budget_set,
         ),
         method!(
             "budget/raise", BudgetRaise(BudgetRaiseParams) -> BudgetRaised,
+            size: Small,
             classes: [User], writes: true,
             doc: "from an open budget card: the card's scope gets LIMITS (its other units kept); with resume, what it paused goes on unless another limit holds it",
             check: check_budget_raise,
         ),
         method!(
             "pace/get", PaceGet(PaceParams) -> Paces,
+            size: Small,
             classes: [User], writes: false,
             doc: "the subscriptions' meters: share used, rate per hour and when it runs out at that rate (estimates)",
         ),

@@ -596,43 +596,51 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "exec/start", ExecStart(StartParams) -> Started,
+            size: Small,
             classes: [User], writes: true,
             doc: "a job the hub queues and runs on whichever allowed machine finishes it first (machine auto), this one (local) or a runner; a container job from the allowed images only",
             check: check_start,
         ),
         method!(
             "exec/bump", ExecBump(ById) -> ExecRow,
+            size: Small,
             classes: [User], writes: true,
             doc: "a queued job raised to priority 1 (the user's own connections only)",
         ),
         method!(
             "exec/get", ExecGet(ById) -> ExecRow,
+            size: Small,
             classes: [User], writes: false,
             doc: "one job: its status and, once it ended, its summary",
         ),
         method!(
             "exec/list", ExecList(ListParams) -> Jobs,
+            size: Small,
             classes: [User], writes: false,
             doc: "the jobs (a session's, or the running ones), newest first",
         ),
         method!(
             "exec/stop", ExecStop(ById) -> ExecRow,
+            size: Small,
             classes: [User], writes: true,
             doc: "a running job ended (its unit stopped); its starter is woken as for any end",
         ),
         method!(
             "exec/log", ExecLog(LogParams) -> LogSlice,
+            size: Small,
             classes: [User], writes: false,
             doc: "lines of a job's log (at most 1000 a call), its end (tail_bytes), or bytes of it with the time of each line (at, max_bytes)",
             check: check_log,
         ),
         method!(
             "exec/log/subscribe", ExecLogSubscribe(LogSubscribe) -> LogSubscribed,
+            size: Small,
             classes: [User], writes: false,
             doc: "the connection hears a job's log from byte `at` on: its bytes so far, then each new chunk (`exec/log-chunk`, at most 64 KiB, cut at a line end), a `exec/log-resync` when it is too slow, and `exec/log-end` when the job ends; a job that ended sends the rest and the end at once",
         ),
         method!(
             "exec/log/unsubscribe", ExecLogUnsubscribe(ById) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "the connection no longer hears a job's log; refused for a job the hub does not know",
         ),
