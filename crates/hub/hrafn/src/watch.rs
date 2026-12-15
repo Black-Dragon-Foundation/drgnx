@@ -907,6 +907,15 @@ mod inotify_backend {
             lock(&self.shared.state).clone()
         }
 
+        /// No event is taken from the kernel after this: the watches end as they drop. The stream stays open (a test
+        /// injects events into it); [`Watch::end`] closes it too.
+        pub(super) fn quiet(&self) {
+            self.shared.stopped.store(true, Ordering::Release);
+            // the watches are dropped outside the lock that the owner's thread may take through a handler
+            let held = std::mem::take(&mut *lock(&self.shared.by_path));
+            drop(held);
+        }
+
         /// A test's door: the kernel's event RAW handled as if the read loop had got it, and every later `inotify_add_watch`
         /// failing with the error number REFUSE (none: they work).
         #[cfg(test)]
@@ -1137,10 +1146,7 @@ mod inotify_backend {
         /// No event is taken after this: the project's watches end as they drop. An event that the owner's thread is
         /// handling now finishes first on its own thread.
         fn end(&self) {
-            self.shared.stopped.store(true, Ordering::Release);
-            // the watches are dropped outside the lock that the owner's thread may take through a handler
-            let held = std::mem::take(&mut *lock(&self.shared.by_path));
-            drop(held);
+            self.quiet();
             // the stream ends: its reader wakes on the disconnect (no clock)
             drop(lock(&self.shared.tx).take());
         }
@@ -2169,7 +2175,7 @@ mod inotify_tests {
         std::sync::mpsc::Receiver<WatchEvent>,
     ) {
         let (t, root, wt, rx) = watched_main(b);
-        wt.end();
+        wt.quiet();
         for (d, f) in [("d1", "x.rs"), ("d2", "y.rs")] {
             eitri::fs::create_dir_all(b, root.join(d)).unwrap();
             eitri::replace_file(b, &root.join(d).join(f), b"x").unwrap();
