@@ -184,6 +184,9 @@ fn the_count_a_top_k_method_allows_fits_the_list_it_fills() {
             ("search/files", "n", "files"),
             // read from an id on (`since`, `last`, `more`): a small method that the caller loops on
             ("events/since", "limit", "events"),
+            // read backwards or from a step on (`next`): small methods that the caller loops on
+            ("timeline/get", "limit", "steps"),
+            ("agents/slice", "n", "steps"),
         ];
         let mut bad = Vec::new();
         for (name, count, list) in cases {

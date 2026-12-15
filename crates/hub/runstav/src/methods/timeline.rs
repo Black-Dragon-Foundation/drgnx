@@ -179,6 +179,7 @@ pub struct TimelineParams {
     pub rollup: Option<bool>,
     /// Page backwards: the last `limit` steps (1 to 500), newest last; with `before`, those before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 500))]
     pub limit: Option<u32>,
     /// Steps before this one (a session's `seq`, else a step id); with `limit`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -225,6 +226,7 @@ pub struct Rollup {
 #[schemars(transform = crate::cap::lists_256)]
 pub struct Timeline {
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 500))]
     pub steps: Vec<Step>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollup: Option<Rollup>,

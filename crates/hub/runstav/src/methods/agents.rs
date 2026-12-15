@@ -875,6 +875,7 @@ pub struct SliceParams {
     pub from_step: u64,
     /// At most 50 steps (default 20).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 50))]
     pub n: Option<u64>,
 }
 
@@ -975,8 +976,10 @@ pub struct ToolOutput {
 pub struct Slice {
     pub id: String,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 50))]
     pub steps: Vec<super::timeline::Step>,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 2000))]
     pub entries: Vec<(u64, Entry)>,
     /// The step after the slice, when there is more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
