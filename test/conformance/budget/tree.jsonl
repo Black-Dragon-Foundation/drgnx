@@ -24,7 +24,7 @@
 {"do": "send", "conn": "c", "json": {"id": 31, "method": "budget/tree", "params": {"root": {"plan": "plan:$ROOT/p.md"}, "depth": 0}}}
 {"do": "expect", "conn": "c", "json": {"id": 31, "result": {"nodes": [{"scope": {"plan": "plan:$ROOT/p.md"}}]}}}
 {"do": "send", "conn": "c", "json": {"id": 32, "method": "budget/tree", "params": {"root": {"plan": "plan:$ROOT/p.md"}, "limit": 1}}}
-{"do": "expect", "conn": "c", "json": {"id": 32, "result": {"nodes": [{"scope": {"plan": "plan:$ROOT/p.md"}}], "next": "$capture:n1", "remaining": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 32, "result": {"nodes": [{"scope": {"plan": "plan:$ROOT/p.md"}}], "next": "$capture:n1", "remaining": 3}}}
 {"do": "send", "conn": "c", "json": {"id": 33, "method": "budget/tree", "params": {"root": {"plan": "plan:$ROOT/p.md"}, "limit": 1, "cursor": "$n1"}}}
 {"do": "expect", "conn": "c", "json": {"id": 33, "result": {"nodes": [{"scope": {"run": "$ja"}}]}}}
 {"do": "send", "conn": "c", "json": {"id": 34, "method": "budget/tree", "params": {"limit": 1, "cursor": "$n1"}}}

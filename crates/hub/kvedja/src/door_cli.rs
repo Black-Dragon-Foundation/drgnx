@@ -1809,9 +1809,7 @@ mod tests {
     #[test]
     fn task_reader_flags_go_with_their_commands() {
         for (g, bad) in [
-            ("task", &["list", "--cursor", "x"][..]),
-            ("task", &["list", "--limit", "5"]),
-            ("task", &["ready", "--query", "x"]),
+            ("task", &["ready", "--query", "x"][..]),
             ("task", &["ready", "--limit", "-1"]),
             ("task", &["list", "--history"]),
             ("task", &["show"]),

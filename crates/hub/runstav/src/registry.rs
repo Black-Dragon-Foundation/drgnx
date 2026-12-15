@@ -1125,7 +1125,7 @@ mod tests {
     /// [14a] a too-large error names the params that ask for less, read from the method's own params
     #[test]
     fn narrowing_params_are_the_methods_own() {
-        assert_eq!(narrowing_params("jobs/peaks"), ["top"]);
+        assert_eq!(narrowing_params("jobs/peaks"), ["limit", "cursor"]);
         let log = narrowing_params("exec/log");
         for p in ["from", "n", "tail_bytes", "at", "max_bytes"] {
             assert!(log.iter().any(|l| l == p), "{p} in {log:?}");

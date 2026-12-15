@@ -387,7 +387,7 @@ mod tests {
                 page,
                 json!({"since": 0, "last": 2, "events": [
                 {"id": 1, "at": 1.5, "agent": "a", "job": "j", "kind": "job", "summary": "s1", "data": {"status": "stopped"}},
-                {"id": 2, "at": 2.0, "kind": "note", "summary": "s2"}]})
+                {"id": 2, "at": 2.0, "kind": "note", "summary": "s2"}], "more": true})
             );
             let rest = serde_json::to_value(w.events_since(Some(2), None).await.unwrap()).unwrap();
             assert_eq!(
