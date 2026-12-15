@@ -7,7 +7,8 @@ first, the gate) are in `AGENTS.md`, "Tests". The test harness standard (`raun`)
 ## What runs, and where
 
 `tooling/drgnx-check.sh WORKTREE STAGE...` runs on the desktop through the slot queue (stages `fmt`, `clippy`,
-`build`, `ship`, `nextest[=FILTER]`, `doctest`, `conformance[=GLOB]`, `deny`, `xtask=standards`, `measure`). It picks the
+`build`, `ship`, `nextest[=FILTER]`, `doctest`, `conformance` (the three shards `conformance-1` to `conformance-3`; a row
+filter names one: `conformance-2=GROUP/*`), `deny`, `xtask=standards`, `measure`). It picks the
 changed crates and skips a package with a pass record at its content hash; `full=1` ignores the records. A red run or a
 killed run records nothing, so the next run runs the package again. `tooling/drgnx-green.sh` exits 0 only when every
 stage has a record at the tree's keys; it is the gate for `main`. A `=FILTER` stage is never cached or recorded.
