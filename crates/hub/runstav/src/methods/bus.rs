@@ -21,6 +21,7 @@ pub struct SubscribeParams {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Subscribed {
+    #[schemars(length(max = 256))]
     pub cursors: Vec<Cursor>,
 }
 
@@ -29,6 +30,7 @@ pub struct Subscribed {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Heads {
+    #[schemars(length(max = 256))]
     pub heads: Vec<Cursor>,
 }
 

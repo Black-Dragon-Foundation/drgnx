@@ -20,64 +20,62 @@ fn is_array(v: &Value) -> bool {
     }
 }
 
-/// Push the path of every array under V that has no `maxItems`; one that is a property of the result root is
-/// left out when PAGED.
-fn unbounded(
-    v: &Value,
-    root: &Value,
-    path: &str,
-    at: At,
+/// Push the path of every array under V that has no `maxItems`, with the named type that holds it (OWNER, the nearest
+/// `$defs` entry above it), so that the list of a run is the list of types and fields to bound; one that is a
+/// property of the result root is left out when PAGED.
+struct Scan<'a> {
+    root: &'a Value,
     paged: bool,
-    seen: &mut Vec<String>,
-    out: &mut Vec<String>,
-) {
-    if let Some(name) = v
-        .get("$ref")
-        .and_then(Value::as_str)
-        .and_then(|r| r.strip_prefix("#/$defs/"))
-    {
-        if seen.iter().any(|s| s == name) {
+    seen: Vec<String>,
+    out: Vec<String>,
+}
+
+impl Scan<'_> {
+    fn walk(&mut self, v: &Value, path: &str, owner: &str, at: At) {
+        if let Some(name) = v
+            .get("$ref")
+            .and_then(Value::as_str)
+            .and_then(|r| r.strip_prefix("#/$defs/"))
+        {
+            if self.seen.iter().any(|s| s == name) {
+                return;
+            }
+            self.seen.push(name.to_string());
+            if let Some(d) = self.root.get("$defs").and_then(|d| d.get(name)) {
+                self.walk(d, path, name, at);
+            }
+            self.seen.pop();
             return;
         }
-        seen.push(name.to_string());
-        if let Some(d) = root.get("$defs").and_then(|d| d.get(name)) {
-            unbounded(d, root, path, at, paged, seen, out);
-        }
-        seen.pop();
-        return;
-    }
-    if is_array(v) {
-        if v.get("maxItems").is_none() && !(paged && at.prop_of_root) {
-            out.push(path.to_string());
-        }
-        if let Some(items) = v.get("items") {
-            let inner = At {
-                root: false,
-                prop_of_root: false,
-            };
-            unbounded(items, root, &format!("{path}[]"), inner, paged, seen, out);
-        }
-    }
-    if let Some(props) = v.get("properties").and_then(Value::as_object) {
-        for (k, p) in props {
-            let inner = At {
-                root: false,
-                prop_of_root: at.root,
-            };
-            unbounded(p, root, &format!("{path}.{k}"), inner, paged, seen, out);
-        }
-    }
-    for key in ["allOf", "anyOf", "oneOf"] {
-        for s in v.get(key).and_then(Value::as_array).into_iter().flatten() {
-            unbounded(s, root, path, at, paged, seen, out);
-        }
-    }
-    if let Some(extra) = v.get("additionalProperties").filter(|a| a.is_object()) {
         let inner = At {
             root: false,
             prop_of_root: false,
         };
-        unbounded(extra, root, &format!("{path}.*"), inner, paged, seen, out);
+        if is_array(v) {
+            if v.get("maxItems").is_none() && !(self.paged && at.prop_of_root) {
+                self.out.push(format!("{path} <{owner}>"));
+            }
+            if let Some(items) = v.get("items") {
+                self.walk(items, &format!("{path}[]"), owner, inner);
+            }
+        }
+        if let Some(props) = v.get("properties").and_then(Value::as_object) {
+            for (k, p) in props {
+                let of_root = At {
+                    root: false,
+                    prop_of_root: at.root,
+                };
+                self.walk(p, &format!("{path}.{k}"), owner, of_root);
+            }
+        }
+        for key in ["allOf", "anyOf", "oneOf"] {
+            for s in v.get(key).and_then(Value::as_array).into_iter().flatten() {
+                self.walk(s, path, owner, at);
+            }
+        }
+        if let Some(extra) = v.get("additionalProperties").filter(|a| a.is_object()) {
+            self.walk(extra, &format!("{path}.*"), owner, inner);
+        }
     }
 }
 
@@ -118,14 +116,20 @@ fn every_array_of_a_result_has_a_bound_unless_its_method_pages_it() {
             let schema = (m.result)();
             let root = schema.as_value();
             let paged = matches!(m.size, Size::Paged { .. });
-            let mut out = Vec::new();
             let at = At {
                 root: true,
                 prop_of_root: false,
             };
-            unbounded(root, root, "", at, paged, &mut Vec::new(), &mut out);
+            let mut scan = Scan {
+                root,
+                paged,
+                seen: Vec::new(),
+                out: Vec::new(),
+            };
+            scan.walk(root, "", "result", at);
             bad.extend(
-                out.into_iter()
+                scan.out
+                    .into_iter()
                     .map(|p| format!("{} [{}]: {p}", m.name, m.size.word())),
             );
         }

@@ -25,8 +25,10 @@ pub struct MergeRow {
     /// 1 is next (the open ones; a closed one keeps its last).
     pub position: u32,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 256))]
     pub tasks: Vec<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 256))]
     pub waits_for: Vec<String>,
     /// The run gating it, or the green run that made it ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,6 +46,7 @@ pub struct MergeRow {
 pub struct Queue {
     /// The open merges in position order, then the landed and refused ones, latest first.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 256))]
     pub merges: Vec<MergeRow>,
 }
 

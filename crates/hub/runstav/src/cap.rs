@@ -16,6 +16,45 @@ pub struct Truncated {
     pub left: u64,
 }
 
+fn set_list_caps(o: &mut serde_json::Map<String, Value>, max: u64) {
+    if let Some(Value::Object(props)) = o.get_mut("properties") {
+        for p in props.values_mut() {
+            if is_array(p)
+                && p.get("maxItems").is_none()
+                && let Value::Object(po) = p
+            {
+                po.insert("maxItems".into(), max.into());
+            }
+        }
+    }
+    for key in ["allOf", "anyOf", "oneOf"] {
+        if let Some(Value::Array(shapes)) = o.get_mut(key) {
+            for s in shapes {
+                if let Value::Object(so) = s {
+                    set_list_caps(so, max);
+                }
+            }
+        }
+    }
+}
+
+/// A container's schema transform (`#[schemars(transform = runstav::cap::lists_256)]` on a struct or an enum): every
+/// list property of it that has no `maxItems` of its own gets one of 256 items (or the enum variants' lists).  A field
+/// that needs another cap says it itself (`#[schemars(length(max = N))]`).  The bound is in the schema, so the walker
+/// ([`Caps`]) enforces it and `ratatoskr methods --json` shows it.
+pub fn lists_256(schema: &mut schemars::Schema) {
+    if let Some(o) = schema.as_object_mut() {
+        set_list_caps(o, 256);
+    }
+}
+
+/// As [`lists_256`], with 1000 items: for a list that is a register of the hub (a project's roots, a catalog).
+pub fn lists_1000(schema: &mut schemars::Schema) {
+    if let Some(o) = schema.as_object_mut() {
+        set_list_caps(o, 1000);
+    }
+}
+
 /// What the caps of one schema look like, for the walk.
 #[derive(Debug)]
 enum Node {
@@ -249,6 +288,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The container transform gives a list property a cap when it has none, keeps one that it has, and leaves a
+    /// property that is not a list alone.
+    #[test]
+    fn the_container_transform_caps_the_lists_that_have_no_cap() {
+        #[derive(Default, JsonSchema)]
+        #[schemars(transform = lists_256)]
+        struct Row {
+            plain: Vec<u8>,
+            maybe: Option<Vec<u8>>,
+            #[schemars(length(max = 7))]
+            own: Vec<u8>,
+            name: String,
+        }
+        let r = Row::default();
+        assert!(r.plain.is_empty() && r.maybe.is_none() && r.own.is_empty() && r.name.is_empty());
+        let s = serde_json::to_value(
+            schemars::generate::SchemaSettings::draft2020_12()
+                .into_generator()
+                .into_root_schema_for::<Row>(),
+        )
+        .unwrap();
+        let p = &s["properties"];
+        assert_eq!(p["plain"]["maxItems"], 256);
+        assert_eq!(p["maybe"]["maxItems"], 256);
+        assert_eq!(p["own"]["maxItems"], 7);
+        assert!(p["name"].get("maxItems").is_none());
     }
 
     #[test]

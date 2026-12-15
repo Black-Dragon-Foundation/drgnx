@@ -54,6 +54,7 @@ pub const PROBE_OPS: &[&str] = &["add", "result", "remove", "edit"];
 
 /// A project's probes (`{id, path, line, expr, enabled}`), the path OP changed and the probe it ADDED.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugProbes {
     pub root: String,
     pub probes: Vec<Value>,
@@ -96,6 +97,7 @@ fn page() -> u32 {
 /// many it has, the lanes (`{probe, expr, path, line, hits: [{seq, t, thread, value}], shown_from}`), whether more
 /// stops follow, and the strip's rows (docs/develop/hub.md, "Rows": a head, the lane of stops, one lane per probe).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugRunView {
     pub run: Value,
     pub stops: Vec<Value>,

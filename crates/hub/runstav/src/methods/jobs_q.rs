@@ -26,6 +26,7 @@ pub struct ProjectRemoveParams {
 /// A registered project: the hub's id, its display name, its origin URL (empty: none) and its root commits.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Project {
     pub id: String,
     pub name: String,
@@ -40,6 +41,7 @@ pub struct Project {
 /// `jobs/project-list`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Projects {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub projects: Vec<Project>,
@@ -66,6 +68,7 @@ fn yes() -> bool {
 /// `jobs/allow`'s answer: the list as it is now.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Allowed {
     pub project: String,
     pub class: String,

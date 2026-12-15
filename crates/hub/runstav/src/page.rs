@@ -165,6 +165,38 @@ pub fn cursor_gone() -> Error {
     bad_cursor("the row after which this cursor starts is gone: start again without it")
 }
 
+/// One page of ROWS, a list in a stable order (not necessarily sorted) whose rows each have a unique KEY: the page
+/// starts after the row whose key the cursor holds.  `remaining` counts the rows after the page.  A cursor whose row
+/// is gone is invalid-params at `cursor`.
+pub fn page_vec<T: Serialize, K: PartialEq + Serialize + serde::de::DeserializeOwned>(
+    rows: Vec<T>,
+    page: &Page,
+    scope: &str,
+    key: impl Fn(&T) -> K,
+) -> Result<(Vec<T>, PageInfo), Error> {
+    let start = match after_key::<K>(page)? {
+        Some(a) => rows
+            .iter()
+            .position(|r| key(r) == a)
+            .map(|i| i + 1)
+            .ok_or_else(cursor_gone)?,
+        None => 0,
+    };
+    let total = rows.len();
+    let f = fill_json(rows.into_iter().skip(start), page.limit);
+    let end = start + f.items.len();
+    let next = match (f.more, f.items.last()) {
+        (true, Some(last)) => Some(cursor_after(
+            &serde_json::to_value(key(last))
+                .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?,
+            scope,
+        )),
+        _ => None,
+    };
+    let remaining = f.more.then(|| (total - end) as u64);
+    Ok((f.items, PageInfo { next, remaining }))
+}
+
 /// One page of ROWS that a handler read lazily, each with its KEY, starting after the cursor already: at most
 /// `page.limit` of them and `REPLY_BUDGET / 2` bytes of JSON.  The handler reads one row more than `page.limit`
 /// (never more) so that the page can tell that rows follow.  `next` is the cursor of the last row taken; no
@@ -368,6 +400,27 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.code, ErrorCode::Internal);
+    }
+
+    #[test]
+    fn page_vec_follows_next_and_counts_what_remains() {
+        let rows: Vec<(String, u32)> = (0..11).map(|i| (format!("r{i}"), i)).collect();
+        let mut seen = Vec::new();
+        let mut cursor: Option<Cursor> = None;
+        loop {
+            let page = Page::resolve(Some(4), cursor.as_ref(), 4, 10, "s").unwrap();
+            let (items, info) = page_vec(rows.clone(), &page, "s", |r| r.0.clone()).unwrap();
+            seen.extend(items);
+            assert_eq!(
+                info.remaining,
+                info.next.as_ref().map(|_| (rows.len() - seen.len()) as u64)
+            );
+            match info.next {
+                Some(c) => cursor = Some(c),
+                None => break,
+            }
+        }
+        assert_eq!(seen, rows);
     }
 
     #[test]

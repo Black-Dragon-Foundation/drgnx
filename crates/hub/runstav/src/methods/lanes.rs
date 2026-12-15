@@ -33,6 +33,7 @@ pub struct LaneRow {
     #[serde(default)]
     pub uncommitted: Option<u32>,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 256))]
     pub owns: Vec<String>,
     #[serde(default)]
     pub current: Option<String>,
@@ -41,6 +42,7 @@ pub struct LaneRow {
     #[serde(default)]
     pub last_run: Option<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 256))]
     pub waits_for: Vec<String>,
     /// `working`, `waiting`, `paused`, `idle` or `closed`.
     pub state: String,
@@ -53,6 +55,7 @@ pub struct LaneRow {
 #[serde(deny_unknown_fields)]
 pub struct Lanes {
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 256))]
     pub lanes: Vec<LaneRow>,
 }
 
@@ -96,6 +99,7 @@ pub struct FlakeRow {
 #[serde(deny_unknown_fields)]
 pub struct Flakes {
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 1000))]
     pub flakes: Vec<FlakeRow>,
 }
 

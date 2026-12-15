@@ -25,6 +25,7 @@ pub enum MergeGate {
 /// A job as `drgnx-job-summary` has it.  Its lists are `[]` when empty, also when the backend sent `null`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_1000)]
 pub struct JobSummary {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
