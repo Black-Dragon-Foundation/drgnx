@@ -98,8 +98,10 @@ fn listing(mut all: Vec<Box<dyn Tool<Ctx>>>) -> Value {
 /// when `report_edit` took `tool` (listed as a string) and the sources of `record_decision` and the notes took the
 /// user's words (Tasks 16 and 17: 551 bytes, measured in run wt-w3-mut); 18,900 when `report_test` took `run` and
 /// `plan_write` took `spec` (Wave 5: 187 bytes over; the gate measured 18,809); 19,400 when the `code` tool joined the
-/// list (agent workbench, Task 3: measured 19,348, 448 bytes over). Task 4 folds the whole list into seven tools.
-const BUDGET_BYTES: usize = 19_400;
+/// list (agent workbench, Task 3: measured 19,348, 448 bytes over); 20,400 when the `code` tool got its real description
+/// (its ops with their main arguments and the rules of use, about 1,000 bytes: Hrafn repair B1, agent reach) and its
+/// `search` took `path`. Task 4 folds the whole list into seven tools.
+const BUDGET_BYTES: usize = 20_400;
 /// Re-measured 10,047 when `work_status` took its paging arguments (224 bytes over 9,823); raised by the whole list's
 /// growth, 124 bytes, when `work_status` named its counts and `report_edit` took `claim` (work tracking, Tasks 5 and 7);
 /// 10,489 when `report_edit` took `tool` and the sources the user's words (Tasks 16 and 17: 318 bytes, measured).

@@ -195,7 +195,7 @@ fn the_org_hooks_cases_judge_as_before() {
             "grep -n '^#' docs/plans/drgnx/2026-11-23-runners-cutover.md".into(),
         ),
         (
-            "deny-headings",
+            "allow-literal",
             "grep -n '^### Task' docs/plans/drgnx/2026-11-23-runners-cutover.md".into(),
         ),
         // paths: exempt, relative after cd, unknown, outside
@@ -353,7 +353,7 @@ fn a_refusal_names_the_exact_call() {
     let docs = message(&judge("grep -rn 'why.*TEI' kb", Path::new(ORG), &cx), &cx);
     assert!(docs.contains("mcp__drgnx__code op=search"), "{docs}");
     let heads = message(
-        &judge("grep -n '^### Task' docs/plans/x.md", Path::new(ORG), &cx),
+        &judge("grep -n '^### ' docs/plans/x.md", Path::new(ORG), &cx),
         &cx,
     );
     assert!(

@@ -389,10 +389,10 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
         .map(String::as_str)
         .collect();
     // query, scope, k, worktree, the exact modes' mode, case, word, include_ignored and lang, and since Task 36 base,
-    // include, exclude, git_scope and git_base
-    assert_eq!(keys.len(), 14, "{schema}");
+    // include, exclude, git_scope and git_base, and since B1 path
+    assert_eq!(keys.len(), 15, "{schema}");
     assert!(
-        !keys.contains(&"root") && !keys.contains(&"path"),
+        !keys.contains(&"root") && keys.contains(&"path"),
         "{schema}"
     );
     let r = client
