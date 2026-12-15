@@ -327,3 +327,44 @@ fn a_hello_removes_the_reservation_files_that_no_attempt_names() {
     })
     .unwrap();
 }
+
+/// [D] (the room on events: an admission is a change of what the runner holds) An admission asks for the next machine
+/// read at once, so the `room` that says what is held goes out with that read and no 2 s look has to find it; a read
+/// that runs clears the ask.
+#[test]
+fn an_admission_asks_for_the_next_read_and_the_read_clears_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        s.handle(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        );
+        out.take();
+        assert!(!s.ready_due, "nothing asks for a read after the hello's");
+        s.handle(
+            b,
+            Frame::Offer {
+                r: jr(),
+                spec: Box::new(crate::serve::tests_spec()),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                grant_hint: None,
+                sizing: None,
+            },
+        );
+        let sent = out.take();
+        assert!(
+            sent.iter().any(|f| matches!(f, Frame::Admit { .. })),
+            "{sent:?}"
+        );
+        assert!(s.ready_due, "an admission asks for the next read");
+        assert!(s.ready(b) == Next::Go);
+        assert!(!s.ready_due, "the read clears the ask");
+    })
+    .unwrap();
+}

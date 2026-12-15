@@ -8,6 +8,13 @@ use crate::runners::job::phase::FrozenWhy;
 
 /// Runner RUNNER's `ready` with AVAIL MiB available: our jobs use 3000 MiB there, the rest of the machine 20000.
 fn ready_avail(q: &Queue, runner: &str, free_mib: i64, avail: u64, now: u64) {
+    // as a runner's read: the room first, then the `ready` that carries the same facts
+    settle_room(q, runner, free_mib, now);
+    ready_alone(q, runner, avail, now);
+}
+
+/// [`ready_avail`]'s `ready` alone: no room goes with it.
+fn ready_alone(q: &Queue, runner: &str, avail: u64, now: u64) {
     let name = runner.to_string();
     let running = q.core(move |st| st.attempts.held(&name));
     let f = Frame::Ready {
@@ -22,7 +29,6 @@ fn ready_avail(q: &Queue, runner: &str, free_mib: i64, avail: u64, now: u64) {
         ours_mib: 3000,
         others_mib: 20_000,
     };
-    settle_room(q, runner, free_mib, now);
     frame(q, runner, f, now);
 }
 
@@ -225,6 +231,75 @@ fn a_frozen_job_thaws_on_a_calm_ready_after_the_settle_and_the_runner_is_told() 
             );
             let told = frames_heard(&q, "r1", &mut heard, 7, "thaw").await;
             assert_eq!(told.len(), 1, "one thaw frame: {told:?}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (the wiring whose loss leaves a frozen job waiting for ever): the thaw is also decided when a newer room comes.
+// The last `ready` read the memory calm before the settle had passed; no `ready` comes after it, only the runner's room
+// when the settle is over: the job is running again then
+#[test]
+fn a_newer_room_thaws_a_frozen_job_whose_settle_has_passed() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = x1_on_r1(&q);
+            froze(&q, &r, 105);
+            let settle = forseti::SizingSettings::default().danger_settle_s;
+            ready_alone(&q, "r1", 20_000, 106);
+            assert!(
+                matches!(phase(&q, "x1"), Phase::Frozen { .. }),
+                "before the settle it stays"
+            );
+            settle_room(&q, "r1", 4000, 106 + settle);
+            q.settle(b);
+            assert_eq!(
+                phase(&q, "x1"),
+                Phase::Running {
+                    site: Site::Runner("r1".into()),
+                    attempt: 1
+                }
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (the same wiring): a job frozen on r1 goes to r2 when r2's room comes, though r2's `ready` came first and its
+// room was not told yet
+#[test]
+fn a_newer_room_moves_a_frozen_job_to_the_runner_it_covers() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = x1_on_r1(&q);
+            froze(&q, &r, 105);
+            add(&q, "r2", 600);
+            let f = Frame::HelloOk {
+                version: PROTO_VERSION,
+                bundle: String::new(),
+                hub_id: "h".into(),
+                runner_id: String::new(),
+                boot_id: String::new(),
+                linger: true,
+                attempts: vec![],
+                missing: vec![],
+            };
+            frame(&q, "r2", f, 110);
+            ready_alone(&q, "r2", 20_000, 110);
+            q.tick(111);
+            assert_eq!(
+                q.row_on_owner("x1").unwrap().machine.as_deref(),
+                Some("r1"),
+                "r2 has told no room: the job stays"
+            );
+            settle_room(&q, "r2", 8000, 112);
+            q.tick(113);
+            let row = q.row_on_owner("x1").unwrap();
+            assert_eq!(row.machine.as_deref(), Some("r2"), "{row:?}");
         })
     })
     .unwrap();
