@@ -8,7 +8,6 @@
 
 use super::attempts::Found;
 use crate::linux::run;
-use crate::proto::AttemptState;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -36,6 +35,8 @@ pub struct Seen {
     pub scopes: Vec<Scope>,
     /// The cgroup folders that exist under each job slice of ours, up or not.
     pub cgroups: Vec<SliceTree>,
+    /// The job names of this scheduler's reservation files that exist (`admit::reservation_job`).
+    pub reservations: HashSet<String>,
 }
 
 /// A failed `libpod-conmon-<id>.scope` unit: podman made it for a container; it keeps its slice loaded until it is reset.
@@ -78,6 +79,9 @@ pub enum Remove {
     Scope(String),
     /// An empty cgroup folder under a job slice of an ended job: `rmdir` (the kernel refuses one that holds a process).
     Cgroup(PathBuf),
+    /// The reservation file (its job name) of an attempt that holds no memory: `Attempt::owed().reservation` is the one
+    /// rule, and this pass the one removal (the end and the cancel of an attempt run a cleanup).
+    Reservation(String),
 }
 
 /// The machine as the cleanup reads and changes it: systemd, podman and the cgroup tree. The real one is
@@ -142,11 +146,9 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
     // is named in its record and gone. A starting attempt (its folder and slice exist, its record names no unit yet or its
     // unit has just started) is not `Running` for the scan, and is not ended: a cleanup that another job's end runs must
     // never stop it (install proof of 2026-12-15: two jobs lost their units 40 ms after their start).
-    let alive = |f: &&Found| match f.state {
-        AttemptState::Finished => false,
-        AttemptState::Lost => f.meta.unit.is_none(),
-        AttemptState::Running | AttemptState::Unknown => true,
-    };
+    // The record's phase says it (batch 6 part 2): an attempt holds while its phase counts (admitted, started, held,
+    // cancelling); a kept or closed one is ended, whatever the files and the units say.
+    let alive = |f: &&Found| f.meta.record.counts();
     let pfx = format!("{}-", owner.prefix);
     let mut out = vec![];
     // a container (the job's, or its sidecar) is the attempt's while its unit runs: the shared sweep picks those of our
@@ -241,6 +243,13 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
             {
                 out.extend(t.dirs.iter().cloned().map(Remove::Cgroup));
             }
+        }
+    }
+    // the reservation file of an attempt that holds no memory (its record says so): the one removal of that file
+    for f in seen.folders.iter().filter(ours) {
+        let job = crate::serve::admit::reservation_job(&f.meta.r.job, f.meta.r.attempt);
+        if f.meta.record.owed().reservation && seen.reservations.contains(&job) {
+            out.push(Remove::Reservation(job));
         }
     }
     // job folders and bundles are the disk engine's (runner disk spec §12): items in the register, removed by value
@@ -414,17 +423,24 @@ pub fn register_bundles(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::{JobRef, Nonce};
+    use crate::proto::{AttemptState, JobRef, Nonce};
     use crate::serve::attempts::Meta;
     use forseti::{Grant, Priority};
 
+    /// The record an attempt shows for its scan STATE: an ended one (its result written, or its unit named and gone) is
+    /// kept for the hub, a collected one is closed, the others hold their memory.
     fn folder(hub: &str, job: &str, state: AttemptState, collected: bool, age_s: u64) -> Found {
+        use forseti::attempt::{Cause, Phase, Release};
         let mut record = forseti::attempt::Attempt::restored("j", 1, 0, 0, Some(0));
-        if collected {
-            record.phase = forseti::attempt::Phase::Closed {
-                why: forseti::attempt::Release::Collected,
-            };
-        }
+        record.phase = match (state, collected) {
+            (_, true) => Phase::Closed {
+                why: Release::Collected,
+            },
+            (AttemptState::Finished | AttemptState::Lost, false) => Phase::Kept {
+                cause: Cause::Finished,
+            },
+            _ => record.phase,
+        };
         Found {
             dir: PathBuf::from(format!("/r/jobs/{hub}-{job}.1")),
             meta: Meta {
@@ -455,6 +471,71 @@ mod tests {
             log_len: 0,
             age_s,
         }
+    }
+
+    /// F with no unit named: a lost one is then a starting one (admitted), the others are as they were.
+    fn unnamed(mut f: Found) -> Found {
+        f.meta.unit = None;
+        if f.state == AttemptState::Lost {
+            f.meta.record.phase = forseti::attempt::Phase::Admitted { at: 0 };
+        }
+        f
+    }
+
+    /// [D] (batch 6 part 2) The record's phase says whether an attempt holds its job's slice, not the folder's files or
+    /// the unit's state: a kept one frees it though no result was read, a started one keeps it though its unit was not
+    /// seen.
+    #[test]
+    fn the_phase_of_the_record_says_whether_an_attempt_is_alive_for_the_cleanup() {
+        let mut kept = folder("hubA", "k1", AttemptState::Running, false, 10);
+        kept.meta.record.phase = forseti::attempt::Phase::Kept {
+            cause: forseti::attempt::Cause::Failed,
+        };
+        let mut closed = folder("hubA", "c1", AttemptState::Running, false, 10);
+        closed.meta.record.phase = forseti::attempt::Phase::Closed {
+            why: forseti::attempt::Release::HubDropped,
+        };
+        let started = folder("hubA", "s1", AttemptState::Lost, false, 10);
+        let mut started = unnamed(started);
+        started.meta.record.phase = forseti::attempt::Phase::Started { at: 0 };
+        let seen = Seen {
+            folders: vec![kept, closed, started],
+            slices: Some(HashSet::from(["k1".into(), "c1".into(), "s1".into()])),
+            ..Seen::default()
+        };
+        let p = plan(&A, &seen);
+        let slice = |j: &str| Remove::Slice(format!("drgnx-runner-work-{j}.slice"));
+        assert!(p.contains(&slice("k1")), "a kept attempt is ended: {p:?}");
+        assert!(p.contains(&slice("c1")), "a closed attempt is ended: {p:?}");
+        assert!(
+            !p.contains(&slice("s1")),
+            "a started attempt holds its slice: {p:?}"
+        );
+    }
+
+    /// [D] (batch 6 part 2) `Attempt::owed` is the one rule for an attempt's reservation file and the cleanup its one
+    /// removal: the file of an attempt that holds no memory goes, the file of one that holds it stays, and a file that is
+    /// not there is not asked for.
+    #[test]
+    fn the_reservation_of_an_attempt_that_holds_no_memory_is_removed_by_the_plan() {
+        let mut ended = folder("hubA", "e1", AttemptState::Finished, false, 10);
+        ended.meta.record.phase = forseti::attempt::Phase::Kept {
+            cause: forseti::attempt::Cause::Finished,
+        };
+        let running = folder("hubA", "r1", AttemptState::Running, false, 10);
+        let gone = folder("hubA", "g1", AttemptState::Finished, true, 10);
+        let seen = Seen {
+            folders: vec![ended, running, gone],
+            reservations: HashSet::from(["e1-1".to_string(), "r1-1".to_string()]),
+            ..Seen::default()
+        };
+        let p = plan(&A, &seen);
+        assert!(p.contains(&Remove::Reservation("e1-1".into())), "{p:?}");
+        assert!(!p.contains(&Remove::Reservation("r1-1".into())), "{p:?}");
+        assert!(
+            !p.contains(&Remove::Reservation("g1-1".into())),
+            "no file, no removal: {p:?}"
+        );
     }
 
     fn bundle(name: &str, in_use: bool, at_s: u64) -> Bundle {
@@ -738,8 +819,7 @@ mod tests {
     /// record names no unit yet) is not an ended one: its slice is not stopped and its containers are not removed.
     #[test]
     fn a_starting_attempt_keeps_its_slice_and_its_containers() {
-        let mut starting = folder("hubA", "s1", AttemptState::Lost, false, 1);
-        starting.meta.unit = None;
+        let starting = unnamed(folder("hubA", "s1", AttemptState::Lost, false, 1));
         let seen = Seen {
             containers: serde_json::json!([
                 ctr("run-s1", Some("hubA")),
@@ -787,7 +867,7 @@ mod tests {
             for named in [true, false] {
                 let mut f = folder("hubA", "a1", state, false, 10);
                 if !named {
-                    f.meta.unit = None;
+                    f = unnamed(f);
                 }
                 let seen = Seen {
                     folders: vec![f],
@@ -846,8 +926,7 @@ mod tests {
     /// job whose slice is still up (it is stopped first), a slice list that failed.
     #[test]
     fn the_cgroups_of_a_live_job_stay() {
-        let mut starting = folder("hubA", "s1", AttemptState::Lost, false, 1);
-        starting.meta.unit = None;
+        let starting = unnamed(folder("hubA", "s1", AttemptState::Lost, false, 1));
         let mut seen = Seen {
             folders: vec![
                 folder("hubA", "a1", AttemptState::Running, false, 10),
@@ -959,6 +1038,7 @@ mod tests {
         cgroups: Vec<SliceTree>,
         /// Folders that hold a process: `rmdir` refuses them.
         busy: HashSet<PathBuf>,
+        reservations: HashSet<String>,
     }
 
     struct Fake(std::sync::Mutex<World>);
@@ -980,6 +1060,7 @@ mod tests {
                 timing: w.timing.clone(),
                 scopes: w.scopes.clone(),
                 cgroups: w.cgroups.clone(),
+                reservations: w.reservations.clone(),
             }
         }
 
@@ -1002,6 +1083,9 @@ mod tests {
                     }
                 }
                 Remove::Scope(n) => w.scopes.retain(|s| s.name != *n),
+                Remove::Reservation(job) => {
+                    w.reservations.remove(job);
+                }
                 Remove::Cgroup(p) => {
                     if w.busy.contains(p) {
                         return Err(villa::Error::io(format!("{}: busy", p.display())));
@@ -1064,6 +1148,7 @@ mod tests {
                 .chain([tree("x1", "work")])
                 .collect(),
             busy: HashSet::new(),
+            reservations: HashSet::new(),
         }
     }
 

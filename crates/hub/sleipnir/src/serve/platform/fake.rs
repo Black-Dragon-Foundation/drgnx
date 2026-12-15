@@ -399,17 +399,42 @@ impl Platform for Fake {
     fn cleanup_pass(
         &self,
         b2: &saman::Blocking,
-        _root: &Path,
-        _owner: &cleanup::Owner,
+        root: &Path,
+        owner: &cleanup::Owner,
     ) -> Box<dyn FnOnce(&saman::Blocking) + Send> {
         // made on the loop itself: a test holds it here to hold the loop
         self.at(b2, "cleanup-pass");
         let mut c = saman::lock(&self.calls);
         c.cleanups += 1;
         let threads = c.cleanup_threads.clone();
-        Box::new(move |_b| {
+        // the one removal of a reservation file is the plan's (what the real host does with `Remove::Reservation`)
+        let (root, own, up) = (
+            root.to_path_buf(),
+            cleanup::OwnerBuf::of(owner),
+            self.up.clone(),
+        );
+        let reservations = Reservations::at(&self.runtime);
+        let scheduler = format!("drgnx-{}", owner.hub_id);
+        Box::new(move |b| {
             let name = std::thread::current().name().unwrap_or("").to_string();
             saman::lock(&threads).push(name);
+            let seen = cleanup::Seen {
+                folders: crate::serve::attempts::scan(b, &root, &|u| saman::lock(&up).contains(u)),
+                reservations: reservations
+                    .read_own(b, &scheduler)
+                    .into_iter()
+                    .map(|r| r.job)
+                    .collect(),
+                ..Default::default()
+            };
+            for r in cleanup::plan(&own.owner(), &seen) {
+                if let cleanup::Remove::Reservation(job) = r {
+                    annall::done(
+                        reservations.remove(b, &scheduler, &job),
+                        "the fake's reservation",
+                    );
+                }
+            }
         })
     }
     fn pressure(&self) -> Option<Level> {

@@ -1600,7 +1600,12 @@ crashed is cleaned at its next start. Its pass (`Platform::cleanup_pass`: `podma
 folder scan, the cgroup tree and the removals, each up to 30 s on a busy machine) reads and removes through the `Host`
 trait (`SystemHost` on the machine, a fake world in the tests) and runs on a thread of its own (`serve-cleanup`), never in the
 loop that answers pings and frames: a pass inline once kept a runner under load silent past the hub's 45 s. One pass
-runs at a time; one asked for meanwhile runs when it ends (`Event::Cleaned`). What it removes:
+runs at a time; one asked for meanwhile runs when it ends (`Event::Cleaned`). An attempt is alive for the pass while its
+record's phase counts (`forseti::attempt::Attempt::counts`: admitted, started, held, cancelling), not by its files or its
+unit; the pass reads the records as they are written (`attempts::scan` settles nothing: only the `serve` that holds the
+attempts does, at its hello). The one removal of an attempt's reservation file is the pass's (`Remove::Reservation`, for
+an attempt whose `Attempt::owed().reservation` says it holds no memory); the one other place is an offer refused before
+its record exists. What it removes:
 
 - containers of its prefix labelled `drgnx.runner=<hub id>` whose `drgnx.job` attempt doesn't run, the job's
   container (`<prefix>-<id>`) before its relay sidecar (`<prefix>-px-<id>`): `linux::sweep::leftovers`, the sweep the

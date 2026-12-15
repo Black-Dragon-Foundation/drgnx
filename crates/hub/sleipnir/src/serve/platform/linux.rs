@@ -902,6 +902,8 @@ impl Platform for LinuxPlatform {
             root: root.to_path_buf(),
             work_dir: self.probe.slice_dir(&format!("{SLICE_ROOT}-work.slice")),
             timing_dir: self.probe.slice_dir(&format!("{SLICE_ROOT}-timing.slice")),
+            reservations: self.probe.reservations(),
+            scheduler: self.probe.scheduler.clone(),
         };
         let owner = cleanup::OwnerBuf::of(owner);
         Box::new(move |b| cleanup::pass(b, &host, &owner.owner()))

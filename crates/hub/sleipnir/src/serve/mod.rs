@@ -1954,7 +1954,7 @@ impl<W: Write + 'static> Serve<W> {
             "cancel",
             Some(key),
             move |b| {
-                ctx.unreserve(b, &meta.r);
+                // (the reservation file goes with the cleanup that the attempt's end runs: `Attempt::owed`)
                 ctx.write_result(b, &dir, &meta, Verdict::Cancelled);
             },
             move |s, _b, done| {

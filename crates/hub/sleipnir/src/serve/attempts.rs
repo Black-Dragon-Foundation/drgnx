@@ -185,17 +185,32 @@ pub fn state(
 }
 
 /// Every attempt folder under ROOT with a readable record, of any hub.
+///
+/// A read: the records stand as they are written. The `serve` that holds the attempts settles them
+/// ([`scan_held`]); a reader that does not hold them (the cleanup, the disk pass) must not end a starting attempt that
+/// its owner has not yet given a unit.
 pub fn scan(b: &saman::Blocking, root: &Path, active: &dyn Fn(&str) -> bool) -> Vec<Found> {
-    scan_held(b, root, active, &|_| false)
+    scan_with(b, root, active, &|_| false, false)
 }
 
 /// [`scan`] by the `serve` that holds the attempts HELD says (its own memory of what it admitted): one of those with
-/// no unit yet is running ([`state`]).
+/// no unit yet is running ([`state`]). What the folders say settles the records (the restart's one rule), and what it
+/// changed is written back.
 pub fn scan_held(
     b2: &saman::Blocking,
     root: &Path,
     active: &dyn Fn(&str) -> bool,
     held: &dyn Fn(&JobRef) -> bool,
+) -> Vec<Found> {
+    scan_with(b2, root, active, held, true)
+}
+
+fn scan_with(
+    b2: &saman::Blocking,
+    root: &Path,
+    active: &dyn Fn(&str) -> bool,
+    held: &dyn Fn(&JobRef) -> bool,
+    settled: bool,
 ) -> Vec<Found> {
     let Ok(rd) = eitri::fs::read_dir(b2, jobs(root)) else {
         return vec![];
@@ -210,11 +225,13 @@ pub fn scan_held(
             // what the folder says (its result, its unit asked of systemd) settles the record: the restart's one rule,
             // and what it changed is written back, so the file says what this scan found
             let before = meta.record.phase;
-            if let Err(e) = meta.settle(
-                state,
-                now.duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs()),
-            ) {
+            if settled
+                && let Err(e) = meta.settle(
+                    state,
+                    now.duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs()),
+                )
+            {
                 annall::eline!("sleipnir serve: {}: {e}", dir.display());
             }
             if meta.record.phase != before
