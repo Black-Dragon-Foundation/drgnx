@@ -502,9 +502,23 @@ impl Queue {
                     .find(|j| j.id.0 == w.job)
                     .zip(st.job(&w.job))
                     .is_some_and(|(job, q)| {
-                        let (_, off) = self.candidates(st, job, &q, None);
-                        !off.iter()
+                        let (cands, off) = self.candidates(st, job, &q, None);
+                        if off
+                            .iter()
                             .any(|f| f.machine == *name && matches!(f.class, Class::Never))
+                        {
+                            return false;
+                        }
+                        // the pin of a move (and the other filters the pick reads) leaves this runner out
+                        let send = q.place.send.forseti(self.local_takes_jobs(st));
+                        let ahead = st
+                            .frozen(&q)
+                            .as_deref()
+                            .map_or(0, Frozen::commits_not_on_origin);
+                        cands.iter().find(|c| c.name == *name).is_some_and(|c| {
+                            forseti::place::filter(job, c, send, q.place.machines_cell, ahead)
+                                .is_ok()
+                        })
                     });
                 if !live {
                     dead.push((name.clone(), w.job.clone()));
