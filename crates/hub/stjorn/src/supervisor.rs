@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use stofn::origin::HoldSource;
 
-/// How often the rules are looked at.
-const EVERY: Duration = Duration::from_secs(1);
+/// How long a burst of session changes is gathered before the rules are looked at once.
+const BURST: Duration = Duration::from_secs(1);
 
 /// What one session shows (read by `Session::observe`).
 #[derive(Clone, Debug)]
@@ -220,6 +220,30 @@ pub fn judge(o: &Obs, f: &Facts, t: &Thresholds, now: f64) -> Vec<(Rule, String)
     out
 }
 
+/// The seconds from NOW until a time rule of [`judge`] will hold for O with nothing else changed (the `silent` limit, the
+/// task lease's end), when one will. Pure. A rule that no event announces is a deadline: the loop waits to it once.
+pub fn next_due(o: &Obs, f: &Facts, t: &Thresholds, now: f64) -> Option<f64> {
+    if o.status == SessionStatus::Exited || o.held || f.gate_wait {
+        return None;
+    }
+    let after = if brainstorm(o) {
+        t.silent_brainstorm
+    } else {
+        t.silent_task
+    };
+    let silent = (o.status == SessionStatus::Busy && !o.busy_elsewhere && after > 0)
+        .then_some(o.last_update + after as f64 - now)
+        .filter(|left| *left > 0.0);
+    let lease = f
+        .lease_until
+        .map(|until| until + t.lease_secs - now)
+        .filter(|left| *left > 0.0);
+    match (silent, lease) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 /// The fixes a card offers for RULE.
 pub fn fixes(rule: Rule) -> Vec<&'static str> {
     match rule {
@@ -261,17 +285,23 @@ impl Supervisor {
         held.retain(|(s, _)| sids.contains(s.as_str()));
     }
 
-    /// One look at every session at NOW: new findings pause their agent and make a card.
-    pub async fn tick(&self, f: &dyn Host, now: f64) {
+    /// One look at every session at NOW: new findings pause their agent and make a card. The seconds until the next time
+    /// rule will hold for any session ([`next_due`]), when one will.
+    pub async fn tick(&self, f: &dyn Host, now: f64) -> Option<f64> {
         let obs = f.agents().observations();
         self.only(&obs.iter().map(|o| o.sid.as_str()).collect());
         let t = Thresholds::of(&f.settings().current().loaded.values);
+        let mut due: Option<f64> = None;
         for o in obs {
             let facts = facts_of(f, &o, &t).await;
             for (rule, text) in self.fresh(&o.sid, judge(&o, &facts, &t, now)) {
                 act(f, &o, rule, &text).await;
             }
+            if let Some(left) = next_due(&o, &facts, &t, now) {
+                due = Some(due.map_or(left, |d| d.min(left)));
+            }
         }
+        due
     }
 }
 
@@ -431,13 +461,38 @@ async fn act(f: &dyn Host, o: &Obs, rule: Rule, text: &str) {
     }
 }
 
-/// The hub's loop (spawned once by the server).
+/// Wait SECS (for ever when none): the one deadline of a time rule ([`next_due`]).
+async fn until(secs: Option<f64>) {
+    match secs {
+        // timer: deadline — the time a session's silence or a task lease reaches its limit; no event announces it
+        Some(s) => crate::clock::sleep(Duration::from_secs_f64(s)).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The hub's loop (spawned once by the server): the rules are looked at when a session changed or the graph committed,
+/// and at the one time a time rule will hold ([`next_due`]). Never on an interval.
 pub async fn run(f: Arc<dyn Host>) {
-    let mut every = crate::clock::interval(EVERY);
+    let mut moved = f.agents().changes();
+    let mut commits = f.writer().signals.watch_commits();
     loop {
-        every.tick().await;
         let now = crate::clock::wall_secs();
-        f.supervisor().tick(&f, now).await;
+        let due = f.supervisor().tick(&f, now).await;
+        tokio::select! {
+            r = moved.changed() => {
+                if r.is_err() {
+                    return;
+                }
+            }
+            r = commits.changed() => {
+                if r.is_err() {
+                    return;
+                }
+            }
+            () = until(due) => {}
+        }
+        // timer: deadline — the quiet period that makes a burst of changes one look at the rules
+        crate::clock::sleep(BURST).await;
     }
 }
 
@@ -487,6 +542,47 @@ mod tests {
             ..obs()
         };
         assert!(rules(&waiting, &f, 9000.0).is_empty());
+    }
+
+    #[test]
+    fn next_due_is_the_time_left_to_the_rule_that_will_fire() {
+        let t = Thresholds::default();
+        let (o, f) = (obs(), Facts::default());
+        // silent fires at 1600 (last update 1000 + 600): 100 s from 1500
+        assert_eq!(next_due(&o, &f, &t, 1500.0), Some(100.0));
+        // and the rule holds at exactly the time the wait names
+        assert!(rules(&o, &f, 1500.0).is_empty());
+        assert_eq!(rules(&o, &f, 1600.0), vec![Rule::Silent]);
+        // already past: nothing to wait for (it fires at this pass, it does not wait)
+        assert_eq!(next_due(&o, &f, &t, 1600.0), None);
+        // a lease that ends sooner than the silence wins
+        let lease = Facts {
+            lease_until: Some(1550.0 - t.lease_secs),
+            ..Facts::default()
+        };
+        assert_eq!(next_due(&o, &lease, &t, 1500.0), Some(50.0));
+        // no time rule for a session that is not busy, held, or waiting on its gates
+        let idle = Obs {
+            status: SessionStatus::Idle,
+            ..obs()
+        };
+        assert_eq!(next_due(&idle, &Facts::default(), &t, 1500.0), None);
+        let held = Obs {
+            held: true,
+            ..obs()
+        };
+        assert_eq!(next_due(&held, &Facts::default(), &t, 1500.0), None);
+        let gated = Facts {
+            gate_wait: true,
+            ..Facts::default()
+        };
+        assert_eq!(next_due(&o, &gated, &t, 1500.0), None);
+        // a session waiting elsewhere is not judged by silence
+        let elsewhere = Obs {
+            busy_elsewhere: true,
+            ..obs()
+        };
+        assert_eq!(next_due(&elsewhere, &Facts::default(), &t, 1500.0), None);
     }
 
     #[test]
