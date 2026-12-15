@@ -60,6 +60,12 @@ impl Queue {
             },
         }
     }
+    /// The owner of this test's queue runs as the hub's does from now: it passes for every batch that asks for one, on the
+    /// clock's own time, and holds what is not a setup until its restore. For a test of the owner's own loop.
+    pub fn free_run(&self) {
+        self.step.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.test_now.store(0, std::sync::atomic::Ordering::SeqCst);
+    }
 
     /// The time of day the owner reads moved to NOW, never back: the owner and the test read one time, so what the owner
     /// stamps (a pass, a deadline) is the time the test names. A queue on a clock of its own (a test that installed one)

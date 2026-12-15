@@ -441,11 +441,11 @@ fn a_store_behind_holds_new_starts_with_its_reason() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(b2, dir.path(), None, false);
         let hold = q.pause_writer(b2);
-        // a write waits for the held writer; once it is older than the bound the store is behind, and the owner's own pass
-        // at the next job decides no start for it
-        entered(&q, "x0");
-        clock.advance(jb::WRITER_AGE_MAX + std::time::Duration::from_secs(1));
+        // the job's write waits for the held writer; once it is older than the bound the store is behind, and the owner's
+        // pass for the tick decides no start for it
         entered(&q, "xs");
+        clock.advance(jb::WRITER_AGE_MAX + std::time::Duration::from_secs(1));
+        q.tick_soon();
         let phase = q.job_on_owner("xs").expect("the job").phase;
         assert!(
             matches!(&phase, Phase::Ready { why: jb::Why::Machines(each), .. }

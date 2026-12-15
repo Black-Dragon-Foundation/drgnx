@@ -129,6 +129,11 @@ fn batches(
         mut holds,
     }) = inbox.batch(BATCH)
     {
+        // a test may free the owner from its steps ([`Queue::free_run`]) while it runs
+        #[cfg(any(test, feature = "test-support"))]
+        let step = q.step.load(Ordering::SeqCst);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let step = false;
         if !core.restored {
             // a stop needs no restore: what is held is dropped, and each ask in it gets `Cancelled`
             if msgs.iter().any(|m| matches!(m, Msg::Stop)) {
@@ -136,9 +141,8 @@ fn batches(
             }
             // a setup, and the writer's ack that its answer waits for, run at once, in their order; the rest waits for the
             // restore
-            let (mut setups, mut rest): (Vec<Msg>, Vec<Msg>) = msgs
-                .drain(..)
-                .partition(|m| matches!(m, Msg::Setup(_) | Msg::Acked) || m.is_settle());
+            let (mut setups, mut rest): (Vec<Msg>, Vec<Msg>) =
+                msgs.drain(..).partition(|m| m.before_restore(step));
             let Some(at) = rest.iter().position(|m| matches!(m, Msg::Restore { .. })) else {
                 held.append(&mut rest);
                 held_holds.append(&mut holds);
@@ -278,7 +282,7 @@ fn run(
     let mut stop = false;
     let mut waiting: Vec<(String, core::SubmitReply)> = vec![];
     #[cfg(any(test, feature = "test-support"))]
-    let mut settles: Vec<tokio::sync::oneshot::Sender<()>> = vec![];
+    let mut settles: Vec<(bool, tokio::sync::oneshot::Sender<()>)> = vec![];
     // a hand-fed queue passes only for a message that drives it ([`Queue::step`]); the hub's owner for each batch
     let mut driven = true;
     #[cfg(any(test, feature = "test-support"))]
@@ -346,7 +350,7 @@ fn run(
             #[cfg(any(test, feature = "test-support"))]
             Msg::Settle(pass, reply) => {
                 driven |= pass;
-                settles.push(reply);
+                settles.push((pass, reply));
             }
             Msg::Told(checks) => {
                 for c in checks {
@@ -480,14 +484,20 @@ fn run(
             }));
         }));
     }
-    // a test's settle is answered after everything this batch made: the output goes through the same file thread, in order
+    // a test's settle with a pass is answered after everything this batch made: the output goes through the same file
+    // thread, in order
     #[cfg(any(test, feature = "test-support"))]
-    for reply in settles {
-        core.gate.push(Box::new(move |_, q, _| {
-            q.files.run(Box::new(move |_b| {
-                saman::delivered(reply.send(()), "a test's settle");
+    for (pass, reply) in settles {
+        if pass {
+            core.gate.push(Box::new(move |_, q, _| {
+                q.files.run(Box::new(move |_b| {
+                    saman::delivered(reply.send(()), "a test's settle");
+                }));
             }));
-        }));
+        } else {
+            // a settle with no pass only says that the owner took the messages: no wait for its output
+            saman::delivered(reply.send(()), "a test's settle");
+        }
     }
     // the disk register's decided rows go to the file on the store's one connection, as the batch ends
     Queue::write_disk_rows(core);
@@ -1028,15 +1038,21 @@ impl Queue {
 }
 
 impl Msg {
-    /// Whether this is a test's settle ([`Queue::settle_owner`]): answered before a restore, as a setup is.
-    #[cfg(any(test, feature = "test-support"))]
-    fn is_settle(&self) -> bool {
-        matches!(self, Msg::Settle(..))
+    /// Whether the owner takes this message before its restore has run: a setup and the writer's ack always; in a hand-fed
+    /// queue (STEP) also what a test feeds by hand: its settle, tick, due, sample and link events (some tests never restore
+    /// such a queue).
+    fn before_restore(&self, step: bool) -> bool {
+        matches!(self, Msg::Setup(_) | Msg::Acked) || self.fed_by_hand(step)
     }
 
-    /// Whether this is a test's settle: none outside a test.
+    #[cfg(any(test, feature = "test-support"))]
+    fn fed_by_hand(&self, step: bool) -> bool {
+        matches!(self, Msg::Settle(..))
+            || (step && matches!(self, Msg::Tick | Msg::Due | Msg::Sample | Msg::Link(_)))
+    }
+
     #[cfg(not(any(test, feature = "test-support")))]
-    fn is_settle(&self) -> bool {
+    fn fed_by_hand(&self, _step: bool) -> bool {
         false
     }
 }

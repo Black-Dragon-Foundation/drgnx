@@ -14,16 +14,16 @@ fn settled(b: &saman::Blocking, dir: &std::path::Path, busy: bool) -> TestQueue 
     add(&q, "r1", 600);
     hello(&q, "r1", true, 100);
     ready(&q, "r1", 8000, &[], &[], 100);
-    assert!(
-        q.batch_end(100).is_some(),
-        "the hello and the first ready ask for a pass"
-    );
     // the health check that the hello asked for passed: nothing runs and none is due
     q.core(|st| {
         let r = st.runners.get_mut("r1").unwrap();
         r.check = None;
         r.next_check = 0;
     });
+    assert!(
+        q.batch_end(100).is_some(),
+        "the hello and the first ready ask for a pass"
+    );
     q
 }
 

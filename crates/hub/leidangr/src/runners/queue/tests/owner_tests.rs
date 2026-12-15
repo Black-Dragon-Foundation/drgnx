@@ -123,6 +123,8 @@ pub(super) fn owned(
     busy: bool,
 ) -> (TestQueue, Option<mpsc::UnboundedReceiver<Out>>) {
     let (q, _rx) = rt.drive(async { test_queue_unrestored(b, dir, None, busy) });
+    // these tests are of the owner's own loop: it runs as the hub's does
+    q.free_run();
     let out = q.take_out();
     let restored = rt.drive(q.restore_owned(Kept::default(), Default::default()));
     assert!(restored.is_ok(), "the restore ran: {restored:?}");
