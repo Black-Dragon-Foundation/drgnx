@@ -282,13 +282,12 @@ fn run(
     let mut stop = false;
     let mut waiting: Vec<(String, core::SubmitReply)> = vec![];
     #[cfg(any(test, feature = "test-support"))]
-    let mut settles: Vec<(bool, tokio::sync::oneshot::Sender<()>)> = vec![];
+    let mut settles: Vec<(bool, tokio::sync::oneshot::Sender<Vec<Outcome>>)> = vec![];
+    // what the link events of a hand-fed queue made: answered to the test that settles (it reads it as the answer of its feed)
+    let mut taken: Vec<Outcome> = vec![];
     // a hand-fed queue passes only for a message that drives it ([`Queue::step`]); the hub's owner for each batch
-    let mut driven = true;
-    #[cfg(any(test, feature = "test-support"))]
-    if q.step.load(Ordering::SeqCst) {
-        driven = false;
-    }
+    let stepping = q.stepping();
+    let mut driven = !stepping;
     let mut restores = vec![];
     // what this batch spent on each kind of message, for the warning of a slow batch
     let mut spent: std::collections::BTreeMap<String, kinds::Spent> = Default::default();
@@ -320,7 +319,11 @@ fn run(
                 q.watch.linked();
                 let lost = LinkEvent::ends_link(&ev);
                 let mut got = core.handle(b, q, Msg::Link(ev), now);
-                fx.outcomes.append(&mut got.outcomes);
+                if stepping {
+                    taken.append(&mut got.outcomes);
+                } else {
+                    fx.outcomes.append(&mut got.outcomes);
+                }
                 q.announce_link(lost);
             }
             Msg::Submit { s, reply } => match Queue::check_kind(&s.spec)
@@ -409,7 +412,7 @@ fn run(
             }));
         }
     }
-    if core.wake.any() && driven {
+    if core.wake.any() && driven && (core.restored || stepping) {
         report.set_phase(Phase::Tick);
         q.kinds.begin("tick");
         let began_tick = crate::clock::real_now();
@@ -488,15 +491,16 @@ fn run(
     // thread, in order
     #[cfg(any(test, feature = "test-support"))]
     for (pass, reply) in settles {
+        let mine = std::mem::take(&mut taken);
         if pass {
             core.gate.push(Box::new(move |_, q, _| {
                 q.files.run(Box::new(move |_b| {
-                    saman::delivered(reply.send(()), "a test's settle");
+                    saman::delivered(reply.send(mine), "a test's settle");
                 }));
             }));
         } else {
             // a settle with no pass only says that the owner took the messages: no wait for its output
-            saman::delivered(reply.send(()), "a test's settle");
+            saman::delivered(reply.send(mine), "a test's settle");
         }
     }
     // the disk register's decided rows go to the file on the store's one connection, as the batch ends
@@ -1069,5 +1073,19 @@ impl Queue {
             }
         }
         crate::clock::wall_secs() as u64
+    }
+}
+
+impl Queue {
+    /// Whether this queue is hand-fed (a test's): its owner passes for the messages that drive it only.
+    #[cfg(any(test, feature = "test-support"))]
+    fn stepping(&self) -> bool {
+        self.step.load(Ordering::SeqCst)
+    }
+
+    /// Whether this queue is hand-fed: never, outside a test.
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn stepping(&self) -> bool {
+        false
     }
 }

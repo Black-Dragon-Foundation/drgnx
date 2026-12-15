@@ -17,7 +17,7 @@ pub(super) enum Msg {
     /// output sent), so a test that fed events reads what the one driver made of them. Answered before a restore, as a
     /// setup is.
     #[cfg(any(test, feature = "test-support"))]
-    Settle(bool, tokio::sync::oneshot::Sender<()>),
+    Settle(bool, tokio::sync::oneshot::Sender<Vec<Outcome>>),
     /// The clock reached the deadline the owner published ([`Queue::next_due_in`]): the pass, and the placement.
     Due,
     /// The use of the jobs that run here is read (the interval of [`super::wake::SAMPLE`], while one runs): the machine's

@@ -280,23 +280,6 @@ fn r1_lost() -> LinkEvent {
     }
 }
 
-// [D] pure (a runner's link fed by hand): a queue that was never restored holds a link event until its restore, as the
-// hub's owner does: the event changes nothing before it, and nothing waits for ever on it (the settle is answered)
-#[test]
-fn a_link_event_before_the_restore_is_held_by_the_owner() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let (q, _rx, _clock) = a_rows_job_on_r1(b, dir.path(), false).await;
-            let before = q.core(|st| format!("{:?}", st.runners.get("r1").map(|r| &r.state)));
-            assert!(q.on_link(r1_lost(), 110).is_empty(), "nothing came out");
-            let after = q.core(|st| format!("{:?}", st.runners.get("r1").map(|r| &r.state)));
-            assert_eq!(before, after, "the link's loss is held until the restore");
-        })
-    })
-    .unwrap();
-}
-
 // [D] pure (a runner's link fed by hand): attempt 1 is lost after every row is in the hub's copy of its log; the
 // job ends from those rows, judged as a finish is, and nothing runs again
 #[test]

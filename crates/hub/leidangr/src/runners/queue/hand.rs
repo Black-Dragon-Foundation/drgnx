@@ -82,13 +82,14 @@ impl Queue {
     /// way a test reads what the one driver made of the events it fed. A hand-fed owner passes for the messages that drive
     /// it; PASS makes this settle one of them (what the others asked is made then).
     pub fn settle_owner(&self, pass: bool) -> Ticked {
-        if let Err(e) = self
+        let mut seen = Ticked::default();
+        match self
             .mail
             .ask_within(|reply| Msg::Settle(pass, reply), jb::ASK_ACK_BOUND)
         {
-            panic!("the queue's owner did not settle: {}", e.message());
+            Ok(mut link_outcomes) => seen.outcomes.append(&mut link_outcomes),
+            Err(e) => panic!("the queue's owner did not settle: {}", e.message()),
         }
-        let mut seen = Ticked::default();
         if let Some(rx) = saman::lock(&self.out_rx).as_mut() {
             while let Ok(o) = rx.try_recv() {
                 seen.starts.extend(o.fx.starts);

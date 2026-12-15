@@ -446,6 +446,8 @@ fn a_store_behind_holds_new_starts_with_its_reason() {
         entered(&q, "xs");
         clock.advance(jb::WRITER_AGE_MAX + std::time::Duration::from_secs(1));
         q.tick_soon();
+        // the tick's pass ends the batch that holds it: a read after it is answered once that batch ends
+        q.job_on_owner("xs");
         let phase = q.job_on_owner("xs").expect("the job").phase;
         assert!(
             matches!(&phase, Phase::Ready { why: jb::Why::Machines(each), .. }

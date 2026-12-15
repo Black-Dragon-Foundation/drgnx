@@ -568,6 +568,8 @@ fn hello_before_restore_waits() {
         let rt = saman::Executor::new(2).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = rt.block_on(async { test_queue_unrestored(b, dir.path(), None, false) });
+        // the hub's own owner: it holds a hello until the restore
+        q.free_run();
         rt.block_on(async { add(&q, "r1", 600) });
         let unsettled = |q: &Queue| {
             q.core(|st| {
