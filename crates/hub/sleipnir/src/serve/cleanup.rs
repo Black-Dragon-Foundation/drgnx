@@ -29,6 +29,30 @@ pub struct Seen {
     pub folders: Vec<Found>,
     /// The job ids whose job slice is up (`<root>-work-<id>.slice` active); none: the slices couldn't be listed.
     pub slices: Option<HashSet<String>>,
+    /// The ids whose timing slice (`<root>-timing-<id>.slice`) is up.
+    pub timing: HashSet<String>,
+    /// The failed `libpod-conmon-<id>.scope` units under one of our job slices.
+    pub scopes: Vec<Scope>,
+    /// The cgroup folders that exist under each job slice of ours, up or not.
+    pub cgroups: Vec<SliceTree>,
+}
+
+/// A failed `libpod-conmon-<id>.scope` unit: podman made it for a container; it keeps its slice loaded until it is reset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scope {
+    pub name: String,
+    /// The `Slice` property of the unit.
+    pub slice: String,
+    /// `podman container exists <id>` said no (any other answer: the container may exist).
+    pub container_gone: bool,
+}
+
+/// The cgroup folders under one job slice (work or timing) of ours: podman makes them, systemd does not remove them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SliceTree {
+    pub job: String,
+    /// Deepest first, the slice's own folder last.
+    pub dirs: Vec<PathBuf>,
 }
 
 /// A `bin/<name>` folder.
@@ -49,6 +73,30 @@ pub enum Remove {
     Unit(String),
     /// The job slice (its unit name) of an attempt of ours that ended: no job runs in it, but systemd keeps it up.
     Slice(String),
+    /// A failed conmon scope of a container that is gone: reset so it unloads (and lets its slice unload).
+    Scope(String),
+    /// An empty cgroup folder under a job slice of an ended job: `rmdir` (the kernel refuses one that holds a process).
+    Cgroup(PathBuf),
+}
+
+/// The machine as the cleanup reads and changes it: systemd, podman and the cgroup tree. The real one is
+/// `SystemHost`; tests use a fake world.
+pub trait Host {
+    /// Everything the plan needs, read fresh.
+    fn seen(&self, b: &saman::Blocking, owner: &Owner) -> Seen;
+    /// One removal of PLAN.
+    fn remove(&self, b: &saman::Blocking, r: &Remove) -> villa::Result<()>;
+}
+
+/// One cleanup pass of OWNER on HOST: read, plan, remove; and once more when a slice was stopped (its cgroups can go only
+/// after it is down). What can't be removed is reported on stderr and left; the next trigger tries again.
+pub fn pass(b: &saman::Blocking, host: &dyn Host, owner: &Owner) {
+    let plan = plan(owner, &host.seen(b, owner));
+    for r in &plan {
+        if let Err(e) = host.remove(b, r) {
+            annall::eline!("sleipnir serve: cleanup {r:?}: {e}");
+        }
+    }
 }
 
 /// Who is cleaning: the hub and its container prefix.
@@ -193,9 +241,10 @@ pub fn containers(b: &saman::Blocking, prefix: &str, hub: &str) -> serde_json::V
     serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null)
 }
 
-/// The job ids of ROOT's active job slices in LIST (`systemctl list-units --plain --no-legend` lines).
-pub fn live_slices(root: &str, list: &str) -> HashSet<String> {
-    let pfx = format!("{root}-work-");
+/// The job ids of ROOT's active job slices of KIND (`work` or `timing`) in LIST (`systemctl list-units --plain
+/// --no-legend` lines).
+pub fn live_slices(root: &str, kind: &str, list: &str) -> HashSet<String> {
+    let pfx = format!("{root}-{kind}-");
     crate::linux::unit::parse_list(list)
         .into_iter()
         .filter(|u| u.active == "active")
@@ -210,9 +259,9 @@ pub fn live_slices(root: &str, list: &str) -> HashSet<String> {
         .collect()
 }
 
-/// ROOT's job ids whose job slice is up, from systemd; none when it can't be asked (then no container goes for
-/// lack of its slice).
-pub fn slices(b: &saman::Blocking, root: &str) -> Option<HashSet<String>> {
+/// ROOT's job ids whose job slice of KIND (`work` or `timing`) is up, from systemd; none when it can't be asked (then no
+/// container goes for lack of its slice).
+pub fn slices(b: &saman::Blocking, root: &str, kind: &str) -> Option<HashSet<String>> {
     let out = run::systemctl(
         b,
         &[
@@ -222,12 +271,16 @@ pub fn slices(b: &saman::Blocking, root: &str) -> Option<HashSet<String>> {
             "--no-legend",
             "--full",
             "--type=slice",
-            &format!("{root}-work-*"),
+            &format!("{root}-{kind}-*"),
         ],
     )
     .ok()
     .filter(|o| o.status.success())?;
-    Some(live_slices(root, &String::from_utf8_lossy(&out.stdout)))
+    Some(live_slices(
+        root,
+        kind,
+        &String::from_utf8_lossy(&out.stdout),
+    ))
 }
 
 /// Our prefix's units, loaded or not.
@@ -301,27 +354,6 @@ pub fn register_bundles(
         reg.add(b2, item, &Path::new("bin").join(&b.name))?;
     }
     Ok(())
-}
-
-/// Carries out PLAN; what can't be removed is reported on stderr and left.
-pub fn apply(b: &saman::Blocking, plan: &[Remove]) {
-    for r in plan {
-        let done = match r {
-            Remove::Container(name) => run::limited(
-                b,
-                Path::new("podman"),
-                &["rm", "-f", "-t", "0", name],
-                &[],
-                run::SYSTEMCTL_LIMIT,
-            )
-            .map(|_| ()),
-            Remove::Unit(name) => run::systemctl_ok(b, &["reset-failed", name]).map(|_| ()),
-            Remove::Slice(name) => run::systemctl_ok(b, &["stop", name]).map(|_| ()),
-        };
-        if let Err(e) = done {
-            annall::eline!("sleipnir serve: cleanup {r:?}: {e}");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -429,6 +461,7 @@ mod tests {
                 folder("hubB", "b2", AttemptState::Lost, false, 90_000),
             ],
             slices: None,
+            ..Seen::default()
         };
         let owner = Owner {
             hub_id: "hubA",
@@ -636,7 +669,7 @@ mod tests {
                     drgnx-runner-work.slice loaded active active work\n\
                     other-work-c3.slice loaded active active c3\n";
         assert_eq!(
-            live_slices("drgnx-runner", list),
+            live_slices("drgnx-runner", "work", list),
             HashSet::from(["a1".to_string()])
         );
     }
@@ -711,5 +744,364 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn tree(job: &str, kind: &str) -> SliceTree {
+        let base = format!("/m/drgnx-runner-{kind}.slice/drgnx-runner-{kind}-{job}.slice");
+        SliceTree {
+            job: job.into(),
+            dirs: vec![
+                PathBuf::from(format!("{base}/libpod-c{job}.scope/container")),
+                PathBuf::from(format!("{base}/libpod-c{job}.scope")),
+                PathBuf::from(&base),
+            ],
+        }
+    }
+
+    fn scope(id: &str, slice: &str, gone: bool) -> Scope {
+        Scope {
+            name: format!("libpod-conmon-{id}.scope"),
+            slice: slice.into(),
+            container_gone: gone,
+        }
+    }
+
+    /// [D] (repair batch 6: 12 empty cgroups stayed on the desktop) The cgroup folders under the slice of an ended job
+    /// go, deepest first, once its slice is down.
+    #[test]
+    fn the_cgroups_of_an_ended_job_go_deepest_first() {
+        let seen = Seen {
+            folders: vec![folder("hubA", "a2", AttemptState::Finished, true, 10)],
+            slices: Some(HashSet::new()),
+            cgroups: vec![tree("a2", "work")],
+            ..Seen::default()
+        };
+        let t = tree("a2", "work");
+        assert_eq!(
+            plan(&A, &seen),
+            t.dirs.into_iter().map(Remove::Cgroup).collect::<Vec<_>>()
+        );
+    }
+
+    /// [D] No cgroup of a live job goes: an attempt that runs, one that starts (no unit named yet), one of another hub, a
+    /// job whose slice is still up (it is stopped first), a slice list that failed.
+    #[test]
+    fn the_cgroups_of_a_live_job_stay() {
+        let mut starting = folder("hubA", "s1", AttemptState::Lost, false, 1);
+        starting.meta.unit = None;
+        let mut seen = Seen {
+            folders: vec![
+                folder("hubA", "a1", AttemptState::Running, false, 10),
+                starting,
+                folder("hubB", "b1", AttemptState::Running, false, 10),
+                folder("hubA", "a2", AttemptState::Finished, true, 10),
+                folder("hubA", "a3", AttemptState::Finished, true, 10),
+            ],
+            slices: Some(HashSet::from(["a2".to_string()])),
+            cgroups: ["a1", "s1", "b1", "a2", "a3"]
+                .iter()
+                .map(|j| tree(j, "work"))
+                .collect(),
+            ..Seen::default()
+        };
+        // a3's slice is down: its cgroups go; a2's slice is up: it is stopped first
+        let mut want = vec![Remove::Slice("drgnx-runner-work-a2.slice".into())];
+        want.extend(tree("a3", "work").dirs.into_iter().map(Remove::Cgroup));
+        assert_eq!(plan(&A, &seen), want);
+        seen.slices = None;
+        assert_eq!(plan(&A, &seen), vec![]);
+    }
+
+    /// [D] A job with no folder (its folder went with the disk pass) whose slice is down leaves empty cgroups that no
+    /// attempt can hold: they go; an active unit of its name keeps them.
+    #[test]
+    fn the_cgroups_of_a_job_with_no_folder_and_no_slice_go() {
+        let mut seen = Seen {
+            slices: Some(HashSet::new()),
+            cgroups: vec![tree("z9", "work")],
+            ..Seen::default()
+        };
+        assert_eq!(plan(&A, &seen).len(), 3);
+        seen.units = vec![Unit {
+            name: "run-z9-1".into(),
+            active: true,
+        }];
+        assert_eq!(plan(&A, &seen), vec![]);
+    }
+
+    /// [D] (3 failed `libpod-conmon` scopes held 3 dead slices) A failed scope of a gone container under a job slice of
+    /// ours, whose job no attempt holds, is reset. It stays when the container may exist, when its job runs (any hub's),
+    /// and when its slice is not one of ours.
+    #[test]
+    fn a_failed_conmon_scope_of_a_gone_container_is_reset() {
+        let seen = Seen {
+            folders: vec![
+                folder("hubA", "a2", AttemptState::Finished, true, 10),
+                folder("hubA", "a1", AttemptState::Running, false, 10),
+                folder("hubB", "b1", AttemptState::Running, false, 10),
+            ],
+            slices: Some(HashSet::new()),
+            scopes: vec![
+                scope("c1", "drgnx-runner-work-a2.slice", true),
+                scope("c2", "drgnx-runner-work-a2.slice", false),
+                scope("c3", "drgnx-runner-work-a1.slice", true),
+                scope("c4", "drgnx-runner-work-b1.slice", true),
+                scope("c5", "app.slice", true),
+                scope("c6", "other-work-a2.slice", true),
+                scope("c7", "drgnx-runner-timing-t1.slice", true),
+            ],
+            ..Seen::default()
+        };
+        assert_eq!(
+            plan(&A, &seen),
+            vec![
+                Remove::Scope("libpod-conmon-c1.scope".into()),
+                Remove::Scope("libpod-conmon-c7.scope".into()),
+            ]
+        );
+    }
+
+    /// [D] A timing slice (`<root>-timing-<id>`) is ours and leaks like a work slice: stopped when no live attempt names
+    /// its id, kept while one does; its containers are not orphans while it is up.
+    #[test]
+    fn a_timing_slice_of_an_ended_job_is_stopped() {
+        let seen = Seen {
+            containers: serde_json::json!([
+                ctr("run-t1", Some("hubA")),
+                ctr("run-t2", Some("hubA"))
+            ]),
+            folders: vec![
+                folder("hubA", "t1", AttemptState::Running, false, 10),
+                folder("hubA", "t2", AttemptState::Finished, true, 10),
+                folder("hubA", "t3", AttemptState::Finished, true, 10),
+            ],
+            slices: Some(HashSet::new()),
+            timing: HashSet::from(["t1".to_string(), "t3".to_string()]),
+            ..Seen::default()
+        };
+        assert_eq!(
+            plan(&A, &seen),
+            vec![
+                Remove::Container("run-t2".into()),
+                Remove::Slice("drgnx-runner-timing-t3.slice".into()),
+            ]
+        );
+    }
+
+    /// The machine as a test sees it: systemd's units and slices, podman's containers and the cgroup tree.
+    #[derive(Clone, Debug, Default)]
+    struct World {
+        folders: Vec<Found>,
+        containers: Vec<serde_json::Value>,
+        units: Vec<Unit>,
+        work: HashSet<String>,
+        timing: HashSet<String>,
+        scopes: Vec<Scope>,
+        cgroups: Vec<SliceTree>,
+        /// Folders that hold a process: `rmdir` refuses them.
+        busy: HashSet<PathBuf>,
+    }
+
+    struct Fake(std::sync::Mutex<World>);
+
+    impl Fake {
+        fn world(&self) -> World {
+            saman::lock(&self.0).clone()
+        }
+    }
+
+    impl Host for Fake {
+        fn seen(&self, _b: &saman::Blocking, _owner: &Owner) -> Seen {
+            let w = saman::lock(&self.0);
+            Seen {
+                containers: serde_json::Value::Array(w.containers.clone()),
+                units: w.units.clone(),
+                folders: w.folders.clone(),
+                slices: Some(w.work.clone()),
+                timing: w.timing.clone(),
+                scopes: w.scopes.clone(),
+                cgroups: w.cgroups.clone(),
+            }
+        }
+
+        fn remove(&self, _b: &saman::Blocking, r: &Remove) -> villa::Result<()> {
+            let mut w = saman::lock(&self.0);
+            match r {
+                Remove::Container(n) => w.containers.retain(|c| c["Names"][0] != n.as_str()),
+                Remove::Unit(n) => w.units.retain(|u| u.name != *n),
+                Remove::Slice(n) => {
+                    let job = |k: &str| {
+                        n.strip_prefix(&format!("drgnx-runner-{k}-"))
+                            .and_then(|j| j.strip_suffix(".slice"))
+                            .map(str::to_string)
+                    };
+                    if let Some(j) = job("work") {
+                        w.work.remove(&j);
+                    }
+                    if let Some(j) = job("timing") {
+                        w.timing.remove(&j);
+                    }
+                }
+                Remove::Scope(n) => w.scopes.retain(|s| s.name != *n),
+                Remove::Cgroup(p) => {
+                    if w.busy.contains(p) {
+                        return Err(villa::Error::io(format!("{}: busy", p.display())));
+                    }
+                    for t in &mut w.cgroups {
+                        t.dirs.retain(|d| d != p);
+                    }
+                    w.cgroups.retain(|t| !t.dirs.is_empty());
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// A world of ended, failed, dropped, live and foreign things.
+    fn world() -> World {
+        let mut lost = folder("hubA", "f2", AttemptState::Lost, false, 10);
+        lost.meta.unit = Some("run-f2-1".into());
+        let jobs = ["a1", "f1", "f2", "d1", "t1", "r1"];
+        World {
+            folders: vec![
+                folder("hubA", "a1", AttemptState::Finished, true, 10),
+                folder("hubA", "f1", AttemptState::Finished, true, 10),
+                lost,
+                folder("hubA", "d1", AttemptState::Finished, true, 10),
+                folder("hubA", "t1", AttemptState::Finished, true, 10),
+                folder("hubA", "r1", AttemptState::Running, false, 10),
+                folder("hubB", "x1", AttemptState::Running, false, 10),
+            ],
+            containers: vec![
+                ctr("run-f1", Some("hubA")),
+                ctr("drgnx-registry", None),
+                ctr("run-x1", Some("hubB")),
+                ctr("run-r1", Some("hubA")),
+            ],
+            units: vec![
+                Unit {
+                    name: "run-f2-1".into(),
+                    active: false,
+                },
+                Unit {
+                    name: "run-r1-1".into(),
+                    active: true,
+                },
+            ],
+            work: ["a1", "f1", "f2", "d1", "r1", "x1"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            timing: HashSet::from(["t1".to_string()]),
+            scopes: vec![
+                scope("c1", "drgnx-runner-work-f1.slice", true),
+                scope("c2", "drgnx-runner-work-r1.slice", true),
+                scope("c3", "app.slice", true),
+                scope("c4", "drgnx-runner-timing-t1.slice", true),
+            ],
+            cgroups: jobs
+                .iter()
+                .map(|j| tree(j, if *j == "t1" { "timing" } else { "work" }))
+                .chain([tree("x1", "work")])
+                .collect(),
+            busy: HashSet::new(),
+        }
+    }
+
+    /// What is left of the jobs in JOBS, in every kind: slices, cgroups, scopes, containers.
+    fn left_of(w: &World, jobs: &[&str]) -> Vec<String> {
+        let mut out = vec![];
+        for j in jobs {
+            if w.work.contains(*j) || w.timing.contains(*j) {
+                out.push(format!("slice {j}"));
+            }
+            if w.cgroups.iter().any(|t| t.job == *j) {
+                out.push(format!("cgroup {j}"));
+            }
+            if w.scopes.iter().any(|s| s.slice.contains(&format!("-{j}."))) {
+                out.push(format!("scope {j}"));
+            }
+            if w.containers.iter().any(|c| {
+                c["Names"][0]
+                    .as_str()
+                    .is_some_and(|n| n.ends_with(&format!("-{j}")))
+            }) {
+                out.push(format!("container {j}"));
+            }
+        }
+        out
+    }
+
+    /// [D] After an attempt ended (finished, failed with its unit gone, dropped by the hub: a collected finished one, and a
+    /// timing one), a pass leaves no slice, cgroup, failed scope or container of it. A live attempt's, another hub's, and
+    /// what is not ours at all (a container with no label, a scope of `app.slice`) stay.
+    #[test]
+    fn after_an_attempt_ends_nothing_of_it_is_left() {
+        saman::entry(|b| {
+            let host = Fake(std::sync::Mutex::new(world()));
+            pass(b, &host, &A);
+            let w = host.world();
+            assert_eq!(
+                left_of(&w, &["a1", "f1", "f2", "d1", "t1"]),
+                Vec::<String>::new()
+            );
+            assert!(!w.units.iter().any(|u| u.name == "run-f2-1"));
+            // the live and the foreign
+            assert_eq!(
+                left_of(&w, &["r1"]),
+                ["slice r1", "cgroup r1", "scope r1", "container r1"]
+            );
+            assert_eq!(
+                left_of(&w, &["x1"]),
+                ["slice x1", "cgroup x1", "container x1"]
+            );
+            assert!(
+                w.containers
+                    .iter()
+                    .any(|c| c["Names"][0] == "drgnx-registry")
+            );
+            assert!(w.scopes.iter().any(|s| s.slice == "app.slice"));
+        })
+        .unwrap();
+    }
+
+    /// [D] A sweep twice is a sweep once: the second pass removes nothing.
+    #[test]
+    fn a_second_pass_changes_nothing() {
+        saman::entry(|b| {
+            let host = Fake(std::sync::Mutex::new(world()));
+            pass(b, &host, &A);
+            let once = host.world();
+            assert_eq!(
+                left_of(&once, &["a1", "f1", "f2", "d1", "t1"]),
+                Vec::<String>::new()
+            );
+            pass(b, &host, &A);
+            assert_eq!(format!("{:?}", host.world()), format!("{once:?}"));
+        })
+        .unwrap();
+    }
+
+    /// [D] A cgroup that holds a process (`rmdir` refused) is left and said; the pass goes on to the rest, and a later
+    /// pass takes it when it is empty.
+    #[test]
+    fn a_cgroup_with_a_process_is_left_and_the_rest_goes() {
+        saman::entry(|b| {
+            let mut w = world();
+            let t = tree("f1", "work");
+            w.busy.insert(t.dirs[1].clone());
+            let host = Fake(std::sync::Mutex::new(w));
+            pass(b, &host, &A);
+            let w = host.world();
+            assert!(
+                w.cgroups.iter().any(|c| c.job == "f1"),
+                "the busy one stays"
+            );
+            assert_eq!(left_of(&w, &["a1", "d1"]), Vec::<String>::new());
+            saman::lock(&host.0).busy.clear();
+            pass(b, &host, &A);
+            assert_eq!(left_of(&host.world(), &["f1"]), Vec::<String>::new());
+        })
+        .unwrap();
     }
 }

@@ -87,6 +87,25 @@ fn available_mib(total: u64) -> u64 {
     total * level.clamp(0, 100) as u64 / 100
 }
 
+/// A Mac has no units, containers or slices: the cleanup reads the attempt folders and removes nothing.
+struct NoUnits<'a>(&'a Path);
+
+impl cleanup::Host for NoUnits<'_> {
+    fn seen(&self, _b: &saman::Blocking, _owner: &cleanup::Owner) -> cleanup::Seen {
+        cleanup::Seen {
+            containers: serde_json::Value::Array(vec![]),
+            units: vec![],
+            folders: attempts::scan(self.0, &|unit: &str| attempt::active(Path::new(unit))),
+            slices: None,
+            ..cleanup::Seen::default()
+        }
+    }
+
+    fn remove(&self, _b: &saman::Blocking, _r: &cleanup::Remove) -> villa::Result<()> {
+        Ok(())
+    }
+}
+
 impl Platform for DarwinPlatform {
     fn machine(
         &self,
@@ -465,13 +484,7 @@ impl Platform for DarwinPlatform {
             let me = unsafe { libc::getpid() };
             let runs = |job: &str, n: u32| attempt::active(&attempts::dir(&root, job, n));
             memwatch::kill_all(&memwatch::strays(&memwatch::marked(me), &hub_id, runs));
-            let seen = cleanup::Seen {
-                containers: serde_json::Value::Array(vec![]),
-                units: vec![],
-                folders: attempts::scan(&root, &|unit: &str| attempt::active(Path::new(unit))),
-                slices: None,
-            };
-            cleanup::apply(b, &cleanup::plan(&owner.owner(), &seen));
+            cleanup::pass(b, &NoUnits(&root), &owner.owner());
         })
     }
 

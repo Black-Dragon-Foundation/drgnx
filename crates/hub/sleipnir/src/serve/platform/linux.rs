@@ -1,8 +1,8 @@
 //! [`LinuxPlatform`]: transient systemd user units in job slices, containers under rootless podman, cgroups and PSI.
 
-use super::super::attempts::{self, LOG};
-use super::super::cleanup;
+use super::super::attempts::LOG;
 use super::super::{Config, NET_ALLOW, Pins, SLICE_ROOT, UNIT_SLACK_S};
+use super::super::{cleanup, cleanup_host};
 use super::{LaunchReq, Platform};
 use crate::linux::cachestats;
 use crate::linux::jobexec::{HELPER_SOCK, HelperSpec, JobExec};
@@ -896,17 +896,15 @@ impl Platform for LinuxPlatform {
         root: &Path,
         owner: &cleanup::Owner,
     ) -> Box<dyn FnOnce(&saman::Blocking) + Send> {
-        let (prefix, hub_id, root) = (self.prefix.clone(), self.hub_id.clone(), root.to_path_buf());
+        let host = cleanup_host::SystemHost {
+            prefix: self.prefix.clone(),
+            hub_id: self.hub_id.clone(),
+            root: root.to_path_buf(),
+            work_dir: self.probe.slice_dir(&format!("{SLICE_ROOT}-work.slice")),
+            timing_dir: self.probe.slice_dir(&format!("{SLICE_ROOT}-timing.slice")),
+        };
         let owner = cleanup::OwnerBuf::of(owner);
-        Box::new(move |b| {
-            let seen = cleanup::Seen {
-                containers: cleanup::containers(b, &prefix, &hub_id),
-                units: cleanup::units(b, &prefix),
-                folders: attempts::scan(b, &root, &|u| unit::active(b, u)),
-                slices: cleanup::slices(b, crate::serve::SLICE_ROOT),
-            };
-            cleanup::apply(b, &cleanup::plan(&owner.owner(), &seen));
-        })
+        Box::new(move |b| cleanup::pass(b, &host, &owner.owner()))
     }
 
     fn df(&self, b: &saman::Blocking, root: &Path) -> io::Result<crate::sync::guard::Df> {

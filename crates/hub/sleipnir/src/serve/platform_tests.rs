@@ -1370,47 +1370,39 @@ fn a_failed_listing_or_no_plan_runs_the_job_whole() {
     .unwrap();
 }
 
-/// [D] The cleanup runs every ten minutes from the serve loop's tick, besides `serve`'s start and every job's end, so
-/// an orphan container never outlives ten minutes plus its sweep (the clock: the last cleanup's time, backdated).
+/// [D] The cleanup has no timer (the rule: events, not timers): only time passing, with ticks between, runs none. It
+/// runs at `serve`'s start, at the hello, at each attempt's end and at the hub's drop (those have their own tests).
 #[test]
-fn the_cleanup_runs_every_ten_minutes() {
+fn time_alone_runs_no_cleanup() {
     saman::entry(|b| {
-        // time is the test's: the loop's clock reads this one, an hour past its origin, so a reading can be backdated
         let clock = stund::Manual::default();
         clock.advance(Duration::from_secs(3600));
         let _clock = clock.on_this_thread();
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _) = serve(b, d.path());
-        s.handle(
-            b,
-            Frame::Hello {
-                version: PROTO_VERSION,
-                hub_id: "hubA".into(),
-            },
-        );
+        hello(b, &mut s);
         out.take();
         let before = saman::lock(&calls).cleanups;
-        assert!(s.tick(b) == Next::Go);
-        assert_eq!(
-            saman::lock(&calls).cleanups,
-            before,
-            "not before ten minutes"
-        );
-        // backdated from the loop's own last-cleanup reading, on the test's clock
-        let base = s.last_cleanup;
-        s.last_cleanup = base - CLEANUP_EVERY + Duration::from_secs(5);
-        assert!(s.tick(b) == Next::Go);
-        assert_eq!(saman::lock(&calls).cleanups, before, "five seconds early");
-        s.last_cleanup = base - CLEANUP_EVERY;
-        assert!(s.tick(b) == Next::Go);
-        assert_eq!(saman::lock(&calls).cleanups, before + 1);
-        assert!(s.tick(b) == Next::Go);
-        assert_eq!(
-            saman::lock(&calls).cleanups,
-            before + 1,
-            "the timer starts again"
-        );
-        assert_eq!(CLEANUP_EVERY, Duration::from_secs(600));
+        for _ in 0..3 {
+            clock.advance(Duration::from_secs(3600));
+            assert!(s.tick(b) == Next::Go);
+        }
+        assert_eq!(saman::lock(&calls).cleanups, before, "three hours passed");
+    })
+    .unwrap();
+}
+
+/// [D] The hello runs a cleanup pass after it took the running attempts on (next to the reservation sweep): a runner
+/// that crashed leaves its units and cgroups, and the next link collects them.
+#[test]
+fn the_hello_runs_a_cleanup() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _) = serve(b, d.path());
+        assert_eq!(saman::lock(&calls).cleanups, 0);
+        hello(b, &mut s);
+        out.take();
+        assert_eq!(saman::lock(&calls).cleanups, 1);
     })
     .unwrap();
 }
@@ -1872,7 +1864,7 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
             "not before ten minutes"
         );
         let base = s.disk.last_pass;
-        s.disk.last_pass = base - CLEANUP_EVERY;
+        s.disk.last_pass = base - Duration::from_secs(600);
         assert!(s.tick(b) == Next::Go);
         assert!(
             !eitri::fs::present(b, root.join("artifacts/older")),

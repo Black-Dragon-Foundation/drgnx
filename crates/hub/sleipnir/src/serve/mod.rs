@@ -26,6 +26,7 @@ pub mod attempt_phase;
 pub mod attempts;
 mod calls;
 pub mod cleanup;
+pub mod cleanup_host;
 mod config_args;
 #[cfg(test)]
 mod config_tests;
