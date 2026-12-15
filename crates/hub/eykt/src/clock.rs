@@ -285,6 +285,18 @@ pub async fn sleep(d: Duration) {
     stund::real::sleep(d).await
 }
 
+/// Wait until AT on the hub's clock. A wait whose end was worked out from an instant (a last use plus an idle time) names
+/// that instant, not the time left: a left time read before an advance and turned into a deadline after it ends one
+/// advance late, and no later advance comes to end it.
+#[inline]
+pub async fn sleep_until(at: stund::Instant) {
+    #[cfg(feature = "test-hooks")]
+    if let Some(v) = virt::current() {
+        return virt::Sleep::until(&v, at.saturating_duration_since(stund::Instant::ORIGIN)).await;
+    }
+    stund::real::sleep(at.saturating_duration_since(now())).await
+}
+
 /// F, or [`Elapsed`] once D has passed on the hub's clock.  F is kept once, on the heap: an async fn would keep its
 /// argument and then each clock's copy of it (three copies of `browser/check`'s 24 KB future overflowed the stack a
 /// request is served on).

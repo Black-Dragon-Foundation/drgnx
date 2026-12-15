@@ -175,10 +175,11 @@ fn a_task_that_never_parks_is_named_busy() {
 #[test]
 fn a_task_held_by_the_machine_is_not_named_busy_for_its_time() {
     on_virtual(async {
-        // the watchdog's word: the hub was held for 3 s (the task below runs 6 s of real time)
-        crate::stall::add_machine_held(3000);
         spawn("held", async move {
             sleep(ms(10)).await;
+            // the watchdog's word, while the advance waits for this task: the hub was held for 3 s (the task runs 6 s of
+            // real time)
+            crate::stall::add_machine_held(3000);
             let began = stund::real::instant();
             while began.elapsed() < Duration::from_secs(6) {
                 tokio::task::yield_now().await;
@@ -187,6 +188,32 @@ fn a_task_held_by_the_machine_is_not_named_busy_for_its_time() {
         let a = advance(ms(10)).await;
         assert_eq!(a.woken, 1);
         assert!(a.busy.is_empty(), "{a:?}");
+    });
+}
+
+/// A wait named by an instant ends when an advance passed that instant, wherever in the wait's making the advance came: a
+/// time left, read before the advance and turned into a deadline after it, ends one advance late and never.
+#[test]
+fn a_wait_until_an_instant_that_an_advance_passed_ends_at_once() {
+    on_virtual(async {
+        let at = now() + ms(1000);
+        advance(ms(1000)).await;
+        // the wait begins after the advance: the one that counted the time left before it would wait for 1 s more
+        let ended = stund::real::timeout(Duration::from_secs(5), sleep_until(at)).await;
+        assert!(
+            ended.is_ok(),
+            "the instant had passed: the wait ends at once"
+        );
+        // an instant ahead still waits for an advance
+        let ahead = now() + ms(500);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        spawn("ahead", async move {
+            sleep_until(ahead).await;
+            annall::done(tx.send(()), "send");
+        });
+        advance(ms(500)).await;
+        let heard = stund::real::timeout(Duration::from_secs(5), rx).await;
+        assert!(heard.is_ok(), "the waiter ended with the advance");
     });
 }
 
