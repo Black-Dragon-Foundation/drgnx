@@ -177,7 +177,7 @@ mod tests {
                 |(mine, unclaimed, same_share, distance, same_worktree, seq, takeable)| Folder {
                     mine,
                     unclaimed: unclaimed && !mine,
-                    same_share: same_share && !mine && !unclaimed,
+                    same_share: same_share && !unclaimed,
                     distance,
                     same_worktree,
                     seq,
