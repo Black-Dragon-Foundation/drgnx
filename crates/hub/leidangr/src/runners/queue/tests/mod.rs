@@ -222,7 +222,10 @@ fn ready(q: &Queue, runner: &str, free_mib: i64, slots: &[String], images: &[&st
 thread_local! {
     /// What each runner of this test says of its room: the runner's own pure core ([`forseti::resv::RoomOut`]) and the
     /// free memory it last read.
-    static ROOMS: std::cell::RefCell<std::collections::BTreeMap<String, (forseti::resv::RoomOut, i64)>> =
+    static ROOMS: std::cell::RefCell<std::collections::BTreeMap<
+        String,
+        (forseti::resv::RoomOut, i64, Vec<forseti::resv::HeldRow>),
+    >> =
         Default::default();
 }
 
@@ -245,13 +248,31 @@ fn read_room(q: &Queue, runner: &str, free_mib: i64, stopped: bool, now: u64) {
         let mut r = r.borrow_mut();
         let e = r
             .entry(runner.to_string())
-            .or_insert_with(|| (forseti::resv::RoomOut::new(1, 64), 0));
+            .or_insert_with(|| (forseti::resv::RoomOut::new(1, 64), 0, vec![]));
         e.1 = free_mib;
-        e.0.changed(free_mib, stopped, vec![])
+        let held = e.2.clone();
+        e.0.changed(free_mib, stopped, held)
     });
     if let Some(room) = room {
         send_room(q, runner, room, now);
     }
+}
+
+/// Runner RUNNER holds RESERVE_MIB for JOB from NOW (the admission): its room says so, as the runner's does.
+fn hold_room(q: &Queue, runner: &str, job: &str, reserve_mib: u64, now: u64) {
+    let free = ROOMS.with(|r| {
+        let mut r = r.borrow_mut();
+        let e = r
+            .entry(runner.to_string())
+            .or_insert_with(|| (forseti::resv::RoomOut::new(1, 64), 0, vec![]));
+        e.2.retain(|h| h.job != job);
+        e.2.push(forseti::resv::HeldRow {
+            job: job.into(),
+            reserve_mib,
+        });
+        e.1
+    });
+    read_room(q, runner, free, false, now);
 }
 
 /// Runner RUNNER's room is FREE_MIB at NOW (see [`read_room`]).
@@ -266,7 +287,7 @@ fn refuse_room(q: &Queue, runner: &str, job: &str, need_mib: u64, free_mib: i64,
         let mut r = r.borrow_mut();
         let e = r
             .entry(runner.to_string())
-            .or_insert_with(|| (forseti::resv::RoomOut::new(1, 64), 0));
+            .or_insert_with(|| (forseti::resv::RoomOut::new(1, 64), 0, vec![]));
         e.1 = free_mib;
         e.0.refused(job, need_mib, free_mib)
     });
@@ -372,6 +393,7 @@ fn admitted(q: &Queue, runner: &str, r: &JobRef, reserve_mib: u64, now: u64) {
         },
         now,
     );
+    hold_room(q, runner, &r.job, reserve_mib, now);
 }
 
 fn started(q: &Queue, runner: &str, r: &JobRef, now: u64) {

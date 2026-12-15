@@ -531,7 +531,13 @@ fn the_available_memory_and_the_set_reserve_reach_the_hub() {
                 }
             ) == Next::Go
         );
-        out.take();
+        // the read at the hello says the room
+        let hello_frames = out.take();
+        assert_eq!(
+            wire::room_free(&hello_frames),
+            Some(16_384 - 1536 - 1024),
+            "{hello_frames:?}"
+        );
         assert!(s.handle(b, Frame::Probe) == Next::Go);
         let frames = out.take();
         let Some(Frame::ProbeResult {
@@ -550,11 +556,6 @@ fn the_available_memory_and_the_set_reserve_reach_the_hub() {
             panic!("no ready: {frames:?}");
         };
         assert_eq!(*mem_available_mib, 16_384);
-        assert_eq!(
-            wire::room_free(&frames),
-            Some(16_384 - 1536 - 1024),
-            "{frames:?}"
-        );
     })
     .unwrap();
 }
@@ -594,8 +595,7 @@ fn a_light_serve_holds_heavy_jobs_and_keeps_the_users_reserve() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out) = serve_tweaked(b, d.path(), |c| c.light = true);
         hello(b, &mut s);
-        out.take();
-        assert!(s.ready(b) == Next::Go);
+        // the first read (at the hello) says the room
         let free = wire::room_free(&out.take());
         assert_eq!(
             free,
