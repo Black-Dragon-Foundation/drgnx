@@ -12,6 +12,7 @@
 use draugr::git::{GitCall, Place, command, git_program};
 use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -44,6 +45,44 @@ const LEAKS: [&str; 6] = [
     "GIT_OBJECT_DIRECTORY",
 ];
 
+/// The way to stop a call that runs ([`git`]): its one writer is [`Stop::stop`]. The call waits on it with the end of git,
+/// so a stop is an event (a byte on a pipe that the wait polls), never a flag looked at on a clock.
+pub struct Stop {
+    stopped: AtomicBool,
+    read: std::io::PipeReader,
+    write: std::io::PipeWriter,
+}
+
+impl Stop {
+    /// A way to stop, not used yet.
+    pub fn new() -> std::io::Result<Stop> {
+        let (read, write) = std::io::pipe()?;
+        Ok(Stop {
+            stopped: AtomicBool::new(false),
+            read,
+            write,
+        })
+    }
+
+    /// Stop the call that waits on this (now or when it starts).
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        // a full pipe means a stop was told already; a closed one, that nobody waits
+        annall::done(Write::write(&mut &self.write, &[1]), "stop");
+    }
+
+    /// Whether [`Stop::stop`] was called.
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+}
+
+impl AsFd for Stop {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.read.as_fd()
+    }
+}
+
 /// How a call runs.
 pub enum As {
     /// The trusted read-only git.
@@ -61,7 +100,7 @@ pub fn git(
     args: &[&str],
     stdin: Option<&[u8]>,
     deadline: Option<Duration>,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&Stop>,
 ) -> Result<Vec<u8>, GitError> {
     let program = git_program(b).map_err(|e| villa::Error::refused(e.to_string()))?;
     let mut cmd = crate::proc::Command::new(&program.path);
@@ -92,7 +131,7 @@ pub fn run(
     root: &Path,
     stdin: Option<&[u8]>,
     deadline: Option<Duration>,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&Stop>,
 ) -> Result<Vec<u8>, GitError> {
     use crate::proc::Io;
     for v in LEAKS {
@@ -135,29 +174,38 @@ pub fn run(
             .take()
             .map(|r| Box::new(r) as Box<dyn Read + Send>),
     )?;
-    // a thread of its own waits for git: real time, whatever clock the hub runs on
-    let end = deadline.map(|d| stund::real::Instant::now() + d);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) => {}
-            Err(e) => return Err(villa::Error::io(format!("git: {e}"))),
-        }
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            stop(pid);
-            annall::done(child.wait(), "run");
-            return Err(villa::Error::cancelled(STOPPED));
-        }
-        if end.is_some_and(|e| stund::real::Instant::now() >= e) {
-            stop(pid);
-            annall::done(child.wait(), "run");
-            let secs = deadline.unwrap_or_default().as_secs();
-            return Err(villa::Error::new(
-                villa::Kind::Timeout,
-                format!("git took longer than {secs} s and was stopped"),
-            ));
-        }
-        stund::real::sleep_blocking(Duration::from_millis(5));
+    // a thread of its own waits for git, on the real clock whatever clock the hub runs on: the end of git and the
+    // stop are the events; the call's deadline is the one bound
+    let ended = draugr::exit_wait::Watch::of(i32::try_from(pid).unwrap_or(0))
+        .map_err(|e| villa::Error::io(format!("git: {e}")))?;
+    let mut fds = Vec::new();
+    if let Some(w) = &ended {
+        fds.push(w.as_fd());
+    }
+    if let Some(c) = cancel {
+        fds.push(c.as_fd());
+    }
+    // timer: deadline — the call's own limit; the end of git or a stop wakes this sooner
+    let heard = draugr::exit_wait::ready(&fds, deadline)
+        .map_err(|e| villa::Error::io(format!("git: {e}")))?;
+    let gone = ended.is_none() || heard.first() == Some(&true);
+    let stopped = cancel.is_some_and(Stop::is_stopped);
+    let status = if gone {
+        child
+            .wait()
+            .map_err(|e| villa::Error::io(format!("git: {e}")))?
+    } else if stopped {
+        stop(pid);
+        annall::done(child.wait(), "run");
+        return Err(villa::Error::cancelled(STOPPED));
+    } else {
+        stop(pid);
+        annall::done(child.wait(), "run");
+        let secs = deadline.unwrap_or_default().as_secs();
+        return Err(villa::Error::new(
+            villa::Kind::Timeout,
+            format!("git took longer than {secs} s and was stopped"),
+        ));
     };
     let out = saman::join(b, out).unwrap_or_default();
     let err = saman::join(b, err).unwrap_or_default();

@@ -95,7 +95,8 @@ fn deadline_and_cancel_stop_a_hung_git() {
         .unwrap_err();
         assert!(e.message().contains("longer than"), "{e}");
         // a cancel already set: the run stops at its first look instead of running the 30 s
-        let cancel = Arc::new(AtomicBool::new(true));
+        let cancel = run::Stop::new().unwrap();
+        cancel.stop();
         let mut c = crate::proc::Command::new("/bin/sh");
         c.args(["-c", "sleep 30"]);
         assert_eq!(

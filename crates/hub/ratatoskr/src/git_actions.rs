@@ -20,14 +20,14 @@ use runstav::wire::{Error, ErrorCode};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 /// The remote commands running, by id, and the front they report to.
 #[derive(Default)]
 pub struct Remotes {
-    running: Mutex<BTreeMap<u64, Arc<AtomicBool>>>,
+    running: Mutex<BTreeMap<u64, Arc<run::Stop>>>,
     next: AtomicU64,
     front: OnceLock<Weak<Front>>,
 }
@@ -222,7 +222,7 @@ pub async fn remote(f: &Front, c: &Caller, p: Remote) -> Result<RemoteId, Error>
     let root = repo_root(p.root.as_str()).await?;
     let remotes = &f.core.git;
     let id = remotes.next.fetch_add(1, Ordering::Relaxed) + 1;
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = Arc::new(run::Stop::new().map_err(|e| failed(format!("git: {e}")))?);
     lock(&remotes.running).insert(id, cancel.clone());
     let Some(front) = remotes.front.get().cloned() else {
         return Err(invalid("root", "the hub is starting"));
@@ -285,7 +285,7 @@ fn root_string(p: &Path) -> String {
 pub fn remote_stop(f: &Front, p: RemoteId) -> Result<bool, Error> {
     Ok(match lock(&f.core.git.running).get(&p.id) {
         Some(c) => {
-            c.store(true, Ordering::Relaxed);
+            c.stop();
             true
         }
         None => false,
