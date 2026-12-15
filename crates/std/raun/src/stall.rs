@@ -47,6 +47,8 @@ impl Judge {
 /// A running check: see the module. Dropping it ends the look and fails the test when it named a holder.
 pub struct StallCheck {
     said: Arc<Mutex<Option<String>>>,
+    judge: Arc<Mutex<Judge>>,
+    held: Duration,
     /// The looking thread: asked to end at the drop and let go (it only reads atomics, ends within one [`LOOK`], and a
     /// stall it names after the drop is no stall of the test).
     thread: Option<saman::owner::ThreadEnd>,
@@ -57,18 +59,15 @@ impl StallCheck {
     pub fn start(held: Duration) -> StallCheck {
         let stopped = Arc::new(AtomicBool::new(false));
         let said = Arc::new(Mutex::new(None));
-        let (stop, say) = (stopped.clone(), said.clone());
+        let judge = Arc::new(Mutex::new(Judge::default()));
+        let (stop, say, judging) = (stopped.clone(), said.clone(), judge.clone());
         let thread = match saman::owner::ThreadEnd::start(
             "raun-stall-check",
             move || stopped.store(true, Ordering::Relaxed),
             move |_b| {
-                let mut judge = Judge::default();
                 while !stop.load(Ordering::Relaxed) {
                     stund::real::sleep_blocking(LOOK);
-                    if let Some(text) = judge.look(&saman::stall::holders(held)) {
-                        // the first stall is the one the test fails with
-                        saman::lock(&say).get_or_insert(text);
-                    }
+                    look(&judging, &say, held);
                 }
             },
         ) {
@@ -78,7 +77,36 @@ impl StallCheck {
                 None
             }
         };
-        StallCheck { said, thread }
+        StallCheck {
+            said,
+            judge,
+            held,
+            thread,
+        }
+    }
+
+    /// A check with no looking thread, for a suite that orders its looks itself: each [`StallCheck::look_now`] is one
+    /// look, so a test makes its looks against the poll it holds, and no clock decides how many fall in it.
+    pub fn manual(held: Duration) -> StallCheck {
+        StallCheck {
+            said: Arc::new(Mutex::new(None)),
+            judge: Arc::new(Mutex::new(Judge::default())),
+            held,
+            thread: None,
+        }
+    }
+
+    /// One look now, at the polls held as long as this check's limit.
+    pub fn look_now(&self) {
+        look(&self.judge, &self.said, self.held);
+    }
+}
+
+/// One look at the polls held HELD or more: the judge decides, and the first stall it names is kept.
+fn look(judge: &Mutex<Judge>, said: &Mutex<Option<String>>, held: Duration) {
+    if let Some(text) = saman::lock(judge).look(&saman::stall::holders(held)) {
+        // the first stall is the one the test fails with
+        saman::lock(said).get_or_insert(text);
     }
 }
 

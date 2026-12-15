@@ -5,6 +5,7 @@ use super::*;
 use crate::Sandbox;
 use saman::stall::Named;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 /// A task named `slow-task` whose one poll holds its thread for MS (real time).
 fn slow(ms: u64) -> Named<impl Future<Output = ()>> {
@@ -67,10 +68,36 @@ fn the_harness_names_a_held_poll_on_the_virtual_clock() {
     );
 }
 
-// a poll that holds its thread past the limit for one look only (it ends before the second) is no failure
+// a poll that holds its thread for one look only (it ends before the second) is no failure. The poll makes the one look
+// itself, so it is held at that look and at no other, whatever the time the poll takes
 #[test]
 fn one_late_look_alone_does_not_fail() {
-    let check = StallCheck::start(Duration::from_millis(100));
-    saman::block_on_current(slow(120));
-    drop(check);
+    let check = Arc::new(StallCheck::manual(Duration::ZERO));
+    let looker = check.clone();
+    let held = Named::new("slow-task".into(), async move { looker.look_now() });
+    saman::block_on_current(held);
+    // a look after the poll names no holder: the count starts again
+    check.look_now();
+    assert!(
+        saman::lock(&check.said).is_none(),
+        "one look named a holder: no stall"
+    );
+}
+
+// two looks in one held poll are a stall, and the failure names the task
+#[test]
+fn two_looks_in_one_poll_fail_the_test_and_name_the_task() {
+    let check = Arc::new(StallCheck::manual(Duration::ZERO));
+    let looker = check.clone();
+    let held = Named::new("slow-task".into(), async move {
+        looker.look_now();
+        looker.look_now();
+    });
+    saman::block_on_current(held);
+    // taken, so the drop of the check does not fail this test with it
+    let said = saman::lock(&check.said).take().unwrap_or_default();
+    assert!(
+        said.contains("slow-task"),
+        "the stall names the task: {said}"
+    );
 }
