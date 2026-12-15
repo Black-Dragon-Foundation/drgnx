@@ -1134,3 +1134,26 @@ fn conformance_bin_compiles_what_build_compiles() {
         );
     }
 }
+
+/// [D] pure (proof run ipf8: the job of `conformance-bin` got one core): an artifact that runs cargo gets the cores the
+/// machine gives, as `build` does: the pack names no `cores` range for it, or a range as wide as a build's (4 and more).
+#[test]
+fn an_artifact_that_runs_cargo_is_not_held_to_few_cores() {
+    let p = pack();
+    let mut seen = 0;
+    for a in &p.artifacts {
+        let r = p.resolve(&a.name).unwrap();
+        if !command_words(&p, &a.name).iter().any(|w| w == "cargo") {
+            continue;
+        }
+        seen += 1;
+        if let Some(forseti::Canon::List(c)) = r.get("cores") {
+            let max = match c.last() {
+                Some(forseti::Canon::Int(n)) => *n,
+                other => panic!("{}: cores {other:?}", a.name),
+            };
+            assert!(max >= 4, "{}: cores {c:?} holds a cargo build down", a.name);
+        }
+    }
+    assert!(seen > 0, "conformance-bin runs cargo");
+}

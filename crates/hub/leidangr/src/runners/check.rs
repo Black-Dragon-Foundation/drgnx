@@ -1796,6 +1796,35 @@ run = ["true"]
         .unwrap();
     }
 
+    /// [D] pure (proof run ipf8: `conformance-bin` ran a whole cargo build in a container of one core on a 24-core machine,
+    /// 22 minutes and more): the job that builds an artifact is sized as a stage's job is: the range 1 up to what the machine
+    /// gives when the pack names none, and the pack's own `cores` range when it names one.
+    #[test]
+    fn an_artifacts_build_is_sized_in_cores_as_a_stage_is() {
+        saman::entry(|b| {
+            let p = plan(b, &["unit"]);
+            let build = p[0].job.artifacts[0].build.as_ref().expect("a build spec");
+            assert_eq!(
+                (build.cores.min, build.cores.max),
+                (p[0].job.cores.min, p[0].job.cores.max),
+                "an artifact with no `cores` has the range of a stage with none"
+            );
+            assert!(build.cores.max > 1, "{:?}", build.cores);
+            let text = pack_text(D).replace(
+                "caches = [\"ccache\"]\ninputs = [\"src/**\"]",
+                "caches = [\"ccache\"]\ncores = [4, 8]\ninputs = [\"src/**\"]",
+            );
+            assert!(text.contains("cores = [4, 8]"), "the fixture changed");
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            let p = plan_with(b, &f, Role::Author, false, "stamp-a", &["unit"]).unwrap();
+            let build = p[0].job.artifacts[0].build.as_ref().expect("a build spec");
+            assert_eq!((build.cores.min, build.cores.max), (4, 8));
+        })
+        .unwrap();
+    }
+
     /// [D] (the switch proof run of 2026-12-13: the grammars' load check runs in the parse worker's sandbox, which a
     /// runner's container refuses unless the job asked for the `sandbox` feature) the repository's `hub-grammars` artifact
     /// asks for it, and no other artifact or stage of the pack does: unmasking the container is for sandbox work only
