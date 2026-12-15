@@ -1408,7 +1408,7 @@ impl Runner {
     /// The user's Restart of running job ID on TO (the move card's): one on a runner goes back to the queue pinned
     /// to TO, its attempt there cancelled; one here has no attempt to requeue, so it is stopped and its request
     /// started again, pinned to TO, as a new job. The id of the job that now runs it.
-    pub async fn restart_on(&self, id: &str, to: Machine) -> villa::Result<String> {
+    pub async fn restart_on(&self, id: &str, to: Machine, by: &str) -> villa::Result<String> {
         let i = self
             .inner
             .get()
@@ -1425,7 +1425,7 @@ impl Runner {
             return Err(villa::Error::refused(why));
         }
         if row.machine.as_deref().is_some_and(|m| m != queue::LOCAL) {
-            let outs = i.queue.restart_on(id, to, now() as u64).await?;
+            let outs = i.queue.restart_on(id, to, by, now() as u64).await?;
             let me = i.clone();
             crate::clock::blocking(move |b| me.outcomes(b, outs)).await?;
             i.pump();

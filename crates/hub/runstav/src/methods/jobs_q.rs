@@ -82,6 +82,9 @@ pub struct Allowed {
 pub struct MoveJobParams {
     pub job: Bounded<String, 128>,
     pub machine: Bounded<String, 64>,
+    /// A job that runs is stopped and queued again on MACHINE (`--restart`); without it a running job is refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restart: bool,
 }
 
 /// `jobs/move`'s answer: whether the job's place changed, and what the hub did, in words.

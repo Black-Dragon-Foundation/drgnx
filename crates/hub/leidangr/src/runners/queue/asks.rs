@@ -801,9 +801,15 @@ impl Queue {
     }
 
     /// The user's Restart of job ID, which runs on a runner, on TO.
-    pub async fn restart_on(&self, id: &str, to: Machine, now: u64) -> villa::Result<Vec<Outcome>> {
-        let id = id.to_string();
-        self.ask_owner(move |b, q, st| q.restart_on_in(b, st, &id, to, now))
+    pub async fn restart_on(
+        &self,
+        id: &str,
+        to: Machine,
+        by: &str,
+        now: u64,
+    ) -> villa::Result<Vec<Outcome>> {
+        let (id, by) = (id.to_string(), by.to_string());
+        self.ask_owner(move |b, q, st| q.restart_on_in(b, st, &id, to, &by, now))
             .await?
     }
 

@@ -969,12 +969,20 @@ pub async fn job_move(f: &Front, c: &Caller, p: MoveJobParams) -> Result<JobMove
             moved: false,
             said: format!("job {id} is on {machine} already"),
         },
-        Moved::Running(on) => JobMoved {
-            moved: false,
-            said: format!(
-                "job {id} runs on {on} and is left running: stop it, or ask for a restart on {machine}"
-            ),
-        },
+        Moved::Running(on) => {
+            if !p.restart {
+                return Err(super::controls::running_move_refusal(id, &on, machine));
+            }
+            f.core
+                .exec
+                .restart_on(id, super::queue::Machine::parse(Some(machine)), &by)
+                .await
+                .map_err(|e| invalid_at(e, "machine"))?;
+            JobMoved {
+                moved: true,
+                said: format!("job {id} is stopped on {on} and queued again on {machine}"),
+            }
+        }
     })
 }
 

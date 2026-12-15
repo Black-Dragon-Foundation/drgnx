@@ -187,6 +187,18 @@ impl SendMode {
     }
 }
 
+/// One restart of a running job on another machine (`jobs move J --machine M --restart`), as the job's record keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestartNote {
+    /// Who asked: `user`, or `agent NAME (session SID)`.
+    pub by: String,
+    /// When (seconds since the epoch).
+    pub at: u64,
+    /// The attempt it ended, and the machine it ran on.
+    pub attempt: u32,
+    pub from: String,
+}
+
 /// Where and how a job is placed, as its start asked and its project's settings say.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -201,6 +213,8 @@ pub struct Placement {
     /// did. While it is set, placement passes the soft holds of this job (the head's reservation, a probe that waits, a
     /// pressure and the battery) and the machine's admission is told so.
     pub forced_by: Option<String>,
+    /// Each `jobs move --restart` of this job: who, when, and the attempt it ended.
+    pub restarts: Vec<RestartNote>,
     pub heavy: bool,
     /// The keys it needs, by name.
     pub keys: Vec<String>,
@@ -314,6 +328,7 @@ impl Default for Placement {
             by_user: false,
             moved_by: None,
             forced_by: None,
+            restarts: Vec::new(),
             heavy: false,
             keys: vec![],
             local_only: false,

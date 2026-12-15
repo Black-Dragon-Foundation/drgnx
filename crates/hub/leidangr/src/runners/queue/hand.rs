@@ -269,11 +269,12 @@ impl Queue {
         &self,
         id: &str,
         to: Machine,
+        by: &str,
         now: u64,
     ) -> villa::Result<Vec<Outcome>> {
         self.sync_clock(now);
-        let id = id.to_string();
-        self.hand(move |b, q, st| q.restart_on_in(b, st, &id, to, now))
+        let (id, by) = (id.to_string(), by.to_string());
+        self.hand(move |b, q, st| q.restart_on_in(b, st, &id, to, &by, now))
     }
 
     pub fn runner_on_owner(&self, name: &str) -> Option<RunnerRow> {

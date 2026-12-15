@@ -362,7 +362,7 @@ pub async fn card_settled(f: &dyn Host, card: i64) {
         return;
     };
     let to_m = crate::runners::queue::Machine::parse(Some(to));
-    match f.exec().restart_on(job, to_m).await {
+    match f.exec().restart_on(job, to_m, "user").await {
         Ok(now) => tracing::info!("job {job}: restarted on {to} as job {now}"),
         Err(e) => tracing::warn!("job {job}: not restarted on {to}: {e}"),
     }

@@ -334,9 +334,7 @@ async fn placement(
         .into_iter()
         .chain(p.features.iter().cloned())
         .collect();
-    let send = setting("runners.send")
-        .and_then(|v| v.as_str().and_then(queue::SendMode::parse))
-        .unwrap_or_default();
+    let send = send::send_mode_from(None, setting("runners.send"));
     let image = setting("runners.image").and_then(|v| v.as_str().map(String::from));
     let weight = setting("runners.weight")
         .and_then(|v| v.as_f64())
@@ -385,6 +383,7 @@ async fn placement(
         by_user: c.sid.is_none() && m != Machine::Auto,
         moved_by: None,
         forced_by: None,
+        restarts: Vec::new(),
         machine: m,
         heavy: p.heavy || marked,
         keys: p.keys.clone(),
@@ -902,6 +901,8 @@ pub async fn log_unsubscribe(f: &Front, c: &Caller, p: ById) -> Result<bool, Err
     Ok(r.queue()
         .is_some_and(|q| q.feed().unsubscribe(c.conn_id, p.id.as_str())))
 }
+
+mod send;
 
 #[cfg(test)]
 mod tests;

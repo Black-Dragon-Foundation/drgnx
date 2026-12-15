@@ -1290,10 +1290,8 @@ impl Queue {
         st.refresh_routes(&id);
         if let Some(rr) = st.runners.get(name) {
             // a requeue of a job whose suite selects rows runs only the rows without a result
-            let mut spec = attempt_spec(&job.spec, q.place.suite.as_ref(), st.rows.get(&id));
-            // the progress guard's wall is the job's time box (the pack's); its CPU limit comes from its history there
-            spec.derived.cpu_s = st.cpu_limit_on(&job.spec, name, rr.r.os);
-            spec.derived.forced = q.place.forced_by.is_some();
+            let cpu_s = st.cpu_limit_on(&job.spec, name, rr.r.os);
+            let spec = offer_spec(&job.spec, &q.place, st.rows.get(&id), cpu_s);
             // and the attempt keeps that box: a time out ends the job naming it
             st.attempts.boxed(&r, spec.timeout_s);
             rr.session.send(Frame::Offer {
@@ -1320,6 +1318,21 @@ impl Queue {
             .push(Box::new(move |b, q, st| q.started_in(b, st, &started, &on)));
         self.carry(b, st, fx, None, now, out);
     }
+}
+
+/// The spec an offer carries for a job of SPEC placed as PLACE says: the attempt's spec ([`attempt_spec`], the rows of a
+/// suite that selects them), the CPU limit of the progress guard from the job's history there (CPU_S; its wall is the
+/// job's time box), and whether the job was started past its soft holds (`jobs start --force`), which the runner's
+/// admission reads.
+pub(super) fn offer_spec(
+    spec: &JobSpec,
+    place: &Placement,
+    rows: Option<&Rows>,
+    cpu_s: Option<u64>,
+) -> JobSpec {
+    let mut out = attempt_spec(spec, place.suite.as_ref(), rows);
+    out.derived.cpu_s = cpu_s;
+    out
 }
 
 /// An offer of JOB (at its effective priority EFF) to runner NAME, where it is expected to take EXPECTED_S (from a WARM
