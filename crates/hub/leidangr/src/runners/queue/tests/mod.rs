@@ -219,14 +219,12 @@ fn ready(q: &Queue, runner: &str, free_mib: i64, slots: &[String], images: &[&st
     ready_listing(q, runner, free_mib, slots, images, now, None);
 }
 
+/// What a runner of this test says of its room: its own pure core ([`forseti::resv::RoomOut`]), the free memory it last
+/// read, and what it holds.
+type RunnerRoom = (forseti::resv::RoomOut, i64, Vec<forseti::resv::HeldRow>);
+
 thread_local! {
-    /// What each runner of this test says of its room: the runner's own pure core ([`forseti::resv::RoomOut`]) and the
-    /// free memory it last read.
-    static ROOMS: std::cell::RefCell<std::collections::BTreeMap<
-        String,
-        (forseti::resv::RoomOut, i64, Vec<forseti::resv::HeldRow>),
-    >> =
-        Default::default();
+    static ROOMS: std::cell::RefCell<std::collections::BTreeMap<String, RunnerRoom>> = Default::default();
 }
 
 /// Runner RUNNER says room ROOM at NOW.
