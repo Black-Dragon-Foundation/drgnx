@@ -13,7 +13,7 @@
 //! its own, so pings go on) or a bundle; a `start` checks the attempt's slot out (`crate::sync::slot`) and runs it as a
 //! transient unit running `sleipnir job-exec`;
 //! logs are read from the attempt's log file by offset, never from a pipe; `finished` carries `result.json`. The
-//! cleanup ([`cleanup`]) runs at start and at every job end, and touches only this hub's prefixed and labelled items.
+//! cleanup ([`cleanup`]) runs at start, at the hello and at every attempt's end, and touches only this hub's prefixed and labelled items.
 //!
 //! One owner, no waits on the machine: one thread reads frames, the loop handles them, the events of `serve`'s own
 //! threads and ticks, and every call that may block runs on a blocking class and comes back as an event ([`calls`]).
@@ -79,8 +79,6 @@ use work::{Hello, Sample};
 
 /// `ready` this often.
 pub const READY_EVERY: Duration = Duration::from_secs(2);
-/// The cleanup runs at least this often (orphan containers, design §5.7).
-pub const CLEANUP_EVERY: Duration = Duration::from_secs(600);
 /// `ping` this often.
 pub const PING_EVERY: Duration = Duration::from_secs(10);
 /// The link is lost after this long without a frame.
@@ -637,8 +635,6 @@ pub struct Serve<W: Write + 'static> {
     /// An attempt whose last pass left a test frame waiting for its one-a-second spacing, and when that pass ended: it is
     /// taken again then (no event can say that a second has passed).
     retest: BTreeMap<calls::AttemptKey, stund::Deadline>,
-    /// The last cleanup (at start, at a job's end, or by the timer: [`CLEANUP_EVERY`]).
-    last_cleanup: Instant,
     /// A cleanup pass runs on its thread now; and another was asked for meanwhile (it runs when this one ends).
     cleaning: bool,
     clean_again: bool,
@@ -782,7 +778,6 @@ impl<W: Write + 'static> Serve<W> {
             dirty: BTreeSet::new(),
             unit_dirty: BTreeSet::new(),
             retest: BTreeMap::new(),
-            last_cleanup: now,
             cleaning: false,
             clean_again: false,
             events: None,
@@ -1146,6 +1141,9 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Stop;
         }
         self.sweep_projection();
+        // what a crashed runner or a lost hub left (units, scopes, cgroups): the running attempts are taken on, so none is
+        // taken for a leak; the hello is the event, no timer
+        self.cleanup(b);
         // a new link hears the whole disk
         self.disk.reported.clear();
         self.disk_report()
@@ -2280,11 +2278,6 @@ impl<W: Write + 'static> Serve<W> {
             {
                 return Next::Stop;
             }
-        }
-        // orphans (a labelled container whose job slice is gone) end within ten minutes, job ends or not
-        if self.last_cleanup.elapsed() >= CLEANUP_EVERY {
-            self.last_cleanup = Instant::now();
-            self.cleanup(b);
         }
         // the exports' next chunks; the disk's free-space check, at the interval its fill rate sets
         if self.copies_tick() == Next::Stop

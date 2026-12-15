@@ -1,4 +1,5 @@
-//! The cleanup `serve` runs when it starts, at every job end and every ten minutes. It removes only what is this hub's:
+//! The cleanup `serve` runs when it starts, at every hello, at every attempt's end and at the hub's drop (never on a
+//! timer: each leak has an event). It removes only what is this hub's:
 //! containers with both its prefix and its `drgnx.runner=<hub id>` label whose attempt has ended or whose job slice is
 //! gone, its own units that no longer run, and the job slices of its jobs whose attempts all ended (systemd keeps an
 //! empty slice up until it is stopped). Anything of another hub, another prefix or another scheduler stays,
@@ -91,10 +92,16 @@ pub trait Host {
 /// One cleanup pass of OWNER on HOST: read, plan, remove; and once more when a slice was stopped (its cgroups can go only
 /// after it is down). What can't be removed is reported on stderr and left; the next trigger tries again.
 pub fn pass(b: &saman::Blocking, host: &dyn Host, owner: &Owner) {
-    let plan = plan(owner, &host.seen(b, owner));
-    for r in &plan {
-        if let Err(e) = host.remove(b, r) {
-            annall::eline!("sleipnir serve: cleanup {r:?}: {e}");
+    for round in 0..2 {
+        let plan = plan(owner, &host.seen(b, owner));
+        for r in &plan {
+            if let Err(e) = host.remove(b, r) {
+                annall::eline!("sleipnir serve: cleanup {r:?}: {e}");
+            }
+        }
+        // a stopped slice leaves its cgroups for the next read; with no slice stopped, there is nothing more to read
+        if round == 1 || !plan.iter().any(|r| matches!(r, Remove::Slice(_))) {
+            return;
         }
     }
 }
@@ -151,7 +158,11 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
         .filter(alive)
         .map(|f| f.meta.r.job.clone())
         // a job whose slice is gone has no unit left to own its containers: they are orphans (design §5.7)
-        .filter(|job| seen.slices.as_ref().is_none_or(|s| s.contains(job)))
+        .filter(|job| {
+            seen.slices
+                .as_ref()
+                .is_none_or(|s| s.contains(job) || seen.timing.contains(job))
+        })
         .collect();
     let left = crate::linux::sweep::leftovers(
         &seen.containers,
@@ -175,35 +186,76 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
             out.push(Remove::Unit(u.name.clone()));
         }
     }
-    // a job slice that is up for a job of ours whose attempts all ended (serve frame loop design, 7a): systemd keeps an
-    // empty slice up until it is stopped; a job any hub's attempt still runs keeps its slice
-    let mut ended: Vec<&str> = seen
-        .slices
-        .iter()
-        .flatten()
-        .map(String::as_str)
-        .filter(|job| {
-            let of_job = |f: &&Found| f.meta.r.job == *job;
-            // a slice that holds an active unit of its job is never stopped, whatever the folders say
-            let unit_prefix = format!("{pfx}{job}-");
-            let unit_up = seen
-                .units
-                .iter()
-                .any(|u| u.active && u.name.starts_with(&unit_prefix));
-            seen.folders.iter().filter(of_job).any(|f| ours(&f))
-                && !seen.folders.iter().filter(of_job).any(|f| alive(&f))
-                && !unit_up
-        })
-        .collect();
-    ended.sort_unstable();
-    for job in ended {
-        out.push(Remove::Slice(format!(
-            "{}-work-{job}.slice",
-            crate::serve::SLICE_ROOT
-        )));
+    // a unit of the job's name that runs keeps its slice and its cgroups, whatever the folders say
+    let unit_up = |job: &str| {
+        let unit_prefix = format!("{pfx}{job}-");
+        seen.units
+            .iter()
+            .any(|u| u.active && u.name.starts_with(&unit_prefix))
+    };
+    // an attempt of any hub that is not ended holds its job's slice, cgroups and scopes
+    let job_alive = |job: &str| {
+        seen.folders
+            .iter()
+            .any(|f| f.meta.r.job == job && alive(&f))
+    };
+    // a failed conmon scope (podman's; systemd keeps it until reset) of a container that is gone, under a job slice of
+    // ours whose job no attempt holds: reset, so that the dead slice unloads
+    for s in &seen.scopes {
+        if s.container_gone && slice_job(&s.slice).is_some_and(|job| !job_alive(job)) {
+            out.push(Remove::Scope(s.name.clone()));
+        }
+    }
+    // a job slice (work or timing) that is up for a job of ours whose attempts all ended (serve frame loop design, 7a):
+    // systemd keeps an empty slice up until it is stopped; a job any hub's attempt still runs keeps its slice
+    let work: Vec<&String> = seen.slices.iter().flatten().collect();
+    let timing: Vec<&String> = seen.timing.iter().collect();
+    for (kind, ids) in [("work", work), ("timing", timing)] {
+        let mut ended: Vec<&str> = ids
+            .into_iter()
+            .map(String::as_str)
+            .filter(|job| {
+                seen.folders
+                    .iter()
+                    .any(|f| f.meta.r.job == *job && ours(&f))
+                    && !job_alive(job)
+                    && !unit_up(job)
+            })
+            .collect();
+        ended.sort_unstable();
+        for job in ended {
+            out.push(Remove::Slice(format!(
+                "{}-{kind}-{job}.slice",
+                crate::serve::SLICE_ROOT
+            )));
+        }
+    }
+    // the cgroup folders under the slice of a job whose slice is down and that no attempt holds: podman made them and
+    // systemd does not remove them (`rmdir` fails on one in use). Not decided while the slices could not be listed.
+    if let Some(up) = &seen.slices {
+        for t in &seen.cgroups {
+            if !up.contains(&t.job)
+                && !seen.timing.contains(&t.job)
+                && !job_alive(&t.job)
+                && !unit_up(&t.job)
+            {
+                out.extend(t.dirs.iter().cloned().map(Remove::Cgroup));
+            }
+        }
     }
     // job folders and bundles are the disk engine's (runner disk spec §12): items in the register, removed by value
     out
+}
+
+/// The job id in the name of a job slice of ours (`<root>-work-<id>.slice` or `<root>-timing-<id>.slice`).
+fn slice_job(slice: &str) -> Option<&str> {
+    let rest = slice
+        .strip_prefix(crate::serve::SLICE_ROOT)?
+        .strip_prefix('-')?;
+    let id = rest
+        .strip_prefix("work-")
+        .or_else(|| rest.strip_prefix("timing-"))?;
+    id.strip_suffix(".slice")
 }
 
 /// The containers podman lists with our prefix and HUB's label, whatever their state, as `podman ps -a --format json`.
