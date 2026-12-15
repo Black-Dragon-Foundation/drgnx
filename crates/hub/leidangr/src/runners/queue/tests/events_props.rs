@@ -94,6 +94,8 @@ impl Side {
             stopped: false,
             held: vec![],
             waits: vec![],
+            disk: None,
+            disk_waits: vec![],
         };
         send_room(&self.q, "r1", room, now);
     }

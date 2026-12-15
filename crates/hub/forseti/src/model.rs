@@ -529,7 +529,7 @@ pub struct MachineState {
     pub disk_free_gb: u64,
     pub disk_total_gb: u64,
     /// The running jobs' declared disk need they have not yet written, GB: admission counts it as taken
-    /// ([`crate::disk::disk_fits`]).
+    /// ([`crate::disk::hold::disk_hold`]).
     #[serde(default)]
     pub disk_unused_gib: u64,
     /// What the work disk's adapter reads that admission acts on (Task 28).
@@ -618,17 +618,19 @@ pub enum WaitReason {
     SpillIn {
         minutes: u32,
     },
-    /// The disk is below its floor. A pass that frees space says which step it runs and how many bytes it frees (step 0:
-    /// no pass runs now).
-    DiskLow {
-        #[serde(default)]
-        step: u8,
-        #[serde(default)]
-        freeing: u64,
-        /// The runner's quota cannot be met by anything that may go: the biggest item that stays (an item id) and its
-        /// size in bytes and what holds it; the pass removes nothing for the quota (none: met, or the runner has no quota).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        quota_holder: Option<crate::disk::plan::Holder>,
+    /// The disk has no more than its stop floor free: nothing starts on it until free space rises (a pass that frees
+    /// space is no reason to hold a job above the floor).
+    DiskFloorStop {
+        free_mib: u64,
+        stop_mib: u64,
+    },
+    /// The job's disk need, with the need of the jobs admitted before it that have not written yet (`reserved_mib`),
+    /// does not fit above the stop floor.
+    DiskNeed {
+        free_mib: u64,
+        need_mib: u64,
+        reserved_mib: u64,
+        stop_mib: u64,
     },
     OnBattery,
     Pressure {

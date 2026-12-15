@@ -11,9 +11,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use stig::Xdg;
 use stofn::proc::{Command, Io};
@@ -298,11 +297,8 @@ pub fn stop_detached(b: &saman::Blocking, root: &Root) {
             continue;
         }
         unsafe { libc::kill(pid as i32, libc::SIGTERM) };
-        // timer: deadline — each leftover hub gets 3 s to end after SIGTERM, then SIGKILL; its end sends no notice here
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while unsafe { libc::kill(pid as i32, 0) } == 0 && Instant::now() < deadline {
-            stund::sleep_blocking(Duration::from_millis(25));
-        }
+        // each leftover hub gets 3 s to end after SIGTERM, then SIGKILL: its end is the event (its pidfd)
+        crate::wait::ends(pid, Some(Duration::from_secs(3)));
         if unsafe { libc::kill(pid as i32, 0) } == 0 {
             unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         }
@@ -531,10 +527,8 @@ impl Hub {
             return;
         }
         unsafe { libc::kill(self.pid as i32, libc::SIGTERM) };
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while self.exited().is_none() && Instant::now() < deadline {
-            stund::sleep_blocking(Duration::from_millis(25));
-        }
+        // its end is the event (its pidfd), for at most three seconds
+        crate::wait::ends(self.pid, Some(Duration::from_secs(3)));
         if self.exited().is_none() {
             // the hub may have exited just now
             annall::done(self.child.kill(), "end the hub");
@@ -550,6 +544,7 @@ fn read_settled(b: &saman::Blocking, path: &Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut text = eitri::fs::read_to_string(b, path).unwrap_or_default();
     while Instant::now() < deadline {
+        // timer: deadline — the quiet period that shows the log is complete (its writer thread has no notice for it)
         stund::sleep_blocking(Duration::from_millis(200));
         let again = eitri::fs::read_to_string(b, path).unwrap_or_default();
         let same = again.len() == text.len();
@@ -737,7 +732,7 @@ pub struct Conn {
     rx: Receiver<Msg>,
     /// While set (the `pause` step), the reader stops reading the socket: a client that stopped reading.  A step
     /// that reads clears it.
-    pause: Arc<AtomicBool>,
+    pause: Arc<Pause>,
     /// Lines read but not yet consumed by an `expect` (earlier non-matching lines stay here).
     buf: VecDeque<String>,
     eof: bool,
@@ -749,16 +744,43 @@ pub struct Conn {
     pub next_id: u64,
 }
 
-fn spawn_reader(r: impl Read + Send + 'static, pause: Arc<AtomicBool>) -> Receiver<Msg> {
+/// A flag that a reader thread waits on while it is held: the reader goes on the moment it is lifted (a condition
+/// variable, no look on a clock).
+#[derive(Default)]
+struct Pause {
+    held: Mutex<bool>,
+    lifted: Condvar,
+}
+
+impl Pause {
+    fn hold(&self) {
+        *saman::lock(&self.held) = true;
+    }
+
+    fn lift(&self) {
+        *saman::lock(&self.held) = false;
+        self.lifted.notify_all();
+    }
+
+    /// Return when the flag is not held (at once when it is not).
+    fn pass(&self) {
+        let held = saman::lock(&self.held);
+        drop(
+            self.lifted
+                .wait_while(held, |h| *h)
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+    }
+}
+
+fn spawn_reader(r: impl Read + Send + 'static, pause: Arc<Pause>) -> Receiver<Msg> {
     let (tx, rx) = channel();
     // detached: it ends at the connection's end
     saman::spawn_thread("domr-reader", move |_b| {
         let mut r = BufReader::new(r);
         let mut raw = Vec::new();
         loop {
-            while pause.load(Ordering::SeqCst) {
-                stund::sleep_blocking(Duration::from_millis(20));
-            }
+            pause.pass();
             raw.clear();
             match r.read_until(b'\n', &mut raw) {
                 Ok(0) | Err(_) => break,
@@ -788,19 +810,24 @@ fn as_json(line: &str) -> Value {
 impl Conn {
     /// Stop reading the socket (what arrives stays in the socket's buffer) until a step reads again.
     pub fn pause(&self) {
-        self.pause.store(true, Ordering::SeqCst);
+        self.pause.hold();
     }
 
     /// Connect to a Unix socket, retrying for up to `retry` (agent sockets appear a moment after the hub).
     pub(crate) fn open(b: &saman::Blocking, path: &Path, retry: Duration) -> Result<Conn, String> {
-        let deadline = Instant::now() + retry;
+        let begun = Instant::now();
         let stream = loop {
+            // the folder's word ends each wait: its watch is made before the try, so a bind in between is never missed
+            let folder = crate::exec::watch_near(b, path)?;
             match eitri::socket::connect_unix(b, path) {
                 Ok(s) => break s,
-                Err(e) if Instant::now() > deadline => {
-                    return Err(format!("cannot connect to {}: {e}", path.display()));
+                Err(e) => {
+                    let left = retry.saturating_sub(begun.elapsed());
+                    if left.is_zero() {
+                        return Err(format!("cannot connect to {}: {e}", path.display()));
+                    }
+                    folder.word(b, Some(left));
                 }
-                Err(_) => stund::sleep_blocking(Duration::from_millis(50)),
             }
         };
         Self::from_stream(stream)
@@ -814,7 +841,7 @@ impl Conn {
         );
         let reader = stream.try_clone().map_err(|e| e.to_string())?;
         let socket = stream.try_clone().map_err(|e| e.to_string())?;
-        let pause = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(Pause::default());
         Ok(Conn {
             writer: Box::new(stream),
             socket: Some(socket),
@@ -870,8 +897,8 @@ impl Conn {
         Ok(Conn {
             writer: Box::new(writer),
             socket: None,
-            rx: spawn_reader(reader, Arc::new(AtomicBool::new(false))),
-            pause: Arc::new(AtomicBool::new(false)),
+            rx: spawn_reader(reader, Arc::new(Pause::default())),
+            pause: Arc::new(Pause::default()),
             buf: VecDeque::new(),
             eof: false,
             helper: Some(child),
@@ -888,8 +915,8 @@ impl Conn {
         Ok(Conn {
             writer: Box::new(writer),
             socket: None,
-            rx: spawn_reader(reader, Arc::new(AtomicBool::new(false))),
-            pause: Arc::new(AtomicBool::new(false)),
+            rx: spawn_reader(reader, Arc::new(Pause::default())),
+            pause: Arc::new(Pause::default()),
             buf: VecDeque::new(),
             eof: false,
             helper: Some(child),
@@ -925,7 +952,8 @@ impl Conn {
                     deadline.ended(within).replace("within", "after")
                 ));
             }
-            stund::sleep_blocking(Duration::from_millis(20));
+            // the child's end is the event (its pidfd); the slice only asks the window's budget again
+            crate::wait::ends(child.id(), Some(SLICE));
         }
     }
 
@@ -991,7 +1019,7 @@ impl Conn {
         if self.eof {
             return Ok(None);
         }
-        self.pause.store(false, Ordering::SeqCst);
+        self.pause.lift();
         match saman::recv_timeout(b, &self.rx, wait)? {
             Msg::Line(l) => Ok(Some(l)),
             Msg::Eof => {

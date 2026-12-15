@@ -16,6 +16,7 @@ annall.workspace = true
 draugr.workspace = true  # the lock's pid and start time
 eitri.workspace = true   # the lock file
 libc.workspace = true
+notify.workspace = true  # `folder`: the OS says when a file the command waits on comes
 eykt = { path = "../eykt", version = "0.1.0" }  # the clock (`eykt::clock`)
 runstav = { path = "../runstav", version = "0.1.0" }
 stofn = { path = "../stofn", version = "0.1.0" }  # `peer`: the process that listens on a socket; `proc`, `exe`

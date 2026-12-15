@@ -35,6 +35,11 @@ let status = child.wait_deadline(Duration::from_secs(30)).await?;
   inherit it. A test that makes a worker crash on purpose calls it first: where `core_pattern` is a pipe, the dump of a
   process with a model in memory takes seconds, and the pipe ignores a limit of 0. Never for the hub.
 
+- `draugr::exit::ends` and `ready` are the end of a process as an event for a thread that blocks (the twins of the async `ended`) (a pidfd on Linux, a `kqueue` on
+  macOS): `ends(pid, within)` and `ready(fds, within)`. A wait on a process never looks at it on an interval; `within`
+  is the caller's own bound, one wait. `stofn::proc::wait_within` waits so for a child of `stofn::proc::Command::spawn`.
+  `StderrTail::ended` is the child's stderr tail once its reader has ended (the reader tells it, no look on a clock).
+
 **Enforced by:** clippy's `disallowed-methods` on `std::process::Command::new` and `tokio::process::Command::new`.
 Owner: `draugr`, over `hlaup` (the fork lock and exec; its own tests start raw children to prove ETXTBSY), declared as `co_owners` in `standards.toml`. `draugr` lives in `crates/hub/draugr` until it moves into `crates/std`. Conformance:
 `crates/hub/draugr/tests/conformance.rs`.

@@ -399,7 +399,7 @@ fn setup_refusal(message: String) -> Refusal {
 /// For a run that asked for the browser, [`read_status_for`] with `browser` set.
 pub fn read_status(
     fd: OwnedFd,
-    stderr_tail: &dyn Fn() -> String,
+    stderr_tail: &dyn Fn(Duration) -> String,
     deadline: Duration,
 ) -> Result<LayersReport, Refusal> {
     read_status_for(fd, stderr_tail, deadline, false)
@@ -409,7 +409,7 @@ pub fn read_status(
 /// `"browser": true` is refused too.
 pub fn read_status_for(
     fd: OwnedFd,
-    stderr_tail: &dyn Fn() -> String,
+    stderr_tail: &dyn Fn(Duration) -> String,
     deadline: Duration,
     browser: bool,
 ) -> Result<LayersReport, Refusal> {
@@ -468,21 +468,19 @@ pub fn read_status_for(
     }
 }
 
-/// The first non-empty line of the child's stderr. The caller's reader may lag the status pipe's EOF, so an empty
-/// tail is asked for again for up to 200 ms.
-fn first_stderr_line(stderr_tail: &dyn Fn() -> String) -> String {
-    let start = stund::real::instant();
-    loop {
-        let tail = stderr_tail();
-        if let Some(line) = tail.lines().map(str::trim).find(|l| !l.is_empty()) {
-            return line.to_owned();
-        }
-        if start.elapsed() >= Duration::from_millis(200) {
-            return "the helper sent no status".into();
-        }
-        stund::real::sleep_blocking(Duration::from_millis(20));
+/// The first non-empty line of the child's stderr. The caller's reader may lag the status pipe's EOF, so the tail is
+/// asked for once the reader has ended (the reader says so: no look on a clock), for up to [`STDERR_END_WAIT`].
+fn first_stderr_line(stderr_tail: &dyn Fn(Duration) -> String) -> String {
+    let tail = stderr_tail(STDERR_END_WAIT);
+    match tail.lines().map(str::trim).find(|l| !l.is_empty()) {
+        Some(line) => line.to_owned(),
+        None => "the helper sent no status".into(),
     }
 }
+
+/// How long the status read waits for the stderr reader to end after the status pipe's end of file: the bound of one
+/// wait (the end of the reader wakes it sooner).
+const STDERR_END_WAIT: Duration = Duration::from_millis(200);
 
 /// One status line, without its newline; with `browser`, it must report the browser host.
 fn parse_status(line: &[u8], browser: bool) -> Result<LayersReport, Refusal> {
@@ -1667,7 +1665,7 @@ mod tests {
             let (mut child, rd, tail) = spawn_with_status(
                 "echo 'bwrap: setting up uid map: Permission denied' >&2; echo more >&2; exit 1",
             );
-            let r = read_status(rd, &|| tail.get(), Duration::from_secs(5)).unwrap_err();
+            let r = read_status(rd, &|_| tail.get(), Duration::from_secs(5)).unwrap_err();
             assert_eq!(r.rule, Rule::Setup);
             assert_eq!(
                 r.message,
@@ -1675,7 +1673,7 @@ mod tests {
             );
             child.wait();
             let (mut child, rd, _) = spawn_with_status("exit 1");
-            let r = read_status(rd, &String::new, Duration::from_secs(5)).unwrap_err();
+            let r = read_status(rd, &|_| String::new(), Duration::from_secs(5)).unwrap_err();
             assert_eq!(r.message, "sandbox setup failed: the helper sent no status");
             child.wait();
         }
@@ -1684,7 +1682,7 @@ mod tests {
         #[test]
         fn a_helper_that_hangs_is_refused_at_the_deadline() {
             let (mut child, rd, _) = spawn_with_status("exec sleep 60");
-            let r = read_status(rd, &String::new, Duration::from_secs(1)).unwrap_err();
+            let r = read_status(rd, &|_| String::new(), Duration::from_secs(1)).unwrap_err();
             assert_eq!(r.rule, Rule::Setup);
             assert_eq!(r.message, "sandbox setup timed out");
             child.kill();
@@ -1696,7 +1694,7 @@ mod tests {
         fn the_hung_helper_is_refused_at_the_deadline_not_before_or_long_after() {
             let (mut child, rd, _) = spawn_with_status("exec sleep 60");
             let start = stund::real::instant();
-            read_status(rd, &String::new, Duration::from_secs(1)).unwrap_err();
+            read_status(rd, &|_| String::new(), Duration::from_secs(1)).unwrap_err();
             let took = start.elapsed();
             assert!(
                 took >= Duration::from_secs(1) && took < Duration::from_secs(3),
@@ -1714,7 +1712,7 @@ mod tests {
                 format!("printf '%s' '{a}' >&4; sleep 0.2; printf '%s' '{b}' >&4; exec sleep 5");
             let (mut child, rd, _) = spawn_with_status(&script);
             assert_eq!(
-                read_status(rd, &String::new, Duration::from_secs(3)),
+                read_status(rd, &|_| String::new(), Duration::from_secs(3)),
                 Ok(report())
             );
             child.kill();

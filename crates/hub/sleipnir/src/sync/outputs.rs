@@ -618,6 +618,9 @@ impl Pool {
                     created: now,
                     name: Some(k.output.clone()),
                     budget_bytes: Some(self.cap),
+                    shared: 0,
+                    family: None,
+                    sizing: Default::default(),
                     trust: k.trust,
                 },
                 rel,
@@ -1282,6 +1285,9 @@ pub fn register_legacy_targets(
                 created: now,
                 name: None,
                 budget_bytes: None,
+                shared: 0,
+                family: None,
+                sizing: Default::default(),
                 trust: JobTrust::Private,
             },
             &Path::new("slots-target").join(name),
@@ -2428,7 +2434,8 @@ mod tests {
             let now = epoch_s();
             let t = TrimDecl::default();
             let (_, _, path) = aged_folder(b, &mut p, &t, now);
-            let reg = Register::open(b, root.path()).unwrap();
+            let mut reg = Register::open(b, root.path()).unwrap();
+            reg.measure(b, std::time::Duration::from_secs(60));
             let item = reg
                 .items()
                 .into_iter()

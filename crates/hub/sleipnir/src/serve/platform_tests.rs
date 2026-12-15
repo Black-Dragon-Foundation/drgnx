@@ -203,6 +203,7 @@ fn a_ready_says_when_its_values_were_read() {
 }
 
 mod backlog;
+mod disk_pass;
 mod net_watch;
 mod psi;
 mod wire;
@@ -1813,6 +1814,9 @@ fn put(b: &saman::Blocking, d: &Path, rel: &str, kind: ItemKind, last_used: u64)
         created: last_used,
         name: None,
         budget_bytes: None,
+        shared: 0,
+        family: None,
+        sizing: Default::default(),
         trust: forseti::JobTrust::Private,
     };
     Register::open(b, &root)
@@ -1831,8 +1835,9 @@ fn hello(b: &saman::Blocking, s: &mut Serve<Out>) {
     );
 }
 
-/// [D] §4.8: below the evict floor the guard runs before an admission (the old artifact goes, then the job is
-/// admitted), and from the loop's tick every ten minutes; the admitted job's folder is in use and stays.
+/// [D] §4.8, batch 4: below the stop floor an offer is refused with the numbers (a pass holds no job) and that event
+/// starts the pass (the old artifact goes); the next offer, with the space back, is admitted. The loop has no tick of its
+/// own for the disk: the check's timer runs only while an offer waits for disk; the admitted job's folder is in use and stays.
 #[test]
 fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
     saman::entry(|b| {
@@ -1846,12 +1851,22 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
         let root = d.path().join("root");
         put(b, d.path(), "artifacts/old", ItemKind::Artifact, 0);
         // below the stop floor (20 GB of 1 TB): step 1 takes items whatever drgnx's reserve (step 3 keeps it)
-        saman::lock(&calls).disk_free = [10 * GB].into();
+        saman::lock(&calls).disk_free = [10 * GB, 10 * GB, 10 * GB, 10 * GB, 90 * GB].into();
         offer(b, &mut s);
         let frames = out.take();
         assert!(
+            frames.iter().any(|f| matches!(
+                f,
+                Frame::Refuse {
+                    reason: Some(forseti::WaitReason::DiskFloorStop { .. }),
+                    ..
+                }
+            )),
+            "the offer is refused for the floor, with its numbers: {frames:?}"
+        );
+        assert!(
             !eitri::fs::present(b, root.join("artifacts/old")),
-            "the pass ran first"
+            "the event's pass ran"
         );
         assert!(
             frames
@@ -1860,6 +1875,8 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
             if done.iter().any(|e| e.id == "artifacts/old" && e.refused.is_none()))),
             "{frames:?}"
         );
+        offer(b, &mut s);
+        let frames = out.take();
         assert!(
             matches!(frames.last(), Some(Frame::Admit { .. })),
             "{frames:?}"
@@ -1872,7 +1889,9 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
             "not before ten minutes"
         );
         let base = s.disk.last_pass;
+        saman::lock(&calls).disk_free = [10 * GB, 10 * GB, 10 * GB, 10 * GB, 90 * GB].into();
         s.disk.last_pass = base - CLEANUP_EVERY;
+        s.room.refused_disk("w1", 0, Default::default()); // a job waits for disk: only then has the check a timer
         assert!(s.tick(b) == Next::Go);
         assert!(
             !eitri::fs::present(b, root.join("artifacts/older")),
@@ -1913,7 +1932,7 @@ fn without_the_hub_the_guard_keeps_the_last_pins_and_meets_the_floor() {
         assert!(b.disk.pins.learned_at.is_some());
         // the plan's reading, the first eviction's, then the stop floor (20 GB of 1 TB) is met
         saman::lock(&calls).disk_free = [10 * GB, 10 * GB, 90 * GB].into();
-        assert!(b.guard_pass(None) == Next::Go);
+        assert!(b.guard_pass_now() == Next::Go);
         let root = d.path().join("root");
         assert!(!eitri::fs::present(b2, root.join("artifacts/a")));
         assert!(
@@ -1972,7 +1991,7 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
             }
         }
         // plenty of free space: only `keep` (step 6, an idle pass) may take a folder
-        s.guard_pass(None);
+        s.guard_pass_now();
         assert!(
             eitri::fs::present(b, root.join("jobs/u1.1")),
             "not collected: held"
@@ -2049,7 +2068,7 @@ fn a_pass_keeps_the_image_of_a_pinned_image_artifact() {
                 },
             },
         );
-        assert!(s.guard_pass(None) == Next::Go);
+        assert!(s.guard_pass_now() == Next::Go);
         let named: Vec<String> = out
             .take()
             .into_iter()
@@ -2083,7 +2102,8 @@ fn an_active_image_artifacts_image_is_live() {
         let (mut s, _out, _calls, _) = serve(b, d.path());
         hello(b, &mut s);
         let (art, image) = image_artifact(b, d.path());
-        let live = |s: &Serve<Out>| disk::live_ids(b, &s.cfg.root, &s.disk.pins, s.live_held());
+        let live =
+            |s: &Serve<Out>| super::disk::live_ids(b, &s.cfg.root, &s.disk.pins, s.live_held());
         assert!(!live(&s).contains(&image));
         s.handle(
             b,
@@ -2100,9 +2120,9 @@ fn an_active_image_artifacts_image_is_live() {
 }
 
 /// [D] The `disk` frame at hello carries the disk (free, total, the quota, btrfs's unallocated), the use per kind and
-/// every item; the next carries only what changed or went.
+/// every item; the next is the whole set again (the hub replaces its list; the runner keeps no list of what it sent).
 #[test]
-fn the_disk_report_carries_classes_and_changed_items() {
+fn the_disk_report_carries_classes_and_the_whole_item_set() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _) = serve(b, d.path());
@@ -2133,11 +2153,10 @@ fn the_disk_report_carries_classes_and_changed_items() {
             kinds,
             [(ItemKind::Output, 1, GB), (ItemKind::Artifact, 1, GB)]
         );
-        let mut ids: Vec<&str> = r.changed.iter().map(|i| i.id.as_str()).collect();
+        let mut ids: Vec<&str> = r.items.iter().map(|i| i.id.as_str()).collect();
         ids.sort();
         assert_eq!(ids, ["artifacts/x", "outputs/y"]);
-        assert!(r.gone.is_empty());
-        // one gone, one new: the next report names those only
+        // one gone, one new: the next report is the whole set again
         let root = d.path().join("root");
         Register::open(b, &root)
             .unwrap()
@@ -2146,9 +2165,9 @@ fn the_disk_report_carries_classes_and_changed_items() {
         put(b, d.path(), "artifacts/z", ItemKind::Artifact, 0);
         assert!(s.disk_report() == Next::Go);
         let r = report(out.take());
-        let ids: Vec<&str> = r.changed.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, ["artifacts/z"]);
-        assert_eq!(r.gone, ["artifacts/x"]);
+        let mut ids: Vec<&str> = r.items.iter().map(|i| i.id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, ["artifacts/z", "outputs/y"]);
     })
     .unwrap();
 }
@@ -2608,7 +2627,7 @@ fn a_guard_pass_removes_a_legacy_slot_target() {
             "built".as_bytes(),
         )
         .unwrap();
-        s.guard_pass(None);
+        s.guard_pass_now();
         assert!(!eitri::fs::present(b, root.join("slots-target/abc-0")));
     })
     .unwrap();
@@ -2700,72 +2719,6 @@ fn the_disk_report_carries_the_filesystems_and_the_storage_kind() {
             ("/srv", "xfs")
         );
         assert!(r.ephemeral && r.hosted);
-    })
-    .unwrap();
-}
-
-/// [D] btrfs with under 16 GiB unallocated runs a pass as if the disk were below the floor, though `df` reads plenty:
-/// build output idle over two hours goes; with 40 GiB unallocated it stays.
-#[test]
-fn a_btrfs_under_16_gib_runs_a_pass_as_if_below_the_floor() {
-    saman::entry(|b| {
-        let clock = stund::Manual::default();
-        clock.advance(Duration::from_secs(10 * 3600));
-        let _clock = clock.on_this_thread();
-        let btrfs = |gib: u64| forseti::disk::FsReading {
-            mount: "/".into(),
-            fstype: "btrfs".into(),
-            free: 500 * GB,
-            total: 1000 * GB,
-            adapter: true,
-            btrfs: Some(forseti::disk::Btrfs {
-                unallocated: gib << 30,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, _, calls, _) = serve(b, d.path());
-        let root = d.path().join("root");
-        let idle = crate::sync::register::epoch_s() - 3 * 3600;
-        put(b, d.path(), "outputs/idle3h", ItemKind::Output, idle);
-        saman::lock(&calls).fs = vec![btrfs(40)];
-        s.guard_pass(None);
-        assert!(
-            eitri::fs::present(b, root.join("outputs/idle3h")),
-            "plenty unallocated: nothing goes"
-        );
-        saman::lock(&calls).fs = vec![btrfs(10)];
-        s.guard_pass(None);
-        assert!(
-            !eitri::fs::present(b, root.join("outputs/idle3h")),
-            "under 16 GiB: the idle build output goes"
-        );
-    })
-    .unwrap();
-}
-
-/// [D] An eviction's frame carries what the filesystem gave back: the `df` delta around the removal.
-#[test]
-fn a_guard_pass_reports_what_the_filesystem_gave_back() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, out, calls, _) = serve(b, d.path());
-        hello(b, &mut s);
-        out.take();
-        put(b, d.path(), "artifacts/old", ItemKind::Artifact, 0);
-        // the pass's own read, then around the removal: 10 GB free before, 14 GB after
-        saman::lock(&calls).disk_free = [10 * GB, 10 * GB, 14 * GB].into();
-        s.guard_pass(None);
-        let frames = out.take();
-        let freed = frames.iter().find_map(|f| match f {
-            Frame::Evicted { done, .. } => done
-                .iter()
-                .find(|e| e.id == "artifacts/old")
-                .map(|e| e.freed),
-            _ => None,
-        });
-        assert_eq!(freed, Some(Some(4 * GB)), "{frames:?}");
     })
     .unwrap();
 }

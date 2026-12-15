@@ -149,8 +149,27 @@ pub struct Child {
     inner: tokio::process::Child,
     pid: i32,
     tail: Arc<Mutex<Vec<u8>>>,
+    end: Arc<End>,
     reader: Option<saman::Task<()>>,
     exited: bool,
+}
+
+/// Whether the child's stderr has ended. Its one writer is the reader task (its [`EndsOnDrop`] guard), so an aborted
+/// reader ends it too; the readers of the tail wait on it, never on a clock.
+#[derive(Debug, Default)]
+struct End {
+    over: Mutex<bool>,
+    changed: std::sync::Condvar,
+}
+
+/// Marks the stderr as ended when the reader task ends, however it ends.
+struct EndsOnDrop(Arc<End>);
+
+impl Drop for EndsOnDrop {
+    fn drop(&mut self) {
+        *saman::lock(&self.0.over) = true;
+        self.0.changed.notify_all();
+    }
 }
 
 /// Start `spec`'s program in a process group of its own (a session of its own with `new_session`), with exactly
@@ -388,9 +407,12 @@ fn start_with(spec: Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> i
     } else {
         TAIL_BYTES
     };
+    let end = Arc::new(End::default());
     let reader = inner.stderr.take().map(|mut stderr| {
         let tail = Arc::clone(&tail);
+        let ends = EndsOnDrop(Arc::clone(&end));
         saman::spawn("draugr-stderr-tail", async move {
+            let _ends = ends;
             let mut buf = [0u8; 4096];
             while let Ok(n @ 1..) = stderr.read(&mut buf).await {
                 let mut t = saman::lock(&tail);
@@ -400,11 +422,16 @@ fn start_with(spec: Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> i
             }
         })
     });
+    // a child with no stderr pipe has nothing to wait for
+    if reader.is_none() {
+        drop(EndsOnDrop(Arc::clone(&end)));
+    }
     // its caller registers it as a live group (`registered`, or the spawner thread)
     Ok(Child {
         inner,
         pid,
         tail,
+        end,
         reader,
         exited: false,
     })
@@ -750,13 +777,13 @@ impl Child {
 
     /// The same tail as a handle that outlives a move of the child (into a task that waits for it).
     pub fn stderr(&self) -> StderrTail {
-        StderrTail(self.tail.clone())
+        StderrTail(self.tail.clone(), self.end.clone())
     }
 }
 
 /// A child's stderr tail, readable from anywhere while the child runs and after ([`Child::stderr`]).
 #[derive(Clone, Debug)]
-pub struct StderrTail(Arc<Mutex<Vec<u8>>>);
+pub struct StderrTail(Arc<Mutex<Vec<u8>>>, Arc<End>);
 
 impl StderrTail {
     /// [`Child::stderr_tail`].
@@ -765,6 +792,20 @@ impl StderrTail {
         let text = String::from_utf8_lossy(&bytes);
         let skip = text.chars().count().saturating_sub(STDERR_TAIL_CHARS);
         text.chars().skip(skip).collect()
+    }
+
+    /// The tail once the child's stderr has ended (the child ended, or closed it): the reader that fills the tail marks
+    /// the end, and this wakes on that. WITHIN bounds the wait for a child that keeps its stderr open.
+    pub fn ended(&self, within: Duration) -> String {
+        let over = saman::lock(&self.1.over);
+        // timer: deadline — the caller's own bound; the reader's end wakes this sooner
+        drop(
+            self.1
+                .changed
+                .wait_timeout_while(over, within, |over| !*over)
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        self.get()
     }
 
     /// Everything kept: all of stderr when the child was started with `Opts::stderr_all`, else the tail's bytes.
@@ -1296,6 +1337,41 @@ mod tests {
             assert_eq!(child.wait().await.unwrap().unwrap().code(), Some(3));
             assert!(child.wait().await.unwrap().is_none());
         })
+    }
+
+    #[test]
+    fn the_tail_after_the_end_holds_the_text_that_came_late() {
+        saman::block_on_current(async {
+            let mut child = spawn(sh("sleep 0.3; printf late >&2", true)).await.unwrap();
+            let tail = child.stderr();
+            let text = saman::spawn_blocking("tail-ended", move |_b| {
+                tail.ended(std::time::Duration::from_secs(20))
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                text, "late",
+                "the wait ends when the stderr does, not before"
+            );
+            assert!(child.wait().await.unwrap().unwrap().success());
+        });
+    }
+
+    #[test]
+    fn the_tail_wait_ends_at_its_bound_while_the_child_runs() {
+        saman::block_on_current(async {
+            let child = spawn(sh("printf early >&2; sleep 600", true))
+                .await
+                .unwrap();
+            let tail = child.stderr();
+            let text = saman::spawn_blocking("tail-bound", move |_b| {
+                tail.ended(std::time::Duration::from_millis(300))
+            })
+            .await
+            .unwrap();
+            assert_eq!(text, "early");
+            drop(child);
+        });
     }
 
     #[test]

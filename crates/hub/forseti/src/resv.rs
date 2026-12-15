@@ -244,6 +244,15 @@ pub struct WaitRow {
     pub need_mib: u64,
 }
 
+/// What a runner's disk has for jobs, in MiB: the free space it measured and its stop floor. The hub offers a job where
+/// [`crate::disk::hold::disk_hold`] finds no hold, with the need the runner said for a job it refused (the disk that
+/// admitted jobs reserve and have not written yet counts there: the runner knows it, the hub cannot).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskRoom {
+    pub free_mib: u64,
+    pub stop_mib: u64,
+}
+
 /// The hub's view of a runner's room: the last `room` it took. It is replaced whole, never changed by a delta.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomView {
@@ -257,9 +266,28 @@ pub struct RoomView {
     pub held: Vec<HeldRow>,
     /// The jobs it refused for room, with what each needs there; a job leaves the list when its need fits.
     pub waits: Vec<WaitRow>,
+    /// What its disk has for jobs (none: the runner said nothing of its disk, so the runner decides).
+    #[serde(default)]
+    pub disk: Option<DiskRoom>,
+    /// The jobs it refused for disk, with what each needs there (its own need and the disk reserved by admitted jobs).
+    #[serde(default)]
+    pub disk_waits: Vec<WaitRow>,
 }
 
 impl RoomView {
+    /// Why JOB, which needs NEED_MIB of disk, may not be offered here, if its disk does not cover it: what the runner said
+    /// it needs there counts when it is more.
+    pub fn disk_hold(&self, job: &str, need_mib: u64) -> Option<crate::model::WaitReason> {
+        let d = self.disk?;
+        let said = self
+            .disk_waits
+            .iter()
+            .find(|w| w.job == job)
+            .map_or(0, |w| w.need_mib);
+        let need = need_mib.max(said);
+        crate::disk::hold::disk_hold(d.free_mib, need, need - need_mib, d.stop_mib)
+    }
+
     /// Takes ROOM when it is newer than this view; says whether it did. An older or equal one changes nothing: a
     /// runner that restarted has a later epoch, so its first room is newer than any of its last life.
     pub fn take(&mut self, room: RoomView) -> bool {
@@ -325,6 +353,7 @@ impl RoomOut {
         free_mib: i64,
         stopped: bool,
         held: Vec<HeldRow>,
+        disk: Option<DiskRoom>,
     ) -> Option<RoomView> {
         let waits: Vec<WaitRow> = self
             .last
@@ -333,11 +362,21 @@ impl RoomOut {
             .filter(|w| i64::try_from(w.need_mib).is_ok_and(|n| n > free_mib))
             .cloned()
             .collect();
+        // a job refused for disk leaves the list when its need fits above the floor
+        let disk_waits: Vec<WaitRow> = self
+            .last
+            .disk_waits
+            .iter()
+            .filter(|w| disk.is_none_or(|d| d.free_mib < d.stop_mib.saturating_add(w.need_mib)))
+            .cloned()
+            .collect();
         let step = i64::try_from(self.step_mib).unwrap_or(i64::MAX).max(1);
         let moved = (free_mib - self.last.free_mib).abs() >= step
             || stopped != self.last.stopped
             || held != self.last.held
             || waits != self.last.waits
+            || disk_waits != self.last.disk_waits
+            || self.disk_moved(disk)
             || self.dirty;
         if !moved && self.last.version.counter > 0 {
             return None;
@@ -349,8 +388,22 @@ impl RoomOut {
             stopped,
             held,
             waits,
+            disk,
+            disk_waits,
         };
         Some(self.last.clone())
+    }
+
+    /// Whether DISK differs from the last room's in more than a step of free space: the stop, or a move of
+    /// STEP_MIB or more of free space.
+    fn disk_moved(&self, disk: Option<DiskRoom>) -> bool {
+        match (self.last.disk, disk) {
+            (None, None) => false,
+            (Some(a), Some(b)) => {
+                a.stop_mib != b.stop_mib || a.free_mib.abs_diff(b.free_mib) >= self.step_mib.max(1)
+            }
+            _ => true,
+        }
     }
 
     /// An offer of JOB, which needs NEED_MIB, was refused for room: the admission's own count under its lock was
@@ -377,11 +430,41 @@ impl RoomOut {
         self.last.clone()
     }
 
+    /// An offer of JOB was refused for disk: its need there with the disk that admitted jobs reserve is NEED_MIB, the
+    /// disk as the admission read it is DISK. The room says so at once, newer than the last: the hub offers the job no more
+    /// until a room says its disk covers that need.
+    pub fn refused_disk(&mut self, job: &str, need_mib: u64, disk: DiskRoom) -> RoomView {
+        let mut disk_waits: Vec<WaitRow> = self
+            .last
+            .disk_waits
+            .iter()
+            .filter(|w| w.job != job)
+            .cloned()
+            .collect();
+        disk_waits.push(WaitRow {
+            job: job.to_string(),
+            need_mib,
+        });
+        self.last = RoomView {
+            version: self.last.version.next(),
+            disk: Some(disk),
+            disk_waits,
+            ..self.last.clone()
+        };
+        self.last.clone()
+    }
+
     /// JOB is admitted: it is no refused job any more.
     pub fn admitted(&mut self, job: &str) {
-        let before = self.last.waits.len();
+        let before = (self.last.waits.len(), self.last.disk_waits.len());
         self.last.waits.retain(|w| w.job != job);
-        self.dirty |= self.last.waits.len() != before;
+        self.last.disk_waits.retain(|w| w.job != job);
+        self.dirty |= (self.last.waits.len(), self.last.disk_waits.len()) != before;
+    }
+
+    /// Whether a job refused for disk still waits: no room has said that its disk covers its need.
+    pub fn disk_waiting(&self) -> bool {
+        !self.last.disk_waits.is_empty()
     }
 
     /// The version of the last room.
@@ -532,7 +615,7 @@ mod tests {
     #[test]
     fn a_room_is_sent_on_a_change_with_a_newer_version() {
         let mut o = RoomOut::new(7, 64);
-        let first = o.changed(1000, false, vec![]).unwrap();
+        let first = o.changed(1000, false, vec![], None).unwrap();
         assert_eq!(
             first.version,
             Version {
@@ -540,18 +623,21 @@ mod tests {
                 counter: 1
             }
         );
-        assert!(o.changed(1010, false, vec![]).is_none(), "inside the step");
-        let more = o.changed(1070, false, vec![]).unwrap();
+        assert!(
+            o.changed(1010, false, vec![], None).is_none(),
+            "inside the step"
+        );
+        let more = o.changed(1070, false, vec![], None).unwrap();
         assert!(more.version > first.version);
         assert!(
-            o.changed(1070, true, vec![]).is_some(),
+            o.changed(1070, true, vec![], None).is_some(),
             "the stop is a change"
         );
         let held = vec![HeldRow {
             job: "a".into(),
             reserve_mib: 5,
         }];
-        let last = o.changed(1070, true, held.clone()).unwrap();
+        let last = o.changed(1070, true, held.clone(), None).unwrap();
         assert_eq!(last.held, held);
         assert_eq!(o.version(), last.version);
     }
@@ -561,15 +647,15 @@ mod tests {
     #[test]
     fn a_refused_job_is_offerable_by_the_need_the_runner_said() {
         let mut o = RoomOut::new(1, 64);
-        o.changed(22_468, false, vec![]).unwrap();
+        o.changed(22_468, false, vec![], None).unwrap();
         // the job's minimum is 64, the runner sized it at 22,528: refused at 22,468 free
         let refused = o.refused("x1", 22_528, 22_468);
         assert!(!refused.offerable_job("x1", 64), "not by its minimum");
         assert!(refused.offerable_job("x2", 64), "another job is");
         // the room grows, but not enough: still refused, the list stays
-        assert!(o.changed(22_500, false, vec![]).is_none());
+        assert!(o.changed(22_500, false, vec![], None).is_none());
         // enough: the room says so, the job leaves the list, and it is offerable again
-        let more = o.changed(22_600, false, vec![]).unwrap();
+        let more = o.changed(22_600, false, vec![], None).unwrap();
         assert!(more.waits.is_empty() && more.offerable_job("x1", 64));
         assert!(more.version > refused.version);
     }
@@ -578,10 +664,10 @@ mod tests {
     #[test]
     fn an_admitted_job_leaves_the_refused_list() {
         let mut o = RoomOut::new(1, 64);
-        o.changed(100, false, vec![]).unwrap();
+        o.changed(100, false, vec![], None).unwrap();
         o.refused("x1", 500, 100);
         o.admitted("x1");
-        let next = o.changed(100, false, vec![]).unwrap();
+        let next = o.changed(100, false, vec![], None).unwrap();
         assert!(next.waits.is_empty());
     }
 }

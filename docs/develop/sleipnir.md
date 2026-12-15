@@ -1087,7 +1087,7 @@ so a crash mid-write leaves the old register; a register that does not parse is 
 - `open(root)`, `add(item, rel)` (a `rel` that is not a plain path under the folder is refused; an item already there
   keeps its creation time, so `add` is also the touch on use), `touch(id, now)`, `remove(id)`, `items()`, `get(id)`.
 - `measure(budget)` sizes items, the least recently sized first, until BUDGET has passed on the installed clock
-  (`stund::now`): each by a walk that adds up `st_blocks` and never follows a link, never `du`.
+  (`stund::now`): each by its extent map (`eitri::tree_extents`; blocks where the filesystem has none) and never following a link, never `du`.
 - `reconcile()` lists the folders under `jobs/`, `artifacts/`, `outputs/`, `slots*/` and `cache/<project>/<trust>/`
   that no entry stands for: each is added as an `unknown` item, reported and kept (only the one-time prune removes
   those). Entries whose folder is gone leave the register (`take_gone`). A link is never followed or listed.
@@ -1344,14 +1344,21 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 
 `serve` runs the guard (above) on its own register:
 
-- **Before admission.** Below the evict floor an offer starts a pass and is refused with `WaitReason::DiskLow` ("the
-  disk guard is freeing space"). The hub holds that job off the runner (`Remote::disk_held`) until the pass ends: the
-  runner sends its `disk` frame at the end of every pass that refused an offer (`DiskState::refused_offer`), and a new
-  link, a lost link or a finished attempt there ends the hold too. No timer offers it again. While a pass runs, the
-  refusal carries the step of the pass's first removal and the bytes its plan frees: the pass thread tells the loop
-  (`Event::Freeing`, from `freeing_of`) before its first removal, and the loop keeps them in `DiskState::freeing` until
-  the pass ends.
-- **The quota is enforced by events only.** `needs_pass` also fires when what drgnx keeps is over the owner's quota (a
+- **Admission reads the free space only.** An offer is refused only when the measured free space less the job's need and
+  the need of the jobs admitted before it is under the stop floor (`WaitReason::DiskFloorStop`, `DiskNeed`), whatever pass
+  runs. A pass that runs (`DiskState::pass`, `forseti::disk::pass::PassState`) holds nothing; an offer refused for disk
+  starts the pass event and leaves its need in the `room` frame (`disk`, `disk_waits`): the hub offers the job again
+  only on a newer room whose disk covers it, never at a tick. The `room` carries the disk with the memory under one
+  version (protocol 8).
+- **Sizes are read at the item's own events.** An item added with no bytes, and one a job used (`Register::touch`), is
+  `Measuring` until `Register::measure` reads it (a job's end, a start, a new pool folder), by its extent map
+  (`eitri::tree_extents`: `FS_IOC_FIEMAP`, bounded by `ITEM_EXTENTS` and `ITEM_BUDGET`; a read that reaches a bound is
+  `Unreadable`, it never stays `Measuring`). No clock reads sizes.
+- **The free-space check has a timer only while something waits for disk.** It exists for writers outside drgnx, which send
+  no event; a runner with no refused offer waiting has no disk timer (`Serve::disk_check_due`).
+- **The `disk` report is the whole item set.** The hub replaces its list by it; the runner keeps no list of what it
+  reported, so no row can outlive the runner's own.
+- **The quota is enforced by events only.** `why_due` also gives `Quota` when what drgnx keeps is over the owner's quota (a
   job's end, a commit, a pull); a pass the check interval's timer starts plans with no quota (the timer exists for
   writers outside drgnx, which send no event, and they do not change drgnx's own bytes).
 - **A quota that cannot be met takes nothing.** Step 2 of the plan (`forseti::disk::plan::plan_noted`) adds up what may

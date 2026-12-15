@@ -195,6 +195,9 @@ fn a_report_never_makes_an_order() {
                 created: 100,
                 name: None,
                 budget_bytes: None,
+                shared: 0,
+                family: None,
+                sizing: Default::default(),
                 trust: forseti::JobTrust::Private,
             };
             let rep = DiskReport {
@@ -204,8 +207,7 @@ fn a_report_never_makes_an_order() {
                 quota: Some(gb),
                 btrfs_unallocated: None,
                 classes: vec![],
-                changed: vec![old],
-                gone: vec![],
+                items: vec![old],
                 fs: vec![],
                 ephemeral: false,
                 hosted: false,

@@ -385,49 +385,86 @@ async fn digest_now(f: &dyn Host, sid: &str, back: Option<i64>) -> String {
 
 /// The hub's loop: a manager that is free and has changes to hear of is woken with its digest, at most once per
 /// debounce period, so a burst of changes is one wake.
+///
+/// It looks at the sessions when a session changed or the graph committed, never on an interval. A manager whose
+/// debounce period has not ended gets one one-shot wait to its end.
 pub async fn run(f: Arc<dyn Host>) {
-    let mut every = crate::clock::interval(Duration::from_millis(500));
+    let mut moved = f.agents().changes();
+    let mut commits = f.writer().signals.watch_commits();
     loop {
-        every.tick().await;
-        for s in f.agents().live_sessions() {
-            if !matches!(s.status(), SessionStatus::Idle | SessionStatus::Waiting) {
-                continue;
-            }
-            // its turn ended: the rotation the supervisor asked for (a manager's, or a workflow task's agent's)
-            // happens now, and its card says so
-            let waiting = f.manager().st().deferred.remove(s.id());
-            if let Some(card) = waiting {
-                let ok = rotate_now(&f, s.id()).await == Rotation::Done;
-                if let Some(card) = card {
-                    say_rotated(&f, s.role(), card, ok).await;
+        let wait = pass(&f).await;
+        tokio::select! {
+            r = moved.changed() => {
+                if r.is_err() {
+                    return;
                 }
-                continue;
             }
-            if s.role() != Role::Manager {
-                continue;
+            r = commits.changed() => {
+                if r.is_err() {
+                    return;
+                }
             }
-            let due = {
-                let st = f.manager().st();
-                st.seen.get(s.id()).is_none_or(|m| {
-                    m.last
-                        .is_none_or(|l| l.ready(crate::clock::now(), debounce()))
-                })
-            };
-            if !due {
-                continue;
-            }
-            let text = digest_now(&f, s.id(), None).await;
-            if !text.is_empty() {
-                annall::done(
-                    s.prompt(
-                        format!("[graph changes since your last turn]\n{text}"),
-                        Origin::Hub,
-                    ),
-                    "manager",
-                );
-            }
+            // timer: deadline — the end of a manager's debounce period; a burst of changes is one wake, and the
+            // period's end raises no event
+            () = sleep_for(wait) => {}
         }
     }
+}
+
+/// Sleep for LEFT, or for ever when none.
+async fn sleep_for(left: Option<Duration>) {
+    match left {
+        Some(d) => crate::clock::sleep(d).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// One look at the live sessions: the shortest time left of a manager's debounce, when one still waits for it.
+async fn pass(f: &Arc<dyn Host>) -> Option<Duration> {
+    let mut wait: Option<Duration> = None;
+    for s in f.agents().live_sessions() {
+        if !matches!(s.status(), SessionStatus::Idle | SessionStatus::Waiting) {
+            continue;
+        }
+        // its turn ended: the rotation the supervisor asked for (a manager's, or a workflow task's agent's)
+        // happens now, and its card says so
+        let waiting = f.manager().st().deferred.remove(s.id());
+        if let Some(card) = waiting {
+            let ok = rotate_now(f, s.id()).await == Rotation::Done;
+            if let Some(card) = card {
+                say_rotated(f, s.role(), card, ok).await;
+            }
+            continue;
+        }
+        if s.role() != Role::Manager {
+            continue;
+        }
+        // the time left of its debounce period; none when it is due
+        let left = {
+            let st = f.manager().st();
+            let now = crate::clock::now();
+            st.seen
+                .get(s.id())
+                .and_then(|m| m.last)
+                .map(|l| debounce().saturating_sub(l.since(now)))
+                .filter(|d| !d.is_zero())
+        };
+        if let Some(d) = left {
+            wait = Some(wait.map_or(d, |w| w.min(d)));
+            continue;
+        }
+        let text = digest_now(f, s.id(), None).await;
+        if !text.is_empty() {
+            annall::done(
+                s.prompt(
+                    format!("[graph changes since your last turn]\n{text}"),
+                    Origin::Hub,
+                ),
+                "manager",
+            );
+        }
+    }
+    wait
 }
 
 // --------------------------------------------------------------------------------- restart and rotation (one path)

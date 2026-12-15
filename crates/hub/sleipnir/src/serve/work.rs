@@ -115,6 +115,8 @@ pub(super) struct Sample {
     pub candidates: Vec<(AttemptKey, crate::linux::resize::Sized)>,
     /// What each running job's weights are set on, by job.
     pub units: BTreeMap<String, String>,
+    /// What the work disk has for jobs: its free space and the stop floor of the policy (none: `statvfs` failed).
+    pub disk: Option<forseti::resv::DiskRoom>,
 }
 
 impl Ctx {
@@ -146,6 +148,14 @@ impl Ctx {
             .iter()
             .filter_map(|r| Some((r.id.0.clone(), self.platform.weight_unit(b, &r.id.0)?)))
             .collect();
+        // the disk as the room says it: the measured free space and the one floor, the policy's
+        let disk = self.platform.df(b, &self.cfg.root).ok().map(|df| {
+            let stop = self.disk_policy_for(b, df.total).stop_floor;
+            forseti::resv::DiskRoom {
+                free_mib: df.avail >> 20,
+                stop_mib: stop >> 20,
+            }
+        });
         Sample {
             m,
             running,
@@ -154,6 +164,7 @@ impl Ctx {
             pressure: self.platform.pressure(),
             candidates,
             units,
+            disk,
         }
     }
 

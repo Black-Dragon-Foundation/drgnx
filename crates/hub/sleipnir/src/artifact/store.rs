@@ -307,6 +307,9 @@ impl PartDir {
                 created: now,
                 name: None,
                 budget_bytes: None,
+                shared: 0,
+                family: None,
+                sizing: Default::default(),
                 trust: JobTrust::PrivateKeys,
             },
             &rel,
@@ -324,6 +327,9 @@ impl PartDir {
                 created: now,
                 name: None,
                 budget_bytes: None,
+                shared: 0,
+                family: None,
+                sizing: Default::default(),
                 trust: JobTrust::PrivateKeys,
             },
             Path::new(blobs::DIR),
@@ -773,6 +779,7 @@ mod tests {
                 Default::default(),
             )
             .0;
+            reg.measure(b, std::time::Duration::from_secs(60));
             // idle for a week, below the stop floor: both go
             let pass = Pass {
                 df: Df {

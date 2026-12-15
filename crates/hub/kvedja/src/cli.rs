@@ -255,8 +255,6 @@ pub struct ServeArgs {
     /// End when this process is gone (checked each second); the last `--parent-pid` counts.
     pub parent_pid: Option<u32>,
     pub supervisor: Supervisor,
-    /// `--idle-tick-ms N` (test-hooks only): the restart-when-idle tick, 2 s otherwise.
-    pub idle_tick_ms: Option<u64>,
     /// `--embed-idle-ms N` (test-hooks only): the entity embedder's quiet time before a round, 60 s otherwise.
     pub embed_idle_ms: Option<u64>,
     /// `--agent-socket SID[:JOB]` (test-hooks only, and only with `--foreground`): the hello task serves them.
@@ -323,16 +321,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
                                 )));
                             }
                         };
-                    }
-                    #[cfg(feature = "test-hooks")]
-                    Long("idle-tick-ms") => {
-                        let ms: u64 = p.value().map_err(e)?.parse().map_err(e)?;
-                        if ms == 0 {
-                            return Err(villa::Error::invalid(
-                                "--idle-tick-ms takes a number above 0",
-                            ));
-                        }
-                        a.idle_tick_ms = Some(ms);
                     }
                     #[cfg(feature = "test-hooks")]
                     Long("embed-idle-ms") => {
@@ -1371,14 +1359,6 @@ mod tests {
                 ..ServeArgs::default()
             }))
         );
-        assert_eq!(
-            p(&["serve", "--idle-tick-ms", "200"]),
-            Ok(Command::Serve(ServeArgs {
-                idle_tick_ms: Some(200),
-                ..ServeArgs::default()
-            }))
-        );
-        assert!(p(&["serve", "--idle-tick-ms", "0"]).is_err());
         assert_eq!(
             p(&["serve", "--embed-idle-ms", "1000"]),
             Ok(Command::Serve(ServeArgs {

@@ -106,6 +106,9 @@ pub fn register(
         created: now,
         name: None,
         budget_bytes: None,
+        shared: 0,
+        family: None,
+        sizing: Default::default(),
         trust: forseti::JobTrust::Private,
     };
     reg.add(b, item, &Path::new("git").join(repo_id))?;

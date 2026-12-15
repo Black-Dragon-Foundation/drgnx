@@ -19,13 +19,7 @@ fn a_hub_that_ends_writes_what_it_held_first() {
         let socket = root.socket(b);
         let live = root.dir.path().join("live");
         hlaup::copy(b, BIN.as_ref(), &live).unwrap();
-        let mut hub = Hub::start_from(
-            b,
-            &live,
-            &root,
-            1,
-            &["--test-sequencer", "--idle-tick-ms", "200"],
-        );
+        let mut hub = Hub::start_from(b, &live, &root, 1, &["--test-sequencer"]);
         hub.wait_ready(b, &socket);
         let seq = Arc::new(AtomicU64::new(0));
         let mut editor = Client::gated(b, &socket, &seq);

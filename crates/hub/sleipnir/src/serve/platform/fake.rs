@@ -214,6 +214,11 @@ impl Platform for Fake {
         now: u64,
         _limits: &Limits,
     ) -> io::Result<forseti::MachineState> {
+        // the free space is what `df` reads next: admission and the disk guard see one disk
+        let disk_free_gb = saman::lock(&self.calls)
+            .disk_free
+            .front()
+            .map_or(500, |avail| avail / GB);
         Ok(forseti::MachineState {
             name: "fake".into(),
             profile: Profile::Dedicated,
@@ -222,7 +227,7 @@ impl Platform for Fake {
             mem_total_mib: 32_768,
             mem_available_mib: *saman::lock(&self.avail_mib),
             psi: Default::default(),
-            disk_free_gb: 500,
+            disk_free_gb,
             disk_total_gb: 1000,
             disk_unused_gib: 0,
             disk_health: Default::default(),

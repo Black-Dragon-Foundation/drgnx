@@ -165,8 +165,13 @@ impl Launch for Sandboxed {
                 .await
                 .map_err(|e| format!("the sandbox did not start: {e}"))?;
             if let Some(fd) = status {
-                gleipnir::inner::read_status_for(fd, &|| child.stderr_tail(), START_STATUS, false)
-                    .map_err(|r| format!("the sandbox did not start: {r}"))?;
+                gleipnir::inner::read_status_for(
+                    fd,
+                    &|d| child.stderr().ended(d),
+                    START_STATUS,
+                    false,
+                )
+                .map_err(|r| format!("the sandbox did not start: {r}"))?;
             }
             let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
                 return Err("the worker has no stdio".to_owned());

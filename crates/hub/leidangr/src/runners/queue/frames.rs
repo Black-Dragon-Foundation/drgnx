@@ -457,14 +457,6 @@ impl Queue {
         }
     }
 
-    /// Runner NAME's disk guard pass ended (its `disk` frame), or its link is new, or an attempt finished there: the jobs
-    /// it refused while the pass freed space are offered to it again.
-    fn disk_may_end(st: &mut Core, name: &str) {
-        if let Some(r) = st.runners.get_mut(name) {
-            r.disk_held.clear();
-        }
-    }
-
     /// The `room` VIEW of runner NAME: taken when it is newer than the last, which it then replaces whole (the memory the
     /// hub plans with is that room's free memory). Says whether it was taken.
     fn take_room(st: &mut Core, name: &str, view: forseti::resv::RoomView) -> bool {
@@ -545,7 +537,6 @@ impl Queue {
     ) {
         st.telemetry.lost(runner);
         Self::probe_may_end(st, runner);
-        Self::disk_may_end(st, runner);
         Self::mem_may_end(st, runner);
         Self::never_may_end(st, runner);
         // a copy from it ends; one to it waits for its next link
@@ -632,7 +623,6 @@ impl Queue {
             } => {
                 let health = st.store.health(runner);
                 Self::probe_may_end(st, runner);
-                Self::disk_may_end(st, runner);
                 Self::mem_may_end(st, runner);
                 Self::never_may_end(st, runner);
                 if let Some(r) = st.runners.get_mut(runner) {
@@ -716,14 +706,6 @@ impl Queue {
                 {
                     rr.probe_held.insert(job.clone(), held.clone());
                 }
-                // its disk guard is freeing space: this job waits for the pass's end (its `disk` frame), never for a tick
-                if let Some(held @ WaitReason::DiskLow { .. }) = &reason
-                    && current
-                    && !is_canary(&job)
-                    && let Some(rr) = st.runners.get_mut(runner)
-                {
-                    rr.disk_held.insert(job.clone(), held.clone());
-                }
                 // it has no room for this job now, or its memory ladder stops admissions: nothing is kept here. The
                 // runner's `room` frame that follows the refusal says what it has, and the job is offered again only where
                 // a newer room covers its need ([`forseti::resv::RoomView::offerable`]), never for a tick or a loop of
@@ -781,6 +763,8 @@ impl Queue {
                 stopped,
                 held,
                 waits,
+                disk,
+                disk_waits,
             } => {
                 let view = forseti::resv::RoomView {
                     version,
@@ -788,6 +772,8 @@ impl Queue {
                     stopped,
                     held,
                     waits,
+                    disk,
+                    disk_waits,
                 };
                 if Self::take_room(st, runner, view) {
                     // the memory this runner says it has may let a job frozen on it go on, and another runner that has
@@ -1000,7 +986,6 @@ impl Queue {
                 // a probe may have ended there: what it refused for full probe slots is offered again; so is what it
                 // refused while its disk guard freed space (the job's end is an event that guard passes run on)
                 Self::probe_may_end(st, runner);
-                Self::disk_may_end(st, runner);
                 // and its memory is free: what it refused for room is offered again
                 Self::mem_may_end(st, runner);
                 self.end_redaction(st, runner, &r);
@@ -1111,23 +1096,16 @@ impl Queue {
             }
             // this machine's disk is the hub's own pass's (`tick_jobs`): the one writer of the register's `local`
             Frame::Disk(_) if runner == LOCAL => {
-                Self::disk_may_end(st, runner);
                 return;
             }
             Frame::Disk(rep) => {
                 // a pass ended there: what it refused while it freed space is offered again
-                Self::disk_may_end(st, runner);
                 // what its own guard removed: those artifact copies are gone
-                let gone: Vec<(String, Option<String>, String)> = rep
-                    .gone
-                    .iter()
-                    .map(|id| {
-                        (
-                            id.clone(),
-                            None,
-                            "the runner's guard removed it".to_string(),
-                        )
-                    })
+                let gone: Vec<(String, Option<String>, String)> = st
+                    .disk
+                    .vanished(runner, &rep)
+                    .into_iter()
+                    .map(|id| (id, None, "the runner's guard removed it".to_string()))
                     .collect();
                 self.evicted_copies(b, st, runner, &gone, now);
                 st.disk.report(runner, &rep, now);

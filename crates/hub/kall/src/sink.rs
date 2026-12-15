@@ -27,9 +27,24 @@ pub trait Sink: Send + Sync {
             Delivery::Gone
         }
     }
+    /// Completes when connection CONN has room again after a [`Delivery::Dropped`]: its queue has moved down (woken by each
+    /// write, never by polling), or the connection is gone (the next send says so). A sink that never says `Dropped` never
+    /// completes.
+    fn room(
+        &self,
+        _conn: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(std::future::pending())
+    }
 }
 
 impl Sink for Editors {
+    fn room(
+        &self,
+        conn: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(Editors::room(self, conn))
+    }
     fn broadcast(&self, event: &str, data: Value, except: Option<u64>) {
         self.broadcast_except(event, data, except);
     }

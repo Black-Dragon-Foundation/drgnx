@@ -70,6 +70,8 @@
 mod mock_acp;
 #[path = "../mock_cloud/mod.rs"]
 mod mock_cloud;
+#[path = "../wait.rs"]
+mod wait;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde_json::{Value, json};
@@ -146,13 +148,30 @@ fn announce(what: &str, listener: &TcpListener) {
     annall::out_line(&format!("{what} {port}"));
 }
 
-fn parent_gone(b: &saman::Blocking, pid: i32) -> bool {
-    if unsafe { libc::kill(pid, 0) } != 0 {
-        return true;
+/// Whether FILE is there, waiting up to BOUND (none: for ever) for it: the events of its folder end the wait, never a
+/// look on a clock.
+fn present_within(b: &saman::Blocking, file: &std::path::Path, bound: Option<Duration>) -> bool {
+    let Some(dir) = file.parent() else {
+        die("a hold file has no folder");
+    };
+    // the watch is made before the first look, so a file made in between is never missed
+    let folder = wait::Folder::of(&[dir.to_path_buf()]).unwrap_or_else(|e| die(&e));
+    let begun = stund::Instant::now();
+    loop {
+        if eitri::fs::present(b, file) {
+            return true;
+        }
+        let left = match bound {
+            Some(d) => match d.checked_sub(begun.elapsed()) {
+                Some(left) if !left.is_zero() => Some(left),
+                _ => return false,
+            },
+            None => None,
+        };
+        if folder.word(b, left) != wait::Heard::Word {
+            return eitri::fs::present(b, file);
+        }
     }
-    // a zombie still answers kill 0: its parent has not reaped it
-    eitri::fs::read_sys_to_string(b, "/proc", format!("{pid}/stat"))
-        .is_ok_and(|s| s.contains(") Z"))
 }
 
 // ------------------------------------------------------------------------------------------ dbus-proxy
@@ -508,14 +527,10 @@ fn tls_config(b: &saman::Blocking, ca_file: &str) -> Arc<rustls::ServerConfig> {
 fn watch_parent(args: &[String]) {
     if let Some(p) = flag(args, "--parent", 1) {
         let pid: i32 = p[0].parse().unwrap_or_else(|_| die("--parent is a pid"));
-        // the watch thread's own token: the caller's cannot leave its thread
-        saman::spawn_thread("ratatoskr-mock", move |b| {
-            loop {
-                stund::sleep_blocking(Duration::from_secs(1));
-                if parent_gone(b, pid) {
-                    std::process::exit(0);
-                }
-            }
+        // the parent's end is the event (its pidfd), waited for on this thread
+        saman::spawn_thread("ratatoskr-mock", move |_b| {
+            wait::ends(pid as u32, None);
+            std::process::exit(0);
         })
         .unwrap_or_else(|e| die(&format!("cannot start a thread: {e}")));
     }
@@ -1231,14 +1246,10 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
     log_line(&log, &json!({"start": args}));
     // `--start-hold FILE`: the start takes until FILE is there (a model that loads slowly), so a start can be cut
     // (at most a minute: a mock its test left behind ends by itself)
-    if let Some(f) = value(&["--start-hold"]) {
-        let begun = stund::Instant::now();
-        while !eitri::fs::present(b, std::path::Path::new(&f)) {
-            if begun.elapsed() > Duration::from_secs(60) {
-                die("--start-hold: FILE never came");
-            }
-            stund::sleep_blocking(Duration::from_millis(10));
-        }
+    if let Some(f) = value(&["--start-hold"])
+        && !present_within(b, std::path::Path::new(&f), Some(Duration::from_secs(60)))
+    {
+        die("--start-hold: FILE never came");
     }
     let listener = TcpListener::bind(("127.0.0.1", port))
         .unwrap_or_else(|e| die(&format!("cannot listen: {e}")));
@@ -1295,9 +1306,7 @@ impl Order {
             && inputs.iter().all(|t| t.starts_with("slow"))
         {
             let n = self.held.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-            while !eitri::fs::present(b, dir.join(format!("go-{n}"))) {
-                stund::sleep_blocking(Duration::from_millis(10));
-            }
+            present_within(b, &dir.join(format!("go-{n}")), None);
         }
         ticket
     }
@@ -1674,10 +1683,8 @@ fn cdp_drive(b: &saman::Blocking, urls: &[String]) {
     }
     // closing its stdin ends Playwright MCP, which disconnects from the browser
     drop(mcp);
-    let end = stund::Instant::now() + Duration::from_secs(10);
-    while matches!(child.try_wait(), Ok(None)) && stund::Instant::now() < end {
-        stund::sleep_blocking(Duration::from_millis(50));
-    }
+    // its end is the event (its pidfd), for at most ten seconds
+    wait::ends(child.id(), Some(Duration::from_secs(10)));
     // it has usually ended by now
     annall::done(child.kill(), "end Playwright MCP");
     annall::done(child.wait(), "reap Playwright MCP");

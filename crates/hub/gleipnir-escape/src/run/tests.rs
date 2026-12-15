@@ -525,7 +525,15 @@ fn the_pause_dance_swaps_a_path_for_a_link() {
             )))
             .unwrap();
         // the stand-in always reaches the pause: it never counts as gone
-        pause_dance(b, &fifo, &[(task.clone(), target.clone())], &mut || false).unwrap();
+        // the descriptor it gives back holds the answer until the stand-in has read it
+        let _held = pause_dance(
+            b,
+            &fifo,
+            &[(task.clone(), target.clone())],
+            None,
+            &mut || false,
+        )
+        .unwrap();
         let mut out = Vec::new();
         pool.block_on(tokio::io::AsyncReadExt::read_to_end(
             &mut child.take_stdout().unwrap(),

@@ -292,7 +292,7 @@ async fn session(
             let read = crate::clock::blocking(move |_b| {
                 gleipnir::inner::read_status_for(
                     fd,
-                    &|| stderr.get(),
+                    &|d| stderr.ended(d),
                     Duration::from_secs(20),
                     true,
                 )

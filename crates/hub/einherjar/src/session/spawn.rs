@@ -1263,7 +1263,7 @@ pub(super) async fn launch_steps(
         let read = crate::clock::blocking(move |_b| {
             gleipnir::inner::read_status_for(
                 fd,
-                &|| stderr.get(),
+                &|d| stderr.ended(d),
                 Duration::from_secs(20),
                 with_browser,
             )
@@ -1477,7 +1477,10 @@ pub(super) fn assemble(
     }
     let (done, done_rx) = tokio::sync::mpsc::unbounded_channel();
     let (steps, rx) = tokio::sync::mpsc::unbounded_channel();
-    let flow = Arc::new(StepFlow::default());
+    let flow = Arc::new(StepFlow {
+        hub: Some(front.hub_cell().clone()),
+        ..StepFlow::default()
+    });
     let machine = Arc::new(Mutex::new(crate::work::machines::LOCAL.to_string()));
     let ctx = StepCtx {
         flow: flow.clone(),

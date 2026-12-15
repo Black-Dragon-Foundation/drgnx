@@ -231,9 +231,13 @@ fn wait_unshared_within(
         let m = std::fs::metadata(path)?;
         (m.dev(), m.ino())
     };
-    let deadline = stund::real::instant() + within;
+    // the OS tells when a writer closes the file; the watch is made before the first look
+    let closes = Closes::of(path)?;
+    let began = stund::real::instant();
     while held_for_writing(b, id) {
-        if stund::real::instant() >= deadline {
+        let left = within.saturating_sub(began.elapsed());
+        // timer: deadline — the writer may never close; its close wakes this sooner
+        if left.is_zero() || !closes.word(left) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 format!(
@@ -242,9 +246,86 @@ fn wait_unshared_within(
                 ),
             ));
         }
-        stund::real::sleep_blocking(std::time::Duration::from_millis(1));
     }
     Ok(())
+}
+
+/// The OS's word that a writer closed a file (Linux: `inotify`, `IN_CLOSE_WRITE`). Elsewhere nothing here ever waits:
+/// `held_for_writing` reads `/proc`, so it says no at once.
+struct Closes {
+    #[cfg(target_os = "linux")]
+    fd: std::os::fd::OwnedFd,
+}
+
+#[cfg(target_os = "linux")]
+impl Closes {
+    fn of(path: &Path) -> std::io::Result<Closes> {
+        use std::os::fd::FromRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        // SAFETY: inotify_init1(2) takes plain flags; the result is a new descriptor of ours.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: FD is a descriptor that inotify_init1 just made and nothing else owns.
+        let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
+        // SAFETY: FD is open, C is a NUL-terminated path.
+        let w = unsafe {
+            libc::inotify_add_watch(
+                std::os::fd::AsRawFd::as_raw_fd(&fd),
+                c.as_ptr(),
+                libc::IN_CLOSE_WRITE,
+            )
+        };
+        if w < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Closes { fd })
+    }
+
+    /// Whether a close came, waiting up to LEFT; the words that came are taken.
+    fn word(&self, left: std::time::Duration) -> bool {
+        let mut p = libc::pollfd {
+            fd: std::os::fd::AsRawFd::as_raw_fd(&self.fd),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = i32::try_from(left.as_millis()).unwrap_or(i32::MAX);
+        // SAFETY: one valid pollfd, the count is 1.
+        let n = unsafe { libc::poll(&mut p, 1, ms) };
+        if n <= 0 {
+            // a signal ends the wait with no word: the caller looks again and waits for what is left
+            return n < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
+        }
+        let mut buf = [0u8; 4096];
+        loop {
+            // SAFETY: BUF is a valid buffer of its length; the descriptor is non-blocking.
+            let r = unsafe {
+                libc::read(
+                    std::os::fd::AsRawFd::as_raw_fd(&self.fd),
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                )
+            };
+            if r <= 0 {
+                return true;
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Closes {
+    fn of(_path: &Path) -> std::io::Result<Closes> {
+        Ok(Closes {})
+    }
+
+    fn word(&self, _left: std::time::Duration) -> bool {
+        false
+    }
 }
 
 /// Whether some process holds the file ID (device, inode) open with write access: `/proc/PID/fd/N` naming it, and

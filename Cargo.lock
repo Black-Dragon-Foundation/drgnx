@@ -1557,11 +1557,13 @@ name = "domr"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "draugr",
  "eitri",
  "getrandom 0.4.3",
  "hlaup",
  "hmac",
  "libc",
+ "notify",
  "rcgen",
  "runstav",
  "rustls",
@@ -4403,6 +4405,7 @@ dependencies = [
  "mimir",
  "muninn",
  "norn",
+ "notify",
  "regex",
  "runstav",
  "rustix",

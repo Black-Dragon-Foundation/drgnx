@@ -18,6 +18,7 @@ pub mod client;
 pub mod control;
 pub mod door_cli;
 pub mod embed_serve;
+pub mod folder;
 pub mod graph_cli;
 pub mod idle;
 pub mod job_cli;

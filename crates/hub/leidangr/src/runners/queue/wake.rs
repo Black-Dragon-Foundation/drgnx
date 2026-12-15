@@ -172,7 +172,14 @@ impl Core {
             match &r.room {
                 Some(room) => format!(
                     "{:?}",
-                    (room.free_mib, room.stopped, &room.held, &room.waits)
+                    (
+                        room.free_mib,
+                        room.stopped,
+                        &room.held,
+                        &room.waits,
+                        &room.disk,
+                        &room.disk_waits
+                    )
                 )
                 .hash(&mut h),
                 None => 0u8.hash(&mut h),
@@ -185,7 +192,7 @@ impl Core {
                 }
                 None => 0u8.hash(&mut h),
             }
-            for held in [&r.probe_held, &r.disk_held, &r.pressure_held, &r.never_held] {
+            for held in [&r.probe_held, &r.pressure_held, &r.never_held] {
                 held.keys().for_each(|k| k.hash(&mut h));
                 held.len().hash(&mut h);
             }

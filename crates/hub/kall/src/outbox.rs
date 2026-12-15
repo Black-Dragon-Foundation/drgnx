@@ -195,6 +195,20 @@ impl Outbox {
         self.lock().events.clone()
     }
 
+    /// Wait until fewer than LIMIT bytes are queued (or the connection closed). Woken by each write, never by polling: a
+    /// producer whose event was dropped for a backed-up queue tries again when this returns.
+    pub async fn below(&self, limit: usize) {
+        loop {
+            let note = self.drained.notified();
+            let mut note = std::pin::pin!(note);
+            note.as_mut().enable();
+            if self.lock().core.queued_bytes() < limit {
+                return;
+            }
+            note.await;
+        }
+    }
+
     /// Wait until everything queued so far is written (or the connection closed), at most WITHIN on the hub's clock.
     /// Woken by each write, never by polling: on the virtual clock a poll's sleep would wait for an advance.
     pub async fn flushed(&self, within: Duration) {

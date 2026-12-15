@@ -749,6 +749,9 @@ fn the_disk_registers_rows_reach_jobs_db_on_a_flush() {
             created: 900,
             name: None,
             budget_bytes: None,
+            shared: 0,
+            family: None,
+            sizing: Default::default(),
             trust: forseti::JobTrust::Private,
         };
         let report = DiskReport {
@@ -758,8 +761,7 @@ fn the_disk_registers_rows_reach_jobs_db_on_a_flush() {
             quota: None,
             btrfs_unallocated: None,
             classes: vec![],
-            changed: vec![item],
-            gone: vec![],
+            items: vec![item],
             fs: vec![],
             ephemeral: false,
             hosted: false,

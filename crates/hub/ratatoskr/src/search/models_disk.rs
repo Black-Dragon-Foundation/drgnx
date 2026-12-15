@@ -60,6 +60,9 @@ impl DiskSource for ModelsSource {
                 created: used,
                 name: Some(model.to_string()),
                 budget_bytes: None,
+                shared: 0,
+                family: None,
+                sizing: Default::default(),
                 trust: JobTrust::Private,
             });
         }
