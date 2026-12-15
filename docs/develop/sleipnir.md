@@ -977,7 +977,7 @@ that an earlier job built in, so the tool rebuilds only what differs. A stage op
 (`Derived::unpooled`); a `private+keys` job always gets fresh folders; a stage that declares no output holds none.
 
 The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/<output>/oK`, K up to the disk policy's
-`max-folders` (6 by default; `runner.conf` no longer sets it) a stage in a partition. Each holds `data/` (what the tool sees), `hold` (its lock) and
+`max-folders` (6 by default; `runner.conf` no longer sets it) a stage in a partition. Each holds `data/` (what the tool sees), `hold` (its lock), `seed` (the lock of the copies that read it) and
 `meta.json`. Partitions keep a gate away from an author's folders, a toolchain from another's, and a lock-keyed output
 (`reuse = lock`, a `node_modules`) to the same lock files (the hash of their blob ids, `lock_hash`).
 
@@ -993,14 +993,20 @@ attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its r
   (`Pick`) is by **stage** (`JobSpec::name`), in this order: the free folder the stage holds whose source is closest to
   the job's (`Pick::Stage`: the fewest files whose blob differs from the folder's manifest, then the same worktree's,
   then the newest), a free folder no stage claimed (`Free`), a new folder while the stage holds fewer than
-  `max-folders` (`New`), else the job waits (`OutputBusy`). A stage never takes the folder of another stage: that stage
+  `max-folders` (`New`), else the job waits (`OutputBusy`). The choice is one pure function (`sync::pick::decide`). A
+  stage takes its own folder only when no folder of its `outputs-share` is closer to the job's tree: after an edit, `build`
+  builds the new tree in its folder, and `nextest` and each `conformance-N` start a new folder as a copy of that one
+  instead of building the same delta again in their older folders. A stage never takes the folder of another stage: that stage
   would lose its warm folder, and the taker would build in the other's variants (before this rule, more than a third of
   the borrows of one machine's day took a folder of another stage). So `max-folders` bounds the folders one stage holds (its jobs that
   run together), not the partition; a job with no stage takes the same worktree's folder, else the least recently used,
   and counts the partition. A new folder starts as a reflink copy of the closest folder of the partition (the same `outputs-share` first):
   its files keep their times and the copy takes the source's manifest, so the borrow touches only the files that differ
   and cargo's fingerprints decide what builds. Only a reflink is made, never a copy of bytes, and never of a folder a job
-  holds; where the file system cannot clone, the folder starts empty. A new or empty folder is a **cold** borrow, one with
+  holds. **A copy is a read:** it takes the folder's `seed` lock shared (while it holds `hold`, which it then lets go),
+  so several new folders may copy one folder at once, and each takes the folder of its own share, never the folder of
+  another share because a sibling holds the best one. A job that writes (a borrow, a trim, the guard's removal) needs
+  `hold` and `seed` both free, so no copy sees a folder change. Where the file system cannot clone, the folder starts empty. A new or empty folder is a **cold** borrow, one with
   earlier work in it a **warm** one (`Lease::borrow`). Several outputs are borrowed in name order, all or none.
 - **The attempt's fact.** `lend` writes what it did to the attempt's folder (`lend.json`, `outputs::Lend`) and logs it;
   `finish` returns it in the result as `lend`, the hub keeps it on the attempt (`Attempt::lend`, in its row), and `jobs why`
