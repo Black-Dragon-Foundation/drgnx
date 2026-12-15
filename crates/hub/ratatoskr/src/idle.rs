@@ -16,9 +16,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How often the binary is looked at.
-pub const TICK: Duration = Duration::from_secs(2);
-
 /// How long `<path> version --json` has to answer.
 pub const VERSION_DEADLINE: Duration = Duration::from_secs(5);
 
@@ -68,6 +65,11 @@ impl ExeWatch {
             path: path.to_path_buf(),
             start: Stamp::of(b, path)?,
         })
+    }
+
+    /// The watched path.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     /// The stamp of the path now (none while it is missing).
@@ -140,6 +142,11 @@ impl Watcher {
             confirmed: None,
             told: None,
         }
+    }
+
+    /// Whether a new build was confirmed and waits for the hub to be idle.
+    pub fn pending(&self) -> bool {
+        self.confirmed.is_some()
     }
 
     /// Look once.  A changed file is checked with `version` first; once it is another build, the notice goes out
@@ -275,8 +282,20 @@ impl Source for Real {
     }
 }
 
-/// The task: every TICK, look; send the notice; ask the front for a restart when idle.  Ends when it has.
-pub async fn run(front: Arc<Front>, tick: Duration) {
+/// The OS's word that the file at PATH changed: a watch on its folder (not on the file: a rename-replace makes a new
+/// file at the path), filtered to its name.
+fn watch_file(path: &Path) -> villa::Result<crate::dirwatch::DirWatch> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().map(|n| n.to_owned())) else {
+        return Err(villa::Error::invalid(
+            "the executable has no folder or name",
+        ));
+    };
+    crate::dirwatch::DirWatch::of(&[dir.to_path_buf()], move |n| n == name.as_os_str())
+}
+
+/// The task: look when the executable's folder changed, and when a session changed while a new build waits for the
+/// hub to be idle; send the notice; ask the front for a restart when idle.  Ends when it has.  Never on an interval.
+pub async fn run(front: Arc<Front>) {
     let Some(path) = start_exe() else {
         tracing::warn!("no resolved executable path: restart-when-idle is off");
         return;
@@ -308,10 +327,15 @@ pub async fn run(front: Arc<Front>, tick: Duration) {
         watch,
         front: front.clone(),
     };
-    let mut every = crate::clock::interval(tick);
-    every.tick().await;
+    let mut folder = match watch_file(src.watch.path()) {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::warn!("{}: restart-when-idle is off", e.message());
+            return;
+        }
+    };
+    let mut moved = front.tool_hub.cell.watch_sessions();
     loop {
-        every.tick().await;
         let t = state.tick(&src).await;
         if let Some(n) = t.notice {
             front.broadcast("notice", notice(n));
@@ -320,6 +344,20 @@ pub async fn run(front: Arc<Front>, tick: Duration) {
             tracing::info!("the binary changed and nothing is busy: restarting");
             front.ask_restart();
             return;
+        }
+        // a session's change matters only while a new build waits for the hub to be idle
+        let waiting = state.pending();
+        tokio::select! {
+            word = folder.changed() => {
+                if !word {
+                    return;
+                }
+            }
+            changed = moved.changed(), if waiting => {
+                if changed.is_err() {
+                    return;
+                }
+            }
         }
     }
 }

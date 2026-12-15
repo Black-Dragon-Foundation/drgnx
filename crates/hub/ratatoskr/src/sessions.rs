@@ -13,8 +13,8 @@
 //! - **A connection:** the peer uid checked (as on every socket), at most [`MAX_CONNECTIONS`] at once (the next is
 //!   closed and logged), no challenge: the first byte is MCP (`mimir::serve`).
 //! - **Owners:** a session belongs to a pid and its start time.  It is closed when that process is gone (a zombie
-//!   counts as gone; a later process with the pid is another one) at each [`TICK`], and at start the rows of live
-//!   owners are bound again (a bridge redials the same path) and the others dropped with their directories.
+//!   counts as gone; a later process with the pid is another one) the moment it ends (its pidfd, `watch_owner`: an
+//!   event, no look on an interval), and at start the rows of live owners are bound again (a bridge redials the same path) and the others dropped with their directories.
 //! - **Closing:** the socket, the connections, the directory (unless the session's agent `hub.sock` is still in it,
 //!   which 13b's stop removes) and the row.  A stop unbinds the sockets and keeps the rows.
 //! - **The gateway's socket** (Task 22): `gateway/register` with a session's `sid` binds `gateway.sock` in its
@@ -46,9 +46,6 @@ use tokio_util::sync::CancellationToken;
 
 /// The connections one session socket serves at once.
 pub const MAX_CONNECTIONS: usize = 4;
-
-/// How often the owners are looked at.
-pub const TICK: Duration = Duration::from_secs(1);
 
 /// A minted session id: this many lowercase hex digits.
 const SID_HEX: usize = 12;
@@ -752,6 +749,7 @@ async fn accept<C, F, Fut>(
                 Err(e) => {
                     // out of descriptors, for example: never a hot loop
                     tracing::warn!(sid, "accept failed: {e}");
+                    // timer: deadline — one wait on an error path only (out of descriptors: no event says one is free), never an idle wake
                     crate::clock::sleep(Duration::from_millis(50)).await;
                     continue;
                 }
@@ -1314,6 +1312,7 @@ impl Sessions {
             "the coordination tools on {}",
             path.display()
         );
+        self.watch_owner(&row, &cancel);
         saman::lock(&self.live).insert(
             row.sid.clone(),
             Live {
@@ -1330,6 +1329,32 @@ impl Sessions {
                 changed: Arc::new(AtomicBool::new(false)),
             },
         );
+    }
+
+    /// The session ROW ends when its owner process ends: the owner's exit is the event ([`draugr::exit::ended`]), so no
+    /// task looks at the owner on an interval. Ends with the session (CANCEL) or the hub.
+    fn watch_owner(&self, row: &Row, cancel: &CancellationToken) {
+        let Some(front) = self.front.get().cloned() else {
+            return;
+        };
+        let (sid, owner, start, cancel) =
+            (row.sid.clone(), row.owner, row.owner_start, cancel.clone());
+        self.serve("sessions:owner", async move {
+            let Ok(pid) = i32::try_from(owner) else {
+                return;
+            };
+            let gone = tokio::select! {
+                () = cancel.cancelled() => return,
+                gone = draugr::exit::ended(pid, Some(start)) => gone,
+            };
+            if let Err(e) = gone {
+                tracing::warn!(sid, owner, "the session's owner cannot be watched: {e}");
+                return;
+            }
+            if let Some(front) = front.upgrade() {
+                front.mcp.close_all(&[sid], "its owner is gone").await;
+            }
+        });
     }
 
     /// ROW's `plugins.sock` in DIR, when the row has one and its columns are known: the abilities of the plugins that
@@ -1577,25 +1602,11 @@ impl Sessions {
         norn::tools::extensions::session_ended(&self.tools, sid).await;
         // its connections last: a client that sees its connection close finds the socket, directory and row gone
         live.cancel.cancel();
+        // the registrations bound to it go: told, not looked for on an interval
+        if let Some(front) = self.front.get().and_then(std::sync::Weak::upgrade) {
+            front.gate.session_ended();
+        }
         true
-    }
-
-    /// Close the sessions whose owner is gone (each tick).
-    pub async fn prune(self: &Arc<Self>) {
-        // the owners are looked up in /proc off the hub's workers, and outside the lock
-        let rows: Vec<(String, Row)> = saman::lock(&self.live)
-            .iter()
-            .map(|(sid, l)| (sid.clone(), l.row.clone()))
-            .collect();
-        let gone: Vec<String> = crate::clock::blocking(move |b| {
-            rows.into_iter()
-                .filter(|(_, row)| !owner_alive(b, row))
-                .map(|(sid, _)| sid)
-                .collect()
-        })
-        .await
-        .unwrap_or_default();
-        self.close_all(&gone, "its owner is gone").await;
     }
 
     /// Close the sessions OWNER owns, as if it had died (`__test_owner_gone`): how many.
@@ -1856,15 +1867,6 @@ pub fn outside(s: &Session, kind: &str) -> Result<Identity, Error> {
     }
     Identity::outside(kind, parent.pid, parent.start, s.cwd.clone())
         .map_err(|e| invalid("kind", e.to_string()))
-}
-
-/// Close the sessions of gone owners each [`TICK`], for as long as the hub serves.
-pub async fn watch(front: Arc<Front>) {
-    let mut every = crate::clock::interval(TICK);
-    loop {
-        every.tick().await;
-        front.mcp.prune().await;
-    }
 }
 
 #[cfg(test)]

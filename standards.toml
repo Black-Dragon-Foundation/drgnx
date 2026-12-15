@@ -83,7 +83,7 @@ stjorn = { clean = true, state = true, state_later = ["no-poll"] }
 starf = { clean = true, state = true }
 fylgja = { clean = true, state = true }
 hefill = { clean = true, state = true }
-einherjar = { clean = true, state = true, state_later = ["no-poll"] }
+einherjar = { clean = true, state = true }
 vegvisir = { clean = true, state = true }
 hrafn-embed = { clean = true, state = true }
 hermod = { clean = true, state = true }

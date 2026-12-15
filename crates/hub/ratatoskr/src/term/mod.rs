@@ -119,6 +119,9 @@ struct Inner {
     /// The hub instance id the patches carry.
     hub: OnceLock<u64>,
     state: Mutex<State>,
+    /// Told when a session's grace begins (`life.closed`): [`Terms::watch_sessions`] then waits to its end. The one
+    /// writer of the grace's state is `life`; this only says that it moved.
+    grace_began: Arc<tokio::sync::Notify>,
 }
 
 /// The hub's terminals.
@@ -589,6 +592,7 @@ impl Terms {
                         && rec.detached_at.is_none()
                     {
                         st.life.closed(s, mono_ms());
+                        self.inner.grace_began.notify_one();
                     }
                     drop(st);
                     self.serve(rec, r, w, None, old);
@@ -734,6 +738,7 @@ impl Terms {
                 .any(|t| t.rec.session.as_deref() == Some(s.as_str()))
         {
             st.life.closed(&s, now_ms);
+            self.inner.grace_began.notify_one();
         }
     }
 
@@ -831,12 +836,28 @@ impl Terms {
         n
     }
 
+    /// Detach the terminals of an editor session when its grace ends: wait for a grace to begin, then once for the end of
+    /// the earliest one. No look on an interval.
     async fn watch_sessions(weak: Weak<Inner>) {
-        let mut tick = crate::clock::interval(Duration::from_secs(1));
+        let (began, mut first) = match weak.upgrade() {
+            Some(inner) => (
+                inner.grace_began.clone(),
+                lock(&inner.state).life.next_due(),
+            ),
+            None => return,
+        };
         loop {
-            tick.tick().await;
+            // a grace begins (or one waits): the wait is to the end of the earliest, then the sessions due are detached
+            tokio::select! {
+                () = began.notified() => {}
+                () = grace_ends(first) => {}
+            }
             let Some(inner) = weak.upgrade() else { return };
+            first = lock(&inner.state).life.next_due();
             let (terms, now) = (Terms { inner }, mono_ms());
+            if first.is_some_and(|due| due > now) {
+                continue;
+            }
             annall::done(
                 saman::blocking::FS
                     .run("terms-tick", move |b| terms.tick(b, now))
@@ -1012,6 +1033,16 @@ fn epoch_ms() -> u64 {
     crate::clock::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Wait until DUE (milliseconds on the hub's clock, [`mono_ms`]), for ever when none: the end of an editor session's
+/// grace, which no event announces.
+async fn grace_ends(due: Option<u64>) {
+    match due {
+        // timer: deadline — the grace of a closed editor session ([`life::GRACE_MS`]); its end raises no event
+        Some(at) => crate::clock::sleep(Duration::from_millis(at.saturating_sub(mono_ms()))).await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Milliseconds on the hub's clock.

@@ -31,7 +31,6 @@ use crate::gateway;
 use crate::hello::Socket;
 use crate::idle;
 use crate::lock::{self, LockError};
-use crate::sessions;
 use crate::store::WorkDb;
 use crate::{Exit, runtime_db};
 use runstav::paths::{self, Env};
@@ -627,7 +626,6 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the hub's long-lived tasks (the ones that write to a store): ended before the stores' threads stop, so none
     // queues a write behind a stop
     let long = Long(tree.clone());
-    long.spawn("sessions:watch", sessions::watch(front.clone()));
     // a job's end wakes the session that started it
     long.spawn(
         "wake:run",
@@ -835,15 +833,20 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         "server:watch-schema",
         watch_schema(
             front.clone(),
-            crate::clock::Shots::new(&tree, "server:embed-backup"),
+            crate::clock::Shots::new(&tree, "server:backup-copy"),
+        ),
+    );
+    long.spawn(
+        "server:embed-step",
+        embed_step(
+            front.clone(),
+            crate::clock::Shots::new(&tree, "server:embed-round"),
         ),
     );
     long.spawn(
         "coord:broadcast-events",
         coord::broadcast_events(front.clone()),
     );
-    // the stores that grow are bounded by settings: pruned at the first look and then each day
-    long.spawn("retention:run", crate::retention::run(front.clone()));
     crate::records::install_tool(&front.host());
     // the mirrors' one task: their restart, the follower's passes and the OS watch on their folders, in order
     long.spawn("records:mirrors", crate::records::watch::run(front.clone()));
@@ -890,11 +893,9 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         args.embed_idle_ms.unwrap_or(0),
         std::sync::atomic::Ordering::SeqCst,
     );
-    #[cfg(feature = "test-hooks")]
-    let tick = args.idle_tick_ms.map_or(idle::TICK, Duration::from_millis);
-    #[cfg(not(feature = "test-hooks"))]
-    let tick = idle::TICK;
-    long.spawn("idle:run", idle::run(front.clone(), tick));
+    long.spawn("idle:run", idle::run(front.clone()));
+    // the stores that grow are bounded by settings: pruned once the start is done (the stores are open), then each day
+    long.spawn("retention:run", crate::retention::run(front.clone()));
     for (l, s) in agents {
         tree.task("agent-accept", accept(l, front.clone(), s));
     }
@@ -912,8 +913,19 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             .and_then(|p| p.parse().ok())
             .filter(|p| *p > 0)
     });
-    // real time on any clock: it watches a real process, and on the test clock it is no task's timer
-    let mut parent = parent_pid.map(|p| (p, crate::clock::real_interval(Duration::from_secs(1))));
+    // the parent's end is an event (its pidfd): no look at it on an interval, on any clock
+    let mut parent_gone = std::pin::pin!(async {
+        match parent_pid.map(|p| (p, i32::try_from(p))) {
+            Some((pid, Ok(raw))) => match draugr::exit::ended(raw, None).await {
+                Ok(()) => pid,
+                Err(e) => {
+                    tracing::warn!(pid, "the parent process cannot be watched: {e}");
+                    std::future::pending().await
+                }
+            },
+            _ => std::future::pending().await,
+        }
+    });
     // a recording's `minutes` cap: the hub ends itself when they are over, on the hub's clock
     let record_minutes = crate::recording::caps().and_then(|c| c.minutes);
     let mut out_of_minutes = std::pin::pin!(async {
@@ -930,17 +942,6 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     accept_beat.set_runtime_bound(true);
     let mut accept_tick = crate::clock::real_interval(Duration::from_millis(250));
     let exit = loop {
-        let parent_gone = async {
-            match &mut parent {
-                Some((pid, every)) => loop {
-                    every.tick().await;
-                    if !lock::alive(*pid) {
-                        return *pid;
-                    }
-                },
-                None => std::future::pending().await,
-            }
-        };
         tokio::select! {
             a = listener.accept() => match a {
                 Ok((stream, _)) => {
@@ -952,6 +953,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
                 Err(e) => {
                     // out of descriptors, for example: never a hot loop
                     tracing::warn!("accept failed: {e}");
+                    // timer: deadline — one wait on an error path only (out of descriptors: no event says one is free), never an idle wake
                     crate::clock::sleep(Duration::from_millis(50)).await;
                 }
             },
@@ -973,7 +975,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
                 tracing::info!("SIGINT: stopping");
                 break Exit::Stopped;
             }
-            pid = parent_gone => {
+            pid = &mut parent_gone => {
                 tracing::info!(parent = pid, "the parent process is gone: stopping");
                 break Exit::Stopped;
             }
@@ -1467,15 +1469,30 @@ async fn note_store_marks(front: &Front) {
     }
 }
 
-/// work.db's schema every 2 s: read-only while it is newer than this hub's.  A read that fails keeps the last state.
-/// The writer looks at the file too (opened when it is there, again when it was replaced), and the `events`
-/// broadcaster sends what another process wrote meanwhile (its 2 s tick).
+/// work.db's schema, when its folder or the config folder changed (the OS's word, [`crate::dirwatch`]), and once at
+/// the start: read-only while it is newer than this hub's.  A read that fails keeps the last state.  The writer looks at
+/// the file too (opened when it is there, again when it was replaced), and the `events` broadcaster sends what another
+/// process wrote meanwhile.  The nightly copy waits for its own time ([`backup_timer::next_wait_secs`]), once.
 async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
-    let mut every = crate::clock::interval(SCHEMA_TICK);
-    every.tick().await;
     let mut privacy = norn::privacy::Watch::default();
+    // told by the nightly copy's task when it ends: the schedule is looked at again
+    let copied = Arc::new(tokio::sync::Notify::new());
+    let dirs: Vec<PathBuf> = front
+        .writer
+        .db
+        .graph_writer()
+        .and_then(|w| w.path().parent().map(Path::to_path_buf))
+        .into_iter()
+        .chain(front.dirs.get().map(|d| d.config.clone()))
+        .collect();
+    let mut files = match crate::dirwatch::DirWatch::of(&dirs, |_| true) {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::warn!("work.db's folder is not watched: {}", e.message());
+            return;
+        }
+    };
     loop {
-        every.tick().await;
         // the graph writer first: it runs its opening rule again while not ready, and on a replaced file
         if let Some(w) = front.writer.db.graph_writer() {
             w.tick().await;
@@ -1511,9 +1528,40 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
             }
             front.writer.signals.notify_soon();
         }
-        nightly_backup(&front, &shots);
+        let wait = nightly_backup(&front, &shots, &copied);
+        // the look is the folder's word that the file changed (this hub's commit or another process's write): every reader
+        // of the graph looks again
+        front.writer.signals.outside();
+        tokio::select! {
+            more = files.changed() => {
+                if !more {
+                    return;
+                }
+            }
+            () = copied.notified() => {}
+            () = until(wait) => {}
+        }
+    }
+}
+
+/// Wait SECS (for ever when none): the one wait of the nightly copy's schedule.
+async fn until(secs: Option<u64>) {
+    match secs {
+        // timer: user-schedule — the nightly copy's time (03:00 local, the settle time, the retry gap); nothing announces it
+        Some(s) => crate::clock::sleep(Duration::from_secs(s)).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The residual tick of the entity embedder's schedule ([`embed_idle`]): its driver is a poll of the store and a
+/// quiet-minute clock inside `muninn`, which needs its events (a settings change, a key, a text written) designed
+/// first. It is the one tick of the hub's server that stays, counted in the idle-minute test.
+async fn embed_step(front: Arc<Front>, shots: crate::clock::Shots) {
+    let mut every = crate::clock::interval(SCHEMA_TICK);
+    every.tick().await;
+    loop {
+        every.tick().await;
         embed_idle(&front, &shots);
-        front.writer.signals.events_soon();
     }
 }
 
@@ -1645,10 +1693,16 @@ fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
     });
 }
 
-/// The nightly backup (`backup_timer`): at 03:00 local time, or at the first tick after a missed one, once the store
-/// is open and ready and no excise runs.  The copy runs on its own task, so the tick goes on.
-fn nightly_backup(front: &Front, shots: &crate::clock::Shots) {
-    let Some(g) = front.tools.graph() else { return };
+/// The nightly backup (`backup_timer`): at 03:00 local time, or at the first look after a missed one, once the store
+/// is open and ready and no excise runs.  The copy runs on its own task, which tells DONE when it ends. The seconds to
+/// wait before the next look at the schedule, when only the clock can change the answer; none when an event (the
+/// store opening, the copy's end, a file change) will bring the next look.
+fn nightly_backup(
+    front: &Front,
+    shots: &crate::clock::Shots,
+    done: &Arc<tokio::sync::Notify>,
+) -> Option<u64> {
+    let g = front.tools.graph()?;
     let ready = matches!(
         g.writer.status().last_open,
         Some(urdr::graph::OpenOutcome::Ready { .. })
@@ -1656,22 +1710,32 @@ fn nightly_backup(front: &Front, shots: &crate::clock::Shots) {
     let now = crate::clock::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    if !ready || !crate::backup_timer::due_at(now) || !crate::backup_timer::begin() {
-        return;
+    if !ready {
+        return None;
     }
-    let g = g.clone();
-    let db = front.writer.db.clone();
-    let settings = front.settings.clone();
-    shots.spawn(
-        "server:backup",
-        crate::backup_timer::guarded(async move {
-            crate::graph::run_backup(&g, &settings).await;
-            // the copy is kept first; then the stages of old runs go
-            if let Err(e) = crate::records::runs::compact_runs(&db, 90).await {
-                tracing::warn!("the nightly run compaction failed: {e}");
-            }
-        }),
-    );
+    if crate::backup_timer::due_at(now) {
+        if !crate::backup_timer::begin() {
+            // a copy or an excise runs: its end is the next look
+            return None;
+        }
+        let g = g.clone();
+        let db = front.writer.db.clone();
+        let settings = front.settings.clone();
+        let done = done.clone();
+        shots.spawn(
+            "server:backup",
+            crate::backup_timer::guarded(async move {
+                crate::graph::run_backup(&g, &settings).await;
+                // the copy is kept first; then the stages of old runs go
+                if let Err(e) = crate::records::runs::compact_runs(&db, 90).await {
+                    tracing::warn!("the nightly run compaction failed: {e}");
+                }
+                done.notify_one();
+            }),
+        );
+        return None;
+    }
+    Some(crate::backup_timer::next_wait_secs(now))
 }
 
 /// Under the lock: agent socket A at `hub.sock` in its session dir, `<socket dir>/s/SID/` (`paths::make_session_dir`:

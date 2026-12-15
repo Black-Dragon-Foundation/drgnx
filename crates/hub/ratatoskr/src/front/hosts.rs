@@ -251,6 +251,9 @@ impl einherjar::host::Mcp for crate::sessions::McpHandle {
 }
 
 impl Agents for Front {
+    fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.tool_hub.cell.watch_sessions()
+    }
     fn find(&self, id: &str) -> Result<Arc<dyn AgentSession>, Error> {
         self.core.agents.find_process(id).map(held)
     }

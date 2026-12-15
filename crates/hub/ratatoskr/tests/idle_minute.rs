@@ -49,60 +49,17 @@ const ALLOWED: &[(&str, &str, &str)] = &[
 /// A woken origin that is a tick an event can replace: (origin, the plan file that owns the fix and what replaces it).
 const DEBT: &[(&str, &str)] = &[
     (
-        "budget:events",
-        "2026-12-15-timer-rule.md, batch 2: the budget writer's signal sends the event",
-    ),
-    (
-        "coord:broadcast-events",
-        "2026-12-15-timer-rule.md, batch 2: the pace wakes with no event waiting",
-    ),
-    (
-        "deliver:run",
-        "2026-12-15-timer-rule.md, batch 2: the writer's signal wakes a pass",
-    ),
-    (
-        "gateway:watch",
-        "2026-12-15-timer-rule.md, batch 2: the session change is an event",
-    ),
-    (
-        "idle:run",
-        "2026-12-15-timer-rule.md, batch 2: inotify on the executable",
-    ),
-    (
-        "manager:run",
-        "2026-12-15-timer-rule.md, batch 2: a session's turn end is an event",
-    ),
-    (
-        "retention:run",
-        "2026-12-15-timer-rule.md, batch 2: a daily schedule needs one wake a day, not one a minute",
-    ),
-    (
         "runner:tick",
         "2026-12-15-runners-repair.md: the step of each running job wakes on the job's event",
     ),
     (
-        "server:watch-schema",
-        "2026-12-15-timer-rule.md, batch 2: the store's version change is an event",
-    ),
-    (
-        "sessions:watch",
-        "2026-12-15-timer-rule.md, batch 2: the session change is an event",
-    ),
-    (
-        "supervisor:run",
-        "2026-12-15-timer-rule.md, batch 2: a session's change is an event",
-    ),
-    (
-        "term:sessions",
-        "2026-12-15-timer-rule.md, batch 2: a worker's end is an event",
+        "server:embed-step",
+        "2026-12-15-timer-rule.md: the embedder's driver keeps a quiet-minute clock and polls the store; it wakes on the store's change (a Hrafn design batch)",
     ),
 ];
 
-/// A file that changes in the idle minute: (its path from the root, the plan file that owns the fix and why).
-const WRITES: &[(&str, &str)] = &[(
-    "d/work.db-wal",
-    "2026-12-15-timer-rule.md, batch 2: a store thread's checkpoint ends its write-ahead log in the minute; which wake writes is not named yet",
-)];
+/// A file that changes in the idle minute: (its path from the root, the plan file that owns the fix and why). None now.
+const WRITES: &[(&str, &str)] = &[];
 
 /// What is wrong with the origins that woke: an origin in no table, a `DEBT` entry that did not wake, or an entry with
 /// no owner plan or an unknown class.
@@ -193,32 +150,61 @@ fn an_idle_hub_wakes_only_what_the_tables_name_and_sends_and_writes_nothing() {
         let mut before = BTreeMap::new();
         files(b, &base, &log, &mut before, &base);
 
-        c.send(json!({"id": 2, "method": "__test_advance", "params": {"ms": 60_000}}));
-        let (answer, frames) = c.answer(2);
-        let r = &answer["result"];
-        let origins: Vec<String> = r["origins"]
-            .as_array()
-            .unwrap_or_else(|| panic!("the answer names no origins: {answer}"))
-            .iter()
-            .map(|o| o.as_str().unwrap_or_default().to_string())
-            .collect();
+        // the minute in steps of a second: after each one the files are read again, so a file that changed is tied to the
+        // step (and the origins woken in it) where it changed first
+        let mut origins: Vec<String> = Vec::new();
+        let mut first_change: BTreeMap<String, (u64, Vec<String>)> = BTreeMap::new();
+        let mut last = before.clone();
+        let mut frames_seen = Vec::new();
+        // each origin with the seconds at which it woke: a one-shot after the start shows one, a tick shows them all
+        let mut woke_at: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+        for step in 1..=60u64 {
+            let id = 100 + step;
+            c.send(json!({"id": id, "method": "__test_advance", "params": {"ms": 1_000}}));
+            let (answer, frames) = c.answer(id);
+            let r = &answer["result"];
+            let woke: Vec<String> = r["origins"]
+                .as_array()
+                .unwrap_or_else(|| panic!("the answer names no origins: {answer}"))
+                .iter()
+                .map(|o| o.as_str().unwrap_or_default().to_string())
+                .collect();
+            assert_eq!(r["busy"], json!([]), "{answer}");
+            assert_eq!(r["unnamed"], json!(0), "{answer}");
+            frames_seen.extend(frames);
+            let mut now = BTreeMap::new();
+            files(b, &base, &log, &mut now, &base);
+            for f in changed(&last, &now) {
+                first_change.entry(f).or_insert((step, woke.clone()));
+            }
+            last = now;
+            for o in woke {
+                woke_at.entry(o.clone()).or_default().push(step);
+                if !origins.contains(&o) {
+                    origins.push(o);
+                }
+            }
+        }
 
         assert!(
-            frames.is_empty(),
-            "frames sent in an idle minute: {frames:?}"
+            frames_seen.is_empty(),
+            "frames sent in an idle minute: {frames_seen:?}"
         );
-        assert_eq!(r["busy"], json!([]), "{answer}");
-        assert_eq!(r["unnamed"], json!(0), "{answer}");
-        let errors = table_errors(&origins, ALLOWED, DEBT);
-        assert!(errors.is_empty(), "{errors:?} (all woken: {origins:?})");
-
-        let mut after = BTreeMap::new();
-        files(b, &base, &log, &mut after, &base);
-        let wrote = changed(&before, &after);
+        // a one-shot that the start left (a one-second quiet period after the start's own changes, set before the barrier)
+        // ends in the first second and never again: it is the start's tail, not idle work. A tick shows in later seconds.
+        origins.retain(|o| woke_at.get(o).is_none_or(|at| at.as_slice() != [1]));
+        // both checks are one answer, so a run that fails shows every cause at once
+        let mut problems = table_errors(&origins, ALLOWED, DEBT);
+        let wrote = changed(&before, &last);
         let named: Vec<String> = WRITES.iter().map(|(p, _)| (*p).to_string()).collect();
-        assert_eq!(
-            wrote, named,
-            "the files that changed in an idle minute, and the files WRITES names"
+        if wrote != named {
+            problems.push(format!(
+                "the files that changed in an idle minute: {wrote:?}; the files WRITES names: {named:?}; each file changed first at (second, origins woken then): {first_change:?}"
+            ));
+        }
+        assert!(
+            problems.is_empty(),
+            "{problems:#?} (all woken: {origins:?}; each woke at the seconds: {woke_at:?})"
         );
         for (p, owner) in WRITES {
             assert!(owner.contains(".md"), "{p}: no owner plan file");

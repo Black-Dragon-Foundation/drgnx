@@ -4,8 +4,8 @@
 //! - **Registrations** live in memory (what `bifrost` admits by) and in `runtime.db`'s `registration` table, keyed by
 //!   the SHA-256 of their token: the token is answered once and kept nowhere.  The row is written before the answer.
 //!   Each has an owner (the params' pid, else the caller's) and its start time; a registration whose owner is gone (a
-//!   dead pid, or another start time) is pruned at start and at each [`sessions::TICK`] (M9b1-10), and so is one
-//!   bound to a session that closed.  One without a readable owner stays until it is unregistered (the Lisp's rule).
+//!   dead pid, or another start time) is pruned at start and the moment its owner ends (its pidfd: [`watch`]; no look
+//!   on an interval), and so is one bound to a session at the moment that session closes.  One without a readable owner stays until it is unregistered (the Lisp's rule).
 //! - **A chain is judged** when it is registered: a step whose provider is not in the table ("not configured"), does
 //!   not speak Messages ("the gateway cannot carry it") or has no key ("no key") cannot be used; with none usable the
 //!   registration is refused (`invalid-params`, path `chain`, every step's reason; fail closed).
@@ -64,6 +64,29 @@ fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
         code,
         message: message.to_string(),
         path: path.map(str::to_owned),
+    }
+}
+
+/// What the gateway's owner watch is told: a registration with this owner (pid and start time) was made, or a session
+/// closed (its registrations go).
+enum Seen {
+    Owner(u32, u64),
+    SessionEnded,
+}
+
+/// The one channel the registrations' writers tell [`watch`] on: the receiver is taken once, by the watch.
+struct Feed {
+    tx: tokio::sync::mpsc::UnboundedSender<Seen>,
+    rx: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Seen>>>,
+}
+
+impl Default for Feed {
+    fn default() -> Feed {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        Feed {
+            tx,
+            rx: Mutex::new(Some(rx)),
+        }
     }
 }
 
@@ -207,6 +230,8 @@ pub struct Gate {
     /// One registration change at a time: a row and memory change together, as one turn of this owner. It starts with the
     /// hub ([`Gate::start`]); before that, a change is refused.
     turns: saman::ordered::Ordered,
+    /// Tells [`watch`] of a registration's owner and of a closed session: the events that prune.
+    feed: Feed,
     /// The stop tree the listener's task and the turns started in: kept, so the tree outlives them whoever drops first.
     owners: OnceLock<saman::tree::Tree>,
     /// Set by the drop: the listener was asked to end (the tree's drop then ends it; a strict tree sees no leak).
@@ -246,8 +271,30 @@ impl Gate {
             errors: AtomicU64::new(0),
             fallbacks: AtomicU64::new(0),
             turns: saman::ordered::Ordered::new("gateway-registrations"),
+            feed: Feed::default(),
             owners: OnceLock::new(),
             dropped: Arc::default(),
+        }
+    }
+
+    /// The watch's end of the feed (once).
+    fn take_feed(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<Seen>> {
+        lock(&self.feed.rx).take()
+    }
+
+    /// A registration with OWNER is kept now: the watch waits for that process to end.
+    fn owner_kept(&self, owner: Option<(u32, u64)>) {
+        if let Some((pid, start)) = owner
+            && self.feed.tx.send(Seen::Owner(pid, start)).is_err()
+        {
+            tracing::debug!("the gateway's owner watch ended");
+        }
+    }
+
+    /// A session closed: the registrations bound to it go (the watch prunes).
+    pub fn session_ended(&self) {
+        if self.feed.tx.send(Seen::SessionEnded).is_err() {
+            tracing::debug!("the gateway's owner watch ended");
         }
     }
 
@@ -559,6 +606,10 @@ impl Gate {
             fates.push((hash, Some(kept)));
         }
         let (regs, store) = (self.regs.clone(), db.clone());
+        let owners: Vec<(u32, u64)> = fates
+            .iter()
+            .filter_map(|(_, k)| k.as_ref()?.owner)
+            .collect();
         let applied = self
             .turns
             .run(async move {
@@ -575,6 +626,9 @@ impl Gate {
         if let Err(e) = applied {
             tracing::warn!("the restored registrations were not applied: {e}");
             return;
+        }
+        for owner in owners {
+            self.owner_kept(Some(owner));
         }
         let missing = self.missing_keys();
         if !missing.is_empty() {
@@ -717,6 +771,7 @@ impl Gate {
         };
         // the row before the answer (and before the token admits anything); the row and the map change together, as one
         // turn of the registrations' owner
+        let kept_owner = kept.owner;
         let (regs, store) = (self.regs.clone(), db.clone());
         self.turns
             .run(async move {
@@ -730,6 +785,7 @@ impl Gate {
             })
             .await
             .map_err(|e| internal(e.to_string()))??;
+        self.owner_kept(kept_owner);
         Ok(Registered {
             token,
             url,
@@ -862,6 +918,7 @@ impl Gate {
             })
             .await
             .map_err(|e| internal(e.to_string()))??;
+        self.owner_kept(Some(owner));
         Ok(EditorToken {
             token: hulda::Secret::new(token),
             url: format!("http://127.0.0.1:{port}"),
@@ -1499,12 +1556,36 @@ pub async fn run_events(mut events: mpsc::UnboundedReceiver<GatewayEvent>, front
     }
 }
 
-/// Prune the registrations of gone owners and closed sessions each [`sessions::TICK`], for as long as the hub serves.
+/// Prune the registrations of gone owners and closed sessions, for as long as the hub serves: at the end of a
+/// registration's owner process (its pidfd) and at the end of a session, never on an interval.
 pub async fn watch(front: Arc<Front>) {
-    let mut every = crate::clock::interval(sessions::TICK);
+    let Some(mut feed) = front.gate.take_feed() else {
+        return;
+    };
+    let (gone_tx, mut gone_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    // one wait for each owner, owned by this loop: its end ends them
+    let waits = crate::clock::Shots::unowned();
     loop {
-        every.tick().await;
-        front.gate.prune(&front.mcp).await;
+        tokio::select! {
+            seen = feed.recv() => match seen {
+                None => return,
+                Some(Seen::Owner(pid, start)) => {
+                    let Ok(pid) = i32::try_from(pid) else { continue };
+                    let gone = gone_tx.clone();
+                    waits.spawn("gateway:owner", async move {
+                        if let Err(e) = draugr::exit::ended(pid, Some(start)).await {
+                            tracing::warn!(pid, "a registration's owner cannot be watched: {e}");
+                            return;
+                        }
+                        if gone.send(()).is_err() {
+                            tracing::debug!("the gateway's owner watch ended");
+                        }
+                    });
+                }
+                Some(Seen::SessionEnded) => front.gate.prune(&front.mcp).await,
+            },
+            Some(()) = gone_rx.recv() => front.gate.prune(&front.mcp).await,
+        }
     }
 }
 

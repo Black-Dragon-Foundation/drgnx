@@ -1,8 +1,9 @@
 //! The hub's retention (hub supervisor design, "S4"): every store that grows is bounded by settings (`retention.*`,
 //! `docs/guide/settings.md`). Each store's prune is its owner's: `work.db`'s through the graph writer, `runtime.db`'s on its
 //! store thread, `streams.db`'s on the streams owner thread, `jobs.db`'s by the queue's owner (`leidangr`). This module
-//! holds the ones the hub's tick owns, and [`Daily`], the one rule of when: at the first tick (the start) and then a day
-//! after the last run.
+//! holds the ones the hub's task owns, and [`run`], the one rule of when: once at the end of the start, then each day
+//! (one sleep of a day, never a look on an interval). A run that fails is not tried again on a clock: the next one is the
+//! next day's, and the failure goes out as a notice.
 
 use std::path::Path;
 
@@ -14,30 +15,11 @@ use crate::front::Front;
 /// One day, in seconds.
 pub(crate) const DAY: u64 = 86_400;
 
+/// The refusal text of a run that removed nothing: it is rolled back, never a write.
+const NOTHING_PRUNED: &str = "nothing to prune";
+
 /// The most messages one run archives (the next run takes the rest).
 const MESSAGES_PER_RUN: usize = 5_000;
-
-/// When the retention is due: at the first look, then each time a day has passed since the last run.
-#[derive(Debug, Default)]
-pub(crate) struct Daily {
-    last: Option<u64>,
-}
-
-impl Daily {
-    /// Whether a run is due at NOW (seconds since the epoch); a true answer is the run's start.
-    pub(crate) fn due(&mut self, now: u64) -> bool {
-        if self.last.is_none_or(|last| now.saturating_sub(last) >= DAY) {
-            self.last = Some(now);
-            return true;
-        }
-        false
-    }
-
-    /// The run that [`Daily::due`] started did not finish: it is due again at the next look.
-    pub(crate) fn failed(&mut self) {
-        self.last = None;
-    }
-}
 
 /// The bounds of `work.db` as the settings say.
 pub(crate) fn work_bounds(r: &Retention) -> work_rt::Bounds {
@@ -96,12 +78,31 @@ pub(crate) async fn work(
         job: None,
         conn_id: 0,
     };
-    let pruned = w
+    // a run that removes nothing is rolled back (the refusal is the writer's way to say so): it leaves no transaction
+    // row and no write that a reader or the store's count would see
+    let seen: std::sync::Arc<std::sync::Mutex<Option<work_rt::Pruned>>> = std::sync::Arc::default();
+    let into = std::sync::Arc::clone(&seen);
+    let written = w
         .write(&caller, "coord/retention", move |tx| {
-            work_rt::run(tx, &b, now, feed, &archived)
+            let pruned = work_rt::run(tx, &b, now, feed, &archived)?;
+            *saman::lock(&into) = Some(pruned);
+            if pruned == work_rt::Pruned::default() {
+                return Err(norn::store::CoordError::Refused(NOTHING_PRUNED.into()));
+            }
+            Ok(())
         })
-        .await
-        .map_err(|e| villa::Error::io(e.to_string()))?;
+        .await;
+    let Some(pruned) = saman::lock(&seen).take() else {
+        return Err(villa::Error::io(written.err().map_or_else(
+            || "nothing was pruned".to_string(),
+            |e| e.to_string(),
+        )));
+    };
+    if let Err(e) = written
+        && pruned != work_rt::Pruned::default()
+    {
+        return Err(villa::Error::io(e.to_string()));
+    }
     tracing::info!(
         events = pruned.events,
         step_details = pruned.step_details,
@@ -153,13 +154,10 @@ pub(crate) async fn streams(
     Ok(gone)
 }
 
-/// One look of the hub's loop: when a run is due, every store the hub owns here is pruned. A store whose prune fails says so,
-/// and the run is due again at the next look.
-async fn tick(front: &Front, daily: &mut Daily) {
+/// One run: every store the hub owns here is pruned. A store whose prune fails says so (the log and a notice); the next
+/// run is the next day's.
+async fn tick(front: &Front) {
     let now = crate::clock::wall_secs();
-    if !daily.due(now as u64) {
-        return;
-    }
     let r = front.settings.current().loaded.values.retention;
     let mut ok = true;
     match front.dirs.get() {
@@ -192,43 +190,29 @@ async fn tick(front: &Front, daily: &mut Daily) {
         ok = false;
     }
     if !ok {
-        daily.failed();
+        front.broadcast(
+            "notice",
+            serde_json::json!({
+                "source": "hub", "level": "warning", "key": "retention-failed", "life": "event",
+                "text": "The hub could not prune a store of old rows; it tries again tomorrow. The log names the store.",
+            }),
+        );
     }
 }
 
-/// The hub's retention task: a look each minute ([`tick`]); a run at the first look that finds the stores open, then each day.
+/// The hub's retention task: one run when it starts (the end of the hub's start: the stores are open), then one each
+/// day. The one wait is the schedule of a day; no event can replace it.
 pub async fn run(front: std::sync::Arc<Front>) {
-    let mut daily = Daily::default();
-    let mut every = crate::clock::interval(std::time::Duration::from_secs(60));
-    // the first look is a minute after the start: the stores are open and the start's own work is done
-    every.tick().await;
     loop {
-        every.tick().await;
-        tick(&front, &mut daily).await;
+        tick(&front).await;
+        // timer: user-schedule — the retention's day; nothing announces that a day has passed
+        crate::clock::sleep(std::time::Duration::from_secs(DAY)).await;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // [D] pure: the first look is due (the start), none is for a day, then one is, from the last run
-    #[test]
-    fn retention_runs_at_start_and_daily_by_its_owner() {
-        let mut d = Daily::default();
-        assert!(d.due(1_000), "the start");
-        assert!(!d.due(1_000 + DAY - 1), "not before a day has passed");
-        assert!(d.due(1_000 + DAY), "a day after the run");
-        assert!(
-            !d.due(1_000 + DAY + 5),
-            "the clock of the next day starts at the run"
-        );
-        d.failed();
-        assert!(
-            d.due(1_000 + DAY + 6),
-            "a run that failed is due again at once"
-        );
-    }
 
     // [D] pure (a work.db in a folder): an old message is written to the archive of its month, then it goes; a message that
     // waits to be sent and a new one stay; the events the feed has not read stay
