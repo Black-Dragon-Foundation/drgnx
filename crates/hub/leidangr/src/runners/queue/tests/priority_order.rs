@@ -77,7 +77,6 @@ fn a_joined_job_goes_with_the_higher_priority_and_never_a_lower_one() {
             q.submit_on_owner(s, 100);
             let own = |q: &Queue| q.core(|st| st.job("xa").map(|j| j.own));
             let find = |q: &Queue, p: Priority| {
-                let q = q.clone();
                 q.hand(move |_, q, st| q.find_live_in(st, "same-work", forseti::Role::Author, p))
             };
             assert_eq!(own(&q), Some(Priority::P4));

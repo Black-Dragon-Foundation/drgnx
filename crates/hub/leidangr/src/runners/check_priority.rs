@@ -40,6 +40,19 @@ pub fn resolve(
         })
 }
 
+/// What a stage's job keeps of its check in its placement: its priority (a check's job takes it, whoever started it: the
+/// request was authorized), and the worktree and the tag that `jobs --once` shows with it.
+pub fn stamp(
+    place: &mut super::queue::Placement,
+    priority: CheckPriority,
+    worktree: &std::path::Path,
+    tag: Option<&str>,
+) {
+    place.priority = Some(priority.number());
+    place.worktree = Some(worktree.display().to_string());
+    place.tag = tag.map(str::to_string);
+}
+
 /// The priority of each stage that a word names: a stage's own word, else the word of a pipeline that holds it (the
 /// first). WORDS are `(word, priority)` of the request; PIPELINES are `(name, stages)` of the pack.
 pub fn named_stages(
@@ -102,6 +115,33 @@ mod tests {
         assert_eq!(resolve(None, None, None, Role::Gate), Gate);
         // a pack word that is no priority counts for nothing
         assert_eq!(resolve(None, None, Some("soon"), Role::Author), Author);
+    }
+
+    /// [D] pure: a stage's placement keeps its priority number, its worktree and its tag
+    #[test]
+    fn a_stage_keeps_its_priority_its_worktree_and_its_tag() {
+        let mut place = super::super::queue::Placement::default();
+        stamp(
+            &mut place,
+            CheckPriority::Gate,
+            std::path::Path::new("/w/wt/runners2"),
+            Some("ad-gate"),
+        );
+        assert_eq!(
+            (
+                place.priority,
+                place.worktree.as_deref(),
+                place.tag.as_deref()
+            ),
+            (Some(2), Some("/w/wt/runners2"), Some("ad-gate"))
+        );
+        stamp(
+            &mut place,
+            CheckPriority::Background,
+            std::path::Path::new("/w"),
+            None,
+        );
+        assert_eq!((place.priority, place.tag), (Some(5), None));
     }
 
     /// [D] pure: a pipeline's word goes to its stages; a stage's own word beats it.

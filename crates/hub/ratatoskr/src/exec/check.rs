@@ -837,9 +837,12 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         place.by_user = false;
         // the stage's priority (a check's job takes it, from whoever started it: the request was authorized), and the
         // worktree and the tag that `jobs --once` shows with it
-        place.priority = Some(priority.number());
-        place.worktree = Some(top.display().to_string());
-        place.tag = p.tag.as_ref().map(|t| t.as_str().to_string());
+        check_priority::stamp(
+            &mut place,
+            priority,
+            &top,
+            p.tag.as_ref().map(|t| t.as_str()),
+        );
         place.suite = job.suite.clone();
         place.pack_overlay = jobpack::overlay_entry(&found, &pl.stage);
         place.needs = needs;
