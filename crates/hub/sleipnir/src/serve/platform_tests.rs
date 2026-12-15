@@ -1835,8 +1835,9 @@ fn hello(b: &saman::Blocking, s: &mut Serve<Out>) {
     );
 }
 
-/// [D] §4.8: below the evict floor the guard runs before an admission (the old artifact goes, then the job is
-/// admitted), and from the loop's tick every ten minutes; the admitted job's folder is in use and stays.
+/// [D] §4.8, batch 4: below the stop floor an offer is refused with the numbers (a pass holds no job) and that event
+/// starts the pass (the old artifact goes); the next offer, with the space back, is admitted. The loop has no tick of its
+/// own for the disk: the check's timer runs only while an offer waits for disk; the admitted job's folder is in use and stays.
 #[test]
 fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
     saman::entry(|b| {
@@ -1850,12 +1851,22 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
         let root = d.path().join("root");
         put(b, d.path(), "artifacts/old", ItemKind::Artifact, 0);
         // below the stop floor (20 GB of 1 TB): step 1 takes items whatever drgnx's reserve (step 3 keeps it)
-        saman::lock(&calls).disk_free = [10 * GB].into();
+        saman::lock(&calls).disk_free = [10 * GB, 10 * GB, 10 * GB, 10 * GB, 90 * GB].into();
         offer(b, &mut s);
         let frames = out.take();
         assert!(
+            frames.iter().any(|f| matches!(
+                f,
+                Frame::Refuse {
+                    reason: Some(forseti::WaitReason::DiskFloorStop { .. }),
+                    ..
+                }
+            )),
+            "the offer is refused for the floor, with its numbers: {frames:?}"
+        );
+        assert!(
             !eitri::fs::present(b, root.join("artifacts/old")),
-            "the pass ran first"
+            "the event's pass ran"
         );
         assert!(
             frames
@@ -1864,6 +1875,8 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
             if done.iter().any(|e| e.id == "artifacts/old" && e.refused.is_none()))),
             "{frames:?}"
         );
+        offer(b, &mut s);
+        let frames = out.take();
         assert!(
             matches!(frames.last(), Some(Frame::Admit { .. })),
             "{frames:?}"
@@ -1876,6 +1889,7 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
             "not before ten minutes"
         );
         let base = s.disk.last_pass;
+        saman::lock(&calls).disk_free = [10 * GB, 10 * GB, 10 * GB, 10 * GB, 90 * GB].into();
         s.disk.last_pass = base - CLEANUP_EVERY;
         s.room.refused_disk("w1", 0, Default::default()); // a job waits for disk: only then has the check a timer
         assert!(s.tick(b) == Next::Go);

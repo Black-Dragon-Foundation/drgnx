@@ -779,6 +779,7 @@ mod tests {
                 Default::default(),
             )
             .0;
+            reg.measure(b, std::time::Duration::from_secs(60));
             // idle for a week, below the stop floor: both go
             let pass = Pass {
                 df: Df {

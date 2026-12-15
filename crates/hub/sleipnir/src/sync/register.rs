@@ -467,7 +467,9 @@ impl Register {
             return Ok(Some(s));
         }
         if c == Change::Forget {
-            self.entries.remove(id);
+            if let Some(old) = self.entries.remove(id) {
+                self.peers_unread(old.item.kind, old.item.family.as_deref());
+            }
             return Ok(None);
         }
         let half_life = |r: &Register, k: ItemKind| {
@@ -517,7 +519,9 @@ impl Register {
             Change::State(ev) => {
                 let next = state::transition(&e.state, &ev)?;
                 if let ItemState::Gone { .. } = next {
-                    self.entries.remove(id);
+                    if let Some(old) = self.entries.remove(id) {
+                        self.peers_unread(old.item.kind, old.item.family.as_deref());
+                    }
                     return Ok(None);
                 }
                 e.state = next;
@@ -525,6 +529,20 @@ impl Register {
             Change::Add { .. } | Change::Forget => {}
         }
         Ok(Some(e.state.clone()))
+    }
+
+    /// What a removal of an item of KIND (of family FAMILY) changes for the others: the files an artifact copy and the blob
+    /// store hold by hard link count at the one holder that is left, and the extents a clone family shared with it. Their
+    /// sizes are read again at the next event; until then they are no size.
+    fn peers_unread(&mut self, kind: ItemKind, family: Option<&str>) {
+        let linked = |k: ItemKind| matches!(k, ItemKind::Artifact | ItemKind::Blobs);
+        for e in self.entries.values_mut() {
+            let peer = (linked(kind) && linked(e.item.kind))
+                || (family.is_some() && e.item.family.as_deref() == family);
+            if peer && !e.rel.as_os_str().is_empty() {
+                e.item.sizing = Sizing::Measuring;
+            }
+        }
     }
 
     /// The podman image that is a part of artifact item ID (an `image` artifact's), none for any other item.
@@ -1252,9 +1270,11 @@ mod tests {
                 .unwrap_or(lines.len());
             start..end
         };
-        // `step_variants` is `load`'s version step: only `load` calls it
+        // `step_variants` is `load`'s version step: only `load` calls it; `peers_unread` is `apply`'s own (a removal
+        // makes the sizes of the items that shared with the removed one unknown)
         let allowed = [
             body("fn apply("),
+            body("fn peers_unread("),
             body("fn load("),
             body("fn step_variants("),
         ];

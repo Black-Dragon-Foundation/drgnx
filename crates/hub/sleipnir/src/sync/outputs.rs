@@ -2434,7 +2434,8 @@ mod tests {
             let now = epoch_s();
             let t = TrimDecl::default();
             let (_, _, path) = aged_folder(b, &mut p, &t, now);
-            let reg = Register::open(b, root.path()).unwrap();
+            let mut reg = Register::open(b, root.path()).unwrap();
+            reg.measure(b, std::time::Duration::from_secs(60));
             let item = reg
                 .items()
                 .into_iter()

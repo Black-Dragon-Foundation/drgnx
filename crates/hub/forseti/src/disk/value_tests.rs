@@ -93,8 +93,9 @@ fn the_prior_is_used_and_marked_until_measured() {
     let v = value(&measured, NOW, &kind());
     assert!(!v.prior);
     assert!(close(v.per_gb, 1500.0), "{}", v.per_gb);
-    // an eviction that frees half the bytes saves the cost per freed gigabyte: twice as valuable to keep
-    let v = value(&measured, NOW, &kind());
+    // an item that frees half the bytes saves the cost per freed gigabyte: twice as valuable to keep
+    let half = entry(GB, Some(3000.0), 1.0, NOW);
+    let v = value(&half, NOW, &kind());
     assert!(close(v.per_gb, 3000.0), "{}", v.per_gb);
     // an empty item frees nothing: it is never the cheap one to lose
     let empty = entry(0, Some(1.0), 1.0, NOW);

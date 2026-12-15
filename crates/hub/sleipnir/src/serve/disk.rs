@@ -2277,6 +2277,7 @@ mod tests {
                 (ItemKind::Telemetry, NOV1 + 86_400)
             );
             assert_eq!(rel, Path::new("telemetry/2026-11-01.bin"));
+            reg.measure(b, std::time::Duration::from_secs(60));
             let pass = forseti::disk::plan::Pass {
                 df: df(400 * GB),
                 trash_pending: 0,
