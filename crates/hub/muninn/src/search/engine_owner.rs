@@ -1164,7 +1164,33 @@ mod tests {
                     sim.send(e);
                 }
             }
+            // half of the runs stop while a new resolve runs on a pool that serves
+            if r.below(2) == 0 {
+                settle(&mut sim);
+                sim.world.gpus += 1;
+                sim.send(Event::Devices);
+                sim.send(Event::Inputs(sim.world.inputs()));
+                for e in std::mem::take(&mut sim.pending) {
+                    if matches!(e, Event::MachineRead(_)) {
+                        sim.send(e);
+                    } else {
+                        sim.pending.push(e);
+                    }
+                }
+            }
+            let serving = sim
+                .core
+                .snapshot()
+                .access(Purpose::Question)
+                .pool()
+                .cloned();
             sim.send(Event::Stop);
+            if let Some(pool) = serving {
+                assert!(
+                    sim.stops.iter().any(|s| s.same(&pool)),
+                    "seed {seed}: the pool that served was left running by the stop"
+                );
+            }
             assert!(
                 matches!(sim.core.snapshot().state, EngineState::Stopped),
                 "seed {seed}"
