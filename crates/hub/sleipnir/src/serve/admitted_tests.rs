@@ -169,48 +169,58 @@ fn an_admitted_attempt_that_has_not_launched_counts_with_its_whole_reserve() {
     assert_eq!((launched[0].reserve_mib, launched[0].started), (700, 9));
 }
 
-/// [D] pure (the restart story of a reservation): what the folder says of an attempt is its reservation's phase. One that
+/// [D] pure (the restart story of an attempt's record): what the folder says of an attempt is its record's phase. One that
 /// was admitted and never launched is swept (the launch state was in the memory that is gone) and holds nothing; a launched
-/// one whose unit is gone failed, and holds nothing; one that has its result is collecting, still launched, and holds
-/// nothing; a running one is as it was. Settling twice is settling once.
+/// one whose unit is gone failed and one that has its result finished, and each keeps its result for the hub and holds
+/// nothing; a running one is as it was, a hold with its deadline too; one that is closed stays closed. Settling twice is
+/// settling once.
 #[test]
-fn what_the_folder_says_of_an_attempt_is_its_reservations_phase() {
-    use forseti::attempt::{Phase, Release};
-    let settled = |started: Option<u64>, state: AttemptState| {
-        let mut m = meta_of(started);
+fn what_the_folder_says_of_an_attempt_is_its_records_phase() {
+    use forseti::attempt::{Cause, Phase, Release};
+    let settled = |phase: Phase, state: AttemptState| {
+        let mut m = meta_of(None);
+        m.record.phase = phase;
         m.settle(state, 20).unwrap();
         let once = m.record.clone();
         m.settle(state, 21).unwrap();
         assert_eq!(m.record, once, "settled twice is settled once");
         m
     };
-    let swept = settled(None, AttemptState::Lost);
+    let started = Phase::Started { at: 9 };
+    let swept = settled(Phase::Admitted { at: 7 }, AttemptState::Lost);
     assert_eq!(
         swept.record.phase,
-        Phase::Released {
+        Phase::Closed {
             why: Release::Swept
         }
     );
     assert_eq!(forseti::attempt::held_mib([&swept.record]), 0);
-    let failed = settled(Some(9), AttemptState::Lost);
+    let failed = settled(started, AttemptState::Lost);
     assert_eq!(
         failed.record.phase,
-        Phase::Released {
-            why: Release::Failed
+        Phase::Kept {
+            cause: Cause::Failed
         }
     );
-    let done = settled(Some(9), AttemptState::Finished);
+    let done = settled(started, AttemptState::Finished);
     assert_eq!(
         done.record.phase,
-        Phase::Collecting {
-            since: 20,
-            launched: 9
+        Phase::Kept {
+            cause: Cause::Finished
         }
     );
-    assert_eq!(done.started(), Some(9), "a collecting one was launched");
     assert_eq!(forseti::attempt::held_mib([&done.record]), 0);
-    let running = settled(Some(9), AttemptState::Running);
-    assert_eq!(running.record.phase, Phase::Started { at: 9 });
-    let waiting = settled(None, AttemptState::Running);
+    let running = settled(started, AttemptState::Running);
+    assert_eq!(running.record.phase, started);
+    let held = Phase::Held {
+        launched: 9,
+        until: 99,
+    };
+    assert_eq!(settled(held, AttemptState::Running).record.phase, held);
+    let waiting = settled(Phase::Admitted { at: 7 }, AttemptState::Running);
     assert_eq!(waiting.record.phase, Phase::Admitted { at: 7 });
+    let closed = Phase::Closed {
+        why: Release::Collected,
+    };
+    assert_eq!(settled(closed, AttemptState::Finished).record.phase, closed);
 }

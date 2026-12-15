@@ -1,52 +1,87 @@
-//! One reservation: the memory an attempt holds on a runner, from its admission to its end (design: runners repair,
-//! batch 3). The runner is the one admitter; each attempt it admits has one [`Attempt`] in its `Meta`, and only
-//! [`Attempt::step`] changes its phase. The hub holds no copy of it: it hears the runner's [`RoomView`] (what is free and
-//! what is held, with a [`Version`]) and offers a job only where [`RoomView::offerable`] says it fits.
+//! One attempt on a runner: the one record of it, from its admission to its close (design: runners repair, batches 3 and 6
+//! part 2). The runner is the one admitter; each attempt it admits has one [`Attempt`] in its `Meta`, and only
+//! [`Attempt::step`] changes its [`Phase`]. The phase says what the attempt holds (memory while it counts), whether the
+//! hub names it (a running attempt the hub's list does not name is held for its grace, then ended), whether its result
+//! is kept for the hub, and when the record is closed ([`Attempt::owed`] says what the runner then removes: the
+//! reservation file, the job slice, the folder). The hub holds no copy of it: it hears the runner's [`RoomView`] (what is
+//! free and what is held, with a [`Version`]) and offers a job only where [`RoomView::offerable`] says it fits.
 //!
-//! The pure parts only: the state type, its steps, what a set of reservations holds, the sweep at a runner's start, and
-//! the hub's view of a runner's room. The shell (files, systemd, frames) is in `sleipnir`.
+//! The pure parts only: the state type, its steps, what a set of attempts holds, the settle at a runner's start, and the
+//! hub's view of a runner's room. The shell (files, systemd, frames) is in `sleipnir`.
 
 use serde::{Deserialize, Serialize};
 
-/// Why a reservation ended.
+/// Why an attempt's record is closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Release {
-    /// The attempt ran to its result and the hub took it.
-    Finished,
-    /// It could not run (its unit is gone, its start failed).
-    Failed,
-    /// The runner refused its start (its class, its inputs).
-    LaunchRefused,
-    /// The hub named no such attempt in its list, and the grace ended.
+    /// The hub took its result.
+    Collected,
+    /// The hub does not want its result: it names no such attempt.
     HubDropped,
     /// The link was lost and attempts do not outlive it.
     LinkLost,
-    /// Found at the runner's start with nothing alive behind it.
+    /// Found at the runner's start with nothing alive behind it (an admitted attempt: its launch was in memory).
     Swept,
 }
 
-/// Where a reservation is. `Released` is last: no phase goes back.
+/// How the job of an attempt ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Cause {
+    /// It ran to its result.
+    Finished,
+    /// It could not run or its unit is gone with no result (a start that failed, a kill from outside).
+    Failed,
+    /// The hub cancelled it.
+    Cancelled,
+    /// The hub named it in no list for its whole grace.
+    Reaped,
+}
+
+/// Where an attempt is. `Closed` is last: no phase goes back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     /// Admitted, not launched (the slot, the image, the sync): its whole reserve counts.
     Admitted { at: u64 },
-    /// Launched: it counts what it reserved beyond what it uses.
+    /// Launched, and the hub names it: it counts what it reserved beyond what it uses.
     Started { at: u64 },
-    /// Its job ended at SINCE and its result is being read; it had launched at LAUNCHED. It holds nothing any more.
-    Collecting { since: u64, launched: u64 },
-    /// Over.
-    Released { why: Release },
+    /// Launched, and no list of the hub names it: kept until UNTIL (seconds; set once, never grown), then cancelled as
+    /// [`Cause::Reaped`]. A list that names it again makes it `Started`.
+    Held { launched: u64, until: u64 },
+    /// Cancel or reap asked: its unit is being stopped. The end then says CAUSE (`Cancelled` or `Reaped`).
+    Cancelling { launched: u64, cause: Cause },
+    /// Its job ended at SINCE (it had launched at LAUNCHED, none: it never did) and its outputs are given back. It
+    /// holds no memory.
+    Collecting {
+        since: u64,
+        launched: Option<u64>,
+        cause: Cause,
+    },
+    /// Its result is kept for the hub (a `finished` frame owed or sent). The folder stays until the hub takes it.
+    Kept { cause: Cause },
+    /// Over: the hub took it, or it is dropped. The runner removes what it [owes](Attempt::owed).
+    Closed { why: Release },
 }
 
-/// What happens to a reservation.
+/// What happens to an attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// The job is launched at AT.
     Launch { at: u64 },
-    /// The job has its result at AT.
-    Ended { at: u64 },
-    /// The reservation ends.
-    Release(Release),
+    /// The hub's list of attempts at NOW: whether it names this one. GRACE_S is the attempt's grace in seconds. A list
+    /// touches only a launched attempt: it holds one it does not name, and takes the hold from one it names.
+    Named { named: bool, now: u64, grace_s: u64 },
+    /// The clock, in seconds: a held attempt past its deadline is cancelled.
+    Tick { now: u64 },
+    /// The hub cancels it at AT (one that never launched ends at once).
+    Cancel { at: u64 },
+    /// The job has its result at AT, ending as CAUSE (a cancelling attempt ends as the cause it was cancelled with).
+    Ended { at: u64, cause: Cause },
+    /// Its outputs are given back: its result is kept.
+    Given,
+    /// The hub took the result.
+    Collect,
+    /// The record ends for a reason that is not a collect.
+    Close(Release),
 }
 
 /// A step the phase does not allow.
@@ -113,18 +148,16 @@ impl Attempt {
     /// The one change of the phase.
     ///
     /// # Errors
-    /// [`BadStep`] when the phase does not take EVENT; the reservation stays as it was.
+    /// [`BadStep`] when the phase does not take EVENT; the attempt stays as it was.
     pub fn step(&mut self, event: Event) -> Result<(), BadStep> {
+        // stub (the tests are red): only the old steps are here
         let next = match (self.phase, event) {
             (Phase::Admitted { .. }, Event::Launch { at }) => Phase::Started { at },
-            (Phase::Started { at: launched }, Event::Ended { at }) => Phase::Collecting {
+            (Phase::Started { at: launched }, Event::Ended { at, cause }) => Phase::Collecting {
                 since: at,
-                launched,
+                launched: Some(launched),
+                cause,
             },
-            (
-                Phase::Admitted { .. } | Phase::Started { .. } | Phase::Collecting { .. },
-                Event::Release(why),
-            ) => Phase::Released { why },
             _ => {
                 return Err(BadStep {
                     from: self.phase,
@@ -136,22 +169,28 @@ impl Attempt {
         Ok(())
     }
 
-    /// Whether it holds memory: admitted or started.
+    /// Whether it holds memory: admitted, started, held or being cancelled.
     pub fn counts(&self) -> bool {
         matches!(self.phase, Phase::Admitted { .. } | Phase::Started { .. })
     }
 
-    /// Whether it is over.
+    /// Whether its record is closed.
     pub fn over(&self) -> bool {
-        matches!(self.phase, Phase::Released { .. })
+        matches!(self.phase, Phase::Closed { .. })
     }
 
-    /// When the job launched, if it has.
+    /// Whether its job has ended: its outputs are given back or kept, or it is closed.
+    pub fn ended(&self) -> bool {
+        false
+    }
+
+    /// When the job launched, if it has (0: an attempt that ended before it launched).
     pub fn started(&self) -> Option<u64> {
         match self.phase {
             Phase::Started { at } => Some(at),
-            Phase::Collecting { launched, .. } => Some(launched),
-            Phase::Released { .. } | Phase::Admitted { .. } => None,
+            Phase::Held { launched, .. } | Phase::Cancelling { launched, .. } => Some(launched),
+            Phase::Collecting { launched, .. } => launched,
+            Phase::Closed { .. } | Phase::Kept { .. } | Phase::Admitted { .. } => None,
         }
     }
 
@@ -160,9 +199,51 @@ impl Attempt {
         match self.phase {
             Phase::Admitted { at } | Phase::Started { at } => at,
             Phase::Collecting { since, .. } => since,
-            Phase::Released { .. } => 0,
+            Phase::Held { launched, .. } | Phase::Cancelling { launched, .. } => launched,
+            Phase::Kept { .. } | Phase::Closed { .. } => 0,
         }
     }
+
+    /// How its job ended or is ending, once the cause is known.
+    pub fn cause(&self) -> Option<Cause> {
+        None
+    }
+
+    /// What the runner owes the machine at this phase: what must be gone now.
+    pub fn owed(&self) -> Owed {
+        Owed::default()
+    }
+
+    /// What a restart reads off the machine ([`Seen`]), as one rule: an admitted attempt is swept (its launch was in
+    /// memory); a launched one whose unit is up with no result stays as it is; one with a result, or whose unit is
+    /// gone, ended (and its outputs are kept: what a restart can give back is the folder's result); one collecting is
+    /// kept. Run twice, it gives what it gave once.
+    ///
+    /// # Errors
+    /// [`BadStep`] when a step it takes is not allowed (the phases it takes them from are the ones it matches).
+    pub fn settle(&mut self, _seen: Seen, _now: u64) -> Result<(), BadStep> {
+        Ok(())
+    }
+}
+
+/// What the runner owes the machine for an attempt in its phase: each field says that the thing must be gone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Owed {
+    /// The reservation file other schedulers read (the projection of an attempt that holds memory).
+    pub reservation: bool,
+    /// The job's systemd slice, its cgroups and its conmon scopes (the unit is down).
+    pub slice: bool,
+    /// The attempt's folder (its record is closed: the disk plan may take it).
+    pub folder: bool,
+}
+
+/// What a restart reads off the machine for one attempt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// Its unit is active.
+    pub unit_alive: bool,
+    /// Its folder holds its result.
+    pub result: bool,
 }
 
 /// What the reservations of RS hold, MiB: the reserve of each that counts. The runner's budget takes the beyond-use part
@@ -174,22 +255,13 @@ pub fn held_mib<'a>(rs: impl IntoIterator<Item = &'a Attempt>) -> u64 {
         .sum()
 }
 
-/// At a runner's start: what each reservation of RS is, given what is alive. `unit_alive` says whether the attempt's
-/// unit is active (the shell asks systemd). An admitted attempt did not launch: its launch state was in the memory
-/// that is gone, so it is swept (the hub offers the job again). A started one with a live unit stays; without, it
-/// failed. A collecting one stays (its result is read on). Run twice, it gives what it gave once.
-pub fn sweep(rs: &mut [Attempt], unit_alive: &dyn Fn(&Attempt) -> bool) -> Vec<BadStep> {
+/// At a runner's start: each attempt of RS settled ([`Attempt::settle`]) at NOW by what SEEN reads off the machine for
+/// it. The bad steps are returned (none is expected).
+pub fn sweep(rs: &mut [Attempt], now: u64, seen: &dyn Fn(&Attempt) -> Seen) -> Vec<BadStep> {
     let mut bad = vec![];
     for r in rs {
-        let event = match r.phase {
-            Phase::Admitted { .. } => Some(Event::Release(Release::Swept)),
-            Phase::Started { .. } if !unit_alive(r) => Some(Event::Release(Release::Failed)),
-            Phase::Started { .. } | Phase::Collecting { .. } | Phase::Released { .. } => None,
-        };
-        if let Some(e) = event
-            && let Err(b) = r.step(e)
-        {
-            // the phases that take it are the ones matched above: none is expected
+        let s = seen(r);
+        if let Err(b) = r.settle(s, now) {
             bad.push(b);
         }
     }
@@ -483,83 +555,332 @@ mod tests {
         r
     }
 
-    // [D] pure: a phase takes only the steps in its order, and Released is last
+    fn ended(at: u64, cause: Cause) -> Event {
+        Event::Ended { at, cause }
+    }
+
+    fn named(named: bool, now: u64) -> Event {
+        Event::Named {
+            named,
+            now,
+            grace_s: 60,
+        }
+    }
+
+    // [D] pure: a phase takes only the steps in its order, and Closed is last
     #[test]
     fn a_phase_takes_the_steps_in_its_order() {
         let mut r = Attempt::admitted("j", 1, 100, 100, 5);
         assert!(r.counts() && r.started().is_none());
-        assert!(r.step(Event::Ended { at: 6 }).is_err(), "not launched yet");
+        assert!(r.step(Event::Given).is_err(), "nothing to give back yet");
+        assert!(r.step(Event::Collect).is_err(), "nothing to collect yet");
         r.step(Event::Launch { at: 6 }).unwrap();
         assert_eq!(r.started(), Some(6));
         assert!(r.step(Event::Launch { at: 7 }).is_err(), "launched once");
-        r.step(Event::Ended { at: 8 }).unwrap();
-        assert!(!r.counts(), "a collecting one holds nothing");
-        r.step(Event::Release(Release::Finished)).unwrap();
-        assert!(r.over());
-        let bad = r.step(Event::Release(Release::Failed)).unwrap_err();
+        r.step(ended(8, Cause::Finished)).unwrap();
         assert_eq!(
-            bad.from,
-            Phase::Released {
-                why: Release::Finished
+            r.phase,
+            Phase::Collecting {
+                since: 8,
+                launched: Some(6),
+                cause: Cause::Finished
             }
         );
-        assert_eq!(r.phase, bad.from, "a bad step leaves it as it was");
+        assert!(!r.counts(), "a collecting one holds nothing");
+        assert!(r.ended());
+        r.step(Event::Given).unwrap();
+        assert_eq!(
+            r.phase,
+            Phase::Kept {
+                cause: Cause::Finished
+            }
+        );
+        r.step(Event::Collect).unwrap();
+        assert_eq!(
+            r.phase,
+            Phase::Closed {
+                why: Release::Collected
+            }
+        );
+        assert!(r.over());
+        let bad = r.step(Event::Close(Release::Swept)).unwrap_err();
+        assert_eq!(bad.from, r.phase, "a bad step leaves it as it was");
     }
 
-    // [D] pure: what the reservations hold is the reserve of those that count
+    // [D] pure (the hub's list is the truth): a launched attempt the list does not name is held with a deadline that is
+    // set once; a list that names it takes the hold; the clock past the deadline cancels it, and it ends as reaped
     #[test]
-    fn what_is_held_is_the_reserve_of_the_admitted_and_the_started() {
+    fn a_launched_attempt_the_hub_does_not_name_is_held_then_reaped() {
+        let mut r = Attempt::admitted("j", 1, 100, 100, 5);
+        r.step(named(false, 10)).unwrap();
+        assert_eq!(
+            r.phase,
+            Phase::Admitted { at: 5 },
+            "a list never touches an admitted attempt"
+        );
+        r.step(Event::Launch { at: 6 }).unwrap();
+        r.step(named(false, 10)).unwrap();
+        assert_eq!(
+            r.phase,
+            Phase::Held {
+                launched: 6,
+                until: 70
+            }
+        );
+        assert!(r.counts(), "a held attempt still holds its memory");
+        r.step(named(false, 40)).unwrap();
+        assert_eq!(
+            r.phase,
+            Phase::Held {
+                launched: 6,
+                until: 70
+            },
+            "the deadline is set once and never grows"
+        );
+        r.step(Event::Tick { now: 69 }).unwrap();
+        assert_eq!(
+            r.phase,
+            Phase::Held {
+                launched: 6,
+                until: 70
+            }
+        );
+        r.step(named(true, 50)).unwrap();
+        assert_eq!(r.phase, Phase::Started { at: 6 }, "the hub names it again");
+        r.step(named(false, 100)).unwrap();
+        r.step(Event::Tick { now: 160 }).unwrap();
+        assert_eq!(
+            r.phase,
+            Phase::Cancelling {
+                launched: 6,
+                cause: Cause::Reaped
+            }
+        );
+        assert!(r.counts(), "its unit is still being stopped");
+        r.step(ended(161, Cause::Finished)).unwrap();
+        assert_eq!(
+            r.cause(),
+            Some(Cause::Reaped),
+            "a cancelling attempt ends with the cause it was cancelled with"
+        );
+    }
+
+    // [D] pure: a cancel ends an attempt that never launched at once, and stops a launched one
+    #[test]
+    fn a_cancel_ends_an_unlaunched_attempt_and_stops_a_launched_one() {
+        let mut r = Attempt::admitted("j", 1, 100, 100, 5);
+        r.step(Event::Cancel { at: 9 }).unwrap();
+        assert_eq!(
+            r.phase,
+            Phase::Collecting {
+                since: 9,
+                launched: None,
+                cause: Cause::Cancelled
+            }
+        );
+        assert_eq!(r.started(), None, "it never launched");
+        let mut s = at(Phase::Held {
+            launched: 3,
+            until: 70,
+        });
+        s.step(Event::Cancel { at: 9 }).unwrap();
+        assert_eq!(
+            s.phase,
+            Phase::Cancelling {
+                launched: 3,
+                cause: Cause::Cancelled
+            }
+        );
+        s.step(Event::Cancel { at: 10 }).unwrap();
+        assert_eq!(
+            s.cause(),
+            Some(Cause::Cancelled),
+            "a second cancel changes nothing"
+        );
+    }
+
+    // [D] pure: what the attempts hold is the reserve of those that count
+    #[test]
+    fn what_is_held_is_the_reserve_of_the_attempts_whose_unit_may_run() {
         let rs = [
             at(Phase::Admitted { at: 1 }),
             at(Phase::Started { at: 1 }),
+            at(Phase::Held {
+                launched: 1,
+                until: 9,
+            }),
+            at(Phase::Cancelling {
+                launched: 1,
+                cause: Cause::Cancelled,
+            }),
             at(Phase::Collecting {
                 since: 1,
-                launched: 0,
+                launched: None,
+                cause: Cause::Failed,
             }),
-            at(Phase::Released {
-                why: Release::Finished,
+            at(Phase::Kept {
+                cause: Cause::Finished,
+            }),
+            at(Phase::Closed {
+                why: Release::Collected,
             }),
         ];
-        assert_eq!(held_mib(&rs), 200);
+        assert_eq!(held_mib(&rs), 400);
     }
 
-    // [D] pure: the sweep at a start frees an admitted attempt, keeps a started one with a live unit and ends one
-    // without; run twice it gives what it gave once
+    // [D] pure: what the runner owes the machine at each phase: the reservation file and the slice go with the memory,
+    // the folder with the close
     #[test]
-    fn the_sweep_is_the_same_twice() {
-        let mut rs = vec![
-            at(Phase::Admitted { at: 1 }),
-            at(Phase::Started { at: 1 }),
-            at(Phase::Collecting {
-                since: 2,
-                launched: 0,
+    fn the_runner_owes_the_machine_what_the_phase_says() {
+        let owed = |p| at(p).owed();
+        let none = Owed::default();
+        for live in [
+            Phase::Admitted { at: 1 },
+            Phase::Started { at: 1 },
+            Phase::Held {
+                launched: 1,
+                until: 9,
+            },
+            Phase::Cancelling {
+                launched: 1,
+                cause: Cause::Reaped,
+            },
+        ] {
+            assert_eq!(owed(live), none, "{live:?}: all of it is live");
+        }
+        let down = Owed {
+            reservation: true,
+            slice: true,
+            folder: false,
+        };
+        assert_eq!(
+            owed(Phase::Collecting {
+                since: 1,
+                launched: Some(1),
+                cause: Cause::Finished
             }),
-        ];
-        rs[1].job = "alive".into();
-        let alive = |r: &Attempt| r.job == "alive";
-        assert!(sweep(&mut rs, &alive).is_empty());
+            down
+        );
         assert_eq!(
-            rs[0].phase,
-            Phase::Released {
-                why: Release::Swept
+            owed(Phase::Kept {
+                cause: Cause::Finished
+            }),
+            down
+        );
+        assert_eq!(
+            owed(Phase::Closed {
+                why: Release::HubDropped
+            }),
+            Owed {
+                folder: true,
+                ..down
             }
         );
-        assert_eq!(rs[1].phase, Phase::Started { at: 1 });
+    }
+
+    // [D] pure: the settle at a start: an admitted attempt is swept, a launched one with its unit up stays, one with a
+    // result or with no unit ended and its result is kept, one collecting is kept; run twice it gives what it gave once
+    #[test]
+    fn the_settle_is_the_same_twice() {
+        let up = Seen {
+            unit_alive: true,
+            result: false,
+        };
+        let done = Seen {
+            unit_alive: false,
+            result: true,
+        };
+        let gone = Seen {
+            unit_alive: false,
+            result: false,
+        };
+        let case = |p, s: Seen| {
+            let mut r = at(p);
+            r.settle(s, 20).unwrap();
+            let once = r.clone();
+            r.settle(s, 21).unwrap();
+            assert_eq!(r, once, "settled twice is settled once: {p:?} {s:?}");
+            r.phase
+        };
+        let closed = |why| Phase::Closed { why };
         assert_eq!(
-            rs[2].phase,
-            Phase::Collecting {
-                since: 2,
-                launched: 0
+            case(Phase::Admitted { at: 1 }, gone),
+            closed(Release::Swept)
+        );
+        assert_eq!(case(Phase::Started { at: 1 }, up), Phase::Started { at: 1 });
+        assert_eq!(
+            case(
+                Phase::Held {
+                    launched: 1,
+                    until: 99
+                },
+                up
+            ),
+            Phase::Held {
+                launched: 1,
+                until: 99
+            },
+            "a hold stands across a restart with its deadline"
+        );
+        assert_eq!(
+            case(Phase::Started { at: 1 }, done),
+            Phase::Kept {
+                cause: Cause::Finished
             }
         );
-        let once = rs.clone();
-        assert!(sweep(&mut rs, &alive).is_empty());
-        assert_eq!(rs, once);
-        assert!(sweep(&mut rs, &|_| false).is_empty());
+        assert_eq!(
+            case(Phase::Started { at: 1 }, gone),
+            Phase::Kept {
+                cause: Cause::Failed
+            }
+        );
+        assert_eq!(
+            case(
+                Phase::Cancelling {
+                    launched: 1,
+                    cause: Cause::Cancelled
+                },
+                gone
+            ),
+            Phase::Kept {
+                cause: Cause::Cancelled
+            }
+        );
+        assert_eq!(
+            case(
+                Phase::Collecting {
+                    since: 2,
+                    launched: Some(1),
+                    cause: Cause::Finished
+                },
+                done
+            ),
+            Phase::Kept {
+                cause: Cause::Finished
+            }
+        );
+        assert_eq!(
+            case(
+                Phase::Kept {
+                    cause: Cause::Finished
+                },
+                gone
+            ),
+            Phase::Kept {
+                cause: Cause::Finished
+            }
+        );
+        assert_eq!(
+            case(closed(Release::Collected), gone),
+            closed(Release::Collected)
+        );
+        let mut rs = vec![at(Phase::Admitted { at: 1 }), at(Phase::Started { at: 1 })];
+        assert!(sweep(&mut rs, 30, &|_| gone).is_empty());
+        assert_eq!(rs[0].phase, closed(Release::Swept));
         assert_eq!(
             rs[1].phase,
-            Phase::Released {
-                why: Release::Failed
+            Phase::Kept {
+                cause: Cause::Failed
             }
         );
     }

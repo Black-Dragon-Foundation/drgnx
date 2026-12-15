@@ -206,6 +206,7 @@ mod backlog;
 mod disk_pass;
 mod net_watch;
 mod psi;
+mod record;
 mod wire;
 
 /// A link the hub does not read: each write waits until the test lets the link go (drops its end of GATE), and says
@@ -1955,7 +1956,7 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
             // last used at the epoch: past the job folder's `keep` (1 day)
             put(b, d.path(), &rel, ItemKind::JobFolder, 0);
             let dir = root.join(&rel);
-            let meta = attempts::Meta {
+            let mut meta = attempts::Meta {
                 hub_id: "hubB".into(),
                 r: crate::proto::JobRef {
                     job: job.into(),
@@ -1979,11 +1980,18 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
                 input_key: String::new(),
                 slot: None,
             };
+            // the record says whether the hub took the result: closed, or kept for it
+            meta.record.phase = if collected {
+                forseti::attempt::Phase::Closed {
+                    why: forseti::attempt::Release::Collected,
+                }
+            } else {
+                forseti::attempt::Phase::Kept {
+                    cause: forseti::attempt::Cause::Finished,
+                }
+            };
             attempts::write_meta(b, &dir, &meta).unwrap();
             eitri::replace_file(b, &dir.join(crate::linux::result::RESULT), b"{}").unwrap();
-            if collected {
-                eitri::replace_file(b, &dir.join(attempts::COLLECTED), b"").unwrap();
-            }
         }
         // plenty of free space: only `keep` (step 6, an idle pass) may take a folder
         s.guard_pass_now();
@@ -2785,91 +2793,6 @@ fn running_j1(b: &saman::Blocking, d: &Path) -> Started {
     eitri::fs::remove_file(b, attempts::dir(&d.join("root"), "j1", 1).join(RESULT)).unwrap();
     out.take();
     (s, out, calls, up)
-}
-
-/// [D] (the restart story of a hold: the folder is the memory) A running attempt the hub's list does not name is held, and
-/// the hold is in its folder: a `serve` that starts again beside it holds it with the same deadline, and one the hub
-/// names again is held no more, after a restart either.
-#[test]
-fn a_hold_stands_across_a_serve_restart_with_its_deadline() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, _, _, up) = running_j1(b, d.path());
-        let key = ("j1".to_string(), 1u32);
-        s.handle(b, Frame::Named { attempts: vec![] });
-        let until = s
-            .held_until
-            .get(&key)
-            .map(|h| h.1)
-            .expect("the attempt the hub does not name is held");
-        drop(s);
-        let again = |up: Up| {
-            serve_up(
-                b,
-                d.path(),
-                Profile::Dedicated,
-                Shared::default(),
-                None,
-                None,
-                up,
-            )
-        };
-        let (mut s2, _, _, _) = again(up.clone());
-        assert_eq!(
-            s2.held_until.get(&key).map(|h| h.1),
-            Some(until),
-            "a restart reads the hold and its deadline from the folder"
-        );
-        hello(b, &mut s2);
-        s2.handle(
-            b,
-            Frame::Named {
-                attempts: vec![jr()],
-            },
-        );
-        assert!(s2.held_until.is_empty(), "the hub names it: not held");
-        drop(s2);
-        let (s3, _, _, _) = again(up);
-        assert!(
-            s3.held_until.is_empty(),
-            "a hold the hub ended stays ended after a restart"
-        );
-    })
-    .unwrap();
-}
-
-/// [D] (the attempt's end after its grace) A held attempt whose grace has ended is killed, and once its kill is done it
-/// is marked collected, so the disk guard may take its folder; it is held no more.
-#[test]
-fn a_held_attempt_past_its_grace_is_ended_and_then_collected() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, _, calls, up) = running_j1(b, d.path());
-        let key = ("j1".to_string(), 1u32);
-        s.handle(b, Frame::Named { attempts: vec![] });
-        assert!(s.held_until.contains_key(&key), "held");
-        assert!(s.reap_held() == Next::Go);
-        assert!(
-            saman::lock(&calls).killed.is_empty(),
-            "its grace has not ended"
-        );
-        // the grace ran out
-        if let Some(h) = s.held_until.get_mut(&key) {
-            h.1 = 0;
-        }
-        assert!(s.reap_held() == Next::Go);
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
-        assert!(s.held_until.is_empty(), "reaped: not held");
-        // its unit is down: the kill is done, and the next look collects it
-        saman::lock(&up).clear();
-        assert!(s.reap_held() == Next::Go);
-        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
-        assert!(
-            eitri::fs::present(b, dir.join(attempts::COLLECTED)),
-            "marked collected"
-        );
-    })
-    .unwrap();
 }
 
 /// [D] (proof 9: a flood of resent logs after a redial was the link loss) An attempt's log is sent only while what was

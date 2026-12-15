@@ -95,22 +95,22 @@ impl Meta {
         self.record.since()
     }
 
-    /// What the folder says of the attempt, in its reservation (the restart story, one rule): its result is there, so
-    /// it is collecting (a launched one); it is lost, so it is swept (not launched) or failed (launched). A running one
-    /// stays as it is. `at` is now, seconds.
+    /// What the folder says of the attempt, in its record (the restart story, one rule:
+    /// [`forseti::attempt::Attempt::settle`]): its result is there, or it is lost, so it ended and its result is kept;
+    /// an admitted one that this serve does not hold is swept; a running one stays as it is, a hold with its deadline
+    /// too. `at` is now, seconds.
     pub fn settle(
         &mut self,
         state: AttemptState,
         at: u64,
     ) -> Result<(), forseti::attempt::BadStep> {
-        use forseti::attempt::{Event, Phase, Release};
-        let event = match (self.record.phase, state) {
-            (Phase::Started { .. }, AttemptState::Finished) => Some(Event::Ended { at }),
-            (Phase::Admitted { .. }, AttemptState::Lost) => Some(Event::Release(Release::Swept)),
-            (Phase::Started { .. }, AttemptState::Lost) => Some(Event::Release(Release::Failed)),
-            _ => None,
-        };
-        event.map_or(Ok(()), |e| self.record.step(e))
+        self.record.settle(
+            forseti::attempt::Seen {
+                unit_alive: state == AttemptState::Running,
+                result: state == AttemptState::Finished,
+            },
+            at,
+        )
     }
 }
 

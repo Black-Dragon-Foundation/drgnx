@@ -423,17 +423,11 @@ impl Live {
     /// The attempt has its result: it is ended, and its reservation holds nothing any more (a launched one is
     /// collecting; one that never launched is released, its launch refused). The one place the owner sets `ended`.
     fn end(&mut self) {
-        use forseti::attempt::{Event, Phase, Release};
+        use forseti::attempt::{Cause, Event};
         self.ended = true;
         let at = now_s();
-        let event = match self.meta.record.phase {
-            Phase::Started { .. } => Some(Event::Ended { at }),
-            Phase::Admitted { .. } => Some(Event::Release(Release::LaunchRefused)),
-            Phase::Collecting { .. } | Phase::Released { .. } => None,
-        };
-        if let Some(e) = event
-            && let Err(bad) = self.meta.record.step(e)
-        {
+        let cause = Cause::Failed;
+        if let Err(bad) = self.meta.record.step(Event::Ended { at, cause }) {
             annall::eline!("sleipnir serve: {bad}");
         }
     }

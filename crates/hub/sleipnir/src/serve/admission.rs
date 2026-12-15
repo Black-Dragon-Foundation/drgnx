@@ -532,28 +532,47 @@ mod tests {
         )
     }
 
-    // [D] pure: an attempt that has its result holds nothing: a launched one is collecting (and was launched), one that
-    // never launched is released with its launch refused; ended twice is ended once
+    // [D] pure: an attempt that has its result holds nothing and reads no slot: a launched one is collecting (and was
+    // launched), one that never launched is collecting too, and was not
     #[test]
     fn an_ended_attempt_holds_nothing() {
-        use forseti::attempt::{Phase, Release};
+        use forseti::attempt::{Cause, Event, Phase};
+        let family = SlotFamily::of(&live("j0", "k0", true).meta.spec).id();
+        let end = |l: &mut Live| {
+            l.meta
+                .record
+                .step(Event::Ended {
+                    at: 20,
+                    cause: Cause::Finished,
+                })
+                .unwrap();
+        };
         let mut launched = live("j1", "k1", true);
-        launched.end();
-        launched.end();
-        assert!(launched.ended);
+        assert!(
+            slot_reader(&launched, &family).is_some(),
+            "it reads its slot"
+        );
+        end(&mut launched);
+        assert!(launched.meta.record.ended());
         assert!(matches!(
             launched.meta.record.phase,
-            Phase::Collecting { launched: 0, .. }
+            Phase::Collecting {
+                launched: Some(0),
+                ..
+            }
         ));
         assert_eq!(forseti::attempt::held_mib([&launched.meta.record]), 0);
-        let mut waiting = live("j2", "k2", false);
-        waiting.end();
-        assert_eq!(
-            waiting.meta.record.phase,
-            Phase::Released {
-                why: Release::LaunchRefused
-            }
+        assert!(
+            slot_reader(&launched, &family).is_none(),
+            "an ended attempt reads no slot"
         );
+        let mut waiting = live("j2", "k2", false);
+        end(&mut waiting);
+        assert!(matches!(
+            waiting.meta.record.phase,
+            Phase::Collecting { launched: None, .. }
+        ));
+        assert!(waiting.meta.started().is_none());
     }
 
     // [D] pure (the switch's proof 10: "every slot of its family is in use by jobs at other inputs" ended an attempt): two
