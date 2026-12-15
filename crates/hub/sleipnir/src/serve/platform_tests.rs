@@ -1387,7 +1387,7 @@ fn time_alone_runs_no_cleanup() {
         for _ in 0..25 {
             clock.advance(Duration::from_secs(30));
             // the loop reads a frame (`frame_loop`): the link is not lost
-            s.last_frame = Instant::now();
+            s.last_frame = stund::Instant::now();
             assert!(s.tick(b) == Next::Go);
         }
         assert_eq!(saman::lock(&calls).cleanups, before, "12 minutes passed");
