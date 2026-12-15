@@ -472,6 +472,7 @@ fn hold_for_removal(
         for (file, what) in [
             (part.join("lock"), "partition"),
             (dir.join("hold"), "folder"),
+            (dir.join("seed"), "folder (a copy reads it)"),
         ] {
             let f = eitri::open_lock(b, &file, 0o600).map_err(io::Error::from)?;
             match rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {

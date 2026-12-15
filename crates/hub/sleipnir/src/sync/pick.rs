@@ -1,14 +1,13 @@
-//! The pool's choice of a folder, as one pure function (docs/develop/sleipnir.md, "Output folders and the seed").
+//! The pool's choice of a folder, as one pure function (docs/develop/sleipnir.md, "The output pool").
 //!
 //! `Pool::select` reads the facts of the folders no job holds ([`Folder`]) and asks [`decide`]: which folder the job takes,
 //! which folder a new one copies, or that the job waits. The rules:
 //!
-//! - A job of a stage takes the folder of its own stage whose source is closest to its tree, unless a folder of another
-//!   stage with the same `outputs-share` is strictly closer (the stage that just built this tree, as `build` before
-//!   `nextest`): then it starts a new folder as a copy of that one, so it compiles only what its own stage adds.
-//! - A copy is a read: any folder that no job holds may be the seed of several new folders at once. Only a job that
-//!   writes holds a folder exclusively ([`Folder::takeable`] is the folder no job and no copy holds; [`Folder::seedable`]
-//!   is the folder no job holds).
+//! - A job of a stage takes the folder of its own stage whose source is closest to its tree, unless a folder of the same
+//!   `outputs-share` is strictly closer (the stage that just built this tree, as `build` before `nextest`): then it starts
+//!   a new folder as a copy of that one, so it compiles only what its own stage adds.
+//! - A copy is a read: any folder that no job holds is a seed, and several new folders may copy it at once. Only a job
+//!   that writes needs a folder no copy reads either ([`Folder::takeable`]; every folder in the list is one no job holds).
 //! - A new folder copies the closest folder of its share, else the closest folder of any stage, else it starts empty.
 
 use super::outputs::Pick;
@@ -20,7 +19,7 @@ pub(crate) struct Folder {
     pub mine: bool,
     /// No stage built in it.
     pub unclaimed: bool,
-    /// Another stage with the job's `outputs-share` built in it (never true for an empty share).
+    /// A stage with the job's `outputs-share` built in it, the job's own stage included (never true for an empty share).
     pub same_share: bool,
     /// How many files of the job's tree differ from what the folder was built from (`usize::MAX`: unknown).
     pub distance: usize,
@@ -67,9 +66,6 @@ fn oldest(folders: &[Folder], want: impl Fn(&Folder) -> bool) -> Option<usize> {
 /// The choice for a job of a stage (STAGED) or of no stage, over FOLDERS (the folders no job holds); ROOM: a new folder may
 /// be made.
 pub(crate) fn decide(staged: bool, room: bool, folders: &[Folder]) -> Decision {
-    if staged || room || folders.is_empty() {
-        return Decision::Busy;
-    }
     if !staged {
         // a job with no stage: the folder of its worktree, else the least recently used, else a new one
         let taken = folders
@@ -83,10 +79,10 @@ pub(crate) fn decide(staged: bool, room: bool, folders: &[Folder]) -> Decision {
         };
     }
     let own = closest(folders, |f| f.takeable && f.mine);
-    let fresher = closest(folders, |f| f.same_share && !f.mine);
+    let fresher = closest(folders, |f| f.same_share);
     if room
         && let Some(s) = fresher
-        && own.is_none_or(|o| folders[s].distance < folders[o].distance)
+        && own.is_none_or(|o| s != o && folders[s].distance < folders[o].distance)
     {
         return Decision::Copy(Some(s));
     }

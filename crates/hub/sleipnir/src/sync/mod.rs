@@ -29,6 +29,7 @@ pub mod fs;
 pub mod git;
 pub mod guard;
 pub mod mirror;
+pub(crate) mod mtimes;
 pub mod outputs;
 pub(crate) mod pick;
 pub mod register;

@@ -9,8 +9,13 @@
 //!   while anyone holds a shared lock on its `hold` file: `serve` for the borrow, and the job's `job-exec` ([`hold_for_job`])
 //!   for the job's life, so a crashed or restarted `serve` frees nothing a running job still uses. A borrow or a trim
 //!   takes only a folder it can lock exclusively.
-//! - **Choice.** The folder that last built the same worktree, else the least recently used, else a new one while
-//!   fewer than `max` exist; else the job waits (`OutputBusy`). Several outputs are borrowed in name order, all or none.
+//! - **Copies.** A new folder starts as a copy of a folder no job holds, and a copy is a read: it takes the folder's `seed`
+//!   lock shared (while it still holds `hold`, which it then lets go), so many copies may read one folder at once. A job
+//!   that writes in a folder needs `hold` and `seed` free, so it never writes in a folder a copy reads.
+//! - **Choice.** [`pick::decide`], one pure function: the folder of the stage closest to the job's tree, unless the folder
+//!   of its share (the stage that just built this tree) is closer: then a new folder, a copy of that one. Else a folder no
+//!   stage claimed, else a new one while fewer than `max` exist (a copy of the closest folder of the share, else of any),
+//!   else the job waits (`OutputBusy`). Several outputs are borrowed in name order, all or none.
 //! - **Stale mtimes.** For an output whose tool trusts mtimes, a file of the source that differs from the folder's
 //!   manifest (or is new) gets mtime now at borrow, so the tool never takes old output for current; a file equal to the
 //!   manifest gets back the mtime the folder was built against (`Meta::times`, recorded at release), whichever checkout
@@ -31,17 +36,18 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use forseti::disk::value::Borrow;
 use forseti::disk::{DiskItem, ItemKind};
 use forseti::{JobTrust, OutputDecl, Role, TrimDecl, WaitReason};
-use rustix::fs::{AtFlags, CWD, FlockOperation, Timespec, Timestamps, UTIME_NOW, flock, utimensat};
+use rustix::fs::{FlockOperation, flock};
 use serde::{Deserialize, Serialize};
 
 use super::cache::component;
 use super::guard::remove_beneath;
+use super::mtimes::{Stamp, sync_mtimes};
+use super::pick::{self, Decision, Folder};
 use super::register::{Register, blocks_bytes, epoch_s};
 use super::slot::trust_word;
 
@@ -197,6 +203,22 @@ fn try_lock(_b: &saman::Blocking, f: &fs::File, op: FlockOperation) -> io::Resul
     }
 }
 
+/// The `seed` lock of folder DIR, taken exclusively: none when a copy reads the folder (it holds `seed` shared). A copy takes
+/// `seed` shared while it holds `hold`, then lets `hold` go; whoever writes in or removes a folder holds `hold` and takes
+/// this, so a folder is never written while a copy reads it.
+fn lock_unread(b: &saman::Blocking, dir: &Path) -> villa::Result<Option<fs::File>> {
+    let seed = eitri::open_lock(b, std::path::Path::new(&dir.join("seed")), 0o600)
+        .map_err(|e| io_err("a folder's seed lock", e))?;
+    let free = try_lock(b, &seed, FlockOperation::NonBlockingLockExclusive)
+        .map_err(|e| io_err("a folder's seed lock", e))?;
+    Ok(free.then_some(seed))
+}
+
+/// Whether no copy reads folder DIR (the caller holds its `hold`): a job may write in it.
+fn copy_free(b: &saman::Blocking, dir: &Path) -> villa::Result<bool> {
+    Ok(lock_unread(b, dir)?.is_some())
+}
+
 /// The folders under DIR, by name.
 fn subdirs(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
     let Ok(rd) = eitri::fs::read_dir(b, dir) else {
@@ -245,73 +267,6 @@ fn make_writable(b: &saman::Blocking, dir: &Path) {
             make_writable(b, &path);
         }
     }
-}
-
-/// The mtime of a source file: seconds and nanoseconds.
-type Stamp = (i64, i64);
-
-/// The mtime of PATH (a link itself, never what it names).
-fn stamp_of(b: &saman::Blocking, path: &Path) -> Option<Stamp> {
-    let m = eitri::fs::symlink_metadata(b, path).ok()?;
-    Some((m.mtime(), m.mtime_nsec()))
-}
-
-/// Makes the mtimes of the SOURCE tree agree with the folder the job borrows, so the tool takes no old output for current
-/// and no current output for old. A file equal to the folder's MANIFEST gets back the time it had when the folder was built
-/// (TIMES: whichever checkout wrote the file since, a new slot instance among them); a file that differs, a new file, and
-/// every file when there is no manifest (and the folder has files) get mtime now. Returns how many got now, and the time of
-/// every file as the job will see it.
-fn sync_mtimes(
-    b: &saman::Blocking,
-    src: &Path,
-    tree: &[(String, String)],
-    (manifest, times): (Option<&BTreeMap<String, String>>, &BTreeMap<String, Stamp>),
-    has_files: bool,
-) -> (usize, BTreeMap<String, Stamp>) {
-    let now = Timespec {
-        tv_sec: 0,
-        tv_nsec: UTIME_NOW as _,
-    };
-    let touch_now = Timestamps {
-        last_access: now,
-        last_modification: now,
-    };
-    let (mut touched, mut seen) = (0, BTreeMap::new());
-    for (path, blob) in tree {
-        let full = src.join(path);
-        let equal = manifest.is_some_and(|m| m.get(path) == Some(blob));
-        let built_against = if equal {
-            times.get(path).copied()
-        } else {
-            None
-        };
-        if let Some((sec, nsec)) = built_against {
-            if stamp_of(b, &full) != Some((sec, nsec)) {
-                let t = Timespec {
-                    tv_sec: sec,
-                    tv_nsec: nsec,
-                };
-                let at = Timestamps {
-                    last_access: t,
-                    last_modification: t,
-                };
-                // a file that cannot be set keeps its time: the tool then builds it again, never takes it for current
-                annall::done(
-                    utimensat(CWD, &full, &at, AtFlags::SYMLINK_NOFOLLOW),
-                    "give a source file back the time its folder was built against",
-                );
-            }
-        } else if !equal
-            && (manifest.is_some() || has_files)
-            && utimensat(CWD, &full, &touch_now, AtFlags::SYMLINK_NOFOLLOW).is_ok()
-        {
-            touched += 1;
-        }
-        if let Some(s) = stamp_of(b, &full) {
-            seen.insert(path.clone(), s);
-        }
-    }
-    (touched, seen)
 }
 
 /// The pool of runner folder ROOT: at most `max` folders a stage in a partition (`max-folders`; a job with no stage:
@@ -416,7 +371,9 @@ impl Pool {
             .map_err(|e| io_err("its lock", e))?;
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
         let mut used = BTreeSet::new();
+        // the folders no job holds (their `hold` is ours, exclusive), with what `pick::decide` asks of each
         let mut free: Vec<Picked> = vec![];
+        let mut facts: Vec<Folder> = vec![];
         // the folders the stage holds in this partition, free or held by a job
         let mut own = 0u32;
         for dir in subdirs(b, &part) {
@@ -425,12 +382,23 @@ impl Pool {
             let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
                 .map_err(|e| io_err("a folder's lock", e))?;
             let meta = read_meta(b, &dir);
-            if !stage.is_empty() && meta.stage == stage {
+            let mine = !stage.is_empty() && meta.stage == stage;
+            if mine {
                 own += 1;
             }
             if try_lock(b, &hold, FlockOperation::NonBlockingLockExclusive)
                 .map_err(|e| io_err("a folder's lock", e))?
             {
+                let unclaimed = meta.stage.is_empty();
+                facts.push(Folder {
+                    mine,
+                    unclaimed,
+                    same_share: !share.is_empty() && !unclaimed && meta.share == share,
+                    distance: Self::distance(&meta, tree),
+                    same_worktree: !worktree.is_empty() && meta.worktree == worktree,
+                    seq: meta.seq,
+                    takeable: copy_free(b, &dir)?,
+                });
                 free.push(Picked {
                     n,
                     dir,
@@ -441,64 +409,44 @@ impl Pool {
                 });
             }
         }
-        // A job of a stage takes the folder of the stage whose source is closest to its own (then the same worktree's,
-        // then the newest), else a folder no stage claimed, else a new folder while the stage holds fewer than `max`:
-        // never the folder of another stage, which that stage would then build cold in, and the other stage with it.
-        // A new folder starts as a copy of the closest free folder of the partition. A job with no stage takes what it
-        // did before: the same worktree's folder, else the least recently used, a new one while the partition has room.
-        let oldest_of = |free: &[Picked], want: &dyn Fn(&Picked) -> bool| {
-            free.iter()
-                .enumerate()
-                .filter(|(_, f)| want(f))
-                .min_by_key(|(_, f)| f.meta.seq)
-                .map(|(i, _)| i)
-        };
-        let closest_of = |free: &[Picked], want: &dyn Fn(&Picked) -> bool| {
-            free.iter()
-                .enumerate()
-                .filter(|(_, f)| want(f))
-                .min_by_key(|(_, f)| {
-                    (
-                        Self::distance(&f.meta, tree),
-                        !(!worktree.is_empty() && f.meta.worktree == worktree),
-                        std::cmp::Reverse(f.meta.seq),
-                    )
-                })
-                .map(|(i, _)| i)
-        };
         let staged = !stage.is_empty();
         let room = if staged {
             own < self.max
         } else {
             (used.len() as u32) < self.max
         };
-        let chosen = if staged {
-            closest_of(&free, &|f| f.meta.stage == stage)
-                .map(|i| (i, Pick::Stage))
-                .or_else(|| oldest_of(&free, &|f| f.meta.stage.is_empty()).map(|i| (i, Pick::Free)))
-        } else {
-            free.iter()
-                .position(|f| !worktree.is_empty() && f.meta.worktree == worktree)
-                .or_else(|| oldest_of(&free, &|_| true))
-                .map(|i| (i, Pick::Free))
+        // the choice is `pick::decide`: a folder to write in (no job and no copy holds it), or a new folder that copies one
+        // (a copy is a read: the seed need only be one no job holds)
+        let seed = match pick::decide(staged, room, &facts) {
+            Decision::Take(i, pick) => {
+                let mut p = free.swap_remove(i);
+                p.pick = pick;
+                // exclusive to shared on the same file: the job's own lock joins it
+                flock(&p.hold, FlockOperation::LockShared)
+                    .map_err(|e| io_err("a folder's lock", e))?;
+                return Ok(p);
+            }
+            Decision::Busy => {
+                return Err(BorrowError::Busy(WaitReason::OutputBusy {
+                    output: k.output.clone(),
+                }));
+            }
+            Decision::Copy(seed) => seed,
         };
-        if let Some((i, pick)) = chosen {
-            let mut p = free.swap_remove(i);
-            p.pick = pick;
-            // exclusive to shared on the same file: the job's own lock joins it
-            flock(&p.hold, FlockOperation::LockShared).map_err(|e| io_err("a folder's lock", e))?;
-            return Ok(p);
-        }
-        if !room {
-            return Err(BorrowError::Busy(WaitReason::OutputBusy {
-                output: k.output.clone(),
-            }));
-        }
-        // the folder to copy: the stage's own is gone or held, so the closest of the same share, else of any stage; a
-        // stage that names no share shares with none. Only a free folder: a job writes in a held one.
-        let seed = closest_of(&free, &|f| !share.is_empty() && f.meta.share == share)
-            .or_else(|| closest_of(&free, &|_| true))
-            .map(|i| Box::new(free.swap_remove(i)));
+        // the seed is read-locked (`seed`, shared) and let go of by `hold`: the copy comes after the choice, and a job that
+        // writes finds the folder taken for as long as a copy reads it
+        let seed = match seed {
+            Some(i) => {
+                let mut s = free.swap_remove(i);
+                let lock = eitri::open_lock(b, std::path::Path::new(&s.dir.join("seed")), 0o600)
+                    .map_err(|e| io_err("a folder's seed lock", e))?;
+                flock(&lock, FlockOperation::LockShared)
+                    .map_err(|e| io_err("a folder's seed lock", e))?;
+                s.hold = lock;
+                Some(Box::new(s))
+            }
+            None => None,
+        };
         let n = (1..).find(|n| !used.contains(n)).unwrap_or(1);
         let dir = part.join(format!("o{n}"));
         eitri::fs::create_dir_all(b, dir.join("data")).map_err(|e| io_err("a new folder", e))?;
@@ -568,6 +516,7 @@ impl Pool {
                 .ok()
                 .is_some_and(|h| {
                     try_lock(b, &h, FlockOperation::NonBlockingLockExclusive).unwrap_or(true)
+                        && copy_free(b, &dir).unwrap_or(true)
                 });
             if free && (stage.is_empty() || mine || claimed_by.is_empty()) {
                 return false;
@@ -900,6 +849,10 @@ impl Pool {
         {
             return Ok(None);
         }
+        // a folder a copy reads stays as it is
+        let Some(_unread) = lock_unread(b, dir)? else {
+            return Ok(None);
+        };
         // held now: a borrow takes another folder while this one is trimmed
         drop(gate);
         self.trim_held(b, dir, how).map(Some)
@@ -2627,6 +2580,56 @@ mod tests {
             let freed = p.trim(b, &k, l.n, &how).unwrap();
             assert_eq!(freed, 0);
             assert!(eitri::fs::present(b, l.path.join("deps/old")));
+        })
+        .unwrap();
+    }
+
+    // [D] A folder that a copy reads is not trimmed under it: the trim waits for the copy, and goes on after it.
+    #[test]
+    fn a_folder_a_copy_reads_is_not_trimmed() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 6);
+            p.plain_seed = true;
+            let k = key(Role::Author, None);
+            let build = staged(b, &mut p, &k, "w", "compile");
+            write(b, &build.path, "deps/old", "x");
+            let bn = build.n;
+            done(b, &mut p, build, "w");
+            let (_src, tree) = source(b, &[("a.rs", "1")]);
+            let t = TrimDecl::default();
+            let how = TrimPass {
+                b,
+                rule: &t,
+                cap: 0,
+                now: epoch_s(),
+            };
+            let copy = p.select(b, &k, "w", ("suite", "objects"), &tree).unwrap();
+            assert_eq!(copy.seed.as_ref().map(|s| s.n), Some(bn));
+            assert_eq!(p.trim(b, &k, bn, &how).unwrap(), 0, "a copy reads it");
+            drop(copy);
+            assert!(p.trim(b, &k, bn, &how).unwrap() > 0, "no copy reads it");
+        })
+        .unwrap();
+    }
+
+    // [D] A stage at its `max` folders waits while a copy reads its one folder (a job that writes may not take it).
+    #[test]
+    fn a_stage_waits_while_a_copy_reads_its_only_folder() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 1);
+            p.plain_seed = true;
+            let k = key(Role::Author, None);
+            let build = staged(b, &mut p, &k, "w", "compile");
+            done(b, &mut p, build, "w");
+            assert!(!p.busy(b, &k, "compile"), "its folder is free");
+            let (_src, tree) = source(b, &[("a.rs", "1")]);
+            // a stage with room reads it: one more folder of the share, and its own folder is not free for a writer
+            let copy = p.select(b, &k, "w", ("suite", "objects"), &tree).unwrap();
+            assert!(p.busy(b, &k, "compile"), "a copy reads its folder");
+            drop(copy);
+            assert!(!p.busy(b, &k, "compile"), "no copy reads it");
         })
         .unwrap();
     }
