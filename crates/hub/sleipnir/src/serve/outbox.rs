@@ -8,6 +8,10 @@
 //! waits, and the writer tells the loop (`Event::Drained`) when the queue falls back to the mark. The attempts it left
 //! stay `dirty`, so the pass that follows reads all that grew meanwhile, in one chunk for each.
 //!
+//! The other producer of many frames, an artifact copy's export, has a credit of its own: at most [`EXPORT_WINDOW`] bytes
+//! (four chunks) of `export-chunk` frames wait in the queue ([`export_room`]), and the writer tells the loop each time it
+//! takes one, so the next chunk is read on that event and never on a beat.
+//!
 //! Two lanes keep the queue from filling with what only the latest of matters. A frame that is a level (`ready`: the
 //! machine as it is now) or a clock (`ping`) goes into [`Slots`], one slot for each kind: a newer one replaces an older
 //! one the writer did not write yet, and a `ping` is stamped when the writer writes it, not when it was asked for. Every
@@ -32,9 +36,13 @@ pub const CREDIT_WINDOW: u64 = 4 << 20;
 /// The kind of the frame that carries a copy's chunk to the hub.
 pub const EXPORT_CHUNK: &str = "export-chunk";
 
-/// How many chunks of an export may be read now, when QUEUED of them wait in the link's queue.
-pub fn export_room(_queued: usize) -> usize {
-    8
+/// How many bytes of one export's chunks may wait in the link's queue (the credit window of a log: four chunks).
+pub const EXPORT_WINDOW: u64 = CREDIT_WINDOW;
+
+/// How many chunks of an export may be read now, when QUEUED of them wait in the link's queue: the window less them. The
+/// writer tells the loop each time it takes one ([`Backlog::on_low`]), and that is when the next chunk is read.
+pub fn export_room(queued: usize) -> usize {
+    ((EXPORT_WINDOW / crate::proto::MAX_CHUNK as u64) as usize).saturating_sub(queued)
 }
 
 /// The bytes of credit left to an attempt's log: WINDOW less what was SENT past what the hub ACKED. The hub's attach
@@ -201,7 +209,8 @@ impl Backlog {
         saman::lock(&self.kinds).get(kind).copied().unwrap_or(0)
     }
 
-    /// F runs, on the writer's thread, each time the queue falls from above the mark to it.
+    /// F runs, on the writer's thread, each time the queue falls from above the mark to it, and each time the writer
+    /// takes an export chunk ([`EXPORT_CHUNK`]).
     pub fn on_low(&self, f: impl Fn() + Send + 'static) {
         *saman::lock(&self.low) = Some(Box::new(f));
     }
@@ -233,7 +242,9 @@ impl Backlog {
     /// The writer took a frame of KIND.
     fn took(&self, kind: &str) {
         self.drop_kind(kind);
-        if self.queued.fetch_sub(1, Ordering::AcqRel) == self.mark + 1
+        // the fall to the mark, or an export chunk taken (the export's credit grew): the loop hears it either way
+        let fell = self.queued.fetch_sub(1, Ordering::AcqRel) == self.mark + 1;
+        if (fell || kind == EXPORT_CHUNK)
             && let Some(f) = saman::lock(&self.low).as_ref()
         {
             f();

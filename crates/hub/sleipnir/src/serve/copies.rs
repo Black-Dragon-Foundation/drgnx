@@ -4,13 +4,18 @@
 //! ([`super::calls::copy_key`]): the loop never waits on the disk for a copy.
 //!
 //! - **Source.** `export` makes the artifact's stream a staging file under `exports/` (a folder's tar, an image's
-//!   `podman save`) as its own register item; the artifact and the file are held while the copy reads them. Each tick
-//!   reads the next chunks of every export from the asked offset in one call (`export-chunk`, with the stream's size
-//!   and the artifact's digest); after the last one the holds go and so does the file. A resume asks again from its
-//!   offset, and chunks read for the old offset are dropped.
-//! - **Target.** `import-begin` answers what the target has (`import-part`); each `import-chunk` at that offset is
-//!   added; at the stream's end the artifact is unpacked or loaded, checked against the digest and committed, and
-//!   `imported` says how it ended. A lost link keeps the bytes for the resume.
+//!   `podman save`) as its own register item, named by the artifact's key; a file that is whole is used again, so the
+//!   same key is saved once. The artifact and the file are held while the copy reads them. The loop reads the next
+//!   chunks of an export from the asked offset in one call (`export-chunk`, with the stream's size and the artifact's
+//!   digest) when it has credit: at most [`outbox::EXPORT_WINDOW`] bytes of `export-chunk` frames wait in the link's
+//!   queue, and the link's writer tells the loop each time it takes one (no timer). At the last chunk the holds go;
+//!   the staging file stays, for the next copy of the key, until the disk guard removes it. A resume asks again from
+//!   its offset, and chunks read for the old offset are dropped.
+//! - **Target.** `import-begin` answers what the target has (`import-part`), or `imported` at once when the target holds
+//!   the artifact whole with the digest the hub names (no byte moves, and the source is never asked); each
+//!   `import-chunk` at that offset is added; at the stream's end the artifact is unpacked or loaded, checked against
+//!   the digest (in the commit's one read of the files) and committed, and `imported` says how it ended. A lost link
+//!   keeps the bytes for the resume.
 //! - `copy-cancel` ends either side (an import keeps its bytes) and is answered by `imported` with an error, which is
 //!   what ends a stopped copy at the hub.
 
@@ -60,12 +65,6 @@ impl Copies {
         !self.exports.is_empty()
     }
 
-    /// Whether an export is being sent: the loop's next chunk is due on its beat (no event says the chunk call ended
-    /// before the next is wanted).
-    pub(super) fn sending(&self) -> bool {
-        !self.exports.is_empty()
-    }
-
     /// An export of the staging file STAGED as copy `copy`, for a test.
     #[cfg(test)]
     pub(super) fn export_for_test(&mut self, staged: Staged) {
@@ -99,12 +98,35 @@ enum Begun {
 
 /// The digest of the artifact (PROJECT, VARIANT, KIND and KEY) when this runner holds it whole and the digest is WANT.
 fn held(
-    _b: &saman::Blocking,
-    _root: &Path,
-    _of: (&str, Variant, &str, &ArtifactKey),
-    _want: &str,
+    b: &saman::Blocking,
+    root: &Path,
+    (project, variant, kind, key): (&str, Variant, &str, &ArtifactKey),
+    want: &str,
 ) -> Option<String> {
-    None
+    if want.is_empty() {
+        return None;
+    }
+    let dir = Store::at(root).path(b, project, variant, kind, key)?;
+    let have = Register::open(b, root)
+        .ok()?
+        .digest_of(&item_id(variant, project, key))?;
+    if have != want {
+        return None;
+    }
+    // an image artifact is its podman image: the record's id must be one podman has
+    if kind == "image" {
+        let rec: crate::artifact::image::Recorded = serde_json::from_str(
+            &eitri::read_string(
+                b,
+                &dir.join(crate::artifact::image::RECORD),
+                eitri::SMALL_FILE,
+            )
+            .ok()?,
+        )
+        .ok()?;
+        crate::artifact::image::id_of(b, &rec.id).ok()?;
+    }
+    Some(have)
 }
 
 /// The chunks one export's read gave, from the offset asked: each at its offset, or why the read failed.
@@ -173,8 +195,12 @@ fn finish(b: &saman::Blocking, root: &Path, copy: String, imp: Import) -> Frame 
             )
             .map(|id| crate::artifact::image::digest_of(&id))
         } else {
-            imp.finish(b, &mut reg, epoch_s())
-                .and_then(|d| content_digest(b, &d))
+            // the commit read every file once and put the digest in the register: no second read for the frame
+            let item = imp.item_id();
+            imp.finish(b, &mut reg, epoch_s()).and_then(|d| {
+                reg.digest_of(&item)
+                    .map_or_else(|| content_digest(b, &d), Ok)
+            })
         }
     });
     match done {
@@ -403,7 +429,7 @@ impl<W: Write + 'static> Serve<W> {
         })
     }
 
-    /// Export X ended: its artifact is at rest again, and its staging file goes (on the copy class).
+    /// Export X ended: its artifact and its staging file are at rest again (on the copy class).
     pub(super) fn export_end(&mut self, x: Export) {
         let root = self.cfg.root.clone();
         self.call(
@@ -412,11 +438,13 @@ impl<W: Write + 'static> Serve<W> {
             None,
             move |b| match Register::open(b, &root) {
                 Ok(mut reg) => {
+                    let now = epoch_s();
+                    super::note("the export", export::release(b, &mut reg, &x.item, now));
+                    // the staging file stays, at rest, for the next copy of the key; the disk guard may remove it
                     super::note(
-                        "the export",
-                        export::release(b, &mut reg, &x.item, epoch_s()),
+                        "the export's file",
+                        export::release(b, &mut reg, &x.staged.id, now),
                     );
-                    export::unstage(b, &mut reg, &x.staged);
                 }
                 Err(e) => annall::eline!("sleipnir serve: the export's end: {e}"),
             },

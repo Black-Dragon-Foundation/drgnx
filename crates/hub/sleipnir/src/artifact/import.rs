@@ -12,7 +12,7 @@ use forseti::ArtifactKey;
 use forseti::artifact::Variant;
 
 use super::image;
-use super::store::{Begun, Store, content_digest};
+use super::store::{Begun, Store};
 use crate::sync::register::Register;
 
 /// A copy coming in: where its bytes go, and what the artifact must be at the end.
@@ -142,37 +142,37 @@ impl Import {
         reg: &mut Register,
         now: u64,
     ) -> villa::Result<PathBuf> {
-        let part = match self
-            .store
-            .begin(b, &self.project, self.variant, &self.kind, &self.key)?
-        {
-            Begun::Present(at) => return Ok(at),
-            Begun::Part(p) => p,
-        };
+        let mut part =
+            match self
+                .store
+                .begin(b, &self.project, self.variant, &self.kind, &self.key)?
+            {
+                Begun::Present(at) => return Ok(at),
+                Begun::Part(p) => p,
+            };
         if let Err(e) = self.unpack_into(b, part.path()) {
             // the part is removed with nothing committed
             part.abandon(b);
             return Err(e);
         }
+        // the commit's one pass over the files checks the digest before the folder moves (a wrong one removes the part)
+        part.expect_digest(&self.digest);
         part.commit(b, reg, now)
     }
 
-    /// The stream's archive unpacked into PART, and its digest checked.
+    /// The stream's archive unpacked into PART.
     fn unpack_into(&self, b: &saman::Blocking, part: &Path) -> villa::Result<()> {
         let f = eitri::fs::open(b, &self.file).map_err(|e| io_err(&self.file, e))?;
         let mut a = tar::Archive::new(f);
         a.set_preserve_permissions(true);
         a.set_preserve_mtime(false);
         a.set_unpack_xattrs(false);
-        a.unpack(part).map_err(|e| io_err(part, e))?;
-        let got = content_digest(b, part)?;
-        if got != self.digest {
-            return Err(villa::Error::invalid(format!(
-                "the copy of {} has digest {got}, not the source's {}",
-                self.key.0, self.digest
-            )));
-        }
-        Ok(())
+        a.unpack(part).map_err(|e| io_err(part, e))
+    }
+
+    /// The register id of the artifact this copy makes.
+    pub fn item_id(&self) -> String {
+        forseti::artifact::item_id(self.variant, &self.project, &self.key)
     }
 
     /// Makes the stream an image artifact: LOAD loads the archive at the path it is given and answers the image id,

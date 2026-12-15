@@ -899,10 +899,19 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   artifact from one runner to another. The source makes the artifact's stream a staging file under `exports/` (a
   folder's tar, entries in path order with their modes and no times or owners; an image's `podman save --format
   oci-archive`), on a thread, as its own register item `export:<variant>:<project>:<key>`; the artifact and the file
-  are held (`Held`) while the copy reads them, and both go at its end. It sends `export-chunk`s from the offset the
-  hub asks. The target answers `import-begin` with what it has (`import-part`), writes each chunk at that offset into
-  `artifacts/<name>.import` (a lost link keeps it), and at the stream's end unpacks or loads it, checks the digest and
-  commits; `imported` carries the digest it read, or why not ("no room" for a full disk). `copy-cancel` ends either
+  are held (`Held`) while the copy reads them. The staging file is named by the artifact's key, which names its content,
+  so a file of an earlier copy that is as long as its register item says is used again: the same key is saved once (an
+  image's `podman save` takes minutes). It stays at rest after the copy, and the disk guard may remove it alone. It
+  sends `export-chunk`s from the offset the hub asks, and only with credit: at most four chunks (`outbox::EXPORT_WINDOW`,
+  4 MiB) of `export-chunk` frames wait in the link's queue, and the link's writer tells the loop (`Event::Drained`) each
+  time it takes one, so the next chunk is read on that event: no timer, and a hub that reads slowly never fills the queue.
+  The target answers `import-begin` with what it has (`import-part`), or with `imported` at once when it already holds
+  the artifact whole with the digest the hub names (for an image, podman has its id too): the hub's relay ends the copy
+  on that frame, the source is never asked and no byte moves. Otherwise it writes each chunk at that offset into
+  `artifacts/<name>.import` (a lost link keeps it), and at the stream's end unpacks or loads it and commits; the commit
+  reads every file once (`store::hash_tree`: the content digest, which must be the source's, the blob store's names and
+  the register's digest come from that one pass); `imported` carries the digest (read from the register), or why not
+  ("no room" for a full disk). `copy-cancel` ends either
   side; the target answers it with `imported` and an error ("cancelled"), which is what ends a stopped copy at the hub.
 - **`command`** (`artifact::command`): the steps run in order in one container job whose `{out}` is the part folder; a
   non-zero step stops the rest and nothing is committed. `keep = { from, paths }` copies only matching regular files
@@ -1500,7 +1509,7 @@ of the hub's process, and the cross-path test runs one gate job through it and t
 with no unit yet (admitted, not yet started) is `running` while this `serve` holds it: serve's own memory of what it
 admitted is that state's one owner (`attempts::scan_held`), so a second `hello` in the gap between `admit` and `start`
 keeps it alive, and a restarted `serve`, which holds nothing, lists it `lost`. A `ready`
-follows, then one at each admission, refusal for room and job end, and at each memory-pressure event (a PSI trigger, `some 150000 1000000`, on the runner's own cgroup `memory.pressure`; `platform::psi_trigger`). Where the cgroup is not delegated or the platform has none (a Mac for now), one every 2 s while an attempt is started, and one log line says so; an idle runner has no periodic read (the decision of 2026-12-15): the hub gets fresh numbers by events, at the hello, at each admission, at each refusal for room (it carries fresh numbers), at each end and at each pressure event. The beats that remain (a retest, an unanswered attach, an export's chunks, the telemetry push, the watchdog's files, the loop with no folder watch) are the DEBT rows of `serve/platform_tests/idle.rs`, each with a `// timer:` reason in `serve/wait.rs`, an owner plan and a test that it still beats. The read: free memory and CPU from `forseti::budget` over the live machine
+follows, then one at each admission, refusal for room and job end, and at each memory-pressure event (a PSI trigger, `some 150000 1000000`, on the runner's own cgroup `memory.pressure`; `platform::psi_trigger`). Where the cgroup is not delegated or the platform has none (a Mac for now), one every 2 s while an attempt is started, and one log line says so; an idle runner has no periodic read (the decision of 2026-12-15): the hub gets fresh numbers by events, at the hello, at each admission, at each refusal for room (it carries fresh numbers), at each end and at each pressure event. The beats that remain (a retest, an unanswered attach, the telemetry push, the watchdog's files, the loop with no folder watch) are the DEBT rows of `serve/platform_tests/idle.rs`, each with a `// timer:` reason in `serve/wait.rs`, an owner plan and a test that it still beats. The read: free memory and CPU from `forseti::budget` over the live machine
 (this hub's running attempts counted, the others' through their reservations), PSI, the running attempts, the slots
 present (the folders under `<root>/slots`, sorted: `sync::slot::present`) and the images the attempts this `serve`
 started ran in. The hub counts a start warm where both are there.
