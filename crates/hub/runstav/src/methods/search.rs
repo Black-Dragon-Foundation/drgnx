@@ -61,6 +61,7 @@ pub struct QueryParams {
     pub scope: Option<Scope>,
     /// How many ranked hits, 1 to 100; default 10. The exact group is complete up to 10 000 hits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 100))]
     pub k: Option<u32>,
     /// True: answer from the base (the main checkout's rows) even when `root` is a linked worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1431,6 +1432,7 @@ pub struct FilesParams {
     pub query: String,
     /// How many paths, 1 to 200; default 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 200))]
     pub n: Option<u32>,
     /// Default: the setting `search.ignore-rules`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1507,6 +1509,7 @@ pub struct SymbolsParams {
     pub scope: Option<Scope>,
     /// 1 to 100; default 20.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 100))]
     pub k: Option<u32>,
     /// True: the base's rows even when ROOT is a linked worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1810,6 +1813,7 @@ pub struct CommitsParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exact: Option<bool>,
     /// The most commits (default 10, at most 100).
+    #[schemars(range(max = 100))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub k: Option<u32>,
 }

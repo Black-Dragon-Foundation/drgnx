@@ -143,6 +143,68 @@ fn every_array_of_a_result_has_a_bound_unless_its_method_pages_it() {
     .unwrap();
 }
 
+/// The number under KEY in the schema of property NAME of SCHEMA's root, following one `$ref` of the root and of the
+/// property; none when the property or the key is missing.
+fn bound_of(schema: &Value, name: &str, key: &str) -> Option<u64> {
+    fn deref<'a>(v: &'a Value, root: &'a Value) -> &'a Value {
+        v.get("$ref")
+            .and_then(Value::as_str)
+            .and_then(|r| r.strip_prefix("#/$defs/"))
+            .and_then(|n| root.get("$defs").and_then(|d| d.get(n)))
+            .unwrap_or(v)
+    }
+    fn find(v: &Value, root: &Value, key: &str, depth: usize) -> Option<u64> {
+        if depth > 4 {
+            return None;
+        }
+        let v = deref(v, root);
+        if let Some(n) = v.get(key).and_then(Value::as_u64) {
+            return Some(n);
+        }
+        ["anyOf", "oneOf", "allOf"]
+            .iter()
+            .filter_map(|k| v.get(k).and_then(Value::as_array))
+            .flatten()
+            .find_map(|s| find(s, root, key, depth + 1))
+    }
+    let top = deref(schema, schema);
+    let prop = top.get("properties")?.get(name)?;
+    find(prop, schema, key, 0)
+}
+
+/// A top-k method is `Small` with a cap (condition of the manager, 2026-12-16): the schema's `maximum` of its count
+/// is at most the `maxItems` of the list it fills, so a request the schema allows is never cut.
+#[test]
+fn the_count_a_top_k_method_allows_fits_the_list_it_fills() {
+    saman::entry(|_| {
+        let cases = [
+            ("search/query", "k", "hits"),
+            ("search/symbols", "k", "symbols"),
+            ("search/commits", "k", "commits"),
+            ("search/files", "n", "files"),
+        ];
+        let mut bad = Vec::new();
+        for (name, count, list) in cases {
+            let Some(m) = registry().into_iter().find(|m| m.name == name) else {
+                bad.push(format!("{name}: no such method"));
+                continue;
+            };
+            let params = (m.params)();
+            let result = (m.result)();
+            let max = bound_of(params.as_value(), count, "maximum");
+            let cap = bound_of(result.as_value(), list, "maxItems");
+            match (max, cap) {
+                (Some(max), Some(cap)) if max <= cap => {}
+                _ => bad.push(format!(
+                    "{name}: `{count}` maximum {max:?} must be at most the maxItems {cap:?} of `{list}`"
+                )),
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_paged_method_takes_limit_and_cursor_and_answers_next() {
     saman::entry(|_| {
