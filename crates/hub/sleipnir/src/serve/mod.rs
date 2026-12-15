@@ -2291,8 +2291,9 @@ impl<W: Write + 'static> Serve<W> {
         // timer: no kernel event says that the measured use of a started attempt changed (`memory.current` does not
         // notify); an admission or a refusal for room asks for the read at once (`ready_due`), a PSI trigger replaces the
         // interval in batch 8
-        let timer_due = self.ready_wake() != wait::ReadyWake::Event
-            && !self.started().is_empty()
+        // (and a job refused for room: memory freed outside drgnx says nothing, see `next_wait`)
+        let timer_due = (self.room.room_waiting()
+            || (self.ready_wake() != wait::ReadyWake::Event && !self.started().is_empty()))
             && self.last_ready.elapsed() >= READY_EVERY;
         if self.ready_due || timer_due {
             return self.ready(b);

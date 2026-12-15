@@ -152,6 +152,106 @@ fn the_runner_says_room_on_a_change_with_a_version_that_only_grows() {
     .unwrap();
 }
 
+/// [D] (proof run ipf8b: job x1a27b78dec4f waited for hours on a runner that had refused it for room, while the memory
+/// had been free for long) Another process frees memory with no event (a PSI trigger fires when pressure rises, never
+/// when it falls), and an idle runner with a platform trigger read the machine only at a pressure event, so it never told
+/// the hub that the room had grown. A runner that holds a refused job (a wait for room) reads the machine on the interval
+/// while it holds one, with nothing started: the read says the room, and with the wait gone the runner is idle again.
+/// `stund::Manual` clock; no real wait.
+#[test]
+fn a_runner_that_refused_a_job_for_room_reads_the_machine_again_with_nothing_started() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let runtime = d.path().join("run");
+        eitri::fs::create_dir_all(b, &runtime).unwrap();
+        let fake = Fake::new(runtime);
+        let avail = fake.avail_mib.clone();
+        // the platform has a pressure trigger, as the desktop's: no timer reads the machine of a runner with no attempt
+        saman::lock(&fake.calls).psi_trigger = true;
+        *saman::lock(&avail) = 8_000;
+        let out = Out::default();
+        let cfg = Config {
+            root: d.path().join("root"),
+            prefix: "t".into(),
+            hub_id: "hubA".into(),
+            profile: Profile::Dedicated,
+            name: "fake".into(),
+            watchdog: None,
+            allow: Default::default(),
+            reserve_mib: None,
+            io_pct: None,
+            island: None,
+            features: vec![],
+            exe: None,
+            scheduler: None,
+            light: false,
+        };
+        let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.handle(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        );
+        assert!(s.ready(b) == Next::Go);
+        out.take();
+        let mut spec = crate::serve::tests_spec();
+        spec.mem_mib.min = 20_000;
+        spec.mem_mib.max = 20_000;
+        s.handle(
+            b,
+            Frame::Offer {
+                r: jr(),
+                spec: Box::new(spec),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                grant_hint: None,
+                sizing: None,
+            },
+        );
+        out.take();
+        // the read that the refusal asked for: the machine is as short as it was
+        assert!(s.ready(b) == Next::Go);
+        out.take();
+        assert!(s.started().is_empty());
+        assert!(
+            s.next_wait() <= super::super::READY_EVERY,
+            "a refused job waits and the runner does not look again: {:?}",
+            s.next_wait()
+        );
+        // another process ends: the memory is free, and no event says so
+        *saman::lock(&avail) = 30_000;
+        clock.advance(super::super::READY_EVERY);
+        s.last_frame = stund::Instant::now();
+        assert!(s.tick(b) == Next::Go);
+        let sent = out.take();
+        let room = sent.iter().find_map(|f| match f {
+            Frame::Room {
+                free_mib, waits, ..
+            } => Some((*free_mib, waits.clone())),
+            _ => None,
+        });
+        let (free, waits) = room.unwrap_or_else(|| panic!("no room after the read: {sent:?}"));
+        assert!(free >= 20_000, "the room covers the refused need: {free}");
+        assert!(
+            waits.is_empty(),
+            "the refused job is no wait now: {waits:?}"
+        );
+        // the wait is gone: the idle runner has no timer again
+        assert!(
+            s.next_wait() > super::super::READY_EVERY,
+            "an idle runner with no wait: {:?}",
+            s.next_wait()
+        );
+    })
+    .unwrap();
+}
+
 /// [D] (hub isolation, item 25; proof run 10j2: one job at its limit stopped the ladder's admissions, every offer was
 /// refused many times a second and the health canary with them) An offer refused for the ladder's stop says so with its
 /// typed reason, so the hub holds it off the runner; the hub's health canary is never refused for it; and the room says

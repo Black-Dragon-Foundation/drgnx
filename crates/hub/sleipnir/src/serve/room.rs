@@ -59,6 +59,11 @@ impl Out {
         self.core.refused_disk(job, need_mib, disk)
     }
 
+    /// A job waits for room: the machine has a reason to be read again, as memory freed outside drgnx says nothing.
+    pub(super) fn room_waiting(&self) -> bool {
+        self.core.room_waiting()
+    }
+
     /// A job waits for disk: the disk check has a reason to read the free space again.
     pub(super) fn disk_waiting(&self) -> bool {
         self.core.disk_waiting()

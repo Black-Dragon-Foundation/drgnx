@@ -663,6 +663,11 @@ impl RoomOut {
         self.dirty |= (self.last.waits.len(), self.last.disk_waits.len()) != before;
     }
 
+    /// Whether a job refused for room still waits: no room has said that its need now fits.
+    pub fn room_waiting(&self) -> bool {
+        !self.last.waits.is_empty()
+    }
+
     /// Whether a job refused for disk still waits: no room has said that its disk covers its need.
     pub fn disk_waiting(&self) -> bool {
         !self.last.disk_waits.is_empty()
