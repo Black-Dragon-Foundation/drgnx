@@ -95,6 +95,19 @@ impl Reservations {
     /// Every reservation not written by OWN. A file that does not parse is skipped; liveness and the boot id are the
     /// counting rule's to judge.
     pub fn read_others(&self, b2: &saman::Blocking, own: &str) -> Vec<Reservation> {
+        self.read_where(b2, |r| r.scheduler != own)
+    }
+
+    /// Every reservation written by OWN.
+    pub fn read_own(&self, b2: &saman::Blocking, own: &str) -> Vec<Reservation> {
+        self.read_where(b2, |r| r.scheduler == own)
+    }
+
+    fn read_where(
+        &self,
+        b2: &saman::Blocking,
+        keep: impl Fn(&Reservation) -> bool,
+    ) -> Vec<Reservation> {
         let Ok(dir) = eitri::fs::read_dir(b2, self.files()) else {
             return vec![];
         };
@@ -104,7 +117,7 @@ impl Reservations {
             .filter_map(|e| {
                 serde_json::from_slice::<Reservation>(&eitri::fs::read(b2, e.path()).ok()?).ok()
             })
-            .filter(|r| r.scheduler != own)
+            .filter(|r| keep(r))
             .collect();
         out.sort_by(|a, b| (&a.scheduler, &a.job).cmp(&(&b.scheduler, &b.job)));
         out

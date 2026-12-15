@@ -265,7 +265,7 @@ impl Queue {
     /// Why build B can't start on M at AT, by the admission facts the hub holds (none: it can), read from their owners
     /// at the look: this machine's light-only rule (a heavy build waits for its heavy mode, [`LocalRunner::heavy_mode_at`];
     /// with no time, it waits), its battery rule (on battery, as its last `ready` says, without `battery_ok`), and
-    /// memory (B's minimum beyond M's last `ready` budget, as [`Queue::candidates`] judges any job).
+    /// memory (B's minimum beyond M's last room, as [`Queue::candidates`] judges any job).
     fn start_refusal(&self, st: &Core, b: &JobSpec, m: &str, at: Option<u64>) -> Option<Unreach> {
         let cant = |why: WaitReason| {
             Some(Unreach::CantStart {
@@ -281,15 +281,13 @@ impl Queue {
         if m == LOCAL && rd.on_battery && !battery_ok {
             return cant(WaitReason::OnBattery);
         }
-        let need = forseti::Need {
-            mem_mib: b.mem_mib.min,
-            cpu: f64::from(b.cores.min),
-        };
-        if !super::place::fits(&need, &rd.budget) {
-            return cant(WaitReason::NoRoom {
-                need_mib: need.mem_mib,
-                free_mib: rd.budget.mem_mib,
-            });
+        // its memory is the runner's word (its last room), the one admitter's; its CPU is its last `ready`'s
+        let room = st.runners.get(m).and_then(|r| r.room.as_ref());
+        if let Some(why) = Self::room_refusal(room, "", b.mem_mib.min) {
+            return cant(why);
+        }
+        if rd.budget.cpu < f64::from(b.cores.min) {
+            return cant(WaitReason::Threads);
         }
         None
     }

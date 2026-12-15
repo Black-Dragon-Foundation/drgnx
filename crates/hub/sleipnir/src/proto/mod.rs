@@ -26,7 +26,7 @@ pub use testprogress::{RunningTest, TestProgress};
 /// and `foreign` (runner disk spec §6.2). 6: `pins` carries `user`, the user's pins apart from a queued job's (an old runner
 /// would take them as queued pins, which a quota takes); `probe-result`'s facts carry `net`, the host's interfaces
 /// (runner networking design §4.3).
-pub const PROTO_VERSION: u32 = 6;
+pub const PROTO_VERSION: u32 = 7;
 
 #[cfg(test)]
 mod tests {
@@ -253,7 +253,6 @@ mod tests {
                 }],
             },
             Frame::Ready {
-                free_mib: -12,
                 mem_available_mib: 5376,
                 free_cpu: 3.5,
                 psi: Psi {
@@ -623,7 +622,22 @@ mod tests {
                 heavy_until: None,
                 max_job_mib: None,
             },
-            Frame::Room { free_mib: 22_060 },
+            Frame::Room {
+                version: forseti::resv::Version {
+                    epoch: 9,
+                    counter: 3,
+                },
+                free_mib: 22_060,
+                stopped: false,
+                held: vec![forseti::resv::HeldRow {
+                    job: "j1".into(),
+                    reserve_mib: 512,
+                }],
+                waits: vec![forseti::resv::WaitRow {
+                    job: "j2".into(),
+                    need_mib: 30_000,
+                }],
+            },
             Frame::Ping { at: 7, ms: 7_001 },
             Frame::Pong {
                 at: 8,

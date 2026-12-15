@@ -1,29 +1,11 @@
-//! The head job's reservation when the runner is the one admitter of memory (runners repair batch 0b): the hub offers the
-//! head, the runner refuses it for room, and the head keeps its reservation, so the jobs behind it neither take its room
+//! The head job's reservation when the runner is the one admitter of memory (runners repair batches 0b and 3): the runner's
+//! room does not cover the head, so it waits, and the head keeps its reservation, so the jobs behind it neither take its room
 //! nor starve it. test-pattern: [D] pure, the queue fed by hand.
 
 use super::*;
 
-/// Runner r1 refuses the head job xh (3,500 MiB) at NOW for room, with its own numbers (1,000 MiB free).
-fn refuse_the_head(q: &Queue, now: u64) {
-    let h = current(q, "xh");
-    frame(
-        q,
-        "r1",
-        Frame::Refuse {
-            r: h,
-            why: "no room".into(),
-            reason: Some(forseti::WaitReason::NoRoom {
-                need_mib: 3500,
-                free_mib: 1000,
-            }),
-        },
-        now,
-    );
-}
-
-// [D] pure (links fed by hand): the head (priority 1, 3,500 MiB) is offered to r1 (the hub does not judge memory: the
-// runner is the one admitter); r1 has 1,000 MiB free and refuses it for room. The head then reserves r1 from when r1's
+// [D] pure (links fed by hand): the head (priority 1, 3,500 MiB) is not offered to r1: its room says 1,000 MiB free (the
+// runner is the one admitter). The head then reserves r1 from when r1's
 // running job is expected to end (+300 s). A priority-4 job expected to take 10 minutes would still run then, and waits
 // for the head; one whose runs took 100 s ends first and backfills r1
 #[test]
@@ -49,9 +31,8 @@ fn the_head_reserves_a_runner_and_a_short_job_backfills_it() {
             }
             q.submit_on_owner(job("xh", Priority::P1, 3500), 400);
             q.tick(400);
-            assert_eq!(q.row_on_owner("xh").unwrap().machine.as_deref(), Some("r1"));
-            // r1 has no room for the head: it refuses with its own numbers, and the head waits
-            refuse_the_head(&q, 401);
+            // r1's room (1,000 MiB) does not cover the head (3,500): the head is not offered there, and waits
+            assert_eq!(q.row_on_owner("xh").unwrap().machine, None);
             // the order reads history, so xs2 (100 s) is placed before xs; xs is small enough to fit after it, so only
             // the head's room keeps it waiting
             q.submit_on_owner(job("xs", Priority::P4, 256), 401);
@@ -118,9 +99,8 @@ fn the_heads_runner_hears_its_reservation() {
             started(&q, "r1", &a, 100);
             ready(&q, "r1", 1000, &[], &[], 400);
             q.submit_on_owner(job("xh", Priority::P1, 3500), 400);
-            // the hub offers the head (the runner is the one admitter); r1 has no room and refuses it
+            // r1's room does not cover the head: it waits, and its reservation is kept on r1
             q.tick(400);
-            refuse_the_head(&q, 401);
             q.tick(401);
             let at = |f: &Value| f["at"].as_u64().unwrap();
             let hs = heads_heard(&q, "r1", &mut heard, 1).await;
@@ -133,7 +113,6 @@ fn the_heads_runner_hears_its_reservation() {
                 Vec::<Value>::new()
             );
             // r1's job is gone and it says it has room: the head is offered there again
-            frame(&q, "r1", Frame::Room { free_mib: 8000 }, 403);
             ready(&q, "r1", 8000, &[], &[], 403);
             q.tick(403);
             assert_eq!(q.row_on_owner("xh").unwrap().machine.as_deref(), Some("r1"));

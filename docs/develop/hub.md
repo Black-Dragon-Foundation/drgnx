@@ -5347,8 +5347,9 @@ frame); `Pick::Wait` is the job's `Waits(Why::Machines(…))` in the job store: 
 class (`Transient`, `NeedsUser(command)`, `Never`) and when it was last heard from. A runner's last `ready` is its budget
 (free memory and CPU, with every attempt it admitted counted from its admission) and the slots and images it holds. The
 runner is the one admitter of memory: the hub does not pass a runner by for want of room and does not subtract an offer
-from the budget. A runner that has no room refuses (`NoRoom` with its own numbers), and the hub holds the job off it
-until its `room` frame. A runner's `admit` is answered with `start`; a `refuse` puts the job back with the runner's
+from the budget. A runner that has no room refuses (`NoRoom` with its own numbers), and its `room` frame that follows says
+so with the need it sized the job at; the hub offers a job to a runner only where the runner's last `room` covers it
+(`Runner::room`, `RoomView::offerable_job`), so there is no hold to clear and no offer loop. A runner's `admit` is answered with `start`; a `refuse` puts the job back with the runner's
 reason. A `refuse` for the gap between starts (`WaitReason::Gap { secs }`) is a timed wait on that runner: the queue
 keeps `gap_until` (now + secs) on it, and until then it is a machine kept off before placement (`Gap`, `Transient`), so
 the job is offered nothing there at every tick, waits saying when the next start is, and is offered again when the gap
@@ -5359,11 +5360,8 @@ probe count can change, which is a `finished` frame from that runner, its `hello
 else clears it: no timer and no tick. The queue ticks on every link event, so without the hold each `refuse` made a
 new tick that offered the same job again (one store write per offer). The frames of one link arrive in order, so a
 probe that ended before the `refuse` was read can't be missed: its `finished` is read after it, and clears the hold. A
-`refuse` for want of memory (`WaitReason::NoRoom`) is held the same way (`Remote::mem_held`): the job is kept off that runner
-until a `finished` frame from it (memory freed), its `room` frame (its headroom reached what the refused offer needed with
-no job of ours ended: other processes freed it; `serve::room`, one for each crossing, from the machine read of `ready`),
-its `hello-ok` or the loss of its link (proof run 10i: 90 offers of one
-artifact in a minute, each taking an attempt number). An offer refused with any wait (`reason` set: before any
+`refuse` for want of memory (`WaitReason::NoRoom`) holds nothing in the hub: the runner's `room` frame says it (version, free memory, the refused job's need), and a job is offered again only by a newer room that covers its need (proof run 10i: 90 offers of one
+artifact in a minute, each taking an attempt number). A refusal for a pressure over a limit (`WaitReason::Pressure`) is held (`Remote::pressure_held`) until a `ready` reads it under the limit, a job ends there or its link is new. An offer refused with any wait (`reason` set: before any
 admission) was no start: the attempt goes back as `Requeue::Waited` and the job keeps its attempt number, so the next
 offer is the same number (`runners::queue::tests::mem_hold::`). `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
 reads `offered` for a job that ran); `finished`, a lost link, a `hello` and a preemption go
@@ -6087,8 +6085,8 @@ class (`gleipnir::net::policy::classify`, the one owner of the classes) and the 
 notes of `leidangr::runners::netfacts::notes` (no interface up with an address; a tunnel that is down; a tunnel MTU under
 IPv6's least or without room for its header under the uplink's MTU). Facts only: nothing is probed on a timer, and
 nothing changes a network. The host policy reads every interface address, overlay ones too, as the host's own
-(`kanna::nevers::interface_addrs`; test `an_overlay_address_of_the_host_is_the_hosts_own`). `PROTO_VERSION` is 6
-(`pins` carries `user`; the facts carry `net`).
+(`kanna::nevers::interface_addrs`; test `an_overlay_address_of_the_host_is_the_hosts_own`). `PROTO_VERSION` is 7
+(`pins` carries `user`; the facts carry `net`; `room` carries a version, `held` and `waits`, and `ready` no free memory).
 `runners/disk/why {name, id}` (the user and agents; CLI `runner disk-why NAME ID`) answers the lines of `DiskRegister::why`: the
 item's state with its reason, the step and rule that planned it, a refusal, and the policy notices that name its kind.
 The hub's own sources (job folders, models, debug runs; records, recordings, the shadow repositories of the step

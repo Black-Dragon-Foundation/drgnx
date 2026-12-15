@@ -354,11 +354,9 @@ pub enum Frame {
         #[serde(default)]
         net: Vec<super::net::NetFact>,
     },
-    /// runner → hub, every 2 s and at every job end.
+    /// runner → hub, every 2 s and at every job end. What a job may take is not here: that is the `room` frame.
     Ready {
-        #[serde(default)]
-        free_mib: i64,
-        /// As in `ProbeResult`: what `free_mib` was counted from.
+        /// As in `ProbeResult`: the memory the machine has available.
         mem_available_mib: u64,
         #[serde(default)]
         free_cpu: f64,
@@ -385,12 +383,25 @@ pub enum Frame {
         others_mib: u64,
     },
 
-    /// runner → hub, once: the headroom of its machine read has reached what its largest refused offer needed
-    /// (`refuse` with `no-room`), though no attempt of ours ended there (another process freed the memory). The hub then
-    /// offers the jobs it held off this runner for room again. Edge-triggered: one for each crossing.
+    /// runner → hub, on every change of what a job may take here or of what the runner holds (an admission, an end, a
+    /// grow, a shrink, a refusal for room, the ladder's stop, a `hello`): the runner's own count, which the hub replaces
+    /// whole and never changes by a delta. VERSION (the runner's start epoch, then a counter) only grows, over a restart of the
+    /// runner too: the hub takes a `room` only if its version is newer than the last it took. The hub offers a job only
+    /// where FREE_MIB covers its need and the runner does not STOP admitting.
     Room {
         #[serde(default)]
+        version: forseti::resv::Version,
+        #[serde(default)]
         free_mib: i64,
+        /// The memory ladder stops admissions here, whatever is free.
+        #[serde(default)]
+        stopped: bool,
+        /// What the runner holds, by job (an admitted attempt from its admission).
+        #[serde(default)]
+        held: Vec<forseti::resv::HeldRow>,
+        /// The jobs it refused for room, each with what it needs there by the runner's own sizing.
+        #[serde(default)]
+        waits: Vec<forseti::resv::WaitRow>,
     },
 
     // ---- placement

@@ -421,6 +421,24 @@ struct CheckedOut {
 }
 
 impl Live {
+    /// The attempt has its result: it is ended, and its reservation holds nothing any more (a launched one is
+    /// collecting; one that never launched is released, its launch refused). The one place the owner sets `ended`.
+    fn end(&mut self) {
+        use forseti::resv::{Event, Phase, Release};
+        self.ended = true;
+        let at = now_s();
+        let event = match self.meta.resv.phase {
+            Phase::Started { .. } => Some(Event::Ended { at }),
+            Phase::Admitted { .. } => Some(Event::Release(Release::LaunchRefused)),
+            Phase::Collecting { .. } | Phase::Released { .. } => None,
+        };
+        if let Some(e) = event
+            && let Err(bad) = self.meta.resv.step(e)
+        {
+            annall::eline!("sleipnir serve: {bad}");
+        }
+    }
+
     fn new(dir: PathBuf, meta: Meta) -> Live {
         Live {
             dir,
@@ -605,8 +623,10 @@ pub struct Serve<W: Write + 'static> {
     /// state is shown, never silent. None: the watches work.
     watch_off: Option<String>,
     /// What the refused offers wait for ([`room`]), and the headroom (MiB) of the last machine read.
-    room: room::Room,
-    free_seen: i64,
+    /// What the runner last said of its room ([`room`]), and whether a `ready` read is due now (an admission or a refusal
+    /// for room asks for it: the read finds the change and the `room` frame goes).
+    room: room::Out,
+    ready_due: bool,
     /// The attempts the next pump pass takes: their folder changed ([`Event::Changed`]), or something the pass reads
     /// changed, or the last pass left more to read.
     dirty: BTreeSet<calls::AttemptKey>,
@@ -756,8 +776,8 @@ impl<W: Write + 'static> Serve<W> {
             last_pump: None,
             watch: None,
             watch_off: None,
-            room: Default::default(),
-            free_seen: 0,
+            room: room::Out::start(b, &root, now_s().saturating_mul(1000)),
+            ready_due: false,
             dirty: BTreeSet::new(),
             unit_dirty: BTreeSet::new(),
             retest: BTreeMap::new(),
@@ -815,12 +835,29 @@ impl<W: Write + 'static> Serve<W> {
         self.take_running(found);
     }
 
+    /// The reservation files of other schedulers' view ([`crate::linux::reserve`]) are a projection of the attempts' records:
+    /// at each hello every file of ours that no attempt holding memory names and whose process is gone goes (a crash
+    /// between the record and the file, a refused start, a lost link left them), so the projection is the record set and
+    /// nothing else. A file of a live process is never touched: it may be an admission that is under way.
+    fn sweep_projection(&mut self) {
+        let named: BTreeSet<String> = self
+            .live
+            .values()
+            .filter(|l| l.meta.resv.counts())
+            .map(|l| admit::reservation_job(&l.meta.r.job, l.meta.r.attempt))
+            .collect();
+        let ctx = self.ctx();
+        self.control("reservation sweep", move |b| {
+            ctx.sweep_projection(b, &named);
+        });
+    }
+
     /// [`Serve::load_running`] of FOUND, this hub's attempts in the folder as a scan found them.
     fn take_running(&mut self, found: Vec<attempts::Found>) {
         for f in found {
-            if f.meta.started > self.last_start.at {
+            if f.meta.started() > self.last_start.at {
                 self.last_start = forseti::LastStart {
-                    at: f.meta.started,
+                    at: f.meta.started(),
                     small: f.meta.expected.as_ref().is_some_and(forseti::admit::small),
                 };
             }
@@ -1107,6 +1144,7 @@ impl<W: Write + 'static> Serve<W> {
         if self.inventory() == Next::Stop {
             return Next::Stop;
         }
+        self.sweep_projection();
         // a new link hears the whole disk
         self.disk.reported.clear();
         self.disk_report()
@@ -1158,7 +1196,7 @@ impl<W: Write + 'static> Serve<W> {
     fn started(&self) -> Vec<Meta> {
         self.live
             .values()
-            .filter(|l| l.meta.started.is_some())
+            .filter(|l| l.meta.started().is_some())
             .map(|l| l.meta.clone())
             .collect()
     }
@@ -1170,13 +1208,14 @@ impl<W: Write + 'static> Serve<W> {
         if self.running("ready") {
             return Next::Go;
         }
+        self.ready_due = false;
         let ctx = self.ctx();
         let started = self.started();
         let near: Vec<(calls::AttemptKey, String, u64, u64)> = self
             .live
             .iter()
             .filter(|(_, l)| {
-                l.meta.started.is_some() && !l.ended && !self.paused.contains(&l.meta.r.job)
+                l.meta.started().is_some() && !l.ended && !self.paused.contains(&l.meta.r.job)
             })
             .map(|(k, l)| {
                 let m = &l.meta;
@@ -1210,8 +1249,14 @@ impl<W: Write + 'static> Serve<W> {
             Ok(m) => m,
             Err(e) => {
                 annall::eline!("sleipnir serve: the machine can't be read: {e}");
+                // a machine not read admits nothing: the hub hears it in the room, never a stale free memory
+                let gone = self.room.changed(0, true, vec![]);
+                if let Some(r) = gone
+                    && self.send_room(r) == Next::Stop
+                {
+                    return Next::Stop;
+                }
                 return self.send(&Frame::Ready {
-                    free_mib: 0,
                     mem_available_mib: 0,
                     free_cpu: 0.0,
                     psi: Default::default(),
@@ -1232,7 +1277,7 @@ impl<W: Write + 'static> Serve<W> {
         let waiting: Vec<Meta> = self
             .live
             .values()
-            .filter(|l| l.meta.started.is_none() && !l.ended)
+            .filter(|l| l.meta.started().is_none() && !l.ended)
             .map(|l| l.meta.clone())
             .collect();
         let mut held = m.clone();
@@ -1242,7 +1287,7 @@ impl<W: Write + 'static> Serve<W> {
         let running = self
             .live
             .values()
-            .filter(|l| l.meta.started.is_some())
+            .filter(|l| l.meta.started().is_some())
             .map(|l| l.meta.r.clone())
             .collect();
         self.ladder(b2, &m, s.pressure);
@@ -1251,11 +1296,24 @@ impl<W: Write + 'static> Serve<W> {
         self.jobserver_tick(&m, &b);
         self.weigh(&m.running, &s.units);
         self.io_tick(b2, &m, &s.units);
+        // what a job may take here and what we hold: told when it changed, by the read that carries the same facts, and
+        // before the `ready` of that read (the hub weighs what a `ready` says by the room it has)
+        let held_rows = held
+            .running
+            .iter()
+            .map(|r| forseti::resv::HeldRow {
+                job: r.id.0.clone(),
+                reserve_mib: r.reserve_mib,
+            })
+            .collect();
+        if let Some(r) = self.room.changed(b.mem_mib, self.stop_admitting, held_rows)
+            && self.send_room(r) == Next::Stop
+        {
+            return Next::Stop;
+        }
         // what makes a start warm here: the job's slot, and its image
         let images = self.images.iter().cloned().collect();
-        self.free_seen = b.mem_mib;
-        if self.send(&Frame::Ready {
-            free_mib: b.mem_mib,
+        self.send(&Frame::Ready {
             mem_available_mib: m.mem_available_mib,
             free_cpu: b.cpu,
             psi: m.psi,
@@ -1266,21 +1324,18 @@ impl<W: Write + 'static> Serve<W> {
             sampled_ms,
             ours_mib,
             others_mib,
-        }) == Next::Stop
-        {
-            return Next::Stop;
-        }
-        // the headroom reached what a refused offer needs (no job of ours ended: a machine short for another reason
-        // says so here): told once, after the `ready` that carries the same read
-        // (and the ladder's stop ended, after offers it refused: the hub holds those off until it hears so)
-        let lifted = self.room.stop_lifted(self.stop_admitting);
-        match (self.room.crossed(b.mem_mib), lifted) {
-            (Some(free_mib), _) => self.send(&Frame::Room { free_mib }),
-            (None, true) => self.send(&Frame::Room {
-                free_mib: b.mem_mib,
-            }),
-            (None, false) => Next::Go,
-        }
+        })
+    }
+
+    /// The `room` frame of ROOM.
+    fn send_room(&mut self, room: forseti::resv::RoomView) -> Next {
+        self.send(&Frame::Room {
+            version: room.version,
+            free_mib: room.free_mib,
+            stopped: room.stopped,
+            held: room.held,
+            waits: room.waits,
+        })
     }
 
     /// Lets job ID go on after a pause.
@@ -1375,7 +1430,7 @@ impl<W: Write + 'static> Serve<W> {
             l.meta
                 .spec
                 .timeout_s
-                .saturating_sub(now_s().saturating_sub(l.meta.started.unwrap_or_else(now_s)))
+                .saturating_sub(now_s().saturating_sub(l.meta.started().unwrap_or_else(now_s)))
                 .max(1),
         );
         self.paused.push(id.to_string());
@@ -1505,7 +1560,7 @@ impl<W: Write + 'static> Serve<W> {
         let alive = self
             .live
             .values()
-            .any(|l| l.meta.started.is_some() && l.meta.spec.derived.jobserver);
+            .any(|l| l.meta.started().is_some() && l.meta.spec.derived.jobserver);
         let dir = self.cfg.root.join("jobserver");
         self.jobserver = JobPool::Opening(vec![(r, ask)]);
         self.call(
@@ -1564,7 +1619,7 @@ impl<W: Write + 'static> Serve<W> {
         let mine: BTreeSet<String> = self
             .live
             .values()
-            .filter(|l| l.meta.started.is_some() && l.meta.spec.derived.jobserver)
+            .filter(|l| l.meta.started().is_some() && l.meta.spec.derived.jobserver)
             .map(|l| l.meta.r.job.clone())
             .collect();
         let unit_mib = self
@@ -1915,14 +1970,14 @@ impl<W: Write + 'static> Serve<W> {
         let (dir, meta) = (l.dir.clone(), l.meta.clone());
         self.units_ask.remove(&key);
         self.parked.remove(&key);
-        let started = meta.started.is_some();
+        let started = meta.started().is_some();
         if started {
             let first: fn(&saman::Blocking, &Path) = |b, d| note_mark(b, d, CANCELLED);
             self.kill(Some(key), Some(first), &dir, &meta.r.job, "cancelled");
             return Next::Go;
         }
         if let Some(l) = self.live.get_mut(&key) {
-            l.ended = true;
+            l.end();
         }
         let ctx = self.ctx();
         let k = key.clone();
@@ -1992,7 +2047,7 @@ impl<W: Write + 'static> Serve<W> {
     fn key(&mut self, k: Key) -> Next {
         let key = (k.r.job.clone(), k.r.attempt);
         match self.live.get_mut(&key) {
-            Some(l) if l.meta.r == k.r && l.meta.started.is_some() => {
+            Some(l) if l.meta.r == k.r && l.meta.started().is_some() => {
                 l.keys.push(k);
                 self.hand_keys(&key);
             }
@@ -2249,7 +2304,10 @@ impl<W: Write + 'static> Serve<W> {
         if self.pump(b, check_units) == Next::Stop {
             return Next::Stop;
         }
-        if self.last_ready.elapsed() >= READY_EVERY {
+        // timer: no kernel event says that the measured use of a started attempt changed (`memory.current` does not
+        // notify); an admission or a refusal for room asks for the read at once (`ready_due`), a PSI trigger replaces the
+        // interval in batch 8
+        if self.ready_due || self.last_ready.elapsed() >= READY_EVERY {
             return self.ready(b);
         }
         Next::Go

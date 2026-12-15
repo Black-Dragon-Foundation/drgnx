@@ -813,10 +813,11 @@ impl Queue {
             r.skew = None;
             r.heard_at = None;
             r.ready = None;
+            r.room = None;
             r.gap_until = 0;
             r.probe_held.clear();
             r.disk_held.clear();
-            r.mem_held.clear();
+            r.pressure_held.clear();
             r.never_held.clear();
             fresh.runners.insert(name, r);
         }

@@ -73,7 +73,7 @@ fn slot_reader(l: &Live, family: &str) -> Option<(String, String)> {
     if l.ended || l.meta.spec.writes_tree {
         return None;
     }
-    let reads = if l.meta.started.is_some() {
+    let reads = if l.meta.started().is_some() {
         l.meta
             .slot
             .as_deref()
@@ -201,6 +201,7 @@ impl Ctx {
             .basis
             .as_ref()
             .map_or_else(Default::default, |b| b.settings.follow());
+        let need_mib = o.spec.mem_mib.min;
         let meta = Meta {
             hub_id: self.cfg.hub_id.clone(),
             r: o.r.clone(),
@@ -213,8 +214,13 @@ impl Ctx {
             expected: o.expected,
             bundle: self.bundle.clone(),
             unit: None,
-            admitted: now_s(),
-            started: None,
+            resv: forseti::resv::Resv::admitted(
+                &o.r.job,
+                o.r.attempt,
+                need_mib,
+                admitted.grant.reserve_mib,
+                now_s(),
+            ),
             input_key: o.input_key,
             slot: None,
         };
@@ -270,7 +276,7 @@ impl<W: Write + 'static> Serve<W> {
             started: self
                 .live
                 .values()
-                .filter(|l| l.meta.started.is_some() || !l.ended)
+                .filter(|l| l.meta.started().is_some() || !l.ended)
                 .map(|l| (l.meta.clone(), l.dir.clone()))
                 .collect(),
             probes_running: u32::try_from(self.live.values().filter(|l| l.meta.probe).count())
@@ -394,7 +400,8 @@ impl<W: Write + 'static> Serve<W> {
     fn offered(&mut self, out: OfferOut) -> Next {
         match out {
             OfferOut::Answer(f) => {
-                // refused for the ladder's stop: its end is told (the hub holds the job off this runner until then)
+                // refused for the ladder's stop: the room says it is stopped (the next read finds it) and, when the
+                // stop is over, says that too
                 if matches!(
                     &f,
                     Frame::Refuse {
@@ -402,7 +409,7 @@ impl<W: Write + 'static> Serve<W> {
                         ..
                     }
                 ) {
-                    self.room.stop_refused();
+                    self.ready_due = true;
                 }
                 self.send(&f)
             }
@@ -425,20 +432,30 @@ impl<W: Write + 'static> Serve<W> {
                     self.p12_waiting = true;
                     self.p12_cores = self.p12_cores.max(cores_min);
                 }
-                // the hub holds the job off this runner until room comes back: the `room` frame says so when the headroom of
-                // the next machine reads reaches what it needs
-                if let Some(forseti::WaitReason::NoRoom { need_mib, free_mib }) = &no.reason {
-                    self.room.refused(self.free_seen, *free_mib, *need_mib);
-                }
                 // once per wait: the offer comes again until it is admitted
                 if self.waited.insert(r.job.clone()) {
                     self.mark(&r.job, "waited", &no.why);
                 }
-                self.send(&Frame::Refuse {
+                // a refusal for room is followed by the room as the admission counted it, with a newer version: the hub
+                // offers no job that needs more until a later room says there is more
+                let room = match &no.reason {
+                    Some(forseti::WaitReason::NoRoom { need_mib, free_mib }) => {
+                        Some(self.room.refused(&r.job, *need_mib, *free_mib))
+                    }
+                    _ => None,
+                };
+                if self.send(&Frame::Refuse {
                     r,
                     why: no.why,
                     reason: no.reason,
-                })
+                }) == Next::Stop
+                {
+                    return Next::Stop;
+                }
+                match room {
+                    Some(room) => self.send_room(room),
+                    None => Next::Go,
+                }
             }
             OfferOut::Admitted {
                 dir,
@@ -454,6 +471,9 @@ impl<W: Write + 'static> Serve<W> {
                     self.pool_units.insert(r.job.clone(), unit_peaks);
                 }
                 self.mark(&r.job, "admitted", "");
+                self.room.admitted(&r.job);
+                // what it holds is a change of the room: the next loop reads the machine and says so
+                self.ready_due = true;
                 self.send(&Frame::Admit { r, grant })
             }
         }
@@ -492,12 +512,35 @@ mod tests {
                 expected: None,
                 bundle: "v1".into(),
                 unit: None,
-                admitted: 0,
-                started: started.then_some(0),
+                resv: forseti::resv::Resv::restored("j", 1, 0, 0, started.then_some(0)),
                 input_key: key.into(),
                 slot: started.then_some(slot),
             },
         )
+    }
+
+    // [D] pure: an attempt that has its result holds nothing: a launched one is collecting (and was launched), one that
+    // never launched is released with its launch refused; ended twice is ended once
+    #[test]
+    fn an_ended_attempt_holds_nothing() {
+        use forseti::resv::{Phase, Release};
+        let mut launched = live("j1", "k1", true);
+        launched.end();
+        launched.end();
+        assert!(launched.ended);
+        assert!(matches!(
+            launched.meta.resv.phase,
+            Phase::Collecting { launched: 0, .. }
+        ));
+        assert_eq!(forseti::resv::held_mib([&launched.meta.resv]), 0);
+        let mut waiting = live("j2", "k2", false);
+        waiting.end();
+        assert_eq!(
+            waiting.meta.resv.phase,
+            Phase::Released {
+                why: Release::LaunchRefused
+            }
+        );
     }
 
     // [D] pure (the switch's proof 10: "every slot of its family is in use by jobs at other inputs" ended an attempt): two

@@ -516,7 +516,7 @@ impl Queue {
             let until = (o.expected_s > 0.0).then(|| o.since + o.expected_s as u64);
             by_machine.entry(o.machine.clone()).or_default().push((
                 id.clone(),
-                o.reserve_mib,
+                st.held_mib(id, o),
                 until,
             ));
         }
@@ -956,8 +956,9 @@ impl Queue {
         // the in-process runner is registered as `local` (runners::here): what runs on it is this machine's too, so it
         // joins this line (those jobs are on a runner, not `here`, so nothing is counted twice), never a line of its own
         if let Some(r) = st.runners.get(LOCAL) {
-            let on: Vec<&OnMachine> = st.on.values().filter(|o| o.machine == LOCAL).collect();
-            local.reserved_mib += on.iter().map(|o| o.reserve_mib).sum::<u64>();
+            let on: Vec<(&String, &OnMachine)> =
+                st.on.iter().filter(|(_, o)| o.machine == LOCAL).collect();
+            local.reserved_mib += on.iter().map(|(id, o)| st.held_mib(id, o)).sum::<u64>();
             local.running += on.len() as u32;
             if local.free_mib == 0 {
                 local.free_mib = r.ready.as_ref().map_or(0, |rd| rd.available_mib);
@@ -965,11 +966,12 @@ impl Queue {
         }
         lines.push(local);
         for (name, r) in st.runners.iter().filter(|(n, _)| n.as_str() != LOCAL) {
-            let on: Vec<&OnMachine> = st.on.values().filter(|o| &o.machine == name).collect();
+            let on: Vec<(&String, &OnMachine)> =
+                st.on.iter().filter(|(_, o)| &o.machine == name).collect();
             lines.push(MachineLine {
                 name: name.clone(),
                 free_mib: r.ready.as_ref().map_or(0, |rd| rd.available_mib),
-                reserved_mib: on.iter().map(|o| o.reserve_mib).sum(),
+                reserved_mib: on.iter().map(|(id, o)| st.held_mib(id, o)).sum(),
                 running: on.len() as u32,
                 psi: None,
                 island: None,

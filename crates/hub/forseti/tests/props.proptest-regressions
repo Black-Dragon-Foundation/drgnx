@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 402c82e6731826d1916ff5181df2e523a3f1cfb3e246e085749d9b9fb585fda2 # shrinks to g = Graph { own: [(1, false, false, []), (2, false, false, [])], locks: [], waits: [] }, pairs = [(Index(0), Index(9223372036854775808))]

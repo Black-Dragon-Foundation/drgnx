@@ -213,10 +213,85 @@ fn hello(q: &Queue, runner: &str, linger: bool, now: u64) {
         missing: vec![],
     };
     frame(q, runner, f, now);
+    // the runner says its room with its first read, at the hello
+    settle_room(q, runner, 8000, now);
 }
 
 fn ready(q: &Queue, runner: &str, free_mib: i64, slots: &[String], images: &[&str], now: u64) {
     ready_listing(q, runner, free_mib, slots, images, now, None);
+}
+
+/// What a runner of this test says of its room: its own pure core ([`forseti::resv::RoomOut`]), the free memory it last
+/// read, and what it holds.
+type RunnerRoom = (forseti::resv::RoomOut, i64, Vec<forseti::resv::HeldRow>);
+
+thread_local! {
+    static ROOMS: std::cell::RefCell<std::collections::BTreeMap<String, RunnerRoom>> = Default::default();
+}
+
+/// Runner RUNNER says room ROOM at NOW.
+fn send_room(q: &Queue, runner: &str, room: forseti::resv::RoomView, now: u64) {
+    let f = Frame::Room {
+        version: room.version,
+        free_mib: room.free_mib,
+        stopped: room.stopped,
+        held: room.held,
+        waits: room.waits,
+    };
+    frame(q, runner, f, now);
+}
+
+/// Runner RUNNER reads its machine at NOW: FREE_MIB free for jobs, STOPPED if its ladder stops admissions. It says its
+/// room when that changed since the last one it said (a runner says nothing when nothing changed).
+fn read_room(q: &Queue, runner: &str, free_mib: i64, stopped: bool, now: u64) {
+    let room = ROOMS.with(|r| {
+        let mut r = r.borrow_mut();
+        let e = r
+            .entry(runner.to_string())
+            .or_insert_with(|| (forseti::resv::RoomOut::new(1, 64), 0, vec![]));
+        e.1 = free_mib;
+        let held = e.2.clone();
+        e.0.changed(free_mib, stopped, held)
+    });
+    if let Some(room) = room {
+        send_room(q, runner, room, now);
+    }
+}
+
+/// Runner RUNNER holds RESERVE_MIB for JOB from NOW (the admission): its room says so, as the runner's does.
+fn hold_room(q: &Queue, runner: &str, job: &str, reserve_mib: u64, now: u64) {
+    let free = ROOMS.with(|r| {
+        let mut r = r.borrow_mut();
+        let e = r
+            .entry(runner.to_string())
+            .or_insert_with(|| (forseti::resv::RoomOut::new(1, 64), 0, vec![]));
+        e.2.retain(|h| h.job != job);
+        e.2.push(forseti::resv::HeldRow {
+            job: job.into(),
+            reserve_mib,
+        });
+        e.1
+    });
+    read_room(q, runner, free, false, now);
+}
+
+/// Runner RUNNER's room is FREE_MIB at NOW (see [`read_room`]).
+fn settle_room(q: &Queue, runner: &str, free_mib: i64, now: u64) {
+    read_room(q, runner, free_mib, false, now);
+}
+
+/// Runner RUNNER refuses JOB, which it sizes at NEED_MIB, for room at NOW, its admission counting FREE_MIB: the room that
+/// follows the refusal, with the need.
+fn refuse_room(q: &Queue, runner: &str, job: &str, need_mib: u64, free_mib: i64, now: u64) {
+    let room = ROOMS.with(|r| {
+        let mut r = r.borrow_mut();
+        let e = r
+            .entry(runner.to_string())
+            .or_insert_with(|| (forseti::resv::RoomOut::new(1, 64), 0, vec![]));
+        e.1 = free_mib;
+        e.0.refused(job, need_mib, free_mib)
+    });
+    send_room(q, runner, room, now);
 }
 
 /// [`ready`] as a truthful runner sends it: it lists the attempts it said it holds started. RUNNING: a list of the
@@ -233,7 +308,6 @@ fn ready_listing(
     let name = runner.to_string();
     let running = running.unwrap_or_else(|| q.core(move |st| st.attempts.held(&name)));
     let f = Frame::Ready {
-        free_mib,
         mem_available_mib: 7000,
         free_cpu: 8.0,
         psi: Default::default(),
@@ -245,6 +319,8 @@ fn ready_listing(
         ours_mib: 0,
         others_mib: 0,
     };
+    // as a runner's read: the room first, then the `ready` that carries the same facts
+    settle_room(q, runner, free_mib, now);
     frame(q, runner, f, now);
 }
 
@@ -318,6 +394,7 @@ fn admitted(q: &Queue, runner: &str, r: &JobRef, reserve_mib: u64, now: u64) {
         },
         now,
     );
+    hold_room(q, runner, &r.job, reserve_mib, now);
 }
 
 fn started(q: &Queue, runner: &str, r: &JobRef, now: u64) {
@@ -729,7 +806,6 @@ fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, 
     );
     hello(&q, "m1", true, 100);
     let f = Frame::Ready {
-        free_mib: 8192,
         mem_available_mib: 8192,
         free_cpu: 8.0,
         psi: Default::default(),
@@ -742,6 +818,7 @@ fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, 
         others_mib: 0,
     };
     frame(&q, "m1", f, 100);
+    settle_room(&q, "m1", 8192, 100);
     let mut s = job("x1", Priority::P3, 64);
     s.spec.os = Os::Macos;
     s.place.image = None;
@@ -881,6 +958,7 @@ fn a_linux_runner_has_only_its_probes_features() {
                 let (q, _rx) = test_queue(b, dir.path(), None, true);
                 add(&q, "r1", 600);
                 hello(&q, "r1", true, 100);
+                settle_room(&q, "r1", 8000, 100);
                 let probe = |features: &[&str]| Frame::ProbeResult {
                     facts: None,
                     missing: vec![],
@@ -917,6 +995,7 @@ fn feature_queue(
     let (q, _rx) = test_queue(b, dir.path(), None, true);
     add(&q, "r1", 600);
     hello(&q, "r1", true, 100);
+    settle_room(&q, "r1", 8000, 100);
     let probe = Frame::ProbeResult {
         facts: None,
         missing: vec![],

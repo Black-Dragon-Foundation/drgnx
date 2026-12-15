@@ -121,11 +121,8 @@ fn a_second_offer_before_the_first_launches_sees_the_firsts_memory_taken() {
     .unwrap();
 }
 
-/// [D] pure: an admitted attempt that has not launched counts in `running_of` with its whole reserve and no use yet,
-/// from its admission time; a launched one counts as before.
-#[test]
-fn an_admitted_attempt_that_has_not_launched_counts_with_its_whole_reserve() {
-    let meta = |started: Option<u64>| attempts::Meta {
+fn meta_of(started: Option<u64>) -> attempts::Meta {
+    attempts::Meta {
         hub_id: "hubA".into(),
         r: JobRef {
             job: "j1".into(),
@@ -145,11 +142,17 @@ fn an_admitted_attempt_that_has_not_launched_counts_with_its_whole_reserve() {
         expected: None,
         bundle: String::new(),
         unit: None,
-        admitted: 7,
-        started,
+        resv: forseti::resv::Resv::restored("j1", 1, 700, 7, started),
         input_key: String::new(),
         slot: None,
-    };
+    }
+}
+
+/// [D] pure: an admitted attempt that has not launched counts in `running_of` with its whole reserve and no use yet,
+/// from its admission time; a launched one counts as before.
+#[test]
+fn an_admitted_attempt_that_has_not_launched_counts_with_its_whole_reserve() {
+    let meta = meta_of;
     let running =
         |m: &attempts::Meta| work::running_of(std::slice::from_ref(m), |_| None, |_| None);
     let waiting = running(&meta(None));
@@ -164,4 +167,50 @@ fn an_admitted_attempt_that_has_not_launched_counts_with_its_whole_reserve() {
     );
     let launched = running(&meta(Some(9)));
     assert_eq!((launched[0].reserve_mib, launched[0].started), (700, 9));
+}
+
+/// [D] pure (the restart story of a reservation): what the folder says of an attempt is its reservation's phase. One that
+/// was admitted and never launched is swept (the launch state was in the memory that is gone) and holds nothing; a launched
+/// one whose unit is gone failed, and holds nothing; one that has its result is collecting, still launched, and holds
+/// nothing; a running one is as it was. Settling twice is settling once.
+#[test]
+fn what_the_folder_says_of_an_attempt_is_its_reservations_phase() {
+    use forseti::resv::{Phase, Release};
+    let settled = |started: Option<u64>, state: AttemptState| {
+        let mut m = meta_of(started);
+        m.settle(state, 20).unwrap();
+        let once = m.resv.clone();
+        m.settle(state, 21).unwrap();
+        assert_eq!(m.resv, once, "settled twice is settled once");
+        m
+    };
+    let swept = settled(None, AttemptState::Lost);
+    assert_eq!(
+        swept.resv.phase,
+        Phase::Released {
+            why: Release::Swept
+        }
+    );
+    assert_eq!(forseti::resv::held_mib([&swept.resv]), 0);
+    let failed = settled(Some(9), AttemptState::Lost);
+    assert_eq!(
+        failed.resv.phase,
+        Phase::Released {
+            why: Release::Failed
+        }
+    );
+    let done = settled(Some(9), AttemptState::Finished);
+    assert_eq!(
+        done.resv.phase,
+        Phase::Collecting {
+            since: 20,
+            launched: 9
+        }
+    );
+    assert_eq!(done.started(), Some(9), "a collecting one was launched");
+    assert_eq!(forseti::resv::held_mib([&done.resv]), 0);
+    let running = settled(Some(9), AttemptState::Running);
+    assert_eq!(running.resv.phase, Phase::Started { at: 9 });
+    let waiting = settled(None, AttemptState::Running);
+    assert_eq!(waiting.resv.phase, Phase::Admitted { at: 7 });
 }

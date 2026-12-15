@@ -31,6 +31,7 @@ pub mod place;
 pub mod priority;
 pub mod rerun;
 pub mod reserve;
+pub mod resv;
 pub mod row;
 pub mod safety;
 pub mod sim;
