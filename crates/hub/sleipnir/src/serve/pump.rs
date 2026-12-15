@@ -140,10 +140,10 @@ impl Ctx {
     /// (when `p.check_unit`), and once the hub attached, what its log has past the offset.
     fn pump_one(&self, b: &saman::Blocking, mut p: PumpIn) -> PumpOut {
         let (dir, meta) = (&p.dir, &p.meta);
-        let cgroup = (meta.started.is_some() && !p.unit_watched)
+        let cgroup = (meta.started().is_some() && !p.unit_watched)
             .then(|| self.platform.job_cgroup(b, &meta.r.job))
             .flatten();
-        if p.check_unit && meta.started.is_some() && !eitri::fs::present(b, dir.join(RESULT)) {
+        if p.check_unit && meta.started().is_some() && !eitri::fs::present(b, dir.join(RESULT)) {
             let state = meta.unit.as_deref().map_or(platform::UnitState::Down, |u| {
                 self.platform.unit_state(b, u)
             });
@@ -452,7 +452,7 @@ impl<W: Write + 'static> Serve<W> {
                 }
                 self.dirty.insert(key.clone());
             }
-            let seen = (l.pump, l.acked, l.meta.started.is_some(), l.keys.len());
+            let seen = (l.pump, l.acked, l.meta.started().is_some(), l.keys.len());
             if seen != l.seen {
                 l.seen = seen;
                 self.dirty.insert(key.clone());
@@ -604,7 +604,7 @@ impl<W: Write + 'static> Serve<W> {
             if o.ended {
                 // the job read its slot for the last time: the slot may move
                 l.slot_held = None;
-                l.ended = true;
+                l.end();
             }
             if l.pump != o.from {
                 continue;

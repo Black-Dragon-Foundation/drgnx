@@ -61,7 +61,7 @@ pub(super) fn running_of(
     metas
         .iter()
         .map(|m| {
-            let started = m.started.unwrap_or(m.admitted);
+            let started = m.started().unwrap_or_else(|| m.admitted());
             let reserve_mib = if m.probe {
                 forseti::grant::probe_reserve(m.grant.reserve_mib, peak(m).unwrap_or(0), &m.follow)
             } else {

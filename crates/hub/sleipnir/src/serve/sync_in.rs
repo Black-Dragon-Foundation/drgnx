@@ -143,7 +143,7 @@ impl<W: Write + 'static> Serve<W> {
         let key = (r.job.clone(), r.attempt);
         self.live
             .get(&key)
-            .filter(|l| l.meta.r == *r && l.meta.started.is_none() && !l.ended)
+            .filter(|l| l.meta.r == *r && l.meta.started().is_none() && !l.ended)
             .map(|_| key)
     }
 
@@ -354,7 +354,7 @@ impl<W: Write + 'static> Serve<W> {
         };
         let (dir, meta) = (l.dir.clone(), l.meta.clone());
         l.bundle = None;
-        l.ended = true;
+        l.end();
         let (ctx, why): (Ctx, String) = (self.ctx(), why.to_string());
         let k = key.clone();
         self.call(

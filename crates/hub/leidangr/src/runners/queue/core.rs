@@ -541,15 +541,25 @@ impl Core {
         forseti::expected(&here, &other, 1.0, None)
     }
 
+    /// What job ID, offered to or running on its machine as O, holds there, MiB: the runner's own word (its last `room`'s
+    /// `held`), and what it needed when it was offered until the runner has said.
+    pub(super) fn held_mib(&self, id: &str, o: &OnMachine) -> u64 {
+        self.runners
+            .get(&o.machine)
+            .and_then(|r| r.room.as_ref())
+            .and_then(|v| v.held_by(id))
+            .unwrap_or(o.need_mib)
+    }
+
     /// What MACHINE gives jobs in all, MiB, as its runner reported at its last `ready`: the room it has for a job now
     /// and what the jobs the hub placed there hold. None: no runner of that name, or none has reported.
     pub(super) fn machine_mib(&self, machine: &str) -> Option<u64> {
         let ready = self.runners.get(machine)?.ready.as_ref()?;
         let held: u64 = self
             .on
-            .values()
-            .filter(|o| o.machine == machine)
-            .map(|o| o.reserve_mib)
+            .iter()
+            .filter(|(_, o)| o.machine == machine)
+            .map(|(id, o)| self.held_mib(id, o))
             .sum();
         Some(
             u64::try_from(ready.budget.mem_mib)

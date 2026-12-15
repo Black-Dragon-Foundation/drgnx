@@ -378,8 +378,7 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
             expected: None,
             bundle: String::new(),
             unit: None,
-            admitted: 0,
-            started: None,
+            resv: forseti::resv::Resv::restored("j", 1, 0, 0, None),
             input_key: String::new(),
             slot: None,
         };
@@ -433,8 +432,7 @@ fn a_running_probes_reservation_follows_the_peak_its_job_exec_told() {
             expected: None,
             bundle: String::new(),
             unit: None,
-            admitted: 0,
-            started: Some(5),
+            resv: forseti::resv::Resv::restored("j", 1, 0, 0, Some(5)),
             input_key: String::new(),
             slot: None,
         };
@@ -546,15 +544,17 @@ fn the_available_memory_and_the_set_reserve_reach_the_hub() {
         assert!(s.ready(b) == Next::Go);
         let frames = out.take();
         let Some(Frame::Ready {
-            free_mib,
-            mem_available_mib,
-            ..
+            mem_available_mib, ..
         }) = frames.first()
         else {
             panic!("no ready: {frames:?}");
         };
         assert_eq!(*mem_available_mib, 16_384);
-        assert_eq!(*free_mib, 16_384 - 1536 - 1024);
+        assert_eq!(
+            wire::room_free(&frames),
+            Some(16_384 - 1536 - 1024),
+            "{frames:?}"
+        );
     })
     .unwrap();
 }
@@ -595,11 +595,11 @@ fn a_light_serve_holds_heavy_jobs_and_keeps_the_users_reserve() {
         let (mut s, out) = serve_tweaked(b, d.path(), |c| c.light = true);
         hello(b, &mut s);
         out.take();
-        assert!(s.ready(b) == Next::Go);
-        let Some(Frame::Ready { free_mib, .. }) = out.take().into_iter().next() else {
-            panic!("no ready");
-        };
-        assert_eq!(free_mib, 16_384 - 1536 - forseti::LIGHT_RESERVE_MIB as i64);
+        let free = wire::room_free(&out.take());
+        assert_eq!(
+            free,
+            Some(16_384 - 1536 - forseti::LIGHT_RESERVE_MIB as i64)
+        );
         s.handle(b, heavy_offer());
         let frames = out.take();
         assert!(
@@ -1962,8 +1962,7 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
                 expected: None,
                 bundle: "v1".into(),
                 unit: None,
-                admitted: 0,
-                started: Some(0),
+                resv: forseti::resv::Resv::restored("j", 1, 0, 0, Some(0)),
                 input_key: String::new(),
                 slot: None,
             };

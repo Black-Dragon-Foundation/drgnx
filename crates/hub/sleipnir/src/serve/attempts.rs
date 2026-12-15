@@ -73,15 +73,41 @@ pub struct Meta {
     /// The unit, once started.
     #[serde(default)]
     pub unit: Option<String>,
-    pub admitted: u64,
-    #[serde(default)]
-    pub started: Option<u64>,
+    /// The attempt's reservation: the memory it holds here, and where it is (admitted, started, collecting, released).
+    /// The one record of both; `serve::admit` creates it and [`forseti::resv::Resv::step`] is its only change.
+    pub resv: forseti::resv::Resv,
     /// The offer's frozen input key (empty: the hub sent none).
     #[serde(default)]
     pub input_key: String,
     /// The checkout slot the attempt reads (its id), once it started on one.
     #[serde(default)]
     pub slot: Option<String>,
+}
+
+impl Meta {
+    /// When the attempt launched, if it has and is not over (the reservation's own phase says).
+    pub fn started(&self) -> Option<u64> {
+        self.resv.started()
+    }
+
+    /// When the attempt was admitted (the start of the phase it was admitted in; 0 after it).
+    pub fn admitted(&self) -> u64 {
+        self.resv.since()
+    }
+
+    /// What the folder says of the attempt, in its reservation (the restart story, one rule): its result is there, so
+    /// it is collecting (a launched one); it is lost, so it is swept (not launched) or failed (launched). A running one
+    /// stays as it is. `at` is now, seconds.
+    pub fn settle(&mut self, state: AttemptState, at: u64) -> Result<(), forseti::resv::BadStep> {
+        use forseti::resv::{Event, Phase, Release};
+        let event = match (self.resv.phase, state) {
+            (Phase::Started { .. }, AttemptState::Finished) => Some(Event::Ended { at }),
+            (Phase::Admitted { .. }, AttemptState::Lost) => Some(Event::Release(Release::Swept)),
+            (Phase::Started { .. }, AttemptState::Lost) => Some(Event::Release(Release::Failed)),
+            _ => None,
+        };
+        event.map_or(Ok(()), |e| self.resv.step(e))
+    }
 }
 
 /// `<root>/jobs`.
@@ -182,7 +208,16 @@ pub fn scan_held(
         .flatten()
         .filter_map(|e| {
             let dir = e.path();
-            let meta = read_meta(b2, &dir).ok()?;
+            let mut meta = read_meta(b2, &dir).ok()?;
+            let state = state(b2, &dir, &meta, active, held(&meta.r));
+            // what the folder says (its result, its unit asked of systemd) is the reservation's phase
+            if let Err(e) = meta.settle(
+                state,
+                now.duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs()),
+            ) {
+                annall::eline!("sleipnir serve: {}: {e}", dir.display());
+            }
             let age_s = eitri::fs::metadata(b2, dir.join(META))
                 .and_then(|m| m.modified())
                 .ok()
@@ -190,7 +225,7 @@ pub fn scan_held(
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             Some(Found {
-                state: state(b2, &dir, &meta, active, held(&meta.r)),
+                state,
                 log_len: eitri::fs::metadata(b2, dir.join(LOG))
                     .map(|m| m.len())
                     .unwrap_or(0),

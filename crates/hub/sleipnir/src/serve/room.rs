@@ -1,55 +1,66 @@
-//! The runner's word that room came back (`room` frame). An offer the runner refuses for want of memory
-//! ([`forseti::WaitReason::NoRoom`]) is held off it by the hub until memory is freed there. A job of ours that ends says
-//! so (`finished`); a machine that is short only because of other processes says nothing, so the runner says it: it
-//! keeps how much its headroom must grow for the refused offer to fit, and the machine read it makes anyway for `ready`
-//! tells when the headroom first reaches that. Once per crossing: no repeat while the headroom stays above, and a new
-//! refusal arms it again. No timer: the read is the existing one.
+//! The runner's `room` frame (design: runners repair, batch 3): what a job may take here, what the runner holds and the jobs
+//! it refused for room, with a [`forseti::resv::Version`] that never goes back, not even over a restart of the runner. The
+//! hub offers a job only where the last room it took covers the job's need; the runner is the one admitter and the one to
+//! say so. The decisions are [`forseti::resv::RoomOut`]'s (pure, with its property test); this file keeps the epoch.
+//!
+//! A room is sent on each change of what is free (a step of [`STEP_MIB`]), of the stop, or of what is held: an
+//! admission, an end, a grow or a shrink, a `hello`. The read that finds the change is the machine read of `ready`; an
+//! admission, an end and a `hello` ask for that read at once. The change of the measured use of a started attempt has no
+//! kernel event (`memory.current` does not notify), so it is found by the existing 2 s read (batch 8 replaces it with a
+//! PSI trigger); the step keeps the frame rate to the changes.
 
-/// What the runner waits for after its refusals.
-#[derive(Debug, Default)]
-pub(super) struct Room {
-    /// The headroom, MiB, at which the largest refused offer fits (none: nothing is waiting for room).
-    target: Option<i64>,
-    /// An offer was refused for the memory ladder's stop ([`forseti::WaitReason::LadderStop`]) and its end is not told yet.
-    stopped: bool,
+use std::path::Path;
+
+use forseti::resv::{HeldRow, RoomOut, RoomView, epoch};
+
+/// A step of free memory that is a change, MiB.
+pub(super) const STEP_MIB: u64 = 64;
+
+/// The file in the runner's root that keeps the epoch of its last start.
+const EPOCH_FILE: &str = "room-epoch";
+
+/// What the runner last said of its room.
+#[derive(Debug)]
+pub(super) struct Out {
+    core: RoomOut,
 }
 
-impl Room {
-    /// An offer needing NEED_MIB was refused while the runner's headroom was REFUSED_FREE_MIB by the admission's own
-    /// count, and FREE_NOW_MIB by the last machine read: the offer fits once the read's headroom has grown by the
-    /// shortfall. The largest target of the refusals is kept.
-    pub(super) fn refused(&mut self, free_now_mib: i64, refused_free_mib: i64, need_mib: u64) {
-        let shortfall = i64::try_from(need_mib)
-            .unwrap_or(i64::MAX)
-            .saturating_sub(refused_free_mib);
-        let target = free_now_mib.saturating_add(shortfall);
-        self.target = Some(self.target.map_or(target, |t| t.max(target)));
-    }
-
-    /// An offer was refused for the ladder's stop: the end of the stop is told once.
-    pub(super) fn stop_refused(&mut self) {
-        self.stopped = true;
-    }
-
-    /// The ladder's stop is STOPPED now: whether it has just ended with a refusal waiting for it (told once).
-    pub(super) fn stop_lifted(&mut self, stopped: bool) -> bool {
-        if self.stopped && !stopped {
-            self.stopped = false;
-            return true;
+impl Out {
+    /// A runner that starts at NOW_MS: its epoch is later than its last start's, kept in ROOT.
+    pub(super) fn start(b: &saman::Blocking, root: &Path, now_ms: u64) -> Out {
+        let file = root.join(EPOCH_FILE);
+        let stored = eitri::read_string(b, Path::new(&file), eitri::SMALL_FILE)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        let e = epoch(now_ms, stored);
+        if let Err(err) = eitri::replace_file(b, Path::new(&file), e.to_string().as_bytes()) {
+            annall::eline!("sleipnir serve: the room's epoch: {err}");
         }
-        false
+        Out {
+            core: RoomOut::new(e, STEP_MIB),
+        }
     }
 
-    /// The machine read says the headroom is FREE_MIB: the headroom to tell when it has reached what the refusals wait
-    /// for (and nothing is waited for after), else none.
-    pub(super) fn crossed(&mut self, free_mib: i64) -> Option<i64> {
-        match self.target {
-            Some(t) if free_mib >= t => {
-                self.target = None;
-                Some(free_mib)
-            }
-            _ => None,
-        }
+    /// The room as the machine read says it: the new room when it changed since the last one sent, else none.
+    pub(super) fn changed(
+        &mut self,
+        free_mib: i64,
+        stopped: bool,
+        held: Vec<HeldRow>,
+    ) -> Option<RoomView> {
+        self.core.changed(free_mib, stopped, held)
+    }
+
+    /// An offer of JOB needing NEED_MIB was refused for room, the admission's own count being FREE_MIB: the room that
+    /// says so, newer than the last.
+    pub(super) fn refused(&mut self, job: &str, need_mib: u64, free_mib: i64) -> RoomView {
+        self.core.refused(job, need_mib, free_mib)
+    }
+
+    /// JOB is admitted: it is no refused job any more.
+    pub(super) fn admitted(&mut self, job: &str) {
+        self.core.admitted(job);
     }
 }
 
@@ -57,51 +68,24 @@ impl Room {
 mod tests {
     use super::*;
 
-    // [D] pure (proof run 10i: a job held for room, the machine short for another reason, no `finished` to come) The
-    // crossing is told once: not before the headroom reaches the need, not again while it stays above, and a new refusal
-    // arms it again.
+    // [D] the epoch of a start is later than the last one's, so the room of a restarted runner is newer, whatever the
+    // clock says
     #[test]
-    fn the_crossing_sends_one_room_and_a_new_refusal_arms_it_again() {
-        let mut room = Room::default();
-        // nothing waits: a high headroom says nothing
-        assert_eq!(room.crossed(100_000), None);
-        // refused: needs 22528, the admission had 22468: 60 MiB more than the read's 22000 now
-        room.refused(22_000, 22_468, 22_528);
-        assert_eq!(room.crossed(22_000), None, "no growth yet");
-        assert_eq!(room.crossed(22_059), None, "59 MiB is not enough");
-        assert_eq!(room.crossed(22_060), Some(22_060), "the crossing");
-        assert_eq!(room.crossed(30_000), None, "once per crossing");
-        assert_eq!(room.crossed(22_060), None, "and not on a later read");
-        // a new refusal arms it
-        room.refused(30_000, 30_000, 31_000);
-        assert_eq!(room.crossed(30_500), None);
-        assert_eq!(room.crossed(31_000), Some(31_000));
-    }
-
-    // [D] pure (proof run 10j2: every offer refused for the ladder's stop, many a second) The end of the ladder's stop is
-    // told once after a refusal for it: not while it lasts, not without a refusal, and a new refusal arms it again.
-    #[test]
-    fn the_end_of_the_ladders_stop_is_told_once_after_a_refusal() {
-        let mut room = Room::default();
-        // no refusal: nothing to tell
-        assert!(!room.stop_lifted(true));
-        assert!(!room.stop_lifted(false));
-        room.stop_refused();
-        assert!(!room.stop_lifted(true), "the stop lasts");
-        assert!(room.stop_lifted(false), "the stop ended");
-        assert!(!room.stop_lifted(false), "once");
-        room.stop_refused();
-        assert!(room.stop_lifted(false), "a new refusal arms it again");
-    }
-
-    // [D] pure: the largest refusal sets the headroom that is waited for
-    #[test]
-    fn the_largest_refused_need_is_the_one_waited_for() {
-        let mut room = Room::default();
-        room.refused(1000, 1000, 1500);
-        room.refused(1000, 1000, 3000);
-        room.refused(1000, 1000, 2000);
-        assert_eq!(room.crossed(2999), None);
-        assert_eq!(room.crossed(3000), Some(3000));
+    fn a_restarted_runners_first_room_is_newer_than_its_last() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let mut prev = None;
+            for _ in 0..3 {
+                // the clock does not move: the stored epoch still gives a later one
+                let mut next = Out::start(b, d.path(), 1_000);
+                let v = next.changed(5, false, vec![]).unwrap().version;
+                if let Some(p) = prev {
+                    assert!(v > p, "{v:?} after {p:?}");
+                }
+                prev = Some(v);
+            }
+            assert!(prev.unwrap().epoch >= 1_002);
+        })
+        .unwrap();
     }
 }

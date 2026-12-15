@@ -219,6 +219,60 @@ fn ready(q: &Queue, runner: &str, free_mib: i64, slots: &[String], images: &[&st
     ready_listing(q, runner, free_mib, slots, images, now, None);
 }
 
+thread_local! {
+    /// What each runner of this test says of its room: the runner's own pure core ([`forseti::resv::RoomOut`]) and the
+    /// free memory it last read.
+    static ROOMS: std::cell::RefCell<std::collections::BTreeMap<String, (forseti::resv::RoomOut, i64)>> =
+        Default::default();
+}
+
+/// Runner RUNNER says room ROOM at NOW.
+fn send_room(q: &Queue, runner: &str, room: forseti::resv::RoomView, now: u64) {
+    let f = Frame::Room {
+        version: room.version,
+        free_mib: room.free_mib,
+        stopped: room.stopped,
+        held: room.held,
+        waits: room.waits,
+    };
+    frame(q, runner, f, now);
+}
+
+/// Runner RUNNER reads its machine at NOW: FREE_MIB free for jobs, STOPPED if its ladder stops admissions. It says its
+/// room when that changed since the last one it said (a runner says nothing when nothing changed).
+fn read_room(q: &Queue, runner: &str, free_mib: i64, stopped: bool, now: u64) {
+    let room = ROOMS.with(|r| {
+        let mut r = r.borrow_mut();
+        let e = r
+            .entry(runner.to_string())
+            .or_insert_with(|| (forseti::resv::RoomOut::new(1, 64), 0));
+        e.1 = free_mib;
+        e.0.changed(free_mib, stopped, vec![])
+    });
+    if let Some(room) = room {
+        send_room(q, runner, room, now);
+    }
+}
+
+/// Runner RUNNER's room is FREE_MIB at NOW (see [`read_room`]).
+fn settle_room(q: &Queue, runner: &str, free_mib: i64, now: u64) {
+    read_room(q, runner, free_mib, false, now);
+}
+
+/// Runner RUNNER refuses JOB, which it sizes at NEED_MIB, for room at NOW, its admission counting FREE_MIB: the room that
+/// follows the refusal, with the need.
+fn refuse_room(q: &Queue, runner: &str, job: &str, need_mib: u64, free_mib: i64, now: u64) {
+    let room = ROOMS.with(|r| {
+        let mut r = r.borrow_mut();
+        let e = r
+            .entry(runner.to_string())
+            .or_insert_with(|| (forseti::resv::RoomOut::new(1, 64), 0));
+        e.1 = free_mib;
+        e.0.refused(job, need_mib, free_mib)
+    });
+    send_room(q, runner, room, now);
+}
+
 /// [`ready`] as a truthful runner sends it: it lists the attempts it said it holds started. RUNNING: a list of the
 /// test's own (a runner that lost its attempts), instead.
 fn ready_listing(
@@ -233,7 +287,6 @@ fn ready_listing(
     let name = runner.to_string();
     let running = running.unwrap_or_else(|| q.core(move |st| st.attempts.held(&name)));
     let f = Frame::Ready {
-        free_mib,
         mem_available_mib: 7000,
         free_cpu: 8.0,
         psi: Default::default(),
@@ -246,6 +299,7 @@ fn ready_listing(
         others_mib: 0,
     };
     frame(q, runner, f, now);
+    settle_room(q, runner, free_mib, now);
 }
 
 /// Job ID (its command `make ID`, so each job has its own history key) of priority OWN needing MEM_MIN MiB; any
@@ -729,7 +783,6 @@ fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, 
     );
     hello(&q, "m1", true, 100);
     let f = Frame::Ready {
-        free_mib: 8192,
         mem_available_mib: 8192,
         free_cpu: 8.0,
         psi: Default::default(),
@@ -742,6 +795,7 @@ fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, 
         others_mib: 0,
     };
     frame(&q, "m1", f, 100);
+    settle_room(&q, "m1", 8192, 100);
     let mut s = job("x1", Priority::P3, 64);
     s.spec.os = Os::Macos;
     s.place.image = None;

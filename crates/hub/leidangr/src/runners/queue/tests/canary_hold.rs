@@ -8,7 +8,6 @@ use super::*;
 /// Runner NAME says it is ready, ON_BATTERY or not, at NOW.
 fn ready_battery(q: &Queue, name: &str, on_battery: bool, now: u64) {
     let f = Frame::Ready {
-        free_mib: 8000,
         mem_available_mib: 7000,
         free_cpu: 8.0,
         psi: Default::default(),
@@ -21,6 +20,7 @@ fn ready_battery(q: &Queue, name: &str, on_battery: bool, now: u64) {
         others_mib: 0,
     };
     frame(q, name, f, now);
+    settle_room(q, name, 8000, now);
 }
 
 /// Every canary the check on r1 offers from FROM to TO (a ready frame saying ON_BATTERY and a tick every 2 s),

@@ -1164,7 +1164,7 @@ does not parse.
 | `named` | hub → runner | after each `hello-ok`: the attempts the hub holds on this runner, whole references (the nonce included). A running attempt of the runner that the list does not name is held for its grace (its time box, at least 60 s) and then ended (its unit killed, its folder marked collected); one the list names is taken back from a hold. The hub sends no `done` or `cancel` for an attempt it does not hold: it may only have lost its record. A hold is kept in the attempt's folder (`held`, below), so a restart of `serve` keeps it with its deadline |
 | `logged` | hub → runner | `{r, upto}`: the hub's copy of the attempt's log now ends at `upto` (the runner's offsets). The ack of the log's flow control: the runner sends an attempt's log only while the bytes sent past the last ack are under 4 MiB (`outbox::CREDIT_WINDOW`), and an `attach` (at the length of the hub's own copy) sets sent and acked to that length, so a restarted hub or `serve` starts with a whole window. The outbox queues events in order and keeps only the newest `ready`, and one `ping` stamped when it is written (`outbox::Slots`) |
 | `probe` / `probe-result` | hub → runner / back | the facts (`linux::probe::Facts`), what is missing, why container caps don't hold (`check_limits`), the features, the memory available now |
-| `ready` | runner → hub | free memory and CPU, PSI, running attempts, slots and images present, `on_battery`, the memory available it was counted from |
+| `ready` | runner → hub | free CPU, PSI, running attempts, slots and images present, `on_battery`, the memory available; what a job may take is the `room` frame |
 | `offer` / `admit` / `refuse` | hub → runner / back | the job spec, its priority, the frozen input key, the grant hint and expected time; the grant; why not (text, and `forseti`'s `WaitReason`) |
 | `rules` | hub → runner | the hub's live switches for a light runner (the hub's own machine, `Config.light`): `battery_ok`, `heavy_until` (the laptop-only mode's end) and `max_job_mib`; sent after `hello-ok` and at every change, from the next admission on. Any other runner ignores it |
 | `head` | hub → runner | the queue's head is reserved here: its start (`at`, 0 when no longer) and its memory and CPU need, which a grow here leaves |
@@ -1185,7 +1185,7 @@ does not parse.
 | `telemetry-watch` / `telemetry-unwatch` | hub → runner | a viewer's stream: its id, the level (`runner`, `slot`, `reservation`, `job`), the ids (none: all) and the rate asked, ms; the viewer under an id is gone |
 | `telemetry` | runner → hub | a batch for stream ID: the rate the runner settled on, the samples (`{at_ms, level, id, values}`) and the markers (`{at_ms, id, kind, detail}`) since the last batch, batched per 16 ms |
 | `telemetry-range` / `telemetry-ranged` | hub → runner / back | the stored history of a level between two epoch-ms times in `step_ms` points (0: as stored); the series (`{level, id, metric, points[{t, min, max, mean, last}]}`) and the markers |
-| `room` | runner → hub | once for each crossing: the headroom of the runner's machine read reached what its largest refused offer needed (`refuse` with `no-room`), with no attempt of ours ended there; the hub offers the jobs it held off this runner for room again (`serve::room`) |
+| `room` | runner → hub | on every change of what a job may take here, of what the runner holds, or of its stop (an admission, an end, a grow or shrink, a refusal for room, a `hello`): `version` (the runner's start epoch, then a counter, which only grows, restarts included), `free_mib`, `stopped`, `held` (job and MiB) and `waits` (the jobs it refused for room, with the need it sized each at). The hub replaces its view whole by a newer version and offers a job only where it fits (`forseti::resv::RoomView::offerable_job`); the decisions are `forseti::resv::RoomOut`'s, the epoch is kept in `<root>/room-epoch` (`serve::room`) |
 | `ping` / `pong` | both | every 10 s: `ping` has the sender's clock (`at`, s; `ms`, ms), `pong` echoes both and adds the answerer's `now_ms`, from which the hub reads the runner's clock; `slow` names its oldest call in flight; `watch` says why it has no file watches (absent: it has them) |
 | `bye` | both | a clean end: an EOF without it is `link-lost` |
 
@@ -1556,8 +1556,8 @@ result is written as `infra: killed`. `cancel` writes `cancelled` and the kill r
 job-exec writes the verdict, which `serve` reports as `Cancelled`.
 
 **The ladder** runs at every `ready` on the runner's slice tree: `tight` stops admissions (an offer is refused with the
-typed reason `WaitReason::LadderStop`, which the hub holds off the runner like `NoRoom`; the runner's `room` frame, sent
-once after the `ready` where the stop is over, releases it; the hub's health canary is never refused for it). The
+typed reason `WaitReason::LadderStop`; the runner's `room` frame says `stopped` and, after the `ready` where the stop is over,
+says it is not; the hub's health canary is never refused for it). The
 stop needs the pressure AND a short memory (`MemAvailable` under the floor plus `TIGHT_HEADROOM_MIB`): a high pressure
 with plenty of memory leaves the level at `tight` or above but does not stop admissions, so one job of ours that stalls
 on its own cap no longer stops a machine with 25 GB available (proof run 10j2). At `pressure` and

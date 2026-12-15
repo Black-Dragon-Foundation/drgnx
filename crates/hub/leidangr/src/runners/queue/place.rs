@@ -418,7 +418,19 @@ impl Queue {
                         JobId(id.clone()),
                         forseti::expected_end(o.since, o.expected_s),
                     );
-                    running.push(o.running(id));
+                    running.push(o.running(id, st.held_mib(id, o)));
+                }
+                // what the runner holds for a job the hub does not know (it restarted since): counted too, from the
+                // runner's own word, at the default length
+                if let Some(room) = st.runners.get(&c.name).and_then(|r| r.room.as_ref()) {
+                    for h in room.held.iter().filter(|h| !st.on.contains_key(&h.job)) {
+                        let id = JobId(h.job.clone());
+                        ends.insert(
+                            id.clone(),
+                            forseti::expected_end(now, forseti::history::DEFAULT_MINUTES * 60.0),
+                        );
+                        running.push(unknown_held(&id, h.reserve_mib, now));
+                    }
                 }
                 machines.push((runner_state(&c.name, now, running), rd.budget));
             }
@@ -428,12 +440,38 @@ impl Queue {
         forseti::reservation(&needs, eff, &m, &ends).filter(|r| r.at > now)
     }
 
+    /// Why a runner with ROOM (its last `room`, none until it has told one) may not be offered JOB, which needs at least MIN_MIB,
+    /// if it may not. What the runner said JOB needs there counts when it is more.
+    fn room_refusal(
+        room: Option<&forseti::resv::RoomView>,
+        job: &str,
+        min_mib: u64,
+    ) -> Option<WaitReason> {
+        let Some(room) = room else {
+            return Some(WaitReason::Unanswered(
+                "it has not told its room yet".into(),
+            ));
+        };
+        if room.stopped {
+            return Some(WaitReason::LadderStop);
+        }
+        (!room.offerable_job(job, min_mib)).then(|| WaitReason::NoRoom {
+            need_mib: room
+                .waits
+                .iter()
+                .find(|w| w.job == job)
+                .map_or(min_mib, |w| w.need_mib.max(min_mib)),
+            free_mib: room.free_mib,
+        })
+    }
+
     /// The machines that might take JOB (QJOB in the store): this machine (a keyed job's keys reach it through the
     /// hub's key socket, `exec::keys`), then every runner, but a `shared` one its overlay may not reach; each waits the
     /// time its inputs take to be made present there, and one where an input can't be is kept off
     /// ([`Self::cost_inputs`]). The second value is every machine kept off before placement, each with its refusal. Each runner's transfer counts its overlay's bytes unless an attempt there synced these inputs
     /// before. The hub does not judge memory here: the runner is the one admitter, and a refusal it made is held by
-    /// `mem_held` until its `room` frame (a call with no AT, the head's reservation, ignores that hold).
+    /// its room: a runner whose last `room` does not cover the job's minimum is not offered it (a call with no AT, the
+    /// head's reservation, ignores that).
     pub(super) fn candidates(
         &self,
         st: &Core,
@@ -569,11 +607,21 @@ impl Queue {
                 off.push(refusal(name, why.clone(), Class::Transient, None));
                 continue;
             }
-            // it had no room for this job when it refused it: offered nothing before memory is freed there. A call
-            // without AT (the head's reservation, a move's check) still counts it: the head waits on the runner that
-            // refused it, and its reservation keeps the room from the jobs behind it
+            // the runner's last room does not cover the job (or it admits nothing): offered nothing before a newer room
+            // does. The runner is the one admitter; this is its word, never the hub's count. A call without AT (the head's
+            // reservation, a move's check) still counts the runner: the head waits there, and its reservation keeps the room
+            // from the jobs behind it. The health canary is no job of its work: never held off for it.
             if at.is_some()
-                && let Some(why) = r.mem_held.get(&job.id.0)
+                && !is_canary(&job.id.0)
+                && let Some(why) =
+                    Self::room_refusal(r.room.as_ref(), &job.id.0, job.spec.mem_mib.min)
+            {
+                off.push(refusal(name, why, Class::Transient, None));
+                continue;
+            }
+            // it refused this job for a pressure over its limit: offered nothing before a `ready` reads it under
+            if at.is_some()
+                && let Some(why) = r.pressure_held.get(&job.id.0)
             {
                 off.push(refusal(name, why.clone(), Class::Transient, None));
                 continue;
@@ -1124,7 +1172,7 @@ impl Queue {
                 machine: name.into(),
                 since: now,
                 expected_s,
-                reserve_mib: job.spec.mem_mib.min,
+                need_mib: job.spec.mem_mib.min,
                 cores: job.spec.cores.min,
                 priority: eff,
                 restartable: job.spec.restartable,
@@ -1361,13 +1409,13 @@ fn runner_state(name: &str, now: u64, running: Vec<RunningJob>) -> forseti::Mach
 impl OnMachine {
     /// The job ID as a running job of its machine: it holds what it was granted, all in use (the hub can't see its
     /// memory), and gives it back at its expected end.
-    fn running(&self, id: &str) -> RunningJob {
+    fn running(&self, id: &str, held_mib: u64) -> RunningJob {
         RunningJob {
             id: JobId(id.into()),
             priority: self.priority,
             started: self.since,
-            reserve_mib: self.reserve_mib,
-            current_mib: self.reserve_mib,
+            reserve_mib: held_mib,
+            current_mib: held_mib,
             cores: self.cores,
             expected: Expected {
                 minutes: self.expected_s / 60.0,
@@ -1379,6 +1427,28 @@ impl OnMachine {
             evicted_once: false,
             long_build: false,
         }
+    }
+}
+
+/// A job the runner holds MIB for and the hub has no record of (the hub restarted): a running job of one core that
+/// holds what the runner says, from NOW, for the default length.
+fn unknown_held(id: &JobId, mib: u64, now: u64) -> RunningJob {
+    RunningJob {
+        id: id.clone(),
+        priority: Priority::P3,
+        started: now,
+        reserve_mib: mib,
+        current_mib: mib,
+        cores: 1,
+        expected: Expected {
+            minutes: forseti::history::DEFAULT_MINUTES,
+            cpu: 1.0,
+            mem_p95_mib: None,
+            io_p95_mbps: None,
+        },
+        restartable: false,
+        evicted_once: false,
+        long_build: false,
     }
 }
 

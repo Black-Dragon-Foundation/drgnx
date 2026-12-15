@@ -196,7 +196,7 @@ impl Queue {
             };
             let wanted = forseti::ladder::Frozen {
                 job: JobId(id.clone()),
-                reserve_mib: on.reserve_mib,
+                reserve_mib: st.held_mib(&id, on),
             };
             let elsewhere: Vec<(String, u64)> =
                 room.iter().filter(|(n, _)| *n != from).cloned().collect();
@@ -220,7 +220,7 @@ impl Queue {
             // its reservation is taken from the room it goes to, for the next job of this look
             if let Some(r) = room.iter_mut().find(|(n, _)| *n == to) {
                 r.1 =
-                    r.1.saturating_sub(st.on.get(&id).map_or(0, |o| o.reserve_mib));
+                    r.1.saturating_sub(st.on.get(&id).map_or(0, |o| st.held_mib(&id, o)));
             }
             let effects = st.attempts.step(
                 now,

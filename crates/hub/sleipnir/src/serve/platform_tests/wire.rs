@@ -3,12 +3,21 @@
 
 use super::*;
 
+/// The free memory of the first `room` among FRAMES.
+pub(super) fn room_free(frames: &[Frame]) -> Option<i64> {
+    frames.iter().find_map(|f| match f {
+        Frame::Room { free_mib, .. } => Some(*free_mib),
+        _ => None,
+    })
+}
+
 /// [D] (hub isolation, item 21; proof run 10i: a job held for room by a runner that is short for another reason waits
 /// for ever; the order is forced: `serve` driven by hand, each machine read is the test's own `ready` call, no clock) An
-/// offer refused for room, then the machine's memory rises past what it needs: no `room` at a read while it stays short,
-/// one `room` after the `ready` of the first read above, and none again while it stays above.
+/// offer refused for room is followed by a `room` with a newer version and the admission's own count; no `room` at a read
+/// while the machine stays as short; one `room` with a newer version when the memory rises (the hub offers again
+/// there, and only there); none while it stays above. The version only grows.
 #[test]
-fn the_runner_says_room_once_when_its_memory_reaches_a_refused_offers_need() {
+fn the_runner_says_room_on_a_change_with_a_version_that_only_grows() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let runtime = d.path().join("run");
@@ -72,48 +81,69 @@ fn the_runner_says_room_once_when_its_memory_reaches_a_refused_offers_need() {
             )),
             "{sent:?}"
         );
-        let rooms = |frames: &[Frame]| {
+        let rooms = |frames: &[Frame]| -> Vec<(forseti::resv::Version, i64)> {
             frames
                 .iter()
-                .filter(|f| matches!(f, Frame::Room { .. }))
-                .count()
+                .filter_map(|f| match f {
+                    Frame::Room {
+                        version, free_mib, ..
+                    } => Some((*version, *free_mib)),
+                    _ => None,
+                })
+                .collect()
         };
-        // still short: the reads say no room
+        // the refusal is followed by the room as the admission counted it
+        let refused = rooms(&sent);
+        assert_eq!(refused.len(), 1, "{sent:?}");
+        assert!(
+            matches!(sent.last(), Some(Frame::Room { .. })),
+            "the room follows the refusal: {sent:?}"
+        );
+        let mut last = refused[0].0;
+        // still short: the reads say nothing
         for _ in 0..2 {
             assert!(s.ready(b) == Next::Go);
-            assert_eq!(rooms(&out.take()), 0, "a room while the machine is short");
+            assert!(
+                rooms(&out.take()).is_empty(),
+                "a room while the machine is as short"
+            );
         }
-        // another process frees the memory: the next read says so, after its ready, once
+        // another process frees the memory: the next read says so, once, with a newer version
         *saman::lock(&avail) = 30_000;
         assert!(s.ready(b) == Next::Go);
         let sent = out.take();
-        assert_eq!(rooms(&sent), 1, "{sent:?}");
+        let more = rooms(&sent);
+        assert_eq!(more.len(), 1, "{sent:?}");
         assert!(
-            matches!(sent.first(), Some(Frame::Ready { .. }))
-                && matches!(sent.last(), Some(Frame::Room { .. })),
-            "the room follows the ready that carries the read: {sent:?}"
+            more[0].0 > last,
+            "the version grows: {more:?} after {last:?}"
         );
+        assert!(
+            more[0].1 >= 20_000,
+            "the room covers the refused need: {more:?}"
+        );
+        last = more[0].0;
         for _ in 0..2 {
             assert!(s.ready(b) == Next::Go);
-            assert_eq!(rooms(&out.take()), 0, "a second room while it stays above");
+            assert!(
+                rooms(&out.take()).is_empty(),
+                "a second room while it stays above"
+            );
         }
-        // a new refusal arms it again
+        // the memory falls again: that is a change too, and the version still grows
         *saman::lock(&avail) = 8_000;
         assert!(s.ready(b) == Next::Go);
-        out.take();
-        s.handle(b, offer("j2"));
-        out.take();
-        *saman::lock(&avail) = 30_000;
-        assert!(s.ready(b) == Next::Go);
-        assert_eq!(rooms(&out.take()), 1, "a new refusal arms it again");
+        let fell = rooms(&out.take());
+        assert_eq!(fell.len(), 1);
+        assert!(fell[0].0 > last);
     })
     .unwrap();
 }
 
 /// [D] (hub isolation, item 25; proof run 10j2: one job at its limit stopped the ladder's admissions, every offer was
 /// refused many times a second and the health canary with them) An offer refused for the ladder's stop says so with its
-/// typed reason, so the hub holds it off the runner; the hub's health canary is never refused for it; and the end of the
-/// stop is told once, in a `room` after the `ready` of the read where the stop is over. Driven by hand: no clock.
+/// typed reason, so the hub holds it off the runner; the hub's health canary is never refused for it; and the room says
+/// it is stopped, and says when the stop is over, once, after the `ready` of the read where it is over. Driven by hand: no clock.
 #[test]
 fn the_ladders_stop_refuses_with_its_reason_never_the_canary_and_its_end_is_told_once() {
     saman::entry(|b| {
@@ -153,11 +183,14 @@ fn the_ladders_stop_refuses_with_its_reason_never_the_canary_and_its_end_is_told
                 }
             )
         };
-        let rooms = |frames: &[Frame]| {
+        let stopped_rooms = |frames: &[Frame]| -> Vec<bool> {
             frames
                 .iter()
-                .filter(|f| matches!(f, Frame::Room { .. }))
-                .count()
+                .filter_map(|f| match f {
+                    Frame::Room { stopped, .. } => Some(*stopped),
+                    _ => None,
+                })
+                .collect()
         };
         s.stop_admitting = true;
         s.handle(b, offer("j1", false));
@@ -171,17 +204,13 @@ fn the_ladders_stop_refuses_with_its_reason_never_the_canary_and_its_end_is_told
             sent.iter().any(|f| matches!(f, Frame::Admit { .. })),
             "{sent:?}"
         );
-        // the machine read finds the ladder calm (the fake machine has room): the stop is over, one room after its
-        // ready, and none after
+        // the machine read finds the ladder calm (the fake machine has room): the first room says it admits, with the
+        // admitted canary held; none after while nothing changes
         assert!(s.ready(b) == Next::Go);
         let sent = out.take();
-        assert_eq!(rooms(&sent), 1, "{sent:?}");
-        assert!(
-            matches!(sent.last(), Some(Frame::Room { .. })),
-            "the room follows the ready: {sent:?}"
-        );
+        assert_eq!(stopped_rooms(&sent), vec![false], "{sent:?}");
         assert!(s.ready(b) == Next::Go);
-        assert_eq!(rooms(&out.take()), 0);
+        assert!(stopped_rooms(&out.take()).is_empty());
     })
     .unwrap();
 }

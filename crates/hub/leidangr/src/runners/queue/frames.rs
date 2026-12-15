@@ -465,11 +465,29 @@ impl Queue {
         }
     }
 
-    /// Memory was freed on runner NAME (an attempt finished there) or its link is new: the jobs it refused for room are
-    /// offered to it again.
+    /// The `room` VIEW of runner NAME: taken when it is newer than the last, which it then replaces whole (the memory the
+    /// hub plans with is that room's free memory). Says whether it was taken.
+    fn take_room(st: &mut Core, name: &str, view: forseti::resv::RoomView) -> bool {
+        let Some(r) = st.runners.get_mut(name) else {
+            return false;
+        };
+        let taken = match &mut r.room {
+            Some(cur) => cur.take(view),
+            none @ None => {
+                *none = Some(view);
+                true
+            }
+        };
+        if taken && let (Some(rd), Some(v)) = (r.ready.as_mut(), r.room.as_ref()) {
+            rd.budget.mem_mib = v.free_mib;
+        }
+        taken
+    }
+
+    /// An attempt finished on runner NAME, or its link is new: the jobs it refused for a pressure are offered to it again.
     fn mem_may_end(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
-            r.mem_held.clear();
+            r.pressure_held.clear();
         }
     }
 
@@ -479,7 +497,7 @@ impl Queue {
         let Some(r) = st.runners.get_mut(name) else {
             return;
         };
-        r.mem_held.retain(|_, why| {
+        r.pressure_held.retain(|_, why| {
             let WaitReason::Pressure { what, limit, .. } = why else {
                 return true;
             };
@@ -665,9 +683,8 @@ impl Queue {
             }
             Frame::Admit { r, grant } => {
                 if st.attempts.frame_ok(runner, &r) == Some(false) {
-                    // backfill counts what the runner granted it
+                    // backfill counts what the runner holds for it (its room), read when it is needed
                     if let Some(o) = st.on.get_mut(&r.job) {
-                        o.reserve_mib = grant.reserve_mib;
                         o.cores = grant.cores;
                     }
                     // a job with frozen inputs syncs them first; its start follows the last `sync-need`
@@ -707,20 +724,17 @@ impl Queue {
                 {
                     rr.disk_held.insert(job.clone(), held.clone());
                 }
-                // it has no room for this job now: the job waits for memory to be freed there (a job's end, a new link),
-                // never for a tick or a loop of offers (proof run 10i: 90 offers in a minute, up to 10 a second)
-                // (its memory ladder stops admissions: the same, until its `room` frame says the stop is over)
-                // (its pressure over a limit: the same, until a `ready` reads the figure under it, or a job ends there)
-                if let Some(
-                    held @ (WaitReason::NoRoom { .. }
-                    | WaitReason::LadderStop
-                    | WaitReason::Pressure { .. }),
-                ) = &reason
+                // it has no room for this job now, or its memory ladder stops admissions: nothing is kept here. The
+                // runner's `room` frame that follows the refusal says what it has, and the job is offered again only where
+                // a newer room covers its need ([`forseti::resv::RoomView::offerable`]), never for a tick or a loop of
+                // offers (proof run 10i: 90 offers in a minute, up to 10 a second)
+                // (its pressure over a limit: held until a `ready` reads the figure under it, or a job ends there)
+                if let Some(held @ WaitReason::Pressure { .. }) = &reason
                     && current
                     && !is_canary(&job)
                     && let Some(rr) = st.runners.get_mut(runner)
                 {
-                    rr.mem_held.insert(job.clone(), held.clone());
+                    rr.pressure_held.insert(job.clone(), held.clone());
                 }
                 // a refusal that does not end by itself (its light-only mode, a mode, an OS): this job is offered to that
                 // runner no more until its state changes, and `jobs why` says why
@@ -758,10 +772,24 @@ impl Queue {
                 return;
             }
             // how far the current attempt's tests are, and that it used CPU: live facts, never a job's state
-            // its headroom reached what a refused offer needed, with no attempt of ours ended there: what it refused
-            // for room is offered again
-            Frame::Room { .. } => {
-                Self::mem_may_end(st, runner);
+            // what a job may take there and what it holds, as the runner counts it: taken when its version is newer than the
+            // last (an older one, from before a hello or a restart, changes nothing). A room that lets more in, or ends its
+            // stop, may make a waiting job offerable: the queue places again. One that lets less in does not.
+            Frame::Room {
+                version,
+                free_mib,
+                stopped,
+                held,
+                waits,
+            } => {
+                let view = forseti::resv::RoomView {
+                    version,
+                    free_mib,
+                    stopped,
+                    held,
+                    waits,
+                };
+                Self::take_room(st, runner, view);
                 return;
             }
             Frame::Tests { r, progress } => {
@@ -896,7 +924,6 @@ impl Queue {
                 return;
             }
             Frame::Ready {
-                free_mib,
                 mem_available_mib,
                 free_cpu,
                 psi,
@@ -925,7 +952,7 @@ impl Queue {
                     r.ready = Some(ReadyNow {
                         sampled_ms,
                         budget: forseti::Budget {
-                            mem_mib: free_mib,
+                            mem_mib: r.room.as_ref().map_or(0, |v| v.free_mib),
                             cpu: free_cpu,
                         },
                         available_mib: mem_available_mib,

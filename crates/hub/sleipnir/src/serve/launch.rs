@@ -206,7 +206,9 @@ impl Ctx {
             Ok((unit, pid)) => {
                 let at = now_s();
                 meta.unit = Some(unit.clone());
-                meta.started = Some(at);
+                if let Err(e) = meta.resv.step(forseti::resv::Event::Launch { at }) {
+                    annall::eline!("sleipnir serve: {e}");
+                }
                 if let Err(e) = attempts::write_meta(b, &dir, &meta) {
                     annall::eline!("sleipnir serve: the attempt's record: {e}");
                 }
@@ -268,7 +270,7 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         };
         // an attempt cancelled or ended while it waited for the jobserver does not start
-        if l.meta.started.is_some() || l.fetching || l.ended {
+        if l.meta.started().is_some() || l.fetching || l.ended {
             return Next::Go;
         }
         let (dir, meta, sync) = (l.dir.clone(), l.meta.clone(), l.sync.clone());
@@ -434,7 +436,7 @@ impl<W: Write + 'static> Serve<W> {
             Launched::Failed => {
                 if let Some(l) = self.live.get_mut(&key) {
                     l.pump = Some(0);
-                    l.ended = true;
+                    l.end();
                 }
                 Next::Go
             }

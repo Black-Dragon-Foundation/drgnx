@@ -11,7 +11,6 @@ fn ready_avail(q: &Queue, runner: &str, free_mib: i64, avail: u64, now: u64) {
     let name = runner.to_string();
     let running = q.core(move |st| st.attempts.held(&name));
     let f = Frame::Ready {
-        free_mib,
         mem_available_mib: avail,
         free_cpu: 8.0,
         psi: Default::default(),
@@ -24,6 +23,7 @@ fn ready_avail(q: &Queue, runner: &str, free_mib: i64, avail: u64, now: u64) {
         others_mib: 20_000,
     };
     frame(q, runner, f, now);
+    settle_room(q, runner, free_mib, now);
 }
 
 /// Runner `r1` froze attempt R for the load, its time box having 3000 s left.

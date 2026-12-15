@@ -342,6 +342,27 @@ each admission).
 every interleaving of two schedulers' admissions under the lock) check that what both reserve stays within one
 machine's budget; `a_job_is_evicted_at_most_once` checks the eviction limit over repeated rounds.
 
+## One reservation per attempt (`resv`)
+
+The runner is the one admitter of memory (runners repair, batches 0b and 3). Each attempt it admits has one `Resv` in its
+`Meta` (`serve::attempts`): `Phase` is `Admitted` (counts its whole reserve from its admission), `Started`, `Collecting`
+(holds nothing) or `Released { why }` with a typed `Release` (`Finished`, `Failed`, `LaunchRefused`, `HubDropped`,
+`LinkLost`, `Swept`). `Resv::step` is the only change of the phase, and a bad step is an error. `held_mib` is what a set
+holds. `sweep` is the restart rule: an admitted attempt that did not launch is swept (its launch state was in memory),
+a started one whose unit systemd says is gone failed; run twice it gives the same. The reservation files of
+`linux::reserve` are a projection of the records (rebuilt at the start by removing every file of ours that no attempt
+holding memory names).
+
+`RoomOut` is what a runner says of its room (pure): a `RoomView { version, free_mib, stopped, held, waits }` on each
+change (a step of free memory, the stop, what is held, a refused job whose need now fits) and at each refusal for room
+(`refused`, with the need the runner sized the job at). `Version` is `(epoch, counter)`: the epoch is the runner's start
+and never goes back (`epoch(now, stored)`), so a restarted runner's room is newer than any of its last life. The hub
+keeps one `RoomView` per runner, replaced whole by a newer version (`RoomView::take`), and offers a job where
+`offerable_job(job, minimum)` says it fits. `props.rs`' sibling `resv_props.rs` runs random sequences of admissions,
+refusals, launches, ends, link loss, runner and hub restarts with the hub's frames in any order: the runner holds no
+more than it has, no phase goes back, a sweep twice is a sweep once, the hub never takes an older room, a hub that has
+not heard its list of attempts ends none, and a refused job is offered no more by its minimum than by the need said.
+
 ## The ladder and other programs' load (`ladder`)
 
 `ladder::step` is one tick of the memory ladder (pure). Three rules came from the proof runs of 2026-12-14, where the ladder

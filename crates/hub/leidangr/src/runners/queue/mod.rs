@@ -678,8 +678,12 @@ struct Remote {
     /// What its last `hello` said of linger: without it the runner's jobs end with its login, so an attempt there gets
     /// no grace.
     linger: bool,
-    /// Its last `ready`: what it can take now (less what the hub offered it since), and the slots and images it holds.
+    /// Its last `ready`: its slots and images, its load and its CPU; its memory is the room below.
     ready: Option<ReadyNow>,
+    /// The last `room` the hub took from it (the runner's own count of what a job may take, what it holds, whether it
+    /// admits). Replaced whole by a newer one, never changed by a delta, and gone with its link. The hub offers a job
+    /// only where this covers the job's need.
+    room: Option<forseti::resv::RoomView>,
     /// The input keys its attempts synced, newest last (at most [`SYNCED_KEPT`]): their bytes are there.
     synced: Vec<String>,
     /// The features its last probe offered (`probe-result`): what it has as a candidate (none before its first probe).
@@ -704,12 +708,11 @@ struct Remote {
     /// reason: none is offered to it again until that pass ends, which the runner says with its `disk` frame (or a new
     /// link, or an attempt that finished there). Event-driven: no timer retries it.
     disk_held: BTreeMap<String, WaitReason>,
-    /// The jobs it refused for want of memory ([`WaitReason::NoRoom`]) or for a pressure over its limit
-    /// ([`WaitReason::Pressure`]), each with its reason: none is offered to it again until memory is freed there (an
-    /// attempt that finished), its link is new ([`Queue::mem_may_end`]), or a `ready` reads the pressure under its limit
-    /// ([`Queue::pressure_may_end`]).
-    /// Event-driven: no timer retries it, and no offer loop.
-    mem_held: BTreeMap<String, WaitReason>,
+    /// The jobs it refused for a pressure over its limit ([`WaitReason::Pressure`]), each with its reason: none is
+    /// offered to it again until a job ends there, its link is new ([`Queue::mem_may_end`]), or a `ready` reads the
+    /// pressure under its limit ([`Queue::pressure_may_end`]). A refusal for room is not here: the room says it
+    /// ([`Runner::room`]). Event-driven: no timer retries it, and no offer loop.
+    pressure_held: BTreeMap<String, WaitReason>,
     /// The jobs it refused for a reason that does not end by itself ([`Class::Never`]: its light-only mode, a mode, an
     /// OS), each with its reason: the job is no candidate there, and its `why` says so, until the runner's state
     /// changes: a new link, or a change of its battery ([`Queue::never_may_end`]). Event-driven: no timer clears it.
@@ -782,13 +785,14 @@ struct ReadyNow {
 }
 
 /// A job offered to, or running on, a runner, as backfill counts it: since when (its offer, then its start), how long
-/// it is expected to take there, and what it holds (its grant once admitted, its minimum until then).
+/// it is expected to take there, and what it needed when it was offered. What it holds is the runner's word (its `room`'s
+/// `held`), read by [`Core::held_mib`]; the need counts until the runner has said.
 #[derive(Clone, Debug)]
 struct OnMachine {
     machine: String,
     since: u64,
     expected_s: f64,
-    reserve_mib: u64,
+    need_mib: u64,
     cores: u32,
     priority: Priority,
     restartable: bool,
@@ -2152,7 +2156,8 @@ impl Queue {
                 upgrade: None,
                 gap_until: 0,
                 probe_held: BTreeMap::new(),
-                mem_held: BTreeMap::new(),
+                pressure_held: BTreeMap::new(),
+                room: None,
                 disk_held: BTreeMap::new(),
                 never_held: BTreeMap::new(),
                 hello_link: 0,

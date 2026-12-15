@@ -1,23 +1,14 @@
 //! A runner that has no room for a job (`NoRoom`) is not offered that job again in a loop (the proof run 10i of
-//! 2026-12-13: 90 offers of one artifact in a minute, up to 10 a second, each taking an attempt number): the job waits
-//! for memory to be freed there, and an offer that a runner refused with a wait is no start. test-pattern: [D] pure, the
-//! queue fed by hand.
+//! 2026-12-13: 90 offers of one artifact in a minute, up to 10 a second, each taking an attempt number): the runner is the
+//! one admitter, and its `room` frame (with a version that only grows, and the need it sized the job at) says when the job
+//! may be offered again. An offer that a runner refused with a wait is no start. test-pattern: [D] pure, the queue fed by
+//! hand.
 
 use super::*;
 
-/// Job x1 offered to r1, which has no room for it at step 1; the ticks after offer nothing. The attempt it was offered as.
+/// Job x1 (minimum 64 MiB) offered to r1, which sizes it at 22,528 MiB, has 22,468 free, and refuses it at step 1; the
+/// room it says follows the refusal; the ticks after offer nothing. The attempt it was offered as.
 fn no_room_refused(q: &Queue) -> u32 {
-    refused_for(
-        q,
-        forseti::WaitReason::NoRoom {
-            need_mib: 22528,
-            free_mib: 22468,
-        },
-    )
-}
-
-/// Job x1 offered to r1, which refuses it for REASON at step 1; the ticks after offer nothing.
-fn refused_for(q: &Queue, reason: forseti::WaitReason) -> u32 {
     q.submit_on_owner(job("x1", Priority::P3, 64), 100);
     assert_eq!(placed(q, 100).as_deref(), Some("r1"));
     let r = current(q, "x1");
@@ -28,26 +19,30 @@ fn refused_for(q: &Queue, reason: forseti::WaitReason) -> u32 {
         Frame::Refuse {
             r,
             why: "refused".into(),
-            reason: Some(reason),
+            reason: Some(forseti::WaitReason::NoRoom {
+                need_mib: 22528,
+                free_mib: 22468,
+            }),
         },
         101,
     );
+    refuse_room(q, "r1", "x1", 22528, 22468, 101);
     for now in 101..106 {
         ready(q, "r1", 8000, &[], &[], now);
         assert_eq!(
             placed(q, now),
             None,
-            "{now}: no offer while the runner refuses it"
+            "{now}: no offer while the runner's room is under the need it said"
         );
     }
     attempt
 }
 
-// [D] pure (proof run 10j2: a runner whose ladder stopped admissions was offered every job many times a second) A
-// refusal for the memory ladder's stop holds the job off the runner, takes no attempt number, and ends with the
-// runner's `room` frame, which it sends when the stop is over.
+// [D] pure (proof run 10j2: a runner whose ladder stopped admissions was offered every job many times a second) The room
+// that says the runner is stopped keeps every job off it, takes no attempt number, and the room that says it admits
+// again lets them on.
 #[test]
-fn a_ladder_stop_refusal_holds_the_job_off_the_runner_until_its_room_frame() {
+fn a_stopped_room_keeps_the_jobs_off_the_runner_until_a_room_that_admits() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -55,27 +50,57 @@ fn a_ladder_stop_refusal_holds_the_job_off_the_runner_until_its_room_frame() {
             add(&q, "r1", 600);
             hello(&q, "r1", true, 100);
             ready(&q, "r1", 8000, &[], &[], 100);
-            let first = refused_for(&q, forseti::WaitReason::LadderStop);
-            frame(&q, "r1", Frame::Room { free_mib: 8000 }, 106);
-            ready(&q, "r1", 8000, &[], &[], 107);
+            read_room(&q, "r1", 8000, true, 101);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 102);
+            assert_eq!(placed(&q, 102), None, "not offered to a stopped runner");
+            read_room(&q, "r1", 8000, false, 106);
+            assert_eq!(
+                placed(&q, 106).as_deref(),
+                Some("r1"),
+                "offered when the runner admits again"
+            );
+            assert_eq!(current(&q, "x1").attempt, 1, "the stop was no attempt");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a `NoRoom` refusal keeps the job off the runner until a room has room for the need the runner said, however
+// many `ready` frames come, and the next offer is the same attempt number
+#[test]
+fn a_no_room_refusal_keeps_the_job_off_until_a_room_covers_its_need() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let first = no_room_refused(&q);
+            // a room that grows, but not to the need: still none
+            settle_room(&q, "r1", 22_500, 106);
+            assert_eq!(placed(&q, 106), None);
+            // one that covers it: offered again, as the same attempt
+            settle_room(&q, "r1", 22_600, 107);
             assert_eq!(
                 placed(&q, 107).as_deref(),
                 Some("r1"),
-                "offered again after its `room`"
+                "offered again by a room that covers the need"
             );
             assert_eq!(
                 current(&q, "x1").attempt,
                 first,
-                "the stop's refusal was no attempt"
+                "the refused offer was no attempt"
             );
         })
     })
     .unwrap();
 }
 
-// [D] pure: a `NoRoom` refusal holds the job off the runner until an attempt there finishes (its memory is freed)
+// [D] pure: a finish there frees no job by itself; the room the runner says after it does (the runner is the one that
+// counts)
 #[test]
-fn a_no_room_refusal_holds_the_job_off_the_runner_until_an_attempt_there_finishes() {
+fn a_finish_does_not_offer_the_job_again_the_room_does() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -88,20 +113,22 @@ fn a_no_room_refusal_holds_the_job_off_the_runner_until_an_attempt_there_finishe
             no_room_refused(&q);
             finished_on(&q, "r1", "x2", "Pass", 106);
             ready(&q, "r1", 8000, &[], &[], 107);
+            assert_eq!(placed(&q, 107), None, "a finish alone says nothing of room");
+            settle_room(&q, "r1", 30_000, 108);
             assert_eq!(
-                placed(&q, 107).as_deref(),
+                placed(&q, 108).as_deref(),
                 Some("r1"),
-                "offered again after a finish there"
+                "offered again by the room after the finish"
             );
         })
     })
     .unwrap();
 }
 
-// [D] pure: a runner short only because of other processes sends no `finished`; its `room` frame (its headroom reached
-// what the refused offer needed) ends the hold
+// [D] pure: an older room (one from before a restart or a `hello`) is not taken: it does not undo a newer one, and a
+// restarted runner's first room is newer than any of its last life
 #[test]
-fn a_room_frame_ends_the_hold_of_a_runner_with_no_job_of_ours() {
+fn an_older_room_is_not_taken_and_a_restarted_runners_room_is() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -110,21 +137,49 @@ fn a_room_frame_ends_the_hold_of_a_runner_with_no_job_of_ours() {
             hello(&q, "r1", true, 100);
             ready(&q, "r1", 8000, &[], &[], 100);
             no_room_refused(&q);
-            frame(&q, "r1", Frame::Room { free_mib: 22_528 }, 106);
-            ready(&q, "r1", 8000, &[], &[], 107);
-            assert_eq!(
-                placed(&q, 107).as_deref(),
-                Some("r1"),
-                "offered again after its `room`"
+            // a late frame of an older room that had room for everything
+            let old = forseti::resv::Version {
+                epoch: 1,
+                counter: 1,
+            };
+            frame(
+                &q,
+                "r1",
+                Frame::Room {
+                    version: old,
+                    free_mib: 50_000,
+                    stopped: false,
+                    held: vec![],
+                    waits: vec![],
+                },
+                106,
             );
+            assert_eq!(placed(&q, 106), None, "an older room changes nothing");
+            // the runner restarted: a later epoch, whatever its counter
+            frame(
+                &q,
+                "r1",
+                Frame::Room {
+                    version: forseti::resv::Version {
+                        epoch: 2,
+                        counter: 1,
+                    },
+                    free_mib: 50_000,
+                    stopped: false,
+                    held: vec![],
+                    waits: vec![],
+                },
+                107,
+            );
+            assert_eq!(placed(&q, 107).as_deref(), Some("r1"));
         })
     })
     .unwrap();
 }
 
-// [D] pure: a new link ends the hold too
+// [D] pure: a new link does not offer the job again by itself: the room the runner says is what does
 #[test]
-fn a_no_room_refusal_ends_its_hold_at_a_new_link() {
+fn a_new_link_does_not_offer_a_refused_job_again() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -135,15 +190,20 @@ fn a_no_room_refusal_ends_its_hold_at_a_new_link() {
             no_room_refused(&q);
             hello(&q, "r1", true, 106);
             ready(&q, "r1", 8000, &[], &[], 106);
-            assert_eq!(placed(&q, 106).as_deref(), Some("r1"));
+            assert_eq!(
+                placed(&q, 106),
+                None,
+                "the room under the need still stands"
+            );
         })
     })
     .unwrap();
 }
 
-// [D] pure: an offer refused with a wait was no start: the job is offered again as the same attempt number
+// [D] pure (hub restart): the runner holds memory for a job the hub does not know; the hub has it from the runner's
+// `held` list (backfill counts it, `place::unknown_held`), where it had no record of it before
 #[test]
-fn an_offer_refused_with_a_wait_takes_no_attempt_number() {
+fn a_restarted_hub_reads_what_the_runner_holds_from_its_room() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -151,14 +211,87 @@ fn an_offer_refused_with_a_wait_takes_no_attempt_number() {
             add(&q, "r1", 600);
             hello(&q, "r1", true, 100);
             ready(&q, "r1", 8000, &[], &[], 100);
-            let first = no_room_refused(&q);
-            hello(&q, "r1", true, 106);
-            ready(&q, "r1", 8000, &[], &[], 106);
-            assert_eq!(placed(&q, 106).as_deref(), Some("r1"));
-            assert_eq!(
-                current(&q, "x1").attempt,
-                first,
-                "the refused offer was no attempt"
+            frame(
+                &q,
+                "r1",
+                Frame::Room {
+                    version: forseti::resv::Version {
+                        epoch: 5,
+                        counter: 1,
+                    },
+                    free_mib: 8000,
+                    stopped: false,
+                    held: vec![forseti::resv::HeldRow {
+                        job: "ghost".into(),
+                        reserve_mib: 6000,
+                    }],
+                    waits: vec![],
+                },
+                101,
+            );
+            let held = q.core(|st| {
+                st.runners
+                    .get("r1")
+                    .and_then(|r| r.room.as_ref())
+                    .and_then(|v| v.held_by("ghost"))
+            });
+            assert_eq!(held, Some(6000));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (proof run 10i, with many jobs): twenty jobs wait, r1 refuses each once for room and says its room after each
+// refusal; two hundred ticks with a `ready` each offer none of them again, and a room that covers them offers them again
+#[test]
+fn many_refused_jobs_are_offered_once_each_until_a_newer_room_covers_them() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let ids: Vec<String> = (0..20).map(|n| format!("xm{n}")).collect();
+            for id in &ids {
+                q.submit_on_owner(job(id, Priority::P3, 64), 100);
+            }
+            let mut offers = 0;
+            for id in &ids {
+                // each is offered once (one at a time: the machine takes one job at a step), then refused
+                if placed(&q, 100).is_none() {
+                    break;
+                }
+                let r = current(&q, id);
+                offers += 1;
+                frame(
+                    &q,
+                    "r1",
+                    Frame::Refuse {
+                        r,
+                        why: "refused".into(),
+                        reason: Some(forseti::WaitReason::NoRoom {
+                            need_mib: 22528,
+                            free_mib: 22468,
+                        }),
+                    },
+                    101,
+                );
+                refuse_room(&q, "r1", id, 22528, 22468, 101);
+            }
+            assert!(offers >= 1, "at least one was offered");
+            let mut more = 0;
+            for now in 102..302 {
+                ready(&q, "r1", 8000, &[], &[], now);
+                if placed(&q, now).is_some() {
+                    more += 1;
+                }
+            }
+            assert_eq!(more, 0, "no job is offered again by a room under its need");
+            settle_room(&q, "r1", 30_000, 303);
+            assert!(
+                placed(&q, 303).is_some(),
+                "a room that covers the need offers them again"
             );
         })
     })
@@ -169,7 +302,6 @@ fn an_offer_refused_with_a_wait_takes_no_attempt_number() {
 fn ready_cpu(q: &Queue, cpu: f64, now: u64) {
     let running = q.core(|st| st.attempts.held("r1"));
     let f = Frame::Ready {
-        free_mib: 8000,
         mem_available_mib: 7000,
         free_cpu: 8.0,
         psi: forseti::Psi {
@@ -185,6 +317,7 @@ fn ready_cpu(q: &Queue, cpu: f64, now: u64) {
         others_mib: 0,
     };
     frame(q, "r1", f, now);
+    settle_room(q, "r1", 8000, now);
 }
 
 // [D] pure (install proof of 2026-12-15: 501 offers of one artifact in 3 minutes, each refused for CPU pressure 54 over
