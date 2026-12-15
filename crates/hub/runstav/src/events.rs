@@ -3,6 +3,7 @@
 //! and the agent core's `agent-step`, `exec-done`, `supervisor` and `records-notice` (agent system part 1), and
 //! the mirrors' `mirror-state`.  The hub sends them all; `card` and `lease-released` were the Lisp backend's, and no one sends them now.
 
+use crate::cap::Caps;
 use crate::methods::agents::{Entry, Snapshot};
 use crate::methods::gateway::KeysHeld;
 use crate::methods::hub::EventsPage;
@@ -12,7 +13,7 @@ use crate::wire::Error;
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 /// One event: its name, a line of doc, the JSON Schema of its `data` and its check (decode, then re-encode).
 pub struct EventType {
@@ -148,7 +149,9 @@ pub struct Request {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NeedKeys {
+    /// At most 64: the provider table of a hub is far smaller.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 64))]
     pub providers: Vec<String>,
 }
 
@@ -492,6 +495,17 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
 /// Every event type, sorted by name.
 pub fn events() -> &'static [EventType] {
     &EVENTS
+}
+
+/// The caps of each event's data (index as in [`events`]), built from its schema the first time one is asked for.
+static EVENT_CAPS: LazyLock<Vec<OnceLock<Caps>>> =
+    LazyLock::new(|| events().iter().map(|_| OnceLock::new()).collect());
+
+/// The caps of the data of the event NAME ([`Caps::cut`]); none for an event the registry does not list.
+pub fn event_caps(name: &str) -> Option<&'static Caps> {
+    let all = events();
+    let i = all.binary_search_by_key(&name, |e| e.name).ok()?;
+    Some(EVENT_CAPS[i].get_or_init(|| Caps::of(&(all[i].data)().to_value())))
 }
 
 /// The event type called `name`.

@@ -1638,11 +1638,15 @@ pub(crate) fn answer_line(
     ignored: Vec<String>,
 ) -> Arc<str> {
     let text = match result {
-        Ok(result) => serde_json::to_string(&Answer {
-            id: id.clone(),
-            result,
-            ignored,
-        }),
+        Ok(mut result) => {
+            let truncated = kall::cut_result(method, &mut result);
+            serde_json::to_string(&Answer {
+                id: id.clone(),
+                result,
+                ignored,
+                truncated,
+            })
+        }
         Err(error) => serde_json::to_string(&ErrorAnswer {
             id: id.clone(),
             error,
@@ -2371,5 +2375,40 @@ mod tests {
         // an answer inside the limit goes as it is
         let ok = answer_line(1, Some("exec/log"), Id::Num(9), Ok(json!({"a": 1})), vec![]);
         assert_eq!(&*ok, "{\"id\":9,\"result\":{\"a\":1}}\n");
+    }
+
+    /// [14b] an answer passes the one walker (`kall::cut_result`): a list over the cap of its schema (`tasks/find`'s
+    /// `tasks` holds at most 200) arrives cut, and the envelope's `truncated` says where and how many were left out
+    #[test]
+    fn an_answer_with_a_list_over_its_cap_arrives_cut_and_says_so() {
+        let tasks: Vec<Value> = (0..203)
+            .map(|i| json!({"id": format!("task:{i}")}))
+            .collect();
+        let line = answer_line(
+            1,
+            Some("tasks/find"),
+            Id::Num(4),
+            Ok(json!({"tasks": tasks})),
+            vec![],
+        );
+        let v: Value = serde_json::from_str(&line).expect("one JSON object");
+        assert_eq!(
+            v["result"]["tasks"].as_array().map(Vec::len),
+            Some(200),
+            "{line}"
+        );
+        assert_eq!(
+            v["truncated"],
+            json!([{"path": ".tasks", "left": 3}]),
+            "{line}"
+        );
+        let whole = answer_line(
+            1,
+            Some("tasks/find"),
+            Id::Num(5),
+            Ok(json!({"tasks": [{"id": "task:1"}]})),
+            vec![],
+        );
+        assert!(!whole.contains("truncated"), "{whole}");
     }
 }

@@ -17,7 +17,7 @@
 
 use crate::clock;
 use crate::conn::Outbox;
-use runstav::wire::{Answer, Event, Id};
+use runstav::wire::Id;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
@@ -548,15 +548,9 @@ impl Sequencer {
         busy.dedup();
         for (c, l) in barriers {
             let marker = self.markers.fetch_add(1, Ordering::SeqCst) + 1;
-            let event: Arc<str> = format!(
-                "{}\n",
-                serde_json::to_string(&Event {
-                    event: "__test_marker".into(),
-                    data: json!({"marker": marker}),
-                })
-                .expect("an event serializes")
-            )
-            .into();
+            let Some(event) = kall::event_line("__test_marker", json!({"marker": marker})) else {
+                continue;
+            };
             let outs: Vec<(u64, Arc<Outbox>)> = lock(&self.conns)
                 .iter()
                 .map(|(c, h)| (*c, h.out.clone()))
@@ -567,19 +561,20 @@ impl Sequencer {
             let (Some(id), Some((_, out))) = (l.id, outs.iter().find(|(o, _)| *o == c)) else {
                 continue;
             };
-            let answer = serde_json::to_string(&Answer {
+            let answer = crate::front::answer_line(
+                0,
+                Some("__test_barrier"),
                 id,
-                result: json!({
+                Ok(json!({
                     "marker": marker,
                     "unnamed": unnamed,
                     "busy": busy,
                     "waiting": waiting,
                     "sites": sites
-                }),
-                ignored: vec![],
-            })
-            .expect("an answer serializes");
-            out.push_now(format!("{answer}\n").into());
+                })),
+                vec![],
+            );
+            out.push_now(answer);
         }
     }
 }

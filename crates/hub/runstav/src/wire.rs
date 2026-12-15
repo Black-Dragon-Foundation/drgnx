@@ -1,7 +1,8 @@
 //! What crosses the socket, one JSON object per line: requests `{id, method, params}`, answers `{id, result,
-//! ignored?}` or `{id, error: {code, message, path?}}`, and events `{event, data}`.  A request without `id` is a
-//! notification.  Not JSON-RPC: there is no `jsonrpc` key and error codes are strings.
+//! ignored?, truncated?}` or `{id, error: {code, message, path?}}`, and events `{event, data, truncated?}`.  A request
+//! without `id` is a notification.  Not JSON-RPC: there is no `jsonrpc` key and error codes are strings.
 
+use crate::cap::Truncated;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -34,6 +35,9 @@ pub struct Answer {
     pub result: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored: Vec<String>,
+    /// The lists of `result` that were cut to their caps ([`crate::cap`]); left out when none was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub truncated: Vec<Truncated>,
 }
 
 /// A refused or failed request.
@@ -153,6 +157,7 @@ pub fn too_large_event(name: Option<&str>, bytes: u64, limit: u64) -> Event {
     Event {
         event: "too-large".into(),
         data: serde_json::json!({"event": name, "bytes": bytes, "limit": limit}),
+        truncated: Vec::new(),
     }
 }
 
@@ -161,6 +166,9 @@ pub fn too_large_event(name: Option<&str>, bytes: u64, limit: u64) -> Event {
 pub struct Event {
     pub event: String,
     pub data: Value,
+    /// The lists of `data` that were cut to their caps ([`crate::cap`]); left out when none was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub truncated: Vec<Truncated>,
 }
 
 #[cfg(test)]
@@ -186,6 +194,7 @@ mod tests {
             id: Id::Num(3),
             result: json!(true),
             ignored: vec![],
+            truncated: vec![],
         };
         assert_eq!(
             serde_json::to_value(&a).unwrap(),
@@ -241,6 +250,7 @@ mod tests {
         let ev = Event {
             event: "challenge".into(),
             data: json!({"nonce": "00"}),
+            truncated: vec![],
         };
         assert_eq!(
             serde_json::to_value(&ev).unwrap(),

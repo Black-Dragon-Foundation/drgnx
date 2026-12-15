@@ -935,9 +935,15 @@ Every method has a size class in the registry (`size:` in `method!`, printed by 
 - **The cursor is opaque** (`runstav::types::Cursor`: lower-case hex). It holds the last sort key of the page and a hash of
   the method's other params, so a cursor sent with other params, or one that this hub did not give, is `invalid-params`
   at `cursor`; so is a cursor whose row is gone (ask again from the first page). A client never builds or reads one.
-- **A cap never shows as an error.** A result list that has a cap is built only by `Capped::new`, which cuts it and
-  returns the exact count left; the producer puts that count in a typed field of the result where the data can reach the
-  cap, and where it cannot by design, the doc of the field says why.
+- **A cap never shows as an error.** The cap of a list is `maxItems` in the schema of its type (`Capped<T, N>`, or
+  `#[schemars(length(max = N))]` on a `Vec`). One walker (`runstav::cap`) enforces every cap, and every value the hub
+  sends to a connection passes it: an answer through `ratatoskr::front::answer_line` (`kall::cut_result`) and an event
+  through `kall::event_line` (`kall::cut_event`); a scan (`xtask` `hub_cap_walker`) fails when another place serializes
+  `wire::Answer` or `wire::Event`. A list over its cap is cut, and the envelope says so: `{"id", "result", "truncated":
+  [{"path": ".sessions[].queue", "left": 3}]}` (`path`: `[]` is each item, `.*` each value of a map; `left` is exact).
+  An event has `truncated` too. A cut also writes one warning in the hub's log (method or event, path, count), because a
+  cut means that a cap or a size class is wrong: the lists that grow page, and the others are small by nature.
+  `Capped::new` cuts a list where a handler knows its count and returns that count.
 - Registry tests (`runstav::size_check`) check this for every method: each result array has `maxItems` unless its method
   pages it; a paged method has `limit`, `cursor` and `next`; a ranged one has `max_bytes` or `tail_bytes` inside the budget.
 - `too-large` (above) is the answer of last resort for a method that cannot be narrowed.

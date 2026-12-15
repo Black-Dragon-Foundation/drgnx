@@ -371,6 +371,19 @@ fn drain(
     }
 }
 
+/// A test hook's answer to the request ID of METHOD, through the hub's one answer writer
+/// ([`crate::front::answer_line`]), as every other answer.
+#[cfg(feature = "test-hooks")]
+fn hook_answer(out: &Outbox, method: &str, id: runstav::wire::Id, result: serde_json::Value) {
+    out.push(crate::front::answer_line(
+        0,
+        Some(method),
+        id,
+        Ok(result),
+        vec![],
+    ));
+}
+
 /// `__test_barrier` on a hub without `--test-sequencer` (test-hooks): refused (true), else left to the dispatcher.
 #[cfg(feature = "test-hooks")]
 fn barrier_refused(out: &Outbox, line: &str) -> bool {
@@ -401,7 +414,7 @@ fn barrier_refused(out: &Outbox, line: &str) -> bool {
 mod buffer_views {
     use super::Outbox;
     use crate::front::Front;
-    use runstav::wire::{Answer, Request};
+    use runstav::wire::Request;
     use serde_json::json;
 
     /// Serve LINE when it is a `__test_buffer_views` request (true), else leave it to the dispatcher.
@@ -414,13 +427,12 @@ mod buffer_views {
         }
         let (views, built) = front.core.buffers.counts();
         if let Some(id) = req.id {
-            let a = serde_json::to_string(&Answer {
+            super::hook_answer(
+                out,
+                &req.method,
                 id,
-                result: json!({"views": views, "built": built}),
-                ignored: vec![],
-            })
-            .expect("an answer serializes");
-            out.push(format!("{a}\n").into());
+                json!({"views": views, "built": built}),
+            );
         }
         true
     }
@@ -432,7 +444,7 @@ mod buffer_views {
 mod projects_ended {
     use super::Outbox;
     use crate::front::Front;
-    use runstav::wire::{Answer, Request};
+    use runstav::wire::Request;
     use serde_json::json;
 
     /// Serve LINE when it is a `__test_projects_ended` request (true), else leave it to the dispatcher.
@@ -444,13 +456,12 @@ mod projects_ended {
             return false;
         }
         if let Some(id) = req.id {
-            let a = serde_json::to_string(&Answer {
+            super::hook_answer(
+                out,
+                &req.method,
                 id,
-                result: json!({"ended": front.search.projects_ended()}),
-                ignored: vec![],
-            })
-            .expect("an answer serializes");
-            out.push(format!("{a}\n").into());
+                json!({"ended": front.search.projects_ended()}),
+            );
         }
         true
     }
@@ -462,7 +473,7 @@ mod projects_ended {
 mod owner_gone {
     use super::Outbox;
     use crate::front::Front;
-    use runstav::wire::{Answer, Request};
+    use runstav::wire::Request;
     use serde_json::json;
 
     /// Serve LINE when it is a `__test_owner_gone` request (true), else leave it to the dispatcher.
@@ -479,13 +490,7 @@ mod owner_gone {
             .unwrap_or(0);
         let closed = front.mcp.owner_gone(owner).await;
         if let Some(id) = req.id {
-            let a = serde_json::to_string(&Answer {
-                id,
-                result: json!({"closed": closed}),
-                ignored: vec![],
-            })
-            .expect("an answer serializes");
-            out.push(format!("{a}\n").into());
+            super::hook_answer(out, &req.method, id, json!({"closed": closed}));
         }
         true
     }
@@ -497,7 +502,7 @@ mod owner_gone {
 mod advance {
     use super::Outbox;
     use crate::clock;
-    use runstav::wire::{Answer, Error, ErrorAnswer, ErrorCode, Request};
+    use runstav::wire::{Error, ErrorAnswer, ErrorCode, Request};
     use serde_json::json;
     use std::time::Duration;
 
@@ -509,30 +514,26 @@ mod advance {
         if req.method != "__test_advance" {
             return false;
         }
-        let text = if !clock::is_virtual() {
-            req.id.map(|id| {
-                serde_json::to_string(&ErrorAnswer {
+        if !clock::is_virtual() {
+            if let Some(id) = req.id {
+                let a = serde_json::to_string(&ErrorAnswer {
                     id,
                     error: Error::new(ErrorCode::NotAllowed, "the hub runs on the real clock"),
                 })
-            })
-        } else {
-            let ms = req.params["ms"].as_u64().unwrap_or(0);
-            let a = clock::advance(Duration::from_millis(ms)).await;
-            // what the woken tasks wrote, before the answer
-            if let Some(seq) = crate::sequencer::current() {
-                seq.release();
+                .expect("an error serializes");
+                out.push(format!("{a}\n").into());
             }
-            req.id.map(|id| {
-                serde_json::to_string(&Answer {
-                    id,
-                    result: json!({"now_ms": a.now_ms, "woken": a.woken, "origins": a.origins, "busy": a.busy, "unnamed": a.unnamed}),
-                    ignored: vec![],
-                })
-            })
-        };
-        if let Some(text) = text {
-            out.push(format!("{}\n", text.expect("an answer serializes")).into());
+            return true;
+        }
+        let ms = req.params["ms"].as_u64().unwrap_or(0);
+        let a = clock::advance(Duration::from_millis(ms)).await;
+        // what the woken tasks wrote, before the answer
+        if let Some(seq) = crate::sequencer::current() {
+            seq.release();
+        }
+        if let Some(id) = req.id {
+            let result = json!({"now_ms": a.now_ms, "woken": a.woken, "origins": a.origins, "busy": a.busy, "unnamed": a.unnamed});
+            super::hook_answer(out, &req.method, id, result);
         }
         true
     }
@@ -548,7 +549,7 @@ mod matrix_ask {
     use crate::front::Front;
     use crate::matrix_gate::{ActionCtx, Gate, who_of};
     use runstav::methods::matrix::Action;
-    use runstav::wire::{Answer, Request};
+    use runstav::wire::Request;
     use serde_json::json;
 
     /// Serve LINE when it is a `__test_matrix_ask` request (true), else leave it to the dispatcher.
@@ -584,13 +585,7 @@ mod matrix_ask {
             }
         };
         if let Some(id) = req.id {
-            let a = serde_json::to_string(&Answer {
-                id,
-                result,
-                ignored: vec![],
-            })
-            .expect("an answer serializes");
-            out.push(format!("{a}\n").into());
+            super::hook_answer(out, &req.method, id, result);
         }
         true
     }
@@ -601,7 +596,7 @@ mod matrix_ask {
 #[cfg(feature = "test-hooks")]
 mod browser_endpoint {
     use super::Outbox;
-    use runstav::wire::{Answer, Request};
+    use runstav::wire::Request;
     use serde_json::json;
 
     /// Serve LINE when it is a `__test_browser_endpoint` request (true), else leave it to the dispatcher.
@@ -623,13 +618,7 @@ mod browser_endpoint {
             Err(e) => json!({"error": e.to_string()}),
         };
         if let Some(id) = req.id {
-            let a = serde_json::to_string(&Answer {
-                id,
-                result,
-                ignored: vec![],
-            })
-            .expect("an answer serializes");
-            out.push(format!("{a}\n").into());
+            super::hook_answer(out, &req.method, id, result);
         }
         true
     }
@@ -642,7 +631,7 @@ mod browser_endpoint {
 mod real_wait {
     use super::Outbox;
     use crate::clock;
-    use runstav::wire::{Answer, Request};
+    use runstav::wire::Request;
     use serde_json::json;
     use std::time::Duration;
 
@@ -670,13 +659,7 @@ mod real_wait {
             }
         });
         if let Some(id) = req.id {
-            let a = serde_json::to_string(&Answer {
-                id,
-                result: json!(true),
-                ignored: vec![],
-            })
-            .expect("an answer serializes");
-            out.push(format!("{a}\n").into());
+            super::hook_answer(out, &req.method, id, json!(true));
         }
         true
     }
@@ -689,7 +672,7 @@ mod real_wait {
 #[cfg(feature = "test-hooks")]
 mod block_workers {
     use super::Outbox;
-    use runstav::wire::{Answer, Request};
+    use runstav::wire::Request;
     use serde_json::json;
     use std::time::Duration;
 
@@ -725,13 +708,7 @@ mod block_workers {
             });
         }
         if let Some(id) = req.id {
-            let a = serde_json::to_string(&Answer {
-                id,
-                result: json!(true),
-                ignored: vec![],
-            })
-            .expect("an answer serializes");
-            out.push(format!("{a}\n").into());
+            super::hook_answer(out, &req.method, id, json!(true));
         }
         true
     }
@@ -742,7 +719,7 @@ mod block_workers {
 #[cfg(feature = "test-hooks")]
 mod dump_hold {
     use super::Outbox;
-    use runstav::wire::{Answer, Request};
+    use runstav::wire::Request;
     use serde_json::json;
 
     /// Serve LINE when it is a `__test_dump_hold` request (true), else leave it to the dispatcher.
@@ -755,13 +732,7 @@ mod dump_hold {
         }
         crate::stacks::hold_next_task_dump(req.params["ms"].as_u64().unwrap_or(1000));
         if let Some(id) = req.id {
-            let a = serde_json::to_string(&Answer {
-                id,
-                result: json!(true),
-                ignored: vec![],
-            })
-            .expect("an answer serializes");
-            out.push(format!("{a}\n").into());
+            super::hook_answer(out, &req.method, id, json!(true));
         }
         true
     }
@@ -772,7 +743,7 @@ mod dump_hold {
 #[cfg(feature = "test-hooks")]
 mod nofile {
     use super::Outbox;
-    use runstav::wire::{Answer, Request};
+    use runstav::wire::Request;
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
     use serde_json::json;
 
@@ -789,13 +760,7 @@ mod nofile {
             .await
             .unwrap_or_else(|e| json!({"error": e.to_string()}));
         if let Some(id) = req.id {
-            let a = serde_json::to_string(&Answer {
-                id,
-                result,
-                ignored: vec![],
-            })
-            .expect("an answer serializes");
-            out.push(format!("{a}\n").into());
+            super::hook_answer(out, &req.method, id, result);
         }
         true
     }
@@ -834,7 +799,7 @@ mod nofile {
 #[cfg(feature = "test-hooks")]
 mod test_group {
     use super::Outbox;
-    use runstav::wire::{Answer, Request};
+    use runstav::wire::Request;
     use serde_json::json;
 
     /// Serve LINE when it is a `__test_group` request (true), else leave it to the dispatcher.
@@ -867,13 +832,7 @@ mod test_group {
             Err(e) => json!({"error": e.to_string()}),
         };
         if let Some(id) = req.id {
-            let a = serde_json::to_string(&Answer {
-                id,
-                result,
-                ignored: vec![],
-            })
-            .expect("an answer serializes");
-            out.push(format!("{a}\n").into());
+            super::hook_answer(out, &req.method, id, result);
         }
         true
     }
@@ -885,9 +844,8 @@ mod test_group {
 mod flood {
     use super::Outbox;
     use runstav::line::MAX_HUB_LINE;
-    use runstav::wire::{Answer, Event, Request};
+    use runstav::wire::Request;
     use serde_json::{Value, json};
-    use std::sync::Arc;
     use std::time::Duration;
 
     /// Serve LINE when it is a `__test_flood` request (true), else leave it to the dispatcher.
@@ -918,12 +876,10 @@ mod flood {
             .as_u64()
             .unwrap_or(0)
             .min((MAX_HUB_LINE as u64) - 64);
-        let event = serde_json::to_string(&Event {
-            event: "flood".into(),
-            data: Value::String("x".repeat(size as usize)),
-        })
-        .expect("an event serializes");
-        let event: Arc<str> = format!("{event}\n").into();
+        let Some(event) = kall::event_line("flood", Value::String("x".repeat(size as usize)))
+        else {
+            return true;
+        };
         let mut queued = 0u64;
         // the flood's pace, set by the test that asks for it
         let mut pace = stund::Schedule::every("the flood's pace", Duration::from_millis(1));
@@ -932,13 +888,13 @@ mod flood {
             pace.next().await;
         }
         if let Some(id) = req.id {
-            let a = serde_json::to_string(&Answer {
+            out.push(crate::front::answer_line(
+                0,
+                Some("__test_flood"),
                 id,
-                result: json!({"queued": queued}),
-                ignored: vec![],
-            })
-            .expect("an answer serializes");
-            out.push(format!("{a}\n").into());
+                Ok(json!({"queued": queued})),
+                vec![],
+            ));
         }
         true
     }

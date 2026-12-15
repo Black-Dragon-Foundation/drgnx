@@ -463,6 +463,7 @@ mod tests {
         let line = serde_json::to_string(&crate::wire::Event {
             event: "view-model".into(),
             data: json!(m),
+            truncated: vec![],
         })
         .unwrap();
         assert!(line.starts_with(r#"{"event":"view-model""#), "{line}");

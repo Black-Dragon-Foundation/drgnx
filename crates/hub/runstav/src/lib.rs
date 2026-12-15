@@ -14,6 +14,7 @@
 //! - [`recording`]: live recordings' format, normalizers, match key, secret scrub and lint.
 
 pub mod call;
+pub mod cap;
 pub mod control;
 pub mod decode;
 pub mod events;

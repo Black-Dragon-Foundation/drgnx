@@ -3,6 +3,7 @@
 //! table are printed from it (`ratatoskr methods --json|--markdown`, [`methods_json_text`], [`markdown_table`]) and no
 //! copy of either is kept in git.
 
+use crate::cap::Caps;
 use crate::decode;
 use crate::events::events;
 use crate::methods::{self, Params};
@@ -12,7 +13,7 @@ use schemars::{JsonSchema, Schema};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 /// The protocol this hub speaks, and the oldest it still serves.
 pub const PROTO: u32 = 1;
@@ -117,6 +118,19 @@ pub fn registry() -> &'static [Method] {
     &REGISTRY
 }
 
+/// The caps of each method's result (index as in [`registry`]), built from its schema the first time one is asked for.
+/// The registry is static, so a cap never goes stale.
+static RESULT_CAPS: LazyLock<Vec<OnceLock<Caps>>> =
+    LazyLock::new(|| registry().iter().map(|_| OnceLock::new()).collect());
+
+/// The caps of METHOD's result: where each list of it is cut ([`Caps::cut`]); none for a method the registry does not
+/// know.
+pub fn result_caps(method: &str) -> Option<&'static Caps> {
+    let all = registry();
+    let i = all.binary_search_by_key(&method, |m| m.name).ok()?;
+    Some(RESULT_CAPS[i].get_or_init(|| Caps::of(&(all[i].result)().to_value())))
+}
+
 /// The method called `name`.
 pub fn find(name: &str) -> Option<&'static Method> {
     let all = registry();
@@ -217,9 +231,11 @@ pub fn methods_json() -> Value {
         .iter()
         .map(|e| json!({"name": e.name, "doc": e.doc, "data": (e.data)().to_value()}))
         .collect();
+    // what the envelope of an answer and of an event adds to `result` and `data`
+    let envelope = json!({"truncated": schema_of::<Vec<crate::cap::Truncated>>().to_value()});
     sorted(json!({
         "proto": PROTO, "proto_min": PROTO_MIN, "records": RECORDS, "schema": SCHEMA,
-        "methods": methods, "events": events,
+        "methods": methods, "events": events, "envelope": envelope,
     }))
 }
 
