@@ -583,6 +583,16 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 
 /// A project of N one-chunk Lisp files, tier 1 done; no tier 2 runs: the test steps the chains itself.
 async fn project(b: &saman::Blocking, n: usize) -> (tempfile::TempDir, tempfile::TempDir, Project) {
+    // the tests step the chains themselves: the speed of the machine's disk must not hold them (`StoreSlow`)
+    project_judged(b, n, Some(urdr::pressure::Limits::never_moved())).await
+}
+
+/// [`project`] with the store's pressure judged by LIMITS (none: the real gauge, as a hub has it).
+async fn project_judged(
+    b: &saman::Blocking,
+    n: usize,
+    limits: Option<urdr::pressure::Limits>,
+) -> (tempfile::TempDir, tempfile::TempDir, Project) {
     let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let root = home.path().join("src/proj");
     eitri::fs::create_dir_all_async(root.join("core"))
@@ -612,12 +622,36 @@ async fn project(b: &saman::Blocking, n: usize) -> (tempfile::TempDir, tempfile:
         power_root: Path::new("/nonexistent").to_path_buf(),
         base: None,
         test_permits: None,
-        test_pressure: Some(urdr::pressure::Limits::never_moved()),
+        test_pressure: limits,
     })
     .await
     .unwrap();
     p.refresh_now().await.unwrap();
     (home, state, p)
+}
+
+/// B4: the real gauge. The chains of a project whose store has no test limits are stepped as with the limits off: the
+/// pass reads the pressure of the store and it is `normal`.
+#[test]
+fn a_pass_steps_the_chains_under_the_real_pressure_gauge() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_h, _s, p) = project_judged(b, 20, None).await;
+            let id = ident("main");
+            let main = Fake::embedder("main", &id);
+            let mut slots = vec![slot(&p, &id, &[&main]).await];
+            let mut reads = 0;
+            run_pass(&mut slots, p.store(), &[], t0(), &mut reads)
+                .await
+                .unwrap();
+            assert!(!main.embeds().is_empty(), "the pass embedded nothing");
+            assert_eq!(
+                p.store().pressure().pressure,
+                urdr::pressure::Pressure::Normal
+            );
+        })
+    })
+    .unwrap()
 }
 
 async fn slot(p: &Project, id: &Identity, sources: &[&Arc<Fake>]) -> Slot {

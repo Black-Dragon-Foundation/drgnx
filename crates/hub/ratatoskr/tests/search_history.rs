@@ -953,6 +953,20 @@ async fn project(
     power: &Path,
     permits: &Arc<Semaphore>,
 ) -> Project {
+    // these tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
+    let never = Some(urdr::pressure::Limits::never_moved());
+    project_judged(b, home, state, (sources, power, permits), never).await
+}
+
+/// [`project`] with the store's pressure judged by LIMITS (none: the real gauge, as a hub has it).
+async fn project_judged(
+    b: &saman::Blocking,
+    home: &Path,
+    state: &Path,
+    wiring: (Vec<Arc<dyn Source>>, &Path, &Arc<Semaphore>),
+    limits: Option<urdr::pressure::Limits>,
+) -> Project {
+    let (sources, power, permits) = wiring;
     let root = home.join("src/p");
     eitri::fs::create_dir_all_async(root.join("core"))
         .await
@@ -981,8 +995,7 @@ async fn project(
         power_root: power.to_path_buf(),
         base: None,
         test_permits: Some(permits.clone()),
-        // these tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
-        test_pressure: Some(urdr::pressure::Limits::never_moved()),
+        test_pressure: limits,
     })
     .await
     .unwrap();
@@ -1047,6 +1060,34 @@ fn history_backfill_waits_with_the_file_index() {
                 st.waiting.as_deref(),
                 Some(file_index.as_str()),
                 "the same reason"
+            );
+        })
+    })
+    .unwrap()
+}
+
+/// B4: the real gauge. With no test limits on the store, the history backfill of a quiet machine counts its commits and
+/// the store reads `normal`.
+#[test]
+fn history_backfill_reads_its_commits_under_the_real_pressure_gauge() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let permits = Arc::new(Semaphore::new(100));
+            let p = project_judged(
+                b,
+                home.path(),
+                state.path(),
+                (Vec::new(), Path::new("/nonexistent"), &permits),
+                None,
+            )
+            .await;
+            p.history_sync().await.unwrap();
+            let st = p.history_status().await.unwrap();
+            assert_eq!(st.commits, 3);
+            assert_eq!(
+                p.store().pressure().pressure,
+                urdr::pressure::Pressure::Normal
             );
         })
     })

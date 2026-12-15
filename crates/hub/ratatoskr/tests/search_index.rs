@@ -596,6 +596,27 @@ async fn status_until(p: &Project, what: &str, f: impl Fn(&Status) -> bool) -> S
     got.unwrap().clone()
 }
 
+/// B4: the real gauge. The first pass of a project whose store has no test limits writes its files, and the store reads
+/// `normal` after it.
+#[test]
+fn tier1_reads_a_normal_store_under_the_real_pressure_gauge() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let f = fixture(b, &lisp_files(3));
+            let mut spec = project_spec(b, &f, vec![], Path::new("/nonexistent"));
+            spec.test_pressure = None;
+            let p = Project::open(spec).await.unwrap();
+            let r = p.refresh_now().await.unwrap();
+            assert_eq!(r.files_changed, 3);
+            assert_eq!(
+                p.store().pressure().pressure,
+                urdr::pressure::Pressure::Normal
+            );
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern D.
 #[test]
 fn tier1_without_embedder() {

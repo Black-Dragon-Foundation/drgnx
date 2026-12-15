@@ -220,6 +220,20 @@ async fn fixture(
     power_root: &Path,
     permits: usize,
 ) -> Fx {
+    // the tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
+    let never = Some(urdr::pressure::Limits::never_moved());
+    fixture_judged(b, sources, (power_root, permits), never).await
+}
+
+/// [`fixture`] with the store's pressure judged by LIMITS (none: the real gauge, as a hub has it); POWER is the power
+/// root and the permits.
+async fn fixture_judged(
+    b: &saman::Blocking,
+    sources: Vec<Arc<dyn Source>>,
+    power: (&Path, usize),
+    limits: Option<urdr::pressure::Limits>,
+) -> Fx {
+    let (power_root, permits) = power;
     let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let root = home.path().join("src/p");
     eitri::fs::create_dir_all_async(root.join("core"))
@@ -236,7 +250,13 @@ async fn fixture(
     }
     git(b, &root, &["add", "-A"]);
     git(b, &root, &["commit", "-q", "-m", "three files"]);
-    let p = open_at(b, home.path(), state.path(), power_root, permits).await;
+    let p = open_at(
+        b,
+        (home.path(), state.path()),
+        (power_root, permits),
+        limits,
+    )
+    .await;
     p.refresh_now().await.unwrap();
     p.add_sources(sources);
     Fx {
@@ -250,11 +270,11 @@ async fn fixture(
 /// The project of HOME/src/p with its state in STATE.
 async fn open_at(
     b: &saman::Blocking,
-    home: &Path,
-    state: &Path,
-    power_root: &Path,
-    permits: usize,
+    dirs: (&Path, &Path),
+    power: (&Path, usize),
+    limits: Option<urdr::pressure::Limits>,
 ) -> Project {
+    let ((home, state), (power_root, permits)) = (dirs, power);
     Project::open(ProjectSpec {
         door: norn::project::Door::in_dir(b, state),
         root: home.join("src/p"),
@@ -268,7 +288,7 @@ async fn open_at(
         power_root: power_root.to_path_buf(),
         base: None,
         test_permits: Some(Arc::new(tokio::sync::Semaphore::new(permits))),
-        test_pressure: Some(urdr::pressure::Limits::never_moved()),
+        test_pressure: limits,
     })
     .await
     .unwrap()
@@ -292,7 +312,9 @@ async fn reopen(
     } = fx;
     drop(p);
     between(&root);
-    let p = open_at(b, home.path(), state.path(), power_root, permits).await;
+    // the tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
+    let never = Some(urdr::pressure::Limits::never_moved());
+    let p = open_at(b, (home.path(), state.path()), (power_root, permits), never).await;
     p.add_sources(sources);
     Fx {
         _home: home,
@@ -374,6 +396,32 @@ async fn status_until(p: &Project, what: &str, f: impl Fn(&Status) -> bool) -> S
 }
 
 // ---- Task 34: the dirty set embedded at query time ----
+
+/// B4: the real gauge. The fresh step of a query embeds an edit while the store's pressure is the real gauge's, and the
+/// store reads `normal`.
+#[test]
+fn the_fresh_step_embeds_an_edit_under_the_real_pressure_gauge() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+            let fx = fixture_judged(b, vec![m.clone()], (Path::new("/nonexistent"), 0), None).await;
+            append(b, &fx.root, "core/alpha.el", SUITCASE);
+            fx.p.fresh_for_query().await.unwrap();
+            let cache = fx.p.cache(&ident()).await.unwrap();
+            let done =
+                fx.p.embed_dirty(&cache, Duration::from_millis(150))
+                    .await
+                    .unwrap();
+            assert_eq!(done.left, 0, "{done:?}");
+            assert!(done.embedded > 0, "{done:?}");
+            assert_eq!(
+                fx.p.store().pressure().pressure,
+                urdr::pressure::Pressure::Normal
+            );
+        })
+    })
+    .unwrap()
+}
 
 /// Task 34. An edit, then a question at once: the query's fresh step embeds the edited file's new keys (tier 2 never
 /// runs here), and the question finds the new function by its vector.

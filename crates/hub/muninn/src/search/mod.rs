@@ -773,4 +773,109 @@ mod tests {
             assert_eq!(stored_consent(&db).await, Some(consent));
         })
     }
+
+    /// B4 (Hrafn repair, F3). The engine's device listing fails once, as a passing fault does (a driver that was busy),
+    /// and answers the next time. The settings, the power and the install row are the same, and the next question must
+    /// look again: it lists the devices a second time. A wait kept until an unrelated input changes lists them once.
+    #[test]
+    fn a_resolve_that_waited_on_a_passing_fault_lists_the_devices_again_for_the_next_question() {
+        use std::os::unix::fs::PermissionsExt;
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let env = Env::new(&[(stig::HOME_VAR, dir.path().to_str().unwrap())], 1);
+            let models = models_root(&env);
+            let cache = models.parent().unwrap().to_path_buf();
+            let gguf = hrafn_embed::default_gguf();
+            let asset = hrafn_embed::engine_for(std::env::consts::OS, std::env::consts::ARCH)
+                .expect("an engine for this machine");
+            let calls = dir.path().join("list-devices-calls");
+            let exe = engine_install::exe_path(asset, &engine_install::dir_for(&cache, asset));
+            let (file, script, log) = (
+                engine_install::gguf_path(&models, gguf),
+                exe.clone(),
+                calls.clone(),
+            );
+            crate::clock::blocking(move |b| {
+                eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+                eitri::create_exclusive(b, &file, 0o666)
+                    .map_err(std::io::Error::from)
+                    .unwrap()
+                    .set_len(gguf.bytes)
+                    .unwrap();
+                eitri::fs::create_dir_all(b, script.parent().unwrap()).unwrap();
+                // `--list-devices` answers from its second call on: the first one is the passing fault
+                let body = format!(
+                    "#!/bin/sh\n[ \"$1\" = --list-devices ] || exit 1\necho x >> '{log}'\n\
+                     [ \"$(wc -l < '{log}')\" -ge 2 ] && echo '  Vulkan0: Intel UHD (8192 MiB, 8000 MiB free)'\nexit 0\n",
+                    log = log.display()
+                );
+                eitri::fs::write(b, &script, body).unwrap();
+                eitri::fs::set_permissions(b, &script, std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+            })
+            .await
+            .unwrap();
+            let (store, db) = kept::open_test(dir.path()).await;
+            let owners = saman::tree::Tree::new("test-search", saman::tree::Mode::InOrder);
+            let search = Arc::new(Search::new(
+                &env,
+                db,
+                Arc::new(hrafn::chunk::Parsers::text_only()),
+                owners,
+            ));
+            search.start();
+            // an Intel GPU: the portable engine lists it; no other GPU of this machine is read
+            let gpu = engine_pick::HostGpu {
+                vendor: engine_pick::Vendor::Intel,
+                name: "Intel UHD".into(),
+                vram_mib: None,
+                integrated: true,
+                gfx: None,
+            };
+            let machine = engine_pick::Machine {
+                os: std::env::consts::OS.into(),
+                arch: std::env::consts::ARCH.into(),
+                gpus: vec![gpu],
+                ..engine_pick::Machine::default()
+            };
+            assert!(search.machine.set(machine).is_ok());
+            let installs = search.installs();
+            installs
+                .apply(gguf.id, install::Event::Start(install::By::Download))
+                .await
+                .unwrap();
+            installs
+                .apply(
+                    gguf.id,
+                    install::Event::Done {
+                        sha: "ab".into(),
+                        assets: vec![asset.id()],
+                    },
+                )
+                .await
+                .unwrap();
+            let settings = engine_setup::EngineSettings::default();
+            let first = search.engine(true, &settings, false).await;
+            assert!(first.is_err(), "the failed listing leaves the plan waiting");
+            // what the second question gets does not matter here (the stand-in is no engine): that it listed again does
+            let second = stund::real::timeout(
+                std::time::Duration::from_secs(10),
+                search.engine(true, &settings, false),
+            )
+            .await;
+            drop(second);
+            let read = calls.clone();
+            let listed = crate::clock::blocking(move |b| {
+                eitri::fs::read_to_string(b, &read).map_or(0, |t| t.lines().count())
+            })
+            .await
+            .unwrap();
+            search.stop().await;
+            kept::end_test(store).await;
+            assert_eq!(
+                listed, 2,
+                "the second question listed the devices again, after a passing fault"
+            );
+        })
+    }
 }

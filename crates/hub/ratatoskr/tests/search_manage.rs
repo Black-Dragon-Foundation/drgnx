@@ -187,6 +187,22 @@ async fn open(
     power: &Path,
     permits: &Arc<Semaphore>,
 ) -> Project {
+    // these tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
+    let never = Some(urdr::pressure::Limits::never_moved());
+    open_judged(b, home, state, root, (sources, power, permits), never).await
+}
+
+/// [`open`] with the store's pressure judged by LIMITS (none: the real gauge, as a hub has it); WIRING is the sources,
+/// the power root and the permits.
+async fn open_judged(
+    b: &saman::Blocking,
+    home: &Path,
+    state: &Path,
+    root: &Path,
+    wiring: (Vec<Arc<dyn Source>>, &Path, &Arc<Semaphore>),
+    limits: Option<urdr::pressure::Limits>,
+) -> Project {
+    let (sources, power, permits) = wiring;
     let p = Project::open(ProjectSpec {
         door: norn::project::Door::in_dir(b, state),
         root: root.to_path_buf(),
@@ -200,8 +216,7 @@ async fn open(
         power_root: power.to_path_buf(),
         base: None,
         test_permits: Some(permits.clone()),
-        // these tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
-        test_pressure: Some(urdr::pressure::Limits::never_moved()),
+        test_pressure: limits,
     })
     .await
     .unwrap();
@@ -1454,6 +1469,126 @@ fn a_pause_publishes_one_change_and_a_resume_another() {
                 "{resumed:?} after {paused:?}"
             );
             assert_eq!(resumed.instance_id, paused.instance_id);
+        })
+    })
+    .unwrap()
+}
+
+/// The longest a test of the real gauge waits for a state that must come; past it the row fails on its assertion.
+const SHORT: Duration = Duration::from_secs(10);
+
+/// Pattern C (B4: the real gauge). With no test limits on the store (the gauge of a hub), tier 2 of a quiet machine runs
+/// to its end: the store reads `normal` and nothing is held by it.
+#[test]
+fn tier_2_runs_to_its_end_under_the_real_pressure_gauge() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
+            let sources: Vec<Arc<dyn Source>> = vec![local.clone()];
+            let p = open_judged(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                (sources, &host, &permits),
+                None,
+            )
+            .await;
+            p.start_tier2();
+            let mut rx = p.status();
+            let done = stund::real::timeout(SHORT, rx.wait_for(|s| s.tier2 == Tier2::Idle)).await;
+            assert!(
+                done.is_ok(),
+                "tier 2 stays {:?} on a quiet machine",
+                p.status().borrow().tier2
+            );
+            assert!(!local.texts().is_empty());
+            assert_eq!(
+                p.store().pressure().pressure,
+                urdr::pressure::Pressure::Normal
+            );
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern C (B4: a real WAL past the limit, a paused index that must resume). One real write leaves the project's WAL
+/// file larger than the hard limit; the store's thread checkpoints it, so no frame is pending, and fast commits follow.
+/// Tier 2, started after that, must go on and end; it stays held by the store when the gauge reads the file's size.
+#[test]
+fn tier_2_resumes_when_a_checkpoint_left_the_wal_file_past_the_hard_limit() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
+            // past `WAL_SOFT` (4 MiB), so a checkpoint runs, and under the one write's size
+            let limits = urdr::pressure::Limits {
+                wal_warn: 6 << 20,
+                wal_hard: 8 << 20,
+                ..urdr::pressure::Limits::DEFAULT
+            };
+            let sources: Vec<Arc<dyn Source>> = vec![local.clone()];
+            let p = open_judged(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                (sources, &host, &permits),
+                Some(limits),
+            )
+            .await;
+            let chunks: Vec<hrafn::ChunkIn> = (0..12)
+                .map(|i| {
+                    let text = format!("{i:02}{}", "x".repeat(1 << 20));
+                    hrafn::ChunkIn {
+                        start: 0,
+                        end: text.len() as u32,
+                        line_start: 1,
+                        line_end: 1,
+                        symbol: None,
+                        key: hrafn::chunk_key(&text),
+                        embed: false,
+                        embed_text: text,
+                        symbols: String::new(),
+                        doc: String::new(),
+                        body: String::new(),
+                    }
+                })
+                .collect();
+            p.store()
+                .replace_chunks("big.txt", "b", chunks, Vec::new())
+                .await
+                .unwrap();
+            for i in 0..24 {
+                p.store().meta_set("k", &i.to_string()).await.unwrap();
+            }
+            p.start_tier2();
+            let mut rx = p.status();
+            let done = stund::real::timeout(SHORT, rx.wait_for(|s| s.tier2 == Tier2::Idle)).await;
+            assert!(
+                done.is_ok(),
+                "tier 2 stays {:?}: the store reads {:?} with no frame pending",
+                p.status().borrow().tier2,
+                p.store().pressure().pressure
+            );
+            assert!(!local.texts().is_empty());
         })
     })
     .unwrap()
