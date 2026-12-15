@@ -29,9 +29,35 @@ struct Events(
     std::sync::atomic::AtomicBool,
     /// How many input requests were dropped that way.
     std::sync::atomic::AtomicUsize,
+    /// Woken when the backed-up flag is cleared.
+    tokio::sync::Notify,
 );
 
+impl Events {
+    /// The editor takes events again: its queue has room, and `room` completes.
+    fn make_room(&self) {
+        self.2.store(false, Ordering::SeqCst);
+        self.4.notify_waiters();
+    }
+}
+
 impl Sink for Events {
+    fn room(
+        &self,
+        _conn: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            loop {
+                let woken = self.4.notified();
+                tokio::pin!(woken);
+                woken.as_mut().enable();
+                if !self.2.load(Ordering::SeqCst) {
+                    return;
+                }
+                woken.await;
+            }
+        })
+    }
     fn broadcast(&self, _: &str, _: Value, _: Option<u64>) {}
     fn send(&self, conn: u64, event: &str, data: Value) -> bool {
         saman::lock(&self.0).push((conn, event.into(), data));
@@ -1248,7 +1274,7 @@ fn a_status_and_an_input_request_a_backed_up_editor_did_not_take_are_sent_again(
             });
             assert!(w.events.of("notebook-input-request").is_empty());
             // the editor takes events again: the latest status and the question come
-            w.events.2.store(false, Ordering::SeqCst);
+            w.events.make_room();
             let ask = skuld::wait_until("the question", 30, || {
                 w.events.of("notebook-input-request").into_iter().next()
             });
