@@ -54,7 +54,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `ai.providers` | no | where requests, and your keys, go |
 | `ai.roles` | no | which provider answers a role |
 | `ai.writing-style` | yes | picks one of the styles that exist; it adds no text ([writing style](writing-style.md)) |
-| `agents.matrix` | no | the grants matrix: what an agent may do unasked. Its rows include the job and runner controls: `job.move`, `job.force` and `job.send-mode` (allowed for a manager and a worker by default, asked under the cautious preset), `job.urgent` (the manager's), and `runner.switch` and `runner.bench` (never for an agent by default). A `never` cell blocks one for a role, a named agent or a project; an `allow` cell opens it |
+| `agents.matrix` | no | the grants matrix: what an agent may do unasked. Its rows include the job and runner controls: `job.move`, `job.force` and `job.send-mode` (allowed for a manager and a worker by default, asked under the cautious preset), `job.urgent` (the manager's), and `runner.switch` and `runner.bench` (never for an agent by default). A `never` cell blocks one for a role, a named agent or a project; an `allow` cell for a role opens it (a named agent's cell only tightens) |
 | `agents.away-after`, `agents.wait-refusals`, `agents.close-idle-after`, `agents.checkpoint-cap`, `agents.silent-after` | yes | pacing of the project's own agents |
 | `agents.after-exit` | no | a spend guard: relaunch starts agents unasked |
 | `agents.relaunch-limit` | no | a spend guard: a repository may not raise it |

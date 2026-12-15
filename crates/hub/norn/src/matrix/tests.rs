@@ -327,9 +327,10 @@ fn the_job_and_runner_controls_per_preset() {
     ] {
         assert_eq!(Action::from_id(id), Some(a));
     }
-    // a layer of the user's allows `runner.switch` for one named agent, over the preset's Never
+    // a layer of the user's allows `runner.switch` for the worker role, over the preset's Never (an agent's own column
+    // only tightens, never widens, so the allow is the role's)
     let mut layer = Matrix::default();
-    layer.set(RunnerSwitch, agent_column("w1"), cell(Allow));
+    layer.set(RunnerSwitch, Column::Role(Role::Worker), cell(Allow));
     let base = preset(Balanced);
     let w1 = Who {
         role: Some(Role::Worker),
@@ -342,7 +343,7 @@ fn the_job_and_runner_controls_per_preset() {
     );
     assert_eq!(
         decide(
-            &eff(&[&base, &layer], &who(Role::Worker)),
+            &eff(&[&base, &layer], &who(Role::Manager)),
             RunnerSwitch,
             None
         ),

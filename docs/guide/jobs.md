@@ -153,7 +153,7 @@ ratatoskr runner switch --max-job-mib 12288               # the most memory one 
 ratatoskr runner switch --jobs on|off                     # off: this machine takes no job at all; on is the default
 ```
 
-Your own connection changes them. An agent's session is judged by the permissions matrix row `runner.switch`, which is never for every agent by default (the `agents.matrix` setting can allow it for a role, a named agent or a project); `runner bench` and `runner unbench` use the row `runner.bench` in the same way, and the hub logs a WARN line that names who did it. The laptop keeps its 2 GiB for you in
+Your own connection changes them. An agent's session is judged by the permissions matrix row `runner.switch`, which is never for every agent by default (the `agents.matrix` setting can allow it for a role); `runner bench` and `runner unbench` use the row `runner.bench` in the same way, and the hub logs a WARN line that names who did it. The laptop keeps its 2 GiB for you in
 laptop-only mode, and every try reads the current switches, so a change reaches jobs already waiting.
 
 With `--jobs off` every job goes to a runner, and no build or copy of an artifact is made here. That includes a light
@@ -287,7 +287,7 @@ record (`jobs why J`) and one WARN line of the hub say `user`, or `agent NAME (s
 Your own connection always may. An agent's session is judged by the permissions matrix: the rows `job.move`,
 `job.force` and `job.send-mode` are allowed for a manager and a worker under the Balanced and Autonomous presets, asked
 under Cautious (the usual matrix card) and never for a chat. The `agents.matrix` setting blocks one for a role, a named
-agent or a project ([Settings](settings.md)).
+agent or a project, and an allow cell for a role opens a row that is never ([Settings](settings.md)).
 
 ## Other commands
 

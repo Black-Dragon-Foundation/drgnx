@@ -1853,7 +1853,7 @@ fn an_agent_may_use_the_job_controls_until_a_layer_says_never() {
 }
 
 /// [D] pure (item 5): `job.urgent` is the manager's in Balanced and Autonomous, as `urgent` was; `runner.switch` and
-/// `runner.bench` are Never for every agent until the user's layer allows them, for a named agent
+/// `runner.bench` are Never for every agent until the user's layer allows them, for a role
 #[test]
 fn urgent_and_the_runner_controls_follow_the_matrix() {
     saman::block_on_current(async move {
@@ -1873,14 +1873,19 @@ fn urgent_and_the_runner_controls_follow_the_matrix() {
             assert!(matches!(v, Gate::Never(_)), "{a:?}: {v:?}");
         }
         g.apply_setting(&json!({"preset": "balanced", "cells": [
-            {"action": "runner.switch", "column": {"agent": "w1"}, "verdict": "allow"}]}))
+            {"action": "runner.switch", "column": {"role": "worker"}, "verdict": "allow"}]}))
             .unwrap();
         assert_eq!(
             job_gate(&db, &g, Role::Worker, "w1", Action::RunnerSwitch).await,
             Gate::Allow
         );
+        // the other roles and the other rows stay Never
         assert!(matches!(
-            job_gate(&db, &g, Role::Worker, "w2", Action::RunnerSwitch).await,
+            job_gate(&db, &g, Role::Manager, "m1", Action::RunnerSwitch).await,
+            Gate::Never(_)
+        ));
+        assert!(matches!(
+            job_gate(&db, &g, Role::Worker, "w1", Action::RunnerBench).await,
             Gate::Never(_)
         ));
     })

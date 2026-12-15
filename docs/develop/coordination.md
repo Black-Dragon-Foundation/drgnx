@@ -1150,11 +1150,11 @@ limit (`amount` in a `Unit`).
   own connection never reaches the gate, an agent's session does, through `ratatoskr::runners::controls::gate_control`):
   `job.move` (`jobs move`), `job.force` (`jobs start --force`) and `job.send-mode` (`jobs project send`) are Allow for
   managers and workers under Balanced and Autonomous, Ask under Cautious, Never for chat; `job.urgent` (the `urgent`
-  priority of a check or a job, and `exec/bump`) is Allow for the manager under Balanced and Autonomous, Never for every
+  priority of a check, by the request or a stage word; `exec/bump` stays the user's connection's) is Allow for the manager under Balanced and Autonomous, Never for every
   other column and for every column under Cautious, which is what the fixed check of decision D4 said; `runner.switch`
   (this machine's switches) and `runner.bench` (`runner bench` and `unbench`) are Never in every column of every preset,
-  as the fixed "user only" checks were. The user changes any of them with the `agents.matrix` setting (a cell for a role, a
-  named agent or a project). The job's record (`Placement::moved_by`, `forced_by`) and one WARN line of the hub name who
+  as the fixed "user only" checks were. The user changes any of them with the `agents.matrix` setting (a role's cell allows or
+  blocks one; a named agent's or a provider's cell only tightens, as for every row). The job's record (`Placement::moved_by`, `forced_by`) and one WARN line of the hub name who
   did it: `user`, or `agent NAME (session SID)`.
 - **Combination:** `effective(layers, who)` applies the layers in order (preset, user overrides, project, plan; a
   later layer replaces a cell), then takes the most restrictive of the columns that match the session: `Never >
