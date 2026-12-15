@@ -530,12 +530,11 @@ impl LocalRunner {
         let report = DiskReport {
             free: df.avail,
             total: df.total,
-            ours: items.iter().map(|i| i.bytes).sum(),
+            ours: forseti::disk::freed::ours(&items),
             quota: None,
             btrfs_unallocated: None,
             classes: forseti::disk::classes(&items, now, pins, &DiskRules::standard()),
-            changed: items,
-            gone: reg.take_gone(),
+            items,
             fs: sleipnir::sync::fs::machine_readings(b, std::slice::from_ref(&self.root)),
             ephemeral: false,
             hosted: false,
@@ -1010,10 +1009,9 @@ mod tests {
             disk.disk_free_gb = 10;
             assert_eq!(
                 admit_on(&job(), Priority::P3, &unknown(), &disk, &limits),
-                Err(WaitReason::DiskLow {
-                    step: 0,
-                    freeing: 0,
-                    quota_holder: None,
+                Err(WaitReason::DiskFloorStop {
+                    free_mib: 10 * 1024,
+                    stop_mib: 20 * 1024,
                 })
             );
         })
@@ -1398,6 +1396,9 @@ mod tests {
                     created: used,
                     name: None,
                     budget_bytes: None,
+                    shared: 0,
+                    family: None,
+                    sizing: Default::default(),
                     trust: forseti::JobTrust::Private,
                 };
                 reg.add(b, item, &Path::new("slots-target").join(rel))

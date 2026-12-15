@@ -440,17 +440,23 @@ impl Queue {
         forseti::reservation(&needs, eff, &m, &ends).filter(|r| r.at > now)
     }
 
-    /// Why a runner with ROOM (its last `room`, none until it has told one) may not be offered JOB, which needs at least MIN_MIB,
-    /// if it may not. What the runner said JOB needs there counts when it is more.
+    /// Why a runner with ROOM (its last `room`, none until it has told one) may not be offered JOB, which needs at least MIN_MIB
+    /// of memory and DISK_NEED_MIB of disk, if it may not. What the runner said JOB needs there counts when it is more.
     pub(super) fn room_refusal(
         room: Option<&forseti::resv::RoomView>,
         job: &str,
         min_mib: u64,
+        disk_need_mib: u64,
     ) -> Option<WaitReason> {
         // no room told yet (a runner says it at its first read, in its hello): the runner, the one admitter, decides
         let room = room?;
         if room.stopped {
             return Some(WaitReason::LadderStop);
+        }
+        // its disk, as the runner measured it, does not cover the job: no pass that runs there is a reason to wait, only
+        // the free space is
+        if let Some(why) = room.disk_hold(job, disk_need_mib) {
+            return Some(why);
         }
         (!room.offerable_job(job, min_mib)).then(|| WaitReason::NoRoom {
             need_mib: room
@@ -599,19 +605,18 @@ impl Queue {
                 off.push(refusal(name, why.clone(), Class::Transient, None));
                 continue;
             }
-            // its disk guard was freeing space when it refused this job: offered nothing before that pass ends
-            if let Some(why) = r.disk_held.get(&job.id.0) {
-                off.push(refusal(name, why.clone(), Class::Transient, None));
-                continue;
-            }
             // the runner's last room does not cover the job (or it admits nothing): offered nothing before a newer room
             // does. The runner is the one admitter; this is its word, never the hub's count. A call without AT (the head's
             // reservation, a move's check) still counts the runner: the head waits there, and its reservation keeps the room
             // from the jobs behind it. The health canary is no job of its work: never held off for it.
             if at.is_some()
                 && !is_canary(&job.id.0)
-                && let Some(why) =
-                    Self::room_refusal(r.room.as_ref(), &job.id.0, job.spec.mem_mib.min)
+                && let Some(why) = Self::room_refusal(
+                    r.room.as_ref(),
+                    &job.id.0,
+                    job.spec.mem_mib.min,
+                    u64::from(job.spec.disk_gib) * 1024,
+                )
             {
                 off.push(refusal(name, why, Class::Transient, None));
                 continue;

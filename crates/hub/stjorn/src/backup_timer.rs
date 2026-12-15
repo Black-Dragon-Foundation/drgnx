@@ -3,7 +3,7 @@
 //! each project's `history.db` beside it (`history::backup`, replaced, never rotated; [`record_history`]).
 //!
 //! [`due`] is pure (the clock is its arguments), so the catch-up is tested without waiting for a night.  The hub's
-//! schema tick asks it every 2 s.  What the last copy was stays in a process-wide record that `status.store` shows
+//! schema watcher asks it at each look, then waits once for [`wait_secs`] (no tick).  What the last copy was stays in a process-wide record that `status.store` shows
 //! (`last_backup`, `backup_ok`) and the doctor judges; at start it is read from the newest `work-*.db` in the backup
 //! folder, so a restart does not make a second copy the same day.
 //!
@@ -37,6 +37,49 @@ pub fn due(now: Local, last_ok: Option<Local>, since_attempt: Option<u64>, up_se
         && now.minute >= AT_MINUTE
         && last_ok.is_none_or(|l| l.day != now.day)
         && since_attempt.is_none_or(|s| s >= RETRY_AFTER)
+}
+
+/// The seconds to wait before [`due`] can be true that it is not now, given the same facts and SECS_INTO_MINUTE (the
+/// seconds past the local minute): the hub waits this long once, then asks [`due`] again (at least one second). It
+/// never waits less than [`due`] needs: the settle time, the retry gap, or the next 03:00 when today's copy is made.
+pub fn wait_secs(
+    now: Local,
+    secs_into_minute: u64,
+    last_ok: Option<Local>,
+    since_attempt: Option<u64>,
+    up_secs: u64,
+) -> u64 {
+    let settle = SETTLE.saturating_sub(up_secs);
+    let retry = since_attempt.map_or(0, |s| RETRY_AFTER.saturating_sub(s));
+    let ok_today = last_ok.is_some_and(|l| l.day == now.day);
+    let to_three = |minute: u32| -> u64 {
+        let at = u64::from(AT_MINUTE);
+        let minute = u64::from(minute);
+        let minutes = if minute < at {
+            at - minute
+        } else {
+            24 * 60 - minute + at
+        };
+        (minutes * 60).saturating_sub(secs_into_minute)
+    };
+    let secs = if now.minute >= AT_MINUTE && !ok_today {
+        settle.max(retry)
+    } else {
+        to_three(now.minute).max(settle)
+    };
+    secs.max(1)
+}
+
+/// [`wait_secs`] for the clock and the record as they are at NOW (unix seconds).
+pub fn next_wait_secs(now: u64) -> u64 {
+    let l = last();
+    wait_secs(
+        local(now),
+        now % 60,
+        l.ok_at.map(local),
+        l.attempt.map(|(at, _)| now.saturating_sub(at)),
+        up_secs(),
+    )
 }
 
 /// SECS (unix) in the machine's local time.
@@ -306,6 +349,38 @@ mod tests {
             assert_eq!(newest_copy(b, dir.path()), Some(3_000));
         })
         .unwrap();
+    }
+
+    #[test]
+    fn the_wait_never_ends_before_the_copy_can_be_due() {
+        // 01:00 and 30 s into the minute, settled, nothing copied: the next 03:00 is 1 h 59 min 30 s away
+        assert_eq!(
+            wait_secs(at(5, 1, 0), 30, None, None, SETTLE),
+            2 * 3600 - 30
+        );
+        // past 03:00 with no copy today, a hub that has run 100 s: the rest of the settle time
+        assert_eq!(wait_secs(at(5, 4, 0), 0, None, None, 100), SETTLE - 100);
+        // a try failed 600 s ago: the rest of the retry gap
+        assert_eq!(
+            wait_secs(at(5, 4, 0), 0, None, Some(600), SETTLE),
+            RETRY_AFTER - 600
+        );
+        // today's copy is made: the next 03:00 (23 h from 04:00)
+        assert_eq!(
+            wait_secs(at(5, 4, 0), 0, Some(at(5, 3, 0)), None, SETTLE),
+            23 * 3600
+        );
+        // due now: still a wait of one second at least, never zero
+        assert_eq!(wait_secs(at(5, 4, 0), 0, None, None, SETTLE), 1);
+    }
+
+    #[test]
+    fn after_the_wait_the_copy_is_due() {
+        // what the wait says, [`due`] accepts at the end of it
+        let secs = wait_secs(at(5, 1, 0), 0, None, None, SETTLE);
+        assert_eq!(secs, 2 * 3600);
+        assert!(due(at(5, 3, 0), None, None, SETTLE + secs));
+        assert!(!due(at(5, 2, 59), None, None, SETTLE + secs));
     }
 
     #[test]

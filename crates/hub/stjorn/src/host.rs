@@ -191,6 +191,9 @@ pub struct Sealed {
 
 /// The agent sessions the hub holds (`agents::Hub`).
 pub trait Agents: Send + Sync {
+    /// Wakes when any session changed (a turn began or ended, a status moved, a process came or went): the event that
+    /// replaces a look at the sessions on an interval.
+    fn changes(&self) -> tokio::sync::watch::Receiver<u64>;
     fn find(&self, id: &str) -> Result<Arc<dyn AgentSession>, Error>;
     fn get(&self, id: &str) -> Result<Transcript, Error>;
     fn snapshots(&self) -> Vec<Snapshot>;

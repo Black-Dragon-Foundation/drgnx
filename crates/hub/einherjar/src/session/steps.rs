@@ -8,6 +8,9 @@ use super::*;
 pub struct StepFlow {
     pub sent: AtomicU64,
     pub written: tokio::sync::watch::Sender<u64>,
+    /// The hub's word that a session moved: a written row ends `steps_pending`, which restart-when-idle waits on, so
+    /// it is told (none: a test with no hub).
+    pub hub: Option<Arc<crate::host::HubCell>>,
     /// The session's tool call running and its steps claimed, for the hold over its tree's watcher events.
     pub(super) flight: Arc<crate::history::Flight>,
 }
@@ -17,6 +20,7 @@ impl Default for StepFlow {
         StepFlow {
             sent: AtomicU64::new(0),
             written: tokio::sync::watch::channel(0).0,
+            hub: None,
             flight: Arc::default(),
         }
     }
@@ -227,6 +231,9 @@ pub async fn write_steps(
                 }
             };
             ctx.flow.written.send_modify(|w| *w += 1);
+            if let Some(hub) = &ctx.flow.hub {
+                hub.moved();
+            }
             let (snapshot, head, history_op) = anchor(
                 &sink,
                 &ctx,

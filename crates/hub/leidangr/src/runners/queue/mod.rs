@@ -704,10 +704,6 @@ struct Remote {
     /// offered to it again until the count of its probes can change, which is an attempt that finished there or a new
     /// link ([`Queue::probe_may_end`]). Event-driven: no timer clears it.
     probe_held: BTreeMap<String, WaitReason>,
-    /// The jobs it refused because its disk guard's pass was freeing space ([`WaitReason::DiskLow`]), each with its
-    /// reason: none is offered to it again until that pass ends, which the runner says with its `disk` frame (or a new
-    /// link, or an attempt that finished there). Event-driven: no timer retries it.
-    disk_held: BTreeMap<String, WaitReason>,
     /// The jobs it refused for a pressure over its limit ([`WaitReason::Pressure`]), each with its reason: none is
     /// offered to it again until a job ends there, its link is new ([`Queue::mem_may_end`]), or a `ready` reads the
     /// pressure under its limit ([`Queue::pressure_may_end`]). A refusal for room is not here: the room says it
@@ -1316,30 +1312,23 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::DrainWaits => "the machine is draining".into(),
         WaitReason::DesktopUnreachable { .. } => "its runner can't be reached".into(),
         WaitReason::SpillIn { minutes } => format!("may go to a runner in {minutes} min"),
-        WaitReason::DiskLow {
-            step,
-            freeing,
-            quota_holder,
-        } => {
-            let mut text = if *step == 0 {
-                "the disk is below its floor".to_string()
-            } else {
-                format!(
-                    "the disk is below its floor: step {step} of the disk pass is freeing {:.1} GB",
-                    *freeing as f64 / 1e9
-                )
-            };
-            // the quota can't be met by what may go: the pass removes nothing for it, and this holds the rest
-            if let Some(h) = quota_holder {
-                text.push_str(&format!(
-                    "; the owner's quota is not met and nothing was removed for it: {} ({:.1} GB) stays: {}",
-                    h.id,
-                    h.bytes as f64 / 1e9,
-                    h.by.words()
-                ));
-            }
-            text
-        }
+        WaitReason::DiskFloorStop { free_mib, stop_mib } => format!(
+            "the disk has {:.1} GB free, at its floor of {:.1} GB: nothing starts until space is free",
+            *free_mib as f64 / 1024.0,
+            *stop_mib as f64 / 1024.0
+        ),
+        WaitReason::DiskNeed {
+            free_mib,
+            need_mib,
+            reserved_mib,
+            stop_mib,
+        } => format!(
+            "needs {:.1} GB of disk; {:.1} GB is free, {:.1} GB of it reserved by jobs admitted before it, and the floor is {:.1} GB",
+            *need_mib as f64 / 1024.0,
+            *free_mib as f64 / 1024.0,
+            *reserved_mib as f64 / 1024.0,
+            *stop_mib as f64 / 1024.0
+        ),
         WaitReason::OnBattery => "this machine is on battery".into(),
         WaitReason::Pressure { what, value, limit } => {
             format!("{what} pressure is {value:.0} % (the limit is {limit:.0} %)")
@@ -2158,7 +2147,6 @@ impl Queue {
                 probe_held: BTreeMap::new(),
                 pressure_held: BTreeMap::new(),
                 room: None,
-                disk_held: BTreeMap::new(),
                 never_held: BTreeMap::new(),
                 hello_link: 0,
             },

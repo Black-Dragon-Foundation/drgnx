@@ -374,29 +374,47 @@ impl DiskRegister {
         self.machines.get(machine)
     }
 
-    /// MACHINE's report F at NOW: its changed items replace theirs, its gone ones leave, and both reach `disk_items`
-    /// ([`ItemRow`] each).
+    /// The ids MACHINE had in its last report that report F no longer lists: what its own guard removed since.
+    pub fn vanished(&self, machine: &str, f: &DiskReport) -> Vec<String> {
+        self.machines.get(machine).map_or_else(Vec::new, |m| {
+            m.items
+                .keys()
+                .filter(|id| !f.items.iter().any(|i| &i.id == *id))
+                .cloned()
+                .collect()
+        })
+    }
+
+    /// MACHINE's report F at NOW: its items replace the machine's whole (a row the runner no longer lists is gone: the
+    /// register keeps no delta, so no row can outlive the runner's own list), and the set reaches `disk_items` ([`ItemRow`] each).
     pub fn report(&mut self, machine: &str, f: &DiskReport, now: u64) {
         let m = self.machines.entry(machine.to_string()).or_default();
         // a report older than the last one kept came late: it never overwrites the newer view (round 0: no number)
         if f.round != 0 && m.report.as_ref().is_some_and(|last| f.round < last.round) {
             return;
         }
-        for i in &f.changed {
+        let old = std::mem::take(&mut m.items);
+        for i in &f.items {
             let mut i = i.clone();
             i.machine = machine.to_string();
             // the runner says it changed: it may be removable now. The same item sent again (its size apart: a tree
             // that can't be removed shrinks as far as it can) is no change, so it is not ordered again
-            if m.items.get(&i.id).is_none_or(|old| {
+            if old.get(&i.id).is_none_or(|old| {
                 old.kind != i.kind || old.last_used != i.last_used || old.owner != i.owner
             }) {
                 m.refused.remove(&i.id);
             }
             m.items.insert(i.id.clone(), i);
         }
-        for id in &f.gone {
-            m.items.remove(id);
-            m.refused.remove(id);
+        let kept: BTreeSet<&String> = m.items.keys().collect();
+        let dropped: Vec<String> = m
+            .refused
+            .keys()
+            .filter(|id| !kept.contains(id))
+            .cloned()
+            .collect();
+        for id in dropped {
+            m.refused.remove(&id);
         }
         m.report = Some(f.clone());
         m.at = now;
@@ -440,7 +458,7 @@ impl DiskRegister {
         }
         let m = self.machines.entry(machine.to_string()).or_default();
         let rows: Vec<ItemRow> = f
-            .changed
+            .items
             .iter()
             .map(|i| {
                 let state = state_of(
@@ -466,7 +484,7 @@ impl DiskRegister {
                 }
             })
             .collect();
-        let (machine, gone) = (machine.to_string(), f.gone.clone());
+        let machine = machine.to_string();
         if let Some(b) = history {
             let m2 = machine.clone();
             self.write(Box::new(move |c| {
@@ -496,6 +514,8 @@ impl DiskRegister {
             }));
         }
         self.write(Box::new(move |c| {
+            // the report is the whole set: the machine's rows are replaced, so none of an older report stays
+            c.execute("delete from disk_items where machine = ?1", (&machine,))?;
             for r in rows {
                 c.execute(
                     "insert or replace into disk_items(machine, id, kind, owner, bytes, last_used, state, pinned_by) \
@@ -510,12 +530,6 @@ impl DiskRegister {
                         r.state,
                         r.pinned_by,
                     ),
-                )?;
-            }
-            for id in gone {
-                c.execute(
-                    "delete from disk_items where machine = ?1 and id = ?2",
-                    (&machine, id),
                 )?;
             }
             Ok(())
@@ -715,7 +729,7 @@ impl DiskRegister {
             idle: true,
             now,
         };
-        let plan = forseti::disk::plan::plan(&pass, &entries, &pins, policy, &Default::default());
+        let plan = forseti::disk::plan::plan(&pass, &entries, &pins, policy);
         let mut done = Vec::new();
         for e in plan {
             let Some((item, n)) = owned.iter().find(|(i, _)| i.id == e.id) else {
@@ -749,14 +763,6 @@ impl DiskRegister {
     /// The hub's own items ITEMS and its disk DF as the hub machine's report at NOW (round 0: the hub is the one
     /// writer of it, a report is never dropped as late).
     fn report_hub(&mut self, items: &[(DiskItem, usize)], df: Df, now: u64) {
-        let gone: Vec<String> = self
-            .machines
-            .get(HUB_MACHINE)
-            .into_iter()
-            .flat_map(|m| m.items.keys())
-            .filter(|id| !items.iter().any(|(i, _)| i.id == **id))
-            .cloned()
-            .collect();
         // a hub with nothing of its own to list is not a machine of the register
         if items.is_empty() && !self.machines.contains_key(HUB_MACHINE) {
             return;
@@ -765,8 +771,7 @@ impl DiskRegister {
             free: df.avail,
             total: df.total,
             ours: items.iter().map(|(i, _)| i.bytes).sum(),
-            changed: items.iter().map(|(i, _)| i.clone()).collect(),
-            gone,
+            items: items.iter().map(|(i, _)| i.clone()).collect(),
             ..Default::default()
         };
         self.report(HUB_MACHINE, &report, now);
@@ -874,20 +879,22 @@ mod tests {
             created: NOW - age,
             name: None,
             budget_bytes: None,
+            shared: 0,
+            family: None,
+            sizing: Default::default(),
             trust: JobTrust::Private,
         }
     }
 
-    fn report(free_gb: u64, changed: Vec<DiskItem>, gone: Vec<String>) -> DiskReport {
+    fn report(free_gb: u64, items: Vec<DiskItem>) -> DiskReport {
         DiskReport {
             free: free_gb * GB,
             total: 1000 * GB,
-            ours: changed.iter().map(|i| i.bytes).sum(),
+            ours: items.iter().map(|i| i.bytes).sum(),
             quota: None,
             btrfs_unallocated: None,
             classes: vec![],
-            changed,
-            gone,
+            items,
             fs: vec![],
             ephemeral: false,
             hosted: false,
@@ -902,11 +909,11 @@ mod tests {
         let mut reg = DiskRegister::new();
         let newer = DiskReport {
             round: 5,
-            ..report(500, vec![item("build:new", ItemKind::BuildDir, 0)], vec![])
+            ..report(500, vec![item("build:new", ItemKind::BuildDir, 0)])
         };
         let older = DiskReport {
             round: 4,
-            ..report(100, vec![item("build:old", ItemKind::BuildDir, 0)], vec![])
+            ..report(100, vec![item("build:old", ItemKind::BuildDir, 0)])
         };
         reg.report("r1", &newer, NOW);
         reg.report("r1", &older, NOW + 1);
@@ -917,7 +924,7 @@ mod tests {
         // the same round again is the runner's repeat: taken
         let again = DiskReport {
             round: 5,
-            ..report(450, vec![], vec![])
+            ..report(450, vec![])
         };
         reg.report("r1", &again, NOW + 2);
         assert_eq!(
@@ -942,7 +949,7 @@ mod tests {
         DiskReport {
             states: [(id.to_string(), state)].into(),
             profile: Some(forseti::Profile::Dedicated),
-            ..report(500, vec![item(id, kind, 20 * DAY)], vec![])
+            ..report(500, vec![item(id, kind, 20 * DAY)])
         }
     }
 
@@ -1075,7 +1082,7 @@ mod tests {
                 }),
                 ..FsReading::default()
             }],
-            ..report(500, vec![], vec![])
+            ..report(500, vec![])
         }
     }
 
@@ -1114,7 +1121,7 @@ mod tests {
             let build = item("build:x", ItemKind::BuildDir, 3600);
             let mut second = item("pool/p/q/r/s/t/o2", ItemKind::Output, 7200);
             second.bytes = 1024 << 20;
-            reg.report("desk", &report(500, vec![out, build, second], vec![]), NOW);
+            reg.report("desk", &report(500, vec![out, build, second]), NOW);
             let view = reg.view(Some("desk"), NOW).remove(0);
             assert_eq!(
                 pool_lines(&view, NOW),
@@ -1134,7 +1141,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let (mut reg, _c) = on_db(b, d.path());
             let old = item("build:old", ItemKind::BuildDir, 3 * DAY);
-            reg.report("desk", &report(500, vec![old], vec![]), NOW);
+            reg.report("desk", &report(500, vec![old]), NOW);
             assert!(reg.open_orders().is_empty());
             let (n, _rx) = reg.ask_reclaim("desk", false);
             assert!(reg.open_orders().is_empty(), "asked, not yet planned");
@@ -1156,7 +1163,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let (mut reg, _c) = on_db(b, d.path());
             let old = item("jobs/a.1", ItemKind::JobFolder, 9 * DAY);
-            reg.report("desk", &report(50, vec![old.clone()], vec![]), NOW);
+            reg.report("desk", &report(50, vec![old.clone()]), NOW);
             let refused = Evicted {
                 id: "jobs/a.1".into(),
                 kind: ItemKind::JobFolder,
@@ -1175,7 +1182,7 @@ mod tests {
             // the same item sent again, its size alone moving: still refused
             let mut again = old.clone();
             again.bytes += 1;
-            reg.report("desk", &report(50, vec![again], vec![]), NOW);
+            reg.report("desk", &report(50, vec![again]), NOW);
             assert!(
                 reg.view(Some("desk"), NOW)[0]
                     .refused
@@ -1184,7 +1191,7 @@ mod tests {
             // the runner reports the item used again: no longer refused
             let mut changed = old;
             changed.last_used += 1;
-            reg.report("desk", &report(50, vec![changed], vec![]), NOW);
+            reg.report("desk", &report(50, vec![changed]), NOW);
             assert!(reg.view(Some("desk"), NOW)[0].refused.is_empty());
         })
         .unwrap();
@@ -1199,11 +1206,11 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let (mut reg, c) = on_db(b, d.path());
             let old = item("jobs/a.1", ItemKind::JobFolder, 9 * DAY);
-            reg.report("desk", &report(500, vec![old.clone()], vec![]), NOW);
+            reg.report("desk", &report(500, vec![old.clone()]), NOW);
             for round in 0..1_000u64 {
                 let mut again = old.clone();
                 again.bytes += round;
-                reg.report("desk", &report(50, vec![again], vec![]), NOW);
+                reg.report("desk", &report(50, vec![again]), NOW);
                 let done = [Evicted {
                     id: "jobs/a.1".into(),
                     kind: ItemKind::JobFolder,
@@ -1232,8 +1239,8 @@ mod tests {
         .unwrap();
     }
 
-    // [D] a fresh runtime.db (placement spec §7.1: the runner plans, the hub keeps the view): a report's changed items
-    // join the register and `disk_items`, its gone ones leave both
+    // [D] a fresh runtime.db (placement spec §7.1: the runner plans, the hub keeps the view): a report's items
+    // replace the register's and `disk_items`: what it no longer lists is gone from both
     #[test]
     fn a_report_updates_the_register() {
         saman::entry(|b| {
@@ -1244,9 +1251,14 @@ mod tests {
                 item("build:young", ItemKind::BuildDir, 3600),
                 item("jobs/a.1", ItemKind::JobFolder, 9 * DAY),
             ];
-            reg.report("desk", &report(500, items, vec![]), NOW);
+            reg.report("desk", &report(500, items), NOW);
             assert_eq!(count(&c, "select count(*) from disk_items"), 3);
-            reg.report("desk", &report(50, vec![], vec!["jobs/a.1".into()]), NOW);
+            // the next report lists what the runner keeps: the folder it dropped is no row of the hub's
+            let kept = vec![
+                item("build:old", ItemKind::BuildDir, 3 * DAY),
+                item("build:young", ItemKind::BuildDir, 3600),
+            ];
+            reg.report("desk", &report(50, kept), NOW);
             assert_eq!(count(&c, "select count(*) from disk_items"), 2);
             let m = reg.machine("desk").unwrap();
             assert!(m.items.contains_key("build:old") && !m.items.contains_key("jobs/a.1"));
@@ -1270,7 +1282,6 @@ mod tests {
                     item("build:b", ItemKind::BuildDir, 9 * DAY),
                     item("cache:c", ItemKind::Cache, 9 * DAY),
                 ],
-                vec![],
             ),
             NOW,
         );
@@ -1304,7 +1315,6 @@ mod tests {
                     item("output:o", ItemKind::Output, 9 * DAY),
                     item("artifacts/a", ItemKind::Artifact, 9 * DAY),
                 ],
-                vec![],
             ),
             NOW,
         );
@@ -1393,21 +1403,13 @@ mod tests {
             "vm",
             &DiskReport {
                 ephemeral: true,
-                ..report(
-                    500,
-                    vec![item("artifacts/a", ItemKind::Artifact, 9 * DAY)],
-                    vec![],
-                )
+                ..report(500, vec![item("artifacts/a", ItemKind::Artifact, 9 * DAY)])
             },
             NOW,
         );
         reg.report(
             "desk",
-            &report(
-                500,
-                vec![item("artifacts/a", ItemKind::Artifact, 9 * DAY)],
-                vec![],
-            ),
+            &report(500, vec![item("artifacts/a", ItemKind::Artifact, 9 * DAY)]),
             NOW,
         );
         let needed: BTreeSet<String> = ["artifacts/a".to_string()].into();
@@ -1446,7 +1448,7 @@ mod tests {
     #[test]
     fn the_merged_set_reaches_the_pins() {
         let mut reg = DiskRegister::new();
-        reg.report("desk", &report(500, vec![], vec![]), NOW);
+        reg.report("desk", &report(500, vec![]), NOW);
         reg.set_merged("desk", ["slot:m".to_string()].into());
         let p = reg.pins_for("desk", &BTreeSet::new(), &BTreeSet::new());
         assert_eq!(p.merged, ["slot:m".to_string()].into());
@@ -1495,7 +1497,7 @@ mod tests {
                 0
             );
             // a machine with no btrfs adds no row
-            reg.report("plain", &report(500, vec![], vec![]), NOW);
+            reg.report("plain", &report(500, vec![]), NOW);
             assert_eq!(
                 count(&c, "select count(*) from disk_fs where machine = 'plain'"),
                 0
@@ -1545,7 +1547,6 @@ mod tests {
                         item("build:a", ItemKind::BuildDir, 9 * DAY),
                         item("slot:b", ItemKind::Slot, 9 * DAY),
                     ],
-                    vec![],
                 ),
                 NOW,
             );
@@ -1731,7 +1732,6 @@ mod tests {
         let mut low = report(
             10,
             vec![item("unknown:jobs/x", ItemKind::Unknown, 99 * DAY)],
-            vec![],
         );
         low.ours = 1000 * GB;
         reg.report("desk", &low, NOW);

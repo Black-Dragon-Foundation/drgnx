@@ -59,7 +59,7 @@ pub fn item_values(
         .iter()
         .map(|e| {
             let k = policy.kind(e.item.kind);
-            let v = value(e, now, &k, 1.0);
+            let v = value(e, now, &k);
             (
                 e.item.id.clone(),
                 ItemValue {
@@ -92,14 +92,14 @@ pub fn used(e: &mut Entry, now: u64, half_life_s: u64) {
     e.decayed_at = now;
 }
 
-/// E's value at NOW under K. RATIO is the share of its bytes an eviction really frees (1.0: all of them).
+/// E's value at NOW under K. It counts the item's own bytes and its shared ones: what its removal frees with its family.
 ///
 /// An item with no bytes frees nothing by going, so it has the highest value: it is never the cheap one to lose.
-pub fn value(e: &Entry, now: u64, k: &KindPolicy, ratio: f64) -> Value {
-    let ratio = if ratio > 0.0 { ratio } else { 1.0 };
+pub fn value(e: &Entry, now: u64, k: &KindPolicy) -> Value {
     let uses = decay(e.uses, e.decayed_at, now, k.half_life_s);
-    let freed_gb = e.item.bytes as f64 * ratio / GB as f64;
-    if e.item.bytes == 0 {
+    let bytes = e.item.bytes + e.item.shared;
+    let freed_gb = bytes as f64 / GB as f64;
+    if bytes == 0 {
         return Value {
             per_gb: f64::MAX,
             prior: e.cost_s.is_none(),
@@ -112,7 +112,7 @@ pub fn value(e: &Entry, now: u64, k: &KindPolicy, ratio: f64) -> Value {
         },
         // the prior is CPU-seconds per gigabyte of the item itself
         None => Value {
-            per_gb: k.cost_prior * uses / ratio,
+            per_gb: k.cost_prior * uses,
             prior: true,
         },
     }

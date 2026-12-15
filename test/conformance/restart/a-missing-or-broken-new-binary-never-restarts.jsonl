@@ -1,7 +1,7 @@
 {"scenario": "restart/a-missing-or-broken-new-binary-never-restarts", "requires": ["v1", "test-hooks"], "doc": "No turn is running, so a good new build would restart the hub at once. The binary's path is removed, then a half-written file takes its place (it prints an unfinished JSON object): neither makes the hub restart or send a notice, and it still serves. The watch ticks on the hub's clock: an advance returns once the tick it woke has settled (a notice it sent would be on the connection before the answer), and the half-written file's look ends with its log line."}
 {"do": "root"}
 {"do": "install_bin", "to": "$ROOT/bin/ratatoskr"}
-{"do": "start", "hub": "h", "bin": "$ROOT/bin/ratatoskr", "args": ["--idle-tick-ms", "200", "--test-clock"]}
+{"do": "start", "hub": "h", "bin": "$ROOT/bin/ratatoskr", "args": ["--test-clock"]}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": true}}

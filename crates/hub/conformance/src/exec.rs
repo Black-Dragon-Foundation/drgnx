@@ -390,6 +390,34 @@ fn str_of<'a>(o: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
     o.get(k).and_then(Value::as_str)
 }
 
+/// Whether FD can be read from, or accepted from, now or within WITHIN: `poll(2)`, ended by the descriptor.
+fn readable(fd: std::os::fd::RawFd, within: Duration) -> bool {
+    let mut p = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ms = i32::try_from(within.as_millis()).unwrap_or(i32::MAX);
+    // SAFETY: one valid pollfd, the count is 1.
+    unsafe { libc::poll(&mut p, 1, ms) > 0 }
+}
+
+/// The OS's word on the folder that holds PATH, or on the nearest folder above it that exists (the file, or the folder it
+/// is in, may not be made yet). Made before the look at the file, so a change in between is never missed.
+pub(crate) fn watch_near(
+    b: &saman::Blocking,
+    path: &Path,
+) -> crate::wait::Res<crate::wait::Folder> {
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        if eitri::fs::is_dir(b, d) {
+            return crate::wait::Folder::of(&[d.to_path_buf()]);
+        }
+        dir = d.parent();
+    }
+    Err(format!("{}: no folder to watch", path.display()))
+}
+
 /// PATH, or, when its last component has `*` or `?`, the first entry of its directory (in name order) that matches it;
 /// a pattern that matches nothing stays as it is (a file that does not exist).
 fn glob_file(b: &saman::Blocking, path: &str) -> String {
@@ -1167,18 +1195,11 @@ impl Runner<'_> {
         let Ok(mut child) = child else {
             return "the hub's dump was not asked for (the command did not start)".into();
         };
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) | Err(_) => break,
-                Ok(None) if Instant::now() > deadline => {
-                    annall::done(child.kill(), "end the dump's ask");
-                    annall::done(child.wait(), "reap the dump's ask");
-                    break;
-                }
-                Ok(None) => stund::sleep_blocking(Duration::from_millis(20)),
-            }
+        // its end is the event (its pidfd), for at most 20 s; one that overran is ended
+        if !crate::wait::ends(child.id(), Some(Duration::from_secs(20))) {
+            annall::done(child.kill(), "end the dump's ask");
         }
+        annall::done(child.wait(), "reap the dump's ask");
         let said = |p: &Path| eitri::fs::read_to_string(b, p).unwrap_or_default();
         format!(
             "the hub's dump: {} {}",
@@ -1240,7 +1261,8 @@ impl Runner<'_> {
                         deadline.ended(within)
                     ));
                 }
-                stund::sleep_blocking(Duration::from_millis(20));
+                // the copy's end is the event (its pidfd); the slice only asks the window's budget again
+                crate::wait::ends(child.id(), Some(hub::SLICE));
             };
             done.push((
                 status.code(),
@@ -1297,6 +1319,7 @@ impl Runner<'_> {
             match self.check_run(b, idx, step, &outs) {
                 Ok(()) => return Ok(()),
                 Err(_) if Instant::now() < retry_until => {
+                    // timer: user-schedule — the scenario's own `retry_ms`: it asks for the run to be tried again
                     stund::sleep_blocking(Duration::from_millis(100))
                 }
                 Err(e) => return Err(e),
@@ -1744,6 +1767,7 @@ impl Runner<'_> {
                     if let Some(ms) = step.obj.get("advance_ms").and_then(Value::as_u64) {
                         conn.advance(b, ms, deadline.left(b))?;
                     }
+                    // timer: user-schedule — the poll step's own `every_ms`: the scenario asks for the request again
                     stund::sleep_blocking(every)
                 }
             }
@@ -1989,7 +2013,8 @@ impl Runner<'_> {
                         within.as_millis()
                     ));
                 }
-                stund::sleep_blocking(Duration::from_millis(5));
+                // the hub's end is the event (its pidfd); the slice only asks the window's budget again
+                crate::wait::ends(pid, Some(hub::SLICE));
             }
         }
         Ok(())
@@ -2018,7 +2043,8 @@ impl Runner<'_> {
                         self.hubs[i].jsonl_tail(b)
                     ));
                 }
-                stund::sleep_blocking(Duration::from_millis(20));
+                // the hub's end is the event (its pidfd); the slice only asks the window's budget again
+                crate::wait::ends(self.hubs[i].pid, Some(hub::SLICE));
             }
         } else {
             let name = str_of(&step.obj, "pid")
@@ -2040,7 +2066,8 @@ impl Runner<'_> {
                         deadline.ended(within).replace("within", "after")
                     ));
                 }
-                stund::sleep_blocking(Duration::from_millis(20));
+                // the process's end is the event (its pidfd); the slice only asks the window's budget again
+                crate::wait::ends(child.id(), Some(hub::SLICE));
             }
         };
         if let Some(want) = step.obj.get("code").and_then(Value::as_i64)
@@ -2075,14 +2102,19 @@ impl Runner<'_> {
             let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 5000), None);
             // "count" N: at least N times
             let need = step.obj.get("count").and_then(Value::as_u64).unwrap_or(1) as usize;
-            // a log is written a moment later: wait for it
-            while !eitri::fs::read_to_string(b, glob_file(b, &pattern))
-                .is_ok_and(|t| t.matches(text.as_str()).count() >= need)
-            {
-                if deadline.left(b).is_zero() {
+            // a log is written a moment later: wait for its folder to say so (the watch is made before each look)
+            loop {
+                let folder = watch_near(b, Path::new(&pattern))?;
+                if eitri::fs::read_to_string(b, glob_file(b, &pattern))
+                    .is_ok_and(|t| t.matches(text.as_str()).count() >= need)
+                {
+                    break;
+                }
+                let left = deadline.left(b);
+                if left.is_zero() {
                     return Err(format!("{pattern} does not contain {text:?}"));
                 }
-                stund::sleep_blocking(Duration::from_millis(50));
+                folder.word(b, Some(left.min(hub::SLICE)));
             }
             // "at_most" N: and no more than N times (a line logged once)
             if let Some(most) = step.obj.get("at_most").and_then(Value::as_u64) {
@@ -2247,10 +2279,15 @@ impl Runner<'_> {
             match listener.accept() {
                 Ok((s, _)) => break s,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if deadline.left(b).is_zero() {
+                    let left = deadline.left(b);
+                    if left.is_zero() {
                         return Err(format!("the hub did not dial runner {name:?} in time"));
                     }
-                    stund::sleep_blocking(Duration::from_millis(20));
+                    // the connection is the event: the descriptor says it can be accepted from
+                    readable(
+                        std::os::fd::AsRawFd::as_raw_fd(listener),
+                        left.min(hub::SLICE),
+                    );
                 }
                 Err(e) => return Err(format!("runner {name:?}: {e}")),
             }
@@ -2693,6 +2730,8 @@ impl Runner<'_> {
         );
         let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 0), None);
         loop {
+            // the store's folder says when it changed (its file or its log): the watch is made before the look
+            let folder = watch_near(b, &path)?;
             let db = urdr::open_readonly(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let rows = query_rows(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
             drop(db);
@@ -2702,10 +2741,13 @@ impl Runner<'_> {
                     self.caps = caps;
                     return Ok(());
                 }
-                Err(_) if !deadline.left(b).is_zero() => {
-                    stund::sleep_blocking(Duration::from_millis(50));
+                Err(e) => {
+                    let left = deadline.left(b);
+                    if left.is_zero() {
+                        return Err(format!("{sql}: {e}"));
+                    }
+                    folder.word(b, Some(left.min(hub::SLICE)));
                 }
-                Err(e) => return Err(format!("{sql}: {e}")),
             }
         }
     }
@@ -2790,6 +2832,8 @@ impl Runner<'_> {
         let jp = str_of(&step.obj, "json_path").unwrap_or("$");
         let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 5000), None);
         loop {
+            // the watch is made before the look, so a change in between is never missed
+            let folder = watch_near(b, Path::new(&path))?;
             let got = eitri::fs::read_to_string(b, &path)
                 .map_err(|e| format!("{path}: {e}"))
                 .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| format!("{path}: {e}")))
@@ -2803,8 +2847,13 @@ impl Runner<'_> {
                     self.caps.0.insert(name.clone(), v);
                     return Ok(());
                 }
-                Err(e) if deadline.left(b).is_zero() => return Err(e),
-                Err(_) => stund::sleep_blocking(Duration::from_millis(50)),
+                Err(e) => {
+                    let left = deadline.left(b);
+                    if left.is_zero() {
+                        return Err(e);
+                    }
+                    folder.word(b, Some(left.min(hub::SLICE)));
+                }
             }
         }
     }
@@ -2827,24 +2876,29 @@ impl Runner<'_> {
         let within = ms(&step.obj, "within_ms", 5000);
         let mut deadline = hub::Deadline::new(within, None);
         while self.process_alive(b, Some(&name), pid) != want {
-            if deadline.left(b).is_zero() {
+            let left = deadline.left(b);
+            if left.is_zero() {
                 return Err(format!(
                     "pid {pid} ({name}) is {} {}",
                     if want { "not running" } else { "still running" },
                     deadline.ended(within).replace("within", "after")
                 ));
             }
-            stund::sleep_blocking(Duration::from_millis(20));
-        }
-        // "stays_for_ms": and it is still there that long after (a signal sent a moment ago has landed by then)
-        if want && let Some(stay) = step.obj.get("stays_for_ms").and_then(Value::as_u64) {
-            let until = Instant::now() + Duration::from_millis(stay);
-            while Instant::now() < until {
-                if !self.process_alive(b, Some(&name), pid) {
-                    return Err(format!("pid {pid} ({name}) ended within {stay} ms"));
-                }
+            if want {
+                // nothing announces that a known pid starts: this look stays a poll (counted in `state_later`)
                 stund::sleep_blocking(Duration::from_millis(20));
+            } else {
+                // the process's end is the event (its pidfd); the slice only asks the window's budget again
+                crate::wait::ends(pid, Some(left.min(hub::SLICE)));
             }
+        }
+        // "stays_for_ms": and it is still there that long after (a signal sent a moment ago has landed by then): its end
+        // within that time is the event that fails the step
+        if want
+            && let Some(stay) = step.obj.get("stays_for_ms").and_then(Value::as_u64)
+            && crate::wait::ends(pid, Some(Duration::from_millis(stay)))
+        {
+            return Err(format!("pid {pid} ({name}) ended within {stay} ms"));
         }
         Ok(())
     }

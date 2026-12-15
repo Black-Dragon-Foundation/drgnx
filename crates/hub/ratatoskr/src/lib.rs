@@ -129,6 +129,7 @@ pub mod reported_disk;
 pub use stjorn::hook_points;
 pub mod idle;
 pub use annall::daily as log;
+mod dirwatch;
 pub use kvedja::job_cli;
 pub use kvedja::jobs_cli;
 pub use kvedja::jobs_log;

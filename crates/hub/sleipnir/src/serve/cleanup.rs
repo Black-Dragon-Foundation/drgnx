@@ -401,6 +401,9 @@ pub fn register_bundles(
             created: at,
             name: Some("bundle".into()),
             budget_bytes: None,
+            shared: 0,
+            family: None,
+            sizing: Default::default(),
             trust: forseti::JobTrust::Private,
         };
         reg.add(b2, item, &Path::new("bin").join(&b.name))?;

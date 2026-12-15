@@ -1,5 +1,5 @@
 //! An offer's admission and a running job's grow (serve frame loop design, item 2): the owner checks what it keeps (the
-//! id, the slot holders, the ladder's stop, a running guard pass), and the folder's and the machine's reads, the
+//! id, the slot holders, the ladder's stop), and the folder's and the machine's reads, the
 //! admission lock and the attempt's folder run on the `serve-admit` class, one at a time and in order. A full class
 //! refuses the offer at once, saying so: the hub offers it again.
 
@@ -28,8 +28,6 @@ struct OfferIn {
     holders: Vec<(String, String)>,
     /// The ladder stops admissions.
     stop: bool,
-    /// The disk's free space is read against `clean-below` first (no guard pass has run for this offer yet).
-    check_disk: bool,
     island: Option<forseti::Island>,
     /// Our started attempts' records and folders.
     started: Vec<(Meta, PathBuf)>,
@@ -41,8 +39,6 @@ struct OfferIn {
 enum OfferOut {
     /// The answer, as it is.
     Answer(Frame),
-    /// The disk is below `clean-below`: a guard pass first, then the offer again.
-    Low(Box<OfferIn>),
     /// The machine has no room now: the hub hears why, and offers it again.
     Waited {
         r: JobRef,
@@ -133,14 +129,13 @@ impl Ctx {
                 Some(forseti::WaitReason::LadderStop),
             );
         }
-        // below the evict floor the guard runs first
-        if o.check_disk
-            && self
-                .platform
-                .df(b, &self.cfg.root)
-                .is_ok_and(|d| d.avail < self.disk_policy_for(b, d.total).clean_below)
-        {
-            return OfferOut::Low(Box::new(o));
+        // the one floor is the policy's stop floor: admission reads the measured free space, and no pass that runs holds a job
+        let mut limits = self.limits;
+        if let Ok(df) = self.platform.df(b, &self.cfg.root) {
+            limits.disk.stop_below_gb = self
+                .disk_policy_for(b, df.total)
+                .stop_floor
+                .div_ceil(crate::sync::guard::GB);
         }
         let metas: Vec<Meta> = o.started.iter().map(|(m, _)| m.clone()).collect();
         let ours: Vec<RunningJob> = work::running_of(
@@ -179,7 +174,7 @@ impl Ctx {
         let here = admit::Here {
             b,
             probe: &*self.platform,
-            limits: &self.limits,
+            limits: &limits,
             scheduler: &self.scheduler,
             ours: &ours,
             now: now_s(),
@@ -271,7 +266,6 @@ impl<W: Write + 'static> Serve<W> {
             sizing,
             holders,
             stop: self.stop_admitting,
-            check_disk: true,
             island: self.island_state(),
             started: self
                 .live
@@ -364,22 +358,8 @@ impl<W: Write + 'static> Serve<W> {
         }
     }
 
-    /// Offer O on the admission class; a guard pass that runs holds it ([`forseti::WaitReason::DiskLow`]).
+    /// Offer O on the admission class. A guard pass that runs holds nothing: admission reads the measured free space only.
     fn admit_call(&mut self, o: OfferIn) -> Next {
-        if self.disk.guarding {
-            // the hub holds this job off the runner until the pass's `disk` frame (the pass's end), so it is sent at the
-            // end whatever the pass did
-            self.disk.refused_offer = true;
-            return self.send(&Frame::Refuse {
-                r: o.r,
-                why: "the disk guard is freeing space".into(),
-                reason: Some(forseti::WaitReason::DiskLow {
-                    step: self.disk.freeing.0,
-                    freeing: self.disk.freeing.1,
-                    quota_holder: self.disk.short.as_ref().and_then(|s| s.holder.clone()),
-                }),
-            });
-        }
         let r = o.r.clone();
         let key: AttemptKey = (r.job.clone(), r.attempt);
         let ctx = self.ctx();
@@ -413,12 +393,6 @@ impl<W: Write + 'static> Serve<W> {
                 }
                 self.send(&f)
             }
-            OfferOut::Low(mut o) => {
-                self.guard_pass(None);
-                // a pass that runs holds the offer; one that ran here (no loop) or had nothing to do lets it on
-                o.check_disk = false;
-                self.admit_call(*o)
-            }
             OfferOut::Waited {
                 r,
                 no,
@@ -442,8 +416,40 @@ impl<W: Write + 'static> Serve<W> {
                     Some(forseti::WaitReason::NoRoom { need_mib, free_mib }) => {
                         Some(self.room.refused(&r.job, *need_mib, *free_mib))
                     }
+                    // the same for disk: what the job needs there with what admitted jobs reserve, and the disk as read
+                    Some(forseti::WaitReason::DiskNeed {
+                        free_mib,
+                        need_mib,
+                        reserved_mib,
+                        stop_mib,
+                    }) => Some(self.room.refused_disk(
+                        &r.job,
+                        need_mib + reserved_mib,
+                        forseti::resv::DiskRoom {
+                            free_mib: *free_mib,
+                            stop_mib: *stop_mib,
+                        },
+                    )),
+                    Some(forseti::WaitReason::DiskFloorStop { free_mib, stop_mib }) => {
+                        Some(self.room.refused_disk(
+                            &r.job,
+                            0,
+                            forseti::resv::DiskRoom {
+                                free_mib: *free_mib,
+                                stop_mib: *stop_mib,
+                            },
+                        ))
+                    }
                     _ => None,
                 };
+                // a disk that is low may need a pass: an event of the wait, never a hold of the job
+                let disk_wait = matches!(
+                    &no.reason,
+                    Some(
+                        forseti::WaitReason::DiskNeed { .. }
+                            | forseti::WaitReason::DiskFloorStop { .. }
+                    )
+                );
                 if self.send(&Frame::Refuse {
                     r,
                     why: no.why,
@@ -452,10 +458,17 @@ impl<W: Write + 'static> Serve<W> {
                 {
                     return Next::Stop;
                 }
-                match room {
+                let sent = match room {
                     Some(room) => self.send_room(room),
                     None => Next::Go,
+                };
+                if sent == Next::Stop {
+                    return Next::Stop;
                 }
+                if disk_wait {
+                    return self.disk_event();
+                }
+                Next::Go
             }
             OfferOut::Admitted {
                 dir,

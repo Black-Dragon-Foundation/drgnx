@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use forseti::resv::{HeldRow, RoomOut, RoomView, epoch};
+use forseti::resv::{DiskRoom, HeldRow, RoomOut, RoomView, epoch};
 
 /// A step of free memory that is a change, MiB.
 pub(super) const STEP_MIB: u64 = 64;
@@ -48,8 +48,20 @@ impl Out {
         free_mib: i64,
         stopped: bool,
         held: Vec<HeldRow>,
+        disk: Option<DiskRoom>,
     ) -> Option<RoomView> {
-        self.core.changed(free_mib, stopped, held)
+        self.core.changed(free_mib, stopped, held, disk)
+    }
+
+    /// An offer of JOB was refused for disk: its need there, with the disk that admitted jobs reserve, is NEED_MIB; the disk
+    /// as the admission read it is DISK. The room that says so, newer than the last.
+    pub(super) fn refused_disk(&mut self, job: &str, need_mib: u64, disk: DiskRoom) -> RoomView {
+        self.core.refused_disk(job, need_mib, disk)
+    }
+
+    /// A job waits for disk: the disk check has a reason to read the free space again.
+    pub(super) fn disk_waiting(&self) -> bool {
+        self.core.disk_waiting()
     }
 
     /// An offer of JOB needing NEED_MIB was refused for room, the admission's own count being FREE_MIB: the room that
@@ -78,7 +90,7 @@ mod tests {
             for _ in 0..3 {
                 // the clock does not move: the stored epoch still gives a later one
                 let mut next = Out::start(b, d.path(), 1_000);
-                let v = next.changed(5, false, vec![]).unwrap().version;
+                let v = next.changed(5, false, vec![], None).unwrap().version;
                 if let Some(p) = prev {
                     assert!(v > p, "{v:?} after {p:?}");
                 }

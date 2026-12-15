@@ -132,8 +132,7 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
   tests make the file a FIFO nobody reads (`attach_tests.rs`, `log_tests.rs`). The
   cargo feature `test-hooks` (off in the binary `xtask/runner-bundle.sh --install` builds) holds the test-only surfaces: the `__test_flood`
   method, `__test_matrix_ask {action, who, session?, plan?, facts?}` (the matrix gate asked as the hub's own callers
-  ask it, answered `{gate, card?, why?}`: the browser card rows raise their cards with it), `--idle-tick-ms N` (the
-  restart-when-idle tick), `--embed-idle-ms N` (the entity embedder's quiet time before a round, 60 s otherwise: a
+  ask it, answered `{gate, card?, why?}`: the browser card rows raise their cards with it), `--embed-idle-ms N` (the entity embedder's quiet time before a round, 60 s otherwise: a
   scenario that waits for a round sets it short), `--test-clock`, `__test_advance`, `--test-sequencer` and
   `__test_barrier` ([Test hooks](#test-hooks)), `--test-hold-store` (at the hub's end runtime.db's thread is held by a
   job until the hub gets SIGUSR1, with one write queued behind it, so a test sees the end close its connections first
@@ -546,7 +545,10 @@ every task spawned since has run once, so a timer it started is in the queue. It
   a hub with no client work lives one virtual minute, and every origin that wakes is in one of two tables there. `ALLOWED`
   holds a timer that no event can replace, with its class (`deadline`, `user-schedule`, `peer-may-vanish`) and why. `DEBT`
   holds a tick that an event can replace and that a plan still owns; an entry that no longer wakes fails the test, so the
-  list only shrinks. The minute also sends no frame and writes no file (the log excepted). A process the hub spawns in that
+  list only shrinks. The minute starts after the start's tail: the test advances second by second from the first
+  `__test_barrier` until a second wakes only what the tables name (the start's one-shots, a quiet period after its own
+  writes, are over; a tail longer than 10 s fails), then takes the barrier again. From there every wake counts, the first
+  second's too. The minute also sends no frame and writes no file (the log excepted). A process the hub spawns in that
   minute is not seen by the test: the scanner's `no-poll` and `blocking-without-token` rules cover that side.
 - `busy`: the origins of tasks still running after 5 s of real time: still polled, or woken again and again. The
   advance names them and goes on, never hangs.
@@ -754,7 +756,7 @@ runner sets `DRGNX_NO_HUB_START=1`: a test never starts a hub that would outlive
 hub's own tests do, and stop what they start). With starting off, a hub that takes the connection but does not answer
 the ping probe within its second (a busy one: thirty agents streaming) still counts as running (`drgnx-hub--accepts-p`),
 so `drgnx-hub-ensure` does not fail on a hub that is there. It also sets `DRGNX_HUB_PARENT_PID` to its own pid, which a hub
-inherits: a hub whose parent is gone exits (checked each second), so an interrupted run leaves none behind.
+inherits: a hub whose parent is gone exits at once (its pidfd of the parent), so an interrupted run leaves none behind.
 
 **Ratatoskr's socket** (`crates/hub/ratatoskr`: `lock.rs`, `conn.rs`, `server.rs`) keeps the same path,
 lines and limits, with these differences:
@@ -4064,8 +4066,9 @@ an identity from the agent: not from a tool's arguments, and never from `DRGNX_A
     socket serves at most 4 connections at once: a fifth is closed with nothing said and logged.
 - **Closing.** `mcp/session-close {sid}` (user) answers `true` once (`false` for a session that is not open): the
   socket, the directory (unless the session's `hub.sock` is still in it) and the row go, then its connections are
-  closed — a client that sees its connection close finds the rest gone. Each second the hub closes the sessions whose
-  owner is gone: not running, a zombie, or a pid the system gave to a new process (another start time).
+  closed — a client that sees its connection close finds the rest gone. The hub closes the sessions whose owner is
+  gone the moment it ends (a pidfd on Linux, a kqueue on macOS: no look on a clock): not running, a zombie, or a pid the
+  system gave to a new process (another start time).
   `__test_owner_gone {owner}` (test hooks) closes an owner's sessions at once and answers `{closed: N}`.
 - **Across a restart.** At the stop the sockets are unbound and their connections end; rows and directories stay. At
   the next start, after the reaper, each row whose owner runs with its recorded start time is bound again at the same
@@ -4342,8 +4345,8 @@ other profile gets no gateway relay. A test build's launch is the unsandboxed te
   row. `gateway/unregister {token}` removes both (true).
 - **Owners.** A registration's owner is `owner` when given (a live pid, else `invalid-params` at `owner`), else the
   caller's pid as the system reports it (the peer's credentials), with that process's start time. At start and on
-  each tick (1 s) the hub prunes a registration whose owner is gone or whose pid now names another process (another
-  start time), and one bound to a session that closed (M9b1-10). One without an owner stays until it is
+  the moment a registration's owner ends (its pidfd) or its session closes, the hub prunes it; a pid that now names
+  another process (another start time) counts as ended (M9b1-10). One without an owner stays until it is
   unregistered.
 - **Across a restart** the rows are read back (a row that does not read is dropped and logged), owners checked again,
   the sessions' sockets bound again, and the gateway's port too: `runtime.db`'s `kv.gateway_port` is tried first,

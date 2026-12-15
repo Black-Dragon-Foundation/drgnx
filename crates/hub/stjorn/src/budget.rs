@@ -293,6 +293,9 @@ struct Inner {
     /// The saves in flight, one owner of the hub's stop tree: ended before the store's thread, so no save queues a write
     /// behind its stop. Set with `db`.
     saves: std::sync::OnceLock<crate::clock::Shots>,
+    /// Told when a scope's spend moved (its one writer is the spend that marks the scope in `St::changed`): the feed of
+    /// `budget` events wakes on it.
+    moved: tokio::sync::Notify,
 }
 
 /// The budgets, their spend and the meters.  A handle: clones share one state.
@@ -308,6 +311,7 @@ impl Default for Budgets {
             rx: Mutex::new(Some(rx)),
             db: std::sync::OnceLock::new(),
             saves: std::sync::OnceLock::new(),
+            moved: tokio::sync::Notify::new(),
         }))
     }
 }
@@ -1012,6 +1016,7 @@ impl Budgets {
             st.changed.insert(c.clone());
             hits.extend(reached(&mut st, &c, Some(unit)));
         }
+        self.0.moved.notify_one();
         hits
     }
 
@@ -1540,12 +1545,28 @@ pub async fn run(f: Arc<dyn Host>, mut notes: mpsc::UnboundedReceiver<Note>) {
     }
 }
 
-/// Once a second, a `budget` event for every scope whose spend moved: a burst of spend is one event, the last value.
+/// How long a burst of spend is gathered before its `budget` events go.
+pub const BURST: std::time::Duration = std::time::Duration::from_secs(1);
+
+impl Budgets {
+    /// Returns when a scope's spend moved since the last [`Budgets::flush`] (at once when one did already).
+    pub async fn moved(&self) {
+        self.0.moved.notified().await;
+    }
+}
+
+/// A `budget` event for every scope whose spend moved: a burst of spend is one event, the last value. The feed wakes on
+/// the spend, then gathers the burst for [`BURST`] and flushes once.
 pub async fn broadcast_changes(f: Arc<dyn Host>) {
-    let mut tick = crate::clock::interval(std::time::Duration::from_secs(1));
     loop {
-        tick.tick().await;
-        for e in f.budgets().flush(now()) {
+        f.budgets().moved().await;
+        // timer: deadline — the quiet period that makes a burst of spend one event; the spend raises no event for its end
+        crate::clock::sleep(BURST).await;
+        let events = f.budgets().flush(now());
+        if events.is_empty() {
+            continue;
+        }
+        for e in events {
             f.broadcast("budget", serde_json::to_value(&e).unwrap_or(Value::Null));
         }
         // the map's items carry their budget: they read it again
@@ -1622,3 +1643,6 @@ async fn reached_limit(f: &dyn Host, h: &Hit) {
 
 #[cfg(test)]
 mod kept_tests;
+
+#[cfg(test)]
+mod moved_tests;

@@ -151,6 +151,8 @@ fn an_older_room_is_not_taken_and_a_restarted_runners_room_is() {
                     stopped: false,
                     held: vec![],
                     waits: vec![],
+                    disk: None,
+                    disk_waits: vec![],
                 },
                 106,
             );
@@ -168,6 +170,8 @@ fn an_older_room_is_not_taken_and_a_restarted_runners_room_is() {
                     stopped: false,
                     held: vec![],
                     waits: vec![],
+                    disk: None,
+                    disk_waits: vec![],
                 },
                 107,
             );
@@ -226,6 +230,8 @@ fn a_restarted_hub_reads_what_the_runner_holds_from_its_room() {
                         reserve_mib: 6000,
                     }],
                     waits: vec![],
+                    disk: None,
+                    disk_waits: vec![],
                 },
                 101,
             );

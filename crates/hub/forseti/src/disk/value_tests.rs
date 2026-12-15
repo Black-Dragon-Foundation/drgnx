@@ -20,6 +20,9 @@ fn entry(bytes: u64, cost_s: Option<f64>, uses: f64, decayed_at: u64) -> Entry {
             created: decayed_at,
             name: None,
             budget_bytes: None,
+            shared: 0,
+            family: None,
+            sizing: Default::default(),
             trust: JobTrust::Private,
         },
         cost_s,
@@ -57,8 +60,8 @@ fn uses_halve_each_half_life() {
 #[test]
 fn an_unused_item_falls_toward_zero() {
     let e = entry(GB, Some(1000.0), 4.0, NOW);
-    let fresh = value(&e, NOW, &kind(), 1.0).per_gb;
-    let old = value(&e, NOW + 30 * HL, &kind(), 1.0).per_gb;
+    let fresh = value(&e, NOW, &kind()).per_gb;
+    let old = value(&e, NOW + 30 * HL, &kind()).per_gb;
     assert!(fresh > 0.0 && old > 0.0);
     assert!(old < fresh * 1e-8, "{old} against {fresh}");
 }
@@ -70,10 +73,7 @@ fn a_last_use_in_the_future_counts_as_now() {
     assert!(close(decay(4.0, NOW + 5_000_000, NOW, HL), 4.0));
     let future = entry(GB, Some(1000.0), 4.0, NOW + 5_000_000);
     let present = entry(GB, Some(1000.0), 4.0, NOW);
-    let (f, p) = (
-        value(&future, NOW, &kind(), 1.0),
-        value(&present, NOW, &kind(), 1.0),
-    );
+    let (f, p) = (value(&future, NOW, &kind()), value(&present, NOW, &kind()));
     assert!(close(f.per_gb, p.per_gb) && f.per_gb <= 4000.0 + 1e-6);
     let mut e = future;
     used(&mut e, NOW, HL);
@@ -86,19 +86,20 @@ fn a_last_use_in_the_future_counts_as_now() {
 #[test]
 fn the_prior_is_used_and_marked_until_measured() {
     let unmeasured = entry(2 * GB, None, 1.0, NOW);
-    let v = value(&unmeasured, NOW, &kind(), 1.0);
+    let v = value(&unmeasured, NOW, &kind());
     assert!(v.prior);
     assert!(close(v.per_gb, 600.0), "{}", v.per_gb);
     let measured = entry(2 * GB, Some(3000.0), 1.0, NOW);
-    let v = value(&measured, NOW, &kind(), 1.0);
+    let v = value(&measured, NOW, &kind());
     assert!(!v.prior);
     assert!(close(v.per_gb, 1500.0), "{}", v.per_gb);
-    // an eviction that frees half the bytes saves the cost per freed gigabyte: twice as valuable to keep
-    let v = value(&measured, NOW, &kind(), 0.5);
+    // an item that frees half the bytes saves the cost per freed gigabyte: twice as valuable to keep
+    let half = entry(GB, Some(3000.0), 1.0, NOW);
+    let v = value(&half, NOW, &kind());
     assert!(close(v.per_gb, 3000.0), "{}", v.per_gb);
     // an empty item frees nothing: it is never the cheap one to lose
     let empty = entry(0, Some(1.0), 1.0, NOW);
-    assert!(value(&empty, NOW, &kind(), 1.0).per_gb >= 1e18);
+    assert!(value(&empty, NOW, &kind()).per_gb >= 1e18);
 }
 
 /// [D] pure (spec §5.1): a pool folder's cost is the median cold cost less the median warm one, over the last five of

@@ -1477,7 +1477,10 @@ pub(super) fn assemble(
     }
     let (done, done_rx) = tokio::sync::mpsc::unbounded_channel();
     let (steps, rx) = tokio::sync::mpsc::unbounded_channel();
-    let flow = Arc::new(StepFlow::default());
+    let flow = Arc::new(StepFlow {
+        hub: Some(front.hub_cell().clone()),
+        ..StepFlow::default()
+    });
     let machine = Arc::new(Mutex::new(crate::work::machines::LOCAL.to_string()));
     let ctx = StepCtx {
         flow: flow.clone(),

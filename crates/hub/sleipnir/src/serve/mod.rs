@@ -1145,7 +1145,6 @@ impl<W: Write + 'static> Serve<W> {
         // taken for a leak; the hello is the event, no timer
         self.cleanup(b);
         // a new link hears the whole disk
-        self.disk.reported.clear();
         self.disk_report()
     }
 
@@ -1249,7 +1248,7 @@ impl<W: Write + 'static> Serve<W> {
             Err(e) => {
                 annall::eline!("sleipnir serve: the machine can't be read: {e}");
                 // a machine not read admits nothing: the hub hears it in the room, never a stale free memory
-                let gone = self.room.changed(0, true, vec![]);
+                let gone = self.room.changed(0, true, vec![], None);
                 if let Some(r) = gone
                     && self.send_room(r) == Next::Stop
                 {
@@ -1305,7 +1304,9 @@ impl<W: Write + 'static> Serve<W> {
                 reserve_mib: r.reserve_mib,
             })
             .collect();
-        if let Some(r) = self.room.changed(b.mem_mib, self.stop_admitting, held_rows)
+        if let Some(r) = self
+            .room
+            .changed(b.mem_mib, self.stop_admitting, held_rows, s.disk)
             && self.send_room(r) == Next::Stop
         {
             return Next::Stop;
@@ -1334,6 +1335,8 @@ impl<W: Write + 'static> Serve<W> {
             stopped: room.stopped,
             held: room.held,
             waits: room.waits,
+            disk: room.disk,
+            disk_waits: room.disk_waits,
         })
     }
 

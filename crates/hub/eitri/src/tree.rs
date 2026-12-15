@@ -70,7 +70,7 @@ fn walk_root(
 }
 
 /// The bytes a stat's blocks take.
-fn blocks(st: &rustix::fs::Stat) -> u64 {
+pub(crate) fn blocks(st: &rustix::fs::Stat) -> u64 {
     (st.st_blocks as u64).saturating_mul(512)
 }
 
@@ -169,13 +169,13 @@ pub fn remove_tree_slice(root: &Path, rel: &Path, max_bytes: u64) -> io::Result<
     Ok(Slice { bytes, done })
 }
 
-const DIR_NOFOLLOW: OFlags = OFlags::RDONLY
+pub(crate) const DIR_NOFOLLOW: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
 /// The names in DIR, less `.` and `..`.
-fn entries(dir: &OwnedFd) -> io::Result<Vec<std::ffi::OsString>> {
+pub(crate) fn entries(dir: &OwnedFd) -> io::Result<Vec<std::ffi::OsString>> {
     let mut names = Vec::new();
     for e in Dir::read_from(dir)? {
         let e = e?;

@@ -2,7 +2,7 @@
 //! reservation, [`crate::backfill`]).
 
 use crate::backfill::{Reservation, backfill_ok};
-use crate::disk::disk_fits;
+use crate::disk::hold::disk_hold;
 use crate::model::{
     Expected, Job, JobId, Lane, Limits, MachineState, Priority, RunningJob, WaitReason,
 };
@@ -122,7 +122,7 @@ pub fn heavy_by_leave(limits: &Limits, m: &MachineState) -> bool {
 /// slots); a light-only machine refuses a heavy job (`Mode`); power; the gap since the last start; memory
 /// (`budget ≥ mem_min`); CPU (`budget ≥` the expected CPU, with overcommit while the running jobs are mostly idle);
 /// the PSI limits (memory, the user's apps, CPU for every job; IO only for an `io_heavy` job); the disk: the stop
-/// floor stays free after the job's need ([`disk_fits`]). `_eff` is the job's effective priority; F1's checks don't
+/// floor stays free after the job's need ([`disk_hold`]). `_eff` is the job's effective priority; F1's checks don't
 /// read it.
 pub fn admit(
     job: &Job,
@@ -214,19 +214,16 @@ pub fn admit_with_need(
             return Err(WaitReason::DiskAlloc);
         }
     }
-    // the warm build dir a job would reuse is known once slots are leased by tree key; until then none counts
-    if !disk_fits(
-        u64::from(job.spec.disk_gib),
-        m.disk_free_gb,
-        m.disk_unused_gib,
-        0,
-        &limits.disk,
+    // the stop floor stays free after the job's need and the need of the jobs admitted before it that have not written
+    // yet; the floor is the runner's policy (`limits.disk`), a pass that runs holds nothing
+    let mib = |gib: u64| gib.saturating_mul(1024);
+    if let Some(why) = disk_hold(
+        mib(m.disk_free_gb),
+        mib(u64::from(job.spec.disk_gib)),
+        mib(m.disk_unused_gib),
+        mib(limits.disk.stop_below_gb),
     ) {
-        return Err(WaitReason::DiskLow {
-            step: 0,
-            freeing: 0,
-            quota_holder: None,
-        });
+        return Err(why);
     }
     crate::io::fits(limits, &m.running, exp)
 }
@@ -521,14 +518,25 @@ mod tests {
             admit(&j, Priority::P3, &exp, &m, &b, &lim)
         };
         assert_eq!(at(100, 30, 0, 10), Ok(()));
-        let low = Err(WaitReason::DiskLow {
-            step: 0,
-            freeing: 0,
-            quota_holder: None,
-        });
-        assert_eq!(at(100, 30, 0, 11), low);
+        let need = |free_gib: u64, need_gib: u64, reserved_gib: u64| {
+            Err(WaitReason::DiskNeed {
+                free_mib: free_gib * 1024,
+                need_mib: need_gib * 1024,
+                reserved_mib: reserved_gib * 1024,
+                stop_mib: 20 * 1024,
+            })
+        };
+        assert_eq!(at(100, 30, 0, 11), need(30, 11, 0));
         assert_eq!(at(4000, 30, 0, 10), Ok(()));
-        assert_eq!(at(100, 30, 1, 10), low);
+        assert_eq!(at(100, 30, 1, 10), need(30, 10, 1));
+        // under the floor itself: the floor is the reason, not the need
+        assert_eq!(
+            at(100, 19, 0, 0),
+            Err(WaitReason::DiskFloorStop {
+                free_mib: 19 * 1024,
+                stop_mib: 20 * 1024
+            })
+        );
     }
 
     #[test]

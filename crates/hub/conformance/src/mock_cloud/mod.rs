@@ -883,9 +883,8 @@ pub fn run(b: &saman::Blocking, args: &[String]) {
         let st = st.clone();
         // the watch thread's own token: the caller's cannot leave its thread
         saman::spawn_thread("ratatoskr-mock", move |b| {
-            while !crate::parent_gone(b, pid) {
-                stund::sleep_blocking(std::time::Duration::from_secs(1));
-            }
+            // the parent's end is the event (its pidfd), waited for on this thread
+            crate::wait::ends(pid as u32, None);
             // the process ends: the instances and the podman settings are taken out of the lock, and their
             // containers are stopped with no lock held
             let (gone, podman) = {

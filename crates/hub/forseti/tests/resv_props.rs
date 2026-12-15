@@ -94,7 +94,7 @@ impl Sim {
 
     /// A change of what the runner holds: the room is told when it changed.
     fn changed(&mut self) {
-        if let Some(v) = self.out.changed(self.free(), false, self.held()) {
+        if let Some(v) = self.out.changed(self.free(), false, self.held(), None) {
             // a room that has room for a refused job's need ends its refusal: the runner drops it from the list
             self.refused
                 .retain(|_, (need, _)| i64::try_from(*need).unwrap() > v.free_mib);

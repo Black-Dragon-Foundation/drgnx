@@ -61,27 +61,43 @@ pub async fn connect(
     hello(UnixStream::connect(socket).await?, within).await
 }
 
-/// A connection to the worker just started on SOCKET, tried every 20 ms until it binds, for at most BIND_WITHIN of real
-/// time, and its hello (read within WITHIN).  The worker is a process outside the hub, and `term/open` waits for it
-/// inside its serving step, under which the test clock stands still: the retries cannot wait on the hub's clock.
+/// A connection to the worker just started on SOCKET: tried when its folder says a file of that name came (the OS's
+/// word, opened before the first try so a bind in between is never missed), for at most BIND_WITHIN of real time, and its
+/// hello (read within WITHIN).  The worker is a process outside the hub, and `term/open` waits for it inside its serving
+/// step, under which the test clock stands still: the one bound cannot wait on the hub's clock.
 pub async fn connect_started(
     socket: &std::path::Path,
     bind_within: Duration,
     within: Duration,
 ) -> io::Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf, Hello)> {
-    let path = socket.to_owned();
-    let s = crate::clock::blocking(move |b| {
-        let deadline = crate::clock::real_now() + bind_within;
-        loop {
-            match eitri::socket::connect_unix(b, &path) {
-                Ok(s) => return Ok(s),
-                Err(e) if crate::clock::real_now() >= deadline => return Err(e),
-                Err(_) => stund::real::sleep_blocking(Duration::from_millis(20)),
+    let (Some(dir), Some(name)) = (socket.parent(), socket.file_name().map(|n| n.to_owned()))
+    else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the worker's socket has no folder or name",
+        ));
+    };
+    let mut watch =
+        crate::dirwatch::DirWatch::of(&[dir.to_path_buf()], move |n| n == name.as_os_str())
+            .map_err(|e| io::Error::other(e.to_string()))?;
+    let begun = crate::clock::real_now();
+    let s = loop {
+        let path = socket.to_owned();
+        let tried = crate::clock::blocking(move |b| eitri::socket::connect_unix(b, &path))
+            .await
+            .map_err(io::Error::other)?;
+        match tried {
+            Ok(s) => break s,
+            Err(e) => {
+                let left = bind_within.saturating_sub(begun.elapsed());
+                // timer: deadline — the one real bound on the worker's bind; the folder's word ends the wait sooner
+                let word = crate::clock::real_timeout(left, watch.changed()).await;
+                if !matches!(word, Ok(true)) {
+                    return Err(e);
+                }
             }
         }
-    })
-    .await
-    .map_err(io::Error::other)??;
+    };
     s.set_nonblocking(true)?;
     hello(UnixStream::from_std(s)?, within).await
 }
