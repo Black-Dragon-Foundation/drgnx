@@ -3,7 +3,7 @@
 //! whose log is all sent and that has its result finishes on the `serve-attempt` class (its result made whole, its
 //! pool folders, its artifact, what it gives back), and the owner sends its rows and `finished`.
 
-use super::attempts::{CANCELLED, LOG, Meta};
+use super::attempts::{LOG, Meta};
 use super::calls::{self, AttemptKey};
 use super::outbox;
 use super::work::{self, Ctx, Returned};
@@ -41,6 +41,8 @@ struct PumpIn {
     check_unit: bool,
     /// Its unit's `cgroup.events` is watched already.
     unit_watched: bool,
+    /// A look at its unit failed before, and its log says so ([`Live::look_failed`]).
+    look_failed: bool,
 }
 
 /// What a pump pass read of one attempt.
@@ -64,6 +66,8 @@ struct PumpOut {
     /// The unit's cgroup folder, found by a pass for an attempt whose unit was not watched yet: the owner watches its
     /// `cgroup.events`.
     cgroup: Option<PathBuf>,
+    /// A look at its unit failed, and the pass said so in its log (once for the attempt).
+    look_failed: bool,
 }
 
 /// What the first half of an attempt's end made ([`Ctx::commit`]): its result so far, its `committed` frame (sent at
@@ -143,6 +147,7 @@ impl Ctx {
         let cgroup = (meta.started().is_some() && !p.unit_watched)
             .then(|| self.platform.job_cgroup(b, &meta.r.job))
             .flatten();
+        let mut look_failed = p.look_failed;
         if p.check_unit && meta.started().is_some() && !eitri::fs::present(b, dir.join(RESULT)) {
             let state = meta.unit.as_deref().map_or(platform::UnitState::Down, |u| {
                 self.platform.unit_state(b, u)
@@ -157,17 +162,15 @@ impl Ctx {
                     self.write_result(b, dir, meta, Verdict::Infra(infra::KILLED.into()));
                 }
                 // a look that failed is no word that the unit ended: the attempt stays as it is, and the next event
-                // (the unit's exit, a frame) looks again; said once in its log
-                platform::UnitState::Unknown if !eitri::fs::present(b, dir.join(UNKNOWN_MARK)) => {
+                // (the unit's exit, a frame) looks again; said once in its log (the bit is the owner's, not a file in the
+                // watched folder: a file written there would be a change that asks for one more pass)
+                platform::UnitState::Unknown if !look_failed => {
                     log_line(
                         b,
                         dir,
                         "sleipnir serve: the look at the attempt's unit failed; it is left as it is",
                     );
-                    note(
-                        "unit look mark",
-                        eitri::replace_file(b, std::path::Path::new(&dir.join(UNKNOWN_MARK)), b""),
-                    );
+                    look_failed = true;
                 }
                 _ => {}
             }
@@ -186,6 +189,7 @@ impl Ctx {
             more: false,
             pending: false,
             cgroup,
+            look_failed,
         };
         let Some(mut offset) = p.offset else {
             out.tests = p.tests;
@@ -315,8 +319,11 @@ impl Ctx {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or(serde_json::Value::Null);
-        if eitri::fs::present(b2, dir.join(CANCELLED))
-            && let Some(o) = result.as_object_mut()
+        // the record says the hub cancelled it (its own cancel, or the reap of an attempt no list named)
+        if matches!(
+            meta.record.cause(),
+            Some(forseti::attempt::Cause::Cancelled | forseti::attempt::Cause::Reaped)
+        ) && let Some(o) = result.as_object_mut()
         {
             // the hub's own cancel: whatever the kill made of it
             o.insert("verdict".into(), serde_json::json!("Cancelled"));
@@ -379,9 +386,6 @@ impl Ctx {
         }
     }
 }
-
-/// The mark in an attempt's folder that its log said once that a look at its unit failed.
-const UNKNOWN_MARK: &str = "unit-look-failed";
 
 /// How long a step of an attempt's end may take before it names itself in `serve`'s log.
 const SLOW_STEP: std::time::Duration = std::time::Duration::from_secs(2);
@@ -540,6 +544,7 @@ impl<W: Write + 'static> Serve<W> {
                     tests: std::mem::take(&mut l.tests),
                     check_unit,
                     unit_watched,
+                    look_failed: l.look_failed,
                     key,
                 })
             })
@@ -568,13 +573,14 @@ impl<W: Write + 'static> Serve<W> {
     /// A pump pass read OUTS: each attempt's frames sent (unless the hub moved its offset meanwhile: an `attach`), its
     /// keys handed on, and those that finished end.
     fn pumped(&mut self, b: &saman::Blocking, outs: Vec<PumpOut>) -> Next {
-        let mut finished = vec![];
+        let (mut finished, mut ended) = (vec![], vec![]);
         for o in outs {
             let Some(l) = self.live.get_mut(&o.key).filter(|l| l.meta.r == o.r) else {
                 continue;
             };
             l.tests = o.tests;
             l.stamps = o.stamps;
+            l.look_failed = o.look_failed;
             // the unit's folder is known now: its `cgroup.events` is the word that it ended. The unit may have ended
             // before the watch, so one look follows the watch.
             if let (Some(cg), Some(w)) = (&o.cgroup, self.watch.as_mut())
@@ -604,7 +610,9 @@ impl<W: Write + 'static> Serve<W> {
             if o.ended {
                 // the job read its slot for the last time: the slot may move
                 l.slot_held = None;
-                l.end();
+                if !l.ended() {
+                    ended.push(o.key.clone());
+                }
             }
             if l.pump != o.from {
                 continue;
@@ -621,6 +629,16 @@ impl<W: Write + 'static> Serve<W> {
             }
             if o.finished {
                 finished.push(o.key);
+            }
+        }
+        // an end the pass read is the record's step (a cancelling attempt ends with the cause it was cancelled with)
+        for key in ended {
+            let end = forseti::attempt::Event::Ended {
+                at: super::now_s(),
+                cause: forseti::attempt::Cause::Finished,
+            };
+            if self.attempt_step(&key, end) == Next::Stop {
+                return Next::Stop;
             }
         }
         for key in finished {
@@ -712,6 +730,11 @@ impl<W: Write + 'static> Serve<W> {
             if self.send(&frame) == Next::Stop {
                 return Next::Stop;
             }
+        }
+        // its outputs are given back: its result is kept for the hub (an attempt the hub dropped has none to keep and is
+        // closed), and it is no longer live here
+        if self.attempt_step(key, forseti::attempt::Event::Given) == Next::Stop {
+            return Next::Stop;
         }
         self.live.remove(key);
         if self.send(&Frame::Finished {

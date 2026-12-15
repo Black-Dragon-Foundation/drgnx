@@ -270,7 +270,7 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         };
         // an attempt cancelled or ended while it waited for the jobserver does not start
-        if l.meta.started().is_some() || l.fetching || l.ended {
+        if l.meta.started().is_some() || l.fetching || l.ended() {
             return Next::Go;
         }
         let (dir, meta, sync) = (l.dir.clone(), l.meta.clone(), l.sync.clone());
@@ -436,9 +436,12 @@ impl<W: Write + 'static> Serve<W> {
             Launched::Failed => {
                 if let Some(l) = self.live.get_mut(&key) {
                     l.pump = Some(0);
-                    l.end();
                 }
-                Next::Go
+                let end = forseti::attempt::Event::Ended {
+                    at: now_s(),
+                    cause: forseti::attempt::Cause::Failed,
+                };
+                self.attempt_step(&key, end)
             }
         }
     }

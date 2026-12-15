@@ -554,8 +554,10 @@ impl Pool {
         let mut reg = Register::open(b2, &self.root)?;
         let mut leases = vec![];
         for (k, d, mut p) in picked {
-            // a new folder starts as a copy of the closest free one: its record of the source comes with the files
-            let seeded_from = self.seed_from(b2, &mut p)?;
+            // the register knows the folder before its clone starts; a new folder starts as a copy of the closest free
+            // one: its record of the source comes with the files
+            let at = self.register_new(b2, &mut reg, k, &p, now)?;
+            let seeded_from = self.seed_from(b2, &mut reg, &mut p, &at)?;
             let data = p.dir.join("data");
             let has_files = eitri::fs::read_dir(b2, &data).is_ok_and(|mut r| r.next().is_some());
             if has_files {
@@ -588,30 +590,7 @@ impl Pool {
                 meta.trimmed_at = now;
             }
             write_meta(b2, &p.dir, &meta)?;
-            let id = self.id_of(&p.dir);
-            let rel = p
-                .dir
-                .strip_prefix(&self.root)
-                .map_err(|_| villa::Error::refused("a pool folder outside the runner folder"))?;
-            reg.add(
-                b2,
-                DiskItem {
-                    id: id.clone(),
-                    kind: ItemKind::Output,
-                    owner: k.project.clone(),
-                    machine: String::new(),
-                    bytes: 0,
-                    last_used: now,
-                    created: now,
-                    name: Some(k.output.clone()),
-                    budget_bytes: Some(self.cap),
-                    shared: 0,
-                    family: None,
-                    sizing: Default::default(),
-                    trust: k.trust,
-                },
-                rel,
-            )?;
+            let id = at.id;
             leases.push(Lease {
                 n: p.n,
                 stage: stage.to_string(),

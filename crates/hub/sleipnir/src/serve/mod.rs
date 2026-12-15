@@ -22,7 +22,6 @@ mod admission;
 pub mod admit;
 #[cfg(test)]
 mod admitted_tests;
-pub mod attempt_phase;
 pub mod attempts;
 mod calls;
 pub mod cleanup;
@@ -65,7 +64,7 @@ use crate::sync::bundle::Receiver;
 use crate::sync::capture::Entry;
 use crate::sync::outputs;
 use crate::sync::slot;
-use attempts::{CANCELLED, COLLECTED, Meta};
+use attempts::Meta;
 use forseti::{JobId, Limits, Profile, RunningJob, Verdict};
 use platform::Platform;
 use std::collections::{BTreeMap, BTreeSet};
@@ -317,14 +316,6 @@ fn note<T, E: std::fmt::Display>(what: &str, done: Result<T, E>) {
     }
 }
 
-/// The empty mark NAME (`cancelled`, `collected`) left in the attempt's folder DIR.
-fn note_mark(b: &saman::Blocking, dir: &Path, name: &str) {
-    note(
-        &format!("{name} mark"),
-        eitri::replace_file(b, std::path::Path::new(&dir.join(name)), b""),
-    );
-}
-
 fn now_s() -> u64 {
     stund::wall()
         .duration_since(UNIX_EPOCH)
@@ -370,11 +361,12 @@ struct Live {
     pool: Option<PoolLent>,
     /// What the hub is told of its tests and its CPU life (taken out while a pump reads its log).
     tests: testfeed::Attempt,
-    /// It has its result (a pump saw it, or `serve` wrote it): the owner reads this, never the folder.
-    ended: bool,
     /// What the pump reads of this attempt's memory when the folder says nothing: the offset sent, the offset the hub
     /// holds, whether it started and how many keys wait ([`Serve::watch_sync`]). A change is a pass.
     seen: (Option<u64>, u64, bool, usize),
+    /// A look at its unit failed and its log said so: said once, kept here, never as a file in its watched folder (a
+    /// write there is a change that asks for one more pass); in memory only.
+    look_failed: bool,
 }
 
 /// The output-pool folders an attempt holds, and what they are released with.
@@ -420,16 +412,10 @@ struct CheckedOut {
 }
 
 impl Live {
-    /// The attempt has its result: it is ended, and its reservation holds nothing any more (a launched one is
-    /// collecting; one that never launched is released, its launch refused). The one place the owner sets `ended`.
-    fn end(&mut self) {
-        use forseti::attempt::{Cause, Event};
-        self.ended = true;
-        let at = now_s();
-        let cause = Cause::Failed;
-        if let Err(bad) = self.meta.record.step(Event::Ended { at, cause }) {
-            annall::eline!("sleipnir serve: {bad}");
-        }
+    /// Whether the attempt has its result (the record says: a pump saw it, or `serve` wrote it); the owner reads this,
+    /// never the folder.
+    fn ended(&self) -> bool {
+        self.meta.record.ended()
     }
 
     fn new(dir: PathBuf, meta: Meta) -> Live {
@@ -447,8 +433,8 @@ impl Live {
             slot_held: None,
             pool: None,
             tests: Default::default(),
-            ended: false,
             seen: (None, 0, false, 0),
+            look_failed: false,
         }
     }
 }
@@ -562,13 +548,8 @@ pub struct Serve<W: Write + 'static> {
     /// Attempts whose units were listed and that wait for the hub's plan, with when they began waiting.
     parked: BTreeMap<(String, u32), (Prepared, u64)>,
     /// The hub's attaches that got no answer (a blocking class was full, or the read failed), by attempt: asked again at
-    /// each tick until one is answered ([`attempt_phase::owed_after`]). Never kept past this `serve`: the hub attaches
-    /// again at its next hello.
+    /// each tick until one is answered. Never kept past this `serve`: the hub attaches again at its next hello.
     owed_attach: BTreeMap<(String, u32), (JobRef, u64)>,
-    /// The running attempts the hub's list does not name ([`Serve::named`]), with the second (the clock) their grace ends.
-    held_until: BTreeMap<(String, u32), (JobRef, u64)>,
-    /// Held attempts whose grace ended and whose kill is on its way: collected once no call holds them.
-    reaping: BTreeSet<(String, u32)>,
     hello: bool,
     last_start: forseti::LastStart,
     stop_admitting: bool,
@@ -736,8 +717,6 @@ impl<W: Write + 'static> Serve<W> {
             units_ask: BTreeMap::new(),
             parked: BTreeMap::new(),
             owed_attach: BTreeMap::new(),
-            held_until: BTreeMap::new(),
-            reaping: BTreeSet::new(),
             hello: false,
             last_start: forseti::LastStart::default(),
             stop_admitting: false,
@@ -853,18 +832,7 @@ impl<W: Write + 'static> Serve<W> {
             }
             if f.state == AttemptState::Running {
                 let key = (f.meta.r.job.clone(), f.meta.r.attempt);
-                // a hold the folder keeps stands across this restart, with its deadline ([`attempt_phase::restore`])
-                let disk = attempt_phase::Disk {
-                    result: false,
-                    unit_active: true,
-                    held_until: f.held_until,
-                    collected: false,
-                };
-                if let attempt_phase::Phase::Held { until, .. } = attempt_phase::restore(&disk) {
-                    self.held_until
-                        .entry(key.clone())
-                        .or_insert((f.meta.r.clone(), until));
-                }
+                // a hold stands across this restart with its deadline: it is in the record the scan settled
                 self.live.entry(key).or_insert(Live::new(f.dir, f.meta));
             }
         }
@@ -875,7 +843,7 @@ impl<W: Write + 'static> Serve<W> {
         self.live
             .values()
             .find(|l| {
-                matches!(l.meta.spec.lane, forseti::Lane::Timing { pinned: Some(_) }) && !l.ended
+                matches!(l.meta.spec.lane, forseti::Lane::Timing { pinned: Some(_) }) && !l.ended()
             })
             .map(|l| forseti::JobId(l.meta.r.job.clone()))
     }
@@ -1207,7 +1175,7 @@ impl<W: Write + 'static> Serve<W> {
             .live
             .iter()
             .filter(|(_, l)| {
-                l.meta.started().is_some() && !l.ended && !self.paused.contains(&l.meta.r.job)
+                l.meta.started().is_some() && !l.ended() && !self.paused.contains(&l.meta.r.job)
             })
             .map(|(k, l)| {
                 let m = &l.meta;
@@ -1269,7 +1237,7 @@ impl<W: Write + 'static> Serve<W> {
         let waiting: Vec<Meta> = self
             .live
             .values()
-            .filter(|l| l.meta.started().is_none() && !l.ended)
+            .filter(|l| l.meta.started().is_none() && !l.ended())
             .map(|l| l.meta.clone())
             .collect();
         let mut held = m.clone();
@@ -1827,111 +1795,111 @@ impl<W: Write + 'static> Serve<W> {
                 // runner answers, so the attach is asked again at the next tick
                 Err(e) => {
                     annall::eline!("sleipnir serve: attach for {r:?}: {e}: asked again");
-                    if attempt_phase::owed_after(attempt_phase::Attach::Refused) {
-                        let key = (r.job.clone(), r.attempt);
-                        s.owed_attach.insert(key, (r, offset));
-                    }
+                    let key = (r.job.clone(), r.attempt);
+                    s.owed_attach.insert(key, (r, offset));
                     Next::Go
                 }
             },
         )
     }
 
-    /// The hub's list of the attempts it holds here ([`Frame::Named`]): a running attempt of ours it does not name is held
-    /// for its grace (its time box) and then ended, with its result kept meanwhile ([`attempt_phase`]); one it names is
-    /// taken back from a hold. The grace of an attempt already held does not grow at the next list. A hold is kept in the
-    /// attempt's folder (`held`, [`attempts::write_held`]), so a restart of this `serve` keeps it with its deadline.
+    /// The one writer of an attempt's record ([`forseti::attempt::Attempt::step`]): EVENT moves attempt KEY's phase, and
+    /// when the phase changed the record is written to the attempt's folder on the control class, holding the attempt
+    /// (so the next frame for it waits for the write). A step the phase does not take is said and changes nothing; an
+    /// attempt this `serve` does not hold is not here (the hub's `done` of a kept one is [`Serve::done`]).
+    fn attempt_step(&mut self, key: &calls::AttemptKey, event: forseti::attempt::Event) -> Next {
+        let Some(l) = self.live.get_mut(key) else {
+            return Next::Go;
+        };
+        let before = l.meta.record.phase;
+        if let Err(bad) = l.meta.record.step(event) {
+            annall::eline!("sleipnir serve: {}.{}: {bad}", key.0, key.1);
+            return Next::Go;
+        }
+        if l.meta.record.phase == before {
+            return Next::Go;
+        }
+        let (dir, record) = (l.dir.clone(), l.meta.record.clone());
+        let what = format!("{}.{}'s record", key.0, key.1);
+        self.call(
+            &calls::CONTROL,
+            "attempt record",
+            Some(key.clone()),
+            move |b| attempts::write_record(b, &dir, &record),
+            move |_, _b, done| {
+                match done {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => annall::eline!("sleipnir serve: {what}: {e}"),
+                    Err(e) => annall::eline!("sleipnir serve: {what}: {e}"),
+                }
+                Next::Go
+            },
+        )
+    }
+
+    /// The hub's list of the attempts it holds here ([`Frame::Named`]) is the truth: a launched attempt of ours it does
+    /// not name is held for its grace (its time box) and then reaped; one it names is taken back from a hold. The grace of
+    /// an attempt already held does not grow at the next list. The hold and its deadline are in the attempt's record, so a
+    /// restart of this `serve` keeps them.
     fn named(&mut self, named: Vec<JobRef>) -> Next {
         let now = now_s();
-        let seen: Vec<attempt_phase::Seen> = self
+        let lists: Vec<_> = self
             .live
-            .values()
-            .map(|l| attempt_phase::Seen {
-                r: l.meta.r.clone(),
-                state: AttemptState::Running,
+            .iter()
+            .map(|(k, l)| {
+                (
+                    k.clone(),
+                    attempts::is_named(&named, &l.meta.r),
+                    l.meta.spec.timeout_s.max(60),
+                )
             })
             .collect();
-        let grace = |r: &JobRef| {
-            self.live
-                .get(&(r.job.clone(), r.attempt))
-                .map_or(0, |l| l.meta.spec.timeout_s.max(60))
-        };
-        let plan = attempt_phase::plan(&seen, &named, now, &grace);
-        for (r, action) in plan {
-            let key = (r.job.clone(), r.attempt);
-            match action {
-                attempt_phase::Action::Hold { until } => self.hold(key, r, until),
-                attempt_phase::Action::Offer | attempt_phase::Action::Close => self.unhold(&key),
+        for (key, named, grace_s) in lists {
+            let event = forseti::attempt::Event::Named {
+                named,
+                now,
+                grace_s,
+            };
+            if self.attempt_step(&key, event) == Next::Stop {
+                return Next::Stop;
             }
         }
         Next::Go
     }
 
-    /// Attempt KEY (R) is held until UNTIL: its deadline is set once and never grows, and the folder keeps it.
-    fn hold(&mut self, key: (String, u32), r: JobRef, until: u64) {
-        if self.held_until.contains_key(&key) {
-            return;
-        }
-        let dir = self.live.get(&key).map(|l| l.dir.clone());
-        self.held_until.insert(key, (r, until));
-        if let Some(dir) = dir {
-            self.control("held mark", move |b| {
-                note("held mark", attempts::write_held(b, &dir, until));
-            });
-        }
-    }
-
-    /// Attempt KEY is no longer held (the hub names it again, or it is closed): the folder forgets the hold too.
-    fn unhold(&mut self, key: &(String, u32)) {
-        if self.held_until.remove(key).is_none() {
-            return;
-        }
-        if let Some(dir) = self.live.get(key).map(|l| l.dir.clone()) {
-            self.control("held mark", move |b| {
-                note("held mark", attempts::clear_held(b, &dir));
-            });
-        }
-    }
-
-    /// The held attempts whose grace has ended: ended now (their unit killed, then marked collected), never named by the
-    /// hub in time.
+    /// The held attempts whose grace has ended: the clock cancels them as reaped and their unit is stopped as a cancel
+    /// stops it; once it is down their end is read like any end, and their record closes (the hub does not want them).
     fn reap_held(&mut self) -> Next {
+        use forseti::attempt::{Event, Phase};
         let now = now_s();
         let due: Vec<_> = self
-            .held_until
+            .live
             .iter()
-            .filter(|(_, (_, until))| now >= *until)
-            .map(|(k, (r, _))| (k.clone(), r.clone()))
+            .filter(
+                |(_, l)| matches!(l.meta.record.phase, Phase::Held { until, .. } if now >= until),
+            )
+            .map(|(k, l)| (k.clone(), l.meta.r.clone()))
             .collect();
         for (key, r) in due {
             if self.busy(&key) {
                 continue;
             }
             annall::eline!("sleipnir serve: {r:?} was named by no hub in its grace: ended");
-            self.held_until.remove(&key);
-            if self.cancel(&r) == Next::Stop {
+            if self.attempt_step(&key, Event::Tick { now }) == Next::Stop {
                 return Next::Stop;
             }
-            self.reaping.insert(key);
-        }
-        // a reaped attempt whose kill is done goes: marked collected, so the disk guard may take its folder
-        let ready: Vec<_> = self
-            .reaping
-            .iter()
-            .filter(|k| !self.busy(k))
-            .cloned()
-            .collect();
-        for key in ready {
-            self.reaping.remove(&key);
-            let Some(l) = self.live.get(&key) else {
-                continue;
-            };
-            let r = l.meta.r.clone();
-            if self.done(&r) == Next::Stop {
-                return Next::Stop;
-            }
+            self.stop_unit(&key);
         }
         Next::Go
+    }
+
+    /// Stops the unit of attempt KEY as a cancel does: its end says `cancelled`.
+    fn stop_unit(&mut self, key: &calls::AttemptKey) {
+        let Some(l) = self.live.get(key) else {
+            return;
+        };
+        let (dir, job) = (l.dir.clone(), l.meta.r.job.clone());
+        self.kill(Some(key.clone()), None, &dir, &job, "cancelled");
     }
 
     /// The attaches that got no answer, asked again now (one tick's try each; a refusal puts it back).
@@ -1956,24 +1924,28 @@ impl<W: Write + 'static> Serve<W> {
         Next::Go
     }
 
-    /// The hub's cancel of attempt R: marked, then a started one killed (its end says `cancelled`), one not started
-    /// ended `cancelled` here; on the control class, holding the attempt.
+    /// The hub's cancel of attempt R: its record says so, then a started one is killed (its end says `cancelled`), one
+    /// not started ended `cancelled` here; on the control class, holding the attempt. An attempt that ended has nothing
+    /// to cancel.
     fn cancel(&mut self, r: &JobRef) -> Next {
         let Some(l) = self.find(r) else {
             return Next::Go;
         };
+        if l.ended() {
+            return Next::Go;
+        }
         let key = (r.job.clone(), r.attempt);
         let (dir, meta) = (l.dir.clone(), l.meta.clone());
         self.units_ask.remove(&key);
         self.parked.remove(&key);
         let started = meta.started().is_some();
-        if started {
-            let first: fn(&saman::Blocking, &Path) = |b, d| note_mark(b, d, CANCELLED);
-            self.kill(Some(key), Some(first), &dir, &meta.r.job, "cancelled");
-            return Next::Go;
+        let cancel = forseti::attempt::Event::Cancel { at: now_s() };
+        if self.attempt_step(&key, cancel) == Next::Stop {
+            return Next::Stop;
         }
-        if let Some(l) = self.live.get_mut(&key) {
-            l.end();
+        if started {
+            self.stop_unit(&key);
+            return Next::Go;
         }
         let ctx = self.ctx();
         let k = key.clone();
@@ -1982,7 +1954,6 @@ impl<W: Write + 'static> Serve<W> {
             "cancel",
             Some(key),
             move |b| {
-                note_mark(b, &dir, CANCELLED);
                 ctx.unreserve(b, &meta.r);
                 ctx.write_result(b, &dir, &meta, Verdict::Cancelled);
             },
@@ -1998,8 +1969,11 @@ impl<W: Write + 'static> Serve<W> {
         )
     }
 
-    /// The hub collected attempt R: marked so in its folder (on the control class), then it goes from here.
+    /// The hub collected attempt R: its record is closed in its folder (on the control class, the same
+    /// [`forseti::attempt::Attempt::step`] as [`Serve::attempt_step`]: a kept attempt is no longer live), then it goes
+    /// from here and the cleanup runs. A record that is closed already (a reaped attempt) takes no second close.
     fn done(&mut self, r: &JobRef) -> Next {
+        use forseti::attempt::Event;
         let dir = attempts::dir(&self.cfg.root, &r.job, r.attempt);
         let hub_id = self.cfg.hub_id.clone();
         let r = r.clone();
@@ -2011,20 +1985,30 @@ impl<W: Write + 'static> Serve<W> {
             {
                 let r = r.clone();
                 move |b: &saman::Blocking| match attempts::read_meta(b, &dir) {
-                    Ok(meta) if meta.hub_id == hub_id && meta.r == r => {
-                        note_mark(b, &dir, COLLECTED);
-                        true
+                    Ok(mut meta) if meta.hub_id == hub_id && meta.r == r => {
+                        if meta.record.over() {
+                            return Some(Ok(()));
+                        }
+                        let closed = meta.record.step(Event::Collect).map_err(|e| e.to_string());
+                        let written = closed.and_then(|()| {
+                            attempts::write_record(b, &dir, &meta.record).map_err(|e| e.to_string())
+                        });
+                        Some(written)
                     }
-                    _ => false,
+                    _ => None,
                 }
             },
             move |s, b, done| match done {
-                Ok(true) => {
+                Ok(Some(Ok(()))) => {
                     s.live.remove(&key);
                     s.cleanup(b);
                     Next::Go
                 }
-                Ok(false) => {
+                Ok(Some(Err(why))) => {
+                    annall::eline!("sleipnir serve: done for {r:?}: {why}");
+                    Next::Go
+                }
+                Ok(None) => {
                     annall::eline!(
                         "sleipnir serve: done for an attempt this runner doesn't hold: {r:?}"
                     );

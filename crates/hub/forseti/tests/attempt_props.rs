@@ -459,7 +459,6 @@ fn a_closed_attempt_takes_no_step() {
     assert!(r.over());
     for e in [
         Event::Launch { at: 2 },
-        Event::Cancel { at: 2 },
         Event::Ended {
             at: 2,
             cause: Cause::Failed,

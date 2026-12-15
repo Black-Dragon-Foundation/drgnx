@@ -369,15 +369,13 @@ fn put(b: &saman::Blocking, dir: &Path, name: &str, text: &str) -> io::Result<()
     .map_err(io::Error::from)
 }
 
-/// The attempts under ROOT the hub hasn't collected: running, or a result waiting for the hub.
+/// The attempts under ROOT the hub hasn't collected: running, or a result waiting for the hub (their record is not
+/// closed).
 pub fn jobs(b: &saman::Blocking, root: &Path) -> usize {
-    use crate::serve::attempts::{COLLECTED, META, jobs};
+    use crate::serve::attempts::{jobs, read_meta};
     eitri::fs::read_dir(b, jobs(root)).map_or(0, |rd| {
         rd.flatten()
-            .filter(|e| {
-                let d = e.path();
-                eitri::fs::present(b, d.join(META)) && !eitri::fs::present(b, d.join(COLLECTED))
-            })
+            .filter(|e| read_meta(b, &e.path()).is_ok_and(|m| !m.record.over()))
             .count()
     })
 }

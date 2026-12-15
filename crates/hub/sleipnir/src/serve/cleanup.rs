@@ -419,6 +419,12 @@ mod tests {
     use forseti::{Grant, Priority};
 
     fn folder(hub: &str, job: &str, state: AttemptState, collected: bool, age_s: u64) -> Found {
+        let mut record = forseti::attempt::Attempt::restored("j", 1, 0, 0, Some(0));
+        if collected {
+            record.phase = forseti::attempt::Phase::Closed {
+                why: forseti::attempt::Release::Collected,
+            };
+        }
         Found {
             dir: PathBuf::from(format!("/r/jobs/{hub}-{job}.1")),
             meta: Meta {
@@ -441,15 +447,13 @@ mod tests {
                 expected: None,
                 bundle: "v1".into(),
                 unit: Some(format!("run-{job}-1")),
-                record: forseti::attempt::Attempt::restored("j", 1, 0, 0, Some(0)),
+                record,
                 input_key: String::new(),
                 slot: None,
             },
             state,
             log_len: 0,
             age_s,
-            collected,
-            held_until: None,
         }
     }
 

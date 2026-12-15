@@ -66,7 +66,7 @@ fn refuse(r: JobRef, why: impl Into<String>, reason: Option<forseti::WaitReason>
 /// reads the instance it leased; an admitted one that has not started reads none yet, but it will lease one at its
 /// input key once its inputs are synced, so it counts as well.
 fn slot_reader(l: &Live, family: &str) -> Option<(String, String)> {
-    if l.ended || l.meta.spec.writes_tree {
+    if l.ended() || l.meta.spec.writes_tree {
         return None;
     }
     let reads = if l.meta.started().is_some() {
@@ -270,7 +270,7 @@ impl<W: Write + 'static> Serve<W> {
             started: self
                 .live
                 .values()
-                .filter(|l| l.meta.started().is_some() || !l.ended)
+                .filter(|l| l.meta.started().is_some() || !l.ended())
                 .map(|l| (l.meta.clone(), l.dir.clone()))
                 .collect(),
             probes_running: u32::try_from(self.live.values().filter(|l| l.meta.probe).count())
@@ -296,7 +296,7 @@ impl<W: Write + 'static> Serve<W> {
                 continue;
             };
             let id = l.meta.r.job.clone();
-            if l.ended || self.paused.contains(&id) {
+            if l.ended() || self.paused.contains(&id) {
                 continue;
             }
             let g = admit::Grow {
@@ -600,7 +600,11 @@ mod tests {
         );
         // once it has ended, the place is free again
         let mut ended = live("j1", "k1", false);
-        ended.ended = true;
+        ended
+            .meta
+            .record
+            .step(forseti::attempt::Event::Cancel { at: 20 })
+            .unwrap();
         assert_eq!(
             slot_reader(&ended, &family),
             None,

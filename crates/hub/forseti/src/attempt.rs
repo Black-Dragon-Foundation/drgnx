@@ -150,14 +150,97 @@ impl Attempt {
     /// # Errors
     /// [`BadStep`] when the phase does not take EVENT; the attempt stays as it was.
     pub fn step(&mut self, event: Event) -> Result<(), BadStep> {
-        // stub (the tests are red): only the old steps are here
+        use Phase as P;
         let next = match (self.phase, event) {
-            (Phase::Admitted { .. }, Event::Launch { at }) => Phase::Started { at },
-            (Phase::Started { at: launched }, Event::Ended { at, cause }) => Phase::Collecting {
+            (P::Admitted { .. }, Event::Launch { at }) => P::Started { at },
+            // the hub's list and the clock hold and reap a launched attempt; for any other phase they are observations
+            (
+                P::Started { at: launched },
+                Event::Named {
+                    named: false,
+                    now,
+                    grace_s,
+                },
+            ) => P::Held {
+                launched,
+                until: now.saturating_add(grace_s),
+            },
+            (P::Held { launched, .. }, Event::Named { named: true, .. }) => {
+                P::Started { at: launched }
+            }
+            (P::Held { launched, until }, Event::Tick { now }) if now >= until => P::Cancelling {
+                launched,
+                cause: Cause::Reaped,
+            },
+            (p, Event::Named { .. } | Event::Tick { .. }) => p,
+            // a cancel: an attempt that never launched ends at once, a launched one is stopped, one that ends already
+            // has nothing to stop
+            (P::Admitted { .. }, Event::Cancel { at }) => P::Collecting {
+                since: at,
+                launched: None,
+                cause: Cause::Cancelled,
+            },
+            (P::Started { at: launched } | P::Held { launched, .. }, Event::Cancel { .. }) => {
+                P::Cancelling {
+                    launched,
+                    cause: Cause::Cancelled,
+                }
+            }
+            (
+                p @ (P::Cancelling { .. }
+                | P::Collecting { .. }
+                | P::Kept { .. }
+                | P::Closed { .. }),
+                Event::Cancel { .. },
+            ) => p,
+            // the end: a cancelling attempt ends with the cause it was cancelled with
+            (P::Admitted { .. }, Event::Ended { at, cause }) => P::Collecting {
+                since: at,
+                launched: None,
+                cause,
+            },
+            (
+                P::Started { at: launched } | P::Held { launched, .. },
+                Event::Ended { at, cause },
+            ) => P::Collecting {
                 since: at,
                 launched: Some(launched),
                 cause,
             },
+            (
+                P::Cancelling {
+                    launched,
+                    cause: cancelled,
+                },
+                Event::Ended { at, .. },
+            ) => P::Collecting {
+                since: at,
+                launched: Some(launched),
+                cause: cancelled,
+            },
+            // an attempt the hub dropped has no result to keep
+            (
+                P::Collecting {
+                    cause: Cause::Reaped,
+                    ..
+                },
+                Event::Given,
+            ) => P::Closed {
+                why: Release::HubDropped,
+            },
+            (P::Collecting { cause, .. }, Event::Given) => P::Kept { cause },
+            (P::Kept { .. }, Event::Collect) => P::Closed {
+                why: Release::Collected,
+            },
+            (
+                P::Admitted { .. }
+                | P::Started { .. }
+                | P::Held { .. }
+                | P::Cancelling { .. }
+                | P::Collecting { .. }
+                | P::Kept { .. },
+                Event::Close(why),
+            ) => P::Closed { why },
             _ => {
                 return Err(BadStep {
                     from: self.phase,
@@ -171,7 +254,13 @@ impl Attempt {
 
     /// Whether it holds memory: admitted, started, held or being cancelled.
     pub fn counts(&self) -> bool {
-        matches!(self.phase, Phase::Admitted { .. } | Phase::Started { .. })
+        matches!(
+            self.phase,
+            Phase::Admitted { .. }
+                | Phase::Started { .. }
+                | Phase::Held { .. }
+                | Phase::Cancelling { .. }
+        )
     }
 
     /// Whether its record is closed.
@@ -181,7 +270,10 @@ impl Attempt {
 
     /// Whether its job has ended: its outputs are given back or kept, or it is closed.
     pub fn ended(&self) -> bool {
-        false
+        matches!(
+            self.phase,
+            Phase::Collecting { .. } | Phase::Kept { .. } | Phase::Closed { .. }
+        )
     }
 
     /// When the job launched, if it has (0: an attempt that ended before it launched).
@@ -206,12 +298,26 @@ impl Attempt {
 
     /// How its job ended or is ending, once the cause is known.
     pub fn cause(&self) -> Option<Cause> {
-        None
+        match self.phase {
+            Phase::Cancelling { cause, .. }
+            | Phase::Collecting { cause, .. }
+            | Phase::Kept { cause } => Some(cause),
+            Phase::Admitted { .. }
+            | Phase::Started { .. }
+            | Phase::Held { .. }
+            | Phase::Closed { .. } => None,
+        }
     }
 
-    /// What the runner owes the machine at this phase: what must be gone now.
+    /// What the runner owes the machine at this phase: what must be gone now. The reservation file goes with the
+    /// memory, the slice with the unit, the folder with the close.
     pub fn owed(&self) -> Owed {
-        Owed::default()
+        let down = !self.counts();
+        Owed {
+            reservation: down,
+            slice: down,
+            folder: self.over(),
+        }
     }
 
     /// What a restart reads off the machine ([`Seen`]), as one rule: an admitted attempt is swept (its launch was in
@@ -221,8 +327,31 @@ impl Attempt {
     ///
     /// # Errors
     /// [`BadStep`] when a step it takes is not allowed (the phases it takes them from are the ones it matches).
-    pub fn settle(&mut self, _seen: Seen, _now: u64) -> Result<(), BadStep> {
-        Ok(())
+    pub fn settle(&mut self, seen: Seen, now: u64) -> Result<(), BadStep> {
+        let ended = |cause| Event::Ended { at: now, cause };
+        let events: Vec<Event> = match self.phase {
+            Phase::Admitted { .. } if seen.result => vec![ended(Cause::Failed), Event::Given],
+            // an admitted attempt this serve does not hold (`unit_alive` says it does): its launch was in memory
+            Phase::Admitted { .. } if !seen.unit_alive => vec![Event::Close(Release::Swept)],
+            Phase::Started { .. } | Phase::Held { .. } | Phase::Cancelling { .. }
+                if seen.result =>
+            {
+                vec![ended(Cause::Finished), Event::Given]
+            }
+            Phase::Started { .. } | Phase::Held { .. } | Phase::Cancelling { .. }
+                if !seen.unit_alive =>
+            {
+                vec![ended(Cause::Failed), Event::Given]
+            }
+            Phase::Collecting { .. } => vec![Event::Given],
+            Phase::Admitted { .. }
+            | Phase::Started { .. }
+            | Phase::Held { .. }
+            | Phase::Cancelling { .. }
+            | Phase::Kept { .. }
+            | Phase::Closed { .. } => vec![],
+        };
+        events.into_iter().try_for_each(|e| self.step(e))
     }
 }
 
