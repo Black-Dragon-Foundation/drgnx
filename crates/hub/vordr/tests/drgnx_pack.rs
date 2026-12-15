@@ -284,9 +284,7 @@ fn drgnx_fetches_its_crates_advisory_data_models_and_grammar_sources() {
         "deny",
         "xtask",
         "measure",
-        "conformance-1",
-        "conformance-2",
-        "conformance-3",
+        "conformance-bin",
     ] {
         let s = p.entry(name).unwrap();
         assert!(
@@ -298,6 +296,20 @@ fn drgnx_fetches_its_crates_advisory_data_models_and_grammar_sources() {
             "{name} keeps the registry cache"
         );
         assert!(s.hosts.is_empty(), "{name} has a network");
+    }
+    // the shards run no cargo (they use the built artifact `conformance-bin`), so they need no crates, no registry cache
+    // and no network
+    for shard in ["conformance-1", "conformance-2", "conformance-3"] {
+        let s = p.entry(shard).unwrap();
+        assert!(
+            !s.uses.iter().any(|u| u.artifact == "deps-cargo"),
+            "{shard} uses deps-cargo, but it runs no cargo"
+        );
+        assert!(
+            !s.caches.iter().any(|c| c == "cargo-home"),
+            "{shard} keeps the registry cache"
+        );
+        assert!(s.hosts.is_empty(), "{shard} has a network");
     }
     assert!(
         p.entry("fmt")
