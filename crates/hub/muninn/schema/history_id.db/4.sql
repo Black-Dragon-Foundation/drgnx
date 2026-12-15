@@ -1,4 +1,4 @@
--- drgnx schema dump: history/<id>.db at 3 (cargo test with UPDATE_SCHEMA_DUMPS=1 writes it)
+-- drgnx schema dump: history/<id>.db at 4 (cargo test with UPDATE_SCHEMA_DUMPS=1 writes it)
 CREATE TABLE tip(name text primary key, sha text not null) without rowid;
 CREATE TABLE commits(sha text primary key, parents text not null, time integer not null,
                           author text not null, subject text not null, body text not null,
