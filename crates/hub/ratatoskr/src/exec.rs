@@ -334,7 +334,18 @@ async fn placement(
         .into_iter()
         .chain(p.features.iter().cloned())
         .collect();
-    let send = send::send_mode_from(None, setting("runners.send"));
+    // the project's own file is read from disk: a project no session has served since the hub started has its choice too
+    let in_file = match p.cwd.clone() {
+        Some(at) => {
+            let settings = f.settings.clone();
+            crate::clock::blocking(move |b| settings.project_local_value(b, &at, "runners.send"))
+                .await
+                .ok()
+                .flatten()
+        }
+        None => None,
+    };
+    let send = send::send_mode_from(in_file, setting("runners.send"));
     let image = setting("runners.image").and_then(|v| v.as_str().map(String::from));
     let weight = setting("runners.weight")
         .and_then(|v| v.as_f64())

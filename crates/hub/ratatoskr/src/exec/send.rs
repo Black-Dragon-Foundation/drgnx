@@ -7,9 +7,9 @@ use serde_json::Value;
 /// project that no session has served since the hub started has its choice too; `jobs project send` writes it), else the
 /// value the settings have in effect for the project's names, else the default (`heavy`). A value that is no send mode is
 /// no value.
-pub(super) fn send_mode_from(_local: Option<Value>, in_effect: Option<Value>) -> SendMode {
+pub(super) fn send_mode_from(local: Option<Value>, in_effect: Option<Value>) -> SendMode {
     let word = |v: Option<Value>| v.and_then(|v| v.as_str().and_then(SendMode::parse));
-    word(in_effect).unwrap_or_default()
+    word(local).or_else(|| word(in_effect)).unwrap_or_default()
 }
 
 #[cfg(test)]
