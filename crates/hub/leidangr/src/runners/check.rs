@@ -2765,7 +2765,7 @@ run = ["true"]
                                     .or_default()
                                     .push(build.key.clone());
                                 let steps = format!("{:?}", build.steps);
-                                for want in ["cargo build", "--workspace", "-p brokkr", "plugin-fixtures"]
+                                for want in ["cargo build", "--workspace", "--test host", "plugin-fixtures"]
                                 {
                                     if !steps.contains(want) {
                                         faults.push(format!(
