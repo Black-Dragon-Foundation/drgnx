@@ -10,9 +10,69 @@ use forseti::attempt::Phase;
 /// What may wake an idle runner in a minute (a protocol's own period: no event can replace it).
 const ALLOWED: [(&str, u32); 1] = [("ping", 6)];
 
-/// What wakes an idle runner today for want of an event source, and who removes it (batch 8's later tasks).
-/// Each row is checked: when its count falls to zero the row must go.
-const DEBT: [(&str, &str); 0] = [];
+/// The plan file and batch that turn the beats that can be events into events.
+const BATCH_8B: &str = "2026-12-15-runners-repair.md batch 8b";
+/// The plan file that owns the folder watch.
+const WATCH_OWNER: &str = "2026-12-15-file-watch-owner.md";
+
+/// Makes a runner (a hello done, the link up, nothing else) in which the beat of a DEBT row stands.
+type Beating = fn(&saman::Blocking, &Path) -> Serve<Out>;
+
+/// A runner with its hello done.
+fn idle(b: &saman::Blocking, d: &Path) -> Serve<Out> {
+    let (mut s, out, _, _) = serve(b, d);
+    hello(b, &mut s);
+    out.take();
+    s
+}
+
+fn key() -> (String, u32) {
+    ("j1".to_string(), 1)
+}
+
+/// What wakes an idle runner today for want of an event source: its site (a `// timer:` comment in `wait.rs`), the
+/// plan that removes it, and a runner in which it beats. `a_debt_row_still_beats` checks each: when a row stops
+/// beating (its fix landed), the row must go.
+const DEBT: [(&str, &str, Beating); 6] = [
+    ("retest: a failed end is tried again", BATCH_8B, |b, d| {
+        let mut s = idle(b, d);
+        let at = stund::Instant::now();
+        s.retest
+            .insert(key(), stund::Deadline::after(at, Duration::from_secs(1)));
+        s
+    }),
+    ("owed attach: an unanswered attach", BATCH_8B, |b, d| {
+        let mut s = idle(b, d);
+        s.owed_attach.insert(key(), (jr(), 0));
+        s
+    }),
+    ("export: the next chunk of a copy", BATCH_8B, |b, d| {
+        let mut s = idle(b, d);
+        s.disk.copies.export_for_test();
+        s
+    }),
+    ("telemetry: the sampler's push", BATCH_8B, |b, d| {
+        let mut s = idle(b, d);
+        s.telemetry = Some(std::sync::mpsc::channel().0);
+        s
+    }),
+    ("watchdog: its files are read", BATCH_8B, |b, d| {
+        let mut s = idle(b, d);
+        std::sync::Arc::make_mut(&mut s.cfg).watchdog = Some(d.join("watchdog"));
+        s
+    }),
+    (
+        "no folder watch with a live attempt",
+        WATCH_OWNER,
+        |b, d| {
+            let (mut s, _, calls, _) = running_j1(b, d);
+            saman::lock(&calls).psi_trigger = true;
+            s.ready_due = false;
+            s.watch = None;
+            s
+        },
+    ),
+];
 
 /// The wakes of one idle minute of S (a hello done, no attempt, the link up): the loop waits `next_wait`, the clock
 /// moves by it, one frame is read (the link stays up), then a tick.
@@ -45,13 +105,39 @@ fn an_idle_runner_wakes_only_for_the_ping() {
         let wakes = wakes_in_a_minute(b, &mut s, &clock);
         assert!(
             wakes <= allowed + 1,
-            "{wakes} wakes in an idle minute; allowed {ALLOWED:?}, debt {DEBT:?}"
+            "{wakes} wakes in an idle minute; allowed {ALLOWED:?}"
         );
+    })
+    .unwrap();
+}
+
+/// [D] (the stale check) Each DEBT row has its owner plan and still beats: in its runner the loop waits no longer than
+/// `READY_EVERY`, where the idle runner waits for its ping. A row whose fix landed fails here, and goes.
+#[test]
+fn a_debt_row_still_beats() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let base = idle(b, d.path()).next_wait();
         assert!(
-            DEBT.iter()
-                .all(|(site, owner)| !site.is_empty() && !owner.is_empty()),
-            "a debt row names its site and its owner"
+            base > super::super::READY_EVERY,
+            "an idle runner waits: {base:?}"
         );
+        for (site, owner, beating) in DEBT {
+            assert!(
+                owner == BATCH_8B || owner == WATCH_OWNER,
+                "{site}: no owner plan"
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let s = beating(b, dir.path());
+            let w = s.next_wait();
+            assert!(
+                w <= super::super::READY_EVERY,
+                "{site} no longer beats ({w:?}): its row is paid and must go"
+            );
+        }
     })
     .unwrap();
 }

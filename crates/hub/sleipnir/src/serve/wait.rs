@@ -68,12 +68,21 @@ impl<W: std::io::Write + 'static> Serve<W> {
             let s = (since + UNITS_WAIT_S + 1).saturating_sub(now);
             wait = wait.min(Duration::from_secs(s).max(TICK));
         }
-        // work that has no event source yet: the beat stays while it lasts
-        if !self.retest.is_empty()
-            || !self.owed_attach.is_empty()
-            || self.disk.copies.sending()
-            || self.telemetry.is_some()
-        {
+        // Each beat below is a DEBT row of `platform_tests/idle.rs` (its owner plan, and a test that it still beats).
+        // timer: no-event-yet: a failed end is tried again after `testfeed::EVERY`; no event says that the failure passed
+        if !self.retest.is_empty() {
+            wait = wait.min(TICK);
+        }
+        // timer: no-event-yet: an attach the hub did not answer is asked again at the next beat
+        if !self.owed_attach.is_empty() {
+            wait = wait.min(TICK);
+        }
+        // timer: no-event-yet: an export's next chunk is read on the beat, not when the hub took the last one
+        if self.disk.copies.sending() {
+            wait = wait.min(TICK);
+        }
+        // timer: no-event-yet: the telemetry sampler is pushed its targets every `PUSH_EVERY`
+        if self.telemetry.is_some() {
             wait = wait.min(TICK);
         }
         if self.disk_check_due() {
@@ -88,10 +97,12 @@ impl<W: std::io::Write + 'static> Serve<W> {
         if !self.started().is_empty() && !self.platform.pressure_trigger() {
             wait = wait.min(left(READY_EVERY, self.last_ready));
         }
-        // no folder watch: the units and the logs are looked at on the beat
+        // timer: no-event-source: no folder watch could be made (no inotify), so no event says that a log grew or a unit
+        // ended; the units and the logs are looked at on the beat (the file-watch owner plan moves this)
         if self.watch.is_none() && !self.live.is_empty() {
             wait = wait.min(left(READY_EVERY, self.last_units)).min(TICK);
         }
+        // timer: no-event-yet: the watchdog's files are read every `READY_EVERY`
         if self.cfg.watchdog.is_some() {
             wait = wait.min(left(READY_EVERY, self.last_units));
         }

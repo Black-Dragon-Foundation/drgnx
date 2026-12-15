@@ -53,6 +53,25 @@ impl Copies {
     pub(super) fn sending(&self) -> bool {
         !self.exports.is_empty()
     }
+
+    /// An export of one byte, for a test of the loop's wait.
+    #[cfg(test)]
+    pub(super) fn export_for_test(&mut self) {
+        let staged = Staged {
+            path: PathBuf::from("/nonexistent/staged"),
+            id: "x".into(),
+            total: 1,
+        };
+        self.exports.insert(
+            "copy".into(),
+            Export {
+                item: "x".into(),
+                staged,
+                offset: 0,
+                digest: String::new(),
+            },
+        );
+    }
 }
 
 /// What a call made of an import's chunk.
