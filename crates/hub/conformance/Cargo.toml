@@ -25,7 +25,6 @@ getrandom.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 libc.workspace = true
 draugr = { path = "../draugr", version = "0.1.0" }  # `exit::ends`: the one wait for a process to end
-notify.workspace = true      # the waits that end on a changed file or folder (`wait`: the OS's word, no look on a clock)
 rustls.workspace = true      # ratatoskr-mock llm --tls (already in the lock file through bifrost)
 # ratatoskr-mock llm --tls: the CA and the leaf are made at start (no key file is ever committed or written). Already
 # in the lock file as bifrost's dev-dependency, ring only (no aws-lc).

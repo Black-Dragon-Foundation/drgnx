@@ -155,8 +155,8 @@ pub struct Ask {
 /// The coverage reports' folders watched, and the reports' name patterns.
 #[derive(Default)]
 struct CoverageWatch {
-    watcher: Option<notify::RecommendedWatcher>,
-    dirs: HashSet<PathBuf>,
+    /// The folders watched, each a subscriber of the process's one OS watch (`eitri::watch`); a watch ends as it drops.
+    dirs: HashMap<PathBuf, eitri::watch::Watch>,
     names: HashSet<String>,
 }
 
@@ -179,7 +179,7 @@ impl Watches {
             .values()
             .any(|(_, a)| a.heat.as_deref() == Some("coverage"));
         if !any {
-            // the watcher is dropped outside the lock: its thread may be waiting for it
+            // the watches are dropped outside the lock
             let old = std::mem::take(&mut *lock(&self.coverage));
             drop(old);
         }
@@ -239,7 +239,6 @@ fn coverage_reports(root: &Path, patterns: &[String]) -> Vec<PathBuf> {
 
 /// Watch the folders of PATTERNS under ROOT: a report written there reads the coverage layers again.
 fn watch_coverage(f: &Front, root: &Path, patterns: &[String]) {
-    use notify::{RecursiveMode, Watcher};
     let mut cov = lock(&f.core.views.minimaps.coverage);
     for p in patterns {
         let path = root.join(p);
@@ -248,39 +247,37 @@ fn watch_coverage(f: &Front, root: &Path, patterns: &[String]) {
             continue;
         };
         cov.names.insert(name.to_owned());
-        if cov.dirs.contains(dir) {
+        if cov.dirs.contains_key(dir) {
             continue;
         }
-        if cov.watcher.is_none() {
-            cov.watcher = coverage_watcher(f);
-        }
         // a folder not made yet is tried again at the next push
-        if let Some(w) = cov.watcher.as_mut()
-            && w.watch(dir, RecursiveMode::NonRecursive).is_ok()
-        {
-            cov.dirs.insert(dir.to_path_buf());
+        if let Some(w) = coverage_watch(f, dir) {
+            cov.dirs.insert(dir.to_path_buf(), w);
         }
     }
 }
 
-fn coverage_watcher(f: &Front) -> Option<notify::RecommendedWatcher> {
+/// The watch on DIR for a coverage report written there.
+fn coverage_watch(f: &Front, dir: &Path) -> Option<eitri::watch::Watch> {
     let front = f.core.views.front_weak()?;
     let rt = tokio::runtime::Handle::try_current().ok()?;
-    notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let Ok(ev) = res else { return };
-        if matches!(ev.kind, notify::EventKind::Access(_)) {
-            return;
-        }
+    let spec = eitri::watch::Spec {
+        path: dir.to_path_buf(),
+        kinds: eitri::watch::Kinds::CHANGES,
+        recursive: false,
+    };
+    eitri::watch::watch_with(spec, move |ev| {
         let Some(f) = front.upgrade() else { return };
         let hit = {
             let cov = lock(&f.core.views.minimaps.coverage);
-            ev.paths.iter().any(|p| {
-                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            ev.path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| {
                     cov.names
                         .iter()
                         .any(|g| super::explorer::glob(g.as_bytes(), n.as_bytes()))
                 })
-            })
         };
         if hit {
             let _in = rt.enter();

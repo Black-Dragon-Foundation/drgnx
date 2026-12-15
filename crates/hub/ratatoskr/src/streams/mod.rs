@@ -157,7 +157,7 @@ pub struct Service {
     waits: Arc<intake::Waits>,
     hooks: Mutex<Hooks>,
     /// The OS watch on the journal folders and the agents' worktrees; made by [`Service::follow`].
-    watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    watcher: Mutex<Option<watch::Watches>>,
     /// The thread that takes the watch's words (made with the watcher), joined by [`Service::stop`].
     watch_thread: Mutex<Option<JoinHandle<()>>>,
 }

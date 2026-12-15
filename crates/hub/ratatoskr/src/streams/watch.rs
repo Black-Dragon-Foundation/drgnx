@@ -1,6 +1,6 @@
 //! What starts an intake or a worktree check: the OS's events on a journal folder and on an agent's worktree, never a timer.
 //!
-//! One `notify` watcher, kept by the service, and one thread that takes its words. A burst of events is one pass: the intake
+//! The OS watches of the service (subscribers of the process's one OS watch), and one thread that takes their words. A burst of events is one pass: the intake
 //! reads every journal from the store's own position (so an event that was lost costs nothing the next one does not give),
 //! and each worktree that changed is checked for the paths that changed.
 
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::TrySendError;
 
-use notify::{EventKind, RecursiveMode, Watcher};
+use eitri::watch::{Event, Kinds, Spec, Watch as OsWatch, watch_with};
 use skra::StreamId;
 
 use super::Service;
@@ -95,18 +95,52 @@ fn is_build_output(p: &Path, worktrees: &Path) -> bool {
 
 /// The word the OS watch's answer RES makes for the queue: None for an answer the streams do not look at (an access, or
 /// events of build output only), an empty word for a lost one.
-fn word_of(res: notify::Result<notify::Event>, worktrees: &Path) -> Option<Vec<PathBuf>> {
-    match res {
-        Ok(ev) if matches!(ev.kind, EventKind::Access(_)) => None,
-        Ok(ev) if ev.need_rescan() => Some(Vec::new()),
-        Ok(ev)
-            if !ev.paths.is_empty() && ev.paths.iter().all(|p| is_build_output(p, worktrees)) =>
-        {
-            None
-        }
-        Ok(ev) => Some(ev.paths),
+fn word_of(ev: Event, worktrees: &Path) -> Option<Vec<PathBuf>> {
+    if ev.kinds.intersects(Kinds::OVERFLOW) {
         // a lost word: everything is looked at again
-        Err(_) => Some(Vec::new()),
+        return Some(Vec::new());
+    }
+    if is_build_output(&ev.path, worktrees) {
+        return None;
+    }
+    Some(vec![ev.path])
+}
+
+/// The OS watches of the service: one subscriber of the process's one OS watch (`eitri::watch`) for each folder, all
+/// feeding one queue. They end when this drops; the queue then closes and the consumer's thread ends.
+pub(super) struct Watches {
+    tx: Arc<Sender>,
+    worktrees: PathBuf,
+    held: BTreeMap<PathBuf, OsWatch>,
+}
+
+impl Watches {
+    /// The watch follows DIR (its tree) too: a folder that cannot be watched is told and left.
+    fn add(&mut self, dir: &Path) {
+        if self.held.contains_key(dir) {
+            return;
+        }
+        let (tx, worktrees) = (self.tx.clone(), self.worktrees.clone());
+        let spec = Spec {
+            path: dir.to_path_buf(),
+            kinds: Kinds::CHANGES,
+            recursive: true,
+        };
+        match watch_with(spec, move |ev| {
+            let Some(paths) = word_of(ev, &worktrees) else {
+                return;
+            };
+            if !tx.send(paths) {
+                tracing::debug!("streams: the OS watch ended");
+            }
+        }) {
+            Ok(w) => {
+                self.held.insert(dir.to_path_buf(), w);
+            }
+            Err(e) => {
+                tracing::info!(dir = %dir.display(), "streams: a folder is not watched: {e}");
+            }
+        }
     }
 }
 
@@ -131,25 +165,18 @@ impl Service {
 
     /// The watch also follows `dir` (when [`Service::follow`] made one): a folder that cannot be watched is told and left.
     pub(super) fn watch_path(&self, dir: &Path) {
-        if let Some(os) = saman::lock(&self.watcher).as_mut()
-            && let Err(e) = os.watch(dir, RecursiveMode::Recursive)
-        {
-            tracing::info!(dir = %dir.display(), "streams: a folder is not watched: {e}");
+        if let Some(w) = saman::lock(&self.watcher).as_mut() {
+            w.add(dir);
         }
     }
 
-    fn start_watch(self: &Arc<Self>) -> villa::Result<notify::RecommendedWatcher> {
+    fn start_watch(self: &Arc<Self>) -> villa::Result<Watches> {
         let (tx, rx) = queue(QUEUE_CAP);
-        let worktrees = self.dir.join("worktrees");
-        let os = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let Some(paths) = word_of(res, &worktrees) else {
-                return;
-            };
-            if !tx.send(paths) {
-                tracing::debug!("streams: the OS watch ended");
-            }
-        })
-        .map_err(|e| villa::Error::internal(format!("the streams' OS watch: {e}")))?;
+        let os = Watches {
+            tx: Arc::new(tx),
+            worktrees: self.dir.join("worktrees"),
+            held: BTreeMap::new(),
+        };
         let weak = Arc::downgrade(self);
         let thread = saman::spawn_thread("streams-watch", move |b| {
             // the watcher is dropped by the service's stop (or with it), which closes the channel and ends this loop
@@ -299,36 +326,32 @@ mod tests {
         assert!(!is_build_output(Path::new("/s/journals/3/target/x"), wt));
     }
 
-    fn created(paths: &[&str]) -> notify::Result<notify::Event> {
-        let mut ev = notify::Event::new(EventKind::Create(notify::event::CreateKind::File));
-        for p in paths {
-            ev = ev.add_path(PathBuf::from(p));
+    fn created(path: &str) -> Event {
+        Event {
+            path: PathBuf::from(path),
+            kinds: Kinds::CREATE,
+            ..Default::default()
         }
-        Ok(ev)
     }
 
     /// The OS watch's callback queues no word for events of build output only; it queues the others.
     #[test]
     fn the_callback_drops_build_output_and_keeps_the_rest() {
         let wt = Path::new("/s/worktrees");
-        assert_eq!(word_of(created(&["/s/worktrees/3/target/x.o"]), wt), None);
+        assert_eq!(word_of(created("/s/worktrees/3/target/x.o"), wt), None);
         assert_eq!(
-            word_of(
-                created(&["/s/worktrees/3/target/x.o", "/s/worktrees/3/a.rs"]),
-                wt
-            ),
-            Some(vec![
-                PathBuf::from("/s/worktrees/3/target/x.o"),
-                PathBuf::from("/s/worktrees/3/a.rs")
-            ])
+            word_of(created("/s/worktrees/3/a.rs"), wt),
+            Some(word("/s/worktrees/3/a.rs"))
         );
         assert_eq!(
-            word_of(created(&["/s/journals/1/x"]), wt),
+            word_of(created("/s/journals/1/x"), wt),
             Some(word("/s/journals/1/x"))
         );
-        assert_eq!(
-            word_of(Err(notify::Error::generic("lost")), wt),
-            Some(Vec::new())
-        );
+        let lost = Event {
+            path: PathBuf::from("/s/journals"),
+            kinds: Kinds::OVERFLOW,
+            ..Default::default()
+        };
+        assert_eq!(word_of(lost, wt), Some(Vec::new()));
     }
 }

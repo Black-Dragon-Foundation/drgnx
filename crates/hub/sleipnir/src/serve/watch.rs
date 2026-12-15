@@ -2,28 +2,26 @@
 //! the attempt is live and removed when it leaves. The pump reads an attempt's log, result and feeds only when this says
 //! its folder changed, or its own state says more is waiting; a pass that nothing asked for would be a timer.
 //!
-//! One reader thread (`serve-watch`) blocks in `read` on the inotify descriptor and tells the loop `Event::Changed`
-//! with the attempts a batch of events names, each once. It ends when the [`Watch`] drops: dropping removes every
-//! watch, and the kernel's `IN_IGNORED` for each wakes the thread, which then sees its stop flag.
+//! Each watch is a subscriber of the process's one OS watch (`eitri::watch`, the watch standard): it tells the loop
+//! `Event::Changed` (or `Event::UnitChanged` for a unit's `cgroup.events`) with its attempt, on the owner's thread. It
+//! ends when the [`Watch`] drops: dropping removes every watch.
 
 use super::Event;
 use super::calls::AttemptKey;
-use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::CString;
-use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
+use eitri::watch::{Kinds, Spec, Watch as OsWatch, watch_with};
+use std::collections::BTreeMap;
+use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
 
-/// What an attempt's folder says: a file written (`IN_MODIFY`: one event for each write, none more at its close, so one
-/// write is one pass), one moved in (`result.json`, written by rename) or made.
-const MASK: u32 = libc::IN_MODIFY | libc::IN_MOVED_TO | libc::IN_CREATE;
+#[cfg(test)]
+use std::collections::BTreeSet;
+#[cfg(test)]
+use std::sync::Mutex;
 
-/// The size of an `inotify_event`'s fixed part: `wd`, `mask`, `cookie`, `len`.
-const HEADER: usize = 16;
+/// What an attempt's folder says: a file written (modify: one event for each write, none more at its close, so one write
+/// is one pass), one moved in (`result.json`, written by rename) or made.
+const MASK: Kinds = Kinds::MODIFY.union(Kinds::MOVED_IN).union(Kinds::CREATE);
 
 /// Whether a pump pass takes an attempt: where the OS reports changes, only one whose folder or state changed (DIRTY);
 /// where it cannot (no inotify), every one, at the pace the caller keeps.
@@ -31,37 +29,32 @@ pub(super) fn takes_pass(watched: bool, dirty: bool) -> bool {
     !watched || dirty
 }
 
-/// The file names the reader thread of each `Watch` (by its door) has passed on to the loop, and the wake of a test that
-/// waits for one: a test cannot otherwise know that the thread has told the loop everything the folder said before.
+/// The file names that the watches of each `Watch` (by its door) have passed on to the loop, and the wake of a test that
+/// waits for one: a test cannot otherwise know that the loop was told everything the folder said before.
 #[cfg(test)]
 static HEARD: Mutex<BTreeMap<std::path::PathBuf, BTreeSet<String>>> = Mutex::new(BTreeMap::new());
 #[cfg(test)]
 static HEARD_NEW: std::sync::Condvar = std::sync::Condvar::new();
 
-/// The names BUF's events (a batch of `inotify_event`s) carry, noted as heard for DOOR.
+/// The file name of PATH, noted as heard for DOOR.
 #[cfg(test)]
-fn note_heard(door: &Path, buf: &[u8]) {
-    let mut at = 0;
-    let mut names = BTreeSet::new();
-    while at + HEADER <= buf.len() {
-        let len =
-            u32::from_ne_bytes([buf[at + 12], buf[at + 13], buf[at + 14], buf[at + 15]]) as usize;
-        let name = &buf[(at + HEADER).min(buf.len())..(at + HEADER + len).min(buf.len())];
-        let name = name.split(|c| *c == 0).next().unwrap_or_default();
-        if !name.is_empty() {
-            names.insert(String::from_utf8_lossy(name).into_owned());
-        }
-        at += HEADER + len;
-    }
+fn note_heard(door: &Path, path: &Path) {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
     saman::lock(&HEARD)
         .entry(door.to_path_buf())
         .or_default()
-        .extend(names);
+        .insert(name.to_owned());
     HEARD_NEW.notify_all();
 }
 
+/// Only a test looks at what was heard.
+#[cfg(not(test))]
+fn note_heard(_door: &Path, _path: &Path) {}
+
 /// Waits, at most WITHIN (a bound that fails the test), until the watch of DOOR has told the loop of a file NAME (made or
-/// moved in or written): then every event before it has been told too, as the kernel gives them in the order they happened.
+/// moved in or written): then every event before it has been told too, as the owner tells them in the order they happened.
 #[cfg(test)]
 pub(super) fn heard(door: &Path, name: &str, within: std::time::Duration) -> bool {
     let guard = saman::lock(&HEARD);
@@ -75,96 +68,38 @@ pub(super) fn heard(door: &Path, name: &str, within: std::time::Duration) -> boo
 
 /// What a unit's `cgroup.events` says: the file is written when `populated` changes (the job's last process left, or
 /// the first came).
-const UNIT_MASK: u32 = libc::IN_MODIFY;
+const UNIT_MASK: Kinds = Kinds::MODIFY;
 
 /// What a watch names: an attempt, and whether it is the attempt's unit (`cgroup.events`) or its folder.
 type Named = (AttemptKey, bool);
 
 /// The watches of the live attempts' folders and units.
 pub(super) struct Watch {
-    fd: Arc<OwnedFd>,
-    /// Each watched attempt's descriptors, folder (false) and unit (true).
-    ids: BTreeMap<Named, i32>,
-    /// The reader thread's map from a descriptor to what it names.
-    keys: Arc<Mutex<BTreeMap<i32, Named>>>,
-    stop: Arc<AtomicBool>,
-    /// A watch on a folder that is never deleted while we run: removing it at the end wakes the reader.
-    door: i32,
-}
-
-/// `inotify_add_watch` of PATH under MASK_BITS: the descriptor.
-fn add_raw(fd: &OwnedFd, path: &Path, mask_bits: u32) -> io::Result<i32> {
-    let c = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path with a NUL"))?;
-    // SAFETY: FD is a live inotify descriptor and C a NUL-ended path that outlives the call.
-    let wd = unsafe { libc::inotify_add_watch(fd.as_raw_fd(), c.as_ptr(), mask_bits) };
-    if wd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(wd)
-}
-
-/// `inotify_rm_watch` of WD; a descriptor that is gone already (its folder was removed) is no fault.
-fn remove_raw(fd: &OwnedFd, wd: i32) {
-    // SAFETY: FD is a live inotify descriptor; a stale WD is an `EINVAL` the kernel answers.
-    let rc = unsafe { libc::inotify_rm_watch(fd.as_raw_fd(), wd) };
-    if rc < 0 {
-        tracing::debug!(error = %io::Error::last_os_error(), "a watch was gone already");
-    }
+    events: Sender<Event>,
+    /// Each watched attempt's watch, folder (false) and unit (true).
+    ids: BTreeMap<Named, OsWatch>,
+    /// A watch on a folder that stays (the runner's root): it makes the OS's watch at the start, so a refusal is known
+    /// before an attempt is added.
+    _door: OsWatch,
+    /// Where the test's [`heard`] looks for the names told.
+    door_path: std::path::PathBuf,
 }
 
 impl Watch {
-    /// The reader thread over a new inotify descriptor; DOOR is a folder that stays (the runner's root); EVENTS is
+    /// The watches on the process's one inotify instance; DOOR is a folder that stays (the runner's root); EVENTS is
     /// where `Event::Changed` goes.
     pub(super) fn new(door: &Path, events: Sender<Event>) -> io::Result<Watch> {
-        // SAFETY: a plain syscall with a constant flag.
-        let raw = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-        if raw < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: a fresh descriptor from `inotify_init1`, owned by nothing else.
-        let fd = Arc::new(unsafe { OwnedFd::from_raw_fd(raw) });
-        let door_id = add_raw(&fd, door, libc::IN_DELETE_SELF)?;
-        let keys: Arc<Mutex<BTreeMap<i32, Named>>> = Arc::default();
-        let stop = Arc::new(AtomicBool::new(false));
-        let mut reader = std::fs::File::from(fd.try_clone()?);
-        let (seen, halt) = (keys.clone(), stop.clone());
-        #[cfg(test)]
-        let door_path = door.to_path_buf();
-        saman::spawn_thread("serve-watch", move |_b| {
-            let mut buf = vec![0u8; 16 * 1024];
-            loop {
-                let n = match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => n,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(e) => {
-                        annall::eline!("sleipnir serve: the folder watch: {e}");
-                        break;
-                    }
-                };
-                if halt.load(Ordering::Acquire) {
-                    break;
-                }
-                let (folders, units) = names_in(&buf[..n], &saman::lock(&seen));
-                if !folders.is_empty() && events.send(Event::Changed(folders)).is_err() {
-                    break;
-                }
-                if !units.is_empty() && events.send(Event::UnitChanged(units)).is_err() {
-                    break;
-                }
-                // told to the loop: a test that waits for a name may go on
-                #[cfg(test)]
-                note_heard(&door_path, &buf[..n]);
-            }
-        })
-        .map_err(|e| io::Error::other(e.to_string()))?;
+        let spec = Spec {
+            path: door.to_path_buf(),
+            kinds: Kinds::REMOVE_SELF,
+            recursive: false,
+        };
+        let door_watch = watch_with(spec, |_| {}).map_err(io::Error::other)?;
         Ok(Watch {
-            fd,
+            events,
             ids: BTreeMap::new(),
-            keys,
-            stop,
-            door: door_id,
+            _door: door_watch,
+            door_path: door.to_path_buf(),
         })
     }
 
@@ -188,9 +123,29 @@ impl Watch {
     }
 
     fn add_as(&mut self, key: AttemptKey, path: &Path, unit: bool) -> io::Result<()> {
-        let wd = add_raw(&self.fd, path, if unit { UNIT_MASK } else { MASK })?;
-        saman::lock(&self.keys).insert(wd, (key.clone(), unit));
-        self.ids.insert((key, unit), wd);
+        let spec = Spec {
+            path: path.to_path_buf(),
+            kinds: if unit { UNIT_MASK } else { MASK },
+            recursive: false,
+        };
+        let (tx, named) = (self.events.clone(), key.clone());
+        let door = self.door_path.clone();
+        let watch = watch_with(spec, move |ev| {
+            // an overflow (events were lost) comes to each watch: each names its own attempt, so every attempt is named
+            let keys = vec![named.clone()];
+            let told = if unit {
+                Event::UnitChanged(keys)
+            } else {
+                Event::Changed(keys)
+            };
+            // the loop ended: nobody reads the word
+            if tx.send(told).is_ok() {
+                // told to the loop: a test that waits for a name may go on
+                note_heard(&door, &ev.path);
+            }
+        })
+        .map_err(io::Error::other)?;
+        self.ids.insert((key, unit), watch);
         Ok(())
     }
 
@@ -208,53 +163,10 @@ impl Watch {
     /// The attempt KEY left: its watches go, and what its folder or unit says after this is not heard.
     pub(super) fn remove(&mut self, key: &AttemptKey) {
         for unit in [false, true] {
-            if let Some(wd) = self.ids.remove(&(key.clone(), unit)) {
-                saman::lock(&self.keys).remove(&wd);
-                remove_raw(&self.fd, wd);
-            }
+            // the watch ends as it drops
+            self.ids.remove(&(key.clone(), unit));
         }
     }
-}
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        for wd in std::mem::take(&mut self.ids).into_values() {
-            remove_raw(&self.fd, wd);
-        }
-        // the last event the reader hears: it sees the stop flag and ends
-        remove_raw(&self.fd, self.door);
-    }
-}
-
-/// The attempts whose folders and whose units BUF's events (a batch of `inotify_event`s) name, each once; a queue
-/// overflow names every attempt of both (an event was lost, so anything may have changed).
-fn names_in(buf: &[u8], keys: &BTreeMap<i32, Named>) -> (Vec<AttemptKey>, Vec<AttemptKey>) {
-    let mut hit: BTreeSet<Named> = BTreeSet::new();
-    let mut at = 0;
-    while at + HEADER <= buf.len() {
-        let word = |o: usize| {
-            let mut b = [0u8; 4];
-            b.copy_from_slice(&buf[at + o..at + o + 4]);
-            b
-        };
-        let wd = i32::from_ne_bytes(word(0));
-        let mask = u32::from_ne_bytes(word(4));
-        let len = u32::from_ne_bytes(word(12)) as usize;
-        at += HEADER + len;
-        if mask & libc::IN_Q_OVERFLOW != 0 {
-            hit.extend(keys.values().cloned());
-        } else if let Some(k) = keys.get(&wd) {
-            hit.insert(k.clone());
-        }
-    }
-    let of = |unit: bool| {
-        hit.iter()
-            .filter(|(_, u)| *u == unit)
-            .map(|(k, _)| k.clone())
-            .collect::<Vec<_>>()
-    };
-    (of(false), of(true))
 }
 
 #[cfg(test)]
@@ -340,38 +252,6 @@ mod tests {
         assert!(takes_pass(true, true));
         assert!(takes_pass(false, false));
         assert!(takes_pass(false, true));
-    }
-
-    /// [D] An event batch names each attempt once, and a queue overflow names all (an event was lost).
-    #[test]
-    fn a_batch_names_each_attempt_once_and_an_overflow_names_all() {
-        // a's folder (1), c's folder (2), a's unit (3)
-        let keys: BTreeMap<i32, Named> = [
-            (1, (key("a"), false)),
-            (2, (key("c"), false)),
-            (3, (key("a"), true)),
-        ]
-        .into();
-        let ev = |wd: i32, mask: u32| {
-            let mut v = wd.to_ne_bytes().to_vec();
-            v.extend(mask.to_ne_bytes());
-            v.extend(0u32.to_ne_bytes());
-            v.extend(0u32.to_ne_bytes());
-            v
-        };
-        let mut batch = ev(1, libc::IN_MODIFY);
-        batch.extend(ev(1, libc::IN_CLOSE_WRITE));
-        batch.extend(ev(7, libc::IN_MODIFY));
-        assert_eq!(names_in(&batch, &keys), (vec![key("a")], vec![]));
-        // the unit's file is the unit's word, not the folder's
-        assert_eq!(
-            names_in(&ev(3, libc::IN_MODIFY), &keys),
-            (vec![], vec![key("a")])
-        );
-        assert_eq!(
-            names_in(&ev(-1, libc::IN_Q_OVERFLOW), &keys),
-            (vec![key("a"), key("c")], vec![key("a")])
-        );
     }
 
     /// [D] (a unit that ends with no `result.json`) A write to a unit's `cgroup.events` is the unit's event, named by

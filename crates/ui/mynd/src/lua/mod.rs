@@ -22,11 +22,10 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use bod::CommandId;
 use mlua::{Function, Table, Value};
-use notify::Watcher;
 use tafl::{AnyObj, Engine};
 
 use self::api::{MAKE_UI, MAKE_UI_SRC, build, build_later};
@@ -77,7 +76,7 @@ pub struct Lua {
 pub struct Watch {
     wake: UnixStream,
     changed: mpsc::Receiver<PathBuf>,
-    _watcher: notify::RecommendedWatcher,
+    _watcher: Vec<eitri::watch::Watch>,
 }
 
 impl Watch {
@@ -380,54 +379,49 @@ impl Lua {
             })?;
         }
         let (tx, changed) = mpsc::channel();
-        let mut kick = kick;
         let only = only.map(Path::to_path_buf);
         let watched = dirs.to_vec();
-        let mut w = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
-            let Ok(ev) = ev else { return };
-            // with ONLY: a read or a close of a file, or of a watched folder (a directory's fsync), changes nothing
-            if only.is_some() && matches!(ev.kind, notify::EventKind::Access(_)) {
+        // one reader for every watch below: each is a subscriber of the process's one OS watch (`eitri::watch`)
+        let heard = Arc::new(move |ev: eitri::watch::Event| {
+            let p = ev.path;
+            // with ONLY: the way to it is an entry of a watched folder, not the folder itself
+            if let Some(o) = &only
+                && (!(p.starts_with(o) || o.starts_with(&p)) || (p != *o && watched.contains(&p)))
+            {
                 return;
             }
-            let mut told = false;
-            for p in ev.paths {
-                // with ONLY: the way to it is an entry of a watched folder, not the folder itself
-                if let Some(o) = &only
-                    && (!(p.starts_with(o) || o.starts_with(&p))
-                        || (p != *o && watched.contains(&p)))
-                {
-                    continue;
-                }
-                if tx.send(p).is_err() {
-                    return;
-                }
-                told = true;
+            if tx.send(p).is_err() {
+                return;
             }
             // a full pipe already wakes the reader
-            if told {
-                kick.write_all(&[1]).unwrap_or_default();
-            }
-        })
-        .map_err(|e| villa::Error::io("The modules' watch could not be made.").with_source(e))?;
-        // a module a program ships inside itself has no file to watch
-        for p in self.modules.keys().filter(|p| eitri::fs::is_file(b, p)) {
-            w.watch(p, notify::RecursiveMode::NonRecursive)
+            (&kick).write_all(&[1]).unwrap_or_default();
+        });
+        let mut held = Vec::new();
+        let mut watch_path = |p: &Path| {
+            let heard = heard.clone();
+            let spec = eitri::watch::Spec {
+                path: p.to_path_buf(),
+                kinds: eitri::watch::Kinds::CHANGES,
+                recursive: false,
+            };
+            eitri::watch::watch_with(spec, move |ev| heard(ev))
+                .map(|w| held.push(w))
                 .map_err(|e| {
                     villa::Error::io(format!("{} could not be watched.", p.display()))
                         .with_source(e)
-                })?;
+                })
+        };
+        // a module a program ships inside itself has no file to watch
+        for p in self.modules.keys().filter(|p| eitri::fs::is_file(b, p)) {
+            watch_path(p)?;
         }
         for d in dirs {
-            w.watch(d, notify::RecursiveMode::NonRecursive)
-                .map_err(|e| {
-                    villa::Error::io(format!("{} could not be watched.", d.display()))
-                        .with_source(e)
-                })?;
+            watch_path(d)?;
         }
         Ok(Watch {
             wake,
             changed,
-            _watcher: w,
+            _watcher: held,
         })
     }
 

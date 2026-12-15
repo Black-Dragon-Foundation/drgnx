@@ -5,13 +5,14 @@ pub use fylgja::past::*;
 
 use crate::dispatch::Caller;
 use crate::front::Front;
+use eitri::watch::{Kinds, Spec, Watch as OsWatch, watch_with};
 use runstav::methods::past::{
     PastHits, PastOpened, PastProvider, PastRef, PastResume, PastResumed, PastScanned, PastSearch,
     PastSession, PastStatus,
 };
 use runstav::wire::Error;
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use stofn::errors::{internal, invalid as err};
@@ -100,34 +101,22 @@ enum Seen {
 /// `archived_sessions`). A folder that does not exist yet is covered by its nearest folder that does, so its making is
 /// seen; [`Watch::set`] is called again after every word from the OS.
 struct Watch {
-    os: notify::RecommendedWatcher,
-    /// What the OS watches now: the folder, and whether the whole tree under it.
-    on: HashSet<(PathBuf, bool)>,
+    tx: tokio::sync::mpsc::UnboundedSender<Seen>,
+    /// What the OS watches now: the folder, and whether the whole tree under it. Each is a subscriber of the process's
+    /// one OS watch (`eitri::watch`); it ends as it drops.
+    on: HashMap<(PathBuf, bool), OsWatch>,
 }
 
 impl Watch {
     fn start(tx: tokio::sync::mpsc::UnboundedSender<Seen>) -> villa::Result<Watch> {
-        let os = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let seen = match res {
-                Ok(ev) if ev.need_rescan() => Seen::Lost,
-                Ok(ev) if matches!(ev.kind, notify::EventKind::Access(_)) => return,
-                Ok(ev) => Seen::Files(ev.paths),
-                Err(_) => Seen::Lost,
-            };
-            if tx.send(seen).is_err() {
-                tracing::debug!("past sessions: the watch ended");
-            }
-        })
-        .map_err(|e| villa::Error::internal(format!("the past sessions' OS watch: {e}")))?;
         Ok(Watch {
-            os,
-            on: HashSet::new(),
+            tx,
+            on: HashMap::new(),
         })
     }
 
     /// The OS watches the folders ROOTS keep sessions in, and only those. Whether that changed what is watched.
     fn set(&mut self, b: &saman::Blocking, roots: &Roots) -> bool {
-        use notify::Watcher as _;
         let mut want: HashSet<(PathBuf, bool)> = HashSet::new();
         let mut each = |dir: PathBuf| {
             let mut at = dir.as_path();
@@ -150,28 +139,34 @@ impl Watch {
             each(r.join("sessions"));
             each(r.join("archived_sessions"));
         }
-        let mode = |deep: bool| {
-            if deep {
-                notify::RecursiveMode::Recursive
-            } else {
-                notify::RecursiveMode::NonRecursive
-            }
-        };
         let mut moved = false;
-        for (dir, deep) in self.on.difference(&want).cloned().collect::<Vec<_>>() {
-            if let Err(e) = self.os.unwatch(&dir) {
-                tracing::debug!(dir = %dir.display(), "past sessions: unwatch: {e}");
-            }
-            self.on.remove(&(dir, deep));
-            moved = true;
-        }
+        let before = self.on.len();
+        // a watch that is no longer wanted ends as it drops
+        self.on.retain(|k, _| want.contains(k));
+        moved |= self.on.len() != before;
         for (dir, deep) in want {
-            if self.on.contains(&(dir.clone(), deep)) {
+            if self.on.contains_key(&(dir.clone(), deep)) {
                 continue;
             }
-            match self.os.watch(&dir, mode(deep)) {
-                Ok(()) => {
-                    self.on.insert((dir, deep));
+            let spec = Spec {
+                path: dir.clone(),
+                kinds: Kinds::CHANGES,
+                recursive: deep,
+            };
+            let tx = self.tx.clone();
+            let made = watch_with(spec, move |ev| {
+                let seen = if ev.kinds.intersects(Kinds::OVERFLOW) {
+                    Seen::Lost
+                } else {
+                    Seen::Files(vec![ev.path])
+                };
+                if tx.send(seen).is_err() {
+                    tracing::debug!("past sessions: the watch ended");
+                }
+            });
+            match made {
+                Ok(w) => {
+                    self.on.insert((dir, deep), w);
                     moved = true;
                 }
                 Err(e) => {

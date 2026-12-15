@@ -561,42 +561,50 @@ pub(crate) fn watch_repo(
     rx: Receiver<Heard>,
     read: &mut dyn FnMut() -> bool,
 ) {
-    use notify::event::EventKind;
-    use notify::event::{ModifyKind, RenameMode};
-    use notify::{RecursiveMode, Watcher};
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(ev) = &res {
-            let is_lock = |p: &PathBuf| p.extension().is_some_and(|e| e == "lock");
+    use eitri::watch::{Event, Kinds, Spec, watch_with};
+    // each folder is a subscriber of the process's one OS watch, which gives the events of all of them in the order
+    // the kernel made them
+    let on_event = move |ev: Event| {
+        if !ev.kinds.intersects(Kinds::OVERFLOW) {
+            let is_lock = ev.path.extension().is_some_and(|e| e == "lock");
             // git takes a lock by creating it, and lets go by renaming it into place or removing it
-            let held = match ev.kind {
-                EventKind::Create(_) => Some(true),
-                EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
-                    Some(false)
-                }
-                _ => None,
+            let held = if ev.kinds.intersects(Kinds::CREATE) {
+                Some(true)
+            } else if ev.kinds.intersects(Kinds::REMOVE | Kinds::MOVED_OUT) {
+                Some(false)
+            } else {
+                None
             };
-            if let Some(held) = held {
-                for p in ev.paths.iter().filter(|p| is_lock(p)) {
-                    annall::done(tx.send(Heard::Lock(p.clone(), held)), "tx send");
-                }
+            if let Some(held) = held
+                && is_lock
+            {
+                annall::done(tx.send(Heard::Lock(ev.path.clone(), held)), "tx send");
             }
-            let locks = !ev.paths.is_empty() && ev.paths.iter().all(is_lock);
-            if matches!(ev.kind, EventKind::Access(_)) || locks {
+            if is_lock {
                 return;
             }
         }
         annall::done(tx.send(Heard::Changed), "tx send");
-    })
-    .ok();
-    if let (Some(w), Some((gitdir, common))) = (watcher.as_mut(), git_dirs(root)) {
-        annall::done(w.watch(&gitdir, RecursiveMode::NonRecursive), "git");
+    };
+    let on_event = Arc::new(on_event);
+    let mut watches = Vec::new();
+    if let Some((gitdir, common)) = git_dirs(root) {
+        let mut folders = vec![(gitdir.clone(), false)];
         if common != gitdir {
-            annall::done(w.watch(&common, RecursiveMode::NonRecursive), "git");
+            folders.push((common.clone(), false));
         }
-        annall::done(
-            w.watch(&common.join("refs"), RecursiveMode::Recursive),
-            "git",
-        );
+        folders.push((common.join("refs"), true));
+        for (path, recursive) in folders {
+            let on_event = on_event.clone();
+            let spec = Spec {
+                path,
+                kinds: Kinds::CHANGES,
+                recursive,
+            };
+            if let Ok(w) = watch_with(spec, move |ev| on_event(ev)) {
+                watches.push(w);
+            }
+        }
     }
     // the locks git holds now, as its events said (one inotify queue: in the order git took and let go of them)
     let mut held: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();

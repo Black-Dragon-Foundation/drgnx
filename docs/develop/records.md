@@ -228,7 +228,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   (`eitri::exchange`), so the bytes it displaced are never lost: bytes other than the ones the row expected are a
   save that raced the render and are seen as an edit. Then `clean`, with the last 32 render digests.
 - **Who edits a mirror.** The user, by hand; agents never (they use `work op=task_write`, `plans/write`, `records/write`).
-  The mirrors' one task (`ratatoskr::records::watch`) hears the OS (`notify` on the mirrors' folders, not recursive,
+  The mirrors' one task (`ratatoskr::records::watch`) hears the OS (`eitri::watch` on the mirrors' folders, not recursive,
   no poll; an overflow is a rescan of every mirror; when a folder's watch begins, its mirrors are looked at once,
   because the OS tells only of changes after that, and an edit saved in place while the pass after an adoption read it
   half written is otherwise never seen again) and sends each change to the worker as `FileSeen` by the agent of

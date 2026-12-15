@@ -1,8 +1,8 @@
 //! The OS watch on a running job's log (`Hooks::log_watch`, docs/develop/hub.md, "The log feed"): a plain local job's
-//! process writes its log itself, so the feed learns that it grew from the OS (`notify`, as the hub's other watches),
+//! process writes its log itself, so the feed learns that it grew from the OS (`eitri::watch`, as the hub's other watches),
 //! never from a timer. One watch of the log's folder (not recursive) for each followed job; it ends when dropped.
 
-use notify::{EventKind, RecursiveMode, Watcher};
+use eitri::watch::{Kinds, Spec, watch_with};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -23,26 +23,23 @@ pub fn watch(
             tracing::warn!("jobs: a log's growth was not told: {e}");
         }
     };
-    let mut watcher =
-        match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            match res {
-                Ok(ev) if matches!(ev.kind, EventKind::Access(_)) => {}
-                Ok(ev) if ev.paths.contains(&file) => told(),
-                Ok(_) => {}
-                // events were lost: the file may have grown
-                Err(_) => told(),
-            }
-        }) {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::info!("jobs: the log is not watched: {e}");
-                return None;
-            }
-        };
-    if let Err(e) = watcher.watch(dir, RecursiveMode::NonRecursive) {
-        tracing::info!(dir = %dir.display(), "jobs: the log's folder is not watched: {e}");
-        return None;
-    }
+    let spec = Spec {
+        path: dir.to_path_buf(),
+        kinds: Kinds::CHANGES,
+        recursive: false,
+    };
+    let watcher = match watch_with(spec, move |ev| {
+        // an overflow: events were lost, the file may have grown
+        if ev.path == file || ev.kinds.intersects(Kinds::OVERFLOW) {
+            told();
+        }
+    }) {
+        Ok(w) => w,
+        Err(e) => {
+            tracing::info!(dir = %dir.display(), "jobs: the log's folder is not watched: {e}");
+            return None;
+        }
+    };
     tell(b);
     Some(Box::new(watcher))
 }

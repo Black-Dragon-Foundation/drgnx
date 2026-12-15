@@ -2,14 +2,16 @@
 //! an interval (`drgnx/AGENTS.md`, "Events, not timers"). It tells only that a change came, never what: the reader looks
 //! at the file again, so no copy of the file's state is kept here.
 
-use notify::Watcher;
+use eitri::watch::{Kinds, Spec, Watch, watch_with};
 use std::ffi::OsStr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-/// A watch on folders (not recursive). It ends when dropped.
+/// A watch on folders (not recursive). It ends when dropped. Each folder is a subscriber of the process's one OS watch
+/// (`eitri::watch`).
 pub struct DirWatch {
-    _os: notify::RecommendedWatcher,
+    _os: Vec<Watch>,
     /// One unit for each OS word that passed the name filter. A reader takes all that wait, then looks once.
     pub rx: UnboundedReceiver<()>,
 }
@@ -19,28 +21,26 @@ impl DirWatch {
     /// that cannot be watched (gone, the inotify limit) is an error.
     pub fn of(
         dirs: &[PathBuf],
-        named: impl Fn(&OsStr) -> bool + Send + 'static,
+        named: impl Fn(&OsStr) -> bool + Send + Sync + 'static,
     ) -> villa::Result<DirWatch> {
         let (tx, rx) = unbounded_channel();
-        let mut os = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let counts = match &res {
-                Ok(ev) if matches!(ev.kind, notify::EventKind::Access(_)) => false,
-                Ok(ev) => {
-                    ev.need_rescan() || ev.paths.iter().any(|p| p.file_name().is_some_and(&named))
-                }
-                // a failed watch is a rescan: the reader looks again
-                Err(_) => true,
-            };
-            if counts && tx.send(()).is_err() {
-                tracing::debug!("a folder watch ended");
-            }
-        })
-        .map_err(|e| villa::Error::internal(format!("the OS watch: {e}")))?;
+        let named = Arc::new(named);
+        let mut os = Vec::new();
         for dir in dirs {
-            os.watch(dir, notify::RecursiveMode::NonRecursive)
-                .map_err(|e| {
-                    villa::Error::internal(format!("cannot watch {}: {e}", dir.display()))
-                })?;
+            let (tx, named) = (tx.clone(), named.clone());
+            let spec = Spec {
+                path: dir.clone(),
+                kinds: Kinds::CHANGES,
+                recursive: false,
+            };
+            os.push(watch_with(spec, move |ev| {
+                // an overflow is a rescan: the reader looks again
+                let counts = ev.kinds.intersects(Kinds::OVERFLOW)
+                    || ev.path.file_name().is_some_and(|n| named(n));
+                if counts && tx.send(()).is_err() {
+                    tracing::debug!("a folder watch ended");
+                }
+            })?);
         }
         Ok(DirWatch { _os: os, rx })
     }

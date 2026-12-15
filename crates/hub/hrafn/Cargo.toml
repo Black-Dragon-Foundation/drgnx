@@ -11,7 +11,7 @@ autotests = false  # tests/main.rs is the one binary of the files that need no p
 [features]
 # The host-side doors (git CLI, the gix door of touched trees, file watcher) behind the `Git`, `TreeGit` and `Watch` traits.
 default = ["host"]
-host = ["dep:notify", "dep:gix", "dep:inotify", "dep:libc"]
+host = ["dep:gix", "dep:libc"]
 # Test-only: a store's pressure fed by a test (`CodeStore::observe_pressure`); off in the binary install.sh builds.
 test-hooks = ["urdr/test-hooks"]
 
@@ -45,13 +45,9 @@ skald = { path = "../skald", version = "0.1.0" }  # the packs' manifests: the ch
 ast-grep-core.workspace = true
 tree-sitter-elisp.workspace = true
 
-# inotify directly on Linux and Android (a mask of our own, no IN_OPEN); notify's FSEvents on macOS
+# the watch backends take their events from `eitri::watch`; libc: the errno of a failed watch (Linux and Android)
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-inotify = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-notify = { workspace = true, optional = true }
 
 [dev-dependencies]
 hlaup = { path = "../hlaup", version = "0.1.0" }  # stand-in scripts written and run, never busy (ETXTBSY)
