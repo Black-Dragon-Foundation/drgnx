@@ -98,7 +98,7 @@ pub enum Command {
     },
     /// `update …`: the install of a new build (`crate::update`).
     Update(crate::update::Args),
-    /// The registry: `runtime/protocol/methods.json`'s content, or the docs' Markdown table.
+    /// The registry in code: its JSON, or its Markdown table.
     Methods {
         markdown: bool,
     },

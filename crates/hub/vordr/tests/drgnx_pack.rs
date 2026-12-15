@@ -97,7 +97,7 @@ fn the_public_project_file_names_no_machine() {
 }
 
 /// [D] pure: what `tooling/drgnx-check.sh` offered each has its stage here; the stages that wrote into the worktree
-/// (`registry-write`, `fix`, `lock`, `schema`, `xtask-bin`, `scenes`) work in a private copy, and what they make comes
+/// (`fix`, `lock`, `schema`, `xtask-bin`, `scenes`) work in a private copy, and what they make comes
 /// back through the runner's returned data (the next test)
 #[test]
 fn every_drgnx_check_stage_has_a_stage() {
@@ -113,7 +113,6 @@ fn every_drgnx_check_stage_has_a_stage() {
         "xtask",
         "measure",
         "workspaces",
-        "registry-write",
         "fix",
         "lock",
         "schema",
@@ -174,7 +173,6 @@ fn the_write_back_stages_say_what_comes_back() {
     let p = pack();
     let canon = |stage: &str, key: &str| format!("{:?}", p.resolve(stage).unwrap().get(key));
     for (stage, writes) in [
-        ("registry-write", "crates/hub/protocol/methods.json"),
         ("fix", "**/*.rs"),
         ("lock", "Cargo.lock"),
         ("schema", "crates/hub/vitni/schema/**"),
@@ -182,7 +180,6 @@ fn the_write_back_stages_say_what_comes_back() {
         let w = canon(stage, "writes");
         assert!(w.contains(writes), "{stage}: writes {w}");
     }
-    assert!(canon("registry-write", "writes").contains("docs/develop/hub.md"));
     assert!(canon("lock", "writes").contains("**/Cargo.lock"));
     for (stage, outputs) in [
         ("fix", "fix-report.json"),
@@ -215,14 +212,7 @@ fn the_write_back_stages_say_what_comes_back() {
         "{:?}",
         uses("lock")
     );
-    for stage in [
-        "registry-write",
-        "fix",
-        "schema",
-        "scenes",
-        "xtask-bin",
-        "nextest",
-    ] {
+    for stage in ["fix", "schema", "scenes", "xtask-bin", "nextest"] {
         assert!(
             uses(stage).contains(&"deps-cargo".to_string()),
             "{stage}: {:?}",
@@ -230,14 +220,7 @@ fn the_write_back_stages_say_what_comes_back() {
         );
     }
     let gate = p.gate.as_ref().unwrap();
-    for stage in [
-        "registry-write",
-        "fix",
-        "lock",
-        "schema",
-        "scenes",
-        "xtask-bin",
-    ] {
+    for stage in ["fix", "lock", "schema", "scenes", "xtask-bin"] {
         assert!(
             !gate.stages.iter().any(|s| s == stage),
             "{stage} is in the gate"

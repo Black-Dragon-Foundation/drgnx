@@ -1,6 +1,6 @@
 //! The contract's named input types (docs/develop/hub.md, "Types").  Each validates as it decodes: a value that does
 //! not fit is refused with its path (`decode::typed`), never rewritten.  Each has a JSON Schema with the same
-//! `pattern` / `maxLength`, so `methods.json` says what the hub checks.  Lengths count characters (Unicode scalar
+//! `pattern` / `maxLength`, so the registry's JSON says what the hub checks.  Lengths count characters (Unicode scalar
 //! values), as JSON Schema's `maxLength` does.
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
