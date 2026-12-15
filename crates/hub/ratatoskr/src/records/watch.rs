@@ -1,13 +1,13 @@
 //! The mirrors' watch (`docs/develop/records.md`, "Who edits a mirror"): the hub's one task that moves the mirrors.
 //! At the start every mirror is finished from its row ([`Worker::restart`]); then it takes, in the order they come,
 //! the follower's passes (a quiet [`DEBOUNCE`] after the front's writes: [`stjorn::records::pass`]) and the OS's word
-//! of a changed file in a mirror's folder (`notify`, not recursive), each sent to the worker as `FileSeen` by the
+//! of a changed file in a mirror's folder (`eitri::watch`, not recursive), each sent to the worker as `FileSeen` by the
 //! agent of an open claim or by nobody.  An overflow or a watch error is a rescan: every mirror is looked at.  No
 //! poll and no timer.  It keeps no state of a mirror: the folders it watches are read again from the mirror rows after
 //! every pass and every change it sends, and the rows are the only truth.
 
-use notify::{RecursiveMode, Watcher};
-use std::collections::HashSet;
+use eitri::watch::{Kinds, Spec, Watch as OsWatch, watch_with};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use stjorn::host::Host;
@@ -27,10 +27,11 @@ pub enum Seen {
 
 /// The OS watch on the folders that hold the mirrors.
 pub struct Watch {
-    os: notify::RecommendedWatcher,
+    tx: mpsc::UnboundedSender<Seen>,
     rx: mpsc::UnboundedReceiver<Seen>,
-    /// The folders the OS watches now (what `notify` was told; the mirror rows decide what it should be).
-    dirs: HashSet<PathBuf>,
+    /// The folders the OS watches now, each a subscriber of the process's one OS watch (`eitri::watch`; the mirror rows
+    /// decide what it should be).
+    dirs: HashMap<PathBuf, OsWatch>,
     /// The mirrors the hooks' list names now (what was written; the mirror rows decide what it should be).
     listed: Option<Vec<PathBuf>>,
 }
@@ -39,22 +40,10 @@ impl Watch {
     /// A watch on no folder yet.
     pub fn start() -> villa::Result<Watch> {
         let (tx, rx) = mpsc::unbounded_channel();
-        let os = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let seen = match res {
-                Ok(ev) if ev.need_rescan() => Seen::Rescan,
-                Ok(ev) if matches!(ev.kind, notify::EventKind::Access(_)) => return,
-                Ok(ev) => Seen::Files(ev.paths),
-                Err(_) => Seen::Rescan,
-            };
-            if tx.send(seen).is_err() {
-                tracing::debug!("records: the mirrors' watch ended");
-            }
-        })
-        .map_err(|e| villa::Error::internal(format!("the mirrors' OS watch: {e}")))?;
         Ok(Watch {
-            os,
+            tx,
             rx,
-            dirs: HashSet::new(),
+            dirs: HashMap::new(),
             listed: None,
         })
     }
@@ -92,19 +81,31 @@ impl Watch {
             .iter()
             .filter_map(|p| p.parent().map(Path::to_path_buf))
             .collect();
-        for gone in self.dirs.difference(&want).cloned().collect::<Vec<_>>() {
-            if let Err(e) = self.os.unwatch(&gone) {
-                tracing::debug!(dir = %gone.display(), "records: unwatch: {e}");
-            }
-            self.dirs.remove(&gone);
-        }
+        // a watch that is no longer wanted ends as it drops
+        self.dirs.retain(|d, _| want.contains(d));
         for dir in want {
-            if self.dirs.contains(&dir) {
+            if self.dirs.contains_key(&dir) {
                 continue;
             }
-            match self.os.watch(&dir, RecursiveMode::NonRecursive) {
-                Ok(()) => {
-                    self.dirs.insert(dir.clone());
+            let spec = Spec {
+                path: dir.clone(),
+                kinds: Kinds::CHANGES,
+                recursive: false,
+            };
+            let tx = self.tx.clone();
+            let made = watch_with(spec, move |ev| {
+                let seen = if ev.kinds.intersects(Kinds::OVERFLOW) {
+                    Seen::Rescan
+                } else {
+                    Seen::Files(vec![ev.path])
+                };
+                if tx.send(seen).is_err() {
+                    tracing::debug!("records: the mirrors' watch ended");
+                }
+            });
+            match made {
+                Ok(w) => {
+                    self.dirs.insert(dir.clone(), w);
                     begun.push(dir);
                 }
                 Err(e) => {

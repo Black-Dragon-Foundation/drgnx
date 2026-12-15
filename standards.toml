@@ -256,6 +256,24 @@ clippy = [
 ]
 conformance = "crates/hub/eitri/tests/sockets.rs"
 
+# File watches: one OS watch instance per process (Linux allows 128 inotify instances per user, and a hub, an editor and
+# their tools share them). `eitri::watch` opens it on first use; every watcher is a subscriber of it, with its own channel.
+# eitri sits under every crate that watches, so it owns the row. The clippy paths are the scanner's rule too.
+[[standard]]
+id = "watch"
+owner = "eitri"
+clippy = [
+    "notify::recommended_watcher",
+    "notify::RecommendedWatcher::new",
+    "notify::INotifyWatcher::new",
+    "notify::FsEventWatcher::new",
+    "inotify::Inotify::init",
+    "libc::inotify_init",
+    "libc::inotify_init1",
+]
+clippy_types = ["notify::RecommendedWatcher", "notify::INotifyWatcher", "notify::FsEventWatcher", "inotify::Inotify"]
+conformance = "crates/hub/eitri/tests/watch.rs"
+
 [[standard]]
 id = "concurrency"
 owner = "saman"

@@ -2457,7 +2457,7 @@ size, mtime and the offset read to) and an FTS5 table `turn` of each entry's tex
 
 - **Roots** (`Roots::of`): `$CLAUDE_CONFIG_DIR` or `~/.claude`, `$CODEX_HOME` or `~/.codex`, narrowed by `drgnx-agents-history-providers`; the walk never follows a link. The same folders are
   on norn's deny list (`cli_session_dirs`), hard tier.
-- **Scan**: `follow` watches the CLIs' session folders (`notify`: Claude's `projects`, Codex's
+- **Scan**: `follow` watches the CLIs' session folders (`eitri::watch`: Claude's `projects`, Codex's
   `sessions` and `archived_sessions`; a folder not made yet is covered by its nearest one that exists) and scans on a
   blocking thread: everything at the start, when the settings change, and when the OS lost events (`Seen::Lost`: an
   overflow or a watch error); else, after the quiet of a burst of writes, only the leaf folders (a Claude project folder,
@@ -2468,7 +2468,7 @@ size, mtime and the offset read to) and an FTS5 table `turn` of each entry's tex
   `changed: false`; `History::reads` counts the files opened, for the test). Files whose mtime is older than
   `drgnx-agents-history-days` (180; 0 = no cap) are not read and leave the index. A file whose size and mtime are
   unchanged is skipped, a grown one is read on from its offset with the kept `minni::Reader` (32 kept), a shrunk or unknown one is read whole,
-  a gone one dropped. The hub's own `notify` watch is used, not Hrafn's (whose inotify mask has no in-place modify:
+  a gone one dropped. The hub's own watch (`eitri::watch`) is used, not Hrafn's (whose inotify mask has no in-place modify:
   Codex appends to a file it keeps open). A scan writes nothing in the roots (a test holds bytes, mtimes and modes equal).
 - **Views**: `agents/history/subscribe {view, workspace?, query?}` makes VIEW the list (rows keyed `h:PROVIDER:ID`
   with a `drgnx-past` prop `{provider, id}`; the workspace's sessions under "This workspace" first); every scan builds
@@ -3626,7 +3626,7 @@ The Explorer's folders, listed by the hub as a model and rows (`crates/hub/ratat
   listing a reset, a later one the difference. The editor opens or closes a folder by asking again with the new set,
   without waiting; a listing a newer one stopped sends nothing. A folder that cannot be read has no entries.
 - **Watching.** After its listing the thread watches every folder it read (the roots, the open folders and the
-  middle folders of a joined row; `notify`, one folder each, not recursive, so a closed folder's changes send nothing)
+  middle folders of a joined row; `eitri::watch`, one folder each, not recursive, so a closed folder's changes send nothing)
   until `view/close`, a Find's listing or the connection's end, which stop it through its channel (the watcher goes
   with the thread; nothing polls). A newer subscribe of the view goes to the same thread, which lists again at once
   from the folders it has read (only a newly opened one is read from disk; up to 64 closed ones stay read and watched,
@@ -4692,7 +4692,7 @@ connection a subscriber (`exec::feed::LogFeed`, one per hub, owned by the `Queue
 - **Writers.** A runner's `log` frame (`QRoute::write_log`), a keyed local job's pump (`keys::pump`, after the
   redactor) and the job's end (`Inner::finish` → `LogFeed::ended`) tell the feed. A plain local job's log is written by
   its process, so the OS tells the feed: when a connection follows a running job, `Runner::follow_log` makes one
-  `notify` watch of the log's folder (`Hooks::log_watch`, `ratatoskr::exec::log_watch`; no timer), which calls
+  `eitri::watch` watch of the log's folder (`Hooks::log_watch`, `ratatoskr::exec::log_watch`; no timer), which calls
   `LogFeed::wrote` at each change of the file and is dropped at the job's end. A late attempt's log (`log.N`) is
   followed by no one.
 - **Slow clients.** A subscriber has a queue of at most 256 events and its events go through `send_to_lossy`. When the
@@ -6150,7 +6150,7 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   `open` are the user's alone (the registry's classes). Each stream has a record `stream:<id>` in the graph (`norn::write::streams`,
   written only by the hub; a link `stream_of` to its task): a pointer, never a second copy of the stream.
 - **Journal intake.** The editor is the one writer of its journal under `streams/journals/<key>/<doc>/`, where `<key>` is a
-  hash of the project folder (`streams/journal` answers the folder). The hub follows the folder with the OS (`notify`, no
+  hash of the project folder (`streams/journal` answers the folder). The hub follows the folder with the OS (`eitri::watch`, no
   timer), reads each document's journal from the position in the store (`journal_pos`), groups the events by task, takes each
   group into its stream, and records the new position in the same commit as the events. A hub that ended between two groups
   reads the earlier group again, and the store drops what it has. The hub never writes a journal.

@@ -1,5 +1,5 @@
 //! What job-exec waits on while its command runs, in place of a look every 100 ms. The command's end is a pidfd (readable
-//! when the process ends), and two changes are inotify's: a file made or moved into the attempt's folder (the scheduler's
+//! when the process ends), and two changes are inotify's (a subscriber of the process's one instance, `eitri::watch`): a file made or moved into the attempt's folder (the scheduler's
 //! `kill_reason`) and a write of the job slice's `memory.events` (a limit counted: an OOM kill). On a Mac the same words
 //! are a kqueue's (`EVFILT_PROC` and `EVFILT_VNODE`). Each wake the loop reads the same things it always read, so a word
 //! that is missed costs one bound, never a verdict.
@@ -39,14 +39,18 @@ pub use linux::Wait;
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use std::ffi::CString;
+    use eitri::watch::{Kinds, Spec, Watch, watch_with};
+    use std::io::{Read, Write};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
+    use std::sync::{Arc, Mutex};
 
-    /// The command's pidfd and the inotify descriptor of the paths watched.
+    /// The command's pidfd, and the wake that the watched paths write to (an eventfd: the paths are subscribers of the
+    /// process's one inotify instance, `eitri::watch`, and their function writes the wake).
     pub struct Wait {
         exit: OwnedFd,
-        notes: OwnedFd,
+        /// The wake: readable when a watched path changed. The watches' functions hold the other ends.
+        wake: Arc<std::fs::File>,
+        watches: Mutex<Vec<Watch>>,
     }
 
     impl Wait {
@@ -60,34 +64,45 @@ mod linux {
             // SAFETY: a fresh descriptor from `pidfd_open`, owned by nothing else.
             let exit = unsafe { OwnedFd::from_raw_fd(raw as i32) };
             // SAFETY: a plain syscall with constant flags.
-            let raw = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+            let raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
             if raw < 0 {
                 return Err(io::Error::last_os_error());
             }
-            // SAFETY: a fresh descriptor from `inotify_init1`, owned by nothing else.
-            let notes = unsafe { OwnedFd::from_raw_fd(raw) };
-            Ok(Wait { exit, notes })
+            // SAFETY: a fresh descriptor from `eventfd`, owned by nothing else.
+            let wake = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw) });
+            Ok(Wait {
+                exit,
+                wake: Arc::new(wake),
+                watches: Mutex::new(Vec::new()),
+            })
         }
 
         /// Watches folder DIR for a file made or moved into it.
         pub fn watch_made(&self, dir: &Path) -> io::Result<()> {
-            self.watch(dir, libc::IN_CREATE | libc::IN_MOVED_TO)
+            self.watch(dir, Kinds::CREATE | Kinds::MOVED_IN)
         }
 
         /// Watches file PATH for a write.
         pub fn watch_written(&self, path: &Path) -> io::Result<()> {
-            self.watch(path, libc::IN_MODIFY)
+            self.watch(path, Kinds::MODIFY)
         }
 
-        /// Watches PATH for the changes MASK names (`libc::IN_*`).
-        fn watch(&self, path: &Path, mask: u32) -> io::Result<()> {
-            let c = CString::new(path.as_os_str().as_bytes())
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path with a NUL"))?;
-            // SAFETY: NOTES is a live inotify descriptor and C a NUL-ended path that outlives the call.
-            let wd = unsafe { libc::inotify_add_watch(self.notes.as_raw_fd(), c.as_ptr(), mask) };
-            if wd < 0 {
-                return Err(io::Error::last_os_error());
-            }
+        /// Watches PATH for the changes KINDS names: a change writes the wake.
+        fn watch(&self, path: &Path, kinds: Kinds) -> io::Result<()> {
+            let wake = self.wake.clone();
+            let spec = Spec {
+                path: path.to_path_buf(),
+                kinds,
+                recursive: false,
+            };
+            let w = watch_with(spec, move |_| {
+                // the counter of an eventfd takes any number of writes; a full one (never) is a wake already
+                if (&*wake).write_all(&1u64.to_ne_bytes()).is_err() {
+                    tracing::debug!("the job wait's wake was full");
+                }
+            })
+            .map_err(io::Error::other)?;
+            saman::lock(&self.watches).push(w);
             Ok(())
         }
 
@@ -102,7 +117,7 @@ mod linux {
                     revents: 0,
                 },
                 libc::pollfd {
-                    fd: self.notes.as_raw_fd(),
+                    fd: self.wake.as_raw_fd(),
                     events: libc::POLLIN,
                     revents: 0,
                 },
@@ -122,6 +137,10 @@ mod linux {
             }
             let changed = fds[1].revents & libc::POLLIN != 0;
             if changed {
+                // the words of every event taken so far are written first, so one drain reads them all off
+                if let Some(w) = saman::lock(&self.watches).first() {
+                    w.flush();
+                }
                 self.drain();
             }
             Woke {
@@ -130,21 +149,12 @@ mod linux {
             }
         }
 
-        /// Reads off what the inotify descriptor holds (it is non-blocking: the end is `EAGAIN`).
+        /// Reads off the wake (it is non-blocking: one read takes the whole counter, and an empty one is `EAGAIN`).
         fn drain(&self) {
-            let mut buf = [0u8; 4096];
-            loop {
-                // SAFETY: read(2) into a live buffer of the length given, from an open descriptor.
-                let n = unsafe {
-                    libc::read(
-                        self.notes.as_raw_fd(),
-                        buf.as_mut_ptr().cast::<libc::c_void>(),
-                        buf.len(),
-                    )
-                };
-                if n <= 0 {
-                    return;
-                }
+            let mut buf = [0u8; 8];
+            // an empty counter is the end: nothing to take
+            if (&*self.wake).read(&mut buf).is_err() {
+                tracing::trace!("the job wait's wake was empty");
             }
         }
     }

@@ -370,8 +370,6 @@ fn scan(front: Weak<Front>, conn: u64, view: String, generation: u64) {
 /// Watch the git dirs of ROOTS for CONN's VIEW and read again what changed, and every shown repository each
 /// [`POLL`], until the view closes or the front goes.
 fn watch(front: Weak<Front>, conn: u64, view: String, roots: &[PathBuf]) {
-    use notify::event::EventKind;
-    use notify::{RecursiveMode, Watcher};
     let (tx, rx) = channel::<Heard>();
     let (htx, hrx) = channel::<PathBuf>();
     {
@@ -391,29 +389,34 @@ fn watch(front: Weak<Front>, conn: u64, view: String, roots: &[PathBuf]) {
         .flat_map(|(r, g, c)| [(g.clone(), r.clone()), (c.join("refs"), r.clone())])
         .collect();
     let poke = tx.clone();
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let Ok(ev) = res else { return };
-        if matches!(ev.kind, EventKind::Access(_)) {
+    // each folder is a subscriber of the process's one OS watch (`eitri::watch`); the handles end with this function
+    let heard_by = Arc::new(move |ev: eitri::watch::Event| {
+        let p = &ev.path;
+        if p.extension().is_some_and(|e| e == "lock") {
             return;
         }
-        for p in &ev.paths {
-            if p.extension().is_some_and(|e| e == "lock") {
-                continue;
-            }
-            if let Some((_, root)) = owners.iter().find(|(d, _)| p.starts_with(d)) {
-                annall::done(htx.send(root.clone()), "htx send");
-                annall::done(poke.send(Heard::Changed), "poke send");
-            }
+        if let Some((_, root)) = owners.iter().find(|(d, _)| p.starts_with(d)) {
+            annall::done(htx.send(root.clone()), "htx send");
+            annall::done(poke.send(Heard::Changed), "poke send");
         }
-    })
-    .ok();
-    if let Some(w) = watcher.as_mut() {
-        for (_, g, c) in &dirs {
-            annall::done(w.watch(g, RecursiveMode::NonRecursive), "scm");
-            if c != g {
-                annall::done(w.watch(c, RecursiveMode::NonRecursive), "scm");
+    });
+    let mut watches = Vec::new();
+    for (_, g, c) in &dirs {
+        let mut folders = vec![(g.clone(), false)];
+        if c != g {
+            folders.push((c.clone(), false));
+        }
+        folders.push((c.join("refs"), true));
+        for (path, recursive) in folders {
+            let heard_by = heard_by.clone();
+            let spec = eitri::watch::Spec {
+                path,
+                kinds: eitri::watch::Kinds::CHANGES,
+                recursive,
+            };
+            if let Ok(w) = eitri::watch::watch_with(spec, move |ev| heard_by(ev)) {
+                watches.push(w);
             }
-            annall::done(w.watch(&c.join("refs"), RecursiveMode::Recursive), "scm");
         }
     }
     loop {

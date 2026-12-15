@@ -2,10 +2,10 @@
 //!
 //! One watcher instance serves a project and all its trees (the main checkout and its worktrees). Events carry the
 //! key of the tree they belong to ([`Router`] decides: the longest registered root wins, so a nested worktree's file
-//! goes to the worktree, never to main). On Linux and Android the backend is `inotify` driven directly with a mask of
-//! our own (`InotifyWatch`: no `IN_OPEN`, no `IN_MODIFY`), one non-recursive watch per directory git does not ignore
-//! (the [`Walker`]); on macOS it is `notify`'s FSEvents (`NotifyWatch`, one `paths_mut` batch per change). The quiet
-//! period and the wait for the lock are the due query's (`state::due`), not the watcher's.
+//! goes to the worktree, never to main). Both backends take their events from the process's one OS watch
+//! (`eitri::watch`, the watch standard): on Linux and Android a mask of our own (`InotifyWatch`: no open, no modify), one
+//! non-recursive watch per directory git does not ignore (the [`Walker`]); on macOS FSEvents (`NotifyWatch`, recursive on
+//! each tree's root). The quiet period and the wait for the lock are the due query's (`state::due`), not the watcher's.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -111,8 +111,8 @@ pub trait Watch: Send + Sync {
     fn cookie(&self, _b: &saman::Blocking, _key: &str) -> Option<u64> {
         None
     }
-    /// The watcher ends: the thread that reads the kernel's events has ended when this returns (it blocks, so not on a
-    /// runtime's thread). The holder calls it once, at the project's close; a drop of the watcher only reports.
+    /// The watcher ends: its watches are gone and no event is taken after this returns. The holder calls it once, at the
+    /// project's close.
     fn end(&self) {}
 }
 
@@ -692,27 +692,25 @@ mod host {
 mod inotify_backend {
     use super::host::{Adder, Walker, ignored_dirs, settle};
     use super::{AddError, Router, TreeSpec, Watch, WatchEvent, WatchState};
-    use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask, Watches};
+    use eitri::watch::{Event, Handler, Kinds, Limit, Spec, Watch as OsWatch, limit, watch_shared};
     use std::collections::{HashMap, HashSet};
-    use std::ffi::OsStr;
-    use std::os::fd::AsRawFd;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::sync::{Arc, Mutex};
 
-    /// A saved file, a file or directory that appeared, went or moved, a watched directory that went. No `IN_OPEN`
-    /// (every read would fill the queue) and no `IN_MODIFY` (a save is reported once, at its close).
-    const MASK: WatchMask = WatchMask::CLOSE_WRITE
-        .union(WatchMask::CREATE)
-        .union(WatchMask::DELETE)
-        .union(WatchMask::MOVED_FROM)
-        .union(WatchMask::MOVED_TO)
-        .union(WatchMask::DELETE_SELF)
-        .union(WatchMask::MOVE_SELF);
+    /// A saved file, a file or directory that appeared, went or moved, a watched directory that went. No open (every read
+    /// would fill the queue) and no modify (a save is reported once, at its close).
+    const MASK: Kinds = Kinds::CLOSE_WRITE
+        .union(Kinds::CREATE)
+        .union(Kinds::REMOVE)
+        .union(Kinds::MOVED_OUT)
+        .union(Kinds::MOVED_IN)
+        .union(Kinds::REMOVE_SELF);
 
     /// `ENOSPC` (the user's watch budget) and `ENOENT` (the directory is gone) are their own errors; everything else is
-    /// the message.
+    /// the message. For a test's door that fails an add with an error number; the owner's own error is [`map_watch_error`].
+    #[cfg(test)]
     pub(super) fn map_add_error(e: &std::io::Error, dir: &Path) -> AddError {
         match e.raw_os_error() {
             Some(libc::ENOSPC) => AddError::NoSpace(format!("{}: {e}", dir.display())),
@@ -721,15 +719,23 @@ mod inotify_backend {
         }
     }
 
+    /// [`map_add_error`] for the error of `eitri::watch`: its limit is typed, a folder that is gone is `NotFound`.
+    fn map_watch_error(e: &villa::Error, dir: &Path) -> AddError {
+        let what = format!("{}: {}", dir.display(), e.message());
+        match limit(e) {
+            Some(Limit::Watches) => AddError::NoSpace(what),
+            _ if e.kind() == villa::Kind::NotFound => AddError::Gone(what),
+            _ => AddError::Other(what),
+        }
+    }
+
     /// The name of a cookie file in a tree's gitdir, then the cookie's id.
     const COOKIE: &str = "hrafn.cookie.";
 
-    /// What one inotify event means, before it is routed.
+    /// What one event of the owner means, before it is routed.
     #[derive(Debug, PartialEq, Eq)]
     pub(super) enum Raw {
         Overflow,
-        /// The kernel dropped the watch.
-        Ignored,
         /// A watched directory itself was deleted or moved.
         SelfGone(PathBuf),
         DirCreated(PathBuf),
@@ -738,29 +744,19 @@ mod inotify_backend {
         Changed(PathBuf),
     }
 
-    /// DIR is the directory the event's watch is on, NAME the entry the event is about.
-    pub(super) fn classify(
-        mask: EventMask,
-        dir: Option<&Path>,
-        name: Option<&OsStr>,
-    ) -> Option<Raw> {
-        if mask.contains(EventMask::Q_OVERFLOW) {
+    /// What EV means: the path of an entry event is the entry, of an event about the watched directory itself that
+    /// directory.
+    pub(super) fn classify(ev: &Event) -> Option<Raw> {
+        if ev.kinds.intersects(Kinds::OVERFLOW) {
             return Some(Raw::Overflow);
         }
-        let dir = dir?;
-        if mask.contains(EventMask::IGNORED) {
-            return Some(Raw::Ignored);
+        if ev.kinds.intersects(Kinds::REMOVE_SELF) {
+            return Some(Raw::SelfGone(ev.path.clone()));
         }
-        let Some(name) = name else {
-            return mask
-                .intersects(EventMask::DELETE_SELF | EventMask::MOVE_SELF)
-                .then(|| Raw::SelfGone(dir.to_path_buf()));
-        };
-        let path = dir.join(name);
-        let is_dir = mask.contains(EventMask::ISDIR);
-        let came = mask.intersects(EventMask::CREATE | EventMask::MOVED_TO);
-        let went = mask.intersects(EventMask::DELETE | EventMask::MOVED_FROM);
-        Some(match (is_dir, came, went) {
+        let path = ev.path.clone();
+        let came = ev.kinds.intersects(Kinds::CREATE | Kinds::MOVED_IN);
+        let went = ev.kinds.intersects(Kinds::REMOVE | Kinds::MOVED_OUT);
+        Some(match (ev.is_dir, came, went) {
             (true, true, _) => Raw::DirCreated(path),
             (true, _, true) => Raw::DirGone(path),
             (true, _, _) => return None,
@@ -768,12 +764,27 @@ mod inotify_backend {
         })
     }
 
+    /// What the owner's thread does with an event of a watched directory: it takes the step's turn, which blocks, so it
+    /// runs on a token of its own.
+    fn on_event(s: &Shared, ev: &Event) {
+        if s.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(raw) = classify(ev)
+            && let Err(e) = saman::entry(|b| handle(b, s, raw))
+        {
+            tracing::warn!("the project's watch could not take an event: {e}");
+        }
+    }
+
     struct Shared {
-        watches: Mutex<Watches>,
-        by_id: Mutex<HashMap<i32, PathBuf>>,
-        /// Each watched directory: its watch and the trees that hold it (one inotify watch per directory, however many
-        /// trees want it; it goes when the last of them lets go).
-        by_path: Mutex<HashMap<PathBuf, (WatchDescriptor, HashSet<String>)>>,
+        /// The function of every watch of this project (one, so a loss of events is told to it once).
+        handler: Handler,
+        /// Set by [`Watch::end`]: no event is taken after it.
+        stopped: AtomicBool,
+        /// Each watched directory: its watch (a subscriber of the process's one inotify instance, `eitri::watch`) and the
+        /// trees that hold it (one watch per directory, however many trees want it; it goes when the last of them lets go).
+        by_path: Mutex<HashMap<PathBuf, (OsWatch, HashSet<String>)>>,
         trees: Mutex<Vec<Tree>>,
         router: Mutex<Router>,
         /// One turn for each step that reads a directory or routes (a created directory, a changed file, a tree's
@@ -822,10 +833,12 @@ mod inotify_backend {
             if let Some(code) = *lock(&s.refuse) {
                 return Err(map_add_error(&std::io::Error::from_raw_os_error(code), dir));
             }
-            let wd = lock(&s.watches)
-                .add(dir, MASK)
-                .map_err(|e| map_add_error(&e, dir))?;
-            lock(&s.by_id).insert(wd.get_watch_descriptor_id(), dir.to_path_buf());
+            let spec = Spec {
+                path: dir.to_path_buf(),
+                kinds: MASK,
+                recursive: false,
+            };
+            let wd = watch_shared(spec, s.handler.clone()).map_err(|e| map_watch_error(&e, dir))?;
             by_path.insert(dir.to_path_buf(), (wd, HashSet::from([self.1.clone()])));
             Ok(())
         }
@@ -837,13 +850,9 @@ mod inotify_backend {
                 return;
             };
             users.remove(&self.1);
-            if users.is_empty()
-                && let Some((wd, _)) = by_path.remove(dir)
-            {
-                lock(&s.by_id).remove(&wd.get_watch_descriptor_id());
-                if let Err(e) = lock(&s.watches).remove(wd) {
-                    tracing::debug!("a watch that was gone already: {e}");
-                }
+            if users.is_empty() {
+                // the watch ends as it drops
+                by_path.remove(dir);
             }
         }
     }
@@ -855,19 +864,23 @@ mod inotify_backend {
     pub struct InotifyWatch {
         rx: Mutex<Option<Receiver<WatchEvent>>>,
         shared: Arc<Shared>,
-        /// The reading thread: it looks at its stop flag every poll period (100 ms). [`Watch::end`] ends it; a drop
-        /// only reports.
-        thread: Mutex<Option<saman::owner::ThreadEnd>>,
     }
 
     impl InotifyWatch {
-        /// One instance for the project whose common gitdir is COMMON; trees join with [`Watch::add_tree`].
+        /// The watch of the project whose common gitdir is COMMON (its directories are subscribers of the process's one
+        /// inotify instance, `eitri::watch`); trees join with [`Watch::add_tree`].
         pub fn new(common: &Path) -> std::io::Result<InotifyWatch> {
-            let ino = Inotify::init()?;
             let (tx, rx) = channel();
-            let shared = Arc::new(Shared {
-                watches: Mutex::new(ino.watches()),
-                by_id: Mutex::default(),
+            let shared = Arc::new_cyclic(|me: &std::sync::Weak<Shared>| Shared {
+                handler: {
+                    let me = me.clone();
+                    Arc::new(move |ev: Event| {
+                        if let Some(s) = me.upgrade() {
+                            on_event(&s, &ev);
+                        }
+                    })
+                },
+                stopped: AtomicBool::new(false),
                 by_path: Mutex::default(),
                 trees: Mutex::default(),
                 router: Mutex::new(Router::new(common)),
@@ -882,18 +895,9 @@ mod inotify_backend {
                 #[cfg(test)]
                 gate: Mutex::default(),
             });
-            let stop = Arc::new(AtomicBool::new(false));
-            let (s, st) = (shared.clone(), stop.clone());
-            let thread = saman::owner::ThreadEnd::start(
-                "hrafn:watch",
-                move || stop.store(true, Ordering::Relaxed),
-                move |b| read_loop(b, ino, &s, &st),
-            )
-            .map_err(std::io::Error::other)?;
             Ok(InotifyWatch {
                 rx: Mutex::new(Some(rx)),
                 shared,
-                thread: Mutex::new(Some(thread)),
             })
         }
 
@@ -1124,49 +1128,13 @@ mod inotify_backend {
             self.shared.refresh_state(&trees);
         }
 
+        /// No event is taken after this: the project's watches end as they drop. An event that the owner's thread is
+        /// handling now finishes first on its own thread.
         fn end(&self) {
-            let thread = lock(&self.thread).take();
-            if let Some(mut t) = thread {
-                let end = t.end(saman::tree::WITHIN);
-                if !end.is_clean() {
-                    tracing::warn!(%end, "the watcher's reading thread did not end cleanly");
-                }
-            }
-        }
-    }
-
-    fn read_loop(b: &saman::Blocking, mut ino: Inotify, s: &Arc<Shared>, stop: &AtomicBool) {
-        let fd = ino.as_raw_fd();
-        let mut buf = vec![0u8; 64 * 1024];
-        while !stop.load(Ordering::Relaxed) {
-            let mut p = libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: P is one valid pollfd and the count says so.
-            let n = unsafe { libc::poll(&raw mut p, 1, 100) };
-            if n <= 0 {
-                continue;
-            }
-            let events = match ino.read_events(&mut buf) {
-                Ok(e) => e,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
-                Err(_) => {
-                    // a read error loses events: never silently
-                    saman::delivered(s.tx.send(WatchEvent::Overflow), "watch event");
-                    continue;
-                }
-            };
-            for ev in events {
-                let dir = lock(&s.by_id)
-                    .get(&ev.wd.get_watch_descriptor_id())
-                    .cloned();
-                let raw = classify(ev.mask, dir.as_deref(), ev.name);
-                if let Some(raw) = raw {
-                    handle(b, s, raw);
-                }
-            }
+            self.shared.stopped.store(true, Ordering::Release);
+            // the watches are dropped outside the lock that the owner's thread may take through a handler
+            let held = std::mem::take(&mut *lock(&self.shared.by_path));
+            drop(held);
         }
     }
 
@@ -1175,7 +1143,6 @@ mod inotify_backend {
             Raw::Overflow => {
                 saman::delivered(s.tx.send(WatchEvent::Overflow), "watch event");
             }
-            Raw::Ignored => {}
             Raw::SelfGone(dir) | Raw::DirGone(dir) => {
                 // the walkers are all in: created directories are stepped on this same thread
                 for w in lock(&s.trees).iter_mut().filter_map(|t| t.walker.as_mut()) {
@@ -1291,20 +1258,22 @@ mod inotify_backend {
     }
 }
 
-/// notify's FSEvents (macOS): recursive, so ignored directories are filtered here, and one `paths_mut` batch per
-/// tree because `watch()` restarts the stream on every call. Not built or run on the Linux lane.
+/// FSEvents (macOS) through `eitri::watch`: recursive, so ignored directories are filtered here. Not built or run on the
+/// Linux lane.
 #[cfg(all(feature = "host", target_os = "macos"))]
 mod macos {
     use super::host::ignored_dirs;
     use super::{AddError, Router, TreeSpec, Watch, WatchEvent, WatchState};
-    use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+    use eitri::watch::{Event, Kinds, Spec, Watch as OsWatch, watch_shared};
     use std::path::{Path, PathBuf};
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::sync::{Arc, Mutex};
 
     pub struct NotifyWatch {
         rx: Mutex<Option<Receiver<WatchEvent>>>,
-        watcher: Mutex<RecommendedWatcher>,
+        /// The watches of the trees' roots and git dirs; they end as they drop.
+        held: Mutex<Vec<OsWatch>>,
+        handler: eitri::watch::Handler,
         router: Arc<Mutex<Router>>,
         /// The steps that read the router's HEADs and refs (a change, a tree that joins, a branch watched) take turns
         /// here, as in the inotify backend; the router itself is only ever locked for a short copy.
@@ -1320,28 +1289,18 @@ mod macos {
             let ignored: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
             let step: Arc<saman::Serial> = Arc::default();
             let (r, ig, st) = (router.clone(), ignored.clone(), step.clone());
-            let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-                let Ok(ev) = res else {
+            let handler: eitri::watch::Handler = Arc::new(move |ev: Event| {
+                if ev.kinds.intersects(Kinds::OVERFLOW) {
                     saman::delivered(tx.send(WatchEvent::Overflow), "watch event");
                     return;
-                };
-                if ev.need_rescan() {
-                    saman::delivered(tx.send(WatchEvent::Overflow), "watch event");
                 }
-                if !(ev.kind.is_create() || ev.kind.is_modify() || ev.kind.is_remove()) {
-                    return;
-                }
-                // notify's own thread: no runtime owns it, so it makes its token here
+                // the owner's own thread: no runtime owns it, so it makes its token here
                 let routed = saman::entry(|b| {
                     let _turn = st.enter(b);
-                    let mut out = Vec::new();
-                    for p in &ev.paths {
-                        if saman::lock(&ig).iter().any(|d| p.starts_with(d)) {
-                            continue;
-                        }
-                        out.extend(super::routed(&r, b, p));
+                    if saman::lock(&ig).iter().any(|d| ev.path.starts_with(d)) {
+                        return Vec::new();
                     }
-                    out
+                    super::routed(&r, b, &ev.path)
                 });
                 match routed {
                     Ok(events) => {
@@ -1351,11 +1310,11 @@ mod macos {
                     }
                     Err(_) => saman::delivered(tx.send(WatchEvent::Overflow), "watch event"),
                 }
-            })
-            .map_err(std::io::Error::other)?;
+            });
             Ok(NotifyWatch {
                 rx: Mutex::new(Some(rx)),
-                watcher: Mutex::new(watcher),
+                held: Mutex::new(Vec::new()),
+                handler,
                 router,
                 step,
                 ignored,
@@ -1389,33 +1348,30 @@ mod macos {
             let linked = common != spec.gitdir
                 && !common.starts_with(&spec.root)
                 && !common.starts_with(&spec.gitdir);
-            // the watcher's guard ends with this block: the router reads the tree's HEAD with no lock held
-            let added = {
-                let mut w = saman::lock(&self.watcher);
-                let mut paths = w.paths_mut();
-                paths
-                    .add(&spec.root, RecursiveMode::Recursive)
-                    .and_then(|()| {
-                        if spec.gitdir.starts_with(&spec.root) {
-                            Ok(())
-                        } else {
-                            paths.add(&spec.gitdir, RecursiveMode::Recursive)
-                        }
-                    })
-                    .and_then(|()| {
-                        if linked {
-                            paths
-                                .add(&common, RecursiveMode::NonRecursive)
-                                .and_then(|()| {
-                                    paths.add(&common.join("refs"), RecursiveMode::Recursive)
-                                })
-                        } else {
-                            Ok(())
-                        }
-                    })
-                    .and_then(|()| paths.commit())
-            };
-            added.map_err(|e| AddError::Other(format!("{}: {e}", spec.root.display())))?;
+            let mut places = vec![(spec.root.clone(), true)];
+            if !spec.gitdir.starts_with(&spec.root) {
+                places.push((spec.gitdir.clone(), true));
+            }
+            if linked {
+                places.push((common.clone(), false));
+                places.push((common.join("refs"), true));
+            }
+            // the watches' guard ends with this block: the router reads the tree's HEAD with no lock held
+            {
+                let mut held = saman::lock(&self.held);
+                for (path, recursive) in places {
+                    let at = path.clone();
+                    let place = Spec {
+                        path,
+                        kinds: Kinds::CHANGES,
+                        recursive,
+                    };
+                    let w = watch_shared(place, self.handler.clone()).map_err(|e| {
+                        AddError::Other(format!("{}: {}", at.display(), e.message()))
+                    })?;
+                    held.push(w);
+                }
+            }
             super::joined(&self.router, b, spec);
             Ok(())
         }
@@ -1936,39 +1892,42 @@ mod route_tests {
 mod inotify_tests {
     use super::inotify_backend::{InotifyWatch, Raw, classify, map_add_error};
     use super::*;
-    use inotify::EventMask;
-    use std::ffi::OsStr;
+    use eitri::watch::{Event, Kinds};
+
+    /// An event of the owner: KINDS at PATH, of a folder when IS_DIR.
+    fn ev(kinds: Kinds, path: &str, is_dir: bool) -> Event {
+        Event {
+            path: path.into(),
+            kinds,
+            is_dir,
+            ..Event::default()
+        }
+    }
 
     // pattern: D
     #[test]
     fn queue_overflow_marks_trees_stale() {
-        // the kernel's overflow has no watch and no name; it becomes the one event every tree reads as "stale"
+        // the overflow has no name; it becomes the one event every tree reads as "stale"
         assert_eq!(
-            classify(EventMask::Q_OVERFLOW, None, None),
+            classify(&ev(Kinds::OVERFLOW, "/r", false)),
             Some(Raw::Overflow)
         );
         // entries are classified by what they are
-        let d = Path::new("/r");
-        let n = Some(OsStr::new("x"));
         assert_eq!(
-            classify(EventMask::CREATE | EventMask::ISDIR, Some(d), n),
+            classify(&ev(Kinds::CREATE, "/r/x", true)),
             Some(Raw::DirCreated("/r/x".into()))
         );
         assert_eq!(
-            classify(EventMask::MOVED_FROM | EventMask::ISDIR, Some(d), n),
+            classify(&ev(Kinds::MOVED_OUT, "/r/x", true)),
             Some(Raw::DirGone("/r/x".into()))
         );
         assert_eq!(
-            classify(EventMask::CLOSE_WRITE, Some(d), n),
+            classify(&ev(Kinds::CLOSE_WRITE, "/r/x", false)),
             Some(Raw::Changed("/r/x".into()))
         );
         assert_eq!(
-            classify(EventMask::DELETE_SELF, Some(d), None),
-            Some(Raw::SelfGone(d.into()))
-        );
-        assert_eq!(
-            classify(EventMask::IGNORED, Some(d), None),
-            Some(Raw::Ignored)
+            classify(&ev(Kinds::REMOVE_SELF, "/r", false)),
+            Some(Raw::SelfGone("/r".into()))
         );
     }
 

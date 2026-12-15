@@ -193,7 +193,7 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
 - **Reload.** A module loaded again replaces its registrations, and every instance is built again
   (`Documents::rebuild_all`) with its named states. A load error keeps the old definitions and is kept beside its path
   (`errors()`). A Luau presentation overrides the type's Rust one while its module is loaded; `unload` restores it.
-  `watch()` gives a descriptor that turns readable when a loaded module's file changes (notify).
+  `watch()` gives a descriptor that turns readable when a loaded module's file changes (`eitri::watch`).
 
 ## Input, focus and the meaning
 

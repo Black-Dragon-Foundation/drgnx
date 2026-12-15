@@ -5,8 +5,9 @@
 //!   [`Original::read`], which checks the poison flag afterwards and returns a `Conflict`. Faults anywhere else go on to
 //!   the previous handler (Rust's stack-overflow guard) or the default action.
 //! - **Rewrite in place:** a MAP_PRIVATE page we never wrote shows the new bytes. On Linux an inotify watch
-//!   (`IN_MODIFY`) on the file is polled (non-blocking) before and after every read: the kernel queues the event inside
-//!   the writer's `write(2)`, so a read that starts after the write returns sees it. Elsewhere the file's length and
+//!   (`IN_MODIFY`, a subscriber of the process's one instance, `eitri::watch`) on the file is read (`Watch::sync`, no
+//!   wait) before and after every read: the kernel queues the event inside the writer's `write(2)`, so a read that
+//!   starts after the write returns sees it. Elsewhere the file's length and
 //!   modification time are compared with the ones at open. The original is then stale and every read is a `Conflict`.
 //! - **Save over its own mapping:** a save writes a temporary file and renames it; the mapping keeps the old inode.
 //!
@@ -160,8 +161,9 @@ fn install_guard() -> villa::Result<()> {
 
 /// How a change of the file on disk is seen.
 enum Watch {
+    /// A subscriber of the process's one inotify instance (`eitri::watch`).
     #[cfg(target_os = "linux")]
-    Inotify(i32),
+    Os(eitri::watch::Watch),
     #[cfg(not(target_os = "linux"))]
     Stat {
         len: u64,
@@ -229,19 +231,16 @@ impl Original {
 
     #[cfg(target_os = "linux")]
     fn watch_of(path: &Path, _file: &File) -> villa::Result<Watch> {
-        use std::os::unix::ffi::OsStrExt;
-        let c = std::ffi::CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| villa::Error::invalid("a path holds a NUL byte"))?;
-        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        if unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_MODIFY) } < 0 {
-            let e = std::io::Error::last_os_error();
-            unsafe { libc::close(fd) };
-            return Err(e.into());
-        }
-        Ok(Watch::Inotify(fd))
+        // no function to run: the watch only notes that an event came (`Watch::heard`)
+        let watch = eitri::watch::watch_with(
+            eitri::watch::Spec {
+                path: path.to_path_buf(),
+                kinds: eitri::watch::Kinds::MODIFY,
+                recursive: false,
+            },
+            |_| {},
+        )?;
+        Ok(Watch::Os(watch))
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -272,11 +271,11 @@ impl Original {
         }
         let changed = match &self.watch {
             #[cfg(target_os = "linux")]
-            Watch::Inotify(fd) => {
-                let mut buf = [0u8; 4096];
-                let n =
-                    unsafe { libc::read(*fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-                n > 0
+            Watch::Os(watch) => {
+                // the events the kernel queued before this call are taken now: a read that starts after a write
+                // returned sees it
+                watch.sync();
+                watch.heard()
             }
             #[cfg(not(target_os = "linux"))]
             Watch::Stat { len, mtime } => self
@@ -332,11 +331,6 @@ impl Drop for Original {
             let s = &REGISTRY[s];
             s.start.store(0, Ordering::Release);
             s.end.store(0, Ordering::Release);
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let Watch::Inotify(fd) = &self.watch;
-            unsafe { libc::close(*fd) };
         }
     }
 }

@@ -2,10 +2,9 @@
 //! command wakes when the OS says something changed in the folder, or when a process it started ends, and looks again.
 //! The bound of a wait is the command's own limit; it is the only timer, one wait, never a tick.
 //!
-//! No standard owns file events (`docs/develop/standards/`); the hub's own watches (`ratatoskr`'s settings and explorer,
-//! `erindi`, `kanna`) use `notify` directly, and so does this module.
+//! The watch is a subscriber of the process's one OS watch (`eitri::watch`, the watch standard).
 
-use notify::{RecursiveMode, Watcher};
+use eitri::watch::{Kinds, Spec, Watch, watch_into};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
@@ -23,7 +22,7 @@ pub enum Heard {
 
 /// The watch on one folder, and optionally on one process.
 pub struct Folder {
-    _os: notify::RecommendedWatcher,
+    _os: Watch,
     rx: Receiver<Heard>,
 }
 
@@ -31,7 +30,7 @@ impl Folder {
     /// Watch DIR (the folder, not its tree). With EXIT, the end of that process (watched for at most the given bound)
     /// is a word too. Made before the first look, so no change in between is missed.
     pub fn of(dir: &Path, exit: Option<(i32, Duration)>) -> villa::Result<Folder> {
-        Folder::build(dir, RecursiveMode::NonRecursive, None, exit)
+        Folder::build(dir, false, None, exit)
     }
 
     /// Watch the tree under DIR (an existing folder on the way to TARGETS) for one of TARGETS to come: a word only for a
@@ -42,35 +41,25 @@ impl Folder {
         exit: Option<(i32, Duration)>,
     ) -> villa::Result<Folder> {
         let targets = targets.iter().map(|t| t.to_path_buf()).collect();
-        Folder::build(dir, RecursiveMode::Recursive, Some(targets), exit)
+        Folder::build(dir, true, Some(targets), exit)
     }
 
     fn build(
         dir: &Path,
-        mode: RecursiveMode,
+        recursive: bool,
         targets: Option<Vec<PathBuf>>,
         exit: Option<(i32, Duration)>,
     ) -> villa::Result<Folder> {
         let (tx, rx) = channel();
-        let told = tx.clone();
-        let mut os = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let Ok(ev) = res else {
-                return;
-            };
-            if matches!(ev.kind, notify::EventKind::Access(_)) {
-                return;
-            }
-            if let Some(ts) = &targets
-                && !ev.paths.iter().any(|p| ts.iter().any(|t| t.starts_with(p)))
-            {
-                return;
-            }
-            // the command ended: nobody reads the word
-            annall::done(told.send(Heard::Word), "folder");
-        })
-        .map_err(|e| villa::Error::io(format!("the OS watch: {e}")))?;
-        os.watch(dir, mode)
-            .map_err(|e| villa::Error::io(format!("cannot watch {}: {e}", dir.display())))?;
+        let spec = Spec {
+            path: dir.to_path_buf(),
+            kinds: Kinds::CHANGES,
+            recursive,
+        };
+        let os = watch_into(spec, tx.clone(), move |ev| match &targets {
+            Some(ts) if !ts.iter().any(|t| t.starts_with(&ev.path)) => None,
+            _ => Some(Heard::Word),
+        })?;
         if let Some((pid, within)) = exit {
             watch_exit(pid, within, tx)?;
         }

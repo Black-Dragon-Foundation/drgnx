@@ -12,6 +12,7 @@ use super::model::Doc;
 use super::{Key, Views, git, icons, lock};
 use crate::dispatch::Caller;
 use crate::front::Front;
+use eitri::watch::{Kinds, Spec, Watch as OsWatch, watch_with};
 use rodd::faces::FaceId;
 use rodd::{ImageId, Row, RowBuilder, Tail};
 use runstav::methods::search::{ExplorerParams, ExplorerStarted};
@@ -737,52 +738,45 @@ pub(crate) struct Listing {
 /// again reads nothing.
 const KEPT_CLOSED: usize = 64;
 
-/// A watcher sending what it sees in the folders it is given to TX. A change of a file's data or metadata is not
-/// sent (the listing shows names only).
-fn watcher(tx: Sender<Heard>) -> Option<notify::RecommendedWatcher> {
-    use notify::EventKind;
-    use notify::event::ModifyKind;
-    notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let heard = match res {
-            Ok(ev) if ev.need_rescan() => Heard::Rescan,
-            Ok(ev) => match ev.kind {
-                EventKind::Create(_)
-                | EventKind::Remove(_)
-                | EventKind::Modify(ModifyKind::Name(_)) => Heard::Changed(ev.paths),
-                EventKind::Modify(ModifyKind::Any | ModifyKind::Other) => Heard::Changed(ev.paths),
-                _ => return,
-            },
-            Err(_) => Heard::Rescan,
-        };
-        annall::done(tx.send(heard), "tx send");
-    })
-    .ok()
+/// The watches of a listing's thread: one subscriber of the process's one OS watch (`eitri::watch`) for each folder it
+/// reads, all sending what they see to TX. A change of a file's data or metadata is not sent (the listing shows names
+/// only). The folders in `held` are what the OS watches now; a watch ends as it drops.
+struct Os {
+    tx: Sender<Heard>,
+    held: HashMap<PathBuf, OsWatch>,
 }
 
-/// Watch exactly WANT with WATCHER (WATCHING: what it watches now). A folder that cannot be watched (gone, the
-/// inotify limit) is left out and tried again on the next relisting. ALIASES maps each watched folder's true name to
-/// its listed one where they differ (a link above it), for [`as_listed`].
-fn rewatch(
-    watcher: &mut Option<notify::RecommendedWatcher>,
-    watching: &mut HashSet<PathBuf>,
-    aliases: &mut HashMap<PathBuf, PathBuf>,
-    want: HashSet<PathBuf>,
-) {
-    use notify::{RecursiveMode, Watcher};
-    let Some(w) = watcher.as_mut() else { return };
-    for gone in watching.difference(&want) {
-        annall::done(w.unwatch(gone), "explorer");
-    }
-    watching.retain(|d| want.contains(d));
+/// Watch exactly WANT with W. A folder that cannot be watched (gone, the inotify limit) is left out and tried again on
+/// the next relisting. ALIASES maps each watched folder's true name to its listed one where they differ (a link above
+/// it), for [`as_listed`].
+fn rewatch(w: &mut Os, aliases: &mut HashMap<PathBuf, PathBuf>, want: HashSet<PathBuf>) {
+    w.held.retain(|d, _| want.contains(d));
     aliases.retain(|_, d| want.contains(d));
     for d in want {
-        if !watching.contains(&d) && w.watch(&d, RecursiveMode::NonRecursive).is_ok() {
+        if w.held.contains_key(&d) {
+            continue;
+        }
+        let tx = w.tx.clone();
+        let spec = Spec {
+            path: d.clone(),
+            kinds: Kinds::CREATE | Kinds::REMOVE | Kinds::MOVED_IN | Kinds::MOVED_OUT,
+            recursive: false,
+        };
+        let made = watch_with(spec, move |ev| {
+            let heard = if ev.kinds.intersects(Kinds::OVERFLOW) {
+                Heard::Rescan
+            } else {
+                Heard::Changed(vec![ev.path])
+            };
+            annall::done(tx.send(heard), "tx send");
+        });
+        if let Ok(os) = made {
             if let Ok(t) = d.canonicalize()
                 && t != d
             {
                 aliases.insert(t, d.clone());
             }
-            watching.insert(d);
+            w.held.insert(d, os);
         }
     }
 }
@@ -832,14 +826,12 @@ pub(crate) fn list_and_watch(
         return;
     };
     // watched before the listing goes out: a change made once it is seen is never missed
-    let mut w = watcher(tx);
-    let (mut watching, mut aliases) = (HashSet::new(), HashMap::new());
-    rewatch(
-        &mut w,
-        &mut watching,
-        &mut aliases,
-        cache.keys().cloned().collect(),
-    );
+    let mut w = Os {
+        tx,
+        held: HashMap::new(),
+    };
+    let mut aliases = HashMap::new();
+    rewatch(&mut w, &mut aliases, cache.keys().cloned().collect());
     if !send(&at, last.clone(), false) {
         return;
     }
@@ -914,12 +906,7 @@ pub(crate) fn list_and_watch(
         if cache.len() > used.len() + KEPT_CLOSED {
             cache.retain(|d, _| used.contains(d));
         }
-        rewatch(
-            &mut w,
-            &mut watching,
-            &mut aliases,
-            cache.keys().cloned().collect(),
-        );
+        rewatch(&mut w, &mut aliases, cache.keys().cloned().collect());
         if relisted || now != last {
             if !send(&at, now.clone(), !relisted) {
                 return;

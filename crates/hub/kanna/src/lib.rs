@@ -141,7 +141,7 @@ pub async fn memory_watch(unit: String, cap: u64, high: u32, stop: impl Fn() -> 
 /// changed (the kernel announces it; its folder is watched, so a file made again by a rename is seen too). It ends when
 /// FILE cannot be read (the cgroup went) or STOP says false.
 pub async fn watch_memory_events(file: &std::path::Path, stop: impl Fn() -> bool) {
-    use notify::Watcher as _;
+    use eitri::watch::{Kinds, Spec, watch_with};
     let (Some(dir), Some(name)) = (
         file.parent(),
         file.file_name().map(std::ffi::OsStr::to_owned),
@@ -149,22 +149,25 @@ pub async fn watch_memory_events(file: &std::path::Path, stop: impl Fn() -> bool
         return;
     };
     let (tx, mut changed) = tokio::sync::mpsc::unbounded_channel();
-    let mut os = match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let Ok(ev) = res else { return };
-        if !matches!(ev.kind, notify::EventKind::Access(_)) && tx.send(ev.paths).is_err() {
-            tracing::debug!("a memory watch ended");
-        }
-    }) {
+    // a subscriber of the process's one OS watch; it ends with this function
+    let _os = match watch_with(
+        Spec {
+            path: dir.to_path_buf(),
+            kinds: Kinds::CHANGES,
+            recursive: false,
+        },
+        move |ev| {
+            if tx.send(ev.path).is_err() {
+                tracing::debug!("a memory watch ended");
+            }
+        },
+    ) {
         Ok(w) => w,
         Err(e) => {
-            tracing::info!("no memory watch: {e}");
+            tracing::info!(dir = %dir.display(), "no memory watch: {e}");
             return;
         }
     };
-    if let Err(e) = os.watch(dir, notify::RecursiveMode::NonRecursive) {
-        tracing::info!(dir = %dir.display(), "no memory watch: {e}");
-        return;
-    }
     let read = || async {
         tokio::fs::read_to_string(file)
             .await
@@ -172,11 +175,8 @@ pub async fn watch_memory_events(file: &std::path::Path, stop: impl Fn() -> bool
             .and_then(|t| high_events(&t))
     };
     let Some(mut seen) = read().await else { return };
-    while let Some(paths) = changed.recv().await {
-        if !paths
-            .iter()
-            .any(|p| p.file_name() == Some(name.as_os_str()))
-        {
+    while let Some(path) = changed.recv().await {
+        if path.file_name() != Some(name.as_os_str()) {
             continue;
         }
         let Some(now) = read().await else { return };

@@ -1,9 +1,10 @@
 //! The harness's waits, as events (`drgnx/AGENTS.md`, "Events, not timers"): a process that ends (a pidfd, a kqueue), a
-//! file or folder that changed (the OS's word, `notify`). Each wait takes a bound: the scenario's own limit, so a hub
+//! file or folder that changed (the OS's word, through `eitri::watch`). Each wait takes a bound: the scenario's own limit, so a hub
 //! that never answers still ends the step. The bound is the only timer in here, and it is one wait, typed at its call.
 //!
 //! The wait for a process is `draugr::exit::ends` (the one owner, blocking and with a bound); the folder watch is here.
 
+use eitri::watch::{Kinds, Spec, Watch, watch_into};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
@@ -32,25 +33,23 @@ pub fn ends(pid: u32, within: Option<Duration>) -> bool {
 
 /// The OS's word that something in some folders changed. It tells only that a change came; the reader looks again.
 pub struct Folder {
-    _os: notify::RecommendedWatcher,
+    _os: Vec<Watch>,
     rx: Receiver<()>,
 }
 
 impl Folder {
-    /// Watch DIRS (a folder, not its tree). Made before the first look, so no change in between is missed.
+    /// Watch DIRS (a folder, not its tree). Made before the first look, so no change in between is missed. Each watch is
+    /// a subscriber of the process's one OS watch (`eitri::watch`).
     pub(crate) fn of(dirs: &[PathBuf]) -> Res<Folder> {
-        use notify::Watcher;
         let (tx, rx) = channel();
-        let mut os = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let access = matches!(&res, Ok(e) if matches!(e.kind, notify::EventKind::Access(_)));
-            if !access && tx.send(()).is_err() {
-                // the harness step ended: nobody reads the word
-            }
-        })
-        .map_err(|e| format!("the OS watch: {e}"))?;
+        let mut os = Vec::new();
         for d in dirs {
-            os.watch(d, notify::RecursiveMode::NonRecursive)
-                .map_err(|e| format!("cannot watch {}: {e}", d.display()))?;
+            let spec = Spec {
+                path: d.clone(),
+                kinds: Kinds::CHANGES,
+                recursive: false,
+            };
+            os.push(watch_into(spec, tx.clone(), |_| Some(())).map_err(|e| e.to_string())?);
         }
         Ok(Folder { _os: os, rx })
     }
