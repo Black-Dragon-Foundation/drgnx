@@ -258,16 +258,24 @@ impl Sim {
                 return Err("an offer above the last room".into());
             }
         }
+        // a refused job is offered no more by its minimum while the rooms the hub took say less than its need; a room
+        // that says there is room for it releases it (it is offered again, and refused again with a fresh need if need be)
+        let free = self.hub.free_mib;
+        let mut fit = vec![];
         for (job, (need, at)) in &self.refused {
-            if self.hub.version >= *at
-                && self.hub.version.epoch == at.epoch
-                && self.hub.offerable_job(job, 1)
-                && i64::try_from(*need).unwrap() > self.hub.free_mib
-            {
-                return Err(format!(
-                    "{job} offered above the need {need} it was refused for"
-                ));
+            if i64::try_from(*need).unwrap() <= free {
+                fit.push(job.clone());
+            } else if self.hub.version >= *at && self.hub.version.epoch == at.epoch {
+                // the room says less than the need: the job is on the refused list, and not offerable by its minimum
+                if !self.hub.waits.iter().any(|w| &w.job == job) || self.hub.offerable_job(job, 1) {
+                    return Err(format!(
+                        "{job} offered above the need {need} it was refused for"
+                    ));
+                }
             }
+        }
+        for job in fit {
+            self.refused.remove(&job);
         }
         Ok(())
     }

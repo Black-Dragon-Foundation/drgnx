@@ -251,10 +251,10 @@ fn a_pong_says_why_there_are_no_file_watches() {
 }
 
 /// [D] (runners audit F6: reservation files left by a refused start, a lost link or a crash) The reservation files are a
-/// projection of the attempts' records: a `serve` that starts removes every file of its scheduler that no attempt holding
-/// memory names, and leaves another scheduler's alone.
+/// projection of the attempts' records: a `serve` that says hello removes every file of its scheduler that no attempt holding
+/// memory names and whose process is gone, and leaves another scheduler's alone.
 #[test]
-fn a_start_removes_the_reservation_files_that_no_attempt_names() {
+fn a_hello_removes_the_reservation_files_that_no_attempt_names() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let runtime = d.path().join("run");
@@ -296,7 +296,14 @@ fn a_start_removes_the_reservation_files_that_no_attempt_names() {
             scheduler: None,
             light: false,
         };
-        let _s = Serve::with_platform(b, cfg, out, Box::new(fake)).unwrap();
+        let mut s = Serve::with_platform(b, cfg, out, Box::new(fake)).unwrap();
+        s.handle(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        );
         assert!(
             rs.read(b, "drgnx-hubA", "ghost-1").is_err(),
             "ours, no attempt: gone"

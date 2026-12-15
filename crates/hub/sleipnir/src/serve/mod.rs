@@ -833,25 +833,23 @@ impl<W: Write + 'static> Serve<W> {
     fn load_running(&mut self, b: &saman::Blocking) {
         let found = self.ctx().ours(b, &self.held());
         self.take_running(found);
-        self.sweep_projection(b);
     }
 
-    /// The reservation files of other schedulers' view ([`crate::linux::reserve`]) are a projection of the attempts'
-    /// records: at the start every file of ours that no attempt holding memory names goes (a crash between the record and
-    /// the file, a refused start, a lost link left them), so the projection is the record set and nothing else.
-    fn sweep_projection(&self, b: &saman::Blocking) {
-        let rs = self.platform.reservations(b);
+    /// The reservation files of other schedulers' view ([`crate::linux::reserve`]) are a projection of the attempts' records:
+    /// at each hello every file of ours that no attempt holding memory names and whose process is gone goes (a crash
+    /// between the record and the file, a refused start, a lost link left them), so the projection is the record set and
+    /// nothing else. A file of a live process is never touched: it may be an admission that is under way.
+    fn sweep_projection(&mut self) {
         let named: BTreeSet<String> = self
             .live
             .values()
             .filter(|l| l.meta.resv.counts())
             .map(|l| admit::reservation_job(&l.meta.r.job, l.meta.r.attempt))
             .collect();
-        for r in rs.read_own(b, &self.scheduler) {
-            if !named.contains(&r.job) {
-                note("reservation", rs.remove(b, &self.scheduler, &r.job));
-            }
-        }
+        let ctx = self.ctx();
+        self.control("reservation sweep", move |b| {
+            ctx.sweep_projection(b, &named);
+        });
     }
 
     /// [`Serve::load_running`] of FOUND, this hub's attempts in the folder as a scan found them.
@@ -1146,6 +1144,7 @@ impl<W: Write + 'static> Serve<W> {
         if self.inventory() == Next::Stop {
             return Next::Stop;
         }
+        self.sweep_projection();
         // a new link hears the whole disk
         self.disk.reported.clear();
         self.disk_report()

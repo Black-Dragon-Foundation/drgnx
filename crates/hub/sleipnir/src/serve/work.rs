@@ -181,6 +181,25 @@ impl Ctx {
         );
     }
 
+    /// Removes the reservation files of this scheduler that no attempt holding memory names (NAMED, by their file job name)
+    /// and whose process is gone.
+    pub(super) fn sweep_projection(
+        &self,
+        b: &saman::Blocking,
+        named: &std::collections::BTreeSet<String>,
+    ) {
+        let rs = self.platform.reservations(b);
+        for r in rs.read_own(b, &self.scheduler) {
+            let alive = self
+                .platform
+                .start_time(b, r.pid)
+                .is_ok_and(|t| t == r.start_time);
+            if !named.contains(&r.job) && !alive {
+                note("reservation", rs.remove(b, &self.scheduler, &r.job));
+            }
+        }
+    }
+
     /// Writes REASON in DIR, then kills job ID's command: job-exec sees it end and writes the verdict the reason
     /// names.
     pub(super) fn kill(&self, b: &saman::Blocking, dir: &Path, id: &str, reason: &str) {

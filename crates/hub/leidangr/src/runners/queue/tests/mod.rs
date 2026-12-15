@@ -213,6 +213,8 @@ fn hello(q: &Queue, runner: &str, linger: bool, now: u64) {
         missing: vec![],
     };
     frame(q, runner, f, now);
+    // the runner says its room with its first read, at the hello
+    settle_room(q, runner, 8000, now);
 }
 
 fn ready(q: &Queue, runner: &str, free_mib: i64, slots: &[String], images: &[&str], now: u64) {
