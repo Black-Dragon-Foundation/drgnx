@@ -1332,6 +1332,7 @@ pub(super) fn offer_spec(
 ) -> JobSpec {
     let mut out = attempt_spec(spec, place.suite.as_ref(), rows);
     out.derived.cpu_s = cpu_s;
+    out.derived.forced = place.forced_by.is_some();
     out
 }
 
