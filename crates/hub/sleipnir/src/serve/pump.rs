@@ -395,6 +395,12 @@ impl Ctx {
     }
 }
 
+/// The class of the first half of an attempt's end: the commit of an artifact build ([`calls::COMMIT`]), or the end of any
+/// other job ([`calls::END`]), which never waits behind a start.
+pub(super) fn end_class(builds: bool) -> &'static saman::blocking::Class {
+    if builds { &calls::COMMIT } else { &calls::END }
+}
+
 /// How long a step of an attempt's end may take before it names itself in `serve`'s log.
 const SLOW_STEP: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -664,23 +670,33 @@ impl<W: Write + 'static> Serve<W> {
         let Some(l) = self.live.get_mut(&key) else {
             return Next::Go;
         };
-        let (dir, meta, pool) = (l.dir.clone(), l.meta.clone(), l.pool.take());
+        let (dir, meta) = (l.dir.clone(), l.meta.clone());
+        // the lent pool folders go with the call, and come back to the attempt when the call never ran (its class was
+        // full): they are taken inside the call, so a refused call has not dropped them
+        let lent = std::sync::Arc::new(std::sync::Mutex::new(l.pool.take()));
+        let (take, back) = (lent.clone(), lent);
         let ctx = self.ctx();
         let k = key.clone();
         // an artifact's commit may take minutes: it waits on its own class, never in front of another job's end
-        let class = if meta.spec.derived.build.is_some() {
-            &calls::COMMIT
-        } else {
-            &calls::ATTEMPT
-        };
+        let class = end_class(meta.spec.derived.build.is_some());
         self.call(
             class,
             "commit",
             Some(key),
-            move |b| ctx.commit(b, &dir, &meta, pool),
+            move |b| {
+                let pool = saman::lock(&take).take();
+                ctx.commit(b, &dir, &meta, pool)
+            },
             move |s, b, done| match done {
                 Ok(c) => s.committed(b, k, c),
-                Err(e) => s.end_failed(&k, &e),
+                Err(e) => {
+                    if let Some(p) = saman::lock(&back).take()
+                        && let Some(l) = s.live.get_mut(&k)
+                    {
+                        l.pool = Some(p);
+                    }
+                    s.end_failed(&k, &e)
+                }
             },
         )
     }
@@ -701,7 +717,7 @@ impl<W: Write + 'static> Serve<W> {
         let k = key.clone();
         let Committed { result, pruned, .. } = c;
         self.call(
-            &calls::ATTEMPT,
+            &calls::END,
             "finish",
             Some(key),
             move |b| ctx.finish(b, &dir, &meta, result, pruned),
@@ -719,6 +735,14 @@ impl<W: Write + 'static> Serve<W> {
     /// be made is not tried for ever.
     pub(super) fn end_failed(&mut self, k: &AttemptKey, e: &villa::Error) -> Next {
         annall::eline!("sleipnir serve: {}'s end: {e}", k.0);
+        // a call that its class refused for want of a thread never ran: that is no failure of the end, and an end is not
+        // given up for it (the class has a place again as the calls before it end)
+        if e.kind() == villa::Kind::Unavailable {
+            self.retest
+                .entry(k.clone())
+                .or_insert_with(|| stund::Deadline::after(super::Instant::now(), testfeed::EVERY));
+            return Next::Go;
+        }
         let tries = self.end_tries.entry(k.clone()).or_insert(0);
         *tries += 1;
         if *tries >= END_TRIES {
@@ -765,6 +789,26 @@ impl<W: Write + 'static> Serve<W> {
         let f = Finished {
             result: serde_json::json!({ "rows": rows }),
             returned: vec![],
+        };
+        self.finished(b, key, f)
+    }
+
+    /// An end that gives back CHUNKS chunks of returned outputs, for a test of the link's queue.
+    #[cfg(test)]
+    pub(super) fn end_returning_for_test(
+        &mut self,
+        b: &saman::Blocking,
+        key: &AttemptKey,
+        chunks: usize,
+    ) -> Next {
+        let f = Finished {
+            result: serde_json::json!({}),
+            returned: vec![Returned {
+                what: "outputs",
+                bytes: vec![7u8; chunks * MAX_CHUNK],
+                left: vec![],
+                kept: false,
+            }],
         };
         self.finished(b, key, f)
     }
@@ -817,23 +861,26 @@ impl<W: Write + 'static> Serve<W> {
             .derived
             .jobserver
             .then(|| l.parallel.report(l.meta.jobs));
-        if self.send_returned(&r, f.returned) == Next::Stop {
-            return Next::Stop;
-        }
+        // what it gives back goes before its rows, through the same queue: a chunk waits for the writer as a row does
+        let mut queue = returned_frames(&r, f.returned);
         let mut result = f.result;
         if let (Some(p), Some(o)) = (parallel, result.as_object_mut()) {
             o.insert("parallel".into(), p);
         }
         let rows = result["rows"].as_array().cloned().unwrap_or_default();
-        let rows = rows
-            .into_iter()
-            .map(|row| Frame::Row {
-                r: r.clone(),
-                name: row["name"].as_str().unwrap_or_default().to_string(),
-                verdict: row["verdict"].as_str().unwrap_or_default().to_string(),
-            })
-            .collect();
-        self.ending.insert(key.clone(), Ending { rows, r, result });
+        queue.extend(rows.into_iter().map(|row| Frame::Row {
+            r: r.clone(),
+            name: row["name"].as_str().unwrap_or_default().to_string(),
+            verdict: row["verdict"].as_str().unwrap_or_default().to_string(),
+        }));
+        self.ending.insert(
+            key.clone(),
+            Ending {
+                rows: queue,
+                r,
+                result,
+            },
+        );
         self.ending_step(b)
     }
 
@@ -861,45 +908,44 @@ impl<W: Write + 'static> Serve<W> {
         }
         self.ready(b)
     }
+}
 
-    /// What attempt R gives back, in `returned` pieces of at most a chunk each; a part over its limit is only named.
-    fn send_returned(&mut self, r: &JobRef, parts: Vec<Returned>) -> Next {
-        for p in parts {
-            let total = p.bytes.len() as u64;
-            let sha256 = work::sha_of(&p.bytes);
-            let mut offset = 0usize;
-            let mut left = Some(p.left);
-            loop {
-                let end = if p.kept {
-                    0
+/// What attempt R gives back, in `returned` frames of at most a chunk each; a part over its limit is only named. The
+/// frames wait in the end's queue ([`Ending`]), so they go as the link's writer takes them.
+fn returned_frames(r: &JobRef, parts: Vec<Returned>) -> std::collections::VecDeque<Frame> {
+    let mut frames = std::collections::VecDeque::new();
+    for p in parts {
+        let total = p.bytes.len() as u64;
+        let sha256 = work::sha_of(&p.bytes);
+        let mut offset = 0usize;
+        let mut left = Some(p.left);
+        loop {
+            let end = if p.kept {
+                0
+            } else {
+                (offset + MAX_CHUNK).min(p.bytes.len())
+            };
+            frames.push_back(Frame::Returned {
+                r: r.clone(),
+                what: p.what.into(),
+                offset: offset as u64,
+                total,
+                sha256,
+                left: left.take().unwrap_or_default(),
+                kept: p.kept,
+                bytes: if p.kept {
+                    Vec::new()
                 } else {
-                    (offset + MAX_CHUNK).min(p.bytes.len())
-                };
-                let frame = Frame::Returned {
-                    r: r.clone(),
-                    what: p.what.into(),
-                    offset: offset as u64,
-                    total,
-                    sha256,
-                    left: left.take().unwrap_or_default(),
-                    kept: p.kept,
-                    bytes: if p.kept {
-                        Vec::new()
-                    } else {
-                        p.bytes[offset..end].to_vec()
-                    },
-                };
-                if self.send(&frame) == Next::Stop {
-                    return Next::Stop;
-                }
-                if p.kept || end >= p.bytes.len() {
-                    break;
-                }
-                offset = end;
+                    p.bytes[offset..end].to_vec()
+                },
+            });
+            if p.kept || end >= p.bytes.len() {
+                break;
             }
+            offset = end;
         }
-        Next::Go
     }
+    frames
 }
 
 #[cfg(test)]

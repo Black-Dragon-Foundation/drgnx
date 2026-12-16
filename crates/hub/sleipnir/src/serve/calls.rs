@@ -32,6 +32,10 @@ pub(super) static SAMPLE: Class = Class::new("serve-sample", 1, 2);
 pub(super) static ADMIT: Class = Class::new("serve-admit", 1, 16);
 /// An attempt's checkout, preparation, launch and end.
 pub(super) static ATTEMPT: Class = Class::new("serve-attempt", 2, 32);
+/// The end of an attempt that builds no artifact (its result made whole, its pool folders released) and the books that
+/// close every end (a walk of the slot's build tree, the folders it gives back): the end of a job never waits behind a
+/// start, and a burst of starts never refuses an end. The queue holds an end for each job that runs, so it is wide.
+pub(super) static END: Class = Class::new("serve-end", 4, 256);
 /// The end of an attempt that builds an artifact: its commit hashes, links and syncs every file of a folder, minutes for a
 /// large fetch. A class of its own, so that such a commit never holds a thread of [`ATTEMPT`]: the end of every other
 /// job (its result, its reservation given back) goes through whatever commits are slow (proof ipf9).
@@ -229,6 +233,29 @@ impl<W: Write + 'static> Serve<W> {
             .flight
             .values()
             .any(|f| f.key.as_ref() == Some(key))
+    }
+
+    /// A call LABEL in flight that never ends by itself, for a test that driven by hand needs one running (a call that
+    /// runs on the owner thread has ended before the next line); [`Serve::end_held_calls`] ends them.
+    #[cfg(test)]
+    pub(super) fn hold_call(&mut self, label: &'static str) {
+        let id = self.calls.next;
+        self.calls.next += 1;
+        self.calls.flight.insert(
+            id,
+            Flight {
+                label,
+                key: None,
+                since: stund::Pace::sent_at(Instant::now()),
+                then: Box::new(|_, _, _| Next::Go),
+            },
+        );
+    }
+
+    /// The calls [`Serve::hold_call`] made end, with nothing applied.
+    #[cfg(test)]
+    pub(super) fn end_held_calls(&mut self) {
+        self.calls.flight.clear();
     }
 
     /// Whether a call LABEL runs now.

@@ -162,6 +162,110 @@ fn expand_one(s: &str, ctx: &Ctx) -> Result<String, String> {
     Ok(out)
 }
 
+/// ARGV of a job that takes part in the machine's jobserver, without the flag that gives the tool its own job count
+/// (`-j {jobs}`, `-j{jobs}`, `--jobs {jobs}`, `--jobs={jobs}`, `--build-jobs {jobs}`, `--build-jobs={jobs}`): a cargo
+/// that has a count of its own makes its own jobserver and ignores the machine's. The flags after a lone `--` belong to
+/// another program and stay. The pack's `{jobs}` still sizes the job's memory (the hub reads the spec's command); only the
+/// runner leaves the flag out.
+pub fn without_jobs_flag(argv: &[String]) -> Vec<String> {
+    const JOBS: &str = "{jobs}";
+    const FLAGS: [&str; 3] = ["-j", "--jobs", "--build-jobs"];
+    let mut out = Vec::with_capacity(argv.len());
+    let mut i = 0;
+    let mut own = true;
+    while i < argv.len() {
+        let a = argv[i].as_str();
+        if a == "--" {
+            own = false;
+        }
+        if own {
+            if FLAGS.contains(&a) && argv.get(i + 1).is_some_and(|n| n == JOBS) {
+                i += 2;
+                continue;
+            }
+            let glued = FLAGS.iter().any(|f| {
+                a.strip_prefix(f)
+                    .is_some_and(|rest| rest == JOBS || rest.strip_prefix('=') == Some(JOBS))
+            });
+            if glued {
+                i += 1;
+                continue;
+            }
+        }
+        out.push(if a.contains(char::is_whitespace) {
+            script_without_jobs(a)
+        } else {
+            argv[i].clone()
+        });
+        i += 1;
+    }
+    out
+}
+
+/// The shell script S without the jobs counts that name `{jobs}`: a `CARGO_BUILD_JOBS={jobs}` word, and a jobs flag with
+/// its `{jobs}` (as [`without_jobs_flag`] reads an argv: a flag after a lone `--` of its command stays, and a `&&`, `||`,
+/// `;`, `|` or a new line starts a new command). The words are the script's own, split at white space; a quoted word that
+/// holds one is not read as a flag.
+fn script_without_jobs(s: &str) -> String {
+    const JOBS: &str = "{jobs}";
+    const FLAGS: [&str; 3] = ["-j", "--jobs", "--build-jobs"];
+    let mut words: Vec<(&str, &str)> = vec![];
+    let mut rest = s;
+    while !rest.is_empty() {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let (word, after) = rest.split_at(end);
+        let gap = after.len() - after.trim_start().len();
+        words.push((word, &after[..gap]));
+        rest = &after[gap..];
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut own = true;
+    let mut i = 0;
+    while i < words.len() {
+        let (w, gap) = words[i];
+        // a new command starts after this word
+        let ends = matches!(w, "&&" | "||" | ";" | "|") || w.ends_with(';') || gap.contains('\n');
+        if w == "--" {
+            own = false;
+        }
+        let glued = FLAGS.iter().any(|f| {
+            w.strip_prefix(f)
+                .is_some_and(|rest| rest == JOBS || rest.strip_prefix('=') == Some(JOBS))
+        });
+        // the words dropped, and the white space after the last of them
+        // an environment assignment of the count (`NAME={jobs}`, a tool's own variable) is as much a count as a flag
+        let assigned = w.strip_suffix(&format!("={JOBS}")).is_some_and(|n| {
+            !n.is_empty() && n.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+        });
+        let dropped = if assigned || (own && glued) {
+            Some((1, gap))
+        } else if own && FLAGS.contains(&w) && words.get(i + 1).is_some_and(|n| n.0 == JOBS) {
+            Some((2, words[i + 1].1))
+        } else {
+            None
+        };
+        let (n, ends) = match dropped {
+            Some((n, last)) => {
+                // a dropped word keeps the line break that follows it
+                if last.contains('\n') {
+                    out.push('\n');
+                }
+                (n, ends || last.contains('\n'))
+            }
+            None => {
+                out.push_str(w);
+                out.push_str(gap);
+                (1, ends)
+            }
+        };
+        if ends {
+            own = true;
+        }
+        i += n;
+    }
+    out.trim_end().to_string()
+}
+
 /// ARGV with its placeholders expanded. A key placeholder is refused: a key reaches a job only through its environment.
 pub fn expand(argv: &[String], ctx: &Ctx) -> villa::Result<Vec<String>> {
     argv.iter()
@@ -247,6 +351,87 @@ mod tests {
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// [D] (the install proof ipf10) A job in the jobserver gets no `-j N` of its own: cargo, which has a count, would
+    /// make its own jobserver and ignore the machine's. Every form of the flag that names `{jobs}` goes, with its value; a
+    /// flag with a number of the pack's own, a flag after `--` and every other word stay.
+    #[test]
+    fn a_jobserver_job_has_no_jobs_flag() {
+        for (given, want) in [
+            (
+                v(&["cargo", "build", "-j", "{jobs}", "--locked"]),
+                v(&["cargo", "build", "--locked"]),
+            ),
+            (
+                v(&["cargo", "build", "-j{jobs}", "--jobs={jobs}"]),
+                v(&["cargo", "build"]),
+            ),
+            (
+                v(&[
+                    "cargo",
+                    "nextest",
+                    "run",
+                    "--build-jobs",
+                    "{jobs}",
+                    "--jobs",
+                    "{jobs}",
+                ]),
+                v(&["cargo", "nextest", "run"]),
+            ),
+            (
+                v(&["cargo", "nextest", "--build-jobs={jobs}"]),
+                v(&["cargo", "nextest"]),
+            ),
+            (
+                v(&["cargo", "test", "-j", "4", "--", "-j", "{jobs}"]),
+                v(&["cargo", "test", "-j", "4", "--", "-j", "{jobs}"]),
+            ),
+            (v(&["make", "-j"]), v(&["make", "-j"])),
+        ] {
+            assert_eq!(without_jobs_flag(&given), want, "{given:?}");
+        }
+    }
+
+    /// [D] (the audit of ipf10, group 0 gap) A stage that runs a shell script has its jobs count inside the script: a
+    /// `CARGO_BUILD_JOBS={jobs}` before a command, or a `-j {jobs}` of a cargo in it, gives that cargo a count of its own,
+    /// and cargo then ignores the machine's jobserver. Each form goes from the script, with its value; a flag after a `--`
+    /// of its command, another command's own flag and every other word stay.
+    #[test]
+    fn a_jobserver_script_has_no_jobs_count() {
+        for (given, want) in [
+            (
+                "CARGO_BUILD_JOBS={jobs} exec bash x.sh \"$@\" --install out",
+                "exec bash x.sh \"$@\" --install out",
+            ),
+            (
+                "CARGO_BUILD_JOBS={jobs} bash a.sh --arch x && CARGO_BUILD_JOBS={jobs} bash a.sh --arch y",
+                "bash a.sh --arch x && bash a.sh --arch y",
+            ),
+            (
+                "for m in a; do cargo clippy -j {jobs} --offline --manifest-path \"$m\" -- -D warnings || rc=1; done",
+                "for m in a; do cargo clippy --offline --manifest-path \"$m\" -- -D warnings || rc=1; done",
+            ),
+            (
+                "cargo build --locked -j {jobs} -p drgnx --bin drgnx; ls",
+                "cargo build --locked -p drgnx --bin drgnx; ls",
+            ),
+            (
+                "cargo build --release -j {jobs} -p xtask && cp a b",
+                "cargo build --release -p xtask && cp a b",
+            ),
+            (
+                "cargo test -- -j {jobs} ; cargo build -j {jobs}",
+                "cargo test -- -j {jobs} ; cargo build",
+            ),
+            ("cargo build -j 4 --jobs=2", "cargo build -j 4 --jobs=2"),
+        ] {
+            assert_eq!(
+                without_jobs_flag(&v(&["sh", "-c", given, "sh", "{rows}"])),
+                v(&["sh", "-c", want, "sh", "{rows}"]),
+                "{given}"
+            );
+        }
     }
 
     /// A placeholder the job's spec may not use here is the pack's refusal, never the runner's: the error says so in its

@@ -89,6 +89,10 @@ pub(crate) struct Core {
     /// here, never what runs here (that is the store's, [`Core::local_running`]).
     pub(super) measured: BTreeMap<String, u64>,
     pub(super) last_local_start: forseti::LastStart,
+    /// The last placement pass found a job that this machine's own admission refused: what it waits for (a gap, room, a
+    /// pressure, a thread) has no event, so the machine is read on the sampler's beat while this holds
+    /// ([`Core::wants_sampling`]). Written only by the placement pass, which sets it afresh at each pass.
+    pub(super) local_wait: bool,
     /// The jobs here whose slice couldn't be read, said once each; and how many times that was said.
     pub(super) unread: BTreeSet<String>,
     pub(super) unread_said: u32,
@@ -170,6 +174,12 @@ pub(crate) struct Core {
 }
 
 impl Core {
+    /// Whether the machine's use is read on the sampler's beat: a job runs here, or a job waits for this machine's own
+    /// admission ([`Core::local_wait`]).
+    pub(super) fn wants_sampling(&self) -> bool {
+        self.store.any_here() || self.local_wait
+    }
+
     /// MSG at NOW changes the state (Q is the queue that holds it, for what it does beside the state): the effects
     /// for the job layer.
     pub(super) fn handle(&mut self, b: &saman::Blocking, q: &Queue, msg: Msg, now: u64) -> Effects {
@@ -238,6 +248,7 @@ impl Core {
             live: Default::default(),
             measured: Default::default(),
             last_local_start: Default::default(),
+            local_wait: false,
             unread: Default::default(),
             unread_said: 0,
             drr: Default::default(),
@@ -348,12 +359,7 @@ impl Core {
             .iter()
             .map(|j| Queue::forseti_job(j))
             .collect();
-        self.local_running(&forseti::effective_priorities(
-            &all,
-            &[],
-            &[],
-            &Queue::input_makes(self),
-        ))
+        self.local_running(&Queue::effective_in(self, &all))
     }
 
     /// The frozen inputs of job Q: by the key it names, kept here ([`Core::sync_inputs`]); else read from the store.

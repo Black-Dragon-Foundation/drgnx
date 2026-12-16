@@ -1353,3 +1353,68 @@ fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
     })
     .unwrap();
 }
+
+// [D] pure (C18 of the concurrency audit) A build whose job did not enter the store (a live job of that id is there) is no
+// build under way: the copy stays wanted and the consumer waits for a build that exists, never for a `BuildEnded` of a job
+// that was never made.
+#[test]
+fn a_build_that_did_not_enter_leaves_the_copy_wanted() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            let a = consumer("x1", 'c', "command", Machine::Runner("r1".into()));
+            let v = variant_of(&a, "command");
+            // a job of the build's own id lives: the build's job can't enter beside it
+            let bid = crate::runners::queue::inputs::build_id(P, &key('c'), v, "r1");
+            let mut old = stage_job(&bid, Priority::P3, 64);
+            old.place.machine = Machine::Runner("r1".into());
+            q.submit_on_owner(old, 99);
+            q.submit_on_owner(a, 100);
+            q.tick(100);
+            assert!(
+                matches!(copy_on(&q, 'c', v, "r1"), Some(CopyState::Wanted { .. })),
+                "the copy has no build: {:?}",
+                copy_on(&q, 'c', v, "r1")
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (C16 of the concurrency audit) The user moves a consumer that is held for its inputs on r1 to r2: the inputs
+// it wanted on r1 are wanted no more (the move is the event), and it is held for the inputs on r2 only.
+#[test]
+fn a_held_consumer_that_is_moved_lets_go_of_its_inputs_on_the_old_machine() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            up(&q, "r2");
+            let a = consumer("x1", 'c', "command", Machine::Runner("r1".into()));
+            let v = variant_of(&a, "command");
+            q.submit_on_owner(a, 100);
+            q.tick(100);
+            assert_eq!(held_on(&q, "x1").map(|h| h.0).as_deref(), Some("r1"));
+            q.move_job_on_owner("x1", Machine::Runner("r2".into()), "the user")
+                .unwrap();
+            q.tick(101);
+            assert_eq!(
+                held_on(&q, "x1").map(|h| h.0).as_deref(),
+                Some("r2"),
+                "{:?}",
+                phase(&q, "x1")
+            );
+            let wanted_on_r1 = match copy_on(&q, 'c', v, "r1") {
+                Some(CopyState::Wanted { by } | CopyState::Building { by, .. }) => {
+                    by.contains("x1")
+                }
+                _ => false,
+            };
+            assert!(!wanted_on_r1, "{:?}", copy_on(&q, 'c', v, "r1"));
+        })
+    })
+    .unwrap();
+}

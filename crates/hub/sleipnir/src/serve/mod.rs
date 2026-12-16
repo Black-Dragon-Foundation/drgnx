@@ -373,6 +373,15 @@ struct Live {
     parallel: parallel::Parallel,
 }
 
+/// Says `Cleaned` to the loop when a cleanup thread ends, by return or by unwind (the audit, C20).
+struct CleanEnd(mpsc::Sender<Event>);
+
+impl Drop for CleanEnd {
+    fn drop(&mut self) {
+        saman::delivered(self.0.send(Event::Cleaned), "cleanup end");
+    }
+}
+
 /// The output-pool folders an attempt holds, and what they are released with.
 struct PoolLent {
     leases: Vec<outputs::Lease>,
@@ -568,6 +577,9 @@ pub struct Serve<W: Write + 'static> {
     last_avail: Option<(Instant, u64)>,
     /// The measured unit peaks each jobserver job was admitted with, MiB, by job (the pool's tokens follow the biggest).
     pool_units: BTreeMap<String, Vec<u64>>,
+    /// The offers that wait for the one being admitted, oldest first: each is weighed against what runs here when its turn
+    /// comes ([`Serve::offers_go`]), so a burst never counts one old copy of the running jobs.
+    offers_wait: std::collections::VecDeque<admission::OfferAsk>,
     /// The jobs the ladder paused, the oldest first, until the pressure is gone.
     paused: Vec<String>,
     /// The ones of `paused` frozen for other programs' load: only the hub's `thaw` lets such a job go (the job store is the
@@ -656,6 +668,9 @@ pub struct Serve<W: Write + 'static> {
     telemetry_rates: telemetry::Rates,
     /// The jobs a `waited` marker was left for since they were last admitted.
     waited: BTreeSet<String>,
+    /// The pressures (each figure with its limit) that offers were refused for, each until a read finds that figure under
+    /// its limit: while any is set, `ready` is read on the beat, because no event says that a pressure fell.
+    pressure_over: wait::PressureHolds,
 }
 
 pub use frame_loop::{run, run_on, start_log};
@@ -742,6 +757,7 @@ impl<W: Write + 'static> Serve<W> {
             sizing: forseti::SizingSettings::default(),
             last_avail: None,
             pool_units: BTreeMap::new(),
+            offers_wait: std::collections::VecDeque::new(),
             paused: Vec::new(),
             load_frozen: Vec::new(),
             resume: forseti::Resume::default(),
@@ -784,6 +800,7 @@ impl<W: Write + 'static> Serve<W> {
             net_watch: None,
             telemetry_rates: telemetry::Rates::default(),
             waited: BTreeSet::new(),
+            pressure_over: Default::default(),
         };
         if let Some(i) = &s.cfg.island {
             s.platform.island_check(b, i)?;
@@ -1192,10 +1209,13 @@ impl<W: Write + 'static> Serve<W> {
     /// `ready`: the machine read on its class ([`work::Ctx::sample`]), then the ladder, the grows, the jobserver, the
     /// weights and the IO steps of that read, and the frame. One read at a time.
     fn ready(&mut self, _b: &saman::Blocking) -> Next {
-        self.last_ready = Instant::now();
         if self.running("ready") {
+            // the read in flight took its lists before the event that asks this one (a job's end), so it can not say what
+            // that event changed: the next read is owed, and the end of the one in flight starts it (an event, no timer)
+            self.ready_due = true;
             return Next::Go;
         }
+        self.last_ready = Instant::now();
         self.ready_due = false;
         let ctx = self.ctx();
         let started = self.started();
@@ -1259,6 +1279,9 @@ impl<W: Write + 'static> Serve<W> {
             }
         };
         m.running = s.running;
+        // the pressure an offer was refused for is under its limit now (or no longer read): the read that says so is the
+        // last one owed, and the hub offers the job again on this `ready`
+        self.pressure_over.read(&m.psi);
         // an admitted attempt that has not launched holds its reserve from its admission: the budget the hub hears
         // counts it, but the ladder and the grows (they work on `m`) never see it, so none is paused or evicted before
         // it starts
@@ -1616,7 +1639,6 @@ impl<W: Write + 'static> Serve<W> {
     /// a fall takes tokens back only as the jobs return them. The fifo's tokens and the count file are written on the
     /// control class, one size at a time (the next `ready` sizes it again).
     fn jobserver_tick(&mut self, m: &forseti::MachineState, b: &forseti::Budget) {
-        let cores = std::mem::take(&mut self.p12_cores);
         let JobPool::Open(_, pool, turn) = &self.jobserver else {
             return;
         };
@@ -1624,6 +1646,15 @@ impl<W: Write + 'static> Serve<W> {
         if self.running("jobserver") {
             return;
         }
+        // the cores a refused P1-P2 offer needs are kept for the sizing that uses them: a read that finds no pool, or a
+        // sizing under way, leaves them for the next one (the concurrency audit, C13 b)
+        let cores = std::mem::take(&mut self.p12_cores);
+        // a job that takes part may hold tokens until it has ended: when none is alive, the tokens that are not in the
+        // fifo are lost with the jobs that were killed, and the pool counts them again (the concurrency audit, C2)
+        let jobs_hold = self
+            .live
+            .values()
+            .any(|l| l.meta.spec.derived.jobserver && !l.ended());
         let mine: BTreeSet<String> = self
             .live
             .values()
@@ -1637,8 +1668,15 @@ impl<W: Write + 'static> Serve<W> {
             .filter_map(|l| l.meta.spec.derived.unit_mib)
             .min()
             .unwrap_or(self.sizing.unit_mib);
-        // the measured peaks of the pool's units, biggest first, from the estimates its jobs were admitted with
-        self.pool_units.retain(|id, _| mine.contains(id));
+        // the measured peaks of the pool's units, biggest first, from the estimates its jobs were admitted with: kept from
+        // the admission until the job's end, also while it waits for its inputs and its start (C13 a)
+        let alive: BTreeSet<&str> = self
+            .live
+            .values()
+            .filter(|l| l.meta.spec.derived.jobserver && !l.ended())
+            .map(|l| l.meta.r.job.as_str())
+            .collect();
+        self.pool_units.retain(|id, _| alive.contains(id.as_str()));
         let mut units: Vec<u64> = self.pool_units.values().flatten().copied().collect();
         units.sort_unstable_by(|a, b| b.cmp(a));
         units.truncate(256);
@@ -1667,7 +1705,8 @@ impl<W: Write + 'static> Serve<W> {
             "jobserver",
             None,
             move |b| {
-                let total = crate::linux::jobserver::Pool::set_target_shared(b, &turn, &pool, n);
+                let total =
+                    crate::linux::jobserver::Pool::set_target_shared(b, &turn, &pool, n, jobs_hold);
                 let rustc: Vec<(String, u32)> = ids
                     .into_iter()
                     .map(|id| {
@@ -1998,6 +2037,8 @@ impl<W: Write + 'static> Serve<W> {
     /// not started ended `cancelled` here; on the control class, holding the attempt. An attempt that ended has nothing
     /// to cancel.
     fn cancel(&mut self, r: &JobRef) -> Next {
+        // an offer that still waits for its turn is withdrawn: the hub is not waiting for an answer
+        self.offers_wait.retain(|o| !o.is(r));
         let Some(l) = self.find(r) else {
             // no attempt here: the hub withdraws a job this runner refused (it was stopped, ended or placed elsewhere), so
             // its wait row goes with the hub's word, and the room that says so is read at once; the wait's timer ends
@@ -2190,8 +2231,9 @@ impl<W: Write + 'static> Serve<W> {
         match self.events.clone() {
             Some(tx) => {
                 let started = saman::spawn_thread("serve-cleanup", move |b| {
+                    // the end is said when the thread ends however it ends: a pass that panics still frees the flag
+                    let _ended = CleanEnd(tx);
                     pass(b);
-                    saman::delivered(tx.send(Event::Cleaned), "cleanup end");
                 });
                 match started {
                     Ok(_) => self.cleaning = true,
@@ -2362,6 +2404,7 @@ impl<W: Write + 'static> Serve<W> {
         // interval in batch 8
         // (and a job refused for room: memory freed outside drgnx says nothing, see `next_wait`)
         let timer_due = (self.room.room_waiting()
+            || self.pressure_over.any()
             || (self.ready_wake() != wait::ReadyWake::Event && !self.started().is_empty()))
             && self.last_ready.elapsed() >= READY_EVERY;
         if self.ready_due || timer_due {

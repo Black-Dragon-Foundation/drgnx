@@ -11,7 +11,7 @@
 //!   state, and the task `exec:queue-clock` sleeps to it once. The owner publishes it at the end of each batch
 //!   ([`Queue::publish_clock`]).
 //! - What no event can say, the measured use of the jobs that run here, is read by the task `exec:queue-sample` while a
-//!   job runs here, and only then ([`Clock::sampling`]).
+//!   job runs here or a job waits for this machine's own admission, and only then ([`Clock::sampling`]).
 //!
 //! Nothing here is stored: a rebuilt state asks for one pass and gives the same deadline.
 
@@ -192,7 +192,7 @@ impl Core {
                 }
                 None => 0u8.hash(&mut h),
             }
-            for held in [&r.probe_held, &r.pressure_held, &r.never_held] {
+            for held in [&r.probe_held, &r.pressure_held, &r.busy_held, &r.never_held] {
                 held.keys().for_each(|k| k.hash(&mut h));
                 held.len().hash(&mut h);
             }
@@ -297,7 +297,7 @@ impl Queue {
     pub(super) fn publish_clock(&self, st: &Core, now: u64) {
         let c = Clock {
             due: self.next_due_in(st, now),
-            sampling: st.store.any_here(),
+            sampling: st.wants_sampling(),
         };
         self.clock.send_if_modified(|cur| {
             if *cur == c {

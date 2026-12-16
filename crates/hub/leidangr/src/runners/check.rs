@@ -922,6 +922,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             Some(Canon::Int(n)) => u64::try_from(*n).ok(),
             _ => preset_unit_mib,
         },
+        jobserver: preset.as_ref().is_some_and(|p| p.jobserver),
         stall_s: seconds(&canon, "stall"),
         silent_s: seconds(&canon, "silent"),
         unit_from_argv: str_of(&canon, "unit-from-argv"),
@@ -1613,6 +1614,27 @@ run = ["true"]
         assert_eq!(size_env("sccache").as_deref(), Some("SCCACHE_CACHE_SIZE"));
         assert_eq!(size_env("ccache"), None);
     }).unwrap();
+    }
+
+    /// [D] (the install proof ipf10: no build or nextest job took part in the machine's jobserver, so the pool, its
+    /// restart and the `parallel` record never ran on a real check) a stage on the `cargo` preset takes part in the
+    /// jobserver, and a stage on no preset does not.
+    #[test]
+    fn a_cargo_stage_takes_part_in_the_machines_jobserver() {
+        saman::entry(|b| {
+            let text = pack_text(D).replace(
+                "[pipelines]",
+                "[[stage]]\nname = \"rs\"\npreset = \"cargo\"\ntoolchain = \"gcc\"\nrun = [\"cargo\", \"build\", \"-j\", \"{jobs}\"]\n\n[pipelines]",
+            );
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            let p = plan_with(b, &f, Role::Author, false, "stamp-a", &["rs", "lint"]).unwrap();
+            let on = |s: &str| p.iter().find(|x| x.stage == s).unwrap().job.derived.jobserver;
+            assert!(on("rs"), "a cargo stage is in the jobserver");
+            assert!(!on("lint"), "a stage on no preset is not");
+        })
+        .unwrap();
     }
 
     /// [D] (w5f gate step 2: the real path's stage said `machine = "rone"` and was placed here) a stage's `machine`

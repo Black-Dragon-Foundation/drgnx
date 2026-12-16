@@ -1,0 +1,55 @@
+//! A job that this machine's own admission refuses waits for an event that only a reading of the machine can give (the
+//! concurrency audit, C11). test-pattern: [D] pure, the queue fed by hand.
+
+use super::*;
+
+// [D] pure: while a job waits for this machine's admission, the machine is read on the sampler's beat even when no job of
+// ours runs here: the user's programs may free the memory or the pressure, and no event says so. With no such wait and
+// no job here, nothing is read.
+#[test]
+fn a_job_that_waits_for_the_machine_keeps_the_sampler_on() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            assert!(
+                !q.core(|st| st.wants_sampling()),
+                "an idle queue reads nothing"
+            );
+            q.core(|st| st.local_wait = true);
+            assert!(
+                q.core(|st| st.wants_sampling()),
+                "a job waits for this machine's admission"
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: this machine's admission that refuses an in-place job sets the wait (here: its one slot is held), and the
+// placement that finds no refusal clears it
+#[test]
+fn a_local_refusal_sets_the_wait_and_a_placement_without_one_clears_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let mut s = job("x1", Priority::P3, 64);
+            s.spec.local_only = true;
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            assert!(
+                q.core(|st| st.local_wait),
+                "the busy machine refused it: {:?}",
+                q.row_on_owner("x1").map(|r| r.waiting)
+            );
+            q.stop_on_owner("x1", "the user", 101).unwrap();
+            q.tick(101);
+            assert!(
+                !q.core(|st| st.local_wait),
+                "no job waits for the machine now"
+            );
+        })
+    })
+    .unwrap();
+}

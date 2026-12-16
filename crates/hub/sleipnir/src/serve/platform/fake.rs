@@ -41,6 +41,8 @@ pub struct Calls {
     pub cleanups: usize,
     /// The thread each cleanup pass ran on, by name.
     pub cleanup_threads: Shared<Vec<String>>,
+    /// Whether the cleanup passes started from now on panic when they run (a test of a pass that dies).
+    pub cleanup_panics: bool,
     /// The island set on (its CPUs) or off, in order.
     pub islands: Vec<Option<String>>,
     /// Each launched attempt's environment.
@@ -54,6 +56,8 @@ pub struct Calls {
     pub quota_unreadable: Option<String>,
     /// Whether the fake says it has no IO pressure stall information.
     pub no_psi: bool,
+    /// The memory pressure (`some`, avg10, percent) the fake machine reads: a test changes it while `serve` runs.
+    pub mem_psi: f64,
     /// Whether the fake can arm a memory-pressure trigger for the runner's own cgroup (`ready` then wakes on the event).
     pub psi_trigger: bool,
     /// The filesystems the fake's adapters read, the runner folder's first.
@@ -224,6 +228,8 @@ impl Platform for Fake {
         _limits: &Limits,
     ) -> io::Result<forseti::MachineState> {
         // the free space is what `df` reads next: admission and the disk guard see one disk
+        // read before the literal below: a lock taken inside it lives to its end, where `on_ac` takes it again
+        let mem_some10 = saman::lock(&self.calls).mem_psi;
         let disk_free_gb = saman::lock(&self.calls)
             .disk_free
             .front()
@@ -235,7 +241,10 @@ impl Platform for Fake {
             boot_id: self.boot_id.clone(),
             mem_total_mib: 32_768,
             mem_available_mib: *saman::lock(&self.avail_mib),
-            psi: Default::default(),
+            psi: forseti::Psi {
+                mem_some10,
+                ..Default::default()
+            },
             disk_free_gb,
             disk_total_gb: 1000,
             disk_unused_gib: 0,
@@ -433,6 +442,7 @@ impl Platform for Fake {
         let mut c = saman::lock(&self.calls);
         c.cleanups += 1;
         let threads = c.cleanup_threads.clone();
+        let panics = c.cleanup_panics;
         // the one removal of a reservation file is the plan's (what the real host does with `Remove::Reservation`)
         let (root, own, up) = (
             root.to_path_buf(),
@@ -444,6 +454,7 @@ impl Platform for Fake {
         Box::new(move |b| {
             let name = std::thread::current().name().unwrap_or("").to_string();
             saman::lock(&threads).push(name);
+            assert!(!panics, "a test's cleanup pass dies");
             let seen = cleanup::Seen {
                 folders: crate::serve::attempts::scan(b, &root, &|u| saman::lock(&up).contains(u)),
                 reservations: reservations

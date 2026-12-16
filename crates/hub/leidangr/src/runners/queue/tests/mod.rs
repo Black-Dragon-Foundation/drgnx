@@ -1,6 +1,7 @@
 use super::*;
 
 mod artifact_copies;
+mod busy_hold;
 mod canary_hold;
 mod cross_path;
 mod disk_hold;
@@ -20,6 +21,7 @@ mod live_facts;
 mod local_child;
 mod local_freeze;
 mod local_runner;
+mod local_wait;
 mod log_copy;
 mod machine_block;
 mod mem_hold;
@@ -29,6 +31,7 @@ mod old_protocol;
 mod owner_end;
 mod owner_tests;
 mod pin_card;
+mod priority_locks;
 mod priority_order;
 mod probe_hold;
 mod pure;

@@ -1820,6 +1820,53 @@ mod tests {
         .unwrap();
     }
 
+    // [D] tmpfs root, real flocks (C10 of the concurrency audit): a folder the guard moved to the trash keeps its number
+    // until its removal ends. A borrow between the move and the end takes a new number, so the entry of the folder in the
+    // trash and the entry of the folder a job holds are two, and the end of the removal drops only its own.
+    #[test]
+    fn a_number_in_the_trash_is_not_borrowed_before_its_removal_ends() {
+        saman::entry(|b| {
+            use crate::sync::outputs::{Pool, PoolSlot};
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let mut pool = Pool::open(b, root, 2, 80 * GB).unwrap();
+            let k = PoolSlot {
+                project: "p".into(),
+                trust: JobTrust::Private,
+                role: forseti::Role::Author,
+                toolchain: "tc".into(),
+                output: "target".into(),
+                lock: None,
+            };
+            let decl = forseti::OutputDecl {
+                name: "target".into(),
+                path: "target".into(),
+                point: forseti::Point::Env("OUT".into()),
+                mtime: false,
+                reuse: forseti::Reuse::Always,
+                trim: Default::default(),
+            };
+            let src = tempfile::tempdir().unwrap();
+            let first = pool.borrow(b, &k, &decl, src.path(), "w", &[]).unwrap();
+            let id = first.id.clone();
+            pool.release(b, first, "w", &[]).unwrap();
+            let mut reg = Register::open(b, root).unwrap();
+            let tr = trash(b, &mut reg, &id, &evict(&id, 3)).unwrap();
+            // a job borrows while the removal's slices still run
+            let second = pool.borrow(b, &k, &decl, src.path(), "w", &[]).unwrap();
+            assert_ne!(second.id, id, "the number in the trash is taken again");
+            empty(b, &mut reg, &id).unwrap();
+            assert!(!eitri::fs::present(b, root.join(&tr)));
+            let reg = Register::open(b, root).unwrap();
+            assert!(
+                reg.get(&second.id).is_some(),
+                "the folder a job holds is still registered after the other's removal ended"
+            );
+            pool.release(b, second, "w", &[]).unwrap();
+        })
+        .unwrap();
+    }
+
     /// A removal the hub ordered (no floor: carried out whatever the free space).
     fn ordered(id: &str) -> fplan::Evict {
         fplan::Evict {

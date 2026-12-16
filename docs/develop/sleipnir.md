@@ -245,6 +245,11 @@ rootless, SELinux enforcing.
 | each cache the suite declares | its own absolute path, never under `/work`, `/outputs`, `/tmp` or `/run/drgnx` | `rw,z` (jobs that run at once share a cache folder: `Z` would take its SELinux label from the others) |
 | `drgnx-key` | `/run/drgnx/key` | `ro,Z` |
 
+An image build's package cache (`/var/cache/drgnx-build`) and a session's worktree (a container job with no runner) are
+`rw,z` too: builds and jobs that run at once share them, and `Z` would take the label from the others. Every folder a
+job mounts is in its live set for the disk pass and the hub's pins (`sync::cache::mounted_item_ids`: the declared caches,
+a networked job's private ones, an author's gate partition, an image build's cache), so none is removed while it runs.
+
 A keyed job (`KeyMounts.vars`, each `(key name, variable)`) runs as `drgnx-key exec NAME=VAR… -- CMD`: `drgnx-key` is
 the entrypoint, with or without network.
 The argv names the keys and variables only; a name or variable that isn't plain is refused. The job's request has no
@@ -762,7 +767,8 @@ any folder of the source. Its mountpoint is made in the attempt's own layer (the
 A job's parallelism is sized twice: once at its start (`{jobs}` is the largest `n` whose need at `n` units fits the
 room, from the job's history: `forseti::grant::size_for`, run on the runner's own machine from the offer's `sizing`
 basis; `Attempt::jobs` expands `{jobs}`, and `result.json` carries it back as `jobs`), and while it runs by the machine's
-jobserver. The jobserver is one fifo (`<root>/jobserver/pool`) that a job whose pack says `jobserver` gets mounted at
+jobserver. The jobserver is one fifo (`<root>/jobserver/pool`) that a job whose preset says `jobserver = true` (the
+`cargo` preset does: `Derived::jobserver`, set in `leidangr::runners::check`) gets mounted at
 `/jobserver` (`rw,z`: jobs that run at once share the pool, and `Z` would take its SELinux label from the others), with
 `MAKEFLAGS` and `CARGO_MAKEFLAGS` naming it (`--jobserver-auth=fifo:/jobserver`). On every `ready`
 `serve` sizes the pool with `forseti::jobserver::tokens`: the smaller of the CPU and the memory that the machine can
@@ -776,7 +782,9 @@ are lost. A `serve` started again (`Pool::open(dir)`) drains the fifo and counts
 takes part in the jobserver, it takes the pool over at once (`Serve::jobserver_adopt`), without waiting for a new job,
 and writes its own tokens by the budget. A token that such a job returns later is in the fifo beyond the count; the next
 size takes it as the pool's and trims the pool to its target, so the pool is over its target only while those jobs
-hold tokens, never after they return them.
+hold tokens, never after they return them. A job that is killed, ends by its time limit or is killed for memory never
+returns its tokens: when a size finds no job that takes part alive (`Pool::set_target_shared`, `jobs_hold` false), the
+count is what the fifo holds (`Pool::recount`) and the size writes the rest, so each kill makes the pool no smaller.
 A job that takes part returns its parallelism in its result, `parallel`: `tokens` (`[seconds, tokens that exist]` at each
 look where they changed, at most 64), `peak_rustc` (the most `rustc` processes its cgroup ran at a look: the
 `cgroup.procs` of its slice and the cgroups under it, read by `comm`), `samples` (the looks) and `jobs` (the `{jobs}` it was
@@ -884,8 +892,10 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   and a blob no copy holds). So a copy's size is what its eviction frees, and `class_of(Blobs)` is `Artifact`: the
   store's bytes count in the artifact class budget, and the plan evicts the copies (it never names the store).
 - **The download asks the store first** (`artifact::files::fetch_with_store`, `blobs::find`): a line of the list whose
-  SHA-256 the store holds (a blob of that name whose bytes hash to it) is a hard link of the blob and makes no request;
-  the others are downloaded. A fetch whose preset has `[fetch.list]` has the hub's list in `derived.fetch.list` (made by
+  SHA-256 the store holds (a blob of that name whose bytes hash to it) is a copy of the blob (a reflink where the file system has them, else the bytes; never a hard link, because the part
+  is mounted `rw,Z` and a shared inode would be relabelled and writable for every job) and makes no request; a copy
+  that fails is a download. The store's own links (`blobs::share`) are made only from committed folders, which reach
+  containers `ro,z` or as an overlay lower layer. The others are downloaded. A fetch whose preset has `[fetch.list]` has the hub's list in `derived.fetch.list` (made by
   `vordr::list::list_text` from the frozen tree's lock files, a field of `FetchKeep`): the runner writes it to the
   attempt's `download-list` file and runs `sleipnir files-fetch --list-file F --store ROOT … -- COMMAND`, where COMMAND
   is the container's `podman run` of the fetch's `steps`. The download runs through a proxy of its own; when it has
@@ -1270,8 +1280,9 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 |---|---|---|---|
 | `serve-probe` | 1 | 4 | `hello`'s attempt scan, the contract probe, the inventory, the disk report and disk event |
 | `serve-sample` | 1 | 2 | `ready`'s machine read, the telemetry targets, the watchdog's files |
-| `serve-admit` | 1 | 16 | an offer's admission, a grow |
-| `serve-attempt` | 2 | 32 | a start (checkout, slot, launch), a units-plan launch, an end (`finish`; the commit of a job that builds no artifact), a setup failure |
+| `serve-admit` | 1 | 16 | an offer's admission, a grow. The owner holds the offers that arrive meanwhile (`Serve::offers_wait`) and sends one at a time, reading what runs here when its turn comes, so a burst of offers is each weighed against the ones admitted before it; a refusal for a full class says `Busy` |
+| `serve-attempt` | 2 | 32 | a start (checkout, slot, launch), a units-plan launch, a setup failure |
+| `serve-end` | 4 | 256 | an end of an attempt (the commit of a job that builds no artifact, and `finish`): never behind a start, and a burst of starts never refuses an end. A call that a full class refused (`Unavailable`) is retried and is not counted toward the `END_TRIES` of the end; the pool folders it lent come back to the attempt |
 | `serve-commit` | 2 | 32 | the commit of an attempt that builds an artifact (hash, share, one `syncfs`, the folder's rename): minutes for a large fetch, so it never holds a `serve-attempt` thread, and every other job's end goes through |
 | `serve-control` | 2 | 64 | kills, pauses, weights, IO caps, the island, keys to a helper, marks, `attach`, `done`, pins, the heartbeat, the jobserver's pool (made, sized) |
 | `serve-sync` | 2 | 32 | blobs, bundle chunks and their unpack, the sync need, the origin fetch |
@@ -1387,6 +1398,16 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   that no longer waits for that runner (stopped, ended, running elsewhere, moved), though no attempt of it is there; the
   runner drops the row, reads at once and says the room. A job that ends on the runner asks for that read too, and the
   read drops each wait whose need now fits.
+- **The machine read has a timer while a job refused for a pressure waits.** A pressure that falls sends no event either
+  (install proof of 2026-12-16: the only job was refused for a memory pressure of 22.85 %, the figure fell to 0 within
+  seconds, and nothing read it again, so the hub never offered the job). A refusal for a pressure (`WaitReason::Pressure`)
+  notes the figure's name and the limit it was refused at in `Serve::pressure_over` (one hold per figure: a refusal for
+  CPU and one for IO are two holds). `next_wait` and `tick` read `ready` every `READY_EVERY` while one is set; the read
+  that finds a figure under its limit, or not given (`forseti::Psi::holds`), ends that hold, and that `ready` is the word
+  on which the hub offers the job again (`Queue::pressure_may_end`, the same rule). Over the limit, the beat goes on;
+  with none refused, an idle runner has no beat. The limit is the admission's: `avg10`, the
+  last 10 s, of the whole machine's `some` stall (memory 10 %, CPU, IO `full`), not `avg300`; a build that just ended
+  (reclaim, writeback) can leave 20 % in that window with no job running.
 - **The `disk` report is the whole item set.** The hub replaces its list by it; the runner keeps no list of what it
   reported, so no row can outlive the runner's own.
 - **The quota is enforced by events only.** `why_due` also gives `Quota` when what drgnx keeps is over the owner's quota (a

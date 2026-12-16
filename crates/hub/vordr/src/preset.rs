@@ -80,6 +80,10 @@ pub struct Preset {
     /// The memory one unit of this toolchain's work takes, MiB, before a peak is measured (`unit-mib`); a stage's own
     /// `unit-mib` wins. Scheduling only: not in the key.
     pub unit_mib: Option<u64>,
+    /// `jobserver`: the stages of this preset take part in the machine's jobserver (their `Derived::jobserver`): the
+    /// runner gives them its fifo and `MAKEFLAGS`, and leaves out the `-j {jobs}` that would make the tool ignore it.
+    /// Scheduling only: not in the key.
+    pub jobserver: bool,
     /// `used-report`: the shell script that makes a stage with `prune = true` write the list its output's `trim.prune`
     /// reads (`used`): it runs the stage's own command as its arguments (`bash -c SCRIPT bash RUN…`), and the tool's
     /// report of every unit it used, fresh ones too, ends in that file ([`crate::used`]). Scheduling only: not in the key
@@ -148,6 +152,7 @@ const TOP: &[&str] = &[
     "results",
     "unit-from-argv",
     "unit-mib",
+    "jobserver",
     "used-report",
     "fetch",
 ];
@@ -236,6 +241,10 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
             .get("unit-mib")
             .and_then(|i| i.as_integer())
             .and_then(|n| u64::try_from(n).ok()),
+        jobserver: root
+            .get("jobserver")
+            .and_then(|i| i.as_bool())
+            .unwrap_or(false),
         used_report: root
             .get("used-report")
             .and_then(|i| i.as_str())

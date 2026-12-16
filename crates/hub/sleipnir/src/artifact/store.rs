@@ -297,20 +297,21 @@ impl PartDir {
         // the files and the blobs are made durable in this one step, not by two directory syncs a file (a fetch of 40,934
         // files took ten minutes: proof ipf9); the rename of the folder then makes the artifact appear whole
         eitri::sync_fs(b, &self.part).map_err(|e| io_err("syncing", &self.part, e.into()))?;
-        match eitri::rename_dir(
+        let won = match eitri::rename_dir(
             b,
             std::path::Path::new(&self.part),
             std::path::Path::new(&self.done),
         ) {
-            Ok(()) => {}
+            Ok(()) => true,
             // a folder that is not empty: the key was committed meanwhile
             Err(e) if eitri::fs::present(b, &self.done) => {
                 tracing::debug!(error = %e, "the artifact store: the key was committed first");
                 eitri::fs::remove_dir_all(b, &self.part)
                     .map_err(|e| io_err("removing", &self.part, e))?;
+                false
             }
             Err(e) => return Err(io_err("committing", &self.done, e.into())),
-        }
+        };
         self.committed = true;
         let rel = self
             .done
@@ -360,8 +361,11 @@ impl PartDir {
         if let Some(c) = self.cost_s {
             reg.transition(b, &id, Change::Cost(c), now)?;
         }
-        // its content digest, once: the inventory and the `committed` frame read it from the register
-        reg.transition(b, &id, Change::Digest(hashed.digest), now)?;
+        // its content digest, once: the inventory and the `committed` frame read it from the register. A commit that lost
+        // the key has the winner's folder: its own hash is of other files, and the winner's digest stays (the audit, C17)
+        if won {
+            reg.transition(b, &id, Change::Digest(hashed.digest), now)?;
+        }
         Ok(self.done.clone())
     }
 }
@@ -641,6 +645,45 @@ mod tests {
                 store
                     .begin(b, "p", Variant::Gate, "image", &ArtifactKey("../x".into()))
                     .is_err()
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (C17 of the concurrency audit) Two builds of one key on one runner (after a hub restart, while an old
+    // container still ran): the commit that lost the rename of the folder is the key's other build. It leaves the
+    // winner's folder and the winner's digest in the register as they are, and writes no digest of its own part.
+    #[test]
+    fn a_commit_that_lost_the_key_leaves_the_winners_digest() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let mut reg = crate::sync::register::Register::open(b, t.path()).unwrap();
+            let k = key('d');
+            let winner = store
+                .begin(b, "p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            let loser = store
+                .resume(b, "p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            let part = winner.path().to_path_buf();
+            eitri::fs::write(b, part.join("f"), "one").unwrap();
+            let id = winner.item_id();
+            let done = winner.commit(b, &mut reg, 5).unwrap();
+            let first = reg.digest_of(&id).expect("the winner's digest");
+            // the other build's part: another container wrote it at the same name
+            eitri::fs::create_dir(b, &part).unwrap();
+            eitri::fs::write(b, part.join("f"), "two").unwrap();
+            loser.commit(b, &mut reg, 6).unwrap();
+            assert_eq!(reg.digest_of(&id), Some(first), "the winner's digest stays");
+            assert_eq!(
+                eitri::fs::read_to_string(b, done.join("f")).unwrap(),
+                "one",
+                "the winner's folder stays"
             );
         })
         .unwrap();

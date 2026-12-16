@@ -92,7 +92,7 @@ pub fn fetch(
 }
 
 /// [`fetch`] that asks the runner's content store (the folder STORE: the runner root, `blobs/` under it) first: a line
-/// whose SHA-256 the store holds (verified by hash) is a hard link of that blob at its NAME and makes no request; the
+/// whose SHA-256 the store holds (verified by hash) is a copy of that blob at its NAME and makes no request; the
 /// others are downloaded as [`fetch`] does. None: no store.
 pub fn fetch_with_store(
     b: &saman::Blocking,
@@ -141,11 +141,13 @@ pub fn fetch_with_store(
                     .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
             }
             remove(b, &part);
-            // the store first: a blob of this sum (verified by hash) is linked, and nothing is requested. A link that
-            // cannot be made (another file system) is a download.
+            // the store first: a blob of this sum (verified by hash) is copied (a reflink where the file system has
+            // them, else the bytes), and nothing is requested. Never a hard link: the part is mounted into a container
+            // `rw,Z`, which relabels and may write every inode in it, and a shared inode would take that from the other
+            // jobs and from the blob. A copy that fails is a download.
             if let Some(root) = store
                 && let Some(blob) = super::blobs::find(b, root, &l.sha256)?
-                && eitri::fs::hard_link(b, &blob, &part).is_ok()
+                && eitri::fs::copy(b, &blob, &part).is_ok()
             {
                 let size = eitri::fs::symlink_metadata(b, &part).map_or(0, |m| m.len());
                 parts.push((part, to, size));
@@ -463,11 +465,11 @@ mod tests {
         .unwrap();
     }
 
-    /// [D] tmpfs root (runner content store): a listed file whose sum the store holds makes no request and is a hard link of
-    /// the blob (one inode, so its bytes are on the disk once); a file the store lacks is downloaded; a blob whose bytes
+    /// [D] tmpfs root (runner content store): a listed file whose sum the store holds makes no request and is a copy of
+    /// the blob (its own inode); a file the store lacks is downloaded; a blob whose bytes
     /// are not its name's sum is not used (the file is downloaded, the blob stays as it was).
     #[test]
-    fn a_listed_file_in_the_store_makes_no_request_and_is_one_inode() {
+    fn a_listed_file_in_the_store_makes_no_request_and_is_a_copy() {
         use std::os::unix::fs::MetadataExt;
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
@@ -512,14 +514,88 @@ mod tests {
                 eitri::fs::symlink_metadata(b, out.join("held.crate")).unwrap(),
                 eitri::fs::symlink_metadata(b, &blob).unwrap(),
             );
-            assert_eq!((a.dev(), a.ino()), (c.dev(), c.ino()), "one inode");
-            assert_eq!(c.nlink(), 2);
+            assert_ne!(
+                (a.dev(), a.ino()),
+                (c.dev(), c.ino()),
+                "a copy: a folder that a container relabels holds no inode of the store"
+            );
+            assert_eq!(c.nlink(), 1);
             let d = eitri::fs::symlink_metadata(b, out.join("damaged.crate")).unwrap();
             assert_eq!(
                 d.nlink(),
                 1,
                 "a downloaded file is not linked to the bad blob"
             );
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (the install proof ipf10: two `deps-cargo` makes at once, with crates in common, and one failed at its
+    /// first `tar`: "crates/accesskit-0.25.2.crate: Cannot open: Permission denied") A folder the job's container mounts
+    /// with a private SELinux label (`rw,Z`) is relabelled whole at the mount, and a file of it that is another inode's
+    /// name too (a hard link of the store's blob, which a second job's folder links as well) takes the label from the
+    /// last container that mounts it, so the first loses its right to read it. Two downloads at once from one store share
+    /// no inode: with each other, with the store, or with anything else.
+    #[test]
+    fn two_downloads_at_once_from_one_store_share_no_inode() {
+        use std::os::unix::fs::MetadataExt;
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("runner");
+            let blobs = root.join("blobs");
+            eitri::fs::create_dir_all(b, &blobs).unwrap();
+            let held = [b"crate one".as_slice(), b"crate two".as_slice()];
+            for body in held {
+                eitri::replace_file(b, &blobs.join(format!("{}-444", sha(body))), body).unwrap();
+            }
+            let list = format!(
+                "https://dl.example.org/one.crate {} one.crate\nhttps://dl.example.org/two.crate {} two.crate\n",
+                sha(held[0]),
+                sha(held[1])
+            );
+            let get = Fake::with("https://dl.example.org/none", b"");
+            let outs = [t.path().join("out-a"), t.path().join("out-b")];
+            for out in &outs {
+                eitri::fs::create_dir_all(b, out).unwrap();
+                fetch_with_store(b, &list, out, &hosts(), &get, Some(&root)).unwrap();
+            }
+            let mut inodes = std::collections::BTreeSet::new();
+            let mut files = 0;
+            for dir in [&outs[0], &outs[1], &blobs] {
+                for e in eitri::fs::read_dir(b, dir).unwrap() {
+                    let m = eitri::fs::symlink_metadata(b, e.unwrap().path()).unwrap();
+                    inodes.insert((m.dev(), m.ino()));
+                    files += 1;
+                }
+            }
+            assert_eq!(files, 6);
+            assert_eq!(inodes.len(), files, "a file of one folder is another folder's inode too");
+            assert_eq!(get.asked.get(), 0, "the store's files are not asked for");
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (C1 b of the concurrency audit) A step of a job writes a fetched file in place (a `chmod`, then a
+    /// redirect into it). The write changes that job's file only: the blob of the store, and with it every artifact that
+    /// links it, keeps its bytes.
+    #[test]
+    fn a_write_in_a_fetched_file_leaves_the_blob_as_it_was() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, out) = (t.path().join("runner"), t.path().join("out"));
+            let body = b"held crate";
+            eitri::fs::create_dir_all(b, root.join("blobs")).unwrap();
+            eitri::fs::create_dir_all(b, &out).unwrap();
+            let blob = root.join("blobs").join(format!("{}-644", sha(body)));
+            eitri::replace_file(b, &blob, body).unwrap();
+            let list = format!("https://dl.example.org/h.crate {} h.crate\n", sha(body));
+            let get = Fake::with("https://dl.example.org/none", b"");
+            fetch_with_store(b, &list, &out, &hosts(), &get, Some(&root)).unwrap();
+            let other = t.path().join("other");
+            eitri::replace_file(b, &other, b"changed").unwrap();
+            eitri::fs::copy(b, &other, out.join("h.crate")).unwrap();
+            assert_eq!(eitri::fs::read(b, out.join("h.crate")).unwrap(), b"changed");
+            assert_eq!(eitri::fs::read(b, &blob).unwrap(), body);
         })
         .unwrap();
     }
