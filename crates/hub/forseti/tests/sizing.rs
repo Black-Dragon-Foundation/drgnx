@@ -700,7 +700,9 @@ proptest! {
                 4 => { let mut r = cold(at, peak, jobs, &[]); r.disturbed = true; r }
                 _ => predicted(at, peak % 1500 + 100, 2000, 400, peak % 7 == 0),
             };
-            let was_cold = classify(std::slice::from_ref(&r), &s)[0] == Class::Cold;
+            // a disturbed run that was not censored says nothing of memory (F2: it never moves the figure)
+            let was_cold = classify(std::slice::from_ref(&r), &s)[0] == Class::Cold
+                && !(r.disturbed && !r.sz.censored_mem);
             saw_cold |= was_cold;
             cold_n += usize::from(was_cold);
             rows.push(r);

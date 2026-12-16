@@ -87,7 +87,14 @@ pub fn replay(
             for i in &order {
                 let (at, spec, e) = &arrivals[*i];
                 let cores = e.cpu.ceil().max(1.0) as u32;
-                let mem = e.mem_p95_mib.unwrap_or(spec.mem_mib.max);
+                // a job with no maximum of its own, and no measure, needs its floor to be placed
+                let mem = e
+                    .mem_p95_mib
+                    .unwrap_or(if spec.mem_mib.max == crate::ceiling::AUTO {
+                        spec.mem_mib.min
+                    } else {
+                        spec.mem_mib.max
+                    });
                 if !machines
                     .iter()
                     .any(|m| m.cores >= cores && m.mem_mib >= mem)

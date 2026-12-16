@@ -320,6 +320,23 @@ mod tests {
         r.map(|r| r.to_mib)
     }
 
+    /// [D] pure (ipf11): a job with no stage maximum grows past the old written ceiling of 5,120 MiB, into the room
+    /// there is; a job with its own maximum (a user's `mem_mib`) still stops at it.
+    #[test]
+    fn an_automatic_job_grows_past_the_old_stage_maximum() {
+        let lots = room(100_000);
+        let auto = forseti::ceiling::hard(forseti::ceiling::AUTO, None);
+        assert_eq!(to(grow(&sized(5120, 4900, auto), &lots, None)), Some(6400));
+        assert_eq!(
+            to(grow(
+                &sized(5120, 4900, forseti::ceiling::hard(5120, None)),
+                &lots,
+                None
+            )),
+            None
+        );
+    }
+
     /// [D] pure. A grow comes only past 85 % of the cap and only into room there is: the step is a quarter of the cap
     /// (at least 256 MiB), cut to the job's maximum, the machine's budget and, on the head's machine, what the head
     /// still needs at its reserved start, which comes from `budget_at` there.

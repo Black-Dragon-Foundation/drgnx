@@ -58,8 +58,7 @@ pub struct PackJob {
     /// come back as a patch ([`super::returned`]).
     #[serde(default)]
     pub writes: Vec<String>,
-    /// `(min, max)` MiB and cores the pack asks for.
-    pub mem_mib: Option<(u64, u64)>,
+    /// The cores the pack asks for (memory is automatic: no maximum in the spec, [`forseti::ceiling::AUTO`]).
     pub cores: Option<(u32, u32)>,
     pub timeout_s: Option<u64>,
     pub features: Vec<String>,
@@ -626,9 +625,8 @@ fn artifact(
     // the features the build needs on its machine, as a stage's job has them: placement refuses a machine without them
     // with a typed reason, and the runner's container takes what each feature allows
     spec.features = strs(&canon, "features");
-    if let Some((min, max)) = int_pair(&canon, "mem") {
-        spec.mem_mib = Range { min, max };
-    }
+    no_mem_line(&canon, name)?;
+    spec.mem_mib.max = forseti::ceiling::AUTO;
     // sized in cores as a stage's job is (the blank spec has one core: proof run ipf8)
     spec.cores = cores_range(int_pair(&canon, "cores").map(|(a, b)| (a as u32, b as u32)));
     if let Some(g) = canon.get("disk-gib").and_then(|c| match c {
@@ -804,6 +802,20 @@ fn preset_and_caches(
     Ok((preset, caches, report))
 }
 
+/// A stage or an artifact writes no memory number (the user, 2026-12-16: "all this max min calculations should be
+/// automatic for all steps"): the ceiling is the machine's room and the figure is the key's measured history. A `mem` line
+/// is refused by name, with what replaced it.
+fn no_mem_line(canon: &Canon, name: &str) -> villa::Result<()> {
+    if canon.get("mem").is_some() {
+        return Err(villa::Error::invalid(format!(
+            "`{name}`: the `mem` line is not read any more: the memory limits are automatic (the machine's room is the \
+             ceiling, the key's measured history is the figure); remove it, and use the `jobs.sizing` table \
+             (`light-cap`, `cap-margin`, `oom-bump`) for the rules"
+        )));
+    }
+    Ok(())
+}
+
 fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
     let found = cx.found;
     let e: Entry = found
@@ -814,6 +826,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         .ok_or_else(|| villa::Error::not_found(format!("no stage `{}`", w.stage)))?
         .clone();
     let canon = found.pack.resolve(&w.stage)?;
+    no_mem_line(&canon, &w.stage)?;
     let tc = toolchain_of(b2, cx, e.toolchain.as_deref())?;
     let mut artifacts: Vec<ArtifactUse> = tc.iter().filter_map(|t| t.artifact.clone()).collect();
     for u in &e.uses {
@@ -983,7 +996,6 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         expect,
         outputs: e.outputs.clone(),
         writes: strs(&canon, "writes"),
-        mem_mib: int_pair(&canon, "mem"),
         cores: int_pair(&canon, "cores").map(|(a, b)| (a as u32, b as u32)),
         timeout_s: seconds(&canon, "timebox").or_else(|| wall_min(&canon)),
         features: strs(&canon, "features"),
@@ -1130,9 +1142,7 @@ pub fn apply(job: &PackJob, spec: &mut JobSpec) {
     };
     spec.expect = job.expect;
     spec.outputs = job.outputs.clone();
-    if let Some((min, max)) = job.mem_mib {
-        spec.mem_mib = Range { min, max };
-    }
+    spec.mem_mib.max = forseti::ceiling::AUTO;
     spec.cores = cores_range(job.cores);
     if let Some(t) = job.timeout_s {
         spec.timeout_s = t;
@@ -1200,7 +1210,6 @@ run = ["{{art:build}}/runner", "{{rows}}"]
 parser = "tap"
 select = "args:{{name}}"
 expect = {{ min-ran = 1 }}
-mem = [128, 512]
 class = "io-heavy"
 
 [[stage]]
@@ -2231,6 +2240,31 @@ run = ["true"]
         assert_eq!(exit_code(Verdict::Stopped), 75);
     }
 
+    /// [D] pure (the runners repair's F2): a stage writes no memory number. A `mem` line is refused by name, with the
+    /// words of what replaced it; a stage without one has no maximum of its own (`AUTO`: the machine's room).
+    #[test]
+    fn a_mem_line_is_refused_by_name_and_a_stage_has_no_maximum_of_its_own() {
+        saman::entry(|b| {
+            let text = pack_text(D).replace(
+                "[pipelines]",
+                "[[stage]]\nname = \"big\"\ntoolchain = \"gcc\"\nrun = [\"true\"]\nmem = [256, 8192]\n\n[pipelines]",
+            );
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            let e = match plan_with(b, &f, Role::Author, false, "stamp-a", &["big"]) {
+                Err(e) => e.to_string(),
+                Ok(_) => panic!("a mem line is refused"),
+            };
+            assert!(e.contains("`mem`") && e.contains("automatic"), "{e}");
+            let p = plan(b, &["lint"]);
+            let mut spec = crate::runners::queue::blank_spec("lint");
+            apply(&p[0].job, &mut spec);
+            assert_eq!(spec.mem_mib.max, forseti::ceiling::AUTO);
+        })
+        .unwrap();
+    }
+
     /// [D] pure
     #[test]
     fn apply_puts_the_packs_fields_into_the_scheduler_spec() {
@@ -2239,8 +2273,7 @@ run = ["true"]
             let mut spec = crate::runners::queue::blank_spec("unit");
             apply(&p[0].job, &mut spec);
             assert_eq!(spec.name, "unit");
-            assert_eq!(spec.mem_mib.min, 128);
-            assert_eq!(spec.mem_mib.max, 512);
+            assert_eq!(spec.mem_mib.max, forseti::ceiling::AUTO);
             assert_eq!(spec.expect.min_ran, Some(1));
             assert_eq!(spec.artifacts.len(), 1);
             assert!(spec.derived.expand);

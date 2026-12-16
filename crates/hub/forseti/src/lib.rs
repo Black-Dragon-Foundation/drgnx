@@ -5,12 +5,14 @@
 //! and carry out what they return. `docs/develop/forseti.md` describes each rule and where its numbers come from.
 
 pub mod admit;
+pub mod alloc;
 pub mod artifact;
 pub mod attempt;
 pub mod backfill;
 pub mod bisect;
 pub mod cachekey;
 pub mod caches;
+pub mod ceiling;
 pub mod classify;
 pub mod cost;
 pub mod dialect;

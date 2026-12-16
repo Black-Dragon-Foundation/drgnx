@@ -204,10 +204,11 @@ pub fn probe_reserve(ceiling_mib: u64, peak_mib: u64, s: &crate::sizing::ProbeFo
 /// The decision for a job with ESTIMATE under CTX and S: its grant, or why it waits.
 pub fn size(est: &Estimate, ctx: &SizeCtx, s: &SizingSettings) -> Result<Sized, WaitReason> {
     let mem = ctx.mem;
-    let ceiling = mem
-        .max
-        .min(ctx.max_job_mib.unwrap_or(u64::MAX))
-        .max(mem.min);
+    let auto = mem.max == crate::ceiling::AUTO;
+    // the machine's room is the ceiling of a job with no maximum of its own (the runner's per-job figure, else its usable
+    // memory); an explicit maximum (a user's own `mem_mib`) is the smaller of it and the runner's figure
+    let room = ctx.max_job_mib.or(auto.then_some(ctx.usable_mem_mib));
+    let ceiling = crate::ceiling::hard(mem.max, room).max(mem.min);
     let unit = ctx.unit_mib.unwrap_or(s.unit_mib);
     let cores = cores_of(est, ctx);
     let n_max = if ctx.has_jobs { cores.max(1) } else { 1 };
@@ -215,8 +216,10 @@ pub fn size(est: &Estimate, ctx: &SizeCtx, s: &SizingSettings) -> Result<Sized, 
         Some(m) => n_max.min(m.saturating_sub(1).max(1)),
         None => n_max,
     };
+    // a job with no maximum of its own is heavy by its class (the pack's flag), never by a number it does not have
     let heavy = ctx.heavy
-        || mem.max.saturating_mul(100) >= ctx.usable_mem_mib.saturating_mul(s.heavy_share_pct);
+        || (!auto
+            && mem.max.saturating_mul(100) >= ctx.usable_mem_mib.saturating_mul(s.heavy_share_pct));
     let known = matches!(est, Estimate::Known { .. });
     let free = ctx.budget_mem_mib;
     let no_room = |need_mib: u64| WaitReason::NoRoom {
@@ -248,11 +251,16 @@ pub fn size(est: &Estimate, ctx: &SizeCtx, s: &SizingSettings) -> Result<Sized, 
         });
     }
     if !known {
-        // a light job with no cold row reserves its maximum, as far as the machine has it
+        // a light job with no cold row reserves its maximum, as far as the machine has it; one with no maximum of its
+        // own starts at the light cap (one value for every stage), and an `oom` there re-runs larger at once
         if free < mem.min as i64 {
             return Err(no_room(mem.min));
         }
-        let cap = ceiling;
+        let cap = if auto {
+            s.light_cap_mib.clamp(mem.min, ceiling)
+        } else {
+            ceiling
+        };
         let reserve = cap.min((free.max(0) as u64).max(mem.min));
         let jobs = largest(&|n| need(est, n, unit) <= cap);
         return Ok(Sized {

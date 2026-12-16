@@ -19,7 +19,6 @@ preset = "cargo"
 toolchain = "rust"
 run = ["cargo", "build", "--workspace"]
 inputs = ["Cargo.toml", "Cargo.lock", "crates/**"]
-mem = [1024, 4096]
 
 [[stage]]
 name = "test"
@@ -29,7 +28,6 @@ run = ["cargo", "nextest", "run", "--workspace"]
 inputs = ["Cargo.toml", "Cargo.lock", "crates/**"]
 needs = ["build"]
 split = "units"
-mem = [1024, 4096]
 
 [[stage]]
 name = "lint"

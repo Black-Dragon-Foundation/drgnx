@@ -1260,7 +1260,7 @@ impl<W: Write + 'static> Serve<W> {
                     k.clone(),
                     m.r.job.clone(),
                     m.grant.mem_cap_mib,
-                    m.spec.mem_mib.max,
+                    forseti::ceiling::hard(m.spec.mem_mib.max, None),
                 )
             })
             .collect();
