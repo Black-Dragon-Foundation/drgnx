@@ -162,14 +162,23 @@ fn known(rows: &[HistRow], s: &SizingSettings, source: Source) -> Option<Estimat
     rows.sort_by_key(|r| r.at);
     let owned: Vec<HistRow> = rows.iter().map(|r| (*r).clone()).collect();
     let class = classify(&owned, s);
-    let cold_rows: Vec<&HistRow> = rows
+    let mut cold_all: Vec<&HistRow> = rows
         .iter()
         .zip(&class)
         .filter(|(_, c)| **c == Class::Cold)
         .map(|(r, _)| *r)
         .rev()
-        .take(s.cold_runs)
         .collect();
+    // a clean cold run is the answer to an older `oom` row (its `peak × oom-bump` was a guess at a lower bound): the guess
+    // does not stay in the window after a run that measured the peak
+    if let Some(clean) = cold_all.iter().position(|r| !r.sz.censored_mem) {
+        let mut i = 0;
+        cold_all.retain(|r| {
+            i += 1;
+            i <= clean || !r.sz.censored_mem
+        });
+    }
+    let cold_rows: Vec<&HistRow> = cold_all.into_iter().take(s.cold_runs).collect();
     if cold_rows.is_empty() {
         return None;
     }

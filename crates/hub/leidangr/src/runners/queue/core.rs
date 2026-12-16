@@ -695,10 +695,26 @@ impl Core {
             .history_of(&forseti::history_key(spec))
             .into_iter()
             .partition(|r| r.machine == machine);
+        // the stage's rows on other trees (another size bucket, another selection) and on this machine: a stage on a new
+        // tree finds its own past, and a probe never starts blind while the key next door knows the need
+        let own_key = forseti::history_key(spec);
+        let neighbour: Vec<(u8, Vec<HistRow>)> =
+            forseti::sibling_keys(&own_key, self.history.keys())
+                .into_iter()
+                .map(|(bucket, key)| {
+                    let rows = self
+                        .history
+                        .get(key)
+                        .and_then(|m| m.get(machine))
+                        .cloned()
+                        .unwrap_or_default();
+                    (bucket, rows)
+                })
+                .collect();
         let estimate = forseti::estimate::of(
             &forseti::Rows {
                 here: &here,
-                neighbour: &[],
+                neighbour: &neighbour,
                 elsewhere: &elsewhere,
             },
             &settings,

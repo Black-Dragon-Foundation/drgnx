@@ -128,6 +128,7 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "probes" => s.probes = count(v).map_err(at)?,
             "probe-margin" => s.probe_margin = number(v).map_err(at)?,
             "probe-floor" => s.probe_floor_mib = whole(v).map_err(at)?,
+            "probe-start" => s.probe_start_mib = whole(v).map_err(at)?.max(1),
             "heavy-share" => s.heavy_share_pct = percent(v).map_err(at)? as u64,
             "unit-mib" => s.unit_mib = whole(v).map_err(at)?.max(1),
             "light-cap" => s.light_cap_mib = whole(v).map_err(at)?.max(1),

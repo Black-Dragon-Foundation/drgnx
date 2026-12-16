@@ -178,6 +178,38 @@ pub fn history_key(spec: &JobSpec) -> String {
     )
 }
 
+/// The keys of ALL that are KEY's stage on another tree (a suite key is `kind suite NAME dialect class bucket project`):
+/// the same kind, suite, dialect and project, with another tree-size bucket or another selection class. A tree that grew
+/// across a power of two, or a filtered run of a stage, has no rows of its own yet; the stage's other keys are its past.
+/// Nearest first: the same class by the distance of the bucket, then the other classes. The u8 is the key's bucket.
+pub fn sibling_keys<'a>(key: &str, all: impl Iterator<Item = &'a String>) -> Vec<(u8, &'a String)> {
+    const SEP: char = '\u{1f}';
+    let own: Vec<&str> = key.split(SEP).collect();
+    if own.len() != 7 || own[1] != "suite" {
+        return vec![];
+    }
+    let own_bucket: i32 = own[5].parse().unwrap_or(0);
+    let mut found: Vec<((bool, i32), u8, &String)> = all
+        .filter_map(|k| {
+            let p: Vec<&str> = k.split(SEP).collect();
+            let same = p.len() == 7
+                && p[..4] == own[..4]
+                && p[6] == own[6]
+                && (p[4] != own[4] || p[5] != own[5]);
+            let bucket: u8 = p.get(5)?.parse().ok()?;
+            same.then(|| {
+                (
+                    (p[4] != own[4], (i32::from(bucket) - own_bucket).abs()),
+                    bucket,
+                    k,
+                )
+            })
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, b, k)| (b, k)).collect()
+}
+
 /// The start of the path that contains byte `at`: the arg's start, or just after a space, `=` or `:`.
 fn path_start(s: &str, at: usize) -> usize {
     s[..at].rfind([' ', '=', ':']).map(|i| i + 1).unwrap_or(0)

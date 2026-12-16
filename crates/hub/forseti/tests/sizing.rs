@@ -140,11 +140,173 @@ fn ctx() -> SizeCtx {
         mode: WarmMode::Cold { hits: 0, needed: 5 },
         oom_jobs: None,
         probes_running: 0,
+        probe_start_mib: u64::MAX,
     }
 }
 
 // ---- a probe's reservation follows its peak (proof 10e: nextest held 22528 MiB while it used a few GiB, and the other
 // stages waited on it one by one)
+
+/// [D] (proof ipf13: two running jobs held 24146 MiB and used 3640) A job that is not a probe holds its grant while it is
+/// young, and from half of its expected time (at least two minutes) on, what its peak needs: the rest goes back to the
+/// budget. Never over the grant, never under the peak, and no peak told holds the grant.
+#[test]
+fn a_running_job_holds_what_its_peak_needs_once_it_has_run_half_its_time() {
+    use forseti::grant::follow_reserve;
+    let s = SizingSettings::default().follow();
+    // expected 20 minutes: young under 10 minutes
+    assert_eq!(follow_reserve(20_000, 4000, 300, 1200, &s), 20_000, "young");
+    assert_eq!(
+        follow_reserve(20_000, 4000, 600, 1200, &s),
+        5000,
+        "peak 4000 at 1.25"
+    );
+    assert_eq!(
+        follow_reserve(20_000, 100, 900, 1200, &s),
+        s.floor_mib,
+        "the floor"
+    );
+    assert_eq!(
+        follow_reserve(20_000, 0, 900, 1200, &s),
+        20_000,
+        "no peak told"
+    );
+    assert_eq!(
+        follow_reserve(3000, 2900, 900, 1200, &s),
+        3000,
+        "never over the grant"
+    );
+    assert_eq!(
+        follow_reserve(3000, 3500, 900, 1200, &s),
+        3500,
+        "never under the peak"
+    );
+    // no expected time: two minutes
+    assert_eq!(follow_reserve(20_000, 4000, 119, 0, &s), 20_000);
+    assert_eq!(follow_reserve(20_000, 4000, 120, 0, &s), 5000);
+}
+
+// ---- a probe does not hold the machine (proof ipf13: xtask-bin asked 24312 MiB, hub-grammars 22 GB, conformance-1 24 GB,
+// while their history said 3.7 GB)
+
+/// [D] A heavy job with no row at all starts at the class figure (`probe-start`), not at the machine's room; one whose
+/// ceiling is under the figure starts at the ceiling; the attempt after `evict-max` evictions keeps the whole ceiling.
+#[test]
+fn a_heavy_job_with_no_row_starts_at_the_class_figure_not_the_ceiling() {
+    let s = SizingSettings::default();
+    let e = est(&[], &s);
+    let c = SizeCtx {
+        probe_start_mib: s.probe_start_mib,
+        reachable_mib: 24_312,
+        mem: Range {
+            min: 2048,
+            max: forseti::ceiling::AUTO,
+        },
+        ..ctx()
+    };
+    let g = size(&e, &c, &s).unwrap();
+    assert!(g.probe);
+    assert_eq!(g.grant.reserve_mib, s.probe_start_mib, "{g:?}");
+    assert_eq!(g.grant.mem_cap_mib, s.probe_start_mib, "{g:?}");
+    let low = SizeCtx {
+        reachable_mib: 6000,
+        ..c.clone()
+    };
+    assert_eq!(
+        size(&e, &low, &s).unwrap().grant.reserve_mib,
+        6000,
+        "never over the ceiling"
+    );
+    let evicted = SizeCtx {
+        probe_start_mib: u64::MAX,
+        ..c
+    };
+    assert_eq!(
+        size(&e, &evicted, &s).unwrap().grant.reserve_mib,
+        24_312,
+        "after evictions: the whole ceiling"
+    );
+}
+
+/// [D] A stage whose own key has no rows, with a sibling key of the same stage (another tree-size bucket) that has a cold
+/// row, is estimated from the sibling: it starts at that need, not at the class figure or the ceiling.
+#[test]
+fn a_stage_on_a_new_tree_starts_at_its_sibling_keys_need() {
+    let s = SizingSettings::default();
+    let sibling = vec![(10u8, vec![cold(100, 3730, 1, &[])])];
+    let e = of(
+        &Rows {
+            here: &[],
+            neighbour: &sibling,
+            elsewhere: &[],
+        },
+        &s,
+    );
+    let c = SizeCtx {
+        probe_start_mib: s.probe_start_mib,
+        reachable_mib: 24_312,
+        ..ctx()
+    };
+    let g = size(&e, &c, &s).unwrap();
+    assert!(!g.probe, "a known need is no probe: {g:?}");
+    assert!(g.grant.reserve_mib <= 3730 * 2, "{g:?}");
+    assert!(g.grant.reserve_mib >= 3730, "{g:?}");
+}
+
+/// [D] An `oom` row's `peak × oom-bump` is a guess at a lower bound: a clean cold run after it ends the guess, so the
+/// figure falls to what the clean run measured.
+#[test]
+fn a_clean_run_ends_an_oom_rows_guess() {
+    let s = SizingSettings::default();
+    let after_oom = est(&[oom(100, 8000, 1)], &s);
+    let Estimate::Known { envelope_mib, .. } = after_oom else {
+        panic!("{after_oom:?}")
+    };
+    assert_eq!(envelope_mib, 12_000, "8000 x 1.5");
+    let clean = est(&[oom(100, 8000, 1), cold(200, 9000, 1, &[])], &s);
+    let Estimate::Known { envelope_mib, .. } = clean else {
+        panic!("{clean:?}")
+    };
+    assert_eq!(
+        envelope_mib, 9000,
+        "the oom guess does not stay after a clean run"
+    );
+    // an oom row newer than the clean run still counts
+    let again = est(&[cold(100, 9000, 1, &[]), oom(200, 10_000, 1)], &s);
+    let Estimate::Known { envelope_mib, .. } = again else {
+        panic!("{again:?}")
+    };
+    assert_eq!(envelope_mib, 15_000);
+}
+
+/// [D] A suite key's siblings are the same stage on another tree-size bucket or selection, nearest first (same selection
+/// by bucket distance, then the others); another stage, dialect or project is never one.
+#[test]
+fn a_keys_siblings_are_the_same_stage_on_other_trees() {
+    let k = |suite: &str, class: &str, bucket: u8, project: &str| {
+        format!("check\u{1f}suite\u{1f}{suite}\u{1f}\u{1f}{class}\u{1f}{bucket}\u{1f}{project}")
+    };
+    let own = k("nextest", "all", 10, "p");
+    let all = [
+        own.clone(),
+        k("nextest", "all", 12, "p"),
+        k("nextest", "all", 9, "p"),
+        k("nextest", "other", 10, "p"),
+        k("clippy", "all", 10, "p"),
+        k("nextest", "all", 11, "q"),
+    ];
+    let got = forseti::sibling_keys(&own, all.iter());
+    let buckets: Vec<(u8, &str)> = got.iter().map(|(b, key)| (*b, key.as_str())).collect();
+    assert_eq!(
+        buckets,
+        vec![
+            (9, all[2].as_str()),
+            (12, all[1].as_str()),
+            (10, all[3].as_str())
+        ]
+    );
+    assert!(forseti::sibling_keys("build\u{1f}cmd\u{1f}x", all.iter()).is_empty());
+}
 
 /// [D] A probe starts at its ceiling, and its reservation then is `peak × probe-margin`: never under `probe-floor`, never
 /// under its peak, never over its ceiling while the peak is under it.
@@ -741,8 +903,10 @@ proptest! {
                 let top = win.iter().map(|c| c.sample_mib).max().unwrap_or(0);
                 prop_assert_eq!(*envelope_mib, top);
                 // the window drops a cold row only when more than `cold-runs` cold rows exist
+                // (an `oom` row's guess goes at once when a clean cold run follows it: `a_clean_run_ends_an_oom_rows_guess`)
                 if let Some((prev, _)) = last_envelope
                     && cold_n <= s.cold_runs
+                    && !rows.iter().any(|r| r.sz.censored_mem)
                 {
                     prop_assert!(*envelope_mib >= prev, "falls with only {cold_n} cold rows");
                 }
@@ -949,6 +1113,55 @@ proptest! {
                 None => prop_assert!(out.cause != Some(Signal::PsiSome)),
                 Some(_) => {}
             }
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    /// [P] (proof ipf13: free for jobs fell to -5551 MiB) The grant at a start is the one bound on the budget: whatever the
+    /// history, the maximum and the budget (negative too), a job that is granted reserves no more than the budget has, so
+    /// the budget after the start is never below zero. A job that is refused says the budget it saw.
+    #[test]
+    fn a_start_never_takes_the_budget_below_zero(
+        ops in prop::collection::vec((0u8..6, 100u64..30_000, 0u32..16, 1u64..(90 * DAY)), 0..12),
+        mem_min in 256u64..4096,
+        extra in 0u64..24_000,
+        budget in -8000i64..40_000,
+        heavy in any::<bool>(),
+        has_jobs in any::<bool>(),
+        probes_running in 0u32..3,
+    ) {
+        let s = SizingSettings::default();
+        let mut rows: Vec<HistRow> = vec![];
+        let mut at = 1000u64;
+        for (kind, peak, jobs, dt) in ops {
+            at += dt;
+            rows.push(match kind {
+                0 | 1 => warm(at, peak % 1500 + 100),
+                2 => cold(at, peak, jobs, &[("a", peak / 2), ("b", peak / 4)]),
+                3 => oom(at, peak, jobs.max(1)),
+                4 => { let mut r = cold(at, peak, jobs, &[]); r.disturbed = true; r }
+                _ => predicted(at, peak % 1500 + 100, 2000, 400, peak % 7 == 0),
+            });
+        }
+        let e = est(&rows, &s);
+        let c = SizeCtx {
+            mem: Range { min: mem_min, max: mem_min + extra },
+            heavy,
+            has_jobs,
+            budget_mem_mib: budget,
+            probes_running,
+            ..ctx()
+        };
+        match size(&e, &c, &s) {
+            Ok(g) => prop_assert!(
+                g.grant.reserve_mib as i64 <= budget,
+                "reserves {} MiB of a budget of {budget}: {:?}", g.grant.reserve_mib, g
+            ),
+            Err(WaitReason::NoRoom { free_mib, .. }) => prop_assert_eq!(free_mib, budget),
+            Err(_) => {}
         }
     }
 }

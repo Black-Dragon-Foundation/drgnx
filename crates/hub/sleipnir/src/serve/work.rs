@@ -64,6 +64,17 @@ pub(super) fn running_of(
             let started = m.started().unwrap_or_else(|| m.admitted());
             let reserve_mib = if m.probe {
                 forseti::grant::probe_reserve(m.grant.reserve_mib, peak(m).unwrap_or(0), &m.follow)
+            } else if m.started().is_some() {
+                // a job that has run half its expected time holds what its peak needs, not what it was sized for
+                // (the grant is unchanged: a view at every look, no second store)
+                let expected_s = m.expected.map_or(0.0, |e| e.minutes * 60.0) as u64;
+                forseti::grant::follow_reserve(
+                    m.grant.reserve_mib,
+                    peak(m).unwrap_or(0),
+                    super::now_s().saturating_sub(started),
+                    expected_s,
+                    &m.follow,
+                )
             } else {
                 m.grant.reserve_mib
             };

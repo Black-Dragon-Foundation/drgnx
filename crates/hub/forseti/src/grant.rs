@@ -65,6 +65,9 @@ pub struct SizeCtx {
     pub oom_jobs: Option<u32>,
     /// The probes running on the machine now.
     pub probes_running: u32,
+    /// What a probe starts at, MiB (`probe-start`), never over its ceiling; `u64::MAX`: its whole ceiling (the attempt after
+    /// `evict-max` evictions, which no other load may leave above its reservation).
+    pub probe_start_mib: u64,
 }
 
 /// Why the grant is what it is, for `jobs why`.
@@ -195,6 +198,11 @@ pub fn size_for(
         mode: basis.map_or(WarmMode::Warm, |b| b.mode),
         oom_jobs: basis.and_then(|b| b.oom_jobs),
         probes_running,
+        probe_start_mib: if probe {
+            u64::MAX
+        } else {
+            settings.probe_start_mib
+        },
     };
     size(&estimate, &ctx, &settings)
 }
@@ -209,6 +217,31 @@ pub fn probe_reserve(ceiling_mib: u64, peak_mib: u64, s: &crate::sizing::ProbeFo
     }
     let followed = up(peak_mib as f64 * s.margin).max(s.floor_mib);
     followed.min(ceiling_mib).max(peak_mib)
+}
+
+/// How far into its expected time a running job is before its peak stands for what it needs, percent.
+pub const FOLLOW_AFTER_PCT: u64 = 50;
+/// The least run time, seconds, before a peak is followed (a job with no expected time, or a short one).
+pub const FOLLOW_MIN_S: u64 = 120;
+
+/// What a running job holds, MiB: its GRANT_MIB while it is young, and from half of its expected time (EXPECTED_S; at
+/// least [`FOLLOW_MIN_S`] seconds) on, what its peak so far needs ([`probe_reserve`]: the peak at the margin, never under
+/// the floor or the peak, never over the grant). The memory a job was sized for and does not use then goes back to the
+/// budget at every look, so a machine with two big grants and little use takes the next job (proof ipf13: 24 GB held by
+/// two jobs that used 3.6 GB). A view, never a store: the grant itself is unchanged, and a peak that rises raises what is
+/// held at the next look. No peak told yet (0) holds the grant.
+pub fn follow_reserve(
+    grant_mib: u64,
+    peak_mib: u64,
+    elapsed_s: u64,
+    expected_s: u64,
+    s: &crate::sizing::ProbeFollow,
+) -> u64 {
+    let after = (expected_s * FOLLOW_AFTER_PCT / 100).max(FOLLOW_MIN_S);
+    if peak_mib == 0 || elapsed_s < after {
+        return grant_mib;
+    }
+    probe_reserve(grant_mib, peak_mib, s).min(grant_mib.max(peak_mib))
 }
 
 /// The decision for a job with ESTIMATE under CTX and S: its grant, or why it waits.
@@ -251,15 +284,18 @@ pub fn size(est: &Estimate, ctx: &SizeCtx, s: &SizingSettings) -> Result<Sized, 
                 key: ctx.key.clone(),
             });
         }
-        if free < ceiling as i64 {
-            return Err(no_room(ceiling));
+        // it starts at the class figure, not the machine's room (a probe must not hold the machine): never over its
+        // ceiling, never under its minimum; a miss is raised ahead of the tokens or re-run by its `oom`
+        let start = ceiling.min(ctx.probe_start_mib).max(mem.min);
+        if free < start as i64 {
+            return Err(no_room(start));
         }
-        let jobs = largest(&|n| up(need(est, n, unit) as f64 * s.cap_margin) <= ceiling);
+        let jobs = largest(&|n| up(need(est, n, unit) as f64 * s.cap_margin) <= start);
         return Ok(Sized {
             grant: Grant {
                 cores,
-                mem_cap_mib: ceiling,
-                reserve_mib: ceiling,
+                mem_cap_mib: start,
+                reserve_mib: start,
             },
             jobs,
             probe: true,

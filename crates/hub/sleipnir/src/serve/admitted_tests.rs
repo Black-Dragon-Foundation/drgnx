@@ -171,6 +171,25 @@ fn an_admitted_attempt_that_has_not_launched_counts_with_its_whole_reserve() {
     assert_eq!((launched[0].reserve_mib, launched[0].started), (700, 9));
 }
 
+/// [D] pure (proof ipf13): a running attempt that is past half of its time and whose peak is far under its grant holds
+/// what the peak needs, so the budget takes the next job; a young one, and one that told no peak, hold the grant.
+#[test]
+fn a_running_attempt_far_under_its_grant_gives_the_rest_back_to_the_budget() {
+    let mut big = meta_of(Some(1));
+    big.grant.reserve_mib = 20_000;
+    big.grant.mem_cap_mib = 22_000;
+    let held = |m: &attempts::Meta, peak: Option<u64>| {
+        work::running_of(std::slice::from_ref(m), |_| Some(3000), |_| peak)[0].reserve_mib
+    };
+    // started at second 1 of the epoch: long past half of any expected time
+    assert_eq!(held(&big, Some(4000)), 5000, "peak 4000 at the margin");
+    assert_eq!(held(&big, None), 20_000, "no peak told holds the grant");
+    // an attempt that started just now is young
+    let mut young = meta_of(Some(u64::MAX / 4));
+    young.grant = big.grant;
+    assert_eq!(held(&young, Some(4000)), 20_000, "young holds the grant");
+}
+
 /// [D] pure (the restart story of an attempt's record): what the folder says of an attempt is its record's phase. One that
 /// was admitted and never launched is swept (the launch state was in the memory that is gone) and holds nothing; a launched
 /// one whose unit is gone failed and one that has its result finished, and each keeps its result for the hub and holds
