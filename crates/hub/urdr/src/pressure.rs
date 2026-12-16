@@ -462,7 +462,7 @@ pub async fn calm(watch: &mut Watch) {
         tokio::select! {
             changed = watch.changed() => {
                 if changed.is_err() {
-                    std::future::pending::<()>().await;
+                    return;
                 }
             }
             () = async {
