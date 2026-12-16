@@ -185,7 +185,7 @@ fn a_restarted_serve_tells_the_hub_again_of_a_job_the_user_froze() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
-        let (mut s, out, _calls, up) =
+        let (mut s, out, calls, up) =
             serve_with(b, d.path(), Profile::Workstation, pressure.clone());
         s.handle(b, Frame::Hello { version: PROTO_VERSION, hub_id: "hubA".into() });
         s.ready(b);
@@ -206,8 +206,10 @@ fn a_restarted_serve_tells_the_hub_again_of_a_job_the_user_froze() {
         s.handle(b, Frame::Freeze { r: jr(), by: "you".into() });
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
         // the attempt runs still (its unit is frozen, not ended): no result yet
-        eitri::fs::remove_file(b, dir.join(RESULT)).ok();
-        drop(s);
+        eitri::fs::remove_file(b, dir.join(RESULT)).unwrap();
+        // the serve's end lets the ladder's pauses go, never the user's
+        s.end(b);
+        assert!(saman::lock(&calls).unpaused.is_empty(), "the user's freeze stays");
         let (mut s, out, calls2, _) = serve_up(
             b,
             d.path(),

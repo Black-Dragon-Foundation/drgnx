@@ -1442,10 +1442,17 @@ impl<W: Write + 'static> Serve<W> {
 
     /// Lets every job go on that is paused: what this `serve` paused, and (at its start) what an earlier one left
     /// paused, which its attempt's `disturbed` mark says.
+    ///
+    /// A job the user froze (`jobs pause`) is not one of them: the ladder's pause ends with the ladder, but the user's
+    /// freeze is the hub's job store's, and only its `thaw` lets the job go.
     fn resume_all(&mut self, b: &saman::Blocking, left: bool) {
-        self.load_frozen.clear();
+        self.load_frozen.retain(|id| self.by_user(b, id));
         for id in std::mem::take(&mut self.paused) {
-            self.unpause(b, &id);
+            if self.by_user(b, &id) {
+                self.paused.push(id);
+            } else {
+                self.unpause(b, &id);
+            }
         }
         if left {
             let ids: Vec<String> = self
@@ -1460,11 +1467,20 @@ impl<W: Write + 'static> Serve<W> {
                     .is_ok_and(|s| s.trim() == "paused")
                 })
                 .map(|l| l.meta.r.job.clone())
+                .filter(|id| !self.by_user(b, id))
                 .collect();
             for id in ids {
                 self.unpause(b, &id);
             }
         }
+    }
+
+    /// Whether the user's `jobs pause` froze job ID's live attempt ([`jobexec::FROZEN_BY_USER`]).
+    fn by_user(&self, b: &saman::Blocking, id: &str) -> bool {
+        self.live
+            .values()
+            .find(|l| l.meta.r.job == id)
+            .is_some_and(|l| eitri::fs::present(b, l.dir.join(jobexec::FROZEN_BY_USER)))
     }
 
     /// A job let go on is no longer frozen for another program's load: its mark ([`jobexec::FROZEN_FOR_LOAD`]) goes, so a
