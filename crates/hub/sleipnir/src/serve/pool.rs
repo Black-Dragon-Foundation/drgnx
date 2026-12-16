@@ -270,7 +270,7 @@ impl<W: Write + 'static> Serve<W> {
             waiting_p12_cores,
         };
         let shares = forseti::alloc::share(&jobs, &room);
-        let hard = self.limits.max_job_mib.unwrap_or(m.mem_total_mib);
+        let machine_mib = self.limits.max_job_mib.unwrap_or(m.mem_total_mib);
         let (mut now, mut raises) = (vec![], vec![]);
         for (job, tokens) in jobs.iter().zip(&shares.tokens) {
             let (Some(e), Some(l)) = (
@@ -279,6 +279,8 @@ impl<W: Write + 'static> Serve<W> {
             ) else {
                 continue;
             };
+            // the room a cap may reach: the machine's, and the job's own maximum when it wrote one (a user's `mem_mib`)
+            let hard = forseti::ceiling::hard(l.meta.spec.mem_mib.max, Some(machine_mib));
             let units: Vec<(String, u64)> = e.units.iter().map(|u| (String::new(), *u)).collect();
             let default_unit = l.meta.spec.derived.unit_mib.unwrap_or(self.sizing.unit_mib);
             let cap_for =

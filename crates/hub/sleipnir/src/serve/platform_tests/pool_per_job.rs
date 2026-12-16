@@ -22,6 +22,8 @@ fn start_job(
 ) {
     let mut spec = super::super::tests_spec();
     spec.derived.jobserver = true;
+    // a stage writes no maximum: the machine's room is its ceiling
+    spec.mem_mib.max = forseti::ceiling::AUTO;
     let r = JobRef {
         job: job.into(),
         attempt: 1,
@@ -204,6 +206,7 @@ fn a_restarted_serve_takes_over_the_jobserver_pool_its_running_job_holds() {
         let root = d.path().join("root");
         let mut spec = super::super::tests_spec();
         spec.derived.jobserver = true;
+        spec.mem_mib.max = forseti::ceiling::AUTO;
         let (s1, up) = {
             let (mut s, out, _, up) = serve(b, d.path());
             hello(b, &mut s);
