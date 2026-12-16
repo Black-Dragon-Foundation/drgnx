@@ -87,6 +87,10 @@ fn from_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
+/// The word a runner puts in `probe-result`'s `features` when it carries a debug job's stream (`stream-open`, `stream-data`,
+/// `stream-credit`, `stream-close`). The hub offers a debug job to no runner without it.
+pub const FEATURE_DEBUG_STREAM: &str = "debug-stream";
+
 /// Which attempt of which job a frame is about. Every job frame carries one, nonce included: a job frame without it
 /// does not parse.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -604,6 +608,37 @@ pub enum Frame {
         r: JobRef,
         upto: u64,
     },
+    /// hub → runner: attach to the attempt's stream NAME (a debug job's adapter, `dap`). The runner answers with the same
+    /// frame when the stream is open, or with a `stream-close` that says why it is not. Only a runner whose `probe-result`
+    /// features hold [`FEATURE_DEBUG_STREAM`] is sent one.
+    StreamOpen {
+        r: JobRef,
+        name: String,
+    },
+    /// both ways: the bytes of stream NAME from the sender's OFFSET (they follow), at most [`super::MAX_CHUNK`] a frame.
+    /// The offsets count the sender's bytes of that stream; they are the credit's unit.
+    StreamData {
+        r: JobRef,
+        name: String,
+        offset: u64,
+        #[serde(skip)]
+        bytes: Vec<u8>,
+    },
+    /// both ways: the receiver has taken the sender's bytes of stream NAME up to UPTO. The sender sends only while the bytes
+    /// past the last credit are under the stream's window (the log's flow control, `logged`), so a slow side slows its
+    /// stream and never the link's pings.
+    StreamCredit {
+        r: JobRef,
+        name: String,
+        upto: u64,
+    },
+    /// both ways: stream NAME ends (the program or the adapter exited, the attempt ended, or the open was refused: WHY).
+    StreamClose {
+        r: JobRef,
+        name: String,
+        #[serde(default)]
+        why: String,
+    },
     /// runner → hub, before `finished`: a piece of what the attempt gives back (`what`: `patch` or `outputs`, see
     /// `sync::returned`) at OFFSET of TOTAL bytes (its bytes follow), each with the whole's hash; the first piece also
     /// lists what was left out of it (path, why). TOTAL 0: nothing of that kind. `kept`: the whole is over its limit
@@ -960,6 +995,10 @@ impl Frame {
             | Frame::UnitsPlan { r, .. }
             | Frame::Started { r, .. }
             | Frame::Log { r, .. }
+            | Frame::StreamOpen { r, .. }
+            | Frame::StreamData { r, .. }
+            | Frame::StreamCredit { r, .. }
+            | Frame::StreamClose { r, .. }
             | Frame::Returned { r, .. }
             | Frame::Row { r, .. }
             | Frame::Tests { r, .. }
@@ -982,6 +1021,7 @@ impl Frame {
     pub fn payload(&self) -> Option<&[u8]> {
         match self {
             Frame::Log { bytes, .. }
+            | Frame::StreamData { bytes, .. }
             | Frame::Returned { bytes, .. }
             | Frame::Blob { bytes, .. }
             | Frame::Bundle { bytes, .. }
@@ -994,6 +1034,7 @@ impl Frame {
     pub(super) fn payload_mut(&mut self) -> Option<&mut Vec<u8>> {
         match self {
             Frame::Log { bytes, .. }
+            | Frame::StreamData { bytes, .. }
             | Frame::Returned { bytes, .. }
             | Frame::Blob { bytes, .. }
             | Frame::Bundle { bytes, .. }

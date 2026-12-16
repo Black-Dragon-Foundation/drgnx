@@ -76,6 +76,8 @@ impl LinkWake {
                 | Frame::Active { .. }
                 | Frame::Log { .. }
                 | Frame::Logged { .. }
+                | Frame::StreamData { .. }
+                | Frame::StreamCredit { .. }
                 | Frame::Telemetry { .. }
                 | Frame::TelemetryRange { .. }
                 | Frame::TelemetryRanged { .. }

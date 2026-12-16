@@ -13,8 +13,8 @@ mod testprogress;
 
 pub use codec::{CodecError, FrameReader, FrameWriter, MAX_CHUNK, MAX_LINE};
 pub use frame::{
-    AttemptInfo, AttemptState, Facts, Frame, Held, JobRef, Key, KeyValue, ManifestEntry, Missing,
-    Nonce, Sha256, SlowCall,
+    AttemptInfo, AttemptState, FEATURE_DEBUG_STREAM, Facts, Frame, Held, JobRef, Key, KeyValue,
+    ManifestEntry, Missing, Nonce, Sha256, SlowCall,
 };
 pub use testprogress::{RunningTest, TestProgress};
 
@@ -397,6 +397,26 @@ mod tests {
                 offset: 77,
                 at_ms: 1_700_000_000_123,
                 bytes: b"line\n\x1b[0m".to_vec(),
+            },
+            Frame::StreamOpen {
+                r: r(),
+                name: "dap".into(),
+            },
+            Frame::StreamData {
+                r: r(),
+                name: "dap".into(),
+                offset: 4096,
+                bytes: b"Content-Length: 2\r\n\r\n{}".to_vec(),
+            },
+            Frame::StreamCredit {
+                r: r(),
+                name: "dap".into(),
+                upto: 4120,
+            },
+            Frame::StreamClose {
+                r: r(),
+                name: "dap".into(),
+                why: "the adapter exited".into(),
             },
             Frame::Returned {
                 r: r(),
