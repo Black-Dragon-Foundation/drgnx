@@ -294,6 +294,9 @@ impl PartDir {
         if let Err(e) = blobs::share(b, reg.root(), &self.part, &hashed) {
             tracing::warn!(error = %e, "the artifact store: the files were not all shared with the blob store");
         }
+        // the files and the blobs are made durable in this one step, not by two directory syncs a file (a fetch of 40,934
+        // files took ten minutes: proof ipf9); the rename of the folder then makes the artifact appear whole
+        eitri::sync_fs(b, &self.part).map_err(|e| io_err("syncing", &self.part, e.into()))?;
         match eitri::rename_dir(
             b,
             std::path::Path::new(&self.part),

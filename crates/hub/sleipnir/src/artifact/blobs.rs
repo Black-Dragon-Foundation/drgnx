@@ -62,7 +62,9 @@ fn io_err(what: &str, p: &Path, e: std::io::Error) -> villa::Error {
 
 /// Every regular file under TREE linked to its blob under ROOT: a file whose content and mode have a blob becomes a
 /// link of it (a new name beside the file, renamed over it, so the file is never missing); one that has none becomes
-/// the blob (a link of it named `<blob>.part`, renamed into place). The tree's bytes and modes do not change.
+/// the blob (a link of it named `<blob>.part`, renamed into place). The tree's bytes and modes do not change. No rename
+/// syncs a directory (two `fsync`s a file made a fetch's commit take ten minutes): the caller syncs the file system once
+/// ([`eitri::sync_fs`]) before the tree appears.
 pub(crate) fn share(
     b: &saman::Blocking,
     root: &Path,
@@ -91,14 +93,16 @@ pub(crate) fn share(
                 let side = with_suffix(&path, ".drgnx-link");
                 remove_if_there(b, &side)?;
                 eitri::fs::hard_link(b, &blob, &side).map_err(|e| io_err("linking", &side, e))?;
-                eitri::fs::rename(b, &side, &path).map_err(|e| io_err("renaming", &side, e))?;
+                eitri::rename_file_unsynced(b, &side, &path)
+                    .map_err(|e| io_err("renaming", &side, e.into()))?;
                 done.linked += 1;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let part = with_suffix(&blob, ".part");
                 remove_if_there(b, &part)?;
                 eitri::fs::hard_link(b, &path, &part).map_err(|e| io_err("linking", &part, e))?;
-                eitri::fs::rename(b, &part, &blob).map_err(|e| io_err("renaming", &part, e))?;
+                eitri::rename_file_unsynced(b, &part, &blob)
+                    .map_err(|e| io_err("renaming", &part, e.into()))?;
                 done.stored += 1;
             }
             Err(e) => return Err(io_err("reading", &blob, e)),
