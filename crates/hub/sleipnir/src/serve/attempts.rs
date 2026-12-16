@@ -237,7 +237,13 @@ fn scan_with(
             // what the folder says (its result, its unit asked of systemd) settles the record: the restart's one rule,
             // and what it changed is written back, so the file says what this scan found
             let before = meta.record.phase;
+            // a build whose job ended while no `serve` ran has its artifact still to commit: its record stays as it
+            // was, and the `serve` that takes it up ends it as any ended attempt (its commit, its `committed` frame)
+            let owes_commit = state == AttemptState::Finished
+                && !meta.record.ended()
+                && meta.spec.derived.build.is_some();
             if settled
+                && !owes_commit
                 && let Err(e) = meta.settle(
                     state,
                     now.duration_since(std::time::UNIX_EPOCH)

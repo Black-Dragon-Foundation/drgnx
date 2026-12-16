@@ -1199,7 +1199,7 @@ mod tests {
             );
             let out = std::path::PathBuf::from(at("--out"));
             assert!(
-                out.starts_with(&root) && eitri::fs::is_dir(b2, &out),
+                out.starts_with(&dir) && eitri::fs::is_dir(b2, &out),
                 "the artifact's part: {out:?}"
             );
             // steps: a container job; no build: none

@@ -91,7 +91,7 @@ fn a_restarted_serve_commits_a_build_that_ended_while_it_was_down() {
             offer_and_start(b, &mut s, &out, &spec);
             // the build writes into its part while serve is down
             let part = Store::at(&root)
-                .resume_at(
+                .begin_at(
                     b,
                     &dir,
                     spec.project.as_str(),
@@ -113,6 +113,8 @@ fn a_restarted_serve_commits_a_build_that_ended_while_it_was_down() {
         )
         .unwrap();
         saman::lock(&up).clear();
+        // the fake commits into the runner folder's store, as the real platform does
+        eitri::replace_file(b, &d.path().join(COMMITS), b"".as_slice()).unwrap();
         let (mut s, out, _, _) = serve_up(
             b,
             d.path(),
@@ -123,6 +125,14 @@ fn a_restarted_serve_commits_a_build_that_ended_while_it_was_down() {
             up,
         );
         hello(b, &mut s);
+        // the hub names the attempt it knew and reads its log from the start
+        s.handle(
+            b,
+            Frame::Attach {
+                r: jr(),
+                log_offset: 0,
+            },
+        );
         assert!(s.pump(b, true) == Next::Go);
         s.cleanup(b);
         let sent = out.take();

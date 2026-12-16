@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc e66f6f954036d304c81caf5a057b7c5b999332f97d59da41399d224706b5bf26 # shrinks to machines = 2, ops = [Any(0, 0)]
 cc f94cc65edf064878d605e8a1976fe828c66e1988f6db40c6f4ba6d8546be0d16 # shrinks to machines = 3, ops = [Want(0, 2), Any(2, 2), Any(3, 2), RunnerRemoved(3), BuildEnd(0, false)]
+cc 673e8bef7b029ed30e9bdb1c693cdae19d103f2bad39e8cfd871ed28b04a3f73 # shrinks to machines = 4, ops = [Want(2, 0), Any(0, 2), Unwant(2, 0), CopyEnd(0, 4)]

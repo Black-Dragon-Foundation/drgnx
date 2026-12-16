@@ -203,6 +203,8 @@ fn the_hello_lists_no_attempt_whose_record_is_closed() {
         s.handle(b, Frame::Cancel { r: jr() });
         saman::lock(&up).clear();
         assert!(s.pump(b, true) == Next::Go);
+        // one serve per hub and runner folder: the first ends before the next one starts
+        drop(s);
         let listed = |b: &saman::Blocking, up: &Up| {
             let (mut s2, out2, _, _) = again(b, d.path(), up.clone());
             hello(b, &mut s2);
@@ -218,13 +220,17 @@ fn the_hello_lists_no_attempt_whose_record_is_closed() {
             listed(b, &up).iter().any(|a| a.r == jr()),
             "the kept attempt is listed: the hub may still want its result"
         );
-        s.handle(b, Frame::Done { r: jr() });
+        // the hub collects the result from the restarted serve
+        let (mut s4, _, _, _) = again(b, d.path(), up.clone());
+        hello(b, &mut s4);
+        s4.handle(b, Frame::Done { r: jr() });
         assert_eq!(
             on_disk(b, d.path()),
             Phase::Closed {
                 why: Release::Collected
             }
         );
+        drop(s4);
         assert!(
             listed(b, &up).iter().all(|a| a.r != jr()),
             "a closed attempt is not listed"

@@ -106,6 +106,9 @@ fn serve_up(
     try_serve_up(b, d, profile, pressure, reserve_mib, island, up).unwrap()
 }
 
+/// The file whose presence in a test's folder makes the fake commit builds for real ([`start_on`]).
+const COMMITS: &str = "fake-commits";
+
 /// A started `serve`, its output, the fake platform's calls and the fake's state.
 type Started = (Serve<Out>, Out, Shared<Calls>, Up);
 
@@ -154,6 +157,11 @@ fn start_on<W: Write>(
     out: W,
 ) -> villa::Result<(Serve<W>, Shared<Calls>)> {
     let calls = Shared::<Calls>::default();
+    // a test that wants the fake to commit finished builds into the runner folder's store (as the real platform does,
+    // also at the start, for a build that ended while `serve` was down) leaves this file in D first
+    if eitri::fs::present(b, d.join(COMMITS)) {
+        saman::lock(&calls).commit_root = Some(d.join("root"));
+    }
     let runtime = d.join("run");
     eitri::fs::create_dir_all(b, &runtime).unwrap();
     let fake = Fake {

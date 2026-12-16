@@ -889,7 +889,11 @@ impl<W: Write + 'static> Serve<W> {
                     small: f.meta.expected.as_ref().is_some_and(forseti::admit::small),
                 };
             }
-            if f.state == AttemptState::Running {
+            // a build that ended while no `serve` ran is taken up too: its end (the artifact's commit) is still owed
+            let owes_commit = f.state == AttemptState::Finished
+                && !f.meta.record.ended()
+                && f.meta.spec.derived.build.is_some();
+            if f.state == AttemptState::Running || owes_commit {
                 let key = (f.meta.r.job.clone(), f.meta.r.attempt);
                 // a hold stands across this restart with its deadline: it is in the record the scan settled
                 self.live.entry(key).or_insert(Live::new(f.dir, f.meta));

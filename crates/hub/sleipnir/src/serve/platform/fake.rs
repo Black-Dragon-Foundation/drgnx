@@ -50,6 +50,9 @@ pub struct Calls {
     /// The runner folder's free bytes the fake's `df` says, of 1000 GB: one reading each, the last for good (none:
     /// 500 GB).
     pub disk_free: VecDeque<u64>,
+    /// The runner folder whose artifact store a finished build commits into, as the real platform does (none: the fake
+    /// only says it committed).
+    pub commit_root: Option<PathBuf>,
     /// Its `runner.conf`'s disk cap, GB.
     pub quota_gb: Option<u64>,
     /// A `quota_gb` line of its `runner.conf` that is no number (its value).
@@ -354,12 +357,16 @@ impl Platform for Fake {
     fn artifact_done(
         &self,
         b: &saman::Blocking,
-        _dir: &Path,
-        _spec: &forseti::JobSpec,
-        _passed: bool,
+        dir: &Path,
+        spec: &forseti::JobSpec,
+        passed: bool,
     ) -> villa::Result<super::ArtifactEnd> {
         self.at(b, "artifact-commit");
-        Ok(super::ArtifactEnd::Committed)
+        let root = saman::lock(&self.calls).commit_root.clone();
+        match root {
+            Some(root) => super::artifacts::done(b, &root, dir, spec, passed),
+            None => Ok(super::ArtifactEnd::Committed),
+        }
     }
     fn job_procs(&self, _b: &saman::Blocking, _id: &str, comm: &str) -> u32 {
         if comm == "rustc" {

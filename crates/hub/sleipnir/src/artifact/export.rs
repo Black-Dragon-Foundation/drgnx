@@ -313,7 +313,7 @@ mod tests {
             assert_eq!(s.total, 1000);
             assert!(s.path.starts_with(t.path().join(DIR)), "{:?}", s.path);
             let (item, rel) = reg.get(&s.id).expect("the archive is an item");
-            assert_eq!(t.path().join(rel), s.path);
+            assert_eq!(t.path().join(rel).join(STREAM), s.path);
             assert_eq!((item.kind, item.owner.as_str()), (ItemKind::Artifact, "p"));
             reg.remove(b, &s.id).unwrap();
             assert!(reg.get(&s.id).is_none());

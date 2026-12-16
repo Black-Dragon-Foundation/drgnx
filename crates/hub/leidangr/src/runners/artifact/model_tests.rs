@@ -324,6 +324,8 @@ impl Fleet {
                     }),
                     _ => Err(CopyFailure::SourceGone),
                 };
+                // a copy nobody wants any more (`Stopping`) ends `Gone` whatever the end was
+                let copying = matches!(self.rows[&m], CopyState::Copying { .. });
                 self.apply(
                     &m,
                     Event::CopyEnded {
@@ -331,7 +333,7 @@ impl Fleet {
                         result,
                     },
                 )?;
-                if k == 4 {
+                if k == 4 && copying {
                     prop_assert!(
                         matches!(self.rows[&m], CopyState::Busy { .. }),
                         "a busy end left {:?}",
