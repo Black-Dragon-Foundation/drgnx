@@ -656,6 +656,9 @@ pub struct Serve<W: Write + 'static> {
     telemetry_rates: telemetry::Rates,
     /// The jobs a `waited` marker was left for since they were last admitted.
     waited: BTreeSet<String>,
+    /// The pressure (its figure and limit) that the last offer refused for a pressure named, until a read finds that figure
+    /// under that limit: while it is set, `ready` is read on the beat, because no event says that a pressure fell.
+    pressure_over: Option<(&'static str, f64)>,
 }
 
 pub use frame_loop::{run, run_on, start_log};
@@ -784,6 +787,7 @@ impl<W: Write + 'static> Serve<W> {
             net_watch: None,
             telemetry_rates: telemetry::Rates::default(),
             waited: BTreeSet::new(),
+            pressure_over: None,
         };
         if let Some(i) = &s.cfg.island {
             s.platform.island_check(b, i)?;
@@ -1259,6 +1263,13 @@ impl<W: Write + 'static> Serve<W> {
             }
         };
         m.running = s.running;
+        // the pressure an offer was refused for is under its limit now (or no longer read): the read that says so is the
+        // last one owed, and the hub offers the job again on this `ready`
+        if let Some((what, limit)) = self.pressure_over
+            && m.psi.figure(what).is_none_or(|v| v < limit)
+        {
+            self.pressure_over = None;
+        }
         // an admitted attempt that has not launched holds its reserve from its admission: the budget the hub hears
         // counts it, but the ladder and the grows (they work on `m`) never see it, so none is paused or evicted before
         // it starts
@@ -2362,6 +2373,7 @@ impl<W: Write + 'static> Serve<W> {
         // interval in batch 8
         // (and a job refused for room: memory freed outside drgnx says nothing, see `next_wait`)
         let timer_due = (self.room.room_waiting()
+            || self.pressure_over.is_some()
             || (self.ready_wake() != wait::ReadyWake::Event && !self.started().is_empty()))
             && self.last_ready.elapsed() >= READY_EVERY;
         if self.ready_due || timer_due {

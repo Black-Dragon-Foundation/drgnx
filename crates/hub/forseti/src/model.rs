@@ -497,6 +497,20 @@ pub struct Psi {
     pub app_mem_some10: Option<f64>,
 }
 
+impl Psi {
+    /// The reading a [`WaitReason::Pressure`] names by WHAT (`memory`, `app memory`, `cpu`, `io`); none: the machine did
+    /// not give it, or WHAT is no figure of it.
+    pub fn figure(&self, what: &str) -> Option<f64> {
+        match what {
+            "memory" => Some(self.mem_some10),
+            "app memory" => self.app_mem_some10,
+            "cpu" => Some(self.cpu_some10),
+            "io" => Some(self.io_full10),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunningJob {
     pub id: JobId,

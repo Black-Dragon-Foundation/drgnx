@@ -502,15 +502,8 @@ impl Queue {
             let WaitReason::Pressure { what, limit, .. } = why else {
                 return true;
             };
-            let now = match *what {
-                "memory" => Some(psi.mem_some10),
-                "app memory" => psi.app_mem_some10,
-                "cpu" => Some(psi.cpu_some10),
-                "io" => Some(psi.io_full10),
-                _ => None,
-            };
             // a reading the runner did not give: no word that it fell
-            now.is_none_or(|v| v >= *limit)
+            psi.figure(what).is_none_or(|v| v >= *limit)
         });
     }
 

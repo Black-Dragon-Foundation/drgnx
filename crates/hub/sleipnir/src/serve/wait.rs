@@ -93,6 +93,12 @@ impl<W: std::io::Write + 'static> Serve<W> {
         if self.room.room_waiting() {
             wait = wait.min(left(READY_EVERY, self.last_ready));
         }
+        // timer: no-event-source: a job refused for a pressure over its limit waits for that figure to fall, and no event says
+        // that it fell (a pressure trigger fires when pressure rises, never when it falls); the read that finds it under the
+        // limit ends the wait, with no job running or room waiting (the install proof of 2026-12-16)
+        if self.pressure_over.is_some() {
+            wait = wait.min(left(READY_EVERY, self.last_ready));
+        }
         // the measured use of a started attempt: a timer only where no pressure trigger exists
         if !self.started().is_empty() && !self.platform.pressure_trigger() {
             wait = wait.min(left(READY_EVERY, self.last_ready));

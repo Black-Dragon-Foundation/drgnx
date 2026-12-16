@@ -1387,6 +1387,15 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   that no longer waits for that runner (stopped, ended, running elsewhere, moved), though no attempt of it is there; the
   runner drops the row, reads at once and says the room. A job that ends on the runner asks for that read too, and the
   read drops each wait whose need now fits.
+- **The machine read has a timer while a job refused for a pressure waits.** A pressure that falls sends no event either
+  (install proof of 2026-12-16: the only job was refused for a memory pressure of 22.85 %, the figure fell to 0 within
+  seconds, and nothing read it again, so the hub never offered the job). A refusal for a pressure (`WaitReason::Pressure`)
+  sets `Serve::pressure_over` with the figure's name and the limit it was refused at. `next_wait` and `tick` read `ready`
+  every `READY_EVERY` while it is set; the read that finds the figure under the limit (`forseti::Psi::figure`) clears it,
+  and that `ready` is the word on which the hub offers the job again (`Queue::pressure_may_end`). Over the limit, or with
+  no figure, the beat goes on; with none refused, an idle runner has no beat. The limit is the admission's: `avg10`, the
+  last 10 s, of the whole machine's `some` stall (memory 10 %, CPU, IO `full`), not `avg300`; a build that just ended
+  (reclaim, writeback) can leave 20 % in that window with no job running.
 - **The `disk` report is the whole item set.** The hub replaces its list by it; the runner keeps no list of what it
   reported, so no row can outlive the runner's own.
 - **The quota is enforced by events only.** `why_due` also gives `Quota` when what drgnx keeps is over the owner's quota (a

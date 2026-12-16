@@ -412,6 +412,10 @@ impl<W: Write + 'static> Serve<W> {
                     self.p12_waiting = true;
                     self.p12_cores = self.p12_cores.max(cores_min);
                 }
+                // a refusal for a pressure over its limit: `ready` is read on the beat until that figure is under it
+                if let Some(forseti::WaitReason::Pressure { what, limit, .. }) = &no.reason {
+                    self.pressure_over = Some((*what, *limit));
+                }
                 // once per wait: the offer comes again until it is admitted
                 if self.waited.insert(r.job.clone()) {
                     self.mark(&r.job, "waited", &no.why);
