@@ -19,6 +19,7 @@ mod thread;
 pub mod version;
 #[cfg(feature = "test-hooks")]
 pub mod wait;
+mod wal;
 
 use std::fmt;
 
