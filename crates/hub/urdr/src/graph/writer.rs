@@ -1,8 +1,9 @@
-//! The store's one writer (Task 1; storage §7): one thread owns the only write connection (WAL, `synchronous=FULL`,
-//! `busy_timeout` 5 s, `secure_delete=ON`). Requests arrive over a bounded channel (256) and are group-committed: up
-//! to `max_batch` requests, or what arrives within `max_wait` of the first, in one `BEGIN IMMEDIATE … COMMIT`, each
-//! in its own savepoint. No answer leaves before `COMMIT` returns. Maintenance runs between batches, outside any
-//! transaction.
+//! The store's one writer (Task 1; storage §7): one thread owns the only write connection (WAL, `busy_timeout` 5 s,
+//! `secure_delete=ON`; `synchronous` is the opener's choice, `WriterOpts::synchronous_full`: `FULL` by default, and the
+//! hub opens `work.db` with `NORMAL`, `ratatoskr/src/server.rs`). Requests arrive over a bounded channel (256) and are
+//! group-committed: up to `max_batch` requests, or what arrives within `max_wait` of the first, in one
+//! `BEGIN IMMEDIATE … COMMIT`, each in its own savepoint. No answer leaves before `COMMIT` returns. Maintenance runs
+//! between batches, outside any transaction.
 
 use std::fmt;
 use std::os::unix::fs::MetadataExt;

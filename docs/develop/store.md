@@ -1,7 +1,7 @@
 # The store (Urdr): `work.db`
 
 > Every store of the hub, with its owner, tables and writer modules, is the generated [store map](store-map.md) (from
-> `standards.toml`; [standards/state.md](standards/state.md)). This page is `work.db`'s graph.
+> `standards.toml`; [standards/store.md](standards/store.md)). This page is `work.db`'s graph.
 
 `work.db` holds one knowledge graph across projects: entities and immutable links with transaction-time history,
 written by Ratatoskr only. The graph layer is the generic `urdr::graph` (kinds, link names and policy are the
@@ -672,22 +672,25 @@ stays the truth for a setting; the store records its history as entities of kind
   `project_n(dir)` is what callers get, `forget(dir)` drops one. The hub fills it when a session starts; the
   migration fills it before its transaction.
 
-## One schema, no migrations (before launch)
+## One schema chain, opened by the schema manager
 
-`work.db` has one schema, `norn::schema` (`SCHEMA` = `runstav::registry::SCHEMA`, 22 now; 21 added `spend_day`, 22 took the migration-era `tx.imported` flag and the `ledger-of` reading of the view `edge` away: a step each, `norn::schema::CHAIN`): the tables, the views and
-`GRAPH_DDL` as one batch. The graph writer's opening rule (`norn::schema::open_rule(path)`) looks at the file first
-(`urdr::reset_unless_schema`, the one decision for every store):
+`work.db` has one schema chain, `norn::schema::CHAIN` (`SCHEMA` = `runstav::registry::SCHEMA`, 22 now; 21 added
+`spend_day`, 22 took the migration-era `tx.imported` flag and the `ledger-of` reading of the view `edge` away: a step
+each): the tables, the views and `GRAPH_DDL` as the `create` of the chain. It is a source store (the user's only copy of
+the records, notes, reports, steps and spend). The graph writer's opening rule (`norn::schema::open_rule(path)`) runs the
+schema manager of `urdr::schema` on the file first, the one decision for every store (the rules are in
+[standards/store.md](standards/store.md), "Schemas", which is also the one way to open a store):
 
 | The file | The answer |
 |---|---|
 | missing or empty | made at the schema, with a new `instance` in `kv` |
 | the schema | kept: `Ready { schema }` |
-| any other schema, older or newer | deleted with its `-wal` and `-shm` (no copy, never opened for writing) and made again, with a new `instance` and `reset = "schema A to B"` in `kv` (the doctor says "made again") |
+| older, down to the chain's base | migrated forward in one transaction after a checked backup (`VACUUM INTO`, under `<data>/backup/pre-<commit>/`) |
+| below the base, or a failed step | a refusal at hub start: a source store that a rebuild would empty is left as it is; only `ratatoskr update` with the user's answer, or `ratatoskr store reset NAME`, makes it again (backup first) |
+| newer than the chain | a refusal (a source store is never made again by a start) |
 
-There is no step chain, no pre-migration copy and no read-only "newer" mode: a store of another schema is disposable
-and its records are imported again from the docs by an adoption of the org folder (`stjorn::records::adopt::adopt`: the
-plans, specs and decision records, then the ledgers, each a mirror again; the deny-list still applies). Migrations return
-once the system is stable, before v1. The sections
+A store that is made again is filled from the docs by an adoption of the org folder (`stjorn::records::adopt::adopt`:
+the plans, specs and decision records, then the ledgers, each a mirror again; the deny-list still applies). The sections
 below say what each table holds; the schema numbers in their titles are where the table first appeared.
 
 ## Copy-on-write: NOCOW on the derived stores (Hrafn redesign, 2026-12-10)
