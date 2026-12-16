@@ -5,11 +5,12 @@
 //! runner list [--json]
 //! runner add HOST --trust mine|my-cloud|shared [--name N] [--profile dedicated|workstation]
 //!                 [--accept all|heavy] [--root DIR] [--prefix P] [--allow-own-account] [--allow-admin]
-//!                 [--reserve-mib N] [--io-pct N]
+//!                 [--reserve-mib N] [--reserve-threads N] [--io-pct N]
 //! runner check NAME | bench NAME | unbench NAME
 //! runner upgrade NAME   (the hub's own bundle copied and `serve` started from it; every link does this too)
 //! runner trust NAME mine|my-cloud|shared
-//! runner profile NAME dedicated|workstation [--reserve-mib N] [--island CPUS] [--io-pct N]   (applied at once)
+//! runner profile NAME dedicated|workstation [--reserve-mib N] [--reserve-threads N] [--island CPUS] [--io-pct N]   (applied at once;
+//!                 the reserve is the machine's `jobs.sizing` keys: these flags write them)
 //! runner switch [--battery-ok on|off] [--heavy-for SPAN] [--max-job-mib N] [--jobs on|off]
 //!                                           (this machine's switches; `--jobs off`: no job runs here, every one goes to a runner)
 //! runner feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace on|off --project P   (a container feature for one project's jobs there)
@@ -278,11 +279,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             "allow-own-account",
             "allow-admin",
             "reserve-mib",
+            "reserve-threads",
             "io-pct",
             "pin",
         ],
         "profile" => &[
             "reserve-mib",
+            "reserve-threads",
             "island",
             "io-pct",
             "heavy-until",
@@ -353,6 +356,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             })
             .transpose()
     };
+    // the reserve's threads, a number (the hub writes it into the machine's `jobs.sizing`, as it does the MiB)
+    let reserve_threads = || -> villa::Result<Option<u32>> {
+        opt("reserve-threads")
+            .map(|v| {
+                v.parse::<u32>().map_err(|_| {
+                    villa::Error::invalid(format!(
+                        "--reserve-threads is a number of threads, not {v:?}"
+                    ))
+                })
+            })
+            .transpose()
+    };
     // the IO gate's limit, a percent (the hub checks 1 to 100)
     let io_pct = || -> villa::Result<Option<u64>> {
         opt("io-pct")
@@ -375,7 +390,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             want(
                 1,
                 "add HOST --trust mine|my-cloud|shared [--name N] [--profile P] [--accept A] [--root DIR] [--prefix P] \
-                 [--allow-own-account] [--allow-admin] [--reserve-mib N] [--io-pct N]",
+                 [--allow-own-account] [--allow-admin] [--reserve-mib N] [--reserve-threads N] [--io-pct N]",
             )?;
             let trust = opt("trust").ok_or_else(|| {
                 villa::Error::invalid("runner add needs --trust mine|my-cloud|shared")
@@ -406,6 +421,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             }
             if let Some(n) = reserve().map_err(|e| villa::Error::invalid(e.to_string()))? {
                 params["reserve_mib"] = json!(n);
+            }
+            if let Some(n) = reserve_threads().map_err(|e| villa::Error::invalid(e.to_string()))? {
+                params["reserve_threads"] = json!(n);
             }
             if let Some(n) = io_pct().map_err(|e| villa::Error::invalid(e.to_string()))? {
                 params["io_pct"] = json!(n);
@@ -502,13 +520,16 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "profile" => {
             want(
                 2,
-                "profile NAME dedicated|workstation [--reserve-mib N] [--island CPUS] [--io-pct N]",
+                "profile NAME dedicated|workstation [--reserve-mib N] [--reserve-threads N] [--island CPUS] [--io-pct N]",
             )?;
             let profile = one_of("profile", words[1].clone(), &PROFILES)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let mut params = json!({"name": words[0], "profile": profile});
             if let Some(n) = reserve().map_err(|e| villa::Error::invalid(e.to_string()))? {
                 params["reserve_mib"] = json!(n);
+            }
+            if let Some(n) = reserve_threads().map_err(|e| villa::Error::invalid(e.to_string()))? {
+                params["reserve_threads"] = json!(n);
             }
             if let Some(n) = io_pct().map_err(|e| villa::Error::invalid(e.to_string()))? {
                 params["io_pct"] = json!(n);
@@ -824,9 +845,11 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
         let state = s("state");
         let ready = state == "ready";
         let dot = if ready { "●" } else { "○" };
-        let profile = match r["reserve_mib"].as_u64() {
-            Some(n) => format!("{} {n}M", s("profile")),
-            None => s("profile"),
+        let profile = match (r["reserve_mib"].as_u64(), r["reserve_threads"].as_u64()) {
+            (Some(n), Some(t)) => format!("{} {n}M {t}T", s("profile")),
+            (Some(n), None) => format!("{} {n}M", s("profile")),
+            (None, Some(t)) => format!("{} {t}T", s("profile")),
+            (None, None) => s("profile"),
         };
         let head = format!(
             "{dot} {:<14} {:<9} {profile} · {}",
@@ -1376,7 +1399,11 @@ fn confirm_host_key(b: &saman::Blocking, env: &Env, params: &mut Value) -> Optio
             typed.push_str(&format!(" {flag}"));
         }
     }
-    for (k, flag) in [("reserve_mib", "--reserve-mib"), ("io_pct", "--io-pct")] {
+    for (k, flag) in [
+        ("reserve_mib", "--reserve-mib"),
+        ("reserve_threads", "--reserve-threads"),
+        ("io_pct", "--io-pct"),
+    ] {
         if let Some(n) = params[k].as_u64() {
             typed.push_str(&format!(" {flag} {n}"));
         }
@@ -2094,6 +2121,32 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
             })
         );
         assert!(p(&["add", "mac", "--trust", "mine", "--reserve-mib", "lots"]).is_err());
+        // the desktop's reserve: 2048 MiB and 2 threads on a dedicated machine, written into its `jobs.sizing` by the hub
+        assert_eq!(
+            p(&[
+                "profile",
+                "desktop",
+                "dedicated",
+                "--reserve-mib",
+                "2048",
+                "--reserve-threads",
+                "2"
+            ]),
+            Ok(RunnerCommand::Call {
+                method: "runners/set",
+                params: json!({"name": "desktop", "profile": "dedicated", "reserve_mib": 2048, "reserve_threads": 2}),
+            })
+        );
+        assert!(
+            p(&[
+                "profile",
+                "desktop",
+                "dedicated",
+                "--reserve-threads",
+                "two"
+            ])
+            .is_err()
+        );
         assert!(p(&["profile", "mac", "big"]).is_err());
         // the timing island, as the user names it (the runner checks it against its caches)
         assert_eq!(

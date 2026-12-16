@@ -5,7 +5,7 @@ use super::phase::{Class, End, Failure, Held, How, Phase, Site, Stop, Why};
 use super::render;
 use super::store::Store;
 use super::testkit::*;
-use super::transition::{Effect, Event, transition};
+use super::transition::{Ctx, Effect, Event, transition};
 use forseti::{Verdict, WaitReason};
 
 fn phase(s: &Store, id: &str) -> Phase {
@@ -780,9 +780,74 @@ fn a_stalled_builds_attempt_runs_once_more_and_the_second_stall_ends_it() {
     .unwrap();
 }
 
+// [D] pure (a file; `jobs.sizing.stall-max` and `infra-setup-max`): the context's counts are the bounds. With `stall-max`
+// 2 a build runs again after two stalls and its third ends it; with 0 its first stall ends it. With `infra-setup-max` 0
+// the first `infra: setup` end is the job's end.
+#[test]
+fn the_retry_counts_of_the_context_are_the_bounds() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        let (more, none) = (
+            |n| Ctx {
+                stall_max: 2,
+                ..ctx(n)
+            },
+            |n| Ctx {
+                stall_max: 0,
+                infra_setup_max: 0,
+                ..ctx(n)
+            },
+        );
+        s.submit(build("xb", "kkk"), &ctx(100)).unwrap();
+        s.submit(build("xe", "kke"), &ctx(100)).unwrap();
+        s.submit(job("xf", &[]), &ctx(100)).unwrap();
+        let stalled =
+            || Event::verdict(Verdict::Infra(forseti::classify::infra::STUCK_STALL.into()));
+        running_on(&mut s, "xb", "r1", 101);
+        let mut at = 110;
+        for n in 1..=2u32 {
+            s.apply("xb", stalled(), &more(at)).unwrap();
+            assert!(phase(&s, "xb").queued(), "stall {n} runs again");
+            assert_eq!(s.get("xb").unwrap().stalls, n);
+            at += 10;
+            s.apply(
+                "xb",
+                super::testkit::placed(Site::Runner("r1".into()), n + 1, at),
+                &more(at),
+            )
+            .unwrap();
+            s.apply("xb", Event::Accepted, &more(at + 1)).unwrap();
+            at += 10;
+        }
+        s.apply("xb", stalled(), &more(at)).unwrap();
+        assert!(
+            matches!(phase(&s, "xb"), Phase::Ended(_)),
+            "the third stall ends it: {:?}",
+            phase(&s, "xb")
+        );
+        running_on(&mut s, "xe", "r1", 300);
+        s.apply("xe", stalled(), &none(310)).unwrap();
+        assert!(
+            matches!(phase(&s, "xe"), Phase::Ended(_)),
+            "no stall runs again: {:?}",
+            phase(&s, "xe")
+        );
+        running_on(&mut s, "xf", "r1", 320);
+        let setup = Event::verdict(Verdict::Infra(forseti::classify::infra::SETUP.into()));
+        s.apply("xf", setup, &none(330)).unwrap();
+        assert!(
+            matches!(phase(&s, "xf"), Phase::Ended(_)),
+            "no send runs again: {:?}",
+            phase(&s, "xf")
+        );
+    })
+    .unwrap();
+}
+
 // [D] pure (a file; the proof run ipf11: a healthy runner's attempt ended `infra: setup`, "podman took longer than 60s"
 // under load, and the job and every job that needed it failed): an attempt that could not start goes back to the queue
-// with its reason and no end, so the jobs that need it keep waiting, counted in the store; after INFRA_REQUEUE_MAX such
+// with its reason and no end, so the jobs that need it keep waiting, counted in the store; after `infra_setup_max` such
 // sends the next such end fails the job `infra`, and the job that needs it is told. A restart keeps the count.
 #[test]
 fn an_attempt_that_could_not_start_runs_again_up_to_the_bound_then_fails_typed() {
@@ -794,7 +859,8 @@ fn an_attempt_that_could_not_start_runs_again_up_to_the_bound_then_fails_typed()
         let setup = || Event::verdict(Verdict::Infra(forseti::classify::infra::SETUP.into()));
         running_on(&mut s, "xa", "r1", 101);
         let mut at = 110;
-        for sent in 1..=super::INFRA_REQUEUE_MAX {
+        let max = ctx(0).infra_setup_max;
+        for sent in 1..=max {
             let fx = s.apply("xa", setup(), &ctx(at)).unwrap();
             assert!(
                 matches!(
@@ -825,7 +891,7 @@ fn an_attempt_that_could_not_start_runs_again_up_to_the_bound_then_fails_typed()
         let mut s = reload(b, t.path());
         assert_eq!(
             s.get("xa").unwrap().infra_requeues,
-            super::INFRA_REQUEUE_MAX,
+            max,
             "the count survives a restart"
         );
         // the next such end fails it, `infra: setup`, and the job that needs it is told

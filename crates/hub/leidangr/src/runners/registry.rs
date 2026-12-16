@@ -85,8 +85,6 @@ const SHORT: Duration = Duration::from_secs(120);
 const LONG: Duration = Duration::from_secs(900);
 /// How long `serve` may take to answer a `probe` (its contract tools may take 30 s each).
 const PROBE: Duration = Duration::from_secs(150);
-/// How many times in a row one file of a bundle copy is tried, each from where the last stopped.
-const BUNDLE_TRIES: u32 = 3;
 /// How often a runner whose bundle copy failed is given the hub's bundle again ([`Registry::retry_stale`]).
 const STALE_RETRY: Duration = Duration::from_secs(600);
 
@@ -167,9 +165,11 @@ pub struct Record {
     pub allow_own_account: bool,
     #[serde(default)]
     pub allow_admin: bool,
-    /// A workstation's reserve for its user, MiB, when the user set one (`--reserve-mib`); `serve` gets it at every
-    /// start.
-    #[serde(default)]
+    /// What an older hub kept here of the reserve for the user, MiB (`--reserve-mib`). The reserve is the machine's
+    /// `jobs.sizing` keys now (`reserve-mib`, `reserve-threads`): the first start of the registry copies this value
+    /// into the setting, when the setting has none, and takes it out of the record ([`Registry::connect_all`]). A new
+    /// record never holds one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_mib: Option<u64>,
     /// The IO gate's limit, percent, when the user set one (`--io-pct`); `serve` gets it at every start.
     #[serde(default)]
@@ -194,7 +194,10 @@ pub struct Record {
 #[cfg(test)]
 mod budgeted;
 mod redial;
+mod reserve;
 mod store;
+pub use reserve::{Edit, Reserve, ReserveEdit, ReserveWriter, apply_reserve};
+use reserve::{check_reserve, no_room};
 pub use store::{MemStore, Store, UrdrStore};
 
 /// What the registry needs from the hub.
@@ -230,6 +233,9 @@ pub struct Registry {
     /// Where each runner's bundle copy stands while one runs (by name): written only by [`Registry::copy_bundle`],
     /// through [`CopyEnds`], which removes the entry however the copy ends (done, failed, or the call dropped).
     copying: Mutex<BTreeMap<String, Copying>>,
+    /// Where a change of a machine's reserve goes: its `jobs.sizing` keys, the reserve's one owner. None: the registry
+    /// refuses a change of it (a hub without settings).
+    reserve_writer: Option<ReserveWriter>,
 }
 
 /// Where a bundle copy stands: the file it is copying (1-based) of all of them, and the bytes of the files already in.
@@ -374,8 +380,9 @@ fn profile_word(p: Profile) -> &'static str {
     }
 }
 
-/// `serve`'s flags for what the user allowed of RECORD's account, a workstation's set reserve, and the timing island.
-fn serve_flags(r: &Record) -> Vec<String> {
+/// `serve`'s flags for what the user allowed of RECORD's account, the reserve for the user as the machine's `jobs.sizing`
+/// keys S say now, and the timing island.
+fn serve_flags(r: &Record, s: &forseti::SizingSettings) -> Vec<String> {
     let mut f: Vec<String> = [
         (r.allow_own_account, "--allow-own-account"),
         (r.allow_admin, "--allow-admin"),
@@ -384,8 +391,11 @@ fn serve_flags(r: &Record) -> Vec<String> {
     .filter(|(on, _)| *on)
     .map(|(_, flag)| flag.to_string())
     .collect();
-    if let Some(n) = r.reserve_mib {
+    if let Some(n) = s.reserve_mib {
         f.extend(["--reserve-mib".to_string(), n.to_string()]);
+    }
+    if let Some(n) = s.reserve_threads {
+        f.extend(["--reserve-threads".to_string(), n.to_string()]);
     }
     if let Some(n) = r.io_pct {
         f.extend(["--io-pct".to_string(), n.to_string()]);
@@ -451,76 +461,6 @@ fn set_feature(
     Ok(())
 }
 
-/// The scheduler's limits for PROFILE with RESERVE_MIB (refused as [`forseti::Limits::with_reserve`] refuses).
-fn limits(profile: Profile, reserve_mib: Option<u64>) -> villa::Result<forseti::Limits> {
-    let p = match profile {
-        Profile::Dedicated => forseti::Profile::Dedicated,
-        Profile::Workstation => forseti::Profile::Workstation,
-    };
-    forseti::Limits::for_profile(p, 0, 1)
-        .with_reserve(p, reserve_mib)
-        .map_err(|e| villa::Error::invalid(e.to_string()))
-}
-
-/// A reserve for the user is a workstation's, of at least [`forseti::MIN_RESERVE_MIB`].
-fn check_reserve(profile: Profile, reserve_mib: Option<u64>) -> Result<(), RegError> {
-    limits(profile, reserve_mib)
-        .map(|_| ())
-        .map_err(|e| refused(e.message()))
-}
-
-/// Below this much memory for jobs, hardly a job fits: the runner list says the runner has no room.
-const ROOM_MIB: i64 = 512;
-
-/// What the runner list says of runner NAME when its floor and reserve leave no room for jobs in AVAILABLE_MIB: the
-/// numbers, and the ways out (dedicated, or a smaller reserve while the reserve is above the minimum), each with what it
-/// would leave. None while there is room, and for 0 (the runner couldn't read its memory).
-fn no_room(
-    name: &str,
-    profile: Profile,
-    reserve_mib: Option<u64>,
-    available_mib: u64,
-) -> Option<String> {
-    if available_mib == 0 {
-        return None;
-    }
-    let l = limits(profile, reserve_mib).ok()?;
-    let left =
-        |l: &forseti::Limits| available_mib as i64 - l.floor_mib as i64 - l.reserve_user_mib as i64;
-    let room = left(&l);
-    if room >= ROOM_MIB {
-        return None;
-    }
-    let mut m = format!(
-        "{name} has no room for jobs: {available_mib} MiB available, less the floor of {} MiB",
-        l.floor_mib
-    );
-    if profile == Profile::Dedicated {
-        m.push_str(&format!(
-            ", leaves {room} MiB; it takes jobs once more memory is free"
-        ));
-        return Some(m);
-    }
-    let d = limits(Profile::Dedicated, None).ok()?;
-    m.push_str(&format!(
-        " and your reserve of {} MiB, leaves {room} MiB. If nobody works at it, make it dedicated \
-         (drgnx runner profile {name} dedicated: floor {} MiB, no reserve, leaves {} MiB)",
-        l.reserve_user_mib,
-        d.floor_mib,
-        left(&d)
-    ));
-    let min = forseti::MIN_RESERVE_MIB;
-    if l.reserve_user_mib > min {
-        let small = limits(profile, Some(min)).ok()?;
-        m.push_str(&format!(
-            "; or keep a smaller reserve (drgnx runner profile {name} workstation --reserve-mib {min} leaves {} MiB)",
-            left(&small)
-        ));
-    }
-    m.push('.');
-    Some(m)
-}
-
 /// What `serve`'s `hello-ok` and `probe-result` said.
 struct Probe {
     boot_id: String,
@@ -543,6 +483,7 @@ impl Registry {
             turns: saman::ordered::Ordered::new("runners-registry"),
             stale: Mutex::default(),
             copying: Mutex::default(),
+            reserve_writer: None,
         }
     }
 
@@ -604,7 +545,13 @@ impl Registry {
     }
 
     /// The config that runs `serve` for RECORD on the runner.
-    fn serve_cfg(&self, r: &Record) -> RunnerCfg {
+    async fn serve_cfg(&self, r: &Record) -> Result<RunnerCfg, RegError> {
+        let s = self
+            .cfg
+            .queue
+            .machine_settings(&r.name)
+            .await
+            .map_err(owner)?;
         let mut c = self.record_cfg(r);
         c.linger = r.linger;
         c.remote.control = vec![
@@ -619,11 +566,11 @@ impl Registry {
             "--profile".into(),
             profile_word(r.profile).into(),
         ];
-        c.remote.control.extend(serve_flags(r));
+        c.remote.control.extend(serve_flags(r, &s));
         // the sync channels are Task 20's; until then they hold the sessions open and carry nothing
         c.remote.bulk_in = vec!["cat".into()];
         c.remote.bulk_out = vec!["cat".into()];
-        c
+        Ok(c)
     }
 
     /// SCRIPT on the runner CFG names, STDIN on its standard input, as one `sh -c` on the runner's control session.
@@ -718,7 +665,7 @@ impl Registry {
     /// `serve` of RECORD's folder asked for its `hello-ok` and its `probe`, once, over one set of sessions that end
     /// when it returns.
     async fn probe_serve(&self, r: &Record) -> Result<Probe, RegError> {
-        let cfg = self.serve_cfg(r);
+        let cfg = self.serve_cfg(r).await?;
         let channels = self.cfg.transport.open(&cfg).await?;
         let Channels {
             control,
@@ -953,6 +900,14 @@ impl Registry {
             name: cfg.name.clone(),
         };
         let mut sent = 0;
+        // how many tries one file gets in a row: `jobs.sizing.bundle-tries` of this machine as the settings say now
+        let max_tries = self
+            .cfg
+            .queue
+            .machine_settings(&cfg.name)
+            .await
+            .map_err(owner)?
+            .bundle_tries;
         for (i, &(file, size)) in present.iter().enumerate() {
             saman::lock(&self.copying).insert(
                 cfg.name.clone(),
@@ -980,7 +935,7 @@ impl Registry {
                 match self.send_file(cfg, &d, &made, sum, file, &bytes).await {
                     Ok(()) => break,
                     Err(e @ RegError::Refused(_)) => return Err(e),
-                    Err(e) if tries >= BUNDLE_TRIES => return Err(e),
+                    Err(e) if tries >= max_tries => return Err(e),
                     Err(e) => tracing::info!(
                         "runners: {}: the copy of {file} stopped ({e}); it goes on from its part",
                         cfg.name
@@ -1296,7 +1251,13 @@ impl Registry {
         self.base_cfg(&name, &host)
             .check()
             .map_err(|e| refused(e.message()))?;
-        check_reserve(p.profile.unwrap_or(Profile::Dedicated), p.reserve_mib)?;
+        check_reserve(
+            p.profile.unwrap_or(Profile::Dedicated),
+            Reserve {
+                mib: p.reserve_mib,
+                threads: p.reserve_threads,
+            },
+        )?;
         let known = self.cfg.store.list().await.map_err(failed)?;
         if known.iter().any(|r| r.name == name) {
             return Err(refused(format!("{name} is a runner already")));
@@ -1352,7 +1313,15 @@ impl Registry {
         }
         rec.trust = p.trust;
         rec.profile = p.profile.unwrap_or(Profile::Dedicated);
-        rec.reserve_mib = p.reserve_mib;
+        // the reserve is the machine's setting: the flags write it, before the first start reads it
+        self.write_reserve(
+            &rec.name,
+            ReserveEdit {
+                mib: p.reserve_mib.map_or(Edit::Keep, Edit::Set),
+                threads: p.reserve_threads.map_or(Edit::Keep, Edit::Set),
+            },
+        )
+        .await?;
         rec.io_pct = p.io_pct;
         rec.accept = p.accept.unwrap_or(Accept::All);
         let cfg = self.record_cfg(rec);
@@ -1457,7 +1426,7 @@ impl Registry {
             }
         };
         let rec = &rec;
-        let cfg = self.serve_cfg(rec);
+        let cfg = self.serve_cfg(rec).await?;
         self.cfg
             .queue
             .dial(&*self.cfg.transport, &cfg, self.remote(rec, &cfg))
@@ -1513,6 +1482,7 @@ impl Registry {
                 return;
             }
         };
+        let recs = self.move_reserves(recs).await;
         for rec in recs {
             // one change at a time, as every other link is: a `check` or `upgrade` that comes meanwhile waits for this
             // one (bounded by the copy's own limit, [`LONG`], and the dial's bound), never refused for the sessions it holds
@@ -1598,6 +1568,7 @@ impl Registry {
         let jobs = self.cfg.queue.runner_jobs(&r.name).await.map_err(owner)?;
         let available = self.cfg.queue.available_mib(&r.name).await.map_err(owner)?;
         let load = self.cfg.queue.load(&r.name).await.map_err(owner)?;
+        let reserve = self.reserve_of(&r.name).await?;
         Ok(wire::Runner {
             name: r.name.clone(),
             host: r.host.clone(),
@@ -1621,11 +1592,12 @@ impl Registry {
             last_strike,
             jobs,
             checked,
-            reserve_mib: r.reserve_mib,
+            reserve_mib: reserve.mib,
+            reserve_threads: reserve.threads,
             no_room: (jobs == 0)
                 .then(|| {
                     let available = available.or(r.mem_available_mib)?;
-                    no_room(&r.name, r.profile, r.reserve_mib, available)
+                    no_room(&r.name, r.profile, reserve, available)
                 })
                 .flatten(),
             stale_bundle: self.stale_bundle(&r.name),
@@ -1734,13 +1706,36 @@ impl Registry {
     async fn changed(&self, p: wire::SetParams) -> Result<wire::Runner, RegError> {
         let mut rec = self.record(p.name.as_str()).await?;
         let profile = p.profile.unwrap_or(rec.profile);
-        // a new profile without a reserve takes the profile's own
-        let reserve = match (p.reserve_mib, profile == rec.profile) {
-            (Some(n), _) => Some(n),
-            (None, true) => rec.reserve_mib,
-            (None, false) => None,
+        // the reserve is the machine's setting: a flag writes it; a new profile without one takes the profile's own (both
+        // keys are taken out)
+        let before = self.reserve_of(&rec.name).await?;
+        let same = profile == rec.profile;
+        let edit = ReserveEdit {
+            mib: match (p.reserve_mib, same) {
+                (Some(n), _) => Edit::Set(n),
+                (None, true) => Edit::Keep,
+                (None, false) => Edit::Clear,
+            },
+            threads: match (p.reserve_threads, same) {
+                (Some(n), _) => Edit::Set(n),
+                (None, true) => Edit::Keep,
+                (None, false) => Edit::Clear,
+            },
+        };
+        let reserve = Reserve {
+            mib: match edit.mib {
+                Edit::Keep => before.mib,
+                Edit::Set(n) => Some(n),
+                Edit::Clear => None,
+            },
+            threads: match edit.threads {
+                Edit::Keep => before.threads,
+                Edit::Set(n) => Some(n),
+                Edit::Clear => None,
+            },
         };
         check_reserve(profile, reserve)?;
+        self.write_reserve(&rec.name, edit).await?;
         // the island stays until it is set again; empty removes it (`serve` checks it at its start)
         let island = match &p.island {
             Some(cpus) if cpus.is_empty() => None,
@@ -1749,12 +1744,11 @@ impl Registry {
         };
         let io_pct = io_pct_after(rec.io_pct, p.io_pct);
         let new_profile = profile != rec.profile
-            || reserve != rec.reserve_mib
+            || reserve != before
             || island != rec.island
             || io_pct != rec.io_pct;
         rec.trust = p.trust.unwrap_or(rec.trust);
         rec.profile = profile;
-        rec.reserve_mib = reserve;
         rec.io_pct = io_pct;
         rec.island = island;
         rec.accept = p.accept.unwrap_or(rec.accept);
@@ -2016,14 +2010,18 @@ mod tests {
             "disk_free_gb": 1, "podman": "", "linger": true, "landlock_abi": 0
         }))
         .unwrap();
-        assert!(serve_flags(&r).is_empty());
+        let mut s = forseti::SizingSettings::default();
+        assert!(serve_flags(&r, &s).is_empty());
         r.allow_admin = true;
-        assert_eq!(serve_flags(&r), ["--allow-admin"]);
+        assert_eq!(serve_flags(&r, &s), ["--allow-admin"]);
         r.allow_own_account = true;
-        assert_eq!(serve_flags(&r), ["--allow-own-account", "--allow-admin"]);
-        r.reserve_mib = Some(2048);
         assert_eq!(
-            serve_flags(&r),
+            serve_flags(&r, &s),
+            ["--allow-own-account", "--allow-admin"]
+        );
+        s.reserve_mib = Some(2048);
+        assert_eq!(
+            serve_flags(&r, &s),
             [
                 "--allow-own-account",
                 "--allow-admin",
@@ -2031,34 +2029,46 @@ mod tests {
                 "2048"
             ]
         );
+        // the reserve's threads reach `serve` with its memory: both are the machine's setting
+        s.reserve_threads = Some(2);
+        assert_eq!(
+            serve_flags(&r, &s)[2..],
+            [
+                "--reserve-mib".to_string(),
+                "2048".to_string(),
+                "--reserve-threads".to_string(),
+                "2".to_string()
+            ]
+        );
+        s.reserve_threads = None;
         // the IO limit reaches `serve` too (Task 23: the desktop's 35)
         r.io_pct = Some(35);
         assert_eq!(
-            serve_flags(&r)[4..],
+            serve_flags(&r, &s)[4..],
             ["--io-pct".to_string(), "35".to_string()]
         );
         r.io_pct = None;
         // the timing island reaches `serve` at every start
         r.island = Some("0-5,12-17".into());
         assert_eq!(
-            serve_flags(&r)[4..],
+            serve_flags(&r, &s)[4..],
             ["--island".to_string(), "0-5,12-17".to_string()]
         );
         // the opt-ins reach `serve` too, one flag per project and feature
         r.enabled = [(Feature::Render, ProjectId::from("drgnx"))].into();
         assert_eq!(
-            serve_flags(&r)[6..],
+            serve_flags(&r, &s)[6..],
             ["--feature".to_string(), "drgnx:render".to_string()]
         );
         // a `mine` Linux runner's kvm is a fact for every project; a Mac or another trust sends none
-        assert!(!serve_flags(&r).contains(&"*:kvm".to_string()));
+        assert!(!serve_flags(&r, &s).contains(&"*:kvm".to_string()));
         r.os = "fedora 45".into();
-        assert!(serve_flags(&r).contains(&"*:kvm".to_string()));
+        assert!(serve_flags(&r, &s).contains(&"*:kvm".to_string()));
         // so is build-net, whose consent the hub checks (placement spec decision 2)
-        assert!(serve_flags(&r).contains(&"*:build-net".to_string()));
+        assert!(serve_flags(&r, &s).contains(&"*:build-net".to_string()));
         r.trust = Trust::MyCloud;
-        assert!(!serve_flags(&r).contains(&"*:kvm".to_string()));
-        assert!(!serve_flags(&r).contains(&"*:build-net".to_string()));
+        assert!(!serve_flags(&r, &s).contains(&"*:kvm".to_string()));
+        assert!(!serve_flags(&r, &s).contains(&"*:build-net".to_string()));
     }
 
     // [D] pure (Task 23): `runners/set` with an IO limit changes it; without one the kept limit stays
@@ -2117,54 +2127,6 @@ mod tests {
         let mut e: BTreeSet<_> = [(Feature::Ptrace, ProjectId::from("drgnx"))].into();
         set_feature(&mut e, Trust::Shared, "drgnx", "ptrace", false).unwrap();
         assert!(e.is_empty());
-    }
-
-    // [D] pure: a reserve is a workstation's, of at least 1024 MiB; anything else is refused at add and set
-    #[test]
-    fn a_reserve_below_1024_or_off_a_workstation_is_refused() {
-        assert!(check_reserve(Profile::Workstation, Some(1024)).is_ok());
-        assert!(check_reserve(Profile::Workstation, None).is_ok());
-        assert!(check_reserve(Profile::Dedicated, None).is_ok());
-        for (p, n) in [
-            (Profile::Workstation, 1023),
-            (Profile::Workstation, 0),
-            (Profile::Dedicated, 2048),
-        ] {
-            assert!(
-                matches!(check_reserve(p, Some(n)), Err(RegError::Refused(_))),
-                "{p:?} {n}"
-            );
-        }
-    }
-
-    // [D] pure: a runner whose floor and reserve leave no memory for jobs says so with the numbers and both ways out
-    // (dedicated, or a smaller reserve and what it would leave); one with room says nothing; a dedicated runner under
-    // its floor says only that
-    #[test]
-    fn no_room_for_jobs_is_said_with_the_numbers_and_the_ways_out() {
-        // the CI Mac of round 17: 5376 MiB available, a workstation's 4096 + 1536
-        let m = no_room("mac", Profile::Workstation, None, 5376).unwrap();
-        for want in [
-            "5376 MiB",
-            "4096 MiB",
-            "1536 MiB",
-            "-256 MiB",
-            "drgnx runner profile mac dedicated",
-            "drgnx runner profile mac workstation --reserve-mib 1024",
-            "--reserve-mib",
-            "2816 MiB",
-        ] {
-            assert!(m.contains(want), "{want}: {m}");
-        }
-        assert_eq!(no_room("mac", Profile::Workstation, None, 16000), None);
-        assert_eq!(no_room("mac", Profile::Workstation, Some(1024), 5376), None);
-        // 0 is a runner that couldn't read its memory: nothing is said from a read error
-        assert_eq!(no_room("mac", Profile::Workstation, None, 0), None);
-        let d = no_room("box", Profile::Dedicated, None, 1500).unwrap();
-        assert!(
-            d.contains("2048 MiB") && !d.contains("--reserve-mib"),
-            "{d}"
-        );
     }
 
     // [D] pure
@@ -2689,6 +2651,38 @@ mod tests {
                 );
                 until_ready(&r.q).await;
                 assert_eq!(r.reg.list().await.unwrap().remove(0).stale_bundle, None);
+            })
+        })
+        .unwrap();
+    }
+
+    // [D] the tries a file of a bundle copy gets in a row are the setting `jobs.sizing.bundle-tries` (three by default):
+    // a copy that fails opens one more set of sessions for each try, so 4 tries open three more than 1
+    #[test]
+    fn a_changed_bundle_tries_changes_how_often_a_file_is_tried() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig_with(
+                    b,
+                    Some(b"the new sleipnir"),
+                    Some("No space left on device"),
+                )
+                .await;
+                let rec = with_choices(&r).await;
+                let table = Arc::new(Mutex::new(serde_json::json!({"bundle-tries": 1})));
+                let read = table.clone();
+                r.reg
+                    .cfg
+                    .queue
+                    .read_sizing(Arc::new(move || saman::lock(&read).clone()));
+                let before = saman::lock(&r.opened).len();
+                r.reg.connect(&rec).await.unwrap();
+                let one = saman::lock(&r.opened).len() - before;
+                *saman::lock(&table) = serde_json::json!({"bundle-tries": 4});
+                let before = saman::lock(&r.opened).len();
+                r.reg.connect(&rec).await.unwrap();
+                let four = saman::lock(&r.opened).len() - before;
+                assert_eq!(four, one + 3, "three more tries of the same file");
             })
         })
         .unwrap();

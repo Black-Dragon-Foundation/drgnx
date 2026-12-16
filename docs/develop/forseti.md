@@ -51,7 +51,12 @@ jobs, features, and `others`, the other schedulers' reservations.
 | | `Limits::for_profile(Dedicated, …)` | `Limits::for_profile(Workstation, …)` |
 |---|---|---|
 | floor | 2 GiB | 1.5 GiB |
-| the user's reserve | none | 4 GiB (`with_reserve`: the user's own, at least `MIN_RESERVE_MIB` = 1 GiB) and 4 threads (out of `cores_usable`) |
+| the user's reserve | none (0 MiB, 0 threads) | 4 GiB and 4 threads (out of `cores_usable`) |
+
+`Limits::with_reserve(mib, threads)` replaces the reserve for any profile (the machine's `jobs.sizing` keys `reserve-mib`
+and `reserve-threads`; none keeps the profile's value). A memory reserve above 0 is at least `MIN_RESERVE_MIB` = 1 GiB;
+0 keeps the floor alone. The memory is taken from `admit::budget`; the threads come out of `cores_usable`, which admission
+and the jobserver pool count (at least one core stays).
 | PSI limits (`avg10`) | memory `some` 10 %, CPU 40 %, IO `full` 10 % | memory 2 %, the user's apps 2 %, CPU 20 %, IO 5 % |
 | CPU overcommit | up to 1.5 × while the jobs are mostly idle | none |
 | on battery | runs | no jobs |

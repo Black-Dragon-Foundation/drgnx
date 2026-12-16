@@ -205,6 +205,40 @@ and its last step (`ladder: pressure by psi-full; last step: evicted a job 10 s 
 A project's own `.drgnx/settings.toml` may set `jobs.sizing` too, but only to make the rules safer; a lower `cap-margin`,
 for one, is ignored and the hub's log names it.
 
+**Retry counts.** Each count of "how many times again" is one key of this table (drgnx settings are TOML files, not
+YAML). Each is read by the one part that owns the retry, at the moment it decides, so a change applies to the next
+decision with no restart. A machine's own key (`[jobs.sizing.machine.NAME]`) wins over the user's, and a project's table
+may only lower a count (fewer retries are safer); a higher one is ignored and the log names it.
+
+| Key | Default | What it bounds |
+|---|---|---|
+| `oom-rerun-max` | 3 | the `oom` re-runs of one job (`oom-rerun = "smart"`) |
+| `evict-max` | 2 | the evictions of one job by its runners' memory ladders before it ends `evicted` |
+| `infra-setup-max` | 2 | how many times a job whose attempt could not start (`infra: setup`, for example a slow podman) goes back to the queue before the next such end fails it; no strike for the runner until then |
+| `stall-max` | 1 | how many times an artifact's build runs again after the progress guard stopped it as a stall |
+| `strikes-to-bench` | 2 | the runner's strikes, in a row or within one hour, that bench it |
+| `unknown-checks` | 3 | the health checks in a row that cannot tell, before the runner is held with that reason (never a strike) |
+| `bundle-tries` | 3 | the tries in a row a file of the runner bundle gets, each from where the last stopped |
+
+`runner.conf` on a runner holds the one retry that only the runner can decide, because it has no hub in reach: under
+`[retry]`, `end_tries = 5` is how many times the end of an attempt may fail before the runner gives the attempt up.
+The reconnect waits, the retry pause of a health check and the grace of an attempt are timers, not counts, and stay as
+they are.
+
+**The reserve for the user.** A machine keeps memory and threads free for the person at it. The keys are the machine's
+own (`[jobs.sizing.machine.NAME]`; a project never sets them): `reserve-mib` (at least 1024, or 0 for none) and
+`reserve-threads`. Without them the profile's own holds: a workstation keeps 4096 MiB and 4 threads, a dedicated runner
+keeps none (its floor alone). Any profile may be given a reserve; the memory comes out of the budget and the threads out
+of the cores that admission and the jobserver pool count (at least one stays). `drgnx runner profile NAME … --reserve-mib
+N --reserve-threads N` writes these two keys, so the flag and the setting are one value. For a desktop that keeps 2048
+MiB and 2 threads:
+
+```toml
+[jobs.sizing.machine.desktop]
+reserve-mib = 2048
+reserve-threads = 2
+```
+
 The signals are `mem-available`, `mem-fall`, `psi-full`, `psi-some` and `app-psi`. A trigger that may evict (`up-to`
 pressure or danger) needs `for` above 0. A key the hub does not know, or a value it cannot read, is named in the
 hub's log and the defaults hold.

@@ -10,6 +10,8 @@ impl Queue {
         // this machine's own runner with its jobs off takes no job and refuses every canary: no check, and the one that
         // is due waits for the switch (`Queue::switches_in` makes it due again)
         let jobs_off = name == LOCAL && !self.local.jobs_on();
+        // the runner's own limits as the settings say now (`unknown-checks`, `strikes-to-bench`)
+        let limits = st.settings_of(name, None);
         let Some(r) = st.runners.get_mut(name) else {
             return;
         };
@@ -149,7 +151,7 @@ impl Queue {
                 }
             }
             // no answer is no fact: no strike, no new health, never a bench. A runner that stays so for
-            // `UNKNOWN_LIMIT` checks in a row is held with that reason until a check answers.
+            // `jobs.sizing.unknown-checks` checks in a row is held with that reason until a check answers.
             Judged::Unknown(why) => {
                 tracing::info!("runners: {name}: its health check could not tell: {why}");
                 if !proven {
@@ -159,9 +161,9 @@ impl Queue {
                         };
                     }
                 } else {
-                    r.strikes.unknown(now, &why);
+                    r.strikes.unknown(now, &why, limits.unknown_checks);
                     if matches!(r.state, RunnerState::Ready | RunnerState::Unanswered { .. })
-                        && let Some((since, last)) = r.strikes.unanswered()
+                        && let Some((since, last)) = r.strikes.unanswered(limits.unknown_checks)
                     {
                         r.state = RunnerState::Unanswered {
                             since,
@@ -185,7 +187,7 @@ impl Queue {
                     r.state = RunnerState::Ready;
                 }
                 let reason = format!("{}: {why}", health::CHECK);
-                if r.strikes.strike(now, &reason) {
+                if r.strikes.strike(now, &reason, limits.strikes_to_bench) {
                     Self::bench(r, name, reason);
                 }
             }
@@ -283,6 +285,7 @@ impl Queue {
 
     /// The strike a verdict of RUNNER's is, if any: counted, and the runner benched at its second.
     pub(super) fn strike_of(st: &mut Core, runner: &str, v: &forseti::Verdict, now: u64) {
+        let to_bench = st.settings_of(runner, None).strikes_to_bench;
         let Some(r) = st.runners.get_mut(runner) else {
             return;
         };
@@ -297,7 +300,7 @@ impl Queue {
         let Some(r) = st.runners.get_mut(runner) else {
             return;
         };
-        if r.strikes.record(now, v, &ctx) {
+        if r.strikes.record(now, v, &ctx, to_bench) {
             Self::bench(r, runner, v.to_string());
         }
     }
@@ -581,6 +584,7 @@ impl Queue {
         Self::busy_may_end(st, runner);
         Self::mem_may_end(st, runner);
         Self::never_may_end(st, runner);
+        let to_bench = st.settings_of(runner, None).strikes_to_bench;
         // a copy from it ends; one to it waits for its next link
         self.relays_lost(b, st, runner, now);
         // a health check the loss cut short is no verdict on the runner: its canary's attempt is no job that ran
@@ -610,7 +614,7 @@ impl Queue {
                     link_stayed_up: false,
                 };
                 let lost = forseti::Verdict::Infra(forseti::classify::infra::RUNNER_LOST.into());
-                if r.strikes.record(now, &lost, &ctx) {
+                if r.strikes.record(now, &lost, &ctx, to_bench) {
                     tracing::warn!("runners: {runner} is benched: its link was lost twice today");
                 }
             }
@@ -664,6 +668,7 @@ impl Queue {
                 ..
             } => {
                 let health = st.store.health(runner);
+                let unknown_checks = st.settings_of(runner, None).unknown_checks;
                 Self::probe_may_end(st, runner);
                 Self::busy_may_end(st, runner);
                 Self::mem_may_end(st, runner);
@@ -672,7 +677,7 @@ impl Queue {
                     // a benched runner stays out of rotation until a check passes or the user unbenches it; an
                     // unproven one until its check passes. A new link is an event of the runner's health: its check is
                     // due at once, on every link
-                    r.state = linked_state(&r.strikes, &health);
+                    r.state = linked_state(&r.strikes, &health, unknown_checks);
                     r.next_check = 1;
                     // another runner protocol: no job, no health check (its frames are not ours to read), until
                     // `runner upgrade` gives it a bundle of ours and the next link says hello again
@@ -2361,7 +2366,11 @@ impl Queue {
                         // an attempt that could not start and runs again is no strike: its runner's check is due, which
                         // proves the runner is healthy or benches it (a check that fails is a strike); the end after the
                         // job's last send is the runner's strike
-                        if st.job(&job).is_some_and(|j| jb::infra_retry(&j, &verdict)) {
+                        let max = st.ctx_for(now, &job).infra_setup_max;
+                        if st
+                            .job(&job)
+                            .is_some_and(|j| jb::infra_retry(&j, &verdict, max))
+                        {
                             Self::check_due(st, r, now);
                         } else {
                             Self::strike_of(st, r, &verdict, now);

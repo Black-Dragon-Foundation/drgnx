@@ -57,6 +57,8 @@ pub struct Calls {
     pub quota_gb: Option<u64>,
     /// A `quota_gb` line of its `runner.conf` that is no number (its value).
     pub quota_unreadable: Option<String>,
+    /// Its `runner.conf`'s `[retry] end_tries` (none: the runner's default).
+    pub end_tries: Option<u32>,
     /// Whether the fake says it has no IO pressure stall information.
     pub no_psi: bool,
     /// The memory pressure (`some`, avg10, percent) the fake machine reads: a test changes it while `serve` runs.
@@ -224,6 +226,12 @@ impl Fake {
 }
 
 impl Platform for Fake {
+    fn end_tries(&self) -> u32 {
+        saman::lock(&self.calls)
+            .end_tries
+            .unwrap_or(crate::serve::wait::END_TRIES)
+    }
+
     fn machine(
         &self,
         _b: &saman::Blocking,

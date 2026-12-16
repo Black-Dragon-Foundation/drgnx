@@ -46,6 +46,8 @@ pub struct LinuxPlatform {
     quota_unreadable: Option<String>,
     /// The most instances one slot family may have (`[slots] max_slots`).
     max_slots: u32,
+    /// How many times an attempt's end may fail before it is given up (`[retry] end_tries`).
+    end_tries: u32,
     /// The kind of storage (`[disk] ephemeral`, `hosted`).
     storage: super::Storage,
     /// What the disk can move, MiB/s (`[io] device_mbps`).
@@ -96,6 +98,7 @@ impl LinuxPlatform {
                 _ => None,
             },
             max_slots: super::max_slots(&conf),
+            end_tries: super::end_tries(&conf),
             storage: super::storage(&conf),
             io_device_mbps: super::io_device_mbps(&conf),
             exe: exe.to_path_buf(),
@@ -120,6 +123,7 @@ impl LinuxPlatform {
             disk_quota_gb: None,
             quota_unreadable: None,
             max_slots: crate::sync::slot::DEFAULT_MAX_SLOTS,
+            end_tries: crate::serve::wait::END_TRIES,
             storage: super::Storage::default(),
             io_device_mbps: None,
             features: vec![],
@@ -997,6 +1001,10 @@ impl Platform for LinuxPlatform {
 
     fn max_slots(&self) -> u32 {
         self.max_slots
+    }
+
+    fn end_tries(&self) -> u32 {
+        self.end_tries
     }
 
     fn io_device_mbps(&self) -> Option<f64> {

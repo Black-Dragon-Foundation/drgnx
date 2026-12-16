@@ -112,3 +112,37 @@ fn three_unanswered_checks_hold_the_runner_with_the_true_reason_and_an_answer_cl
     })
     .unwrap();
 }
+
+// [D] pure: the checks in a row that hold a runner for no answer are the setting `unknown-checks` (three by default):
+// with 2 the second holds it, with 4 the third does not and the fourth does
+#[test]
+fn a_changed_unknown_checks_changes_how_many_unanswered_checks_hold_a_runner() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for (table, held_at) in [
+                (json!({"unknown-checks": 2}), 2),
+                (json!({"unknown-checks": 4}), 4),
+                (
+                    json!({"unknown-checks": 4, "machine": {"r1": {"unknown-checks": 1}}}),
+                    1,
+                ),
+            ] {
+                let (_dir, q) = proven_runner(b);
+                q.read_sizing(Arc::new(move || table.clone()));
+                let mut held = 0;
+                for n in 1..=5u64 {
+                    late_check(&q, 300 * n + 100);
+                    if matches!(
+                        state_of(&q),
+                        runstav::methods::runners::RunnerStatus::Unanswered { .. }
+                    ) {
+                        held = n;
+                        break;
+                    }
+                }
+                assert_eq!(held, held_at);
+            }
+        })
+    })
+    .unwrap();
+}

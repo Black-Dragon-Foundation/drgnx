@@ -68,9 +68,15 @@ pub struct AddParams {
     /// sudo with its password, and on a Mac through admin authorisation prompts; the sandbox still applies to every job.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_admin: bool,
-    /// A workstation's reserve for its user, MiB (`--reserve-mib`, at least 1024; default the profile's 4096).
+    /// The reserve for the user, MiB (`--reserve-mib`, at least 1024, or 0; default the profile's: a workstation's 4096,
+    /// a dedicated machine's none, any profile may be given one). The hub writes it into the machine's `jobs.sizing` key
+    /// `reserve-mib`, the one place the value lives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_mib: Option<u64>,
+    /// The reserve for the user, threads (`--reserve-threads`; default the profile's: a workstation's 4, a dedicated
+    /// machine's none). Written into the machine's `jobs.sizing` key `reserve-threads`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_threads: Option<u32>,
     /// The IO gate's limit, percent (`--io-pct`, 1 to 100): no job starts while the runner's IO `full avg10` is above it
     /// (default the profile's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,10 +117,14 @@ pub struct SetParams {
     pub profile: Option<Profile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accept: Option<Accept>,
-    /// A workstation's reserve for its user, MiB (at least 1024). A new profile without it takes the profile's; a
-    /// profile or reserve change reconnects the runner, so it applies at once.
+    /// The reserve for the user, MiB (at least 1024, or 0): written into the machine's `jobs.sizing` key `reserve-mib`. A
+    /// new profile without a reserve takes the profile's (both keys are taken out); a profile or reserve change
+    /// reconnects the runner, so it applies at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_mib: Option<u64>,
+    /// The reserve for the user, threads: written into the machine's `jobs.sizing` key `reserve-threads`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_threads: Option<u32>,
     /// The timing island (`--island`): a CPU list of whole L3 groups (`0-5,12-17`) timing jobs run on; empty removes
     /// it. A change reconnects the runner, whose `serve` checks it against the machine's caches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -356,9 +366,12 @@ pub struct Runner {
     /// When it was last checked (seconds since the epoch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<f64>,
-    /// A workstation's reserve for its user, MiB, when the user set one.
+    /// The reserve for the user, MiB, when the machine's `jobs.sizing` key `reserve-mib` sets one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_mib: Option<u64>,
+    /// The reserve for the user, threads, when the machine's `jobs.sizing` key `reserve-threads` sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_threads: Option<u32>,
     /// Why the runner gets no job: its floor and reserve leave no room in the memory it has, with the numbers and the
     /// ways out.
     #[serde(default, skip_serializing_if = "Option::is_none")]

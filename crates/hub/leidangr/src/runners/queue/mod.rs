@@ -732,9 +732,9 @@ struct UpgradeDrain {
 }
 
 /// A linked runner's state from its STRIKES and its HEALTH: benched while a bench holds, unproven until a check
-/// passes on its bundle, unanswered while its checks (of a proven bundle) get no answer, else ready.
-fn linked_state(strikes: &Strikes, health: &Health) -> RunnerState {
-    match (strikes.benched(), strikes.unanswered(), health) {
+/// passes on its bundle, unanswered while UNKNOWN_CHECKS (`jobs.sizing.unknown-checks`) in a row get no answer, else ready.
+fn linked_state(strikes: &Strikes, health: &Health, n: u32) -> RunnerState {
+    match (strikes.benched(), strikes.unanswered(n), health) {
         (Some(why), _, _) => RunnerState::Benched(why.to_string()),
         (None, Some((since, why)), Health::Healthy { .. }) => RunnerState::Unanswered {
             since,
@@ -2354,11 +2354,12 @@ impl Queue {
     /// The user's `runners/unbench`: NAME back in rotation, with no strikes.
     pub(super) fn unbench_in(&self, st: &mut Core, name: &str) {
         let health = st.store.health(name);
+        let unknown_checks = st.settings_of(name, None).unknown_checks;
         if let Some(r) = st.runners.get_mut(name) {
             r.strikes.clear();
             // an unproven bundle stays out until its check passes: the bench was the only thing the user lifts
             if matches!(r.state, RunnerState::Benched(_)) {
-                r.state = linked_state(&r.strikes, &health);
+                r.state = linked_state(&r.strikes, &health, unknown_checks);
             }
         }
     }

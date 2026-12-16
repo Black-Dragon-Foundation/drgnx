@@ -91,6 +91,22 @@ pub struct SizingSettings {
     /// Evictions of one job by its runners' memory ladders: the hub ends a job `evicted` at the one that reaches it (the
     /// store counts them, [`Basis::evictions`](crate::grant::Basis)).
     pub evict_max: u32,
+    /// How many times a job whose attempt ended `infra: setup` goes back to the queue before the next such end fails it
+    /// (`infra-setup-max`).
+    pub infra_setup_max: u32,
+    /// How many times an artifact's build runs again after the progress guard stopped it as a stall (`stall-max`).
+    pub stall_max: u32,
+    /// The strikes in a row (or within the bench window) that bench a runner (`strikes-to-bench`).
+    pub strikes_to_bench: u32,
+    /// The checks of a runner in a row that cannot tell, before it is benched (`unknown-checks`).
+    pub unknown_checks: u32,
+    /// How many times the hub tries to copy the runner bundle to a machine before it says so (`bundle-tries`).
+    pub bundle_tries: u32,
+    /// What the user keeps free on the machine, MiB (`reserve-mib`, a machine's own key). None: the profile's own
+    /// ([`crate::Limits::for_profile`]).
+    pub reserve_mib: Option<u64>,
+    /// What the user keeps free on the machine, threads (`reserve-threads`, a machine's own key). None: the profile's own.
+    pub reserve_threads: Option<u32>,
     pub triggers: Triggers,
 }
 
@@ -118,6 +134,13 @@ impl Default for SizingSettings {
             danger_settle_s: 2,
             free_share_pct: 25,
             evict_max: 2,
+            infra_setup_max: 2,
+            stall_max: 1,
+            strikes_to_bench: 2,
+            unknown_checks: 3,
+            bundle_tries: 3,
+            reserve_mib: None,
+            reserve_threads: None,
             triggers: Triggers::default(),
         }
     }
@@ -174,6 +197,42 @@ impl SizingSettings {
         take("light-cap", light >= self.light_cap_mib, &mut |o| {
             o.light_cap_mib = light
         });
+        // a retry count: fewer retries is safer, so a project may lower one and never raise it
+        let (setup, stall, strikes, unknown, bundle) = (
+            repo.infra_setup_max,
+            repo.stall_max,
+            repo.strikes_to_bench,
+            repo.unknown_checks,
+            repo.bundle_tries,
+        );
+        take("infra-setup-max", setup <= self.infra_setup_max, &mut |o| {
+            o.infra_setup_max = setup
+        });
+        take("stall-max", stall <= self.stall_max, &mut |o| {
+            o.stall_max = stall
+        });
+        take(
+            "strikes-to-bench",
+            strikes <= self.strikes_to_bench,
+            &mut |o| o.strikes_to_bench = strikes,
+        );
+        take("unknown-checks", unknown <= self.unknown_checks, &mut |o| {
+            o.unknown_checks = unknown
+        });
+        take("bundle-tries", bundle <= self.bundle_tries, &mut |o| {
+            o.bundle_tries = bundle
+        });
+        // the reserve is the machine's own: a project never sets it
+        take(
+            "reserve-mib",
+            repo.reserve_mib == self.reserve_mib,
+            &mut |_| {},
+        );
+        take(
+            "reserve-threads",
+            repo.reserve_threads == self.reserve_threads,
+            &mut |_| {},
+        );
         (out, refused)
     }
 }

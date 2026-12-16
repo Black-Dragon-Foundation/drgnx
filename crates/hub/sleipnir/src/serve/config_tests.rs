@@ -25,8 +25,9 @@ fn the_allowances_are_parsed() {
     .unwrap();
 }
 
-/// [D] `--reserve-mib N` sets a workstation's reserve for its user (none given: the profile's 4096); below 1024,
-/// or on a dedicated runner, `serve` refuses to start.
+/// [D] `--reserve-mib N` and `--reserve-threads N` set the reserve for the user on any profile (none given: the
+/// profile's); a memory reserve below 1024 (but not 0) `serve` refuses to start with. The reserve lowers the limits
+/// `serve` admits under by exactly that much, memory and cores.
 #[test]
 fn the_reserve_is_parsed_and_checked() {
     saman::entry(|b| {
@@ -56,10 +57,26 @@ fn the_reserve_is_parsed_and_checked() {
         for bad in [
             with("workstation", &["--reserve-mib", "1023"]),
             with("workstation", &["--reserve-mib", "lots"]),
-            with("dedicated", &["--reserve-mib", "2048"]),
+            with("dedicated", &["--reserve-mib", "1"]),
+            with("dedicated", &["--reserve-threads", "two"]),
         ] {
             assert!(parse(bad.clone()).is_err(), "{bad:?}");
         }
+        // a dedicated machine keeps one when it is told to; the limits are lowered by exactly that
+        let c = parse(with(
+            "dedicated",
+            &["--reserve-mib", "2048", "--reserve-threads", "2"],
+        ))
+        .unwrap();
+        assert_eq!((c.reserve_mib, c.reserve_threads), (Some(2048), Some(2)));
+        let base = forseti::Limits::for_profile(forseti::Profile::Dedicated, 0, 24);
+        let l = c.limits(base).unwrap();
+        assert_eq!((l.reserve_user_mib, l.reserve_user_threads), (2048, 2));
+        assert_eq!(l.cores_usable, base.cores_usable - 2);
+        // the same command line reads back (the hub's own runner is a process)
+        let line = c.to_args();
+        let refs: Vec<&str> = line.iter().map(String::as_str).collect();
+        assert_eq!(Config::parse(b, &refs).ok(), Some(c));
     })
     .unwrap();
 }

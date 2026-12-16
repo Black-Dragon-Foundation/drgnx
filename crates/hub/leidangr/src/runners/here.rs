@@ -222,6 +222,7 @@ fn local_cfg(root: PathBuf, hub_id: &str, exe: Option<PathBuf>) -> Config {
         watchdog: None,
         allow: Default::default(),
         reserve_mib: None,
+        reserve_threads: None,
         io_pct: None,
         island: None,
         // this machine is the user's own: its image builds from the tree may reach the network when the hub sends them,

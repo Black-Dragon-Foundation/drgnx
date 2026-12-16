@@ -6,7 +6,6 @@
 use super::attempts::{LOG, Meta};
 use super::calls::{self, AttemptKey};
 use super::outbox;
-use super::wait::END_TRIES;
 use super::work::{self, Ctx, Returned};
 use super::{
     CHUNKS_PER_TICK, KEY_USE_SENT, Next, PoolLent, Serve, note, now_ms, platform, read_some,
@@ -731,7 +730,7 @@ impl<W: Write + 'static> Serve<W> {
     /// An end that failed: the next pump finds it at its end again and tries once more, in a second (a pass of its own
     /// at once would try again for as long as it fails).
     ///
-    /// Bounded: the [`END_TRIES`]th failure gives the attempt up (`Closed{Swept}`, no longer live): an end that cannot
+    /// Bounded: the [`platform::Platform::end_tries`]th failure gives the attempt up (`Closed{Swept}`, no longer live): an end that cannot
     /// be made is not tried for ever.
     pub(super) fn end_failed(&mut self, k: &AttemptKey, e: &villa::Error) -> Next {
         annall::eline!("sleipnir serve: {}'s end: {e}", k.0);
@@ -745,9 +744,10 @@ impl<W: Write + 'static> Serve<W> {
         }
         let tries = self.end_tries.entry(k.clone()).or_insert(0);
         *tries += 1;
-        if *tries >= END_TRIES {
+        let max = self.platform.end_tries();
+        if *tries >= max {
             annall::eline!(
-                "sleipnir serve: {}'s end failed {END_TRIES} times: the attempt is given up",
+                "sleipnir serve: {}'s end failed {max} times: the attempt is given up",
                 k.0
             );
             self.end_tries.remove(k);

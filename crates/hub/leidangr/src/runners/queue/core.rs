@@ -444,13 +444,28 @@ impl Core {
                 .as_ref()
                 .map_or(jb::WAIT_LIMIT_S, |read| read()),
             stop_wait_s: jb::STOP_WAIT_S,
+            infra_setup_max: forseti::SizingSettings::default().infra_setup_max,
+            stall_max: forseti::SizingSettings::default().stall_max,
         }
+    }
+
+    /// The context of an event of job ID at NOW: [`Core::ctx`] with the job's retry counts as the settings say now (the
+    /// user's table, its runner's own keys, then its project's table for a count that is lower). The one place that reads
+    /// the retry counts of the job rules: [`Core::apply`] and [`Core::apply_ended`] build their context here.
+    pub(super) fn ctx_for(&self, now: u64, id: &str) -> jb::Ctx {
+        let mut ctx = self.ctx(now);
+        if let Some(j) = self.job(id) {
+            let s = self.settings_of(j.phase.runner().unwrap_or(LOCAL), j.place.sizing.as_ref());
+            ctx.infra_setup_max = s.infra_setup_max;
+            ctx.stall_max = s.stall_max;
+        }
+        ctx
     }
 
     /// EV happens to job ID at NOW (the store's one writer): what it causes. An event the job's phase can't take (a
     /// frame that came after its end, a requeue of a job the user stopped) changes nothing.
     pub(super) fn apply(&mut self, id: &str, ev: jb::Event, now: u64) -> Vec<(String, jb::Effect)> {
-        let ctx = self.ctx(now);
+        let ctx = self.ctx_for(now, id);
         match self.store.apply(id, ev, &ctx) {
             Ok(fx) => fx,
             Err(e) => {
@@ -470,7 +485,7 @@ impl Core {
         oom: Option<jb::OomRun>,
         now: u64,
     ) -> Vec<(String, jb::Effect)> {
-        let ctx = self.ctx(now);
+        let ctx = self.ctx_for(now, id);
         match self.store.apply_ended(id, verdict, ev, oom, &ctx) {
             Ok(fx) => fx,
             Err(e) => {
