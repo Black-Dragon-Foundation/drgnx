@@ -111,7 +111,7 @@ pub async fn run(front: &Front) -> CheckResult {
             ),
         ),
     };
-    let (env, kept) = (Env::process(), result.clone());
+    let (env, kept) = (front.shell_env.paths_env(), result.clone());
     match clock::blocking(move |b| write(b, &env, &kept)).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => tracing::warn!("the browser check's result was not kept: {e}"),
@@ -129,9 +129,13 @@ async fn attempt(
 ) -> Result<CheckResult, String> {
     let cur = front.settings.current();
     let v = cur.loaded.values.clone();
-    let data = paths::data_dir(&Env::process());
+    let data = paths::data_dir(&front.shell_env.paths_env());
+    let (root, path) = (
+        front.shell_env.system_root(),
+        front.shell_env.var_os("PATH"),
+    );
     let found = crate::clock::blocking(move |b| {
-        crate::browser::resolve::resolve(b, &cur.loaded.values, &data)
+        crate::browser::resolve::resolve_on(b, &cur.loaded.values, &data, &root, path.as_deref())
     })
     .await
     .map_err(|e| format!("the browser lookup failed: {e}"))?;

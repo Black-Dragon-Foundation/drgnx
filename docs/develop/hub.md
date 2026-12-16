@@ -53,7 +53,8 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
   A name that looks like a secret (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSPHRASE`, `CREDENTIAL`), is a
   provider's key variable, or is one the hub's own path rules read (`PATH_RULE_NAMES`: `HOME`, `TMPDIR`, `TMP`,
   `TEMP`, `XDG_RUNTIME_DIR`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `DRGNX_DATA_DIR`,
-  `DRGNX_CONFIG_DIR`, `DRGNX_DIR`, `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS`; the sockets, scratch folders and
+  `DRGNX_CONFIG_DIR`, `DRGNX_DIR`, `DRGNX_SYSTEM_ROOT` (the folder the browser lookup finds system programs under;
+  only a test sets it, through `ShellEnv::isolated`), `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS`; the sockets, scratch folders and
   sandbox context are computed from them, so a shell's value must not move them) is left out of the answer's `applied`
   list; it is not an error. The editor does not send them either (`drgnx-shell-env-refused-p`). The overlay is in memory only,
   so the editor sends it again at every connect (`drgnx-hub-connected-functions`, run once the subscription has

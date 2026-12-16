@@ -314,10 +314,12 @@ pub(super) async fn browser_shape(
     }
     let backend = launch::detect().await.ok().map(|s| s.kind());
     let cur = front.settings().current();
-    let data = runstav::paths::data_dir(&runstav::paths::Env::process());
+    let shell = front.shell_env();
+    let data = runstav::paths::data_dir(&shell.paths_env());
+    let (root, path) = (shell.system_root(), shell.var_os("PATH"));
     let looked = cur.clone();
     let found = crate::clock::blocking(move |b| {
-        crate::browser::resolve::resolve(b, &looked.loaded.values, &data)
+        crate::browser::resolve::resolve_on(b, &looked.loaded.values, &data, &root, path.as_deref())
     })
     .await
     .unwrap_or_else(|e| {

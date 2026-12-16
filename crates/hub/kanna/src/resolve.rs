@@ -77,14 +77,32 @@ pub fn resolve(
     values: &RuntimeValues,
     data_dir: &Path,
 ) -> Result<Found, NotFound> {
-    let path = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
+    resolve_on(
+        b,
+        values,
+        data_dir,
+        Path::new("/"),
+        std::env::var_os("PATH").as_deref(),
+    )
+}
+
+/// [`resolve`] for a caller that has an environment of its own (a hub part under a test): the system paths are under
+/// PREFIX (`/` for real), and PATH is the one list searched.
+pub fn resolve_on(
+    b: &saman::Blocking,
+    values: &RuntimeValues,
+    data_dir: &Path,
+    prefix: &Path,
+    path: Option<&std::ffi::OsStr>,
+) -> Result<Found, NotFound> {
+    let path = path
+        .map(|p| std::env::split_paths(p).collect())
         .unwrap_or_default();
     resolve_in(
         b,
         values.agents_browser_program.as_deref(),
         &Roots {
-            prefix: PathBuf::from("/"),
+            prefix: prefix.to_path_buf(),
             path,
         },
         data_dir,

@@ -1683,12 +1683,16 @@ mod tests {
     use runstav::registry::Class;
 
     fn front(b: &saman::Blocking, dir: &std::path::Path) -> Front {
-        Front::new(
+        let mut f = Front::new(
             Cap::generate().unwrap(),
             dir.join("hub-x.sock"),
             WorkDb::spawn(dir.join("work.db")).unwrap(),
             norn::store::CoordDb::spawn(b, dir.join("work.db")),
-        )
+        );
+        // the front's paths, state and programs are the test folder's: nothing of the machine's (the browser check
+        // looks for a browser and keeps its result in the state folder)
+        f.shell_env = stofn::shell_env::ShellEnv::isolated(dir);
+        f
     }
 
     /// [`front`] for an async test: made on a blocking thread.
@@ -1977,10 +1981,6 @@ mod tests {
         })
     }
 
-    /// The methods the routing tests below leave out: the stops end the hub, and the browser check runs a real browser
-    /// (seconds of work, a child process, and a result file in the process's state folder); each has its own test.
-    const NOT_ROUTED_HERE: [&str; 3] = ["shutdown", "restart", "browser/check"];
-
     /// Every method that takes empty params reaches its handler: the routing `match` hands no part a method it does
     /// not serve (a part hands such params back, and the answer would be "reached no handler").
     #[test]
@@ -1993,10 +1993,8 @@ mod tests {
             let out = Arc::new(Outbox::new(s.conn));
             let mut tried = Vec::new();
             for m in registry::registry() {
-                // the stops have a test of their own, and so has the browser check (`tests/browser_sandboxed.rs`: it
-                // runs a real sandboxed browser, and keeps its result in the process's state folder); a method that
-                // needs params is refused before any handler
-                if NOT_ROUTED_HERE.contains(&m.name) || (m.decode)(&json!({})).is_err() {
+                // the stops have a test of their own; a method that needs params is refused before any handler
+                if ["shutdown", "restart"].contains(&m.name) || (m.decode)(&json!({})).is_err() {
                     continue;
                 }
                 tried.push(m.name);
@@ -2041,7 +2039,8 @@ mod tests {
                         let out = Arc::new(Outbox::new(s.conn));
                         let mut tried = Vec::new();
                         for m in registry::registry() {
-                            if NOT_ROUTED_HERE.contains(&m.name) || (m.decode)(&json!({})).is_err()
+                            if ["shutdown", "restart"].contains(&m.name)
+                                || (m.decode)(&json!({})).is_err()
                             {
                                 continue;
                             }
