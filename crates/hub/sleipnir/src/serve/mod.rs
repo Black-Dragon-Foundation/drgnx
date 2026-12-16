@@ -1446,7 +1446,9 @@ impl<W: Write + 'static> Serve<W> {
     /// A job the user froze (`jobs pause`) is not one of them: the ladder's pause ends with the ladder, but the user's
     /// freeze is the hub's job store's, and only its `thaw` lets the job go.
     fn resume_all(&mut self, b: &saman::Blocking, left: bool) {
-        self.load_frozen.retain(|id| self.by_user(b, id));
+        let mut kept = std::mem::take(&mut self.load_frozen);
+        kept.retain(|id| self.by_user(b, id));
+        self.load_frozen = kept;
         for id in std::mem::take(&mut self.paused) {
             if self.by_user(b, &id) {
                 self.paused.push(id);
