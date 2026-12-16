@@ -95,7 +95,7 @@ impl Queue {
         }
         // the clock: deadlines of waits, the stop waits, the graces of detached attempts: only the jobs whose time has
         // come are looked at ([`jb::Store::run_due`])
-        let ctx = st.ctx(now);
+        let ctx = st.ctx_local(now);
         match st.store.run_due(&ctx) {
             Ok(fx) => self.carry(b, st, fx, None, now, &mut t.outcomes),
             Err(e) => tracing::warn!("runners: the job store's clock: {}", e.message()),

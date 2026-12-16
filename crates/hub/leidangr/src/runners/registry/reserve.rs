@@ -42,6 +42,23 @@ pub struct ReserveEdit {
     pub threads: Edit<u32>,
 }
 
+impl ReserveEdit {
+    /// The edit that takes back what this one set: each key it set is taken out, the others stay.
+    pub fn undo(self) -> ReserveEdit {
+        fn back<T>(e: &Edit<T>) -> Edit<T> {
+            if matches!(e, Edit::Set(_)) {
+                Edit::Clear
+            } else {
+                Edit::Keep
+            }
+        }
+        ReserveEdit {
+            mib: back(&self.mib),
+            threads: back(&self.threads),
+        }
+    }
+}
+
 /// EDIT put into TABLE, the user's own `jobs.sizing` table (null: none yet), under `machine.<MACHINE>`: a key set, or
 /// taken out (an emptied table of the machine goes with it). Every other key stays as the user wrote it.
 pub fn apply_reserve(

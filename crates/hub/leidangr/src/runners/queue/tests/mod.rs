@@ -120,7 +120,7 @@ fn start_here(
     spec: crate::runners::here::Spec,
 ) -> villa::Result<()> {
     let q = Arc::clone(q);
-    crate::blocking(b2, move |b| crate::runners::here::start(b, &q, spec))
+    crate::blocking(b2, move |b| crate::runners::here::start(b, &q, spec, None))
 }
 
 fn remote(name: &str, grace_s: u64) -> RemoteRunner {

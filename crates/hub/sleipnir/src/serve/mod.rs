@@ -737,10 +737,12 @@ impl<W: Write + 'static> Serve<W> {
         // live work for dead work. The kernel ends the lock with the process, so a crash never leaves it held.
         let root_lock = take_root(b, &cfg.root, &cfg.hub_id)?;
         let scheduler = cfg.scheduler();
-        let mut limits = cfg.limits(platform.limits(b, cfg.profile))?;
+        // the light rules first: the reserve the hub passed is set on top of them, never under
+        let mut base = platform.limits(b, cfg.profile);
         if cfg.light {
-            limits = limits.light_runner();
+            base = base.light_runner();
         }
+        let mut limits = cfg.limits(base)?;
         limits.io_device_mbps = platform.io_device_mbps();
         let exe = cfg.exe_path()?;
         let bin = cfg.root.join("bin");

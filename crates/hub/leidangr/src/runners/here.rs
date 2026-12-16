@@ -17,7 +17,7 @@
 //!   `serve` on a thread of the test's process instead (the `double` module). The hub has the one path above.
 
 use super::link::Session;
-use super::queue::{LOCAL, Queue, RemoteRunner};
+use super::queue::{LOCAL, Queue, RemoteRunner, SizingRead};
 use super::transport::{Channel, Channels};
 use forseti::{Accept, Os, Profile, RunnerTrust};
 use sleipnir::serve::Config;
@@ -168,12 +168,20 @@ fn proc_of(started: std::io::Result<draugr::Child>) -> villa::Result<Proc> {
 ///
 /// A runner of this machine is a process (`sleipnir serve`, under [`saman::supervise`], permanent): the hub holds no
 /// runner thread and no GPU-probe library.
-pub fn start(b: &saman::Blocking, queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
+///
+/// The reserve for the user is the `jobs.sizing` keys `reserve-mib` and `reserve-threads` of the machine `local` (read
+/// from SIZING when the process starts; a changed value reaches the process at its next start).
+pub fn start(
+    b: &saman::Blocking,
+    queue: &Arc<Queue>,
+    spec: Spec,
+    sizing: Option<SizingRead>,
+) -> villa::Result<()> {
     // the runner's folder exists whatever the spec says of bundles: its probe reads the disk it stands on
     eitri::fs::create_dir_all(b, &spec.root)
         .map_err(|e| villa::Error::io(format!("{}: {e}", spec.root.display())).with_source(e))?;
     let exe = install(b, &spec)?;
-    let cfg = local_cfg(spec.root, queue.hub_id(), exe);
+    let cfg = local_cfg(spec.root, queue.hub_id(), exe, reserve_of(sizing.as_ref()));
     let weak = Arc::downgrade(queue);
     let runner = RemoteRunner {
         name: LOCAL.into(),
@@ -211,8 +219,26 @@ pub fn start(b: &saman::Blocking, queue: &Arc<Queue>, spec: Spec) -> villa::Resu
     Ok(())
 }
 
-/// The `serve` config of this machine's runner, in ROOT, for the hub HUB_ID, from the installed EXE.
-fn local_cfg(root: PathBuf, hub_id: &str, exe: Option<PathBuf>) -> Config {
+/// The reserve for the user (MiB, threads) of the machine [`LOCAL`] in the `jobs.sizing` table SIZING reads now.
+pub(super) fn reserve_of(sizing: Option<&SizingRead>) -> (Option<u64>, Option<u32>) {
+    let user = sizing.map_or(serde_json::Value::Null, |read| read());
+    match super::sizing_table::resolve(&user, None, LOCAL) {
+        Ok((s, _)) => (s.reserve_mib, s.reserve_threads),
+        Err(e) => {
+            tracing::warn!("runners: {e}; the local runner keeps no reserve");
+            (None, None)
+        }
+    }
+}
+
+/// The `serve` config of this machine's runner, in ROOT, for the hub HUB_ID, from the installed EXE, with the RESERVE
+/// for the user (MiB, threads).
+fn local_cfg(
+    root: PathBuf,
+    hub_id: &str,
+    exe: Option<PathBuf>,
+    reserve: (Option<u64>, Option<u32>),
+) -> Config {
     Config {
         root,
         prefix: LOCAL.into(),
@@ -221,8 +247,8 @@ fn local_cfg(root: PathBuf, hub_id: &str, exe: Option<PathBuf>) -> Config {
         name: LOCAL.into(),
         watchdog: None,
         allow: Default::default(),
-        reserve_mib: None,
-        reserve_threads: None,
+        reserve_mib: reserve.0,
+        reserve_threads: reserve.1,
         io_pct: None,
         island: None,
         // this machine is the user's own: its image builds from the tree may reach the network when the hub sends them,
@@ -279,11 +305,42 @@ mod tests {
     // it (only with the project's consent or this machine's grant) reaches the network
     #[test]
     fn the_local_runner_serves_with_build_net() {
-        let cfg = local_cfg(PathBuf::from("/r"), "hub", None);
+        let cfg = local_cfg(PathBuf::from("/r"), "hub", None, (None, None));
         assert!(
             cfg.features.iter().any(|f| f == "*:build-net"),
             "{:?}",
             cfg.features
         );
+    }
+
+    // the local runner's reserve for the user is the machine `local`'s `jobs.sizing` keys, and a changed value changes
+    // what it serves with
+    #[test]
+    fn the_local_runner_reserve_is_the_setting_of_the_machine_local() {
+        let table = |mib: u64| -> SizingRead {
+            let v = serde_json::json!({"machine": {"local": {"reserve-mib": mib, "reserve-threads": 2}}});
+            Arc::new(move || v.clone())
+        };
+        assert_eq!(reserve_of(None), (None, None));
+        let cfg = local_cfg(
+            PathBuf::from("/r"),
+            "hub",
+            None,
+            reserve_of(Some(&table(2048))),
+        );
+        assert_eq!(
+            (cfg.reserve_mib, cfg.reserve_threads),
+            (Some(2048), Some(2))
+        );
+        let cfg = local_cfg(
+            PathBuf::from("/r"),
+            "hub",
+            None,
+            reserve_of(Some(&table(4096))),
+        );
+        assert_eq!(cfg.reserve_mib, Some(4096));
+        let other = serde_json::json!({"machine": {"desktop": {"reserve-mib": 2048}}});
+        let other: SizingRead = Arc::new(move || other.clone());
+        assert_eq!(reserve_of(Some(&other)), (None, None));
     }
 }

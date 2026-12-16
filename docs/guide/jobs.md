@@ -227,7 +227,10 @@ they are.
 
 **The reserve for the user.** A machine keeps memory and threads free for the person at it. The keys are the machine's
 own (`[jobs.sizing.machine.NAME]`; a project never sets them): `reserve-mib` (at least 1024, or 0 for none) and
-`reserve-threads`. Without them the profile's own holds: a workstation keeps 4096 MiB and 4 threads, a dedicated runner
+`reserve-threads` (set at the top of the table they are refused, and so is a count above 4294967295). A light runner, such
+as the hub's own machine, keeps the value you set in place of its 2048 MiB. A project table that does not decode is
+ignored alone and said once in the hub's log: your values and the machine's hold. Removing a runner takes its two keys
+out. Without them the profile's own holds: a workstation keeps 4096 MiB and 4 threads, a dedicated runner
 keeps none (its floor alone). Any profile may be given a reserve; the memory comes out of the budget and the threads out
 of the cores that admission and the jobserver pool count (at least one stays). `drgnx runner profile NAME … --reserve-mib
 N --reserve-threads N` writes these two keys, so the flag and the setting are one value. For a desktop that keeps 2048
@@ -238,6 +241,9 @@ MiB and 2 threads:
 reserve-mib = 2048
 reserve-threads = 2
 ```
+
+The machine the hub runs on is the runner `local`: its reserve is the same two keys under `[jobs.sizing.machine.local]`,
+read when its process starts (a changed value reaches it at its next start).
 
 The signals are `mem-available`, `mem-fall`, `psi-full`, `psi-some` and `app-psi`. A trigger that may evict (`up-to`
 pressure or danger) needs `for` above 0. A key the hub does not know, or a value it cannot read, is named in the

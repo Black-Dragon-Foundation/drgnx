@@ -1313,15 +1313,6 @@ impl Registry {
         }
         rec.trust = p.trust;
         rec.profile = p.profile.unwrap_or(Profile::Dedicated);
-        // the reserve is the machine's setting: the flags write it, before the first start reads it
-        self.write_reserve(
-            &rec.name,
-            ReserveEdit {
-                mib: p.reserve_mib.map_or(Edit::Keep, Edit::Set),
-                threads: p.reserve_threads.map_or(Edit::Keep, Edit::Set),
-            },
-        )
-        .await?;
         rec.io_pct = p.io_pct;
         rec.accept = p.accept.unwrap_or(Accept::All);
         let cfg = self.record_cfg(rec);
@@ -1353,6 +1344,16 @@ impl Registry {
             rec.speed = Some(self.bench_run(rec, img).await?);
         }
         self.cfg.store.put(rec).await.map_err(failed)?;
+        // the reserve is the machine's setting: the flags write it once the record is kept, before the first start reads
+        // it; what a later refusal drops with the record, it takes back
+        let reserve = ReserveEdit {
+            mib: p.reserve_mib.map_or(Edit::Keep, Edit::Set),
+            threads: p.reserve_threads.map_or(Edit::Keep, Edit::Set),
+        };
+        if let Err(e) = self.write_reserve(&rec.name, reserve).await {
+            annall::done(self.cfg.store.remove(&rec.name).await, "registry");
+            return Err(e);
+        }
         // its bundle has passed no health check: no job goes there until its canary, due at its link, passes
         self.cfg
             .queue
@@ -1362,6 +1363,10 @@ impl Registry {
         if let Err(e) = self.connect(rec).await {
             annall::done(self.cfg.store.remove(&rec.name).await, "registry");
             annall::done(self.cfg.queue.forget_health(&rec.name).await, "registry");
+            annall::done(
+                self.write_reserve(&rec.name, reserve.undo()).await,
+                "registry",
+            );
             return Err(e);
         }
         Ok(())
@@ -1735,7 +1740,6 @@ impl Registry {
             },
         };
         check_reserve(profile, reserve)?;
-        self.write_reserve(&rec.name, edit).await?;
         // the island stays until it is set again; empty removes it (`serve` checks it at its start)
         let island = match &p.island {
             Some(cpus) if cpus.is_empty() => None,
@@ -1747,12 +1751,19 @@ impl Registry {
             || reserve != before
             || island != rec.island
             || io_pct != rec.io_pct;
+        let old = rec.clone();
         rec.trust = p.trust.unwrap_or(rec.trust);
         rec.profile = profile;
         rec.io_pct = io_pct;
         rec.island = island;
         rec.accept = p.accept.unwrap_or(rec.accept);
         self.cfg.store.put(&rec).await.map_err(failed)?;
+        // the setting is written once the record is kept (a write that fails puts the old record back), before the start
+        // that reads it
+        if let Err(e) = self.write_reserve(&rec.name, edit).await {
+            annall::done(self.cfg.store.put(&old).await, "registry");
+            return Err(e);
+        }
         self.cfg
             .queue
             .set_runner(
@@ -1855,7 +1866,14 @@ impl Registry {
         self.cfg.transport.stop(name).await;
         gone?;
         self.cfg.queue.forget_health(name).await.map_err(owner)?;
-        self.cfg.store.remove(name).await.map_err(failed)
+        self.cfg.store.remove(name).await.map_err(failed)?;
+        // the machine's reserve keys go with it: a runner added again under the name starts from its profile's own
+        let both = ReserveEdit {
+            mib: Edit::Clear,
+            threads: Edit::Clear,
+        };
+        annall::done(self.write_reserve(name, both).await, "registry");
+        Ok(())
     }
 }
 
@@ -2255,7 +2273,7 @@ mod tests {
     /// [`rig`] with the hub's bundle for x86_64 holding SLEIPNIR (none: no bundle), and every `sh -c` on the runner
     /// failing with SH_FAIL.
     async fn rig_with(b: &saman::Blocking, sleipnir: Option<&[u8]>, sh_fail: Option<&str>) -> Rig {
-        rig_gated(b, sleipnir, sh_fail, None).await
+        rig_gated(b, sleipnir, sh_fail, None, None).await
     }
 
     /// [`rig_with`], every `sh -c` answering only once GATE has a place for it (a copy that takes its time).
@@ -2264,6 +2282,7 @@ mod tests {
         sleipnir: Option<&[u8]>,
         sh_fail: Option<&str>,
         gate: Option<Arc<tokio::sync::Semaphore>>,
+        writer: Option<ReserveWriter>,
     ) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let (at, bytes) = (dir.path().to_path_buf(), sleipnir.map(<[u8]>::to_vec));
@@ -2310,7 +2329,7 @@ mod tests {
         let part = Arc::new(Mutex::new(None));
         let inputs = Arc::new(Mutex::new(vec![]));
         let keys = Arc::new(Mutex::new(None));
-        let reg = Arc::new(Registry::new(Cfg {
+        let reg = Registry::new(Cfg {
             transport: Arc::new(Budgeted {
                 budget: Arc::new(tokio::sync::Semaphore::new(3)),
                 opened: opened.clone(),
@@ -2329,7 +2348,11 @@ mod tests {
             bundle_foreign: None,
             images: Arc::new(Vec::<String>::new),
             toolchains: Arc::new(Vec::<String>::new),
-        }));
+        });
+        let reg = Arc::new(match writer {
+            Some(w) => reg.with_reserve_writer(w),
+            None => reg,
+        });
         let owners = saman::tree::Tree::strict("registry-test", saman::tree::Mode::InOrder);
         reg.start(&owners);
         Rig {
@@ -2415,7 +2438,7 @@ mod tests {
     /// commands each wait for a place in GATE: the start's copy of a bundle that takes its time.
     async fn rig_copying(b: &saman::Blocking, gate: Arc<tokio::sync::Semaphore>) -> Rig {
         let sleipnir = vec![7u8; 2_000_000];
-        let r = rig_gated(b, Some(&sleipnir[..]), None, Some(gate)).await;
+        let r = rig_gated(b, Some(&sleipnir[..]), None, Some(gate), None).await;
         with_choices(&r).await;
         for file in ["drgnx-key", "drgnx-px-x86_64-linux-musl"] {
             eitri::replace_file_async(
@@ -2965,4 +2988,5 @@ mod tests {
     }
 
     mod hostkey;
+    mod reserve_moves;
 }

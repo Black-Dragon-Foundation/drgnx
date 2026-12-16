@@ -210,7 +210,7 @@ impl Queue {
             );
         }
         self.carry(b, st, replay.effects, None, now, &mut out);
-        let ctx = st.ctx(now);
+        let ctx = st.ctx_local(now);
         match st.store.restart(alive, &ctx) {
             Ok(fx) => self.carry(b, st, fx, None, now, &mut out),
             Err(e) => tracing::warn!("runners: the job store's restart: {}", e.message()),
@@ -255,7 +255,7 @@ impl Queue {
             pending: Value::Null,
             inputs: None,
         };
-        let ctx = st.ctx(now);
+        let ctx = st.ctx_local(now);
         let entered = st
             .store
             .submit(new_job(b, &s, now), &ctx)
@@ -298,7 +298,7 @@ impl Queue {
                 LOCAL, why, class, None,
             ))));
         }
-        let ctx = st.ctx(now);
+        let ctx = st.ctx_local(now);
         let fx = st.store.serve(new_job(b, &s, now), &ctx)?;
         let mut out = vec![];
         self.carry(b, st, fx, Some(&s.id), now, &mut out);
@@ -377,7 +377,7 @@ impl Queue {
     /// Job ID's process started here (P: what the hub finds it by after a restart, and stops it by): the store's, beside
     /// its phase, so no folder keeps it.
     pub(super) fn launched_in(&self, st: &mut Core, id: &str, p: jb::Proc) -> villa::Result<()> {
-        let ctx = st.ctx(crate::clock::wall_secs() as u64);
+        let ctx = st.ctx_for(crate::clock::wall_secs() as u64, id);
         st.store.apply(id, jb::Event::Launched(p), &ctx).map(|_| ())
     }
 
@@ -434,7 +434,7 @@ impl Queue {
             by: by.to_string(),
             at: now,
         };
-        let ctx = st.ctx(now);
+        let ctx = st.ctx_for(now, id);
         let fx = st.store.apply(id, jb::Event::Stop(stop), &ctx)?;
         let mut out = vec![];
         self.carry(b, st, fx, Some(id), now, &mut out);

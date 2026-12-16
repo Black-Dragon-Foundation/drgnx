@@ -263,6 +263,9 @@ pub struct LocalRunner {
     ladder_state: std::sync::Mutex<forseti::Ladder>,
     /// The machine's job-sizing settings.
     sizing: forseti::SizingSettings,
+    /// The reader of the `jobs.sizing` table, read at every use (never kept): this machine's reserve for the user is the
+    /// keys of the machine `local` ([`LocalRunner::reserved`]).
+    sizing_read: std::sync::Mutex<Option<super::queue::SizingRead>>,
     /// The runner settings that change admission here, read at every try so a change reaches the jobs already waiting
     /// (the shell re-read its knobs on every try): `battery_ok`, the laptop-only mode's end (0: none) and the per-job
     /// memory ceiling (0: none). `jobs_on` is the user's word that this machine takes jobs at all (`runner switch
@@ -314,14 +317,29 @@ impl LocalRunner {
         }
     }
 
+    /// The `jobs.sizing` reader: this machine's reserve for the user is read from it at every use.
+    pub fn read_sizing(&self, read: super::queue::SizingRead) {
+        *saman::lock(&self.sizing_read) = Some(read);
+    }
+
+    /// BASE with the reserve for the user that the `jobs.sizing` keys of the machine `local` give (none: BASE's own).
+    fn reserved(&self, base: Limits) -> Limits {
+        let read = saman::lock(&self.sizing_read).clone();
+        let (mib, threads) = super::here::reserve_of(read.as_ref());
+        match base.with_reserve(mib, threads) {
+            Ok(l) => l,
+            Err(_) => base,
+        }
+    }
+
     /// The limits a machine whose probe failed admits under: the count's, with the laptop's own rules kept (light-only,
     /// the user's reserve, the battery rule, `heavy_until`, the per-job ceiling), so a probe that fails never lets a
     /// heavy job in.
     pub fn fallback_limits(&self) -> Limits {
         let until = self.heavy_until.load(Ordering::Relaxed);
         let ceiling = self.max_job_mib.load(Ordering::Relaxed);
-        let own = Limits::fixed_slots(FIXED_SLOTS)
-            .light_runner()
+        let own = self
+            .reserved(Limits::fixed_slots(FIXED_SLOTS).light_runner())
             .with_battery_ok(self.battery_ok.load(Ordering::Relaxed))
             .with_heavy_until((until > 0).then_some(until));
         match own.with_max_job_mib((ceiling > 0).then_some(ceiling)) {
@@ -422,11 +440,11 @@ impl LocalRunner {
     pub fn limits(&self, mem_total_mib: u64, cores: u32) -> Limits {
         let until = self.heavy_until.load(Ordering::Relaxed);
         let ceiling = self.max_job_mib.load(Ordering::Relaxed);
-        local_limits(mem_total_mib, cores)
+        self.reserved(local_limits(mem_total_mib, cores))
             .with_battery_ok(self.battery_ok.load(Ordering::Relaxed))
             .with_heavy_until((until > 0).then_some(until))
             .with_max_job_mib((ceiling > 0).then_some(ceiling))
-            .unwrap_or_else(|_| local_limits(mem_total_mib, cores))
+            .unwrap_or_else(|_| self.reserved(local_limits(mem_total_mib, cores)))
     }
 
     /// This machine, admitting by ADMISSION; its jobs' disk is FOLDER's filesystem.
@@ -460,6 +478,7 @@ impl LocalRunner {
             sys_root: PathBuf::from("/sys"),
             ladder_state: std::sync::Mutex::new(forseti::Ladder::default()),
             sizing: forseti::SizingSettings::default(),
+            sizing_read: std::sync::Mutex::new(None),
             battery_ok: AtomicBool::new(false),
             jobs_on: AtomicBool::new(true),
             heavy_until: AtomicU64::new(0),
@@ -570,8 +589,13 @@ impl LocalRunner {
         }
         #[cfg(target_os = "linux")]
         if let Some(Ok(cpus)) = self.probe.as_ref().map(|p| p.cpus_usable(b)) {
-            return Limits::for_profile(Profile::Workstation, 0, cpus.len() as u32).cores_usable
-                as usize;
+            return self
+                .reserved(Limits::for_profile(
+                    Profile::Workstation,
+                    0,
+                    cpus.len() as u32,
+                ))
+                .cores_usable as usize;
         }
         FIXED_SLOTS as usize
     }
@@ -1290,6 +1314,38 @@ mod tests {
             admit_on(&heavy, Priority::P3, &unknown(), &m, &limits),
             Err(WaitReason::LightOnly)
         );
+    }
+
+    /// [D] pure: this machine's reserve for the user is the `jobs.sizing` keys of the machine `local`, read at every use:
+    /// without them the light runner's 2048 MiB holds; with them the memory and the threads are theirs, in the limits the
+    /// probe admits under and in the ones a failed probe falls back to.
+    #[test]
+    fn the_local_runner_reads_its_reserve_from_the_setting() {
+        saman::entry(|b| {
+            let r = LocalRunner::new(b, Admission::Fixed(4), Path::new("/"));
+            let (mib, cores) = (32768, 16);
+            assert_eq!(r.limits(mib, cores).reserve_user_mib, 2048);
+            let table = std::sync::Arc::new(std::sync::Mutex::new(serde_json::json!({})));
+            let read = table.clone();
+            r.read_sizing(std::sync::Arc::new(move || saman::lock(&read).clone()));
+            let plain = r.limits(mib, cores);
+            *saman::lock(&table) = serde_json::json!({"machine": {"local": {
+                "reserve-mib": 4096, "reserve-threads": 2}}});
+            let kept = r.limits(mib, cores);
+            assert_eq!(kept.reserve_user_mib, 4096);
+            assert_eq!(
+                kept.cores_usable + 2,
+                plain.cores_usable + plain.reserve_user_threads
+            );
+            assert_eq!(r.fallback_limits().reserve_user_mib, 4096);
+            *saman::lock(&table) = serde_json::json!({"machine": {"other": {"reserve-mib": 4096}}});
+            assert_eq!(
+                r.limits(mib, cores).reserve_user_mib,
+                2048,
+                "another machine's"
+            );
+        })
+        .unwrap();
     }
 
     /// [D] pure (Task 33): a setting change reaches a job that is already waiting, because every try reads the
