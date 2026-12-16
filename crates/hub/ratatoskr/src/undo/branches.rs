@@ -371,7 +371,9 @@ pub async fn take(f: &Front, c: &Caller, p: w::TakeParams) -> Result<w::Taken, E
     );
     Ok(w::Taken {
         op: taken.op,
+        written_total: written.len() as u64,
         written,
+        skipped_total: skipped.len() as u64,
         skipped,
     })
 }
@@ -542,6 +544,8 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
             .map_err(|e| internal(e.to_string()))?;
     let mut out = w::Redone {
         op: redone,
+        written_total: written.len() as u64,
+        skipped_total: skipped.len() as u64,
         written: written
             .iter()
             .map(|p| p.to_string_lossy().into_owned())

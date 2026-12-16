@@ -814,9 +814,17 @@ fn revert_answer(out: hist::Revert, listed: bool) -> api::RevertAnswer {
     };
     match out {
         hist::Revert::Done { entities, links } => {
-            a.reverted = Some(api::Reverted { entities, links })
+            a.reverted = Some(api::Reverted {
+                entities_total: entities.len() as u64,
+                links_total: links.len() as u64,
+                entities,
+                links,
+            })
         }
-        hist::Revert::Blocked { later } => a.blocked = Some(later),
+        hist::Revert::Blocked { later } => {
+            a.blocked_total = Some(later.len() as u64);
+            a.blocked = Some(later);
+        }
     }
     a
 }
@@ -844,9 +852,12 @@ async fn revert(w: &Writer, caller: &Caller, p: api::RevertParams) -> Result<Val
                 let a = api::RevertAnswer {
                     reverted: Some(api::Reverted {
                         entities: vec![e.n],
+                        entities_total: 1,
                         links: Vec::new(),
+                        links_total: 0,
                     }),
                     blocked: None,
+                    blocked_total: None,
                     listed: cascade.then_some(true),
                 };
                 Ok((a, !cascade))

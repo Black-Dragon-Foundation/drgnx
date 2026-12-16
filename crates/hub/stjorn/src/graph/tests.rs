@@ -1084,6 +1084,14 @@ fn a_cascade_revert_writes_nothing_and_a_version_is_put_back() {
         }
         let r = rev(json!({"entity": id, "ver": 1})).await.unwrap();
         assert_eq!(r["reverted"]["entities"], json!([n]), "{r}");
+        assert_eq!(
+            (
+                &r["reverted"]["entities_total"],
+                &r["reverted"]["links_total"]
+            ),
+            (&json!(1), &json!(0)),
+            "the totals are next to the lists: {r}"
+        );
         assert!(r.get("listed").is_none(), "{r}");
         let title = text_of(&w, "select title from entity where kind = 'task'").await;
         assert_eq!(title, "first");

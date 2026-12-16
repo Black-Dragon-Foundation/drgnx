@@ -25,7 +25,7 @@ use crate::front::Front;
 use repos::Found;
 use run::{As, GitError, LOCAL};
 use runstav::methods::scm::{
-    Branch, Branches, BranchesParams, Checkout, Commit, Committed, DeleteBranch, Paths, Remote, RemoteEvent,
+    Branch, Branches, Checkout, Commit, Committed, DeleteBranch, Paths, Remote, RemoteEvent,
     RemoteId, RemoteOp, Root, Set, Stash, StashOp, Subscribe, ViewAs, ViewId,
 };
 use runstav::methods::view::Display;
@@ -800,15 +800,7 @@ pub fn parse_branches(output: &[u8]) -> Vec<Branch> {
 }
 
 /// `git/branches`.
-pub async fn branches(p: BranchesParams) -> Result<Branches, Error> {
-    let scope = format!("git/branches|{}", p.root.as_str());
-    let page = runstav::page::Page::resolve(
-        p.limit,
-        p.cursor.as_ref(),
-        runstav::methods::scm::BRANCHES_DEFAULT_LIMIT,
-        runstav::methods::scm::BRANCHES_MAX_LIMIT,
-        &scope,
-    )?;
+pub async fn branches(p: Root) -> Result<Branches, Error> {
     let root = repo_root(p.root.as_str())?;
     let out = crate::clock::blocking(move || {
         let args = [
@@ -823,11 +815,8 @@ pub async fn branches(p: BranchesParams) -> Result<Branches, Error> {
     .await
     .map_err(|e| failed(e.to_string()))?
     .map_err(|e| failed(e.message().to_owned()))?;
-    let (branches, info) = runstav::page::page_offset(parse_branches(&out), &page, &scope)?;
     Ok(Branches {
-        branches,
-        next: info.next,
-        remaining: info.remaining,
+        branches: parse_branches(&out),
     })
 }
 

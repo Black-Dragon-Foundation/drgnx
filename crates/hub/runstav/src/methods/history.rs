@@ -31,9 +31,9 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "history/revert/preview", HistoryRevertPreview(RevertPreviewParams) -> RevertCard,
-            size: Small,
+            size: Paged { default: PREVIEW_DEFAULT_LIMIT, max: PREVIEW_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "what reverting an agent's work to a step would do: the files, the user's later edits it meets, what it cannot undo, and whether it is blocked",
+            doc: "what reverting an agent's work to a step would do: the files, the user's later edits it meets, what it cannot undo, and whether it is blocked; the card is kept whole under its `preview_id` (it ends with the revert that uses it, a newer preview of the session, or the session's end) and its lists are read a page at a time with `preview_id` and `cursor`",
         ),
         method!(
             "history/revert/apply", HistoryRevertApply(RevertApplyParams) -> Applied,
@@ -846,8 +846,12 @@ pub struct TakeParams {
 #[schemars(transform = crate::cap::lists_256)]
 pub struct Taken {
     pub op: i64,
+    /// The first paths written (at most 256); `written_total` counts them all.  The record `op` holds the rest.
     pub written: Vec<String>,
+    pub written_total: u64,
+    /// The first paths left as they were (at most 256); `skipped_total` counts them all.
     pub skipped: Vec<RevertSkipped>,
+    pub skipped_total: u64,
 }
 
 /// `history/redo`: SESSION's revert record OP.
@@ -863,14 +867,18 @@ pub struct RedoParams {
 #[schemars(transform = crate::cap::lists_256)]
 pub struct Redone {
     pub op: i64,
+    /// The first paths written (at most 256); `written_total` counts them all.  The record `op` holds the rest.
     pub written: Vec<String>,
+    pub written_total: u64,
+    /// The first paths left as they were (at most 256); `skipped_total` counts them all.
     pub skipped: Vec<RevertSkipped>,
+    pub skipped_total: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
 }
 
 /// The step a revert goes back to: SESSION's step SEQ, or the step DECISION was recorded in.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RevertPreviewParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -879,7 +887,23 @@ pub struct RevertPreviewParams {
     pub seq: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<i64>,
+    /// A card made before: the answer is a page of that stored card (no `session`, `seq` or `decision` with it).  The
+    /// card ends when a revert uses it, a newer preview of its session replaces it, or the session ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_id: Option<i64>,
+    /// Rows per list: 1 to 200, 50 when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; `preview_id` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many rows of each list `history/revert/preview` answers when `limit` is not given.
+pub const PREVIEW_DEFAULT_LIMIT: u32 = 50;
+
+/// The most rows of each list that `limit` of `history/revert/preview` may ask for.
+pub const PREVIEW_MAX_LIMIT: u32 = 200;
 
 /// Whether the conversation goes back with the code.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -936,6 +960,13 @@ pub struct RevertCard {
     pub conversation: ConversationRestore,
     /// A fork from the step is offered beside the revert (a finished worker, a blocked revert).
     pub fork: bool,
+    /// The `cursor` of the next page of the lists (with `preview_id`); missing at the end.  The card is kept whole under
+    /// `preview_id`, so each page is read from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many rows of the lists follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// How the user's own later edits are treated.

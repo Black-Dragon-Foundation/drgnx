@@ -307,11 +307,11 @@ pub struct RecordWritten {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct RecordRead {
     pub record: ParsedId,
-    /// How many sections (and, apart, how many links) at most: 1 to [`READ_MAX_LIMIT`]; [`READ_DEFAULT_LIMIT`] when not
-    /// given.
+    // No doc comments on the two page fields: the tool list carries them once per tool, and the tool's description says
+    // it.  `limit`: sections (and, apart, links) per page, 1 to [`READ_MAX_LIMIT`], [`READ_DEFAULT_LIMIT`] when not
+    // given.  `cursor`: the `next` of the page before, with the same `record`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// The `next` of the page before; the same `record` must come with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<Cursor>,
 }

@@ -18,7 +18,7 @@ pub struct RecordsRead;
 impl CoordTool for RecordsRead {
     type Args = RecordRead;
     const NAME: &'static str = "records_read";
-    const DESCRIPTION: &'static str = "A spec or decision record by section: each section's key and text, and the record's version. A page at a time: `next` is the `cursor` of the rest.";
+    const DESCRIPTION: &'static str = "A spec or decision record by section: each section's key and text, and the record's version. Paged: `limit` (50, max 200); `next` goes in `cursor`.";
     fn run<'a>(
         &'a self,
         coord: &'a Coord,

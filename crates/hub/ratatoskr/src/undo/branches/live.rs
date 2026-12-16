@@ -509,6 +509,7 @@ fn redo_puts_back_what_the_revert_undid() {
         let r = redone(&l, a.op).await;
         assert_eq!(l.fx.read("a.txt").await, edited.replace("l1", "L1"));
         assert_eq!(r.written, ["a.txt"]);
+        assert_eq!((r.written_total, r.skipped_total), (1, 0));
         assert!(r.commit.is_some() && head(l.wt()).await != head_was);
         // the redo is takes of the streams with the cause `redo:<row id>`, the first at the record `r.op`
         let key = a.undone.replace("refs/drgnx/undone/", "redo:");

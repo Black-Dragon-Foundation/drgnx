@@ -1,0 +1,36 @@
+{"scenario": "history/revert-preview-is-a-paged-card", "requires": ["v1", "test-hooks"], "doc": "A revert preview keeps its whole card under its `preview_id`. The lists come a page at a time: with `limit` 1 the first page holds one file and a `next`; `preview_id` and `cursor` read the next page from the stored card. A newer preview of the same session ends the older card (its `preview_id` is stale), a cursor with no `preview_id` is refused, and a revert that uses a card ends it."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q -b main && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--state\", \"$ROOT/state\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "say first\nfs:write a.txt base\\nA\\n"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$sid", "step": {"seq": "$capture:s0", "class": "think"}}}, "within_ms": 15000}
+{"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$sid", "step": {"class": "think", "turn_id": "t1"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "say second\nfs:write c.txt other\\n"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$sid", "step": {"class": "think", "turn_id": "t2"}}}, "within_ms": 15000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "test \"$(cat $ROOT/work/c.txt)\" = other"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "history/revert/preview", "params": {"session": "$sid", "seq": "$s0", "limit": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"preview_id": "$capture:pid1", "session": "$sid", "files": ["$capture:f1"], "next": "$capture:n1", "remaining": 1}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "history/revert/preview", "params": {"preview_id": "$pid1", "limit": 1, "cursor": "$n1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"preview_id": "$pid1", "session": "$sid", "files": ["$capture:f2"], "next": "$absent", "remaining": "$absent"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "history/revert/preview", "params": {"session": "$sid", "seq": "$s0", "cursor": "$n1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "invalid-params", "path": "cursor"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "history/revert/preview", "params": {"preview_id": "$pid1", "seq": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "error": {"code": "invalid-params", "path": "preview_id"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "history/revert/preview", "params": {"session": "$sid", "seq": "$s0"}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": {"preview_id": "$capture:pid2", "session": "$sid", "next": "$absent"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "history/revert/preview", "params": {"preview_id": "$pid1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "error": {"code": "invalid-params", "path": "preview_id"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 10, "method": "history/revert/apply", "params": {"preview_id": "$pid2", "mode": "keep-mine", "choices": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 10, "result": {"session": "$sid", "op": "$number", "skipped": []}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 11, "method": "history/revert/preview", "params": {"preview_id": "$pid2"}}}
+{"do": "expect", "conn": "c", "json": {"id": 11, "error": {"code": "invalid-params", "path": "preview_id"}}, "within_ms": 15000}

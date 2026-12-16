@@ -421,8 +421,11 @@ pub struct RevertParams {
 pub struct RevertAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reverted: Option<Reverted>,
+    /// The first later txs that block it (at most 256); `blocked_total` counts them all (the store's txs hold the rest).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<Vec<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_total: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed: Option<bool>,
 }
@@ -432,9 +435,14 @@ pub struct RevertAnswer {
 #[schemars(transform = crate::cap::lists_256)]
 pub struct Reverted {
     #[serde(default, deserialize_with = "null_as_empty")]
+    /// The first entities (at most 256); `entities_total` counts them all (`graph/history` of each entity lists its versions).
     pub entities: Vec<i64>,
+    #[serde(default)]
+    pub entities_total: u64,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub links: Vec<i64>,
+    #[serde(default)]
+    pub links_total: u64,
 }
 
 /// An excise's target: a tx, or an entity by id.

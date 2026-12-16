@@ -984,6 +984,16 @@ Every method has a size class in the registry (`size:` in `method!`, printed by 
     up to it, so it takes `version` from the last page only. `streams/text` is `ranged`: `from_byte` and `max_bytes`
     (default 64 KiB) give a byte range that starts and ends at a character, with `bytes` (the whole size) and
     `next_byte`.
+  - `history/revert/preview` stores the whole card, not a page of it, in the revert row (`Planned`, beside the plan:
+    one owner, never worked out again). The first call returns page 1 and the `preview_id`; `{preview_id, cursor, limit}`
+    reads the next pages from the stored card (`Multi` over `files`, `overlaps`, `non_overlapping_files`, `blocked`,
+    `skipped`; `limit` default 50, at most 200). The card ends, with no timer, when the revert that uses it starts, when a
+    newer preview of the same session replaces it, or when the session ends; after that `preview_id` is `stale`
+    (`invalid-params` at `preview_id`), for a page and for an apply.
+  - **Write results with a capped list carry its total** (the walker's cap of 256 still cuts the list, and `truncated`
+    says so): `history/take` and `history/redo` (`written_total`, `skipped_total`: the revert record `op`, read with
+    `history/op/hunks`, holds every path), `graph/revert` and `graph/proposed` (`entities_total`, `links_total`,
+    `blocked_total`: the store's tx holds every entity and link; read each entity's versions with `graph/history`).
   - **Small by nature** (bounded by their input, with a documented field cap): `graph/neighbors` and `graph/path` (the walk
     has its own budget: at most 200 nodes and 1000 links, `truncated: "cap"` when it cut), `graph/record` (`ids`, one for
     each commit of the request, at most 1000), `jobs/history` (one line for each machine, at most 256), `job/status` for
@@ -1454,7 +1464,9 @@ A revert takes an agent's work back to one of its steps: the files, the decision
   changes), `blocked`, the paths left out, the conversation (`restored`, or
   `not-restored` with a label: a finished worker's is "conversation not restored: the agent has finished") and
   `fork` (offered beside Apply for a finished worker or a blocked revert). The preview is kept by the hub's one
-  revert owner (`undo::revert`, under a random 52-bit id), and is taken once on apply.
+  revert owner (`undo::revert`: the plan and the whole card in the revert row), and is taken once on apply. Its lists
+  page: `{preview_id, cursor, limit}` reads the next page from the stored card (see "Reply size"). The card ends with the
+  revert that uses it, a newer preview of the session, or the session's end.
   `history/revert/apply {preview_id, mode, choices, message}` answers `Applied {op, session, level,
   commit, skipped, conversation, kept_patches, undone}` and broadcasts `history/applied {op, paths, worktree}`.
   Refusals start with their reason: `stale` (the files or the session moved since the preview, or no such

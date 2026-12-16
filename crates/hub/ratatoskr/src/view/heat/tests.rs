@@ -198,11 +198,8 @@ fn blame_ramps_from_the_oldest_commit_to_the_newest_and_uncommitted_lines_are_ho
                 "",
             ),
         ],
-        lines_from: 1,
         lines: vec![0, 0, 1, 2, 1],
         agents: vec![],
-        next: None,
-        remaining: None,
     };
     let new = "2 days ago · 9f3c21e read tables lazily · bob";
     assert_eq!(
