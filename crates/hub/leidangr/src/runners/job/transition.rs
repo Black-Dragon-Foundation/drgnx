@@ -10,26 +10,23 @@ use forseti::Verdict;
 /// Whether VERDICT is the end of an attempt of JOB that runs once more: the progress guard stopped an artifact's build as
 /// `stuck (stall)` (no new output, CPU or IO for its stall limit), the build may run again, and it was not run again for a
 /// stall before. A stall of a build is a peer that stood still (a download that hangs); one more run most often meets a
-/// peer that answers. The one rule that the transition and the store's count read.
-pub fn stall_retry(job: &Job, verdict: &Verdict) -> bool {
+/// peer that answers. The build runs again while its count is under MAX (`jobs.sizing.stall-max`, one by default). The
+/// one rule that the transition and the store's count read.
+pub fn stall_retry(job: &Job, verdict: &Verdict, max: u32) -> bool {
     job.kind == Kind::Build
         && job.spec.restartable
-        && job.stalls == 0
+        && job.stalls < max
         && matches!(verdict, Verdict::Infra(why) if why == forseti::classify::infra::STUCK_STALL)
 }
 
-/// How many times a job whose attempt ended `infra: setup` goes back to the queue before the next such end fails it
-/// (a count, never a time).
-pub const INFRA_REQUEUE_MAX: u32 = 2;
-
 /// Whether VERDICT is the end of an attempt of JOB that goes back to the queue: the attempt could not start on its runner
 /// (`infra: setup`, e.g. podman slow under load), which says nothing of the job. Like a lost runner or a preemption it is
-/// no end and no strike for the runner; the job may be sent back [`INFRA_REQUEUE_MAX`] times. The one rule that the
-/// transition, the store's count and the queue's strike read.
-pub fn infra_retry(job: &Job, verdict: &Verdict) -> bool {
+/// no end and no strike for the runner; the job may be sent back MAX times (`jobs.sizing.infra-setup-max`, a count,
+/// never a time; two by default). The one rule that the transition, the store's count and the queue's strike read.
+pub fn infra_retry(job: &Job, verdict: &Verdict, max: u32) -> bool {
     job.spec.restartable
         && !matches!(job.kind, Kind::Server | Kind::Canary)
-        && job.infra_requeues < INFRA_REQUEUE_MAX
+        && job.infra_requeues < max
         && matches!(verdict, Verdict::Infra(why) if why == forseti::classify::infra::SETUP)
 }
 
@@ -42,6 +39,10 @@ pub struct Ctx {
     pub wait_limit_s: u64,
     /// How long a stopped attempt's end is awaited before the job ends cancelled anyway, seconds.
     pub stop_wait_s: u64,
+    /// `jobs.sizing.infra-setup-max` for the job and runner this context is made for ([`infra_retry`]).
+    pub infra_setup_max: u32,
+    /// `jobs.sizing.stall-max` for the job and runner this context is made for ([`stall_retry`]).
+    pub stall_max: u32,
 }
 
 /// How long an attempt on a runner keeps its place after a hub restart, until its runner lists it again.
@@ -745,10 +746,10 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             | Phase::Offered { .. }
             | Phase::Detached { .. },
             Event::Verdict { verdict, .. },
-        ) if stall_retry(job, verdict) => Ok(requeue(Requeue::Stalled)),
+        ) if stall_retry(job, verdict, ctx.stall_max) => Ok(requeue(Requeue::Stalled)),
         // an attempt that could not start on its runner (`infra: setup`): the machine was slow, which says nothing of the
         // job. It goes back to the queue with its reason and no end, so the jobs that need it keep waiting for it; the end
-        // after `INFRA_REQUEUE_MAX` sends is the job's
+        // after `infra-setup-max` sends is the job's
         (
             Phase::Running {
                 site: Site::Runner(_),
@@ -761,7 +762,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             | Phase::Offered { .. }
             | Phase::Detached { .. },
             Event::Verdict { verdict, .. },
-        ) if infra_retry(job, verdict) => Ok(requeue(Requeue::Setup)),
+        ) if infra_retry(job, verdict, ctx.infra_setup_max) => Ok(requeue(Requeue::Setup)),
         (
             Phase::Running { site, .. } | Phase::Starting { site, .. } | Phase::Frozen { site, .. },
             Event::Verdict {

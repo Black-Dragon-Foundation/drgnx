@@ -128,8 +128,10 @@ pub struct Config {
     /// What `runner add` allowed beyond a Mac's dedicated standard account (`--allow-own-account`, `--allow-admin`);
     /// Linux takes an administrator's account without it, and neither ever takes root.
     pub allow: crate::darwin::probe::Allow,
-    /// A workstation's reserve for its user, MiB (`--reserve-mib`); none: the profile's.
+    /// The reserve for the user, MiB (`--reserve-mib`, the machine's `jobs.sizing` key `reserve-mib`); none: the profile's.
     pub reserve_mib: Option<u64>,
+    /// The reserve for the user, threads (`--reserve-threads`, the key `reserve-threads`); none: the profile's.
+    pub reserve_threads: Option<u32>,
     /// The IO gate's limit, percent (`--io-pct`, 1 to 100); none: the profile's.
     pub io_pct: Option<u64>,
     /// The timing island (`--island`, a CPU list of whole L3 groups): timing jobs run on it, work on the rest while one
@@ -160,12 +162,13 @@ fn plain(s: &str) -> bool {
 
 impl Config {
     /// `--root DIR --prefix P --hub-id H --profile dedicated|workstation [--watchdog DIR] [--allow-own-account]
-    /// [--allow-admin] [--reserve-mib N] [--io-pct N] [--island CPUS] [--feature PROJECT:FEATURE]… [--name N]
+    /// [--allow-admin] [--reserve-mib N] [--reserve-threads N] [--io-pct N] [--island CPUS] [--feature PROJECT:FEATURE]… [--name N]
     /// [--scheduler S] [--light]` (a workstation's, at least [`forseti::MIN_RESERVE_MIB`]). The last three make the
     /// hub's own runner a process: its name, its scheduler and the light profile (the hub starts it, see [`Config::to_args`]).
     pub fn parse(b: &saman::Blocking, args: &[&str]) -> villa::Result<Config> {
         let (mut root, mut prefix, mut hub_id, mut profile) = (None, None, None, None);
         let (mut watchdog, mut reserve_mib, mut island) = (None, None, None);
+        let mut reserve_threads: Option<u32> = None;
         let mut io_pct: Option<u64> = None;
         let (mut name, mut scheduler, mut light) = (None, None, false);
         let mut features: Vec<String> = vec![];
@@ -238,6 +241,14 @@ impl Config {
                         villa::Error::invalid(format!("--reserve-mib is a number of MiB, not {v}"))
                     })?);
                 }
+                "--reserve-threads" => {
+                    let v = val()?;
+                    reserve_threads = Some(v.parse::<u32>().map_err(|_| {
+                        villa::Error::invalid(format!(
+                            "--reserve-threads is a number of threads, not {v}"
+                        ))
+                    })?);
+                }
                 other => return Err(villa::Error::invalid(format!("unknown option {other}"))),
             }
         }
@@ -266,7 +277,7 @@ impl Config {
         });
         let profile = profile.ok_or_else(|| villa::Error::invalid("--profile is needed"))?;
         Limits::for_profile(profile, 0, 1)
-            .with_reserve(profile, reserve_mib)
+            .with_reserve(reserve_mib, reserve_threads)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         Ok(Config {
             root,
@@ -277,6 +288,7 @@ impl Config {
             watchdog,
             allow,
             reserve_mib,
+            reserve_threads,
             io_pct,
             island,
             features,
@@ -295,10 +307,10 @@ impl Config {
         }
     }
 
-    /// BASE (the platform's limits for the profile) with what `runner add` set: the workstation's reserve and the IO
+    /// BASE (the platform's limits for the profile) with what the hub passed: the reserve for the user and the IO
     /// limit.
     pub fn limits(&self, base: Limits) -> villa::Result<Limits> {
-        base.with_reserve(self.profile, self.reserve_mib)
+        base.with_reserve(self.reserve_mib, self.reserve_threads)
             .and_then(|l| l.with_io_pct(self.io_pct.map(|n| n as f64)))
             .map_err(|e| villa::Error::invalid(e.to_string()))
     }

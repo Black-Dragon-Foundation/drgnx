@@ -93,7 +93,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `jobs.wait-limit` | no | how long the machine's queue holds a job |
 | `jobs.quiet-minutes` | no | when the machine's queue calls a running job quiet |
 | `jobs.checks-shown` | no | how many ended checks the checks list shows |
-| `jobs.sizing` | yes | a team's choice to make the sizing rules safer (a less safe value is ignored) |
+| `jobs.sizing` | yes | a team's choice to make the sizing rules safer (a less safe value is ignored); a retry count it sets may only be lower, and the reserve keys (`reserve-mib`, `reserve-threads`) are a machine's own: a project never sets them. The keys are in `docs/guide/jobs.md` |
 | `recordings.root` | no | a folder outside the project |
 | `records.adopt` | yes | a team's choice about its own record files |
 | `work.only-user-closes` | no | decides who may close your tasks |

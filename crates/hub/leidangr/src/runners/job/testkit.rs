@@ -15,6 +15,8 @@ pub fn ctx(now: u64) -> Ctx {
         now,
         wait_limit_s: LIMIT_S,
         stop_wait_s: 30,
+        infra_setup_max: forseti::SizingSettings::default().infra_setup_max,
+        stall_max: forseti::SizingSettings::default().stall_max,
     }
 }
 

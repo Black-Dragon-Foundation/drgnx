@@ -38,6 +38,7 @@ mod priority_order;
 mod probe_hold;
 mod pure;
 mod retention;
+mod retry_settings;
 mod sandbox_feature;
 mod sizing;
 mod state_hold;

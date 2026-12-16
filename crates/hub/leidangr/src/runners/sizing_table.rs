@@ -130,6 +130,13 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "danger-settle" => s.danger_settle_s = span_s(v).map_err(at)?,
             "free-share" => s.free_share_pct = percent(v).map_err(at)? as u64,
             "evict-max" => s.evict_max = whole(v).map_err(at)? as u32,
+            "infra-setup-max" => s.infra_setup_max = whole(v).map_err(at)? as u32,
+            "stall-max" => s.stall_max = whole(v).map_err(at)? as u32,
+            "strikes-to-bench" => s.strikes_to_bench = whole(v).map_err(at)?.max(1) as u32,
+            "unknown-checks" => s.unknown_checks = whole(v).map_err(at)?.max(1) as u32,
+            "bundle-tries" => s.bundle_tries = whole(v).map_err(at)?.max(1) as u32,
+            "reserve-mib" => s.reserve_mib = Some(whole(v).map_err(at)?),
+            "reserve-threads" => s.reserve_threads = Some(whole(v).map_err(at)? as u32),
             "triggers" => {
                 let table = v.as_object().ok_or_else(|| at("a table".into()))?;
                 for (name, t) in table {
@@ -215,6 +222,51 @@ mod tests {
         assert!(e.to_string().contains("cap-margn"), "{e}");
         let e = for_machine(&json!({"oom-rerun": "often"}), "x").unwrap_err();
         assert!(e.to_string().contains("oom-rerun"), "{e}");
+    }
+
+    // [D] pure: the retry counts decode per machine (the machine's own key wins), a project may only lower one, and the
+    // reserve is the machine's own: a project's `reserve-mib` is refused whatever it says
+    #[test]
+    fn retry_counts_decode_per_machine_and_a_project_only_lowers_them() {
+        let user = json!({
+            "infra-setup-max": 3, "stall-max": 2, "unknown-checks": 3,
+            "machine": {"desktop": {"bundle-tries": 5, "strikes-to-bench": 4,
+                "reserve-mib": 2048, "reserve-threads": 2}},
+        });
+        let d = for_machine(&user, "desktop").unwrap();
+        assert_eq!(
+            (
+                d.infra_setup_max,
+                d.stall_max,
+                d.strikes_to_bench,
+                d.bundle_tries
+            ),
+            (3, 2, 4, 5)
+        );
+        assert_eq!((d.reserve_mib, d.reserve_threads), (Some(2048), Some(2)));
+        let l = for_machine(&user, "laptop").unwrap();
+        assert_eq!((l.strikes_to_bench, l.bundle_tries), (2, 3), "the defaults");
+        assert_eq!((l.reserve_mib, l.reserve_threads), (None, None));
+        let project = json!({
+            "infra-setup-max": 1, "stall-max": 5, "strikes-to-bench": 1,
+            "unknown-checks": 9, "bundle-tries": 2, "reserve-mib": 4096,
+        });
+        let (s, refused) = resolve(&user, Some(&project), "desktop").unwrap();
+        assert_eq!(
+            (
+                s.infra_setup_max,
+                s.stall_max,
+                s.strikes_to_bench,
+                s.unknown_checks,
+                s.bundle_tries
+            ),
+            (1, 2, 1, 3, 2),
+            "lower: taken; higher: the machine's own"
+        );
+        assert_eq!(s.reserve_mib, Some(2048), "the machine's own reserve holds");
+        assert_eq!(refused, ["stall-max", "unknown-checks", "reserve-mib"]);
+        let e = for_machine(&json!({"stall-max": -1}), "x").unwrap_err();
+        assert!(e.to_string().contains("stall-max"), "{e}");
     }
 
     // [D] pure: a project's table may make the rules safer and never looser than the user's or the machine's own

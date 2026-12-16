@@ -272,9 +272,34 @@ mod on {
                     all
                 }),
             };
+            // the reserve for the user is the machine's `jobs.sizing` keys: the registry's flags write them here, into the
+            // user's own table, and the hub reads its files again at once
+            let owner = f.settings.clone();
+            let writer: leidangr::runners::registry::ReserveWriter =
+                Arc::new(move |machine, edit| {
+                    let settings = owner.clone();
+                    Box::pin(async move {
+                        let s = settings.clone();
+                        crate::clock::blocking(move |b| {
+                            let mut table = s
+                                .explain(b, "jobs.sizing", None)?
+                                .layers
+                                .into_iter()
+                                .find(|l| l.level == "user")
+                                .map_or(serde_json::Value::Null, |l| l.value);
+                            leidangr::runners::registry::apply_reserve(&mut table, &machine, edit)?;
+                            s.set_level(b, "jobs.sizing", table, "user", None)
+                                .map(|_| ())
+                        })
+                        .await
+                        .map_err(|e| villa::Error::internal(e.to_string()))??;
+                        drop(settings.refresh().await);
+                        Ok::<(), villa::Error>(())
+                    })
+                });
             Ok(self
                 .reg
-                .get_or_init(|| Arc::new(Registry::new(cfg)))
+                .get_or_init(|| Arc::new(Registry::new(cfg).with_reserve_writer(writer)))
                 .clone())
         }
     }

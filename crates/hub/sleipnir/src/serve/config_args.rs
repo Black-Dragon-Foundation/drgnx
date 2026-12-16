@@ -33,6 +33,10 @@ impl Config {
             self.watchdog.as_ref().map(|d| d.display().to_string()),
         );
         opt("--reserve-mib", self.reserve_mib.map(|n| n.to_string()));
+        opt(
+            "--reserve-threads",
+            self.reserve_threads.map(|n| n.to_string()),
+        );
         opt("--io-pct", self.io_pct.map(|n| n.to_string()));
         opt("--island", self.island.clone());
         opt("--scheduler", self.scheduler.clone());

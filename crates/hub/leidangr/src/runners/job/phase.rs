@@ -94,7 +94,7 @@ pub enum Requeue {
     /// again as a new attempt, no strike ([`super::transition`]).
     Rebooted,
     /// Its attempt ended `infra: setup` (the attempt could not start on a runner that is otherwise healthy: a slow podman
-    /// under load): it goes back to the queue, no strike for the runner, up to [`super::transition::INFRA_REQUEUE_MAX`]
+    /// under load): it goes back to the queue, no strike for the runner, up to `jobs.sizing.infra-setup-max`
     /// times ([`super::transition::infra_retry`]).
     Setup,
 }
@@ -486,7 +486,7 @@ pub struct Job {
     pub stalls: u32,
     /// How many attempts ended `infra: setup` and the job went back to the queue for
     /// ([`super::transition::infra_retry`]): a restart keeps the count, so a job is sent back at most
-    /// [`super::transition::INFRA_REQUEUE_MAX`] times, and the next such end fails it typed.
+    /// `jobs.sizing.infra-setup-max` times, and the next such end fails it typed.
     #[serde(default)]
     pub infra_requeues: u32,
     /// What each attempt's runner said it did for the job's outputs, by attempt number ([`Event::Lent`]): the fact `jobs why`

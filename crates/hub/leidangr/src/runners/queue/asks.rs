@@ -592,6 +592,14 @@ impl Queue {
             .await
     }
 
+    /// The `jobs.sizing` settings of machine NAME as the settings say now (the user's table, then the machine's own keys):
+    /// what the registry reads for the runner's reserve and its bundle tries. The queue's reader is the one source.
+    pub async fn machine_settings(&self, name: &str) -> villa::Result<forseti::SizingSettings> {
+        let name = name.to_string();
+        self.ask_owner(move |_, _, st| st.settings_of(&name, None))
+            .await
+    }
+
     /// The memory runner NAME had available at its last ready, MiB.
     pub async fn available_mib(&self, name: &str) -> villa::Result<Option<u64>> {
         let name = name.to_string();

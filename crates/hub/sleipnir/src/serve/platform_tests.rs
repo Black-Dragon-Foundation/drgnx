@@ -130,8 +130,7 @@ fn try_serve_up(
     try_serve_as(b, d, profile, pressure, up, tweak)
 }
 
-/// A `serve` as PROFILE over the units UP, with TWEAK applied to the config before it starts (its reserve and island,
-/// a light runner, its binary, its scheduler).
+/// A `serve` as PROFILE over the units UP, with TWEAK applied to the config before it starts.
 fn try_serve_as(
     b: &saman::Blocking,
     d: &Path,
@@ -145,8 +144,7 @@ fn try_serve_as(
     Ok((s, out, calls, up))
 }
 
-/// A `serve` as PROFILE on the fake (its pressure level and its units UP shared with the test), with TWEAK applied to
-/// the config, writing to OUT.
+/// A `serve` as PROFILE on the fake (pressure and units UP shared with the test), TWEAK on the config, writing to OUT.
 fn start_on<W: Write>(
     b: &saman::Blocking,
     d: &Path,
@@ -179,6 +177,7 @@ fn start_on<W: Write>(
         watchdog: None,
         allow: Default::default(),
         reserve_mib: None,
+        reserve_threads: None,
         io_pct: None,
         island: None,
         features: vec![],

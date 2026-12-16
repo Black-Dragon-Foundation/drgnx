@@ -4763,7 +4763,8 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
 - **An attempt that could not start** (`infra: setup`, e.g. a slow podman on a loaded but healthy runner) is like a
   preemption: the job goes back to the queue with its reason and no end, so the jobs that need it keep waiting, and the
   runner gets no strike for it. The job store counts these sends (`infra_requeues`, kept over a restart); after
-  `INFRA_REQUEUE_MAX` (2) sends the next `infra: setup` ends the job `infra` and is the runner's strike. Each send makes the
+  `jobs.sizing.infra-setup-max` (2) sends (`Core::ctx_for` reads it for the job's runner and project table, so a project may
+  only lower it; the transition, the store's count and the queue's strike all take it from `Ctx`) the next `infra: setup` ends the job `infra` and is the runner's strike. Each send makes the
   runner's health check due, so a runner that keeps failing its setups is benched by a failed check (a strike), and a
   healthy one is proven. A count, never a timer. Only `setup` is sent back; `sync`, `image`, `disk` and the other infra
   ends still end the job and strike.
@@ -5541,7 +5542,7 @@ has one writer (`Queue::bench`: the typed reason in `RunnerState::Benched` and o
 and `runner unbench`. A pass clears the strikes
 and returns a benched runner to rotation; a failure of a proven runner is a strike (`health check: …`). An `Unknown`
 is no strike, no bench and no new health. `Strikes::unknown` counts the checks in a row that could not tell: at the
-third (`UNKNOWN_LIMIT`) a proven runner is `RunnerState::Unanswered {since, why}` (the runner list says "health not
+`unknown-checks`th (`jobs.sizing`, 3) a proven runner is `RunnerState::Unanswered {since, why}` (the runner list says "health not
 known: …", a job's wait says `WaitReason::Unanswered`, "its runner's health checks got no answer, so its health is
 not known: WHY"; the wait is transient, so a job pinned to it waits and never ends at once), and the checks go on every 300 s (`RETRY_S`) until one answers; the first check that answers (a pass or a failure) ends
 it (`Strikes::answered`).
@@ -5654,7 +5655,13 @@ copy as `add`'s), records it, and starts `serve` from it (`Registry::upgrade_bun
 and IO limit are the record's and stay). A failed copy is kept by name (`Registry::stale`), shown as the row's
 `stale_bundle`, and the runner is linked from the bundle it has. The copy resumes (placement spec §11 M8): for each
 file `Registry::send_file` asks the runner the size of its `FILE.part`, sends only the rest (appended), and checks the
-whole part against its sum (a bad sum removes the part); a file is tried `BUNDLE_TRIES` times in a row. A runner with a
+whole part against its sum (a bad sum removes the part); a file is tried `jobs.sizing.bundle-tries` (3) times in a row (`Queue::machine_settings` is the registry's one read of the machine's settings; the runner's reserve and `strikes-to-bench` come the same way). The reserve for the user is one value, the machine's `jobs.sizing` keys `reserve-mib` and `reserve-threads`:
+`Registry::serve_cfg` reads them (through `Queue::machine_settings`) into `--reserve-mib` and `--reserve-threads` at every
+start; `runners/add` and `runners/set` (`reserve_mib`, `reserve_threads`) write them through the one `ReserveWriter` the
+hub gives the registry (the user's own `jobs.sizing` table, `machine.<NAME>` only; a new profile without a reserve takes
+both keys out). A record an older hub kept with a `reserve_mib` is moved by `Registry::move_reserves` at the first
+`connect_all`: copied into the setting when it has none, then cleared from the record; one that cannot be written stays in
+its record. A runner with a
 stale mark is given the bundle again by `Registry::retry_stale`, which `redial_lost` runs every `STALE_RETRY` (ten
 minutes). `runners/upgrade` (`runner upgrade NAME`) stays as the override: it links it again, which tries the copy
 again, and answers the copy's failure as its error. The old bundle goes at the runner's

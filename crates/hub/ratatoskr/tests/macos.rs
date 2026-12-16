@@ -486,6 +486,11 @@ mod rows {
                         store: dir.path().join("runtime.db"),
                     },
                 );
+                // the registry asks the queue's owner for the machine's settings, which answers after its restore
+                queue
+                    .restore_owned(Default::default(), Default::default())
+                    .await
+                    .unwrap();
                 let store = Arc::new(MemStore::default());
                 let owners = saman::tree::Tree::strict("mac-test", saman::tree::Mode::InOrder);
                 let reg = Arc::new(Registry::new(Cfg {
@@ -567,6 +572,10 @@ mod rows {
                 local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                 store: dir.path().join("runtime.db"),
             });
+            queue
+                .restore_owned(Default::default(), Default::default())
+                .await
+                .unwrap();
             let owners = saman::tree::Tree::strict("mac-test", saman::tree::Mode::InOrder);
             let reg = Arc::new(Registry::new(Cfg {
                 transport: Arc::new(MacHost {

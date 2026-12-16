@@ -73,6 +73,7 @@ fn cfg(d: &Path) -> Config {
         watchdog: None,
         allow: Default::default(),
         reserve_mib: None,
+        reserve_threads: None,
         io_pct: None,
         island: None,
         features: vec![],

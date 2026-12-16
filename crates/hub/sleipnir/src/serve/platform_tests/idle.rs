@@ -353,6 +353,34 @@ fn an_end_that_keeps_failing_is_given_up_after_its_tries() {
     .unwrap();
 }
 
+/// [D] The tries an end gets are the runner's `[retry] end_tries` (5 without): `runner.conf` names it, and with 2 the
+/// second failure gives the attempt up, where the default would try again.
+#[test]
+fn a_changed_end_tries_changes_how_often_an_end_is_tried() {
+    use super::super::platform::end_tries;
+    assert_eq!(end_tries(""), END_TRIES);
+    assert_eq!(end_tries("[retry]\nend_tries = 2\n"), 2);
+    assert_eq!(
+        end_tries("[retry]\nend_tries = 0\n"),
+        END_TRIES,
+        "0 is none"
+    );
+    assert_eq!(end_tries("[slots]\nend_tries = 2\n"), END_TRIES);
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, calls, _up) = running_j1(b, d.path());
+        saman::lock(&calls).end_tries = Some(2);
+        let k = ("j1".to_string(), 1);
+        let e = villa::Error::internal("the end fails".to_string());
+        s.end_failed(&k, &e);
+        assert!(s.live.contains_key(&k), "the first failure is tried again");
+        s.retest.remove(&k);
+        s.end_failed(&k, &e);
+        assert!(!s.live.contains_key(&k), "the second one gives it up");
+    })
+    .unwrap();
+}
+
 /// [D] (C8 of the concurrency audit) An end that a full class refused (`Unavailable`: no thread of its class was free for
 /// it) is not a failure of the end: it waits for the class and is never given up, however many ends crowd the class. Only
 /// a call that ran and failed, or died, counts toward the tries.

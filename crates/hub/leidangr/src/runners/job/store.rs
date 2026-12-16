@@ -1252,13 +1252,14 @@ impl Store {
                 // a stalled attempt of an artifact's build that goes back to the queue is counted in the same
                 // transaction: a build runs once more for a stall, never again
                 Event::Verdict { verdict, .. }
-                    if phase.queued() && transition::stall_retry(&j, verdict) =>
+                    if phase.queued() && transition::stall_retry(&j, verdict, ctx.stall_max) =>
                 {
                     j.stalls += 1
                 }
                 // an attempt that could not start and goes back to the queue is counted in the same transaction
                 Event::Verdict { verdict, .. }
-                    if phase.queued() && transition::infra_retry(&j, verdict) =>
+                    if phase.queued()
+                        && transition::infra_retry(&j, verdict, ctx.infra_setup_max) =>
                 {
                     j.infra_requeues += 1
                 }

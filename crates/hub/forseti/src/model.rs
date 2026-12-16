@@ -938,7 +938,8 @@ impl Limits {
             Profile::Workstation => Limits {
                 floor_mib: 1536,
                 reserve_user_mib: 4096,
-                reserve_user_threads: 4,
+                // what is taken out of the cores, so that the reserve can be set again from them ([`Limits::with_reserve`])
+                reserve_user_threads: cores.max(1) - cores.saturating_sub(4).max(1),
                 cores_usable: cores.saturating_sub(4).max(1),
                 psi: PsiLimits {
                     mem_some10: 2.0,
@@ -1005,27 +1006,27 @@ impl Limits {
         }
     }
 
-    /// These limits with a workstation's reserve for its user set to RESERVE_MIB (`runner add --reserve-mib`); none
-    /// keeps the profile's. Refused below [`MIN_RESERVE_MIB`], and on any profile but a workstation (a dedicated
-    /// machine keeps no reserve).
-    pub fn with_reserve(self, profile: Profile, reserve_mib: Option<u64>) -> villa::Result<Limits> {
-        let Some(n) = reserve_mib else {
-            return Ok(self);
-        };
-        if profile != Profile::Workstation {
-            return Err(villa::Error::invalid(
-                "a reserve for the user is a workstation's; a dedicated runner keeps none",
-            ));
+    /// These limits with the reserve for the user set to MIB and THREADS (the `jobs.sizing` keys `reserve-mib` and
+    /// `reserve-threads` of the machine; none keeps the profile's value). It holds for every profile: a dedicated machine
+    /// keeps none by default and may be given one. The memory is taken from the budget ([`crate::admit::budget`]), the
+    /// threads out of the cores admission and the jobserver pool count (`cores_usable`, at least one stays). A memory
+    /// reserve above 0 is at least [`MIN_RESERVE_MIB`]; 0 keeps only the floor.
+    pub fn with_reserve(self, mib: Option<u64>, threads: Option<u32>) -> villa::Result<Limits> {
+        let mut out = self;
+        if let Some(n) = mib {
+            if n != 0 && n < MIN_RESERVE_MIB {
+                return Err(villa::Error::invalid(format!(
+                    "a reserve is at least {MIN_RESERVE_MIB} MiB (or 0 for none), not {n}"
+                )));
+            }
+            out.reserve_user_mib = n;
         }
-        if n < MIN_RESERVE_MIB {
-            return Err(villa::Error::invalid(format!(
-                "a workstation's reserve is at least {MIN_RESERVE_MIB} MiB, not {n}"
-            )));
+        if let Some(t) = threads {
+            let cores = self.cores_usable.saturating_add(self.reserve_user_threads);
+            out.reserve_user_threads = t.min(cores.saturating_sub(1));
+            out.cores_usable = (cores - out.reserve_user_threads).max(1);
         }
-        Ok(Limits {
-            reserve_user_mib: n,
-            ..self
-        })
+        Ok(out)
     }
 
     /// These limits for a job started with `jobs start --force`: its soft holds are passed (the battery rule, the
@@ -1117,22 +1118,17 @@ mod tests {
         assert_eq!(f.fixed_slots, Some(4));
     }
 
-    /// [D] A workstation's reserve for its user can be set, to no less than 1024 MiB, and the budget takes it; a
-    /// dedicated runner keeps none, so a reserve there is refused, as is one below the minimum.
+    /// [D] The reserve for the user can be set, to no less than 1024 MiB (or 0), and the budget takes it.
     #[test]
     fn a_workstation_reserve_is_set_and_the_budget_takes_it() {
         let w = Limits::for_profile(Profile::Workstation, 7168, 4);
-        let small = w.with_reserve(Profile::Workstation, Some(1024)).unwrap();
+        let small = w.with_reserve(Some(1024), None).unwrap();
         assert_eq!(small.reserve_user_mib, 1024);
         assert_eq!(small.floor_mib, w.floor_mib);
-        assert_eq!(w.with_reserve(Profile::Workstation, None).unwrap(), w);
-        let e = w
-            .with_reserve(Profile::Workstation, Some(MIN_RESERVE_MIB - 1))
-            .unwrap_err();
+        assert_eq!(w.with_reserve(None, None).unwrap(), w);
+        let e = w.with_reserve(Some(MIN_RESERVE_MIB - 1), None).unwrap_err();
         assert!(e.message().contains("1024"), "{e}");
-        let d = Limits::for_profile(Profile::Dedicated, 7168, 4);
-        let e = d.with_reserve(Profile::Dedicated, Some(2048)).unwrap_err();
-        assert!(e.message().contains("workstation"), "{e}");
+        assert_eq!(w.with_reserve(Some(0), None).unwrap().reserve_user_mib, 0);
 
         // the CI Mac of round 17: 5376 MiB available
         let m = MachineState {
@@ -1141,6 +1137,46 @@ mod tests {
         };
         assert_eq!(crate::admit::budget(&m, &w).mem_mib, 5376 - 1536 - 4096);
         assert_eq!(crate::admit::budget(&m, &small).mem_mib, 5376 - 1536 - 1024);
+    }
+
+    /// [D] A reserve on a dedicated machine lowers its budget by exactly that much, memory and cores; the threads leave
+    /// `cores_usable` (what admission and the jobserver pool count) and one core always stays; a workstation's own
+    /// defaults come back with no setting.
+    #[test]
+    fn a_reserve_on_a_dedicated_machine_lowers_its_budget_by_exactly_that_much() {
+        let d = Limits::for_profile(Profile::Dedicated, 65_536, 24);
+        let m = MachineState {
+            mem_available_mib: 20_000,
+            ..crate::testkit::machine(Profile::Dedicated)
+        };
+        let before = crate::admit::budget(&m, &d);
+        let kept = d.with_reserve(Some(2048), Some(2)).unwrap();
+        assert_eq!(
+            (kept.reserve_user_mib, kept.reserve_user_threads),
+            (2048, 2)
+        );
+        assert_eq!(kept.cores_usable, 22);
+        let after = crate::admit::budget(&m, &kept);
+        assert_eq!(after.mem_mib, before.mem_mib - 2048);
+        assert_eq!(after.cpu, before.cpu - 2.0);
+        // the pool: one token per core of the budget, so two fewer
+        let pool = |b: crate::admit::Budget| {
+            crate::jobserver::tokens(&crate::jobserver::PoolInput {
+                units: vec![],
+                budget: b,
+                pool_cpu: 0.0,
+                pool_mib: 0,
+                unit_mib: 1,
+                waiting_p12_cores: 0,
+            })
+        };
+        assert_eq!(pool(after) + 2, pool(before));
+        // one core stays, and the profile's own values hold with no setting
+        assert_eq!(d.with_reserve(None, Some(99)).unwrap().cores_usable, 1);
+        let w = Limits::for_profile(Profile::Workstation, 32_768, 16);
+        assert_eq!(w.with_reserve(None, None).unwrap(), w);
+        let two = w.with_reserve(Some(2048), Some(2)).unwrap();
+        assert_eq!((two.reserve_user_mib, two.cores_usable), (2048, 14));
     }
 
     #[test]

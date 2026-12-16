@@ -82,6 +82,16 @@ pub fn max_slots(text: &str) -> u32 {
         .unwrap_or(crate::sync::slot::DEFAULT_MAX_SLOTS)
 }
 
+/// How many times an attempt's end may fail before the runner gives it up, from the runner's own `runner.conf`:
+/// `end_tries = N` under `[retry]`; [`super::wait::END_TRIES`] without it (the hub's retry settings are `jobs.sizing`;
+/// this count is the runner's own, because the runner decides it with no hub in reach).
+pub fn end_tries(text: &str) -> u32 {
+    conf_number(text, "retry", "end_tries")
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(super::wait::END_TRIES)
+}
+
 /// The output pool's limits under POLICY: the most folders a partition may have (`max-folders`) and the bytes above
 /// which one folder is trimmed by its drop order (`folder-cap`). `runner.conf` sets neither (runner disk spec §7).
 pub fn pool_limits(policy: &forseti::disk::policy::DiskPolicy) -> (u32, u64) {
@@ -379,6 +389,10 @@ pub trait Platform: Send + Sync {
     /// The most instances one slot family may have here (`runner.conf` `[slots] max_slots`).
     fn max_slots(&self) -> u32 {
         crate::sync::slot::DEFAULT_MAX_SLOTS
+    }
+    /// How many times an attempt's end may fail before the runner gives it up (`runner.conf` `[retry] end_tries`).
+    fn end_tries(&self) -> u32 {
+        super::wait::END_TRIES
     }
     /// An artifact build of SPEC in DIR ended: PASSED commits what it made into the store, else drops it; a key the
     /// store holds already is used as it is ([`ArtifactEnd::AlreadyPresent`]). A platform without artifacts has nothing
