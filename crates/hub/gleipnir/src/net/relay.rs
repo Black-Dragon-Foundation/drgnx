@@ -739,7 +739,7 @@ mod tests {
         let pool = saman::Executor::new(2).unwrap();
         // The shell is the relay's parent and stays alive while we hold its stdin.
         let mut sh = pool
-            .block_on(draugr::spawn(draugr::Spec {
+            .block_on(draugr::spawn_with(draugr::Spec {
                 program: "sh".into(),
                 args: vec![
                     "-c".into(),
@@ -758,6 +758,10 @@ echo $!; read x"#
                     target: 5,
                 }],
                 new_session: false,
+            }, &draugr::Opts {
+                // the listener is the test's own, passed on for the relay to serve
+                pass_listeners: true,
+                ..draugr::Opts::default()
             }))
             .unwrap();
         // GLEIPNIR_RELAY_CHILD: the pair, then the shell's own pid as the expected parent.
