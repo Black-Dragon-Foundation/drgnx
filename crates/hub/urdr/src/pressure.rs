@@ -295,6 +295,8 @@ impl Gauge {
     ///   as it is (its reason stays the one it was entered with, so a change is one change).
     /// - The way down is by commits only: `calm` commits in a row under the state's level step it down, to the highest
     ///   level those commits showed (`normal` when none showed one). A commit at the state's level starts the count again.
+    ///   A state that the WAL raised (`CheckpointBehind`) also falls with the WAL: a `Wal` reading below its level (the
+    ///   checkpoint's report) sets the state to the level that reading reaches, or `normal`.
     pub fn observe(&mut self, now: Instant, event: Event) -> bool {
         // a test's: the gauge starts over under the new limits (no state, no smoothed time, no count)
         #[cfg(feature = "test-hooks")]
@@ -315,6 +317,20 @@ impl Gauge {
                 self.easing = None;
             }
             Some((level, _)) if level == current => {
+                self.calm = 0;
+                self.easing = None;
+            }
+            // the checkpoint's report is an event of the cause that raised this state: the frames that wait fell, so the
+            // state falls with them (no commit may follow it on an idle store, and the commits that ran while the
+            // checkpoint was behind each read the frames that still pended)
+            lower
+                if matches!(event, Event::Wal(_))
+                    && matches!(self.state.why(), Some(PressureWhy::CheckpointBehind { .. })) =>
+            {
+                self.state = match lower {
+                    Some((level, why)) => Pressure::at(level, why, now),
+                    None => Pressure::Normal,
+                };
                 self.calm = 0;
                 self.easing = None;
             }
@@ -515,6 +531,48 @@ mod tests {
             "{:?}",
             g.reading()
         );
+    }
+
+    /// The WAL reading that raised a state also ends it: the checkpoint's report (a `Wal` event of the frames still
+    /// pending) arrives after the commits that ran while it was behind, and no commit follows it on an idle store.
+    #[test]
+    fn a_wal_reading_that_falls_ends_the_state_it_raised() {
+        let mut g = Gauge::new(Limits::DEFAULT);
+        g.observe(at(1), Event::Wal(80 << 20));
+        // the commits of the wait read the frames that still pend: the state stays
+        for i in 0..24u64 {
+            g.observe(at(2 + i), Event::Commit(ms(1)));
+            g.observe(at(2 + i), Event::Wal(80 << 20));
+        }
+        assert!(matches!(g.reading().pressure, Pressure::Saturated { .. }));
+        // the checkpoint's report: nothing pends, and no commit follows
+        assert!(g.observe(at(100), Event::Wal(0)));
+        assert_eq!(g.reading().pressure, Pressure::Normal);
+        // a lower reading that is still a warning leaves the lower level, with its own number
+        g.observe(at(101), Event::Wal(80 << 20));
+        g.observe(at(102), Event::Wal(20 << 20));
+        assert!(
+            matches!(
+                g.reading().pressure,
+                Pressure::Elevated {
+                    why: PressureWhy::CheckpointBehind { wal_bytes },
+                    ..
+                } if wal_bytes == 20 << 20
+            ),
+            "{:?}",
+            g.reading()
+        );
+        // a state that another cause raised is not the WAL's to end
+        let mut g = Gauge::new(Limits::DEFAULT);
+        g.observe(at(1), Event::QueueAge(Duration::from_secs(5)));
+        g.observe(at(2), Event::Wal(0));
+        assert!(matches!(
+            g.reading().pressure,
+            Pressure::Elevated {
+                why: PressureWhy::QueueAge { .. },
+                ..
+            }
+        ));
     }
 
     fn any_event() -> impl proptest::strategy::Strategy<Value = Event> {
