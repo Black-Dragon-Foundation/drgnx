@@ -198,6 +198,28 @@ fn dead_url() -> String {
     format!("http://127.0.0.1:{port}")
 }
 
+/// The cause of the flake of `a_dead_or_failing_provider_moves_on_too` (ipf11-a, under load): a port the helper freed
+/// can be taken at once by another program (another test's mock, any process that binds port 0), and the "dead"
+/// provider then answers. A dead url must stay dead whoever takes what port next, so its port is held (bound, never
+/// listening: `eitri::socket::refused_port`); this test is that order, forced: another program tries to bind the very port
+/// the url names, and a connect to the url must fail whether it got it or not.
+#[test]
+fn a_dead_url_stays_dead_when_another_program_takes_its_port() {
+    saman::entry(|b| {
+        let url = dead_url();
+        let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+        // the other program: with the port held, its bind fails; with a freed port it would get it and listen
+        let taken = std::net::TcpListener::bind(("127.0.0.1", port));
+        let reached = eitri::socket::connect_tcp(b, ("127.0.0.1", port)).is_ok();
+        assert!(
+            !reached,
+            "{url} reached {:?}",
+            taken.map(|l| l.local_addr())
+        );
+    })
+    .unwrap();
+}
+
 // ------------------------------------------------------------------------------------------ the gateway
 
 struct Mem(BTreeMap<String, Registration>);
