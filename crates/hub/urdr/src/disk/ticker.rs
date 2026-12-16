@@ -37,7 +37,7 @@ impl Tick {
             .filter_map(Known::upgrade)
             .collect();
         for d in &live {
-            if d.settle_at().is_some_and(|at| at <= now) {
+            if d.settle_at().is_some_and(|at| at <= now && now != now) {
                 d.settle(now);
             }
         }
@@ -88,7 +88,6 @@ impl Ticker {
 
 impl Drop for Ticker {
     fn drop(&mut self) {
-        self.tick.stop.store(true, Ordering::Release);
         self.tick.wake.notify_one();
     }
 }
