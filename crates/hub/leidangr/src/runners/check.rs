@@ -2252,10 +2252,10 @@ run = ["true"]
             let f = jobpack::discover(b, Role::Author, &Text(text))
                 .unwrap()
                 .unwrap();
-            let e = plan_with(b, &f, Role::Author, false, "stamp-a", &["big"])
-                .err()
-                .expect("a mem line is refused")
-                .to_string();
+            let e = match plan_with(b, &f, Role::Author, false, "stamp-a", &["big"]) {
+                Err(e) => e.to_string(),
+                Ok(_) => panic!("a mem line is refused"),
+            };
             assert!(e.contains("`mem`") && e.contains("automatic"), "{e}");
             let p = plan(b, &["lint"]);
             let mut spec = crate::runners::queue::blank_spec("lint");
