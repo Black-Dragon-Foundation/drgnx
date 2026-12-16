@@ -1461,6 +1461,13 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   that no longer waits for that runner (stopped, ended, running elsewhere, moved), though no attempt of it is there; the
   runner drops the row, reads at once and says the room. A job that ends on the runner asks for that read too, and the
   read drops each wait whose need now fits.
+  The runner also keeps each refused job as a `wanted` row (`room.wanted`, on the wire, `RoomView::wanted`) from its refusal
+  until it is admitted: the jobserver's running jobs give memory back for it (`alloc::after_waiting`) while the wait row is
+  already gone (its need fits). Every `wanted` row ends by an event: the runner admits the job; the hub's `cancel`
+  (`RoomView::withdrawals`: the hub withdraws each job of `waits` or `wanted` that it does not offer on that runner now:
+  stopped, ended, running elsewhere, moved, whatever the path); the hello of a new link (`RoomOut::forget_wanted`: the rows
+  of an earlier link are no more); and a restart of the runner (the room is in memory: a new `RoomOut` has none, and the
+  next `room` says so). The property test `wanted_ends` runs these events at random.
 - **The machine read has a timer while a job refused for a pressure waits.** A pressure that falls sends no event either
   (install proof of 2026-12-16: the only job was refused for a memory pressure of 22.85 %, the figure fell to 0 within
   seconds, and nothing read it again, so the hub never offered the job). A refusal for a pressure (`WaitReason::Pressure`)

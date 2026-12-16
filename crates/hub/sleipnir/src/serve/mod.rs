@@ -1116,6 +1116,8 @@ impl<W: Write + 'static> Serve<W> {
             );
         }
         self.hello = true;
+        // the jobs wanted for an earlier link are no more (a restart has none: the room is in memory)
+        self.room.forget_wanted();
         self.telemetry_start(b);
         self.net_start();
         let (ctx, held) = (self.ctx(), self.held());

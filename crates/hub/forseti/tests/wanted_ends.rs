@@ -112,6 +112,46 @@ proptest! {
     }
 }
 
+/// [D] pure: for each way a job can leave after its wait row went (free memory rose to its need): the hub placed it on
+/// another runner, stopped it, or it ended (no offer here: the hub's `cancel`), the runner admitted it, a new link, a restart.
+/// None leaves a wanted row.
+#[test]
+fn every_way_a_job_leaves_after_its_wait_row_went_ends_its_wanted_row() {
+    for path in ["elsewhere", "here", "new-link", "restart"] {
+        let mut out = RoomOut::new(1, 64);
+        let mut seen = RoomView::default();
+        let mut live: BTreeSet<String> = ["x1".to_string()].into();
+        settle(&mut out, &mut seen, &live, 1_000);
+        seen.take(out.refused("x1", 11_000, 1_000));
+        // the memory rises to its need: the room drops the wait row, and the runner still wants the job
+        settle(&mut out, &mut seen, &live, 30_000);
+        assert!(
+            seen.waits.is_empty() && seen.wanted.len() == 1,
+            "{path}: {seen:?}"
+        );
+        match path {
+            "elsewhere" => {
+                live.clear();
+            }
+            "here" => {
+                live.clear();
+                out.admitted("x1");
+            }
+            "new-link" => {
+                out.forget_wanted();
+                seen = RoomView::default();
+            }
+            _ => {
+                out = RoomOut::new(2, 64);
+                seen = RoomView::default();
+            }
+        }
+        settle(&mut out, &mut seen, &live, 30_000);
+        assert!(seen.wanted.is_empty(), "{path}: {:?}", seen.wanted);
+        assert!(out.waiting_needs_mib().is_empty(), "{path}");
+    }
+}
+
 /// [D] pure: the need of a refused job is kept after the room's wait row went, so the running jobs go on giving memory back
 /// for it until it is admitted.
 #[test]

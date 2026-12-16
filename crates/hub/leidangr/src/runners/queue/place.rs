@@ -498,11 +498,13 @@ impl Queue {
         let mut dead: Vec<(String, String)> = vec![];
         for (name, r) in &st.runners {
             let Some(room) = &r.room else { continue };
-            for w in &room.waits {
-                let live = queued
+            // a refusal the room holds as a wait row (its gate) or as wanted (kept until the job is admitted: the running jobs
+            // give memory back for it): the runner ends either at the hub's word, so a job that left leaves neither
+            let gone = room.withdrawals(|job_id| {
+                queued
                     .iter()
-                    .find(|j| j.id.0 == w.job)
-                    .zip(st.job(&w.job))
+                    .find(|j| j.id.0 == job_id)
+                    .zip(st.job(job_id))
                     .is_some_and(|(job, q)| {
                         let (cands, off) = self.candidates(st, job, &q, None);
                         if off
@@ -521,11 +523,9 @@ impl Queue {
                             forseti::place::filter(job, c, send, q.place.machines_cell, ahead)
                                 .is_ok()
                         })
-                    });
-                if !live {
-                    dead.push((name.clone(), w.job.clone()));
-                }
-            }
+                    })
+            });
+            dead.extend(gone.into_iter().map(|job| (name.clone(), job)));
         }
         for (name, job) in dead {
             let Some(r) = st.runners.get_mut(&name) else {
@@ -533,6 +533,7 @@ impl Queue {
             };
             if let Some(room) = r.room.as_mut() {
                 room.waits.retain(|w| w.job != job);
+                room.wanted.retain(|w| w.job != job);
             }
             r.session.send(Frame::Cancel {
                 r: JobRef {

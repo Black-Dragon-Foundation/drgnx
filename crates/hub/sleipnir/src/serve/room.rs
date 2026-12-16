@@ -69,6 +69,11 @@ impl Out {
         self.core.waiting_needs_mib()
     }
 
+    /// A hub's hello: the jobs wanted for an earlier link are no more, the hub offers what it wants again.
+    pub(super) fn forget_wanted(&mut self) -> bool {
+        self.core.forget_wanted()
+    }
+
     /// A job waits for disk: the disk check has a reason to read the free space again.
     pub(super) fn disk_waiting(&self) -> bool {
         self.core.disk_waiting()

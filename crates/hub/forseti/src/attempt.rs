@@ -485,7 +485,7 @@ impl RoomView {
     /// them here (stopped, ended, placed elsewhere), so it withdraws each with a `cancel`, and the runner ends the row.
     pub fn withdrawals(&self, live: impl Fn(&str) -> bool) -> Vec<String> {
         let mut dead: Vec<String> = Vec::new();
-        for w in &self.waits {
+        for w in self.waits.iter().chain(&self.wanted) {
             if !live(&w.job) && !dead.contains(&w.job) {
                 dead.push(w.job.clone());
             }
