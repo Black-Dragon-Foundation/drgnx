@@ -762,7 +762,8 @@ any folder of the source. Its mountpoint is made in the attempt's own layer (the
 A job's parallelism is sized twice: once at its start (`{jobs}` is the largest `n` whose need at `n` units fits the
 room, from the job's history: `forseti::grant::size_for`, run on the runner's own machine from the offer's `sizing`
 basis; `Attempt::jobs` expands `{jobs}`, and `result.json` carries it back as `jobs`), and while it runs by the machine's
-jobserver. The jobserver is one fifo (`<root>/jobserver/pool`) that a job whose pack says `jobserver` gets mounted at
+jobserver. The jobserver is one fifo (`<root>/jobserver/pool`) that a job whose preset says `jobserver = true` (the
+`cargo` preset does: `Derived::jobserver`, set in `leidangr::runners::check`) gets mounted at
 `/jobserver` (`rw,z`: jobs that run at once share the pool, and `Z` would take its SELinux label from the others), with
 `MAKEFLAGS` and `CARGO_MAKEFLAGS` naming it (`--jobserver-auth=fifo:/jobserver`). On every `ready`
 `serve` sizes the pool with `forseti::jobserver::tokens`: the smaller of the CPU and the memory that the machine can

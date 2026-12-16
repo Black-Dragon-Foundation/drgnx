@@ -168,7 +168,34 @@ fn expand_one(s: &str, ctx: &Ctx) -> Result<String, String> {
 /// another program and stay. The pack's `{jobs}` still sizes the job's memory (the hub reads the spec's command); only the
 /// runner leaves the flag out.
 pub fn without_jobs_flag(argv: &[String]) -> Vec<String> {
-    argv.to_vec()
+    const JOBS: &str = "{jobs}";
+    const FLAGS: [&str; 3] = ["-j", "--jobs", "--build-jobs"];
+    let mut out = Vec::with_capacity(argv.len());
+    let mut i = 0;
+    let mut own = true;
+    while i < argv.len() {
+        let a = argv[i].as_str();
+        if a == "--" {
+            own = false;
+        }
+        if own {
+            if FLAGS.contains(&a) && argv.get(i + 1).is_some_and(|n| n == JOBS) {
+                i += 2;
+                continue;
+            }
+            let glued = FLAGS.iter().any(|f| {
+                a.strip_prefix(f)
+                    .is_some_and(|rest| rest == JOBS || rest.strip_prefix('=') == Some(JOBS))
+            });
+            if glued {
+                i += 1;
+                continue;
+            }
+        }
+        out.push(argv[i].clone());
+        i += 1;
+    }
+    out
 }
 
 /// ARGV with its placeholders expanded. A key placeholder is refused: a key reaches a job only through its environment.

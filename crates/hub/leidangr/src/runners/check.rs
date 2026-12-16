@@ -922,6 +922,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             Some(Canon::Int(n)) => u64::try_from(*n).ok(),
             _ => preset_unit_mib,
         },
+        jobserver: preset.as_ref().is_some_and(|p| p.jobserver),
         stall_s: seconds(&canon, "stall"),
         silent_s: seconds(&canon, "silent"),
         unit_from_argv: str_of(&canon, "unit-from-argv"),

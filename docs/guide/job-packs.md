@@ -112,6 +112,10 @@ Do not size a stage by hand: the runner sizes it from what the stage used before
   stage field, or the preset's: `cargo` has `2560`) says it before any peak is measured. A literal `-j 6`, `--jobs 6`
   or `--build-jobs 6` on a stage whose preset places `{jobs}` (`jobs-flag` or `jobs-env`) is refused by the pack lint:
   the number is the grant's, not the pack's.
+- A preset with `jobserver = true` (`cargo` has it) puts its stages in the machine's jobserver: the runner gives the job
+  the pool's fifo and `MAKEFLAGS`, and leaves the `-j {jobs}` or `--build-jobs {jobs}` of the stage's `run` out, because a
+  tool that has a count of its own ignores the pool. `{jobs}` still sizes the job's memory. The job's `result.json` has a
+  `parallel` record (its tokens and most compilers at once).
 - The first run of a stage that needs much memory has no cold row. It reserves its whole `MAX` and runs alone with the
   other such stages (one at a time per machine, `jobs.sizing.probes`): `jobs why` says `probe`. After one cold run the
   stage is sized from its own numbers. A run that ends `oom` goes back to the queue with a larger cap, or with fewer

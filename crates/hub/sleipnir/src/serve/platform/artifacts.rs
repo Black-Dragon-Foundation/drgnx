@@ -463,9 +463,10 @@ pub(super) fn prepare(
     // now (the pack's, or a units plan's)
     let argv = match build {
         Some(b) => command::container_argv(&b.steps, &ctx)?,
-        None if spec.derived.expand => {
-            forseti::toolcheck::argv(&spec.derived.tools, expand::expand(&spec.command, &ctx)?)
-        }
+        None if spec.derived.expand => forseti::toolcheck::argv(
+            &spec.derived.tools,
+            expand::expand(&command_of(spec), &ctx)?,
+        ),
         None => forseti::toolcheck::argv(&spec.derived.tools, spec.command.clone()),
     };
     let mut pairs: Vec<(String, String)> = vec![];
@@ -494,6 +495,16 @@ pub(super) fn prepare(
         env,
         key_vars,
     })))
+}
+
+/// The command a job runs, before its placeholders are expanded: a job in the machine's jobserver has no jobs flag of its
+/// own ([`expand::without_jobs_flag`]).
+fn command_of(spec: &JobSpec) -> Vec<String> {
+    if spec.derived.jobserver {
+        expand::without_jobs_flag(&spec.command)
+    } else {
+        spec.command.clone()
+    }
 }
 
 /// A `host` stage's command: expanded with the host's own folders (the source, the output folders and caches the
@@ -546,7 +557,7 @@ fn host_stage(
             .insert(c.name.clone(), m.host.display().to_string());
     }
     let argv = if spec.derived.expand {
-        expand::expand(&spec.command, &ctx)?
+        expand::expand(&command_of(spec), &ctx)?
     } else {
         spec.command.clone()
     };
