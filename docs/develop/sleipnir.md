@@ -770,10 +770,13 @@ give the pool (its budget plus what the pool's jobs hold; each token counts the 
 jobs, `PoolInput::units`, else `unit_mib`), less the cores a refused P1-P2 offer needs, at least 1. A rise writes
 tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
 return them, so no work is killed. `tests/jobserver_cargo.rs` runs a real build against a pool that grows mid-build.
-The tokens that exist are written beside the fifo (`pool.total`) at every change. A `serve` started again while jobs
-of the one before still run (`Pool::open(dir, alive)`) drains the fifo and counts the recorded total less what it
-drained: the tokens those jobs hold, read back as they return them, so the pool never grows past its target. With no
-such job alive it counts none.
+The pool's count lives in the `serve` that owns it; the fifo's content is what is free. There is no count file: the
+kernel drops a fifo's content when no process has it open, so a file could not say which tokens a job holds and which
+are lost. A `serve` started again (`Pool::open(dir)`) drains the fifo and counts none; at its hello, when a running job
+takes part in the jobserver, it takes the pool over at once (`Serve::jobserver_adopt`), without waiting for a new job,
+and writes its own tokens by the budget. A token that such a job returns later is in the fifo beyond the count; the next
+size takes it as the pool's and trims the pool to its target, so the pool is over its target only while those jobs
+hold tokens, never after they return them.
 
 IO is a budget too. Each running job's `IOWeight` follows its priority (`forseti::io::weight_of`: 1000, 500, 200, 100,
 50), set through systemd like the CPU weight. Weights act only under `io.cost` or BFQ: `linux::io::probe` reads which
@@ -1278,7 +1281,7 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 - **A copy is held as an attempt is.** A copy's frames (`export`, `import-begin`, `import-chunk`, `copy-cancel`)
   wait for the call that holds the copy (`copy:<id>`, attempt 0), so chunks are written in order. A resume's new
   offset drops the chunks read for the old one.
-- **The jobserver's pool** is made with the first job that takes part; the starts that come while it is made wait for
+- **The jobserver's pool** is made with the first job that takes part, or at the hello of a restarted `serve` that finds one running; the starts that come while it is made wait for
   it, in order, and start without it when it can't be made.
 
 - **One call at a time per attempt.** A call for an attempt holds it: a frame for that attempt waits in the attempt's

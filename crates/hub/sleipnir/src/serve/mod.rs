@@ -1122,6 +1122,10 @@ impl<W: Write + 'static> Serve<W> {
         if self.inventory() == Next::Stop {
             return Next::Stop;
         }
+        // the pool its running jobs hold tokens of is this `serve`'s again
+        if self.jobserver_adopt() == Next::Stop {
+            return Next::Stop;
+        }
         self.sweep_projection();
         // what a crashed runner or a lost hub left (units, scopes, cgroups): the running attempts are taken on, so none is
         // taken for a leak; the hello is the event, no timer
@@ -1540,18 +1544,34 @@ impl<W: Write + 'static> Serve<W> {
             waiting.push((r, ask));
             return Next::Go;
         }
-        // jobs of a `serve` before that still run may hold its tokens
-        let alive = self
+        self.jobserver_make(vec![(r, ask)])
+    }
+
+    /// A `serve` started again beside running jobs that take part in the jobserver takes the pool over at its hello (the
+    /// event), not when a new such job starts: the jobs hold tokens of the pool a `serve` before made, and until this
+    /// `serve` owns the pool again nothing sizes it by the budget or counts what those jobs return. Nothing waits for it
+    /// (no start is pending), so the pool is made, sized by a `ready`, and left open.
+    fn jobserver_adopt(&mut self) -> Next {
+        let takes_part = self
             .live
             .values()
             .any(|l| l.meta.started().is_some() && l.meta.spec.derived.jobserver);
+        if !takes_part || !matches!(self.jobserver, JobPool::Closed) {
+            return Next::Go;
+        }
+        self.jobserver_make(vec![])
+    }
+
+    /// The pool made on the control class, the starts WAITING for it (none when it is taken over) started when it is
+    /// made. The one place that opens the pool: a first job that takes part, or the hello of a restarted `serve`.
+    fn jobserver_make(&mut self, waiting: Vec<(JobRef, launch::StartAsk)>) -> Next {
         let dir = self.cfg.root.join("jobserver");
-        self.jobserver = JobPool::Opening(vec![(r, ask)]);
+        self.jobserver = JobPool::Opening(waiting);
         self.call(
             &calls::CONTROL,
             "jobserver-open",
             None,
-            move |b| crate::linux::jobserver::Pool::open(b, &dir, alive),
+            move |b| crate::linux::jobserver::Pool::open(b, &dir),
             |s, b, done| {
                 let waiting = match std::mem::replace(&mut s.jobserver, JobPool::Closed) {
                     JobPool::Opening(w) => w,

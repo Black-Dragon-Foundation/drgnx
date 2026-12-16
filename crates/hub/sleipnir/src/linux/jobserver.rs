@@ -4,6 +4,13 @@
 //! the fifo; a fall takes tokens back only as the jobs return them, never by killing work. A job gets the fifo
 //! bind-mounted and `MAKEFLAGS`/`CARGO_MAKEFLAGS` naming it ([`FLAGS`]); cargo, rustc's codegen and `make` take a token
 //! for every process they start beyond their first. The fifo is the `fifo:` form of `--jobserver-auth`.
+//!
+//! **One owner, no second ledger.** The pool's count lives in the `serve` that owns it, and the fifo's content is what
+//! is free: a token a job holds is in neither. A `serve` started again knows nothing of the tokens its jobs hold (the
+//! kernel drops a fifo's content when no process has it open, so no file could say which are held and which are lost):
+//! it drains the fifo, counts none, and writes its own. A token a running job returns later is in the fifo beyond the
+//! count; [`Pool::settle`] takes it as the pool's and trims the pool to its target, so the pool is over its target only
+//! while those jobs run, never after they return.
 
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
@@ -12,9 +19,6 @@ use rustix::fs::{CWD, FileType, Mode, OFlags};
 
 /// The fifo's name in the pool's folder.
 pub const FIFO: &str = "pool";
-
-/// The file beside the fifo that holds how many tokens exist, for a `serve` started again while jobs hold some.
-pub const TOTAL: &str = "pool.total";
 
 /// Where a job sees the fifo.
 pub const INSIDE: &str = "/jobserver";
@@ -35,10 +39,8 @@ fn io(what: &str, e: rustix::io::Errno) -> villa::Error {
 }
 
 impl Pool {
-    /// The pool in DIR (made if need be): its fifo, emptied of tokens a `serve` before left. With ALIVE (jobs of a
-    /// `serve` before still run and may hold its tokens) it counts the tokens that `serve` recorded as existing less
-    /// those it found in the fifo: the ones those jobs still hold, which come back as they return them. Without, none.
-    pub fn open(b: &saman::Blocking, dir: &Path, alive: bool) -> villa::Result<Pool> {
+    /// The pool in DIR (made if need be): its fifo, emptied of the tokens a `serve` before left, with no token counted.
+    pub fn open(b: &saman::Blocking, dir: &Path) -> villa::Result<Pool> {
         eitri::fs::create_dir_all(b, dir).map_err(|e| {
             villa::Error::io(format!("the jobserver: {}: {e}", dir.display())).with_source(e)
         })?;
@@ -54,39 +56,14 @@ impl Pool {
             Mode::empty(),
         )
         .map_err(|e| io("open its fifo", e))?;
-        let recorded = alive
-            .then(|| {
-                eitri::read_string(b, std::path::Path::new(&dir.join(TOTAL)), eitri::SMALL_FILE)
-                    .ok()
-            })
-            .flatten()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(0);
         let mut pool = Pool {
             path,
             fd,
             total: 0,
             target: 0,
         };
-        let mut drained = 0u32;
-        while pool.take_one()? {
-            drained += 1;
-        }
-        pool.total = recorded.saturating_sub(drained);
-        pool.record(b);
+        while pool.take_one()? {}
         Ok(pool)
-    }
-
-    /// The tokens that exist, written beside the fifo for the next `serve`'s [`Pool::open`].
-    fn record(&self, b: &saman::Blocking) {
-        let at = self.path.with_file_name(TOTAL);
-        if let Err(e) = eitri::replace_file(
-            b,
-            std::path::Path::new(&at),
-            AsRef::<[u8]>::as_ref(&self.total.to_string()),
-        ) {
-            annall::eline!("sleipnir serve: the jobserver: {}: {e}", at.display());
-        }
     }
 
     /// The fifo's path.
@@ -106,17 +83,17 @@ impl Pool {
     }
 
     /// Moves the pool towards its target: writes tokens for a rise; for a fall reads out the tokens that are in the
-    /// fifo now, and leaves the rest owed until their jobs return them (the next call). The tokens that exist after.
-    pub fn settle(&mut self, b: &saman::Blocking) -> villa::Result<u32> {
-        let before = self.total;
-        let out = self.settle_fifo();
-        if self.total != before {
-            self.record(b);
-        }
-        out
+    /// fifo now, and leaves the rest owed until their jobs return them (the next call). A token in the fifo beyond the
+    /// count is one that a job of a `serve` before returned: it is the pool's, then trimmed with the rest. The tokens
+    /// that exist after.
+    pub fn settle(&mut self, _b: &saman::Blocking) -> villa::Result<u32> {
+        self.settle_fifo()
     }
 
     fn settle_fifo(&mut self) -> villa::Result<u32> {
+        // what is in the fifo exists, whatever the count says
+        let free = rustix::io::ioctl_fionread(&self.fd).map_err(|e| io("count its tokens", e))?;
+        self.total = self.total.max(u32::try_from(free).unwrap_or(u32::MAX));
         while self.total < self.target {
             match rustix::io::write(&self.fd, b"+") {
                 Ok(1) => self.total += 1,
@@ -193,7 +170,7 @@ mod tests {
     fn a_rise_writes_tokens_a_job_can_take() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let mut pool = Pool::open(b, d.path(), false).unwrap();
+            let mut pool = Pool::open(b, d.path()).unwrap();
             let job = Client::of(&pool);
             assert_eq!(job.take(1), 0, "an empty pool has none");
             assert_eq!(pool.set_target(b, 1).unwrap(), 1);
@@ -214,7 +191,7 @@ mod tests {
     fn a_fall_takes_tokens_back_only_as_they_return() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let mut pool = Pool::open(b, d.path(), false).unwrap();
+            let mut pool = Pool::open(b, d.path()).unwrap();
             pool.set_target(b, 4).unwrap();
             let job = Client::of(&pool);
             assert_eq!(job.take(2), 2, "two jobs hold a token each");
@@ -230,7 +207,7 @@ mod tests {
             assert_eq!(job.take(2), 1, "the returned token is the pool's one");
             // a pool opened again, with no job of the `serve` before alive, never counts what it left in the fifo
             job.give(3);
-            let again = Pool::open(b, d.path(), false).unwrap();
+            let again = Pool::open(b, d.path()).unwrap();
             assert_eq!(again.total(), 0);
             assert_eq!(job.take(1), 0, "emptied");
         })
@@ -247,7 +224,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let pool = std::sync::Arc::new(std::sync::Mutex::new(Some(
-                Pool::open(b, d.path(), false).unwrap(),
+                Pool::open(b, d.path()).unwrap(),
             )));
             let turn = std::sync::Arc::new(saman::Serial::new());
             let job = Client::of(saman::lock(&pool).as_ref().unwrap());
@@ -280,13 +257,6 @@ mod tests {
                     "round {round}: the target is one of the two sizes"
                 );
                 assert_eq!(total, target, "round {round}: no job holds a token");
-                let recorded =
-                    eitri::read_string(b, &d.path().join(TOTAL), eitri::SMALL_FILE).unwrap();
-                assert_eq!(
-                    recorded.trim(),
-                    total.to_string(),
-                    "round {round}: the count file"
-                );
                 let n = job.take(64);
                 assert_eq!(n, total as usize, "round {round}: the fifo holds the total");
                 // the tokens go back, so the next round starts from this total
@@ -296,26 +266,44 @@ mod tests {
         .unwrap();
     }
 
-    /// [D] pure (a fifo in a folder) (runners batch 2): a `serve` restarted while its jobs run keeps counting the tokens
-    /// they hold, so the pool never grows past its target when they return them.
+    /// [D] pure (a fifo in a folder) (runners batch 2, the open row of Task 10a): a `serve` restarted while its jobs run
+    /// counts none of the tokens they hold. It makes its own, and the tokens the jobs return later are taken as the pool's
+    /// and trimmed, so the pool is over its target only while they hold them, never after.
     #[test]
     fn the_pool_survives_a_serve_restart_while_jobs_hold_tokens() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let mut pool = Pool::open(b, d.path(), false).unwrap();
+            let mut pool = Pool::open(b, d.path()).unwrap();
             pool.set_target(b, 4).unwrap();
             let job = Client::of(&pool);
             assert_eq!(job.take(3), 3, "the jobs hold three, one is in the fifo");
             drop(pool);
-            // `serve` again, its jobs still running: the one in the fifo is drained, the three held are still counted
-            let mut again = Pool::open(b, d.path(), true).unwrap();
-            assert_eq!(again.total(), 3, "the tokens the jobs hold");
+            // `serve` again, its jobs still running: the one in the fifo is drained, none is counted
+            let mut again = Pool::open(b, d.path()).unwrap();
+            assert_eq!(again.total(), 0);
             assert_eq!(again.set_target(b, 4).unwrap(), 4);
-            assert_eq!(job.take(5), 1, "one new token, not four");
-            // the jobs return all four: the pool is over its target by none, the fifo holds four
-            job.give(4);
+            // the jobs return their three: the pool is over its target while they sit in the fifo, and at it after
+            job.give(3);
             assert_eq!(again.settle(b).unwrap(), 4);
             assert_eq!(job.take(9), 4, "never more than the target");
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (a fifo in a folder): the tokens of a fifo that no process has open are gone with it, so a `serve`
+    /// started again after that finds none and counts none, whatever an earlier one wrote.
+    #[test]
+    fn a_fifo_nobody_holds_open_loses_its_tokens_and_the_pool_counts_none() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let mut pool = Pool::open(b, d.path()).unwrap();
+            pool.set_target(b, 4).unwrap();
+            drop(pool);
+            let mut again = Pool::open(b, d.path()).unwrap();
+            assert_eq!(again.total(), 0);
+            assert_eq!(again.set_target(b, 4).unwrap(), 4);
+            let job = Client::of(&again);
+            assert_eq!(job.take(9), 4, "four tokens, not eight");
         })
         .unwrap();
     }
