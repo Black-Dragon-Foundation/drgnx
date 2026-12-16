@@ -477,7 +477,12 @@ fn a_running_probes_reservation_follows_the_peak_its_job_exec_told() {
             8000,
             "the peak 4000 at the hub's margin 2.0, not the runner's own 1.25"
         );
-        assert_eq!(reserve(&meta(false)), 22_528, "no probe: its grant");
+        // no probe, started long ago (second 5): it follows its peak the same way once past half its time
+        assert_eq!(
+            reserve(&meta(false)),
+            8000,
+            "past half its time: the peak at the margin"
+        );
         eitri::replace_file(
             b,
             std::path::Path::new(&dir.join(crate::linux::jobexec::MEM_PEAK)),
