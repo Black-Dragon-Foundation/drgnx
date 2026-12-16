@@ -18,7 +18,10 @@ impl Project {
         // keeps its sender (a test's) ends the thread at its next event, which finds the project ended. The thread is
         // not joined: it holds the project only for the length of one event.
         let weak = Arc::downgrade(&self.inner);
+        // the thread says it runs (its name is set inside it): `watch` returns once the reader reads
+        let (started, running) = std::sync::mpsc::channel::<()>();
         match saman::spawn_thread("search:watch", move |b| {
+            saman::delivered(started.send(()), "the watcher's reader runs");
             loop {
                 let Ok(ev) = saman::recv(b, &rx) else { return };
                 let Some(inner) = weak.upgrade() else { return };
@@ -45,7 +48,12 @@ impl Project {
             }
         }) {
             // the handle is let go: the thread ends with its stream, never by a join
-            Ok(_) => {}
+            Ok(_) => {
+                // a thread that ended before it said so (a panic at its start) leaves the channel closed: no wait
+                if saman::recv(b2, &running).is_err() {
+                    tracing::warn!("search: the watcher's reader ended before it ran");
+                }
+            }
             Err(e) => tracing::warn!(
                 "search: the watcher of {} is not read: {e}",
                 self.inner.root.display()
