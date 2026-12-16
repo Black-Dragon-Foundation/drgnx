@@ -5,6 +5,7 @@
 //! and carry out what they return. `docs/develop/forseti.md` describes each rule and where its numbers come from.
 
 pub mod admit;
+pub mod alloc;
 pub mod artifact;
 pub mod attempt;
 pub mod backfill;
