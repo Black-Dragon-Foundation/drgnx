@@ -171,24 +171,32 @@ fn a_job_given_more_tokens_mid_build_always_has_the_cap_for_them() {
         start_job(b, &mut s, &out, "j2", forseti::Priority::P2);
         s.ready(b);
         s.ready(b);
-        // the P4 job holds the machine's memory in its raised cap, and a cap is not given back while the job runs, so
-        // the P2 job's cap cannot be raised: it keeps its first process and no token is written without its cap (the
-        // order of the tokens by priority is the pure test of `forseti::alloc::share`)
         let (p1, p2) = (
             s.pool_jobs["j1"].parallelism(),
             s.pool_jobs["j2"].parallelism(),
         );
-        assert!(p2 >= 1 && p1 <= alone, "{alone} then {p1} and {p2}");
         assert!(
-            cap_of(&s, "j1") >= before,
-            "no cap goes down under a running job"
+            p2 > p1,
+            "the P2 job takes the spare tokens first: {p1} against {p2}"
+        );
+        assert!(p1 < alone, "the P4 job gave tokens back: {alone} then {p1}");
+        // the cap follows the tokens down (their memory is the P2 job's room), and stays at their need
+        assert!(
+            cap_of(&s, "j1") < before,
+            "the P4 job gave its cap back: {before} then {}",
+            cap_of(&s, "j1")
         );
         for job in ["j1", "j2"] {
             assert!(cap_of(&s, job) >= need_of(&s, job), "{job}");
         }
-        // the resizes never lowered a cap
-        for (_, from, to, _) in &saman::lock(&calls).resizes {
-            assert!(to > from);
+        // a cap went down only after the tokens it carried were taken back from the fifo
+        for (container, from, to, tokens) in &saman::lock(&calls).resizes {
+            if to < from {
+                assert!(
+                    tokens.is_some_and(|t| t < 6),
+                    "{container} was lowered with {tokens:?} tokens in its fifo"
+                );
+            }
         }
     })
     .unwrap();
