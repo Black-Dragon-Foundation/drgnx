@@ -270,13 +270,15 @@ async fn saturate(px: Px) {
     ]);
 
     // the sidecar, listening on 127.0.0.2
-    let listen: SocketAddr;
+    // (the shell binds here; the binary binds port 0 itself and says the port in its READY)
+    let shell_listen: Option<SocketAddr>;
     let mut child = None;
     let mut shell_end = None;
     match px {
         Px::Shell => {
             let l = sidecar::listen("127.0.0.2:0".parse().unwrap()).expect("the sidecar listens");
-            listen = l.local_addr().unwrap();
+            let listen = l.local_addr().unwrap();
+            shell_listen = Some(listen);
             let mut cfg = Config::new(Side::Sidecar);
             cfg.beat_limit = Some(BEAT_LIMIT);
             cfg.log_frames = true;
@@ -299,10 +301,8 @@ async fn saturate(px: Px) {
             ));
         }
         Px::Binary => {
-            // a free port, so the owner knows the address READY must name
-            let probe = std::net::TcpListener::bind("127.0.0.2:0").unwrap();
-            listen = probe.local_addr().unwrap();
-            drop(probe);
+            // port 0: the sidecar's own bind picks the port, and its READY names it (no port is picked before the bind)
+            shell_listen = None;
             // the sidecar's stdio are the three pipes: a shell moves them from fds 3, 4 and 5 before it execs
             let pass = |fd: OwnedFd, target| draugr::PassFd {
                 fd: Arc::new(fd),
@@ -313,7 +313,7 @@ async fn saturate(px: Px) {
                 "exec \"$0\" \"$@\" <&3 >&4 2>&5",
                 PX,
                 "--listen",
-                &listen.to_string(),
+                "127.0.0.2:0",
                 "--job-ip",
                 "127.0.0.3",
                 "--test-log-frames",
@@ -367,9 +367,21 @@ async fn saturate(px: Px) {
 
     let mut out = pipe::Receiver::from_owned_fd(ow_in_r).unwrap();
     let inp = pipe::Sender::from_owned_fd(ow_out_w).unwrap();
-    owner::wait_ready(&mut out, listen, owner::READY_LIMIT)
+    let listen = match shell_listen {
+        Some(listen) => {
+            owner::wait_ready(&mut out, listen, owner::READY_LIMIT)
+                .await
+                .expect("the sidecar's READY");
+            listen
+        }
+        None => owner::ready_address(
+            &mut out,
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
+            owner::READY_LIMIT,
+        )
         .await
-        .expect("the sidecar's READY");
+        .expect("the sidecar's READY"),
+    };
     let (etx, _events) = mpsc::channel(16);
     let owner_log = Log::default();
     let owner_end = saman::spawn(

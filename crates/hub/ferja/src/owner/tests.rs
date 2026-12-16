@@ -332,6 +332,29 @@ fn eof_before_ready_is_ready_end() {
     })
 }
 
+/// [C] A sidecar told to bind port 0 (`--listen ip:0`) names the address it got in its `READY`: the owner reads it from
+/// there, so no port is chosen before the sidecar binds it (a port chosen first can be taken before the bind).
+#[test]
+fn a_ready_names_the_address_the_sidecar_bound() {
+    saman::block_on_current(async {
+        let (mut w, mut out) = tokio::io::duplex(1024);
+        let mut b = Vec::new();
+        encode(&Frame::ready("127.0.0.2:45678".parse().unwrap()), &mut b);
+        w.write_all(&b).await.unwrap();
+        let got = ready_address(&mut out, "127.0.0.2".parse().unwrap(), READY_LIMIT)
+            .await
+            .expect("a good READY");
+        assert_eq!(got, "127.0.0.2:45678".parse::<SocketAddr>().unwrap());
+        // another host than the one the sidecar was told to listen on is not its address
+        let (mut w, mut out) = tokio::io::duplex(1024);
+        let mut b = Vec::new();
+        encode(&Frame::ready("127.0.0.9:45678".parse().unwrap()), &mut b);
+        w.write_all(&b).await.unwrap();
+        let r = ready_address(&mut out, "127.0.0.2".parse().unwrap(), READY_LIMIT).await;
+        assert!(matches!(&r, Err(End::Ready(_))), "{r:?}");
+    })
+}
+
 /// [C] A `READY` naming another address than the one asked for: `Ready`.
 #[test]
 fn a_ready_naming_another_address_is_ready_end() {

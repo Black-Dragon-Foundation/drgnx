@@ -119,6 +119,22 @@ pub enum OwnerEvent {
     EventsDropped(u64),
 }
 
+/// The address the sidecar bound, from its first frame (a `READY`) within `limit`, when it was told to listen on `host`
+/// with port 0: no port is picked before the sidecar's own bind, so no other socket can take it in between. The
+/// address must be on `host`.
+pub async fn ready_address(
+    out: &mut (impl AsyncRead + Unpin),
+    host: IpAddr,
+    limit: Duration,
+) -> Result<SocketAddr, End> {
+    match stund::real::timeout(limit, read_ready(out)).await {
+        Err(_) => Err(End::Ready(format!("no READY within {limit:?}"))),
+        Ok(Err(e)) => Err(e),
+        Ok(Ok(got)) if got.ip() == host => Ok(got),
+        Ok(Ok(got)) => Err(End::Ready(format!("READY names {got}, not on {host}"))),
+    }
+}
+
 /// Reads the sidecar's first frame, which must be a `READY` naming `want`, within `limit`. Reads nothing past it.
 pub async fn wait_ready(
     out: &mut (impl AsyncRead + Unpin),

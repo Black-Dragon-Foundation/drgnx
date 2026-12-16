@@ -1508,6 +1508,39 @@ mod tests {
         r.err().and_then(|e| e.raw_os_error())
     }
 
+    /// A TCP socket bound to 127.0.0.1:PORT (0: any free one) with `SO_REUSEPORT`, never listening: a port a test holds
+    /// for a bind that another socket of the same test makes later (the relay's own bind under the sandbox), so no
+    /// other program can take the port in between, while a second `SO_REUSEPORT` bind of it is allowed.
+    fn bind_shared(port: u16) -> std::io::Result<std::os::fd::OwnedFd> {
+        use rustix::net::{AddressFamily, SocketAddrV4, SocketType, bind, socket, sockopt};
+        let fd = socket(AddressFamily::INET, SocketType::STREAM, None)?;
+        sockopt::set_socket_reuseport(&fd, true)?;
+        bind(&fd, &SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port))?;
+        Ok(fd)
+    }
+
+    fn port_of(fd: &std::os::fd::OwnedFd) -> u16 {
+        std::net::SocketAddr::try_from(rustix::net::getsockname(fd).unwrap())
+            .expect("an inet socket")
+            .port()
+    }
+
+    /// A port held with [`bind_shared`] cannot be bound by a plain socket, and a second shared bind of it works.
+    #[test]
+    fn a_held_port_is_taken_for_others_and_shared_for_the_test() {
+        let held = bind_shared(0).unwrap();
+        let port = port_of(&held);
+        assert_eq!(
+            errno(std::net::TcpListener::bind(("127.0.0.1", port))),
+            Some(libc::EADDRINUSE),
+            "another program cannot take the port"
+        );
+        assert!(
+            bind_shared(port).is_ok(),
+            "the test's second bind of the held port works"
+        );
+    }
+
     /// [`errno`] for a write through `eitri`.
     fn write_errno(r: Result<(), eitri::FsError>) -> Option<i32> {
         match r {
@@ -1688,7 +1721,9 @@ mod tests {
                     let port = |l: &TcpListener| l.local_addr().unwrap().port();
                     let other = TcpListener::bind("127.0.0.1:0").unwrap();
                     let relay_up = TcpListener::bind("127.0.0.1:0").unwrap();
-                    let relay_free = port(&TcpListener::bind("127.0.0.1:0").unwrap());
+                    // held for the whole test, so no other program takes the port before the relay stand-in's bind
+                    let relay_hold = bind_shared(0).unwrap();
+                    let relay_free = port_of(&relay_hold);
                     let relay = [port(&relay_up), relay_free]
                         .into_iter()
                         .map(|port| RelayPort {
@@ -1715,10 +1750,7 @@ mod tests {
                     );
                     eitri::socket::connect_tcp(b, relay_up.local_addr().unwrap())
                         .expect("a relay port is reached");
-                    drop(
-                        TcpListener::bind(("127.0.0.1", relay_free))
-                            .expect("the relay may bind its port"),
-                    );
+                    drop(bind_shared(relay_free).expect("the relay may bind its port"));
                     assert_eq!(errno(TcpListener::bind("127.0.0.1:0")), Some(libc::EACCES));
                     // A relay stand-in, started under the first layer only, as the helper starts the relay. It holds none of
                     // the test's pipes and ends by itself (this test cannot signal it once the second layer is on).
@@ -1743,10 +1775,7 @@ mod tests {
                     let signal = || unsafe { libc::kill(relay_pid, 0) == 0 };
                     assert!(signal(), "control: the relay can be signalled before");
                     forbid_tcp_bind().unwrap();
-                    assert_eq!(
-                        errno(TcpListener::bind(("127.0.0.1", relay_free))),
-                        Some(libc::EACCES)
-                    );
+                    assert_eq!(errno(bind_shared(relay_free)), Some(libc::EACCES));
                     eitri::socket::connect_tcp(b, relay_up.local_addr().unwrap())
                         .expect("connects are unchanged");
                     // Gate review M12: the second layer scopes signals, so the relay is out of reach.
