@@ -1681,7 +1681,8 @@ impl<W: Write + 'static> Serve<W> {
             "jobserver",
             None,
             move |b| {
-                let total = crate::linux::jobserver::Pool::set_target_shared(b, &turn, &pool, n);
+                let total =
+                    crate::linux::jobserver::Pool::set_target_shared(b, &turn, &pool, n, true);
                 let rustc: Vec<(String, u32)> = ids
                     .into_iter()
                     .map(|id| {

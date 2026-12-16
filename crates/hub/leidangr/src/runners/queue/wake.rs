@@ -192,7 +192,7 @@ impl Core {
                 }
                 None => 0u8.hash(&mut h),
             }
-            for held in [&r.probe_held, &r.pressure_held, &r.never_held] {
+            for held in [&r.probe_held, &r.pressure_held, &r.busy_held, &r.never_held] {
                 held.keys().for_each(|k| k.hash(&mut h));
                 held.len().hash(&mut h);
             }

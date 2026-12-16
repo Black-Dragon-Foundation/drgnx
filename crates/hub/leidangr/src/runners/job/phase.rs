@@ -59,6 +59,7 @@ impl Refusal {
                     | WaitReason::IslandBusy
                     | WaitReason::DrainWaits
                     | WaitReason::Threads
+                    | WaitReason::Busy
                     | WaitReason::IoBandwidth { .. }
                     | WaitReason::OutputBusy { .. }
                     | WaitReason::StoreBehind { .. }

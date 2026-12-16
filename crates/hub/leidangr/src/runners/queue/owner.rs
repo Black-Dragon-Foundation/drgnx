@@ -873,6 +873,7 @@ impl Queue {
             r.gap_until = 0;
             r.probe_held.clear();
             r.pressure_held.clear();
+            r.busy_held.clear();
             r.never_held.clear();
             fresh.runners.insert(name, r);
         }

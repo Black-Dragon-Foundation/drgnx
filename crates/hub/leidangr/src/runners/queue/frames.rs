@@ -466,6 +466,33 @@ impl Queue {
         }
     }
 
+    /// What runner NAME holds that its refusals named may have changed (an attempt finished there, its link is new, or it
+    /// said a newer room): the jobs it refused for its busy threads, slot family, island, output folders or admission are
+    /// offered to it again.
+    fn busy_may_end(st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
+            r.busy_held.clear();
+        }
+    }
+
+    /// Runner NAME's `ready` read FREE_CPU cores free: a core more than at its last busy refusal may be the one that the
+    /// refused jobs wait for (a program that is not ours ended; no job of ours finished). A runner admits whole cores.
+    fn busy_cpu_rose(st: &mut Core, name: &str, free_cpu: f64) {
+        if let Some(r) = st.runners.get_mut(name)
+            && free_cpu >= r.busy_cpu + 1.0
+        {
+            r.busy_held.clear();
+        }
+    }
+
+    /// Runner NAME answered another offer (it admitted one, or refused one): the jobs it refused because its admission had
+    /// no place for the offer ([`WaitReason::Busy`]) are offered to it again; the other busy refusals stay.
+    fn busy_answered(st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
+            r.busy_held.retain(|_, why| *why != WaitReason::Busy);
+        }
+    }
+
     /// The `room` VIEW of runner NAME: taken when it is newer than the last, which it then replaces whole (the memory the
     /// hub plans with is that room's free memory). Says whether it was taken.
     fn take_room(st: &mut Core, name: &str, view: forseti::attempt::RoomView) -> bool {
@@ -539,6 +566,7 @@ impl Queue {
     ) {
         st.telemetry.lost(runner);
         Self::probe_may_end(st, runner);
+        Self::busy_may_end(st, runner);
         Self::mem_may_end(st, runner);
         Self::never_may_end(st, runner);
         // a copy from it ends; one to it waits for its next link
@@ -625,6 +653,7 @@ impl Queue {
             } => {
                 let health = st.store.health(runner);
                 Self::probe_may_end(st, runner);
+                Self::busy_may_end(st, runner);
                 Self::mem_may_end(st, runner);
                 Self::never_may_end(st, runner);
                 if let Some(r) = st.runners.get_mut(runner) {
@@ -674,6 +703,7 @@ impl Queue {
                 }
             }
             Frame::Admit { r, grant } => {
+                Self::busy_answered(st, runner);
                 if st.attempts.frame_ok(runner, &r) == Some(false) {
                     // backfill counts what the runner holds for it (its room), read when it is needed
                     if let Some(o) = st.on.get_mut(&r.job) {
@@ -719,6 +749,27 @@ impl Queue {
                     && let Some(rr) = st.runners.get_mut(runner)
                 {
                     rr.pressure_held.insert(job.clone(), held.clone());
+                }
+                // its threads, slot family, island or an output folder are in use, or its admission had no place for the
+                // offer: nothing is offered to it for this job until an attempt finishes there, a newer room, a core more
+                // free, or (a full admission) another answer: no room frame follows these refusals, and an offer again at
+                // once is a loop at the speed of the link (the concurrency audit, C3)
+                if let Some(held) = &reason
+                    && matches!(
+                        held,
+                        WaitReason::Threads
+                            | WaitReason::IslandBusy
+                            | WaitReason::State { .. }
+                            | WaitReason::OutputBusy { .. }
+                            | WaitReason::Busy
+                    )
+                    && current
+                    && !is_canary(&job)
+                    && job.is_empty() // STUB (red run): no hold
+                    && let Some(rr) = st.runners.get_mut(runner)
+                {
+                    rr.busy_cpu = rr.ready.as_ref().map_or(0.0, |rd| rd.budget.cpu);
+                    rr.busy_held.insert(job.clone(), held.clone());
                 }
                 // a refusal that does not end by itself (its light-only mode, a mode, an OS) or ends with the machine's own
                 // state (its battery: proof run ipf5 had 9029 offers in 3.5 minutes): this job is offered to that
@@ -780,6 +831,7 @@ impl Queue {
                     disk_waits,
                 };
                 if Self::take_room(st, runner, view) {
+                    Self::busy_may_end(st, runner);
                     // the memory this runner says it has may let a job frozen on it go on, and another runner that has
                     // room takes a job another froze for other programs' load
                     self.thaw_frozen(b, st, runner, now, out);
@@ -931,6 +983,7 @@ impl Queue {
                 ..
             } => {
                 Self::pressure_may_end(st, runner, &psi);
+                Self::busy_cpu_rose(st, runner, free_cpu);
                 if st
                     .runners
                     .get(runner)
@@ -990,6 +1043,8 @@ impl Queue {
                 // a probe may have ended there: what it refused for full probe slots is offered again; so is what it
                 // refused while its disk guard freed space (the job's end is an event that guard passes run on)
                 Self::probe_may_end(st, runner);
+                // and so may its threads, slot family, island and output folders
+                Self::busy_may_end(st, runner);
                 // and its memory is free: what it refused for room is offered again
                 Self::mem_may_end(st, runner);
                 self.end_redaction(st, runner, &r);

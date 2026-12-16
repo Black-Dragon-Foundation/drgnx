@@ -661,6 +661,10 @@ pub enum WaitReason {
         secs: u64,
     },
     Threads,
+    /// Its runner's admission has no place to answer this offer now (its queue of offers is full): held off that runner
+    /// until it finishes an attempt, answers another offer, says a newer room or reads more free CPU. The refusal took no
+    /// admission, so it is no attempt.
+    Busy,
     /// The trust table forbids every runner that could take it; the text says why.
     Trust(String),
     /// Fixed to the machine named, which can't take it now: a pin (`on`, or local only), not that machine's own limit.

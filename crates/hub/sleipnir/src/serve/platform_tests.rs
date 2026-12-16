@@ -207,6 +207,7 @@ mod copies;
 mod disk_pass;
 mod idle;
 mod net_watch;
+mod offers;
 mod psi;
 mod ready;
 mod record;

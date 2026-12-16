@@ -192,10 +192,64 @@ pub fn without_jobs_flag(argv: &[String]) -> Vec<String> {
                 continue;
             }
         }
-        out.push(argv[i].clone());
+        out.push(if a.contains(char::is_whitespace) {
+            script_without_jobs(a)
+        } else {
+            argv[i].clone()
+        });
         i += 1;
     }
     out
+}
+
+/// The shell script S without the jobs counts that name `{jobs}`: a `CARGO_BUILD_JOBS={jobs}` word, and a jobs flag with
+/// its `{jobs}` (as [`without_jobs_flag`] reads an argv: a flag after a lone `--` of its command stays, and a `&&`, `||`,
+/// `;`, `|` or a new line starts a new command). The words are the script's own, split at white space; a quoted word that
+/// holds one is not read as a flag.
+fn script_without_jobs(s: &str) -> String {
+    const JOBS: &str = "{jobs}";
+    const FLAGS: [&str; 3] = ["-j", "--jobs", "--build-jobs"];
+    // STUB (red run): returns the script unchanged
+    if s.len() > 0 {
+        return s.to_string();
+    }
+    let mut words: Vec<(&str, &str)> = vec![];
+    let mut rest = s;
+    while !rest.is_empty() {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let (word, after) = rest.split_at(end);
+        let gap = after.len() - after.trim_start().len();
+        words.push((word, &after[..gap]));
+        rest = &after[gap..];
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut own = true;
+    let mut i = 0;
+    while i < words.len() {
+        let (w, gap) = words[i];
+        if matches!(w, "&&" | "||" | ";" | "|") || w.ends_with(';') || gap.contains('\n') {
+            own = true;
+        }
+        if w == "--" {
+            own = false;
+        }
+        let glued = FLAGS.iter().any(|f| {
+            w.strip_prefix(f)
+                .is_some_and(|rest| rest == JOBS || rest.strip_prefix('=') == Some(JOBS))
+        });
+        if w == "CARGO_BUILD_JOBS={jobs}" || (own && glued) {
+            i += 1;
+            continue;
+        }
+        if own && FLAGS.contains(&w) && words.get(i + 1).is_some_and(|n| n.0 == JOBS) {
+            i += 2;
+            continue;
+        }
+        out.push_str(w);
+        out.push_str(gap);
+        i += 1;
+    }
+    out.trim_end().to_string()
 }
 
 /// ARGV with its placeholders expanded. A key placeholder is refused: a key reaches a job only through its environment.
@@ -322,6 +376,47 @@ mod tests {
             (v(&["make", "-j"]), v(&["make", "-j"])),
         ] {
             assert_eq!(without_jobs_flag(&given), want, "{given:?}");
+        }
+    }
+
+    /// [D] (the audit of ipf10, group 0 gap) A stage that runs a shell script has its jobs count inside the script: a
+    /// `CARGO_BUILD_JOBS={jobs}` before a command, or a `-j {jobs}` of a cargo in it, gives that cargo a count of its own,
+    /// and cargo then ignores the machine's jobserver. Each form goes from the script, with its value; a flag after a `--`
+    /// of its command, another command's own flag and every other word stay.
+    #[test]
+    fn a_jobserver_script_has_no_jobs_count() {
+        for (given, want) in [
+            (
+                "CARGO_BUILD_JOBS={jobs} exec bash x.sh \"$@\" --install out",
+                "exec bash x.sh \"$@\" --install out",
+            ),
+            (
+                "CARGO_BUILD_JOBS={jobs} bash a.sh --arch x && CARGO_BUILD_JOBS={jobs} bash a.sh --arch y",
+                "bash a.sh --arch x && bash a.sh --arch y",
+            ),
+            (
+                "for m in a; do cargo clippy -j {jobs} --offline --manifest-path \"$m\" -- -D warnings || rc=1; done",
+                "for m in a; do cargo clippy --offline --manifest-path \"$m\" -- -D warnings || rc=1; done",
+            ),
+            (
+                "cargo build --locked -j {jobs} -p drgnx --bin drgnx; ls",
+                "cargo build --locked -p drgnx --bin drgnx; ls",
+            ),
+            (
+                "cargo build --release -j {jobs} -p xtask && cp a b",
+                "cargo build --release -p xtask && cp a b",
+            ),
+            (
+                "cargo test -- -j {jobs} ; cargo build -j {jobs}",
+                "cargo test -- -j {jobs} ; cargo build",
+            ),
+            ("cargo build -j 4 --jobs=2", "cargo build -j 4 --jobs=2"),
+        ] {
+            assert_eq!(
+                without_jobs_flag(&v(&["sh", "-c", given, "sh", "{rows}"])),
+                v(&["sh", "-c", want, "sh", "{rows}"]),
+                "{given}"
+            );
         }
     }
 

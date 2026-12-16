@@ -116,6 +116,7 @@ impl Pool {
         turn: &saman::Serial,
         pool: &std::sync::Mutex<Option<Pool>>,
         n: u32,
+        _jobs_hold: bool,
     ) -> villa::Result<u32> {
         let _turn = turn.enter(b);
         let taken = saman::lock(pool).take();
@@ -235,7 +236,7 @@ mod tests {
                     .map(|n| {
                         let (pool, turn) = (pool.clone(), turn.clone());
                         saman::spawn_thread("jobserver-size", move |b| {
-                            Pool::set_target_shared(b, &turn, &pool, n)
+                            Pool::set_target_shared(b, &turn, &pool, n, true)
                         })
                         .unwrap()
                     })
@@ -286,6 +287,42 @@ mod tests {
             job.give(3);
             assert_eq!(again.settle(b).unwrap(), 4);
             assert_eq!(job.take(9), 4, "never more than the target");
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (a fifo in a folder) (C2 of the concurrency audit) A job that is killed, or that ends by a time limit or
+    /// an OOM kill, never returns the tokens it holds. While a job runs they are owed (it may return them); when no job
+    /// that takes part runs, they are lost, and the pool counts only what the fifo holds, then writes the rest: the pool
+    /// is at its target again, not smaller by each kill.
+    #[test]
+    fn tokens_a_killed_job_held_come_back_when_no_job_runs() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let turn = saman::Serial::new();
+            let pool = std::sync::Mutex::new(Some(Pool::open(b, d.path()).unwrap()));
+            let job = Client::of(saman::lock(&pool).as_ref().unwrap());
+            assert_eq!(
+                Pool::set_target_shared(b, &turn, &pool, 4, true).unwrap(),
+                4
+            );
+            assert_eq!(job.take(4), 4, "the job holds all four, then is killed");
+            // a job still runs: its tokens are owed, the pool does not write them again
+            assert_eq!(
+                Pool::set_target_shared(b, &turn, &pool, 4, true).unwrap(),
+                4
+            );
+            assert_eq!(
+                job.take(1),
+                0,
+                "nothing is in the fifo while the job may return its tokens"
+            );
+            // no job runs: what is not in the fifo is lost, and the pool writes it again
+            assert_eq!(
+                Pool::set_target_shared(b, &turn, &pool, 4, false).unwrap(),
+                4
+            );
+            assert_eq!(job.take(9), 4, "the fifo holds the target again");
         })
         .unwrap();
     }
