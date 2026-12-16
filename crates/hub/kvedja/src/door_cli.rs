@@ -1336,7 +1336,7 @@ mod tests {
 
     #[test]
     fn memory_export_prints_every_active_memory_and_writes_nothing() {
-        let c = p("memory", &["export"]);
+        let c = p("memory", &["export"]).unwrap();
         assert_eq!(c.sub, Sub::MemoryExport);
         let (r, seen) = run_fake(
             &c.sub,
