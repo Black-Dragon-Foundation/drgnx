@@ -92,7 +92,9 @@ impl Fx {
 
     /// An empty `work.db`, made whole.
     fn fresh(&self, b: &saman::Blocking) {
-        norn::schema::make_file(b, &self.db()).unwrap();
+        eitri::create_new(b, &self.db(), 0o600).unwrap();
+        let mut conn = urdr::open_scratch(&self.db()).unwrap();
+        urdr::schema::make_on(&mut conn, &norn::schema::CHAIN).unwrap();
     }
 
     /// Every file under `HOME/org` with its bytes and time: the hub writes none of them.

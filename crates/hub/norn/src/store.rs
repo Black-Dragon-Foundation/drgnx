@@ -319,6 +319,14 @@ impl CoordDb {
         let handle = self.reader().await?;
         run(f, handle).await
     }
+
+    /// A checked copy of the file at DEST: urdr's one backup (`urdr::graph::backup::vacuum_into`, through `DEST.tmp`,
+    /// an integrity check, then the rename; the folder 0700, the copy 0600). The copy runs on a read connection of its
+    /// own, so no write waits for it.
+    pub async fn backup(&self, dest: PathBuf) -> urdr::graph::backup::Report {
+        let pool = urdr::graph::ReadPool::open(PathBuf::clone(&self.path), 1);
+        urdr::graph::backup::vacuum_into(&pool, dest).await
+    }
 }
 
 /// Carry `f`'s own error out of urdr (which knows only its own): urdr rolls back on `Aborted`, the error waits in a

@@ -119,6 +119,38 @@ fn import_is_idempotent() {
     })
 }
 
+/// The records backup's copy of the graph store is urdr's one backup (`urdr::graph::backup`): a checked copy, 0600, in a
+/// folder of 0700, through `work.db.tmp` (nothing left of it).
+#[test]
+fn the_store_copy_of_a_records_backup_is_the_urdr_backup() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let r = f.import(None, false).await;
+        let dir = PathBuf::from(r.backup.unwrap());
+        let copy = dir.join("work.db");
+        let (file, folder, tmp) = crate::clock::blocking({
+            let (copy, dir) = (copy.clone(), dir.clone());
+            move |b| {
+                (
+                    eitri::fs::metadata(b, &copy).unwrap().permissions().mode() & 0o777,
+                    eitri::fs::metadata(b, &dir).unwrap().permissions().mode() & 0o777,
+                    eitri::fs::present(b, dir.join("work.db.tmp")),
+                )
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(file, 0o600, "the copy");
+        assert_eq!(folder, 0o700, "the backup folder");
+        assert!(!tmp, "the copy is renamed into place");
+        let checked = crate::clock::blocking(move |b| urdr::graph::backup::check(b, &copy))
+            .await
+            .unwrap();
+        assert!(checked.ok, "{checked:?}");
+    })
+}
+
 #[test]
 fn the_backup_is_written_first() {
     saman::block_on_current(async move {

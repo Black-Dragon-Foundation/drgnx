@@ -2025,23 +2025,13 @@ pub async fn pass(front: &dyn Host) {
     }
 }
 
-/// A copy of the graph store (`work.db`) beside the backed-up files.
+/// A copy of the graph store (`work.db`) beside the backed-up files: urdr's one backup, checked.
 async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
-    let at = dir.to_path_buf();
-    crate::clock::blocking(move |b| eitri::fs::create_dir_all(b, &at))
-        .await
-        .map_err(err)?
-        .map_err(|e| err(format!("backup: {e}")))?;
-    let to = dir
-        .join(urdr::graph::WORK_DB)
-        .to_string_lossy()
-        .into_owned();
-    db.read(move |c| {
-        c.execute("vacuum into ?1", [&to])?;
-        Ok(())
-    })
-    .await
-    .map_err(fail)
+    let r = db.backup(dir.join(urdr::graph::WORK_DB)).await;
+    match r.error {
+        None => Ok(()),
+        Some(e) => Err(err(format!("backup: {e}"))),
+    }
 }
 
 /// The import of ROOT's record files: when a file is new to the graph the files and the graph store are backed up and

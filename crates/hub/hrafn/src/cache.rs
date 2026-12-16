@@ -301,15 +301,21 @@ impl VectorCache {
             },
             schema: Some(&CACHE_SCHEMA),
         };
-        // a new file's identity, from the caller (no runtime needed), before the store thread has the file
-        {
-            let c = urdr::open_store(b, &spec())?;
-            c.execute(
-                "insert or ignore into meta(key, value) values ('fingerprint', ?1), ('record', ?2)",
-                params![fp_hex, record_json],
-            )?;
-        }
         let (store, handle) = Store::spawn(b, spec())?;
+        // a new file's identity is the store thread's first request (the caller needs no runtime): the file has one
+        // writer from its first statement
+        let (fp, record) = (fp_hex.to_string(), record_json.to_string());
+        saman::apart(b, "hrafn-open-vectors", async {
+            handle
+                .write(move |c| {
+                    c.execute(
+                        "insert or ignore into meta(key, value) values ('fingerprint', ?1), ('record', ?2)",
+                        params![fp, record],
+                    )?;
+                    Ok(())
+                })
+                .await
+        })??;
         Ok(VectorCache {
             store: Mutex::new(Some(store)),
             handle,

@@ -305,9 +305,9 @@ pub(crate) fn ensure_vc(c: &Connection, attached: &Attached, path: &Path) -> rus
 impl CodeStore {
     /// Open (creating) the store at `path`, WAL, mode 0600. The binary passes `<state>/code/<project-id>.db`. A store
     /// of another schema version is not migrated: it is removed and made anew, and the next pass rebuilds it from the
-    /// tree (no migrations before the launch; [`crate::schema`]). urdr's open decides that, as for every store
-    /// (`urdr::reset_unless_schema`): only a schema read as another number resets the file; one that cannot be read
-    /// fails the open and stays.
+    /// tree (no migrations before the launch; [`crate::schema`]). urdr's open decides that, as for every store (the
+    /// store's `urdr::Schema`, `urdr::schema::open`): only a schema read as another number resets the file; one that
+    /// cannot be read fails the open and stays.
     ///
     /// This is the text-only open: its parser set has no grammar, so every file reads as text. It stays `pub` for the
     /// integration tests (ten files open a store this way); product code opens through [`CodeStore::open_with`], which
@@ -331,12 +331,12 @@ impl CodeStore {
             },
             schema: Some(&crate::schema::SCHEMA_CHAIN),
         };
-        // a merge a kill cut left a `building` segment: it was never live, and it is gone before anything reads
-        {
-            let c = urdr::open_store(b, &spec())?;
-            crate::snapshot::drop_building(&c)?;
-        }
         let (store, handle) = Store::spawn(b, spec())?;
+        // a merge a kill cut left a `building` segment: it was never live, and it is gone before anything reads: the
+        // store thread's first request, so the file has one writer from its first statement
+        saman::apart(b, "hrafn-open-code", async {
+            handle.write(crate::snapshot::drop_building).await
+        })??;
         // this store keeps state on its owner connection (the attached vector cache, `query_only` for a read, the
         // generation), and has its own read pool for queries ([`crate::reads`]): its reads stay on the owner
         let handle = handle.on_owner();

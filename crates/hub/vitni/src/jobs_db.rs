@@ -156,8 +156,8 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
 
 inventory::submit!(urdr::schema::Registered(&SCHEMA));
 
-/// The spec of the file in HUB_DIR: 0600, WAL, `synchronous=NORMAL` (the job store raises it for the commit an outward
-/// effect follows).
+/// The spec of the file in HUB_DIR: 0600, WAL, `synchronous=NORMAL`. This spec only makes the file (`make`) and opens it
+/// for a test; the runners' job store opens it with `synchronous=FULL` (`leidangr::runners::job::store`).
 pub fn spec(hub_dir: &Path) -> urdr::StoreSpec {
     urdr::StoreSpec {
         path: hub_dir.join("jobs.db"),

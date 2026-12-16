@@ -85,6 +85,7 @@
   - [Time](develop/standards/time.md)
   - [Concurrency](develop/standards/concurrency.md)
   - [State: one owner, one writer](develop/standards/state.md)
+  - [Store: one way to open, write and back up a store](develop/standards/store.md)
   - [Data hygiene](develop/standards/data-hygiene.md)
   - [Settings](develop/standards/settings.md)
   - [Commands](develop/standards/commands.md)
