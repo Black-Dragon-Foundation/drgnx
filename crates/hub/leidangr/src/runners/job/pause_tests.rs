@@ -170,3 +170,15 @@ fn a_paused_job_can_be_stopped() {
     let (p, _) = transition(&paused_job(), &Event::Stop(stop), &ctx(500)).unwrap();
     assert!(p.ended().is_some());
 }
+
+// [D] pure: a restart keeps a paused job paused, twice over (the store holds `Held::Paused`; nothing re-queues it)
+#[test]
+fn a_restart_keeps_a_paused_job_paused() {
+    let mut j = paused_job();
+    for now in [500, 600] {
+        let (p, fx) = transition(&j, &Event::HubRestarted { alive: false }, &ctx(now)).unwrap();
+        assert_eq!(p, paused_job().phase);
+        assert_eq!(fx, vec![]);
+        j.phase = p;
+    }
+}
