@@ -1517,10 +1517,9 @@ mod tests {
     }
 
     fn port_of(fd: &std::os::fd::OwnedFd) -> u16 {
-        match rustix::net::getsockname(fd).unwrap() {
-            rustix::net::SocketAddrAny::V4(a) => a.port(),
-            other => panic!("not a v4 socket: {other:?}"),
-        }
+        std::net::SocketAddr::try_from(rustix::net::getsockname(fd).unwrap())
+            .expect("an inet socket")
+            .port()
     }
 
     /// A port held with [`bind_shared`] cannot be bound by a plain socket, and a second shared bind of it works.
