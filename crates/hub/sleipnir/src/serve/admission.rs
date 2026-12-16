@@ -618,6 +618,7 @@ mod tests {
                 record: forseti::attempt::Attempt::restored("j", 1, 0, 0, started.then_some(0)),
                 input_key: key.into(),
                 slot: started.then_some(slot),
+                pool_base_mib: None,
             },
         )
     }
