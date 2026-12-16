@@ -4,7 +4,8 @@
 //! against a localhost `sshd`, a sync into a local mirror, an agent's job with no eligible runner, and `runner add` of
 //! a macOS host (a Mac is a hub and a runner). The sshd row is `#[ignore = "macos-sshd"]`: the lane turns
 //! on Remote Login with a throwaway key and a `localhost` entry in `~/.ssh/config`, names the host in
-//! `DRGNX_TEST_SSHD_HOST` and runs `cargo test --test macos -- --ignored` (docs/develop/ci.md, "macOS").
+//! `DRGNX_TEST_SSHD_HOST` and runs `cargo nextest run -p ratatoskr --test it --run-ignored only -E 'test(macos::)'`
+//! (docs/develop/ci.md, "macOS").
 //!
 //! Every row says its pattern: [D] pure (real git or ssh in a temp dir where it names them), [C] a real child whose
 //! announced end the row waits on. No sleeps, no widened deadlines.
@@ -150,7 +151,7 @@ fn commit(b: &saman::Blocking, dir: &Path, file: &str, text: &str) -> String {
     git(b, dir, &["rev-parse", "HEAD"])
 }
 
-mod macos {
+mod rows {
     use super::*;
 
     /// [D] The trust filter and the pick on a Mac hub (it is the local candidate): a public job may go to any runner, a

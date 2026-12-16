@@ -31,6 +31,32 @@ event is not there to wait on, the test fixes the order (a parameter, a held tur
 window (`drgnx::frame`) run in nextest test groups (`hubs`, `windows` in `.config/nextest.toml`), a few at a time, so
 that a full run does not put dozens of hubs on the machine's cores and disk at once.
 
+## ratatoskr's `it` runs under nextest only
+
+The `ratatoskr` package has three test executables: the lib's unit tests, the bin's, and `it` (`tests/main.rs`, every
+`tests/*.rs` as a module, a row is `<file>::<test>`). The fleet files are the only other binaries, and they build only with
+`--features fleet`. Each executable links the whole hub, and eleven of them linking together (the files that had a
+binary of their own: the timing, sandbox, browser, macOS and search-engine files) were the peak of the test build's
+memory (A2: 19 to 22 GiB of the container; 13.7 to 14.4 GiB with them as modules).
+
+So the files that needed "a process of their own" are modules of `it`, and nextest gives them that: it runs each test in a
+process of its own. What they relied on holds there: the process-wide virtual clock that the `search_index`,
+`search_engine` and `search_fresh` files install, the fd and `/proc` counts of the sandbox files, and the quiet of a timing
+row. `cargo test --test it` runs the tests of one binary as threads of one process and breaks those files, so run `it`
+with nextest only, or name one test: `cargo test -p ratatoskr --test it <row>` with a filter that selects one test runs
+only that test.
+
+The lanes name rows by a filter on `it`, never by a `--test` target:
+
+| Lane | Command |
+|---|---|
+| a file's rows | `cargo nextest run -p ratatoskr --test it -E 'test(search_index::)'` |
+| the `#[ignore]`d rows (sandbox, macOS, browser, timing) | the same with `--run-ignored only` |
+| a timing row | `test/timing-rust.sh`: rows `ratatoskr it ROW` of `test/timing-rust.txt` (one test, `--test-threads 1`) |
+
+A new test file is a `mod` line in `tests/main.rs`. `xtask/tests/test_targets.rs` fails when the package's targets are
+not `it` and the fleet ones, and when a script, a doc or a source comment names a `--test` target that is a module now.
+
 ## The stall checks
 
 A test fails when a task held a thread of a hub's runtime for too long, and the failure names the task. Every harness

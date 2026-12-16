@@ -9,8 +9,8 @@
 //! - **the engine's cold start** (its process, the model's load and the self-check) against a warm question.
 //!
 //! It prints its figures and asserts only that the vector query finds the new text: the figures set the budgets.
-//! Run it alone on the machine's GPU: `cargo test -p ratatoskr --features test-hooks --test timing --release --
-//! --ignored --nocapture --test-threads 1 fresh_timing::`, with `DRGNX_TEST_ENGINE` (the engine's `llama-server`),
+//! Run it alone on the machine's GPU: `cargo test -p ratatoskr --features test-hooks --test it --release --
+//! --ignored --nocapture --test-threads 1 fresh_timing::` (the filter is the only test that runs), with `DRGNX_TEST_ENGINE` (the engine's `llama-server`),
 //! `DRGNX_TEST_GGUF` (the default model's GGUF) and `DRGNX_TEST_DEVICE` (the llama.cpp device: `ROCm0`, `CUDA0`);
 //! `DRGNX_TEST_CORPUS` names the corpus folder when the binary runs away from the checkout it was built in, and
 //! `DRGNX_TEST_REQUEST_TOKENS` one request's token budget when it is to be compared with the hub's.
