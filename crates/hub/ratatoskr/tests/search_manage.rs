@@ -838,10 +838,15 @@ fn the_no_vectors_notice_names_the_engine_wait() {
         text: why.into(),
     });
     let said = no_vectors_reason(Some(&engine), || "built-in model not downloaded".into());
+    assert_eq!(said, hrafn::NoModelWhy::EngineWaits(why.into()));
+    let said = hrafn::VectorsWhy::NoModel(said).detail();
     assert_eq!(said, format!("the engine waits: {why}"));
     assert!(!said.contains("built-in"), "{said}");
     let none = no_vectors_reason(None, || "built-in model not downloaded".into());
-    assert_eq!(none, "built-in model not downloaded");
+    assert_eq!(
+        none,
+        hrafn::NoModelWhy::Builtin("built-in model not downloaded".into())
+    );
 }
 
 /// Pattern C. The battery pauses by itself, and the user's pause comes first; when the battery's reason clears, the

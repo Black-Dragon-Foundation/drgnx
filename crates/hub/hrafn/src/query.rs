@@ -159,19 +159,68 @@ impl NoticeKind {
     }
 }
 
-/// One thing the reader of an answer must know: its kind, and the reason in words.
+/// The part of the vectors' path that did not answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Notice {
-    pub kind: NoticeKind,
-    pub detail: String,
+pub enum Part {
+    /// A source of the hub, by the label it states (the local engine, a server, a provider).
+    Named(String),
+    /// The gateway's embedders.
+    Gateway,
+    /// The built-in model's worker.
+    Builtin,
+    /// The embedding of the chunks newer than the vectors.
+    NewerChunks,
 }
 
-impl Notice {
-    pub fn new(kind: NoticeKind, detail: impl Into<String>) -> Notice {
-        Notice {
-            kind,
-            detail: detail.into(),
+/// Why no vectors took part in an answer, when no source gives any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoModelWhy {
+    /// The engine that would answer is waiting, by its own reason in words.
+    EngineWaits(String),
+    /// The built-in model's state in words (not downloaded, off, starting).
+    Builtin(String),
+}
+
+/// Why the reranker took no part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RerankWhy {
+    /// `search.rerank` is on, and the reranker is not installed or has no GPU engine.
+    NotInstalled,
+    /// The reranker was asked and failed, by its error in words.
+    Failed(String),
+}
+
+/// One thing the reader of an answer must know about the vectors or the parts around them: a typed reason, each with its
+/// data; the words are made from it ([`VectorsWhy::detail`]) and kept nowhere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VectorsWhy {
+    /// The question asks for no vectors (a text or regex question): nothing is missing from the answer.
+    NotAsked,
+    /// No embedding model answered: the answer has no vectors.
+    NoModel(NoModelWhy),
+    /// A part that was asked did not answer (down, too slow), by its error in words: its vectors are missing.
+    EmbedDown { part: Part, error: String },
+    /// The reranker failed or is missing: the fused order stands.
+    Rerank(RerankWhy),
+    /// The built-in embedder lost its GPU and runs on the CPU, by the reason in words.
+    CpuFallback { reason: String },
+}
+
+impl VectorsWhy {
+    /// The wire's kind.
+    pub fn kind(&self) -> NoticeKind {
+        match self {
+            VectorsWhy::NotAsked => NoticeKind::NotAsked,
+            VectorsWhy::NoModel(_) => NoticeKind::NoModel,
+            VectorsWhy::EmbedDown { .. } => NoticeKind::EmbedDown,
+            VectorsWhy::Rerank(_) => NoticeKind::Rerank,
+            VectorsWhy::CpuFallback { .. } => NoticeKind::CpuFallback,
         }
+    }
+
+    /// The reason in words.
+    pub fn detail(&self) -> String {
+        String::new()
     }
 }
 
@@ -182,12 +231,12 @@ pub struct Answer {
     /// The model whose vectors took part; none when the answer is keyword, symbol and path results only.
     pub model: Option<String>,
     /// What the reader must know: why there are no vectors, which part did not answer. Each source adds its own.
-    pub notices: Vec<Notice>,
+    pub notices: Vec<VectorsWhy>,
 }
 
 impl Answer {
-    /// Adds NOTICE, kept in order; the same kind with the same detail is kept once.
-    pub fn say(&mut self, notice: Notice) {
+    /// Adds NOTICE, kept in order; the same reason is kept once.
+    pub fn say(&mut self, notice: VectorsWhy) {
         if !self.notices.contains(&notice) {
             self.notices.push(notice);
         }
@@ -211,7 +260,7 @@ impl Answer {
         let said = || -> String {
             self.notices
                 .iter()
-                .map(|n| format!("; {}: {}", n.kind.as_str(), n.detail))
+                .map(|n| format!("; {}: {}", n.kind().as_str(), n.detail()))
                 .collect()
         };
         match &self.model {
@@ -224,19 +273,19 @@ impl Answer {
                         NoticeKind::NoModel | NoticeKind::EmbedDown | NoticeKind::NotAsked
                     )
                 };
-                let why: Vec<&str> = self
+                let why: Vec<String> = self
                     .notices
                     .iter()
-                    .filter(|n| matches!(n.kind, NoticeKind::NoModel | NoticeKind::EmbedDown))
-                    .map(|n| n.detail.as_str())
+                    .filter(|n| matches!(n.kind(), NoticeKind::NoModel | NoticeKind::EmbedDown))
+                    .map(VectorsWhy::detail)
                     .collect();
                 let rest: String = self
                     .notices
                     .iter()
                     .filter(|n| !explains(n.kind))
-                    .map(|n| format!("; {}: {}", n.kind.as_str(), n.detail))
+                    .map(|n| format!("; {}: {}", n.kind().as_str(), n.detail()))
                     .collect();
-                let not_asked = self.notices.iter().any(|n| n.kind == NoticeKind::NotAsked);
+                let not_asked = self.notices.iter().any(|n| *n == VectorsWhy::NotAsked);
                 if not_asked && why.is_empty() {
                     // a question that asked for no vectors lacks nothing: no vectors line
                     return rest.trim_start_matches("; ").to_string();

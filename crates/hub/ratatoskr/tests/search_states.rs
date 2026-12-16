@@ -26,8 +26,14 @@ fn a_cpu_fallback_is_a_notice_until_the_next_worker_is_ready() {
 
     assert!(f.note(&json!({"fallback": {"from": "gpu", "reason": "device lost"}})));
     let n = cpu_fallback_notice(&f).expect("the CPU path is a notice");
-    assert_eq!(n.kind, NoticeKind::CpuFallback);
-    assert!(n.detail.contains("device lost"), "{}", n.detail);
+    assert_eq!(n.kind(), NoticeKind::CpuFallback);
+    assert_eq!(
+        n,
+        hrafn::VectorsWhy::CpuFallback {
+            reason: "device lost".into()
+        }
+    );
+    assert!(n.detail().contains("device lost"), "{}", n.detail());
     assert_eq!(f.fallback_reason().as_deref(), Some("device lost"));
 
     assert!(f.note(&json!({"ready": {"device": "gpu", "name": "cuda0", "why": "chosen"}})));

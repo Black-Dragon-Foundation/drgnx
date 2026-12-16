@@ -96,9 +96,8 @@ pub async fn search_reranked(
     wide.k = q.k.max(TOP as u32);
     let mut a = crate::query::search(store, &wide, view, qvec, now).await?;
     if let Err(e) = apply(&mut a, &q.text, rr, TOP).await {
-        a.say(crate::query::Notice::new(
-            crate::query::NoticeKind::Rerank,
-            e.to_string(),
+        a.say(crate::query::VectorsWhy::Rerank(
+            crate::query::RerankWhy::Failed(e.to_string()),
         ));
     }
     a.hits.truncate(k);

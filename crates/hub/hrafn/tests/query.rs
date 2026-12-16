@@ -1348,8 +1348,8 @@ fn search_reranked_reorders_the_top_cuts_to_k_and_keeps_the_answer_when_it_fails
         assert!(
             down.notices
                 .iter()
-                .any(|n| n.kind == hrafn::NoticeKind::Rerank
-                    && n.detail.contains("connection refused")),
+                .any(|n| n.kind() == hrafn::NoticeKind::Rerank
+                    && n.detail().contains("connection refused")),
             "{:?}",
             down.notices
         );
