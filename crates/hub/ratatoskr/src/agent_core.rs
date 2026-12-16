@@ -332,6 +332,9 @@ pub async fn serve(
         Params::JobsAllow(p) => arm!(answer(runners::methods::allow(f, c, p).await)),
         Params::JobsMove(p) => arm!(answer(runners::methods::job_move(f, c, p).await)),
         Params::JobsForce(p) => arm!(answer(runners::methods::job_force(f, c, p).await)),
+        Params::JobsPause(p) => arm!(answer(runners::methods::job_pause(f, c, p).await)),
+        Params::JobsResume(p) => arm!(answer(runners::methods::job_resume(f, c, p).await)),
+        Params::JobsPriority(p) => arm!(answer(runners::methods::job_priority(f, c, p).await)),
         Params::JobsProjectSend(p) => {
             arm!(answer(runners::methods::project_send(f, c, p).await))
         }

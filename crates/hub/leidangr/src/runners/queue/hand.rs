@@ -265,6 +265,23 @@ impl Queue {
         self.hand(move |_, q, st| q.force_job_in(st, &id, &by))
     }
 
+    pub fn pause_on_owner(&self, id: &str, by: &str, now: u64) -> villa::Result<Phase> {
+        self.sync_clock(now);
+        let (id, by) = (id.to_string(), by.to_string());
+        self.hand(move |b, q, st| q.pause_in(b, st, &id, &by, now))
+    }
+
+    pub fn resume_on_owner(&self, id: &str, now: u64) -> villa::Result<Phase> {
+        self.sync_clock(now);
+        let id = id.to_string();
+        self.hand(move |b, q, st| q.resume_in(b, st, &id, now))
+    }
+
+    pub fn reprioritize_on_owner(&self, ids: &[&str], number: u8) -> Vec<String> {
+        let ids: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
+        self.hand(move |_, q, st| q.reprioritize_in(st, &ids, number))
+    }
+
     pub fn restart_on_on_owner(
         &self,
         id: &str,

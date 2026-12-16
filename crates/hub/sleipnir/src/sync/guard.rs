@@ -331,7 +331,23 @@ pub fn carry_out_told(
             names(&p.active, id) || names(&p.queued, id)
         }
     };
-    carry_out(b, reg, plan, &now_live, m)
+    let mut done = carry_out(b, reg, plan, &now_live, m);
+    // the hub's copy of an announced item waits for its answer: one the pass skipped (a floor or the quota met) is kept
+    let skipped: Vec<_> = plan
+        .iter()
+        .filter(|e| going.iter().any(|g| g.0 == e.id) && !done.iter().any(|d| d.id == e.id))
+        .map(|e| Evicted {
+            id: e.id.clone(),
+            kind: reg.get(&e.id).map_or(ItemKind::Unknown, |(i, _)| i.kind),
+            bytes: 0,
+            why: wire_why(&e.why),
+            at: epoch_s(),
+            refused: Some("not needed: the floor was met".to_string()),
+            freed: None,
+        })
+        .collect();
+    done.extend(skipped);
+    done
 }
 
 /// Item ID planned for EVICT: `Doomed` (from `Kept`; one already `Doomed` stays). Any other state refuses: a held item
@@ -1369,6 +1385,53 @@ mod tests {
             );
             assert!(done.iter().all(|d| d.refused.is_none()), "{done:?}");
             assert!(!eitri::fs::present(b, &art));
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (spec §7.2; F12): every artifact item the guard announces gets an answer, also when the disk is above
+    // the floor before the pass reaches it: the hub's copy waits in `evicting` for that answer (K: floor holds K reads).
+    #[test]
+    fn every_announced_artifact_is_answered_at_every_cut_point() {
+        saman::entry(|b| {
+            for k in 0..3usize {
+                let (_t, mut reg, p) = artifact_and_job(b);
+                let heard: std::cell::RefCell<Vec<String>> = Default::default();
+                let mut evicting =
+                    |i: &[Going]| heard.borrow_mut().extend(i.iter().map(|g| g.0.clone()));
+                let mut told = Told {
+                    live: &|_| false,
+                    pins: &PlanPins::default,
+                    evicting: &mut evicting,
+                };
+                let below = Df {
+                    avail: GB,
+                    ..high()
+                };
+                let mut reads = 0usize;
+                let done = carry_out_told(
+                    b,
+                    &mut reg,
+                    &p,
+                    &mut told,
+                    &mut Means {
+                        b,
+                        df: &mut || {
+                            reads += 1;
+                            Ok(if reads <= k { below } else { high() })
+                        },
+                        io_full10: &mut calm,
+                        policy: &pol(),
+                        log: &mut |_| {},
+                    },
+                );
+                let heard = heard.into_inner();
+                assert_eq!(heard, vec!["artifact:gate:p:aa".to_string()], "cut {k}");
+                assert!(
+                    done.iter().any(|d| d.id == heard[0]),
+                    "cut {k}: unanswered: {done:?}"
+                );
+            }
         })
         .unwrap();
     }

@@ -119,6 +119,24 @@ impl Queue {
                     rn.session.send(Frame::Thaw { r });
                 }
             }
+            // `jobs pause` of a job on a runner: the runner freezes the attempt and answers with `froze`
+            jb::Effect::FreezeAsk {
+                runner,
+                attempt,
+                by,
+            } => {
+                let Some(held) = st.attempts.attempt(id, attempt) else {
+                    return;
+                };
+                let r = JobRef {
+                    job: id.to_string(),
+                    attempt,
+                    nonce: held.nonce,
+                };
+                if let Some(rn) = st.runners.get(&runner) {
+                    rn.session.send(Frame::Freeze { r, by });
+                }
+            }
             jb::Effect::Forget { attempt } => self.forget(b, st, id, attempt),
         }
     }
@@ -469,6 +487,94 @@ impl Queue {
         out
     }
 
+    /// `jobs pause` of job ID by BY: one transition of the job store ([`jb::Event::Paused`]); the job's phase after.
+    pub(super) fn pause_in(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        id: &str,
+        by: &str,
+        now: u64,
+    ) -> villa::Result<Phase> {
+        self.user_event(b, st, id, jb::Event::Paused { by: by.to_string() }, now)
+    }
+
+    /// `jobs resume` of job ID ([`jb::Event::Resumed`]); the job's phase after.
+    pub(super) fn resume_in(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        id: &str,
+        now: u64,
+    ) -> villa::Result<Phase> {
+        self.user_event(b, st, id, jb::Event::Resumed, now)
+    }
+
+    /// The user's event EV for job ID through the store's one writer, its effects carried out.
+    fn user_event(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        id: &str,
+        ev: jb::Event,
+        now: u64,
+    ) -> villa::Result<Phase> {
+        if st.store.get(id).is_none() {
+            return Err(villa::Error::not_found(format!("no job {id} in the queue")));
+        }
+        let ctx = st.ctx_for(now, id);
+        let fx = st.store.apply(id, ev, &ctx)?;
+        let mut out = vec![];
+        self.carry(b, st, fx, Some(id), now, &mut out);
+        st.outbox.extend(out);
+        st.ask_place();
+        st.store
+            .get(id)
+            .map(|j| j.phase)
+            .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))
+    }
+
+    /// `jobs priority`: the scheduler's priority of every live job in IDS is NUMBER (a running job keeps its attempt; only
+    /// the order of the queue changes). The ids that changed.
+    pub(super) fn reprioritize_in(&self, st: &mut Core, ids: &[String], number: u8) -> Vec<String> {
+        let to = match number {
+            1 => Priority::P1,
+            2 => Priority::P2,
+            3 => Priority::P3,
+            4 => Priority::P4,
+            _ => Priority::P5,
+        };
+        let mut changed = vec![];
+        for id in ids {
+            let live = st.job(id).is_some_and(|j| j.phase.ended().is_none());
+            if live
+                && st
+                    .store
+                    .edit(id, |j| {
+                        j.own = to;
+                        j.place.priority = Some(number);
+                    })
+                    .is_ok()
+            {
+                changed.push(id.clone());
+            }
+        }
+        if !changed.is_empty() {
+            st.ask_place();
+        }
+        changed
+    }
+
+    /// The ids of the live jobs of the check tagged TAG.
+    pub(super) fn tagged_in(&self, st: &mut Core, tag: &str) -> Vec<String> {
+        st.store
+            .live()
+            .into_iter()
+            .filter(|j| j.place.tag.as_deref() == Some(tag))
+            .map(|j| j.id)
+            .collect()
+    }
+
     /// Job ID is bumped to priority 1 (the user's `exec/bump`); false when the queue doesn't hold it.
     pub(super) fn bump_in(&self, st: &mut Core, id: &str) -> bool {
         if st.job(id).is_none() {
@@ -620,6 +726,13 @@ impl Queue {
             .ok_or_else(|| villa::Error::invalid(format!("no job {id} in the queue")))?;
         if !q.phase.queued() {
             return Err(villa::Error::refused(format!("job {id} is not queued")));
+        }
+        // a job held for jobs, a path, its inputs or the user waits for a fact, not for a soft hold of a machine
+        if matches!(q.phase, Phase::Held(_)) {
+            return Err(villa::Error::refused(format!(
+                "job {id} is held, not waiting on a machine: {}; --force passes the machines' soft holds only",
+                jb::render::phase(&q.phase)
+            )));
         }
         tracing::warn!("runners: job {id} started past its soft holds by {by}");
         st.store

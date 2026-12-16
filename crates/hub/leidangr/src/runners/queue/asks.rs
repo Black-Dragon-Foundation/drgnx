@@ -732,6 +732,39 @@ impl Queue {
             .await?
     }
 
+    /// The user's (BY's) `jobs pause` of job ID at NOW: its phase after.
+    pub async fn pause(&self, id: &str, by: &str, now: u64) -> villa::Result<Phase> {
+        let (id, by) = (id.to_string(), by.to_string());
+        self.ask_owner(move |b, q, st| q.pause_in(b, st, &id, &by, now))
+            .await?
+    }
+
+    /// The user's `jobs resume` of job ID at NOW: its phase after.
+    pub async fn resume(&self, id: &str, now: u64) -> villa::Result<Phase> {
+        let id = id.to_string();
+        self.ask_owner(move |b, q, st| q.resume_in(b, st, &id, now))
+            .await?
+    }
+
+    /// `jobs priority`: the live jobs named by JOB (an id) or TAG (a check's tag) go to priority NUMBER; the ids that
+    /// changed (none: nothing live carries the name).
+    pub async fn reprioritize(
+        &self,
+        job: Option<String>,
+        tag: Option<String>,
+        number: u8,
+    ) -> villa::Result<Vec<String>> {
+        self.ask_owner(move |_, q, st| {
+            let ids = match (job, tag) {
+                (Some(j), _) => vec![j],
+                (None, Some(t)) => q.tagged_in(st, &t),
+                _ => vec![],
+            };
+            q.reprioritize_in(st, &ids, number)
+        })
+        .await
+    }
+
     /// Job ID is bumped to priority 1; false when the queue doesn't hold it.
     pub async fn bump(&self, id: &str) -> villa::Result<bool> {
         let id = id.to_string();

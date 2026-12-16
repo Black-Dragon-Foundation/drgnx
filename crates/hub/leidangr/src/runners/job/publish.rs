@@ -72,6 +72,7 @@ fn kind_of(e: &Effect) -> &'static str {
         Effect::Cancel { .. } => "cancel",
         Effect::Kill => "kill",
         Effect::Freeze { .. } => "freeze",
+        Effect::FreezeAsk { .. } => "freeze-ask",
         Effect::Thaw { .. } => "thaw",
         Effect::Ended(_) => "ended",
         Effect::Forget { .. } => "forget",

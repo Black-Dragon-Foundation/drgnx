@@ -277,6 +277,20 @@ mod tests {
                 ours_mib: 4000,
                 others_mib: 20_000,
                 box_left_s: 3000,
+                by: None,
+            },
+            Frame::Froze {
+                r: r(),
+                available_mib: 0,
+                floor_mib: 0,
+                ours_mib: 0,
+                others_mib: 0,
+                box_left_s: 3000,
+                by: Some("user".into()),
+            },
+            Frame::Freeze {
+                r: r(),
+                by: "user".into(),
             },
             Frame::Thaw { r: r() },
             Frame::Offer {

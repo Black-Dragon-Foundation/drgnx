@@ -86,6 +86,7 @@ impl Queue {
                 Phase::Frozen {
                     site: Site::Local,
                     since,
+                    why: FrozenWhy::ExternalLoad { .. },
                     ..
                 } => Some((j.id.clone(), *since)),
                 _ => None,
@@ -184,6 +185,7 @@ impl Queue {
             .filter_map(|j| match &j.phase {
                 Phase::Frozen {
                     site: Site::Runner(from),
+                    why: FrozenWhy::ExternalLoad { .. },
                     ..
                 } => Some((from.clone(), j.id.clone())),
                 _ => None,

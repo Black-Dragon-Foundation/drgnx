@@ -1394,6 +1394,46 @@ impl Runner {
         Ok(moved)
     }
 
+    /// The user's, or an agent's, `jobs pause` of job ID (BY says who): a queued job is held, a running one is frozen
+    /// ([`queue::Queue::pause`]). The job's phase after, in words. A job that can't be paused is refused, saying why.
+    pub async fn pause_job(&self, id: &str, by: &str) -> villa::Result<String> {
+        let i = self
+            .inner
+            .get()
+            .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?;
+        let phase = i.queue.pause(id, by, now() as u64).await?;
+        i.pump();
+        Ok(crate::runners::job::render::phase(&phase))
+    }
+
+    /// `jobs resume` of paused job ID: queued again, or thawed. The job's phase after, in words.
+    pub async fn resume_job(&self, id: &str) -> villa::Result<String> {
+        let i = self
+            .inner
+            .get()
+            .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?;
+        let phase = i.queue.resume(id, now() as u64).await?;
+        i.pump();
+        Ok(crate::runners::job::render::phase(&phase))
+    }
+
+    /// `jobs priority`: the live jobs of JOB, or of the check tagged TAG, go to scheduler priority NUMBER. The ids that
+    /// changed.
+    pub async fn reprioritize(
+        &self,
+        job: Option<String>,
+        tag: Option<String>,
+        number: u8,
+    ) -> villa::Result<Vec<String>> {
+        let i = self
+            .inner
+            .get()
+            .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?;
+        let ids = i.queue.reprioritize(job, tag, number).await?;
+        i.pump();
+        Ok(ids)
+    }
+
     /// The user's, or an agent's, `jobs start --force` of queued job ID (BY says who: the job's record and one WARN line
     /// name them): the queue passes the job's soft holds and its tick runs at once. A job that is not queued is refused.
     pub async fn force_job(&self, id: &str, by: &str) -> villa::Result<()> {

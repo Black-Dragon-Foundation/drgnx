@@ -121,6 +121,11 @@ pub enum Event {
     Froze { why: FrozenWhy, deadline: u64 },
     /// Its frozen attempt is let go on (the machine is calm again): decided by the store's writer only.
     Thawed,
+    /// BY (`jobs pause`) pauses it: a queued job is held, a running one here is frozen, one on a runner is asked to freeze
+    /// ([`Effect::FreezeAsk`]) and is `Frozen` when its runner says so (`Froze` with BY).
+    Paused { by: String },
+    /// `jobs resume`: a paused job is queued again, a user-frozen attempt goes on.
+    Resumed,
     /// Its runner can't be heard: GRACE_UNTIL when its attempt keeps running there, none when it ends with the link.
     LinkLost { grace_until: Option<u64> },
     /// Its runner listed the detached attempt again.
@@ -187,6 +192,12 @@ pub enum Effect {
     Freeze { attempt: u32 },
     /// Let the frozen attempt go on: on a runner by a `thaw` frame, here by thawing the unit.
     Thaw { site: Site, attempt: u32 },
+    /// Ask RUNNER to freeze ATTEMPT for BY (`freeze` frame): the runner answers with the fact (`froze`).
+    FreezeAsk {
+        runner: String,
+        attempt: u32,
+        by: String,
+    },
     /// The job ended: its end goes to the job layer and to its consumers.
     Ended(Verdict),
     /// Drop every map keyed by (job, ATTEMPT).
@@ -566,6 +577,73 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             vec![],
         )),
         (Phase::Running { .. }, Event::Accepted) => same(),
+        // `jobs pause` / `jobs resume` (one writer): a queued job is held until it is resumed; a running attempt here is
+        // frozen at once, one on a runner is asked to freeze and becomes `Frozen` with the runner's `froze` fact
+        (Phase::Held(Held::Paused { .. }) | Phase::Frozen { .. }, Event::Paused { .. }) => same(),
+        (Phase::Ready { .. }, Event::Paused { by }) => Ok((
+            Phase::Held(Held::Paused {
+                by: by.clone(),
+                at: now,
+            }),
+            vec![],
+        )),
+        (
+            Phase::Running {
+                site,
+                attempt: running,
+            },
+            Event::Paused { by },
+        ) if !matches!(job.kind, Kind::Server | Kind::Canary) => Ok(match site {
+            Site::Local => (
+                Phase::Frozen {
+                    site: site.clone(),
+                    attempt: *running,
+                    since: now,
+                    deadline: now.saturating_add(job.spec.timeout_s),
+                    why: FrozenWhy::User { by: by.clone() },
+                },
+                vec![Effect::Freeze { attempt: *running }],
+            ),
+            Site::Runner(runner) => (
+                job.phase.clone(),
+                vec![Effect::FreezeAsk {
+                    runner: runner.clone(),
+                    attempt: *running,
+                    by: by.clone(),
+                }],
+            ),
+        }),
+        (_, Event::Paused { .. }) => Err(refused(format!(
+            "job {} can't be paused now: {}",
+            job.id,
+            super::render::phase(&job.phase)
+        ))),
+        (Phase::Held(Held::Paused { .. }), Event::Resumed) => {
+            Ok((ready(job, Why::New(None), ctx), vec![]))
+        }
+        (
+            Phase::Frozen {
+                site,
+                attempt: frozen,
+                why: FrozenWhy::User { .. },
+                ..
+            },
+            Event::Resumed,
+        ) => Ok((
+            Phase::Running {
+                site: site.clone(),
+                attempt: *frozen,
+            },
+            vec![Effect::Thaw {
+                site: site.clone(),
+                attempt: *frozen,
+            }],
+        )),
+        (_, Event::Resumed) => Err(refused(format!(
+            "job {} is not paused: {}",
+            job.id,
+            super::render::phase(&job.phase)
+        ))),
         // an attempt frozen for other programs' load (job-sizing design §5.5): the fact that it is (its runner froze it at
         // once, or the hub's own ladder proposed it, and the unit's freeze then follows as an effect), the store's decision
         // to let it go on, and the deadline of its time box, which counts while it is frozen. A server and a canary have

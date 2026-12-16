@@ -9,8 +9,9 @@ use crate::front::Front;
 use runstav::line::REPLY_BUDGET;
 use runstav::methods::Empty;
 use runstav::methods::jobs_q::{
-    AllowParams, Allowed, ForceParams, JobForced, JobMoved, MoveJobParams, Project,
-    ProjectAddParams, ProjectRemoveParams, ProjectSend, ProjectSendParams, Projects,
+    AllowParams, Allowed, ForceParams, JobForced, JobMoved, JobPaused, MoveJobParams, PauseParams,
+    PriorityParams, Project, ProjectAddParams, ProjectRemoveParams, ProjectSend, ProjectSendParams,
+    Projects, Reprioritized,
 };
 use runstav::methods::runners::{
     AUDIT_DEFAULT_LIMIT, AUDIT_MAX_LIMIT, AddParams, Audit, AuditParams, ByName, DiskBtrfs,
@@ -1072,6 +1073,102 @@ pub async fn job_force(f: &Front, c: &Caller, p: ForceParams) -> Result<JobForce
         .map_err(|e| invalid_at(e, "job"))?;
     Ok(JobForced {
         job: id.to_string(),
+        by,
+    })
+}
+
+/// `jobs/pause`: a queued job held, a running one frozen. The user's connection always may; an agent's session needs
+/// the matrix's `job.force`. One WARN line names who did it.
+pub async fn job_pause(f: &Front, c: &Caller, p: PauseParams) -> Result<JobPaused, Error> {
+    let by = super::controls::gate_control(f, c, norn::matrix::Action::JobForce).await?;
+    let id = p
+        .job
+        .as_str()
+        .strip_prefix("job:")
+        .unwrap_or(p.job.as_str());
+    tracing::warn!("runners: job {id} paused by {by}");
+    let now = f
+        .core
+        .exec
+        .pause_job(id, &by)
+        .await
+        .map_err(|e| invalid_at(e, "job"))?;
+    Ok(JobPaused {
+        job: id.to_string(),
+        by,
+        now,
+    })
+}
+
+/// `jobs/resume`: a paused job queued again, or its frozen attempt let go on.
+pub async fn job_resume(f: &Front, c: &Caller, p: PauseParams) -> Result<JobPaused, Error> {
+    let by = super::controls::gate_control(f, c, norn::matrix::Action::JobForce).await?;
+    let id = p
+        .job
+        .as_str()
+        .strip_prefix("job:")
+        .unwrap_or(p.job.as_str());
+    tracing::warn!("runners: job {id} resumed by {by}");
+    let now = f
+        .core
+        .exec
+        .resume_job(id)
+        .await
+        .map_err(|e| invalid_at(e, "job"))?;
+    Ok(JobPaused {
+        job: id.to_string(),
+        by,
+        now,
+    })
+}
+
+/// `jobs/priority`: the live jobs of a job id, or of a check's tag, at a new scheduler priority. The user's connection
+/// always may; an agent's session needs the matrix's `job.move`.
+pub async fn job_priority(
+    f: &Front,
+    c: &Caller,
+    p: PriorityParams,
+) -> Result<Reprioritized, Error> {
+    let by = super::controls::gate_control(f, c, norn::matrix::Action::JobMove).await?;
+    let Some(word) = runstav::methods::runners::CheckPriority::parse(p.priority.as_str()) else {
+        return Err(invalid_at(
+            villa::Error::invalid("urgent, gate, author or background"),
+            "priority",
+        ));
+    };
+    let job = p.job.as_ref().map(|j| {
+        j.as_str()
+            .strip_prefix("job:")
+            .unwrap_or(j.as_str())
+            .to_string()
+    });
+    let tag = p.tag.as_ref().map(|t| t.as_str().to_string());
+    if job.is_some() == tag.is_some() {
+        return Err(invalid_at(
+            villa::Error::invalid("give a job or a tag, not both and not neither"),
+            "job",
+        ));
+    }
+    let jobs = f
+        .core
+        .exec
+        .reprioritize(job, tag, word.number())
+        .await
+        .map_err(|e| invalid_at(e, "job"))?;
+    if jobs.is_empty() {
+        return Err(invalid_at(
+            villa::Error::invalid("no live job carries that name"),
+            "job",
+        ));
+    }
+    tracing::warn!(
+        "runners: jobs {} at {} by {by}",
+        jobs.join(", "),
+        word.name()
+    );
+    Ok(Reprioritized {
+        jobs,
+        priority: word.name().to_string(),
         by,
     })
 }

@@ -532,9 +532,12 @@ mod tests {
                 "jobs/allow",
                 "jobs/force",
                 "jobs/move",
+                "jobs/pause",
+                "jobs/priority",
                 "jobs/project-add",
                 "jobs/project-remove",
                 "jobs/project-send",
+                "jobs/resume",
             ]);
             // paragraph comments: a thread, a reply, a resolve
             want.extend(["comments/add", "comments/reply", "comments/resolve"]);
