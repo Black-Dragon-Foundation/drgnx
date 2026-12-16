@@ -20,6 +20,10 @@ use std::time::Duration;
 /// A read that runs longer than this holds its snapshot too long: it is named.
 pub const READER_LIMIT: Duration = Duration::from_secs(30);
 
+/// How many reads the fact names: past it the lane names the oldest and counts the rest (`more`), so the fact and the
+/// status stay bounded whatever the store's load.
+pub const NAMED_MAX: usize = 64;
+
 /// One read that holds a snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeldReader {
@@ -190,10 +194,15 @@ impl Log {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         let now = stund::now();
-        let held = state
+        let listed = state
             .open
             .iter()
             .filter(|o| state.behind || state.listed.contains(&o.id))
+            .collect::<Vec<_>>();
+        // the oldest NAMED_MAX are named (the reads are in the order they began); the rest are counted
+        let held = listed
+            .iter()
+            .take(NAMED_MAX)
             .map(|o| straumr::HeldRead {
                 label: o.label.clone(),
                 since_ms: wall.saturating_sub(
@@ -204,6 +213,7 @@ impl Log {
         owner.transition(straumr::Delta::Readers {
             store: self.name.to_string(),
             held,
+            more: u64::try_from(listed.len().saturating_sub(NAMED_MAX)).unwrap_or(u64::MAX),
         });
     }
 }
@@ -338,6 +348,31 @@ mod tests {
                 assert_eq!(named.len(), 1);
                 assert_eq!(named[0].label, "b.rs:2");
                 drop(second);
+            })
+        });
+    }
+
+    /// Past the bound the fact names the oldest reads and counts the rest.
+    #[test]
+    fn past_the_bound_the_fact_names_the_oldest_and_counts_the_rest() {
+        run(|_clock, bus, log| {
+            Box::pin(async move {
+                let guards: Vec<Guard> = (0..NAMED_MAX + 36)
+                    .map(|i| log.begin(format!("a.rs:{i}")))
+                    .collect();
+                // the checkpoint is behind: every read in flight is listed
+                log.behind(true);
+                let straumr::Delta::Readers { held, more, .. } = bus
+                    .last(&straumr::StoreId::from("store-readers/code/ab.db"))
+                    .expect("the fact")
+                    .delta
+                else {
+                    panic!("not a readers fact");
+                };
+                assert_eq!(held.len(), NAMED_MAX);
+                assert_eq!(more, 36);
+                assert_eq!(held[0].label, "a.rs:0", "the oldest first");
+                drop(guards);
             })
         });
     }

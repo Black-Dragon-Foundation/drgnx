@@ -298,50 +298,40 @@ fn vacuum_keeps_chunk_ids() {
     })
 }
 
-/// The real producers of a store's pressure (the thread's commit and WAL events), with the limits of a real hub: one
-/// write that leaves the WAL file past `journal_size_limit` (64 MiB). SQLite never cuts that file to nothing, so after
-/// the checkpoint the file is still 64 MiB or more while no frame is pending. The store must read `normal` again after
-/// fast commits (B4 of the Hrafn repair; B0 fixes it).
+/// Hrafn's part of the pressure measure: the store reads the thread's gauge, and a WAL file that is large with no frame
+/// pending (SQLite never cuts the file to nothing after a checkpoint; here the file is made large by its length, a sparse
+/// extension, not by a 70 MiB write) is no reason of the WAL. The verdict is only the WAL's: whether a commit was slow is
+/// the disk's, and no assertion here depends on it (the whole verdict, with a forced slow commit, is urdr's test
+/// `a_large_wal_file_with_no_frame_pending_reads_normal_and_asks_for_no_checkpoint`).
 #[test]
-fn a_wal_file_left_large_by_a_checkpoint_does_not_hold_the_store_saturated() {
+fn a_wal_file_left_large_does_not_raise_the_store_for_the_wal() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("p.db");
         let s = crate::open_store_on(&p).await.unwrap();
-        // 72 chunks of 1 MiB in one transaction: more than 64 MiB of frames
-        let chunks: Vec<ChunkIn> = (0..72)
-            .map(|i| {
-                let text = format!("{i:04}{}", "x".repeat(1 << 20));
-                chunk(&text, "", "alpha")
-            })
-            .collect();
-        s.replace_chunks("big.el", "b", chunks, vec![])
-            .await
-            .unwrap();
+        // one small commit makes the WAL file; then its length is set past `wal_hard` and `journal_size_limit`
+        s.meta_set("k", "first").await.unwrap();
         let wal = dir.path().join("p.db-wal");
-        let len =
-            crate::on_class(move |b| eitri::fs::metadata(b, &wal).map(|m| m.len()).unwrap_or(0))
-                .await;
-        assert!(
-            len >= 64 << 20,
-            "the test's precondition: the WAL file is past journal_size_limit, it is {len} bytes"
-        );
-        // small, fast commits, as the producers of a hub send them (each one a commit event and a WAL reading)
+        let len = crate::on_class(move |b| {
+            let file = eitri::open_existing(b, &wal).unwrap();
+            file.set_len(72 << 20).unwrap();
+            file.metadata().map(|m| m.len()).unwrap_or(0)
+        })
+        .await;
+        assert_eq!(len, 72 << 20, "the test's precondition: a large WAL file");
+        // small commits, as the producers of a hub send them (each one a commit event and a WAL reading)
         for i in 0..24 {
             s.meta_set("k", &i.to_string()).await.unwrap();
         }
-        let mut rx = s.pressure_watch();
-        // the state falls once the calm report has come AND it has held its hold (`Limits::hold`, with the deadline that ends
-        // it): the bound is the hold and 10 s more, not a guess
-        let seen = stund::real::timeout(
-            urdr::pressure::Limits::DEFAULT.hold + std::time::Duration::from_secs(10),
-            rx.wait_for(|r| r.pressure == urdr::pressure::Pressure::Normal),
-        )
-        .await;
+        // the thread feeds a request's events before it takes the next: this one comes after the 24
+        s.meta_set("k", "last").await.unwrap();
+        let reading = s.pressure();
         assert!(
-            seen.is_ok(),
-            "the store stays {:?} with no frame pending and 24 fast commits",
-            s.pressure().pressure
+            !matches!(
+                reading.pressure.why(),
+                Some(urdr::pressure::PressureWhy::CheckpointBehind { .. })
+            ),
+            "the file's length is no frame that waits: {reading:?}"
         );
     })
 }

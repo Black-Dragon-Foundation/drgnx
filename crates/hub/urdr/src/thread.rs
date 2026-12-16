@@ -1787,38 +1787,46 @@ mod pressure_tests {
     /// The pressure reads the frames that no checkpoint has copied back, not the size of the WAL file: a file that a
     /// checkpoint left large (SQLite cuts it to `journal_size_limit`, not to nothing) with no frame pending is `normal`,
     /// and a write after it asks for no checkpoint.
+    ///
+    /// The verdict is the WAL's alone, so it is the same on any disk: the file is made large by its length (a sparse
+    /// extension, no 70 MiB write), the limits of a commit's time and a request's age are out of reach (the real WAL
+    /// limits stay), and a slow commit is forced by an event to show that the disk's speed decides nothing here (a loaded
+    /// disk once made the small commit that cuts the log take 4.4 s, and the old test read `saturated` for it).
     #[test]
     fn a_large_wal_file_with_no_frame_pending_reads_normal_and_asks_for_no_checkpoint() {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
-            // the limits of a real hub: the file ends past `wal_hard` and `journal_size_limit` (64 MiB)
-            let limits = Limits::DEFAULT;
+            let hour = Duration::from_secs(3600);
+            let limits = Limits {
+                commit_slow: hour,
+                commit_stall: hour,
+                queue_slow: hour,
+                ..Limits::DEFAULT
+            };
             let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
             let h = h.on_owner();
             saman::block_on_current(async {
-                // one write that leaves the log past `WAL_SOFT`: the sync thread copies every frame back
-                h.write(|c| Ok(c.execute("insert into t values (zeroblob(73400320))", [])?))
+                // one small write makes the WAL file; its length is then set past `wal_hard` and `journal_size_limit`
+                h.write(|c| Ok(c.execute("insert into t values (0)", [])?))
                     .await
                     .unwrap();
-                let waiting = h.clone();
-                saman::spawn_blocking("urdr-test", move |_b| {
-                    skuld::wait_until("the sync thread checkpointed", 30, || {
-                        (waiting.checkpoints() >= 1).then_some(())
-                    });
-                })
-                .await
-                .unwrap();
-                // the thread has taken the checkpoint's result before it takes this request
-                h.read(|_| Ok(())).await.unwrap();
-                // the gauge judges again, as the hub's does after a restart: the file (70 MiB) is over `wal_hard`
+                let wal = dir.path().join("p.db-wal");
+                let file = eitri::open_existing(b, &wal).unwrap();
+                file.set_len(72 << 20).unwrap();
+                assert_eq!(file.metadata().unwrap().len(), 72 << 20);
+                // the gauge judges again, as the hub's does after a restart: the file is over `wal_hard`
                 h.observe(Event::JudgeBy(limits)).await.unwrap();
                 h.write(|c| Ok(c.execute("insert into t values (1)", [])?))
+                    .await
+                    .unwrap();
+                // a slow disk, forced: a commit that took 4.4 s
+                h.observe(Event::Commit(Duration::from_millis(4470)))
                     .await
                     .unwrap();
                 h.read(|_| Ok(())).await.unwrap();
                 let reading = h.pressure();
                 assert_eq!(reading.pressure, Pressure::Normal, "{reading:?}");
-                assert_eq!(h.checkpoints(), 1, "a small write asks for no checkpoint");
+                assert_eq!(h.checkpoints(), 0, "a small write asks for no checkpoint");
                 saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
                     .await
                     .unwrap();
@@ -1892,13 +1900,13 @@ mod hold_tests {
                 }
             };
             // t = 0: the WAL is behind
-            gauge.observe(Instant::now(), Event::Wal(80 << 20));
+            gauge.observe(Instant::ORIGIN + clock.elapsed(), Event::Wal(80 << 20));
             publish(&gauge);
             settle().await;
             assert_eq!(clock.sleepers(), 0, "no fall waits yet");
             // t = 2 s: the checkpoint's report, calm
             clock.advance(Duration::from_secs(2));
-            assert!(!gauge.observe(Instant::now(), Event::Checkpointed(0)));
+            assert!(!gauge.observe(Instant::ORIGIN + clock.elapsed(), Event::Checkpointed(0)));
             publish(&gauge);
             settle().await;
             assert_eq!(clock.sleepers(), 1, "the one deadline is armed");
@@ -1913,12 +1921,48 @@ mod hold_tests {
             let Ok(Job::Settle) = rx.try_recv() else {
                 panic!("the deadline did not tell the thread");
             };
-            assert!(gauge.observe(Instant::now(), Event::Settle));
+            assert!(gauge.observe(Instant::ORIGIN + clock.elapsed(), Event::Settle));
             publish(&gauge);
             assert_eq!(gauge.reading().pressure, Pressure::Normal);
             drop(tx);
             drop(settler);
         });
+    }
+
+    /// Every waiter on the gauge wakes on its watch, whatever event moved the state: the fall at the hold's end (an event
+    /// of the deadline, not of a checkpoint or a commit) is published to the same watch that tier 2 and the merges wait on.
+    #[test]
+    fn the_fall_at_the_holds_end_wakes_the_waiters_on_the_watch() {
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let (tx_reading, mut rx_reading) = watch::channel(Reading::UNSEEN);
+        let out = Out {
+            watch: tx_reading,
+            name: "code/ab.db".into(),
+            bus: Arc::default(),
+            held: crate::readers::Log::new("code/ab.db".into()),
+        };
+        let mut gauge = Gauge::new(Limits::DEFAULT);
+        feed(&mut gauge, &out, Event::Wal(80 << 20));
+        assert!(rx_reading.has_changed().unwrap(), "the rise wakes");
+        rx_reading.mark_unchanged();
+        // two seconds on: the calm report is inside the hold, the state stays and the pending fall is news
+        clock.advance(Duration::from_secs(2));
+        feed(&mut gauge, &out, Event::Checkpointed(0));
+        assert!(rx_reading.has_changed().unwrap(), "the pending fall wakes");
+        rx_reading.mark_unchanged();
+        assert!(matches!(
+            rx_reading.borrow().pressure,
+            crate::pressure::Pressure::Saturated { .. }
+        ));
+        // the hold's end: only the deadline's event comes, and the watch carries the fall
+        clock.advance(Duration::from_secs(8));
+        feed(&mut gauge, &out, Event::Settle);
+        assert!(rx_reading.has_changed().unwrap(), "the fall wakes");
+        assert_eq!(
+            rx_reading.borrow().pressure,
+            crate::pressure::Pressure::Normal
+        );
     }
 
     /// A report that made progress and leaves more than the soft limit pending asks the next checkpoint at once; one that

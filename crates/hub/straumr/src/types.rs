@@ -86,8 +86,11 @@ pub enum Delta {
     Readers {
         /// The store's file, with its folder (`code/ab12.db`).
         store: String,
-        /// The reads past the limit, the oldest first.
+        /// The reads past the limit, the oldest first: at most 64 of them.
         held: Vec<HeldRead>,
+        /// How many more reads hold their snapshot and are not named in `held`.
+        #[serde(default)]
+        more: u64,
     },
 }
 

@@ -355,11 +355,20 @@ pub const PRESSURE_FACTS: &str = "store-pressure/";
 /// One store's reads that hold their snapshot too long (`urdr::readers`): a checkpoint cannot copy the log back past them.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct StoreReaders {
     /// The store's file, with its folder (`code/ab12.db`).
     pub store: String,
-    /// The reads, the oldest first.
+    /// The reads, the oldest first: at most `urdr::readers::NAMED_MAX` (64) of them; the lane names the oldest and counts
+    /// the rest in `more`.
     pub readers: Vec<HeldReader>,
+    /// How many more reads hold their snapshot and are not named (none past the bound: zero is left out).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// One read that holds its snapshot.
@@ -380,16 +389,19 @@ impl StoreReaders {
     /// and none for a list that is empty (the last read ended).
     pub fn from_change(change: &straumr::Change, now_ms: u64) -> Option<StoreReaders> {
         match &change.delta {
-            straumr::Delta::Readers { store, held } if !held.is_empty() => Some(StoreReaders {
-                store: store.clone(),
-                readers: held
-                    .iter()
-                    .map(|r| HeldReader {
-                        label: r.label.clone(),
-                        held_s: now_ms.saturating_sub(r.since_ms) / 1000,
-                    })
-                    .collect(),
-            }),
+            straumr::Delta::Readers { store, held, more } if !held.is_empty() => {
+                Some(StoreReaders {
+                    store: store.clone(),
+                    more: *more,
+                    readers: held
+                        .iter()
+                        .map(|r| HeldReader {
+                            label: r.label.clone(),
+                            held_s: now_ms.saturating_sub(r.since_ms) / 1000,
+                        })
+                        .collect(),
+                })
+            }
             _ => None,
         }
     }
@@ -728,6 +740,7 @@ mod readers_tests {
             straumr::Delta::Readers {
                 store: "code/ab.db".into(),
                 held,
+                more: 3,
             },
         )
     }
@@ -741,6 +754,7 @@ mod readers_tests {
         }]);
         let got = StoreReaders::from_change(&named, 52_500).unwrap();
         assert_eq!(got.store, "code/ab.db");
+        assert_eq!(got.more, 3, "the reads past the bound are counted");
         assert_eq!(
             got.readers,
             vec![HeldReader {
