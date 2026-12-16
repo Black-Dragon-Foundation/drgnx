@@ -461,8 +461,9 @@ pub async fn calm(watch: &mut Watch) {
         let stale = recheck_in(&[reading], true, now);
         tokio::select! {
             changed = watch.changed() => {
+                // RED STUB: a closed watch is waited on for ever
                 if changed.is_err() {
-                    return;
+                    std::future::pending::<()>().await;
                 }
             }
             () = async {
