@@ -18,6 +18,21 @@ pub fn stall_retry(job: &Job, verdict: &Verdict) -> bool {
         && matches!(verdict, Verdict::Infra(why) if why == forseti::classify::infra::STUCK_STALL)
 }
 
+/// How many times a job whose attempt ended `infra: setup` goes back to the queue before the next such end fails it
+/// (a count, never a time).
+pub const INFRA_REQUEUE_MAX: u32 = 2;
+
+/// Whether VERDICT is the end of an attempt of JOB that goes back to the queue: the attempt could not start on its runner
+/// (`infra: setup`, e.g. podman slow under load), which says nothing of the job. Like a lost runner or a preemption it is
+/// no end and no strike for the runner; the job may be sent back [`INFRA_REQUEUE_MAX`] times. The one rule that the
+/// transition, the store's count and the queue's strike read.
+pub fn infra_retry(job: &Job, verdict: &Verdict) -> bool {
+    job.spec.restartable
+        && !matches!(job.kind, Kind::Server | Kind::Canary)
+        && job.infra_requeues < INFRA_REQUEUE_MAX
+        && matches!(verdict, Verdict::Infra(why) if why == forseti::classify::infra::SETUP)
+}
+
 /// What a transition needs besides the job and the event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ctx {
@@ -731,6 +746,22 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             | Phase::Detached { .. },
             Event::Verdict { verdict, .. },
         ) if stall_retry(job, verdict) => Ok(requeue(Requeue::Stalled)),
+        // an attempt that could not start on its runner (`infra: setup`): the machine was slow, which says nothing of the
+        // job. It goes back to the queue with its reason and no end, so the jobs that need it keep waiting for it; the end
+        // after `INFRA_REQUEUE_MAX` sends is the job's
+        (
+            Phase::Running {
+                site: Site::Runner(_),
+                ..
+            }
+            | Phase::Starting {
+                site: Site::Runner(_),
+                ..
+            }
+            | Phase::Offered { .. }
+            | Phase::Detached { .. },
+            Event::Verdict { verdict, .. },
+        ) if infra_retry(job, verdict) => Ok(requeue(Requeue::Setup)),
         (
             Phase::Running { site, .. } | Phase::Starting { site, .. } | Phase::Frozen { site, .. },
             Event::Verdict {

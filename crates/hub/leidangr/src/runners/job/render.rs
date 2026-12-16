@@ -46,6 +46,7 @@ fn requeue(r: Requeue) -> &'static str {
         Requeue::Stalled => {
             "its attempt stalled (no progress for its stall limit); it runs once more"
         }
+        Requeue::Setup => "its attempt could not start on its runner (infra: setup); it runs again",
         Requeue::NotStarted => "the hub restarted before its start here, which never ran",
         Requeue::Rebooted => "its machine started again while it was frozen: it runs again",
     }

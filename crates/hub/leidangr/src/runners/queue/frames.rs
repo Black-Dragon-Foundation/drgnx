@@ -291,11 +291,23 @@ impl Queue {
             link_stayed_up: !matches!(r.state, RunnerState::Unreachable { .. }),
         };
         // a strike is an event of the runner's health: a check is due, which proves it still works or confirms the bench
-        if health::is_strike(v, &ctx) && r.next_check == 0 {
-            r.next_check = now.max(1);
+        if health::is_strike(v, &ctx) {
+            Self::check_due(st, runner, now);
         }
+        let Some(r) = st.runners.get_mut(runner) else {
+            return;
+        };
         if r.strikes.record(now, v, &ctx) {
             Self::bench(r, runner, v.to_string());
+        }
+    }
+
+    /// RUNNER's health check is due at NOW unless one is: an event of the runner's health, never a wait on a clock.
+    pub(super) fn check_due(st: &mut Core, runner: &str, now: u64) {
+        if let Some(r) = st.runners.get_mut(runner)
+            && r.next_check == 0
+        {
+            r.next_check = now.max(1);
         }
     }
 
@@ -2346,7 +2358,14 @@ impl Queue {
                         continue;
                     }
                     if let Some(r) = &runner {
-                        Self::strike_of(st, r, &verdict, now);
+                        // an attempt that could not start and runs again is no strike: its runner's check is due, which
+                        // proves the runner is healthy or benches it (a check that fails is a strike); the end after the
+                        // job's last send is the runner's strike
+                        if st.job(&job).is_some_and(|j| jb::infra_retry(&j, &verdict)) {
+                            Self::check_due(st, r, now);
+                        } else {
+                            Self::strike_of(st, r, &verdict, now);
+                        }
                     }
                     // the result counts every attempt's rows, a row's latest attempt winning, and says how they split
                     let mut result = result;

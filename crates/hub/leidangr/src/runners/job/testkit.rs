@@ -46,6 +46,7 @@ pub fn job(id: &str, needs: &[&str]) -> Job {
         oom_grants: vec![],
         evictions: 0,
         stalls: 0,
+        infra_requeues: 0,
         lends: vec![],
         attempt: 0,
         phase: Phase::Ready {

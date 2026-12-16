@@ -1256,6 +1256,12 @@ impl Store {
                 {
                     j.stalls += 1
                 }
+                // an attempt that could not start and goes back to the queue is counted in the same transaction
+                Event::Verdict { verdict, .. }
+                    if phase.queued() && transition::infra_retry(&j, verdict) =>
+                {
+                    j.infra_requeues += 1
+                }
                 _ => {}
             }
             let ended = phase.ended().cloned().filter(|_| j.phase.ended().is_none());

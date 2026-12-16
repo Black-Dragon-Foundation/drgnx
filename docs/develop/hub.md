@@ -4760,6 +4760,13 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
 - **Only `finished` gives a verdict.** A preemption requeues at once (`infra: preempted`), never a verdict and never an
   eviction. A cancel sends `cancel` to a running attempt and waits for its `finished`; an attempt whose runner can't be
   told (offered, detached) ends `cancelled` at once, and its runner is told when it lists the attempt again.
+- **An attempt that could not start** (`infra: setup`, e.g. a slow podman on a loaded but healthy runner) is like a
+  preemption: the job goes back to the queue with its reason and no end, so the jobs that need it keep waiting, and the
+  runner gets no strike for it. The job store counts these sends (`infra_requeues`, kept over a restart); after
+  `INFRA_REQUEUE_MAX` (2) sends the next `infra: setup` ends the job `infra` and is the runner's strike. Each send makes the
+  runner's health check due, so a runner that keeps failing its setups is benched by a failed check (a strike), and a
+  healthy one is proven. A count, never a timer. Only `setup` is sent back; `sync`, `image`, `disk` and the other infra
+  ends still end the job and strike.
 - **Late results** (L8): an attempt whose job was requeued that still finishes is `KeepLate`: its log, patch, outputs
   and rows are kept as that attempt's, never applied, and never replace the current attempt's verdict.
 - `restore` puts the database's attempts back after a restart, before `HubRestarted` detaches the open ones; `forget`

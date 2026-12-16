@@ -93,6 +93,10 @@ pub enum Requeue {
     /// The machine the job ran on started again (its freezer and its unit are gone) while the attempt was frozen: it runs
     /// again as a new attempt, no strike ([`super::transition`]).
     Rebooted,
+    /// Its attempt ended `infra: setup` (the attempt could not start on a runner that is otherwise healthy: a slow podman
+    /// under load): it goes back to the queue, no strike for the runner, up to [`super::transition::INFRA_REQUEUE_MAX`]
+    /// times ([`super::transition::infra_retry`]).
+    Setup,
 }
 
 /// Why a job is held before it may be placed.
@@ -480,6 +484,11 @@ pub struct Job {
     /// ([`super::transition::stall_retry`]): a restart keeps the count, so the job is run once more at most.
     #[serde(default)]
     pub stalls: u32,
+    /// How many attempts ended `infra: setup` and the job went back to the queue for
+    /// ([`super::transition::infra_retry`]): a restart keeps the count, so a job is sent back at most
+    /// [`super::transition::INFRA_REQUEUE_MAX`] times, and the next such end fails it typed.
+    #[serde(default)]
+    pub infra_requeues: u32,
     /// What each attempt's runner said it did for the job's outputs, by attempt number ([`Event::Lent`]): the fact `jobs why`
     /// shows. Kept with the job, in the transaction of the attempt's end, so it outlives the attempt's own record.
     #[serde(default)]

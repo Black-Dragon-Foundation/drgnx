@@ -780,6 +780,82 @@ fn a_stalled_builds_attempt_runs_once_more_and_the_second_stall_ends_it() {
     .unwrap();
 }
 
+// [D] pure (a file; the proof run ipf11: a healthy runner's attempt ended `infra: setup`, "podman took longer than 60s"
+// under load, and the job and every job that needed it failed): an attempt that could not start goes back to the queue
+// with its reason and no end, so the jobs that need it keep waiting, counted in the store; after INFRA_REQUEUE_MAX such
+// sends the next such end fails the job `infra`, and the job that needs it is told. A restart keeps the count.
+#[test]
+fn an_attempt_that_could_not_start_runs_again_up_to_the_bound_then_fails_typed() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xa", &[]), &ctx(100)).unwrap();
+        s.submit(job("xc", &["xa"]), &ctx(100)).unwrap();
+        let setup = || Event::verdict(Verdict::Infra(forseti::classify::infra::SETUP.into()));
+        running_on(&mut s, "xa", "r1", 101);
+        let mut at = 110;
+        for sent in 1..=super::INFRA_REQUEUE_MAX {
+            let fx = s.apply("xa", setup(), &ctx(at)).unwrap();
+            assert!(
+                matches!(
+                    phase(&s, "xa"),
+                    Phase::Ready {
+                        why: Why::New(Some(super::phase::Requeue::Setup)),
+                        ..
+                    }
+                ),
+                "send {sent}: {:?}",
+                phase(&s, "xa")
+            );
+            assert!(
+                fx.iter().all(|(_, e)| !matches!(e, Effect::Ended(_))),
+                "an attempt that runs again is no end: {fx:?}"
+            );
+            assert_eq!(s.get("xa").unwrap().infra_requeues, sent);
+            at += 10;
+            s.apply(
+                "xa",
+                super::testkit::placed(Site::Runner("r1".into()), sent + 1, at),
+                &ctx(at),
+            )
+            .unwrap();
+            s.apply("xa", Event::Accepted, &ctx(at + 1)).unwrap();
+            at += 10;
+        }
+        let mut s = reload(b, t.path());
+        assert_eq!(
+            s.get("xa").unwrap().infra_requeues,
+            super::INFRA_REQUEUE_MAX,
+            "the count survives a restart"
+        );
+        // the next such end fails it, `infra: setup`, and the job that needs it is told
+        s.apply("xa", setup(), &ctx(at)).unwrap();
+        assert!(
+            matches!(
+                phase(&s, "xa"),
+                Phase::Ended(End {
+                    verdict: Verdict::Infra(_),
+                    ..
+                })
+            ),
+            "{:?}",
+            phase(&s, "xa")
+        );
+        // another infra end is not sent back: only `setup` is this rule's
+        s.submit(job("xd", &[]), &ctx(at)).unwrap();
+        running_on(&mut s, "xd", "r1", at + 1);
+        s.apply(
+            "xd",
+            Event::verdict(Verdict::Infra(forseti::classify::infra::DISK.into())),
+            &ctx(at + 2),
+        )
+        .unwrap();
+        assert!(matches!(phase(&s, "xd"), Phase::Ended(_)));
+        assert_eq!(s.get("xd").unwrap().infra_requeues, 0);
+    })
+    .unwrap();
+}
+
 // [D] pure (a file; the switch proof of 2026-12-12: the runner's ladder evicted the toolchain image's build, and every job
 // that needed the image ended "needed job failed"): an attempt its runner's ladder evicted is the machine's, not the
 // job's. A job that may run again goes back to the queue with its reason and no end, so the jobs that need it keep
