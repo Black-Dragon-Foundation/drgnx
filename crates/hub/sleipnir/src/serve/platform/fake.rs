@@ -54,6 +54,8 @@ pub struct Calls {
     pub quota_unreadable: Option<String>,
     /// Whether the fake says it has no IO pressure stall information.
     pub no_psi: bool,
+    /// The memory pressure (`some`, avg10, percent) the fake machine reads: a test changes it while `serve` runs.
+    pub mem_psi: f64,
     /// Whether the fake can arm a memory-pressure trigger for the runner's own cgroup (`ready` then wakes on the event).
     pub psi_trigger: bool,
     /// The filesystems the fake's adapters read, the runner folder's first.
@@ -235,7 +237,10 @@ impl Platform for Fake {
             boot_id: self.boot_id.clone(),
             mem_total_mib: 32_768,
             mem_available_mib: *saman::lock(&self.avail_mib),
-            psi: Default::default(),
+            psi: forseti::Psi {
+                mem_some10: saman::lock(&self.calls).mem_psi,
+                ..Default::default()
+            },
             disk_free_gb,
             disk_total_gb: 1000,
             disk_unused_gib: 0,

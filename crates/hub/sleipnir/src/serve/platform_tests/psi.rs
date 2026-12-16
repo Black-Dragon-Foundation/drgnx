@@ -38,3 +38,69 @@ fn a_machine_without_psi_says_so_in_the_policys_notices() {
     })
     .unwrap();
 }
+
+/// [D] (the install proof of 2026-12-16: a job refused for memory pressure with nothing running was never offered again;
+/// its pressure had fallen to 0 within seconds) A job refused for a pressure over its limit leaves the runner a reason to
+/// read the machine again: no event says that a pressure fell (a trigger fires when it rises), so `ready` is read on the
+/// beat while the figure is over its limit, and the read that finds it under tells the hub, which offers the job again.
+/// Once under the limit the runner is idle again: no beat.
+#[test]
+fn a_job_refused_for_pressure_makes_the_runner_read_until_the_figure_is_under_its_limit() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        let idle_wait = s.next_wait();
+        saman::lock(&calls).mem_psi = 22.85;
+        s.handle(
+            b,
+            Frame::Offer {
+                r: jr(),
+                spec: Box::new(super::super::tests_spec()),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                grant_hint: None,
+                sizing: None,
+            },
+        );
+        let frames = out.take();
+        assert!(
+            frames.iter().any(|f| matches!(
+                f,
+                Frame::Refuse {
+                    reason: Some(forseti::WaitReason::Pressure { what: "memory", .. }),
+                    ..
+                }
+            )),
+            "{frames:?}"
+        );
+        // the figure is over its limit: a read is owed on the beat, not at the ping
+        s.ready(b);
+        out.take();
+        assert!(
+            s.next_wait() <= super::super::READY_EVERY && idle_wait > super::super::READY_EVERY,
+            "no read is owed to a refused job: waits {:?} (idle {idle_wait:?})",
+            s.next_wait()
+        );
+        // the pressure falls with no event; the beat's read finds it and tells the hub
+        saman::lock(&calls).mem_psi = 0.0;
+        clock.advance(super::super::READY_EVERY);
+        assert!(s.tick(b) == Next::Go);
+        let told = out.take().into_iter().find_map(|f| match f {
+            Frame::Ready { psi, .. } => Some(psi.mem_some10),
+            _ => None,
+        });
+        assert_eq!(told, Some(0.0), "the read after the fall reached the hub");
+        assert!(
+            s.next_wait() > super::super::READY_EVERY,
+            "an idle runner again: {:?}",
+            s.next_wait()
+        );
+    })
+    .unwrap();
+}
