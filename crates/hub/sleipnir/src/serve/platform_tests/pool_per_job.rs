@@ -271,3 +271,70 @@ fn a_restarted_serve_takes_over_the_jobserver_pool_its_running_job_holds() {
     })
     .unwrap();
 }
+
+/// [D] (ipf12 F5) A job that waits for room counts in the sharing: the running job holds the memory of its raised cap
+/// (7 tokens), the waiting job needs more than is free, so the running job gives tokens and cap back, and the waiting job
+/// is admitted at its next offer. Two `build` jobs ran one after the other in the proof because the running one kept it.
+#[test]
+fn a_job_that_waits_for_room_makes_the_running_job_give_memory_back() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        saman::lock(&calls)
+            .fifos
+            .insert("j1".into(), fifo_of(d.path(), "j1"));
+        start_job(b, &mut s, &out, "j1", forseti::Priority::P4);
+        for n in [2, 6] {
+            saman::lock(&calls).rustc = n;
+            s.ready(b);
+        }
+        let held = cap_of(&s, "j1");
+        let offer = |s: &mut Serve<Out>| {
+            let mut spec = super::super::tests_spec();
+            spec.mem_mib = forseti::Range {
+                min: 11_000,
+                max: forseti::ceiling::AUTO,
+            };
+            s.handle(
+                b,
+                Frame::Offer {
+                    r: JobRef {
+                        job: "w1".into(),
+                        attempt: 1,
+                        nonce: crate::proto::Nonce([2; 16]),
+                    },
+                    spec: Box::new(spec),
+                    priority: forseti::Priority::P3,
+                    expected: None,
+                    input_key: String::new(),
+                    grant_hint: None,
+                    sizing: None,
+                },
+            );
+            out.take()
+        };
+        let first = offer(&mut s);
+        assert!(
+            first.iter().any(|f| matches!(f, Frame::Refuse { .. })),
+            "the machine has no room for it yet: {first:?}"
+        );
+        for _ in 0..3 {
+            s.ready(b);
+        }
+        assert!(
+            cap_of(&s, "j1") < held,
+            "the running job gave memory back for the waiting one: {held} then {}",
+            cap_of(&s, "j1")
+        );
+        let second = offer(&mut s);
+        assert!(
+            second
+                .iter()
+                .any(|f| matches!(f, Frame::Admit { r, .. } if r.job == "w1")),
+            "the waiting job is admitted: {second:?}"
+        );
+    })
+    .unwrap();
+}

@@ -84,6 +84,7 @@ fn ctx(heavy: bool) -> SizeCtx {
         waiting_fit: 1,
         usable_mem_mib: 30_720,
         max_job_mib: Some(30_000),
+        reachable_mib: u64::MAX,
         predicted: Predicted::Cold,
         mode: WarmMode::Cold { hits: 0, needed: 5 },
         oom_jobs: None,

@@ -55,6 +55,10 @@ pub struct SizeCtx {
     pub usable_mem_mib: u64,
     /// The machine's per-job ceiling, MiB.
     pub max_job_mib: Option<u64>,
+    /// The most the machine can ever free for jobs, MiB: what is free now plus what our own running jobs would give back
+    /// (less the floor and the user's reserve). A job's reservation never asks for more, so it never waits for a room
+    /// that no end of any job can make.
+    pub reachable_mib: u64,
     pub predicted: Predicted,
     pub mode: WarmMode,
     /// After an `oom` at this `{jobs}` with no pass since: `n` goes below it.
@@ -181,6 +185,7 @@ pub fn size_for(
             .mem_total_mib
             .saturating_sub(limits.floor_mib + limits.reserve_user_mib),
         max_job_mib: limits.max_job_mib,
+        reachable_mib: u64::MAX,
         predicted: basis.map_or(Predicted::Cold, |b| b.predicted),
         mode: basis.map_or(WarmMode::Warm, |b| b.mode),
         oom_jobs: basis.and_then(|b| b.oom_jobs),
