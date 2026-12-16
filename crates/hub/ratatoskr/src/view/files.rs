@@ -251,11 +251,7 @@ impl Views {
 }
 
 fn invalid(path: &str, message: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.into(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
 
 /// The exclude globs of ROOT: the `ignore` lists of `.drgnx/search.toml` and of the setting `search.rules` (a `!`

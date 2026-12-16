@@ -260,6 +260,14 @@ pub async fn drop_fork(f: &Front, c: &Caller, p: w::ForkDropParams) -> Result<w:
 /// `history/compare`: in whichever project's history holds both branches.
 pub async fn compare(f: &Front, c: &Caller, p: w::CompareParams) -> Result<w::Compared, Error> {
     user_only(c)?;
+    let scope = format!("history/compare|{}|{}", p.a, p.b);
+    let page = runstav::page::Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        w::HUNKS_DEFAULT_LIMIT,
+        w::HUNKS_MAX_LIMIT,
+        &scope,
+    )?;
     let svc = streams(f)?;
     let (a, b2) = (p.a.clone(), p.b.clone());
     let found = svc
@@ -267,11 +275,26 @@ pub async fn compare(f: &Front, c: &Caller, p: w::CompareParams) -> Result<w::Co
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
-    found.ok_or_else(|| {
-        invalid(
+    let Some(whole) = found else {
+        return Err(invalid(
             "a",
             format!("no branch has a history of both {} and {}", p.a, p.b),
-        )
+        ));
+    };
+    // a page is a number of hunks, over all the files; each page groups its hunks by file again
+    let rows: Vec<(String, w::ComparedHunk)> = whole
+        .files
+        .into_iter()
+        .flat_map(|f| f.hunks.into_iter().map(move |h| (f.path.clone(), h)))
+        .collect();
+    let (rows, info) = runstav::page::page_offset(rows, &page, &scope)?;
+    Ok(w::Compared {
+        files: runstav::page::group_runs(rows)
+            .into_iter()
+            .map(|(path, hunks)| w::ComparedFile { path, hunks })
+            .collect(),
+        next: info.next,
+        remaining: info.remaining,
     })
 }
 
@@ -348,7 +371,9 @@ pub async fn take(f: &Front, c: &Caller, p: w::TakeParams) -> Result<w::Taken, E
     );
     Ok(w::Taken {
         op: taken.op,
+        written_total: written.len() as u64,
         written,
+        skipped_total: skipped.len() as u64,
         skipped,
     })
 }
@@ -519,6 +544,8 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
             .map_err(|e| internal(e.to_string()))?;
     let mut out = w::Redone {
         op: redone,
+        written_total: written.len() as u64,
+        skipped_total: skipped.len() as u64,
         written: written
             .iter()
             .map(|p| p.to_string_lossy().into_owned())

@@ -44,6 +44,8 @@ use runstav::methods::coord::Settled;
 use runstav::methods::graph as api;
 use runstav::methods::settings as settings_api;
 use runstav::methods::tasks as tasks_api;
+use runstav::page::{Multi, Page, after_key, cursor_gone, page_lazy, page_offset, page_vec};
+use runstav::types::Capped;
 use runstav::wire::{Error, ErrorCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -70,11 +72,7 @@ pub struct StoreDirs {
 }
 
 fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
-    Error {
-        code,
-        message: message.to_string(),
-        path: path.map(str::to_owned),
-    }
+    Error::new(code, message.to_string()).with_path_opt(path.map(str::to_owned))
 }
 
 fn internal(message: impl ToString) -> Error {
@@ -568,6 +566,16 @@ async fn entity_of(w: &Writer, p: api::EntityParams) -> Result<Value, Error> {
         .map(|v| v.iter().copied().collect())
         .unwrap_or_default();
     let as_of = p.as_of.map(int);
+    // the cursor is read before the entity: a cursor of other params is refused first
+    let scope = format!("graph/entity|{id}|{as_of:?}|{include:?}");
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        api::ENTITY_DEFAULT_LIMIT,
+        api::ENTITY_MAX_LIMIT,
+        &scope,
+    )?;
+    let mut pager = Multi::new(&page, include.len().max(1))?;
     let found = read(w, move |c| {
         let Some(cur) = entity::by_id(c, &id)? else {
             return Ok(None);
@@ -585,6 +593,8 @@ async fn entity_of(w: &Writer, p: api::EntityParams) -> Result<Value, Error> {
             links: None,
             notes: None,
             history: None,
+            next: None,
+            remaining: None,
         };
         if include.contains(&api::Include::Links) {
             let at = match as_of {
@@ -616,9 +626,23 @@ async fn entity_of(w: &Writer, p: api::EntityParams) -> Result<Value, Error> {
         Ok(Some(a))
     })
     .await?;
-    found
-        .map(|a| json!(a))
-        .ok_or_else(|| invalid("id", missing))
+    let Some(mut a) = found else {
+        return Err(invalid("id", missing));
+    };
+    // each included list is a page of its own under the one cursor
+    if let Some(links) = a.links.take() {
+        a.links = Some(pager.take_indexed("links", links)?);
+    }
+    if let Some(notes) = a.notes.take() {
+        a.notes = Some(pager.take("notes", notes, |_, n| n["id"].clone())?);
+    }
+    if let Some(history) = a.history.take() {
+        a.history = Some(pager.take("history", history, |_, v| v["ver"].clone())?);
+    }
+    let info = pager.finish(&scope);
+    a.next = info.next;
+    a.remaining = info.remaining;
+    Ok(json!(a))
 }
 
 fn direction(d: api::Direction) -> link::Direction {
@@ -642,13 +666,21 @@ fn walk_error(e: walk::WalkError) -> Error {
 }
 
 fn walk_answer(out: walk::WalkOut) -> Value {
+    // the links among the (at most 200) nodes are cut at their own bound, and `truncated` says so like the node bound
+    let cut = out.links.len() > api::WALK_LINKS_MAX;
     json!(api::WalkAnswer {
         nodes: out.nodes.iter().map(|n| json!(n)).collect(),
-        links: out.links.iter().map(|l| json!(l)).collect(),
+        links: out
+            .links
+            .iter()
+            .take(api::WALK_LINKS_MAX)
+            .map(|l| json!(l))
+            .collect(),
         hidden: u64::from(out.hidden),
         truncated: out
             .truncated
-            .and_then(|t| json!(t).as_str().map(str::to_owned)),
+            .and_then(|t| json!(t).as_str().map(str::to_owned))
+            .or_else(|| cut.then(|| "cap".to_owned())),
     })
 }
 
@@ -689,16 +721,47 @@ async fn path(w: &Writer, tools: &Coord, p: api::PathParams) -> Result<Value, Er
 
 /// `graph/history`.
 async fn history(w: &Writer, p: api::HistoryParams) -> Result<Value, Error> {
+    let scope = format!("graph/history|{}|{:?}", *p.id, p.since);
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        api::HISTORY_DEFAULT_LIMIT,
+        api::HISTORY_MAX_LIMIT,
+        &scope,
+    )?;
     let n = n_of(w, &p.id, "id").await?;
     let since = p.since.map(int);
     let versions = read(w, move |c| Ok(hist::history(c, n, since)?)).await?;
+    // a version is named by its number, which is unique in the entity and grows with the log
+    let (versions, info) = page_vec(
+        versions.iter().map(|v| json!(v)).collect(),
+        &page,
+        &scope,
+        |v: &Value| v["ver"].as_i64().unwrap_or(0),
+    )?;
     Ok(json!(api::HistoryAnswer {
-        versions: versions.iter().map(|v| json!(v)).collect(),
+        versions,
+        next: info.next,
+        remaining: info.remaining,
     }))
 }
 
 /// `graph/sql`.
 async fn sql(tools: &Coord, p: api::SqlParams) -> Result<Value, Error> {
+    // the cursor names this query (its text, params and row cap): another query's cursor is refused before it runs
+    let scope = format!(
+        "graph/sql|{}|{}|{:?}",
+        p.sql.as_str(),
+        json!(p.params),
+        p.rows
+    );
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        api::SQL_DEFAULT_LIMIT,
+        api::SQL_MAX_LIMIT,
+        &scope,
+    )?;
     let (g, _) = store(tools)?;
     let params: Vec<Value> = p
         .params
@@ -730,10 +793,15 @@ async fn sql(tools: &Coord, p: api::SqlParams) -> Result<Value, Error> {
             sqlro::SqlRefusal::TooManyStatements => invalid("sql", "one statement only"),
             sqlro::SqlRefusal::Sql(text) => invalid("sql", text),
         })?;
+    // the rows read (at most `rows`) are paged by their place in the result: a query with an `order by` gives the same
+    // order for every page
+    let (rows_page, info) = page_offset(rows.rows, &page, &scope)?;
     Ok(json!(api::SqlAnswer {
         columns: rows.columns,
-        rows: rows.rows,
+        rows: rows_page,
         truncated: rows.truncated,
+        next: info.next,
+        remaining: info.remaining,
     }))
 }
 
@@ -746,9 +814,17 @@ fn revert_answer(out: hist::Revert, listed: bool) -> api::RevertAnswer {
     };
     match out {
         hist::Revert::Done { entities, links } => {
-            a.reverted = Some(api::Reverted { entities, links })
+            a.reverted = Some(api::Reverted {
+                entities_total: entities.len() as u64,
+                links_total: links.len() as u64,
+                entities,
+                links,
+            })
         }
-        hist::Revert::Blocked { later } => a.blocked = Some(later),
+        hist::Revert::Blocked { later } => {
+            a.blocked_total = Some(later.len() as u64);
+            a.blocked = Some(later);
+        }
     }
     a
 }
@@ -776,9 +852,12 @@ async fn revert(w: &Writer, caller: &Caller, p: api::RevertParams) -> Result<Val
                 let a = api::RevertAnswer {
                     reverted: Some(api::Reverted {
                         entities: vec![e.n],
+                        entities_total: 1,
                         links: Vec::new(),
+                        links_total: 0,
                     }),
                     blocked: None,
+                    blocked_total: None,
                     listed: cascade.then_some(true),
                 };
                 Ok((a, !cascade))
@@ -1797,16 +1876,16 @@ async fn settle_mirror_confirm(
         return Ok(None);
     };
     if caller.class != runstav::registry::Class::User {
-        return Err(Error {
-            code: ErrorCode::NotAllowed,
-            message: "a mirror's confirm card is the user's to answer".into(),
-            path: None,
-        });
+        return Err(Error::new(
+            ErrorCode::NotAllowed,
+            "a mirror's confirm card is the user's to answer",
+        ));
     }
-    let r = crate::records::mirror::Resolution::of_word(choice).ok_or_else(|| Error {
-        code: ErrorCode::InvalidParams,
-        message: format!("{choice:?} is no answer to a confirm card: mine, record or discard"),
-        path: None,
+    let r = crate::records::mirror::Resolution::of_word(choice).ok_or_else(|| {
+        Error::new(
+            ErrorCode::InvalidParams,
+            format!("{choice:?} is no answer to a confirm card: mine, record or discard"),
+        )
     })?;
     let Some(path) = card_data(data)
         .get("path")
@@ -1826,11 +1905,10 @@ async fn settle_mirror_confirm(
         return Ok(Some(false));
     }
     let Some(lane) = moves.lane else {
-        return Err(Error {
-            code: ErrorCode::NotAllowed,
-            message: "a mirror's confirm card is settled through the hub's front, which holds the mirrors".into(),
-            path: None,
-        });
+        return Err(Error::new(
+            ErrorCode::NotAllowed,
+            "a mirror's confirm card is settled through the hub's front, which holds the mirrors",
+        ));
     };
     let s = crate::records::mirror::resolve(lane, &w.db, &path, r)
         .await
@@ -1907,11 +1985,10 @@ pub async fn settle_with(
                 }
                 // an outside agent's change is the user's to answer, either way (a no refuses it for the window)
                 Some("matrix") if !by_user && change_of_card(&d).is_some() => {
-                    *lock(&theirs) = Some(Error {
-                        code: ErrorCode::NotAllowed,
-                        message: "an outside agent's change card is the user's to answer".into(),
-                        path: None,
-                    });
+                    *lock(&theirs) = Some(Error::new(
+                        ErrorCode::NotAllowed,
+                        "an outside agent's change card is the user's to answer",
+                    ));
                     Err(refused(UNDONE))
                 }
                 Some("matrix") => settle_change(tx, card, &choice, now, &d),
@@ -2214,16 +2291,29 @@ async fn tasks_ready(w: &Writer, p: tasks_api::ReadyParams) -> Result<Value, Err
         Ok(out)
     })
     .await?;
+    // `limit` is at most `PAGE` (the registry check), so the list never reaches the cap of `TaskList`
+    let (tasks, _) = Capped::new(tasks);
     Ok(json!(tasks_api::TaskList {
         tasks,
-        cursor: None
+        next: None,
+        remaining: None,
     }))
 }
 
 /// `tasks/find`.
 async fn tasks_find(w: &Writer, p: tasks_api::FindParams) -> Result<Value, Error> {
-    let page = tasks_api::PAGE as usize;
-    let offset = usize::try_from(p.cursor.unwrap_or(0)).unwrap_or(usize::MAX);
+    let scope = format!(
+        "tasks/find|{:?}|{:?}|{:?}|{:?}|{:?}",
+        p.query, p.status, p.assignee, p.labels, p.project
+    );
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        tasks_api::PAGE,
+        tasks_api::FIND_MAX_LIMIT,
+        &scope,
+    )?;
+    let after: Option<i64> = after_key(&page)?;
     let words = p
         .query
         .as_ref()
@@ -2252,8 +2342,20 @@ async fn tasks_find(w: &Writer, p: tasks_api::FindParams) -> Result<Value, Error
             }
         };
         let at = now();
-        let (mut tasks, mut seen, mut more) = (Vec::new(), 0usize, false);
-        for n in ns {
+        // the cursor holds the `n` of the last task a page took: the next page starts after it in this order
+        let from = match after {
+            Some(a) => match ns.iter().position(|n| *n == a) {
+                Some(i) => i + 1,
+                None => return Ok(Err(cursor_gone())),
+            },
+            None => 0,
+        };
+        // the tasks that pass every filter, one more than a page holds (that is how the page knows more follow)
+        let mut rows: Vec<(i64, Value)> = Vec::new();
+        for n in ns.into_iter().skip(from) {
+            if rows.len() > page.limit {
+                break;
+            }
             let Some(e) =
                 entity::by_n(c, n)?.filter(|e| e.kind == "task" && e.retired_tx.is_none())
             else {
@@ -2276,22 +2378,20 @@ async fn tasks_find(w: &Writer, p: tasks_api::FindParams) -> Result<Value, Error
             {
                 continue;
             }
-            seen += 1;
-            if seen <= offset {
-                continue;
-            }
-            if tasks.len() == page {
-                more = true;
-                break;
-            }
-            tasks.push(task_view(c, &e, at)?);
+            rows.push((e.n, task_view(c, &e, at)?));
         }
-        Ok(tasks_api::TaskList {
-            tasks,
-            cursor: more.then_some((offset + page) as u64),
-        })
+        // the cursor's refusal is an answer, not a store failure: it leaves the read as its own `Result`
+        Ok(page_lazy(rows, &page, &scope).map(|(tasks, info)| {
+            // a page never holds more than its `limit`, at most `FIND_MAX_LIMIT`, the cap of `TaskList`
+            let (tasks, _) = Capped::new(tasks);
+            tasks_api::TaskList {
+                tasks,
+                next: info.next,
+                remaining: info.remaining,
+            }
+        }))
     })
-    .await?;
+    .await??;
     Ok(json!(list))
 }
 

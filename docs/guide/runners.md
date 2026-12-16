@@ -194,7 +194,7 @@ pump falls back to a 100 ms look`, and the hub's log gets one warning. Raise `fs
 ## Memory peaks
 
 Every runner job records its biggest processes by memory peak, sampled from its cgroup every 50 ms and read once more
-as each process ends, so a short-lived compiler shows too. `drgnx jobs peaks [JOB] [--top N] [--over 3G]` lists them
+as each process ends, so a short-lived compiler shows too. `drgnx jobs peaks [JOB] [--top N] [--cursor C] [--over 3G]` lists them
 biggest first, by command and the unit it worked on (a crate, a source file; the preset says how, `unit-from-argv`),
 for one job or for every job. `--over 3G` lists only the units above that size. The hub also learns a stage's expected
 memory from the p95 of its last 10 runs' peaks, so the declared memory is only the first guess.

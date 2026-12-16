@@ -19,6 +19,7 @@ use norn::tools::ToolSets;
 use norn::tools::surface::{Caller as Served, Surface};
 use norn::write::work::{Source, StepDetail};
 use runstav::methods::work as wire;
+use runstav::page::{Page, page_vec};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
@@ -575,6 +576,14 @@ pub async fn get(
     _: &Caller,
     p: wire::ConclusionsParams,
 ) -> Result<wire::Conclusions, runstav::wire::Error> {
+    let scope = format!("work/conclusions|{}", p.session);
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        wire::WORK_DEFAULT_LIMIT,
+        wire::WORK_MAX_LIMIT,
+        &scope,
+    )?;
     let sid = p.session.clone();
     let (all, steps) = f
         .writer()
@@ -603,8 +612,14 @@ pub async fn get(
                 },
             }
         })
-        .collect();
-    Ok(wire::Conclusions { conclusions })
+        .collect::<Vec<wire::Conclusion>>();
+    // a conclusion is named by its number, which counts from 1 and never changes
+    let (conclusions, info) = page_vec(conclusions, &page, &scope, |c| c.n)?;
+    Ok(wire::Conclusions {
+        conclusions,
+        next: info.next,
+        remaining: info.remaining,
+    })
 }
 
 #[cfg(test)]

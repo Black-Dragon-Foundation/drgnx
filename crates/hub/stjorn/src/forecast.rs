@@ -407,11 +407,7 @@ impl Pricing {
 
 /// The answer when the CPU class refused or ended a simulation.
 fn busy(e: villa::Error) -> Error {
-    Error {
-        code: runstav::wire::ErrorCode::Internal,
-        message: e.to_string(),
-        path: None,
-    }
+    Error::new(runstav::wire::ErrorCode::Internal, e.to_string())
 }
 
 /// F, the simulation's work, on a thread of the CPU class: the task awaits it and its worker runs others meanwhile.

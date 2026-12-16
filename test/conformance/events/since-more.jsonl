@@ -1,0 +1,11 @@
+{"scenario": "events/since-more", "requires": ["v1"], "doc": "events/since says `more: true` when the log goes on after `last`, and nothing when it does not: with a limit of two over three events, the first read has two events and `more`, and a read from its `last` has the third and no `more`. A page of events with large `data` ends early with `more`, never as too-large."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql": ["insert into event (id, at, kind, summary) values (5001, 1, 'note', 'a'), (5002, 2, 'note', 'b'), (5003, 3, 'note', 'c')"]}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "events/since", "params": {"since": 5000, "limit": 2}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"since": 5000, "last": 5002, "events": [{"id": 5001}, {"id": 5002}], "more": true}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "events/since", "params": {"since": 5002, "limit": 2}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"since": 5002, "last": 5003, "events": [{"id": 5003}], "more": "$absent"}}, "within_ms": 10000}
+{"do": "sqlite", "path": "$DATA/work.db", "sql": ["insert into event (id, at, kind, summary, data) values (6001, 4, 'note', 'big1', json_object('blob', hex(zeroblob(300000)))), (6002, 5, 'note', 'big2', json_object('blob', hex(zeroblob(300000)))), (6003, 6, 'note', 'big3', json_object('blob', hex(zeroblob(300000))))"]}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "events/since", "params": {"since": 6000, "limit": 1000}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"last": 6001, "events": [{"id": 6001}], "more": true}}, "within_ms": 10000}

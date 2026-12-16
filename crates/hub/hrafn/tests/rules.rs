@@ -305,6 +305,46 @@ fn linguist_generated_is_ignored_by_default() {
     .unwrap();
 }
 
+/// B1. `why` answers "ignored" for a file that git does not list (a local file in `.git/info/exclude` or `.gitignore`),
+/// for a file whose content is a secret, and "index" for a tool dot folder's file: what the hook asks before it refuses.
+#[test]
+fn why_says_what_the_index_holds() {
+    saman::entry(|b| {
+        let pem = format!(
+            "-----BEGIN {k} KEY-----\n{body}\n-----END {k} KEY-----\n",
+            k = "RSA PRIVATE",
+            body = "QUJD".repeat(16)
+        );
+        let d = repo(
+            b,
+            &[
+                ("a.rs", "fn a() {}\n"),
+                (".gitignore", "local.md\n"),
+                ("local.md", "notes\n"),
+                ("notes/key.txt", pem.as_str()),
+                (".githooks/pre-commit", "#!/bin/sh\necho hi\n"),
+            ],
+        );
+        let why =
+            |p: &str| files::why(b, d.path(), &GitCli, &Config::default(), &allow_all, p).unwrap();
+        assert_eq!(why("a.rs").verdict, Verdict::Index);
+        assert_eq!(why(".githooks/pre-commit").verdict, Verdict::Index);
+        let local = why("local.md");
+        assert_eq!(local.verdict, Verdict::Ignored);
+        assert!(
+            local.rule.as_deref().is_some_and(|r| r.contains("git")),
+            "{local:?}"
+        );
+        let key = why("notes/key.txt");
+        assert_eq!(key.verdict, Verdict::Ignored);
+        assert!(
+            key.rule.as_deref().is_some_and(|r| r.contains("secret")),
+            "{key:?}"
+        );
+    })
+    .unwrap();
+}
+
 async fn store_of(d: &Path) -> CodeStore {
     crate::open_store_on(&d.join(".git/code.db")).await.unwrap()
 }
@@ -433,11 +473,11 @@ fn toml_that_cannot_be_read_turns_search_off() {
                 "why says so too"
             );
         }
-        // readable: fine
+        // readable: fine (the file itself is listed since B1: the tool dot folders are indexed, decision 2)
         eitri::replace_file(b, &toml, b"ignore = []\n").unwrap();
         assert_eq!(
             names(&run(b, d.path(), &Config::default()).unwrap()),
-            ["a.rs"]
+            [".drgnx/search.toml", "a.rs"]
         );
     })
     .unwrap();
@@ -467,6 +507,8 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
     assert_eq!(
         rows,
         [
+            // the repo file is itself listed since B1 (the tool dot folders are indexed, decision 2)
+            (".drgnx/search.toml", true),
             ("a.rs", true),
             ("data/t.json", false),
             ("licence-check/LICENSE", true)
@@ -475,7 +517,7 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
     // an edit of the file takes effect at the next listing, with the same snapshot
     eitri::replace_file(b, &toml, b"ignore = [\"a.rs\"]\n").unwrap();
     let l = files::list_with(b, d.path(), &GitCli, &cfg, &allow_all, &mut snap).unwrap();
-    assert_eq!(names(&l), ["data/t.json", "notes/n.md"]);
+    assert_eq!(names(&l), [".drgnx/search.toml", "data/t.json", "notes/n.md"]);
 }).unwrap();
 }
 

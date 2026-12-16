@@ -1182,6 +1182,8 @@ impl Session {
                 .map(super::wire::with_blocks)
                 .collect(),
             seq: st.seq,
+            next: None,
+            remaining: None,
         }
     }
 
@@ -2014,8 +2016,13 @@ pub async fn start(f: &dyn Host, c: &Caller, p: StartParams) -> Result<Started, 
     f.agent_hub().start(f, p, c).await
 }
 
-pub async fn get(f: &dyn Host, _: &Caller, p: ById) -> Result<Transcript, Error> {
-    f.agent_hub().get(p.id.as_str())
+pub async fn get(
+    f: &dyn Host,
+    _: &Caller,
+    p: runstav::methods::agents::GetParams,
+) -> Result<Transcript, Error> {
+    f.agent_hub()
+        .get_page(p.id.as_str(), p.limit, p.cursor.as_ref())
 }
 
 /// The user's prompt: a turn while idle, else queued (or steered); it never cancels.  With `if_free` it is a turn or

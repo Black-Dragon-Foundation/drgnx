@@ -176,31 +176,37 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "pair/open", PairOpen(OpenParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "Emacs-era, re-decide at B1: the editor has a file open now (normal, large or remote): a pair write of it goes to this editor",
         ),
         method!(
             "pair/closed", PairClosed(ClosedParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "Emacs-era, re-decide at B1: the editor no longer has a file open",
         ),
         method!(
             "pair/open-set", PairOpenSet(OpenSetParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "Emacs-era, re-decide at B1: every file the editor has open, at its setup and on every connection: it replaces what the hub held for that editor",
         ),
         method!(
             "agents/pair", AgentsPair(PairToggle) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "pair mode on or off for a chat in a project: on needs chat.project-edit not never; off refuses its later writes and drops those queued in the editor, cancelling nothing",
         ),
         method!(
             "pair/answer", PairAnswer(PairAnswer) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "Emacs-era, re-decide at B1: the editor's answer to a pair-apply or pair-reconcile: applied (version, saved), refused (reason, lines) or dropped; true when the hub was waiting for it",
         ),
         method!(
             "pair/read-answer", PairReadAnswer(PairReadAnswer) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "Emacs-era, re-decide at B1: the editor's answer to a pair-read: the buffer's text and version, or why not; true when the hub was waiting for it",
         ),

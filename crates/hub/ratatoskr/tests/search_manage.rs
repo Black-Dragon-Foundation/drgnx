@@ -31,8 +31,12 @@ mod shared_caches {
         }
     }
 }
+use ratatoskr::search::engine_owner::{EngineState, EngineView, OffWhy, Snapshot, WaitWhy};
+use ratatoskr::search::engine_pick::WaitCause;
+use ratatoskr::search::engine_pool::EnginePool;
 use ratatoskr::search::manage::{self, PauseWhy, RootState};
-use ratatoskr::search::project::{PROBE_POLL, Project, ProjectSpec, Tier2, Wait};
+use ratatoskr::search::project::tier2::PROBE_BACKOFF;
+use ratatoskr::search::project::{Project, ProjectSpec, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Source, SourceKind};
 use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use shared_caches::Shared as _;
@@ -45,6 +49,8 @@ use urdr::graph::search::{BoxFuture, EmbedError};
 const DIMS: usize = 8;
 /// The longest any wait on tier 2 may take before the row fails.
 const LIMIT: Duration = Duration::from_secs(60);
+/// What an event takes, with room for a loaded machine, and less than the 10 s of the poll it replaced.
+const SOON: Duration = Duration::from_secs(5);
 
 fn ident(model: &str) -> Identity {
     let mut r = builtin_record(&TEST_TINY, EMBED_TEXT_VERSION);
@@ -187,6 +193,22 @@ async fn open(
     power: &Path,
     permits: &Arc<Semaphore>,
 ) -> Project {
+    // these tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
+    let never = Some(urdr::pressure::Limits::never_moved());
+    open_judged(b, home, state, root, (sources, power, permits), never).await
+}
+
+/// [`open`] with the store's pressure judged by LIMITS (none: the real gauge, as a hub has it); WIRING is the sources,
+/// the power root and the permits.
+async fn open_judged(
+    b: &saman::Blocking,
+    home: &Path,
+    state: &Path,
+    root: &Path,
+    wiring: (Vec<Arc<dyn Source>>, &Path, &Arc<Semaphore>),
+    limits: Option<urdr::pressure::Limits>,
+) -> Project {
+    let (sources, power, permits) = wiring;
     let p = Project::open(ProjectSpec {
         door: norn::project::Door::in_dir(b, state),
         root: root.to_path_buf(),
@@ -200,8 +222,7 @@ async fn open(
         power_root: power.to_path_buf(),
         base: None,
         test_permits: Some(permits.clone()),
-        // these tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
-        test_pressure: Some(urdr::pressure::Limits::never_moved()),
+        test_pressure: limits,
     })
     .await
     .unwrap();
@@ -216,6 +237,20 @@ async fn until(p: &Project, what: &str, f: impl Fn(&Tier2) -> bool) {
     stund::real::timeout(LIMIT, rx.wait_for(|s| f(&s.tier2)))
         .await
         .unwrap_or_else(|_| panic!("tier 2 never {what}: {:?}", p.status().borrow().tier2))
+        .unwrap();
+}
+
+/// [`until`] within a few real seconds: an event ends the wait, a clock does not (the old poll was 10 s).
+async fn until_soon(p: &Project, what: &str, f: impl Fn(&Tier2) -> bool) {
+    let mut rx = p.status();
+    stund::real::timeout(SOON, rx.wait_for(|s| f(&s.tier2)))
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "tier 2 never {what} within {SOON:?}: {:?}",
+                p.status().borrow().tier2
+            )
+        })
         .unwrap();
 }
 
@@ -675,14 +710,115 @@ fn a_waiting_engine_is_the_pause_reason() {
             .await;
             assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
             let why = "on battery: bulk indexing waits for AC".to_string();
-            p.set_sources(Vec::new(), Some(why.clone()));
+            let (owner, view) = engine_view(waiting(WaitCause::OnBattery, &why), 1);
+            p.set_engine_view(view);
+            p.set_sources(Vec::new(), true);
             let st = p.state();
             assert_eq!(st, RootState::Paused(PauseWhy::Engine(why.clone())));
             let w = st.why().unwrap();
             assert_eq!(w.name(), "engine");
             assert_eq!(w.text(), format!("waits for the engine: {why}"));
-            p.set_sources(Vec::new(), None);
+            // the chain stops naming the engine: it is no reason any more
+            p.set_sources(Vec::new(), false);
             assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
+            drop(owner);
+        })
+    })
+    .unwrap()
+}
+
+/// B2-c. A snapshot of the engine's owner, as the project's view of it.
+fn engine_view(
+    state: EngineState<Arc<EnginePool>>,
+    version: u64,
+) -> (
+    tokio::sync::watch::Sender<Arc<Snapshot<Arc<EnginePool>>>>,
+    EngineView,
+) {
+    let (tx, rx) = tokio::sync::watch::channel(Arc::new(Snapshot {
+        version,
+        machine: None,
+        state,
+        extra: Vec::new(),
+        bulk_hold: None,
+    }));
+    (tx, rx)
+}
+
+fn waiting(cause: WaitCause, text: &str) -> EngineState<Arc<EnginePool>> {
+    let why = WaitWhy {
+        cause,
+        text: text.into(),
+    };
+    EngineState::Waiting {
+        ends: why.ends(),
+        why,
+    }
+}
+
+/// B2-c. A project learns that the engine moved with no new call: its reason follows the owner's snapshots, and the
+/// reason is read from the view when the state is derived, never kept. The chain that does not name the engine never
+/// says "engine", whatever the view holds.
+#[test]
+fn a_project_follows_the_engines_snapshots_with_no_new_open() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 2, false);
+            let permits = Arc::new(Semaphore::new(1000));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                Vec::new(),
+                &no_power(),
+                &permits,
+            )
+            .await;
+            p.start_tier2();
+            let (owner, view) = engine_view(waiting(WaitCause::Listing, "the driver is busy"), 1);
+            p.set_engine_view(view);
+            p.set_sources(Vec::new(), true);
+            until(&p, "named the first reason", |t| {
+                *t == Tier2::Waiting(Wait::NoSource(Some("the driver is busy".into())))
+            })
+            .await;
+            // the owner moves: another reason, then a state with the engine off. No call to the project in between.
+            owner
+                .send(Arc::new(Snapshot {
+                    version: 2,
+                    machine: None,
+                    state: waiting(WaitCause::OnBattery, "on battery"),
+                    extra: Vec::new(),
+                    bulk_hold: None,
+                }))
+                .unwrap();
+            until(&p, "followed the second reason", |t| {
+                *t == Tier2::Waiting(Wait::NoSource(Some("on battery".into())))
+            })
+            .await;
+            owner
+                .send(Arc::new(Snapshot {
+                    version: 3,
+                    machine: None,
+                    state: EngineState::Off {
+                        why: OffWhy::NotInstalled,
+                    },
+                    extra: Vec::new(),
+                    bulk_hold: None,
+                }))
+                .unwrap();
+            until(&p, "followed the engine off", |t| {
+                *t == Tier2::Waiting(Wait::NoSource(Some("the engine is not installed".into())))
+            })
+            .await;
+            // a chain without the engine says no engine, whatever the view says
+            p.set_sources(Vec::new(), false);
+            until(&p, "dropped the engine's reason", |t| {
+                *t == Tier2::Waiting(Wait::NoSource(None))
+            })
+            .await;
         })
     })
     .unwrap()
@@ -693,9 +829,15 @@ fn a_waiting_engine_is_the_pause_reason() {
 /// the reason of its probe.
 #[test]
 fn the_no_vectors_notice_names_the_engine_wait() {
+    use ratatoskr::search::engine_owner::{Reason, WaitWhy};
+    use ratatoskr::search::engine_pick::WaitCause;
     use ratatoskr::search::methods::no_vectors_reason;
     let why = "on battery: bulk indexing waits for AC";
-    let said = no_vectors_reason(Some(why), || "built-in model not downloaded".into());
+    let engine = Reason::Wait(WaitWhy {
+        cause: WaitCause::OnBattery,
+        text: why.into(),
+    });
+    let said = no_vectors_reason(Some(&engine), || "built-in model not downloaded".into());
     assert_eq!(said, format!("the engine waits: {why}"));
     assert!(!said.contains("built-in"), "{said}");
     let none = no_vectors_reason(None, || "built-in model not downloaded".into());
@@ -897,6 +1039,92 @@ fn the_disk_floor_pauses_even_index_now() {
             machine(b, sys.path(), 0.5, 4, 3 * GB, 10 * GB);
             p.resume().await.unwrap();
             until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert!(!local.texts().is_empty());
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern C. The host's event ends a hold with no wake from the user and no clock: tier 2 waits on the battery, the
+/// charger is plugged (the stand-in supply moves, the host's event comes), and tier 2 goes on. The hub's clock never
+/// moves in the test, so no timer ended the hold.
+#[test]
+fn a_power_event_ends_the_battery_hold_with_no_clock() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            power(b, sys.path(), false);
+            let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "held by the battery", |t| {
+                *t == Tier2::Waiting(Wait::Battery)
+            })
+            .await;
+            assert!(
+                local.texts().is_empty(),
+                "on battery, the local source embedded"
+            );
+            power(b, sys.path(), true);
+            p.host_changed();
+            until_soon(&p, "done after the power event", |t| *t == Tier2::Idle).await;
+            assert!(!local.texts().is_empty());
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern C. Space that the state frees itself is an event: below the floor tier 2 waits, the state frees space (the
+/// project is told), and tier 2 goes on with no wake from the user and no clock.
+#[test]
+fn freed_space_ends_the_disk_floor_hold_with_no_clock() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 0.5, 4, GB, 10 * GB);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "held by the disk floor", |t| {
+                *t == Tier2::Waiting(Wait::DiskFloor)
+            })
+            .await;
+            machine(b, sys.path(), 0.5, 4, 3 * GB, 10 * GB);
+            p.space_freed();
+            until_soon(&p, "done after the space was freed", |t| *t == Tier2::Idle).await;
             assert!(!local.texts().is_empty());
         })
     })
@@ -1279,7 +1507,7 @@ proptest::proptest! {
                     T2Ev::Down => e.set_up(false),
                     T2Ev::Up => {
                         e.set_up(true);
-                        p.set_sources(sources.clone(), None);
+                        p.set_sources(sources.clone(), false);
                     }
                     T2Ev::Pause => {
                         p.pause().await.unwrap();
@@ -1306,7 +1534,7 @@ proptest::proptest! {
                         if sources.len() == 1 {
                             sources.push(second.clone());
                         }
-                        p.set_sources(sources.clone(), None);
+                        p.set_sources(sources.clone(), false);
                     }
                 }
                 // every state has its reason: a failure its fault's words, a root's pause its why
@@ -1320,7 +1548,7 @@ proptest::proptest! {
             // the source answers again and nothing is held: tier 2 settles
             e.set_up(true);
             hold.add_permits(1 << 20);
-            p.set_sources(sources.clone(), None);
+            p.set_sources(sources.clone(), false);
             until_settled(&p).await;
             // a restart is idempotent: opened twice over the same state, the same state and keys missing
             drop(p);
@@ -1362,9 +1590,10 @@ fn on_hub_runtime<F: std::future::Future>(f: F) -> F::Output {
 }
 
 /// Pattern C (the first real run, Wave 10). An index that waits because no source answers its probe goes on when one
-/// answers again, with no call to wake it: a remote source can come back unannounced, so tier 2 asks again at
-/// [`PROBE_POLL`] (an install's end wakes it at once instead: the projects are reopened). The hub clock moves only by
-/// `advance`: before `PROBE_POLL` the index still waits, after it the vectors are written.
+/// answers again, with no call to wake it: a remote source can come back unannounced and sends no event, so tier 2 asks
+/// that source again at its probe deadline ([`PROBE_BACKOFF`]; the events of an install or the engine wake it at once
+/// instead). The hub clock moves only by `advance`: before the deadline the index still waits, after it the vectors are
+/// written.
 #[test]
 fn no_embedder_waits_then_resumes_when_one_answers() {
     saman::entry(|b| {
@@ -1395,7 +1624,7 @@ fn no_embedder_waits_then_resumes_when_one_answers() {
                 missing(&p, &id).await > 0,
                 "it went on before the probe was due"
             );
-            clock::advance(PROBE_POLL).await;
+            clock::advance(PROBE_BACKOFF.first).await;
             until(&p, "idle", |t| *t == Tier2::Idle).await;
             assert_eq!(missing(&p, &id).await, 0);
             assert_eq!(p.state(), RootState::Idle);
@@ -1454,6 +1683,128 @@ fn a_pause_publishes_one_change_and_a_resume_another() {
                 "{resumed:?} after {paused:?}"
             );
             assert_eq!(resumed.instance_id, paused.instance_id);
+        })
+    })
+    .unwrap()
+}
+
+/// The longest a test of the real gauge waits for a state that must come; past it the row fails on its assertion.
+const SHORT: Duration = Duration::from_secs(10);
+
+/// Pattern C (B4: the real gauge). With no test limits on the store (the gauge of a hub), tier 2 of a quiet machine runs
+/// to its end: the store's gauge has heard the pass (its reading is the disk's, never asserted) and nothing is held by it.
+#[test]
+fn tier_2_runs_to_its_end_under_the_real_pressure_gauge() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
+            let sources: Vec<Arc<dyn Source>> = vec![local.clone()];
+            let p = open_judged(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                (sources, &host, &permits),
+                None,
+            )
+            .await;
+            p.start_tier2();
+            let mut rx = p.status();
+            let done = stund::real::timeout(SHORT, rx.wait_for(|s| s.tier2 == Tier2::Idle)).await;
+            assert!(
+                done.is_ok(),
+                "tier 2 stays {:?} on a quiet machine",
+                p.status().borrow().tier2
+            );
+            assert!(!local.texts().is_empty());
+            // the real gauge heard the pass's own events; what it reads is the disk's, so no speed is asserted
+            let r = p.store().pressure();
+            assert!(
+                r.seen_at.is_some(),
+                "the store's gauge heard nothing of the pass: {r:?}"
+            );
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern C (B4: a real WAL past the limit, a paused index that must resume). One real write leaves the project's WAL
+/// file larger than the hard limit; the store's thread checkpoints it, so no frame is pending, and fast commits follow.
+/// Tier 2, started after that, must go on and end; it stays held by the store when the gauge reads the file's size.
+#[test]
+fn tier_2_resumes_when_a_checkpoint_left_the_wal_file_past_the_hard_limit() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
+            // past `WAL_SOFT` (4 MiB), so a checkpoint runs, and under the one write's size
+            let limits = urdr::pressure::Limits {
+                wal_warn: 6 << 20,
+                wal_hard: 8 << 20,
+                ..urdr::pressure::Limits::DEFAULT
+            };
+            let sources: Vec<Arc<dyn Source>> = vec![local.clone()];
+            let p = open_judged(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                (sources, &host, &permits),
+                Some(limits),
+            )
+            .await;
+            let chunks: Vec<hrafn::ChunkIn> = (0..12)
+                .map(|i| {
+                    let text = format!("{i:02}{}", "x".repeat(1 << 20));
+                    hrafn::ChunkIn {
+                        start: 0,
+                        end: text.len() as u32,
+                        line_start: 1,
+                        line_end: 1,
+                        symbol: None,
+                        key: hrafn::chunk_key(&text),
+                        embed: false,
+                        embed_text: text,
+                        symbols: String::new(),
+                        doc: String::new(),
+                        body: String::new(),
+                    }
+                })
+                .collect();
+            p.store()
+                .replace_chunks("big.txt", "b", chunks, Vec::new())
+                .await
+                .unwrap();
+            for i in 0..24 {
+                p.store().meta_set("k", &i.to_string()).await.unwrap();
+            }
+            p.start_tier2();
+            let mut rx = p.status();
+            let done = stund::real::timeout(SHORT, rx.wait_for(|s| s.tier2 == Tier2::Idle)).await;
+            assert!(
+                done.is_ok(),
+                "tier 2 stays {:?}: the store reads {:?} with no frame pending",
+                p.status().borrow().tier2,
+                p.store().pressure().pressure
+            );
+            assert!(!local.texts().is_empty());
         })
     })
     .unwrap()

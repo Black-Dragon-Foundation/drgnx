@@ -8,7 +8,7 @@
 
 use super::method;
 use crate::registry::Method;
-use crate::types::{AbsPath, Bounded, Status, Text, null_as_empty};
+use crate::types::{AbsPath, Bounded, Capped, Cursor, Status, Text};
 use crate::wire::{Error, ErrorCode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -52,20 +52,30 @@ pub struct FindParams {
     pub labels: Option<Bounded<Vec<Label>, 16>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectName>,
-    /// The `cursor` of the answer before: the next page.
+    /// How many tasks at most: 1 to [`FIND_MAX_LIMIT`]; [`PAGE`] when not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<u64>,
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same filters must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
-/// A page of tasks: each `{id, title, status, priority, assignee, labels, project, ver, lease}`.
+/// The most tasks `limit` of `tasks/find` may ask for (a page also stops at the reply budget).
+pub const FIND_MAX_LIMIT: u32 = 200;
+
+/// A page of tasks: each `{id, title, status, priority, assignee, labels, project, ver, lease}`.  At most
+/// [`FIND_MAX_LIMIT`]: `tasks/find` pages at its `limit`, and `tasks/ready` at its (at most [`PAGE`]).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TaskList {
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub tasks: Vec<Value>,
-    /// More follow: pass it back.
+    #[serde(default)]
+    pub tasks: Capped<Value, 200>,
+    /// The `cursor` of the next page of `tasks/find`; missing at the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<u64>,
+    pub next: Option<Cursor>,
+    /// How many tasks follow this page of `tasks/find`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// A tracker operation.
@@ -161,11 +171,7 @@ pub struct WriteParams {
 pub type WriteAnswer = Value;
 
 fn invalid(path: &str, message: String) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message,
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
 
 fn check_ready(p: &ReadyParams) -> Result<(), Error> {
@@ -247,22 +253,26 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "tasks/approve", TasksApprove(ApproveParams) -> ApproveAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user approves a task's spec or plan: the gate is recorded and the task moves on from each stage that only gates decide (brainstorm, spec, plan); the answer is the stage it rests in",
         ),
         method!(
             "tasks/ready", TasksReady(ReadyParams) -> TaskList,
+            size: Small,
             classes: [User], writes: false,
             doc: "the ready tracker tasks (open, nothing open blocks them, no live lease), by priority then age",
             check: check_ready,
         ),
         method!(
             "tasks/find", TasksFind(FindParams) -> TaskList,
+            size: Paged { default: PAGE, max: FIND_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "tasks by words (full text), status, assignee, labels and project, 50 a page",
+            doc: "tasks by words (full text), status, assignee, labels and project, 50 a page (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "tasks/write", TasksWrite(WriteParams) -> WriteAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "one tracker operation as the user (create, update, claim, heartbeat, release, handoff, reassign, split, complete, link, unlink, label, tools, note): done, a conflict with what changed, a lost lease, or a close proposal",
             check: check_write,

@@ -40,6 +40,7 @@ pub struct BindingRow {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Bindings {
     pub bindings: Vec<BindingRow>,
 }
@@ -48,16 +49,19 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "outside/bind", OutsideBind(BindParams) -> BindingRow,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user binds outside agents of kind in root's project to role (a rebind replaces the role)",
         ),
         method!(
             "outside/unbind", OutsideUnbind(UnbindParams) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user revokes a binding: its agents' next call has no role (false: no such binding)",
         ),
         method!(
             "outside/bindings", OutsideBindings(Empty) -> Bindings,
+            size: Small,
             classes: [User], writes: false,
             doc: "the live bindings",
         ),

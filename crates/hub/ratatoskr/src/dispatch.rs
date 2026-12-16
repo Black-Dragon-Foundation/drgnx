@@ -167,11 +167,7 @@ fn refuse_with(
     ErrorAnswerOrDrop::Refused(Refusal {
         id,
         method,
-        error: Error {
-            code,
-            message,
-            path,
-        },
+        error: Error::new(code, message).with_path_opt(path),
     })
 }
 
@@ -349,11 +345,7 @@ pub(crate) mod tests {
     #[test]
     fn refusals_keep_the_last_twenty_newest_first() {
         let mut r = Refusals::default();
-        let e = |code| Error {
-            code,
-            message: "m".into(),
-            path: None,
-        };
+        let e = |code| Error::new(code, "m");
         for i in 0..25 {
             r.note(
                 format!("t{i}"),

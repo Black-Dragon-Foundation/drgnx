@@ -146,6 +146,17 @@ struct Fixture {
 }
 
 async fn project(b: &saman::Blocking, embedders: Vec<Arc<dyn DocEmbedder>>) -> Fixture {
+    // its tier 2 runs freely: the speed of the machine's disk must not hold it (`StoreSlow`)
+    let never = Some(urdr::pressure::Limits::never_moved());
+    project_judged(b, embedders, never).await
+}
+
+/// [`project`] with the store's pressure judged by LIMITS (none: the real gauge, as a hub has it).
+async fn project_judged(
+    b: &saman::Blocking,
+    embedders: Vec<Arc<dyn DocEmbedder>>,
+    limits: Option<urdr::pressure::Limits>,
+) -> Fixture {
     let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let root = home.path().join("src/proj");
     repo(b, &root);
@@ -163,7 +174,7 @@ async fn project(b: &saman::Blocking, embedders: Vec<Arc<dyn DocEmbedder>>) -> F
             power_root: PathBuf::from("/nonexistent"),
             base: None,
             test_permits: None,
-            test_pressure: Some(urdr::pressure::Limits::never_moved()),
+            test_pressure: limits,
         })
         .await
         .unwrap(),
@@ -302,6 +313,40 @@ fn swapped_server_model_is_a_new_fingerprint_and_old_vectors_stay() {
             let id_b = e.identity().unwrap();
             assert_ne!(id_b.fp, id_a.fp);
             assert_eq!(id_b.record.model_id, "model-b");
+        })
+    })
+    .unwrap()
+}
+
+/// B4: the real gauge. A server's vectors reach the cache while the store's pressure is the real gauge's (no test
+/// limits), and the store's gauge has heard the pass when they are all there (its reading is the disk's, never asserted).
+#[test]
+fn a_servers_vectors_reach_the_cache_under_the_real_pressure_gauge() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let dir = TempDir::new().unwrap();
+            let server = Server::start(b, dir.path());
+            server.set_model(b, "model-a");
+            let g = gate(
+                b,
+                dir.path(),
+                json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
+            )
+            .await;
+            let e = Arc::new(g.embedders(&tei_chain()).unwrap().remove(0));
+            let f = project_judged(b, vec![e.clone() as Arc<dyn DocEmbedder>], None).await;
+            f.project.start_tier2();
+            let keys = f.live_keys().await;
+            f.wait_for_rows(b, "the rows of model a", |r| {
+                r.iter().map(|(_, n)| n).sum::<i64>() == keys
+            })
+            .await;
+            // the real gauge heard the pass's own events; what it reads is the disk's, so no speed is asserted
+            let r = f.project.store().pressure();
+            assert!(
+                r.seen_at.is_some(),
+                "the store's gauge heard nothing of the pass: {r:?}"
+            );
         })
     })
     .unwrap()

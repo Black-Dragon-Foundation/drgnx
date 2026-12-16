@@ -1214,11 +1214,7 @@ impl Views {
 }
 
 fn invalid(path: &str, message: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.into(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
 
 /// `explorer/subscribe`: stop VIEW's listing and list its roots and open folders on a thread of its own, which then

@@ -79,6 +79,7 @@ pub struct DebugFileError {
 /// `debug/configs`' answer: the list in the picker's order, the configuration last started in ROOT, and launch.json's
 /// syntax error.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugConfigList {
     pub configs: Vec<DebugConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,6 +134,7 @@ pub struct DebugAnswer {
 /// (`[{input: {id, kind, description, default, options, password}} | "pickProcess"]`). A compound's start answers
 /// every member's session in SESSIONS, in the compound's order (SESSION is the first).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugStarted {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -208,6 +210,7 @@ pub struct BreakpointLocation {
 /// `debug/breakpoint-locations`' answer: the LOCATIONS in the adapter's order; none when it cannot say
 /// (`supportsBreakpointLocationsRequest`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugBreakpointLocationsList {
     pub locations: Vec<BreakpointLocation>,
 }
@@ -247,6 +250,7 @@ pub struct DisassembledInstruction {
 
 /// `debug/disassemble`'s answer: the INSTRUCTIONS in address order.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugDisassembly {
     pub instructions: Vec<DisassembledInstruction>,
 }
@@ -268,6 +272,7 @@ pub struct HotReloadSkip {
 /// `debug/hot-reload`'s answer: the functions PATCHED (qualified names), those SKIPPED, and whether the selected
 /// frame RESTARTED with the new code (else running frames keep the old code until their next call).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugHotReloaded {
     pub patched: Vec<String>,
     pub skipped: Vec<HotReloadSkip>,
@@ -303,6 +308,7 @@ pub struct CompletionTarget {
 /// `debug/completions`' answer: the TARGETS in the adapter's order; none when it has no completions
 /// (`supportsCompletionsRequest`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugCompletionList {
     pub targets: Vec<CompletionTarget>,
 }
@@ -619,6 +625,7 @@ pub struct DebugChild {
 /// BREAKPOINTS (`{id, line, enabled, condition?, hit?, log?, verified, message?, bound_line?, unsupported}`), with the
 /// project's ROOT; the answer also has the function breakpoints and the id ADDED.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugBreakpointsView {
     pub root: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -884,90 +891,105 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "debug/breakpoints", DebugBreakpoints(DebugBreakpoints) -> DebugBreakpointsView,
+            size: Small,
             classes: [User], writes: false,
             doc: "a project's breakpoints: a change by id (add, remove, edit, move, function breakpoints) that reaches its sessions at once, and the file's breakpoints with what the adapters made of them",
             check: check_breakpoints,
         ),
         method!(
             "debug/configs", DebugConfigs(DebugConfigs) -> DebugConfigList,
+            size: Small,
             classes: [User], writes: false,
             doc: "the launch configurations the Start picker shows for a project: launch.json's (a syntax error with its line and column), the user's own, and the adapters' defaults for the file's language once the project is trusted",
             check: check_configs,
         ),
         method!(
             "debug/start", DebugStart(DebugStart) -> DebugStarted,
+            size: Small,
             classes: [User], writes: false,
             doc: "start a configuration: the session's id, or what must come first (trust, or the inputs and process picker the editor asks for in the palette)",
             check: check_start,
         ),
         method!(
             "debug/control", DebugControl(DebugControl) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "continue, pause, step, restart, stop or disconnect a session (stop and disconnect stop its children first and answer once all have ended)",
             check: check_control,
         ),
         method!(
             "debug/run-to-cursor", DebugRunToCursor(DebugRunToCursor) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "Run to Cursor: a session stops once at a line (a breakpoint for it alone, gone at its next stop), continuing if it is stopped",
             check: check_run_to,
         ),
         method!(
             "debug/select", DebugSelect(DebugSelect) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "show a frame of a session's stop: its scopes and variables are fetched in the same stop, and debug-frame names its line",
             check: check_select,
         ),
         method!(
             "debug/trust", DebugTrust(DebugTrust) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "a project's trust changed: a project never told trusted runs no configuration, and revoking trust stops its sessions",
             check: check_trust,
         ),
         method!(
             "debug/hot-reload", DebugHotReload(DebugHotReload) -> DebugHotReloaded,
+            size: Small,
             classes: [User], writes: false,
             doc: "the stopped Python program takes a saved file's changed function bodies (frames running keep their old code unless the adapter restarts the frame)",
             check: check_hot_reload,
         ),
         method!(
             "debug/disassemble", DebugDisassemble(DebugDisassemble) -> DebugDisassembly,
+            size: Small,
             classes: [User], writes: false,
             doc: "the debugged program's instructions around a memory reference (a frame's instruction pointer), at most 500, for the disassembly view",
             check: check_disassemble,
         ),
         method!(
             "debug/completions", DebugCompletions(DebugCompletions) -> DebugCompletionList,
+            size: Small,
             classes: [User], writes: false,
             doc: "the Debug Console's completions for its text at point, from the adapter; none when it has none",
             check: check_completions,
         ),
         method!(
             "debug/read-memory", DebugReadMemory(DebugReadMemory) -> DebugMemory,
+            size: Small,
             classes: [User], writes: false,
             doc: "bytes of the debugged program's memory at a variable's memory reference (at most 64 KiB), for the memory view",
             check: check_read_memory,
         ),
         method!(
             "debug/write-memory", DebugWriteMemory(DebugWriteMemory) -> DebugMemoryWritten,
+            size: Small,
             classes: [User], writes: false,
             doc: "write bytes into the debugged program's memory at a variable's memory reference, from the memory view",
             check: check_write_memory,
         ),
         method!(
             "debug/breakpoint-locations", DebugBreakpointLocations(DebugBreakpointLocations) -> DebugBreakpointLocationsList,
+            size: Small,
             classes: [User], writes: false,
             doc: "where on a line the session's adapter can stop (inline breakpoints), in characters; none when it cannot say",
             check: check_breakpoint_locations,
         ),
         method!(
             "debug/source", DebugSource(DebugSource) -> DebugSourceText,
+            size: Small,
             classes: [User], writes: false,
             doc: "the text of a frame's source that has no file (its sourceReference), from the adapter, for a read-only buffer",
             check: check_source,
         ),
         method!(
             "debug/install", DebugInstall(DebugInstall) -> String,
+            size: Small,
             classes: [User], writes: false,
             doc: "install an adapter from its pinned download (checked against its sha256) or into the tools venv with its hash required; a system package's command is named, never run: what was installed",
             check: check_install,

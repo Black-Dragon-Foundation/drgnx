@@ -51,9 +51,10 @@ One API runs a command in every backend (`gleipnir::backend`, re-exported at the
    `gleipnir::inner::read_status_for(status, stderr_tail, deadline, true)`, which also refuses a status that does not
    report the browser host. On a refusal or a timeout it kills the process group.
 
-With the `test-hooks` feature, `prepare` takes a fourth argument, `TestHooks { landlock_omit, abi_cap }`, which goes
+`prepare` has one signature under every feature set (a feature only adds, never changes a function). With the
+`test-hooks` feature, `prepare_with_hooks` also takes `TestHooks { landlock_omit, abi_cap, browser_argv }`, which goes
 into the inner spec (Task 15's rows `landlock-layer-2` and `landlock-below-required-refused`). A release build has
-neither the type nor the parameter.
+neither the type nor the function.
 
 **What the reduced tier refuses besides.** Without a mount namespace nothing can be laid over a file, and Landlock
 only ever adds rights, so a `hide` entry inside a root the reduced tier grants (a read, write or session root, a

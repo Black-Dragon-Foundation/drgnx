@@ -1,7 +1,7 @@
 //! `ratatoskr agents hook EVENT|stats` and `ratatoskr agents setup` (docs/guide/agents.md): the agent kit from a
 //! terminal and from an agent CLI's hook.
 //!
-//! - `hook EVENT` (`pre-bash`, `post-bash`, `pre-edit`, `post-edit`, `pre-monitor`, `stop`, `session-end`) reads the
+//! - `hook EVENT` (`pre-bash`, `post-bash`, `pre-edit`, `post-edit`, `pre-monitor`, `pre-grep`, `stop`, `session-end`) reads the
 //!   agent's hook JSON on stdin and prints the refusal (or the stop's question), or nothing. It asks the running hub
 //!   over its socket (the roots it serves, the settings, the mirrors; claims, releases and edit reports) and never
 //!   starts one; any error allows the call (fail open) and is logged.
@@ -24,7 +24,7 @@ use crate::agents_kit::log::{self, Entry};
 use crate::agents_kit::setup::{self, Kind, Scope, Setup};
 use crate::client::{Client, Wait};
 
-pub const USAGE: &str = "usage: ratatoskr agents hook pre-bash|post-bash|pre-edit|post-edit|pre-monitor|stop|session-end|session-start|prompt|pre-compact [--kind claude|opencode] [--project DIR] [--record DIR]\n\
+pub const USAGE: &str = "usage: ratatoskr agents hook pre-bash|post-bash|pre-edit|post-edit|pre-monitor|pre-grep|stop|session-end|session-start|prompt|pre-compact [--kind claude|opencode] [--project DIR] [--record DIR]\n\
     \x20      ratatoskr agents hook record-only --kind kimi|codex --record DIR\n\
     \x20      ratatoskr agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]\n\
     \x20      ratatoskr agents hook stats [--since DAY|Nh|Nd] [--json]\n\
@@ -46,6 +46,8 @@ pub enum HookEvent {
     PreEdit,
     PostEdit,
     PreMonitor,
+    /// Before the agent's own Grep or Glob tool.
+    PreGrep,
     Stop,
     SessionEnd,
     /// The session starts (or resumes, or restarts after a compaction): the memory brief goes into its context.
@@ -60,12 +62,13 @@ pub enum HookEvent {
 }
 
 impl HookEvent {
-    pub const ALL: [HookEvent; 10] = [
+    pub const ALL: [HookEvent; 11] = [
         HookEvent::PreBash,
         HookEvent::PostBash,
         HookEvent::PreEdit,
         HookEvent::PostEdit,
         HookEvent::PreMonitor,
+        HookEvent::PreGrep,
         HookEvent::Stop,
         HookEvent::SessionEnd,
         HookEvent::SessionStart,
@@ -80,6 +83,7 @@ impl HookEvent {
             HookEvent::PreEdit => "pre-edit",
             HookEvent::PostEdit => "post-edit",
             HookEvent::PreMonitor => "pre-monitor",
+            HookEvent::PreGrep => "pre-grep",
             HookEvent::Stop => "stop",
             HookEvent::SessionEnd => "session-end",
             HookEvent::SessionStart => "session-start",
@@ -366,10 +370,15 @@ fn hook_call(
     if event == HookEvent::RecordOnly {
         return 0;
     }
-    let cmd = input["tool_input"]["command"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
+    // a native Grep call has no command: its pattern is what the log shows
+    let cmd = input["tool_input"][if event == HookEvent::PreGrep {
+        "pattern"
+    } else {
+        "command"
+    }]
+    .as_str()
+    .unwrap_or_default()
+    .to_owned();
     let cwd = input["cwd"].as_str().unwrap_or_default().to_owned();
     let mut entry = Entry {
         ts_ms: now_ms(),
@@ -558,8 +567,16 @@ fn handle_with(
     let agent = events::agent_id(kind, input);
     match event {
         HookEvent::PreBash => {
-            let cx = context(b, c, env, kind, project)?;
-            let (v, out) = hook::decide(input, &cx);
+            let mut cx = context(b, c, env, kind, project)?;
+            let (mut v, mut out) = hook::decide(input, &cx);
+            // a refusal stands only for files Hrafn holds: ask about the files the command searches
+            if out.is_some() {
+                let files = hook::command_files(cmd, cwd, &cx);
+                cx.unheld = unheld_of(b, c, &cx, &files);
+                if !cx.unheld.is_empty() {
+                    (v, out) = hook::decide(input, &cx);
+                }
+            }
             let mut done = Done::of(v, out);
             // the command will run: the mirrors it names are claimed before it does
             if done.out.is_none()
@@ -648,6 +665,7 @@ fn handle_with(
                             fired: vec!["route-memory".into()],
                             out: Some(events::routed_output(
                                 v["saved"].as_str().unwrap_or("saved as a record"),
+                                kind.as_deref().unwrap_or("memory"),
                             )),
                         },
                         Err(e) => Done {
@@ -744,6 +762,18 @@ fn handle_with(
         HookEvent::PreMonitor => {
             let cx = policy(c, home_of(env), project)?;
             let (v, out) = hook::decide_monitor(input, &cx);
+            Ok(Done::of(v, out))
+        }
+        HookEvent::PreGrep => {
+            let mut cx = context(b, c, env, kind, project)?;
+            let (mut v, mut out) = hook::decide_grep(input, &cx);
+            if out.is_some() {
+                let files = hook::grep_files(input, &cx);
+                cx.unheld = unheld_of(b, c, &cx, &files);
+                if !cx.unheld.is_empty() {
+                    (v, out) = hook::decide_grep(input, &cx);
+                }
+            }
             Ok(Done::of(v, out))
         }
         HookEvent::Stop => {
@@ -884,12 +914,43 @@ fn context(
         home: shell.home,
         served,
         exempt: Exempt::new(&globs)?,
+        unheld: Vec::new(),
         kind: kind.to_owned(),
         search_relaxed: relaxed == "relaxed",
         local_builds_denied: builds == "deny",
         check_command: shell.check_command,
         remote: shell.remote,
     })
+}
+
+/// The files of FILES that Hrafn does not hold, by its own answer (`search/why`: the verdict `ignored`). A folder is
+/// held (the index serves the tree), and a hub that does not answer, or answers with something else, holds the file too:
+/// the refusal then stands, as it did before the question.
+fn unheld_of(
+    b: &saman::Blocking,
+    c: &mut dyn Calls,
+    cx: &Context,
+    files: &[String],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for f in files {
+        let Some(root) = cx.root_of(f).map(|s| s.root.clone()) else {
+            continue;
+        };
+        let Ok(rel) = Path::new(f).strip_prefix(&root) else {
+            continue;
+        };
+        if eitri::fs::is_dir(b, f) {
+            continue;
+        }
+        let params = json!({"root": root, "path": rel});
+        if let Ok(v) = c.call("search/why", params, HOOK_SLICE)
+            && v["verdict"] == "ignored"
+        {
+            out.push(f.clone());
+        }
+    }
+    out
 }
 
 /// The roots the hub serves (`search/list`).

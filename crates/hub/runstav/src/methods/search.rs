@@ -6,7 +6,7 @@
 
 use super::{Empty, method};
 use crate::registry::Method;
-use crate::types::{AbsPath, Id, Prompt};
+use crate::types::{AbsPath, Cursor, Id, Prompt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +61,7 @@ pub struct QueryParams {
     pub scope: Option<Scope>,
     /// How many ranked hits, 1 to 100; default 10. The exact group is complete up to 10 000 hits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 100))]
     pub k: Option<u32>,
     /// True: answer from the base (the main checkout's rows) even when `root` is a linked worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,6 +125,7 @@ pub struct ExactHit {
 /// Which view answered: the base, or a linked worktree's rows over it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct QueryView {
     /// The worktree's key (history's worktree id); absent in the base view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,6 +150,7 @@ pub struct QueryView {
 /// One thing that lags in an answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct QueryViewLag {
     /// Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget` or
     /// `no-grammar` (the packs whose grammar is not built are the `files`).
@@ -221,6 +224,7 @@ impl QueryViewLag {
 /// One hit.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Hit {
     pub path: String,
     pub line_start: u32,
@@ -260,6 +264,7 @@ pub struct QueryNotice {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct QueryAnswer {
     pub hits: Vec<Hit>,
     pub lag: Lag,
@@ -328,6 +333,7 @@ pub struct WorkerStatus {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct StatusAnswer {
     /// The root's index id: the hub's own name for it, as `search/list` gives it. Its bus stores are `hrafn/<id>` and
     /// `hrafn-state/<id>`.
@@ -363,6 +369,7 @@ pub struct StatusAnswer {
 /// One fingerprint's chain of sources, in the order they are asked.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ChainStatus {
     /// The fingerprint (64 hex characters).
     pub model: String,
@@ -505,6 +512,7 @@ pub struct RootInfo {
 /// `search/list`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ListAnswer {
     pub roots: Vec<RootInfo>,
 }
@@ -522,6 +530,7 @@ pub struct ManageParams {
 /// The roots a pause, resume or stop reached, as they are after it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ManageAnswer {
     pub roots: Vec<RootInfo>,
 }
@@ -546,6 +555,7 @@ pub struct ExtraGpusParams {
 /// The GPUs the answer was for (none: there was nothing to answer, and nothing changed).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ExtraGpusAnswer {
     pub gpus: Vec<String>,
     pub changed: bool,
@@ -671,6 +681,7 @@ pub struct ServerInfo {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct EmbeddersAnswer {
     pub builtin: BuiltinInfo,
     pub servers: Vec<ServerInfo>,
@@ -726,6 +737,7 @@ pub struct ModelImportParams {
 /// The model installed by an import.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ModelImportAnswer {
     pub model: String,
     /// What was verified: the model's revision, or the GGUF's sum.
@@ -1420,6 +1432,7 @@ pub struct FilesParams {
     pub query: String,
     /// How many paths, 1 to 200; default 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 200))]
     pub n: Option<u32>,
     /// Default: the setting `search.ignore-rules`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1496,6 +1509,7 @@ pub struct SymbolsParams {
     pub scope: Option<Scope>,
     /// 1 to 100; default 20.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 100))]
     pub k: Option<u32>,
     /// True: the base's rows even when ROOT is a linked worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1532,6 +1546,7 @@ pub struct Fresh {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SymbolsAnswer {
     /// The match that answered (never `auto`).
     pub matched: NameMatch,
@@ -1546,6 +1561,7 @@ pub struct SymbolsAnswer {
 /// The definitions of one of `search/symbols`' NAMES.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SymbolsOfName {
     pub name: String,
     pub matched: NameMatch,
@@ -1582,6 +1598,7 @@ pub struct OutlineEntry {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct OutlineAnswer {
     pub path: String,
     /// The language the index parsed it as (`rust`, `elisp`, `text`, …).
@@ -1670,6 +1687,7 @@ pub struct MapParams {
 /// One file of a map: its rank and the definitions shown.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct MapFile {
     pub path: String,
     pub rank: f64,
@@ -1678,6 +1696,7 @@ pub struct MapFile {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct MapAnswer {
     /// The map as the agent reads it; its last line gives the counts and the estimate.
     pub text: String,
@@ -1703,15 +1722,15 @@ pub struct UsagesParams {
     /// Default `all`; tests are ranked after code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
-    /// The page size, 1 to 100; default 20.
+    /// The page size, 1 to [`USAGES_MAX_LIMIT`]; [`USAGES_DEFAULT_LIMIT`] when not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub k: Option<u32>,
+    pub limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<bool>,
-    /// The `next` of the page before: the page after it, read at the same epoch. A cursor of an older epoch is
-    /// refused (`invalid-params`, `cursor`): ask again from the first page.
+    /// The `next` of the page before: the page after it, read at the same epoch, with the same other params. A cursor
+    /// of an older epoch is refused (`invalid-params`, `cursor`): ask again from the first page. One NAME only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
+    pub cursor: Option<Cursor>,
     /// Only the usages in files that match one of these globs (as `search/query`'s `include`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include: Option<Vec<String>>,
@@ -1728,6 +1747,7 @@ pub struct Usage {
     /// The first line it is used on.
     pub line: u32,
     /// The first lines it is used on, at most 8.
+    #[schemars(length(max = 8))]
     pub lines: Vec<u32>,
     /// How often the file uses it.
     pub n: u32,
@@ -1739,22 +1759,34 @@ pub struct Usage {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct UsagesAnswer {
-    /// Where the name is defined (exact). With NAMES: every group's, in the order of the names.
+    /// Where the name is defined (exact). With NAMES: none (each group has its own, in `by_name`).
+    #[schemars(length(max = 256))]
     pub defined: Vec<SymbolHit>,
+    /// The page of usages. With NAMES: none (each group has its own, in `by_name`).
+    #[schemars(length(max = 100))]
     pub usages: Vec<Usage>,
-    /// With NAMES: one group per name, in their order.
+    /// With NAMES: one group per name, in their order (at most 50).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 50))]
     pub by_name: Option<Vec<UsagesOfName>>,
     pub fresh: Fresh,
     /// The cursor of the next page (one NAME only); none: this was the last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<String>,
+    pub next: Option<Cursor>,
 }
+
+/// How many usages `search/usages` answers in a page when `limit` is not given.
+pub const USAGES_DEFAULT_LIMIT: u32 = 20;
+
+/// The most usages that `limit` of `search/usages` may ask for.
+pub const USAGES_MAX_LIMIT: u32 = 100;
 
 /// Where one of `search/usages`' NAMES is defined and used.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct UsagesOfName {
     pub name: String,
     pub defined: Vec<SymbolHit>,
@@ -1791,6 +1823,7 @@ pub struct CommitsParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exact: Option<bool>,
     /// The most commits (default 10, at most 100).
+    #[schemars(range(max = 100))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub k: Option<u32>,
 }
@@ -1808,6 +1841,7 @@ pub struct CommitHunk {
 /// One commit of a `search/commits` answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct CommitHitWire {
     pub sha: String,
     pub subject: String,
@@ -1849,6 +1883,7 @@ pub struct HistoryState {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct CommitsAnswer {
     pub commits: Vec<CommitHitWire>,
     pub history: HistoryState,
@@ -1879,6 +1914,7 @@ pub struct CommitFile {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct CommitAnswer {
     pub sha: String,
     pub subject: String,
@@ -1902,6 +1938,7 @@ pub struct FilesStarted {
 /// `search/files`' answer: the paths, relative to the root, best first.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct FilesAnswer {
     pub files: Vec<String>,
 }
@@ -1956,6 +1993,7 @@ pub struct ExplorerStarted {
 /// What the Search view's Find means: the mode and what was typed, with the mode's toggles.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub enum FindQuery {
     /// Text or a regular expression (`hrafn::exact`).
     Text {
@@ -2023,6 +2061,7 @@ pub enum ScopeKind {
 /// in changed lines count (Changed, Staged, Branch), and the files of File and Open (the editor's state, never saved).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SearchScope {
     pub kind: ScopeKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2036,6 +2075,7 @@ pub struct SearchScope {
 /// A search as the user made it: what recent and saved searches keep, and what a click runs again.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SearchSpec {
     pub query: FindQuery,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2067,6 +2107,7 @@ pub struct SavedSearch {
 /// `search/recent`'s answer: ROOT's recent searches, newest first (at most 50).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RecentAnswer {
     pub recent: Vec<SearchSpec>,
 }
@@ -2075,6 +2116,7 @@ pub struct RecentAnswer {
 /// `.drgnx/searches.eld` that was refused, and why.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SavedList {
     pub saved: Vec<SavedSearch>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2112,6 +2154,7 @@ pub struct SavedShared {
 /// most recently committed to.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ScopeBases {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<String>,
@@ -2227,186 +2270,223 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "search/read", SearchRead(ReadParams) -> ReadAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "lines of a file of a project's view, a symbol or a handle, as text with line numbers and the range's handle; for an agent session (its seen ledger), a range it was sent and that did not change answers one line, and a changed one its diff",
         ),
         method!(
             "search/query", SearchQuery(QueryParams) -> QueryAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "hybrid keyword, symbol, path and vector results for a question about a project's code; every answer says which model took part and what lags",
         ),
         method!(
             "search/status", SearchStatus(RootParams) -> StatusAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "a project's index: files and chunks per class, coverage errors, the lag, the models that have vectors, tier 2's state and the embed worker's device",
         ),
         method!(
             "search/index", SearchIndex(IndexParams) -> Started,
+            size: Small,
             classes: [User], writes: true,
             doc: "start or rebuild a project's index; now overrides the battery and load gates",
         ),
         method!(
             "search/embed-retry", SearchEmbedRetry(Empty) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "Retry now: every embedder of the chain that backs off is asked again at the hub's next tick",
         ),
         method!(
             "search/embedders", SearchEmbedders(Empty) -> EmbeddersAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "the built-in model's state and device, the servers that can embed and which answer, and the model a query prefers",
         ),
         method!(
             "search/model-download", SearchModelDownload(DownloadParams) -> Started,
+            size: Small,
             classes: [User], writes: true,
             doc: "download the built-in model after the user agreed to its size; nothing downloads without this consent",
         ),
         method!(
             "search/model-import", SearchModelImport(ModelImportParams) -> ModelImportAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "install a model from a folder on this machine (an air-gapped install): every file checked by its sum, then linked or copied; refused while an install of the model runs",
         ),
         method!(
             "search/symbol-at", SearchSymbolAt(SymbolAtParams) -> SymbolAt,
+            size: Small,
             classes: [User], writes: false,
             doc: "the name of the innermost symbol a file (read from disk) defines around a line, from Hrafn's outline; none outside every symbol",
         ),
         method!(
             "search/symbols", SearchSymbols(SymbolsParams) -> SymbolsAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "where names are defined in a project's view (exact, prefix, contains or a regular expression), from the index alone: lines, signature, first doc line, the definition around it; code before tests",
         ),
         method!(
             "search/outline", SearchOutline(OutlineParams) -> OutlineAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "one indexed file's definitions in file order with their lines, signatures and nesting, from the index alone; an error for a file the view does not index",
         ),
         method!(
             "search/why", SearchWhy(WhyParams) -> WhyAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "why a file is or is not indexed: the verdict (index, no-embed, ignored) with the layer (built-in, repo, user), the list and the rule line that decided it",
         ),
         method!(
             "search/map", SearchMap(MapParams) -> MapAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "a map of a project's view for a first look: the most-referenced definitions (signatures and lines) ranked by PageRank over the files' references, optionally centred on focus files and names, cut to a token budget (an estimate)",
         ),
         method!(
             "search/usages", SearchUsages(UsagesParams) -> UsagesAnswer,
+            size: Paged { default: USAGES_DEFAULT_LIMIT, max: USAGES_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "where a name is used in a project's view, by name only (no type resolution): the files and first lines, under the definition that uses it, ranked by the using file; its definitions first",
+            doc: "where a name is used in a project's view, by name only (no type resolution): the files and first lines, under the definition that uses it, ranked by the using file; its definitions first; a page at a time (limit, cursor; next in the answer, for one name)",
         ),
         method!(
             "search/commits", SearchCommits(CommitsParams) -> CommitsAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "a project's history searched: commits ranked over their messages and hunks (keyword, vector, path), or narrowed to a file through its renames, a definition's life, an author or a time; each with its best hunk and, when the work graph has it, its task",
         ),
         method!(
             "search/commit", SearchCommit(CommitParams) -> CommitAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "one commit of a project's history: its message, author, files (with how history keeps each) and hunks; a sha it does not have is an error on sha",
         ),
         method!(
             "search/recent", SearchRecent(RootParams) -> RecentAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "a project's recent searches, newest first (the last 50): each search that stood past the typing pause and was not empty, with its mode, toggles, replacement, scope and globs",
         ),
         method!(
             "search/saved/list", SearchSavedList(RootParams) -> SavedList,
+            size: Small,
             classes: [User], writes: false,
             doc: "a project's saved searches: the hub's, then the project's .drgnx/searches.eld (read as data only, nothing evaluated; a refused form is named in problems)",
         ),
         method!(
             "search/saved/put", SearchSavedPut(SavedPutParams) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "save a search under a name for a project (the hub's state, not the project's files); a search of that name is replaced",
         ),
         method!(
             "search/saved/delete", SearchSavedDelete(SavedNameParams) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "delete a project's saved search from the hub's state; false when there is none of that name",
         ),
         method!(
             "search/saved/share", SearchSavedShare(SavedNameParams) -> SavedShared,
+            size: Small,
             classes: [User], writes: true,
             doc: "write a saved search into the project's .drgnx/searches.eld (atomically: a temporary file, then a rename; the rest of the file kept as it was), on the user's click",
         ),
         method!(
             "search/files", SearchFiles(FilesParams) -> FilesAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "rank a folder's file names for a query and answer the best as paths (at most 200): git's list in a repository, a walk that follows no link elsewhere; the agents' files tool; a call that names a view is refused until the Living Document UI feeds views",
         ),
         method!(
             "search/scope-bases", SearchScopeBases(RootParams) -> ScopeBases,
+            size: Small,
             classes: [User], writes: false,
             doc: "the Branch scope's menu for a folder's repository: the current branch, its upstream, the default base, the recent branches, and whether HEAD is detached",
         ),
         method!(
             "search/typing", SearchTyping(Empty) -> Empty,
+            size: Small,
             classes: [User], writes: false,
             doc: "the editor's keystroke signal: the vectors wait between requests while typing holds",
         ),
         method!(
             "search/export", SearchExport(ExportParams) -> ExportAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "write a vector pack: the vectors (no paths, no text) of the keys a repo's tree references, from the cache; the file is source-equivalent and the answer says so",
         ),
         method!(
             "search/import", SearchImport(ImportParams) -> ImportAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "merge a vector pack into the cache: only the keys a repo store here references (or all with keep_all); a model no source here can use is refused unless keep_all",
         ),
         method!(
             "search/list", SearchList(Empty) -> ListAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "every root this machine keeps an index of: its state, why it waits, its files, chunks and bytes",
         ),
         method!(
             "search/pause", SearchPause(ManageParams) -> ManageAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "pause a root's index (or every root's with all): the batch in flight finishes, then tier 2 holds until resume; kept across restarts and changes; the user's, never an MCP tool's",
         ),
         method!(
             "search/extra-gpus", SearchExtraGpus(ExtraGpusParams) -> ExtraGpusAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "answer the one-time notice about GPUs beyond the chosen one: use turns search.gpus to all, dismiss leaves it; either is stored (search.gpus-noticed) so the notice is not shown again for that set; the user's, never an MCP tool's",
         ),
         method!(
             "search/resume", SearchResume(ManageParams) -> ManageAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "resume a paused or stopped index: it goes on with the keys still missing; the user's, never an MCP tool's",
         ),
         method!(
             "search/stop", SearchStop(ManageParams) -> ManageAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "stop a root's index now: what it finished stays; the next change or search/index goes on; the user's, never an MCP tool's",
         ),
         method!(
             "search/delete", SearchDelete(DeleteParams) -> DeleteAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "delete a root's index (confirm must be true): its store, its packs and the vectors no other root holds; recorded with its reason; the user's, never an MCP tool's",
         ),
         method!(
             "search/packs-reload", SearchPacksReload(Empty) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "read the installed grammars and fetched packs again and parse with them from now on; true when the parser set changed (the code indexes parse their files again); the user's, never an MCP tool's",
         ),
         method!(
             "search/forget-pin", SearchForgetPin(ForgetPinParams) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "forget a vectors provider's pinned certificate: the next answer pins the one it shows",
         ),
         method!(
             "embed/serve-start", EmbedServeStart(ServeStartParams) -> ServeAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "serve this machine's vector cache and embedders over the vector protocol v1 (TLS, or plain HTTP on loopback or a Tailscale address); the token is shown the first time only",
         ),
         method!(
             "embed/serve-stop", EmbedServeStop(Empty) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "stop serving vectors; false when none was served",
         ),
         method!(
             "embed/serve-token", EmbedServeToken(Empty) -> ServeToken,
+            size: Small,
             classes: [User], writes: true,
             doc: "a new token for the vector server, shown once; the old one is refused from the next request",
         ),

@@ -1,5 +1,6 @@
 //! Repository tasks, run as `cargo xtask <task>` (alias in `.cargo/config.toml`).
 
+mod crate_alone;
 mod fix;
 mod measure;
 #[cfg(test)]
@@ -14,6 +15,7 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     // a command line: no runtime owns this thread, so its tasks may block
     let result = saman::entry(|b| match args.next().as_deref() {
+        Some("crate-alone") => crate_alone::run(b, args.collect()),
         Some("fix") => fix::cli(b, args.collect()),
         Some("measure") => measure::run(b, args.collect()),
         Some("standards") => standards::run(b, args.collect()),
@@ -39,6 +41,7 @@ fn main() -> ExitCode {
 }
 
 const USAGE: &str = "usage:
+  cargo xtask crate-alone [-p PACKAGE]...
   cargo xtask fix RULE[,RULE] [-p PACKAGE]... [--root DIR] [--dry-run]
   cargo xtask measure <scenario> --out FILE [--base FILE] (--pid PID | --spawn CMD [ARGS])
   cargo xtask measure records_org_scale [--reps N] [--out FILE]

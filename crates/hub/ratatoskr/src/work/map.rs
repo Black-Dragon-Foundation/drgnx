@@ -473,10 +473,12 @@ fn outline_of(word: &str) -> Option<render::Outline> {
 /// is not a word [`outline_of`] knows.
 fn outline_param(word: Option<&str>) -> Result<Option<render::Outline>, Error> {
     word.map(|w| {
-        outline_of(w).ok_or_else(|| Error {
-            code: ErrorCode::InvalidParams,
-            message: format!("outline is on, off or auto, not {w:?}"),
-            path: Some("outline".into()),
+        outline_of(w).ok_or_else(|| {
+            Error::new(
+                ErrorCode::InvalidParams,
+                format!("outline is on, off or auto, not {w:?}"),
+            )
+            .with_path("outline")
         })
     })
     .transpose()
@@ -552,11 +554,11 @@ fn minute() -> u64 {
 }
 
 fn no_view(view: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: format!("no map view {view:?} on this connection"),
-        path: Some("view".into()),
-    }
+    Error::new(
+        ErrorCode::InvalidParams,
+        format!("no map view {view:?} on this connection"),
+    )
+    .with_path("view")
 }
 
 fn density(d: MapDensity) -> Density {
@@ -1928,11 +1930,7 @@ pub async fn target_set(
             },
         )
         .await
-        .map_err(|e| Error {
-            code: ErrorCode::Internal,
-            message: format!("work/target/set: {e}"),
-            path: None,
-        })
+        .map_err(|e| Error::new(ErrorCode::Internal, format!("work/target/set: {e}")))
 }
 
 /// `work/map/set`: VIEW changes; the user's own change relayouts at once (drawn anew); the answer is the view's

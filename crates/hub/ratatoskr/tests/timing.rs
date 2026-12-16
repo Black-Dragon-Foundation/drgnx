@@ -1,7 +1,7 @@
 //! Hrafn's budgets on the hub side (Task 15): the index time of a checkout, one saved file, and the query on synthetic
 //! stores of 50,000 and 100,000 chunks. Each row is `#[ignore = "timing: …"]`: it runs by itself on the pinned
-//! island of the desktop (`cargo test -p ratatoskr --test timing --release -- --ignored --nocapture
-//! --test-threads 1`), prints its figures, and asserts the constants below, which are the budget table's.
+//! island of the desktop (`cargo test -p ratatoskr --test it --release -- --ignored --nocapture
+//! --test-threads 1 timing::`), prints its figures, and asserts the constants below, which are the budget table's.
 //!
 //! The embedding rows (tokens per second, one question's embedding, VRAM, the stall) are `hrafn-embed/tests/timing.rs`.
 

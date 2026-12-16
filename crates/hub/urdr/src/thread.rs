@@ -1,6 +1,7 @@
 //! The store thread: it owns the connection and runs closures sent over a bounded channel (design 5.2).
 
 use crate::pressure::{Event, Gauge, Limits, Reading};
+use crate::wal::Frames;
 use crate::{Connection, Error, Mode, Result, Stopper, StoreSpec, open_store};
 use saman::owner::ThreadEnd;
 use saman::tree::End;
@@ -17,12 +18,15 @@ const QUEUE: usize = 256;
 /// finds the room taken waits for it (its own backpressure), an interactive caller never does.
 pub(crate) const BACKGROUND: usize = 32;
 
-/// The WAL size (bytes) from which the thread checkpoints it between two requests (about 1000 pages: SQLite's own
-/// automatic threshold, which runs inside the commit that crosses it and so makes that commit, and every request behind it,
-/// wait for the disk).
+/// The bytes of frames that wait for a checkpoint (the WAL's frames that none has copied back, times the page size) from
+/// which the thread checkpoints between two requests (about 1000 pages: SQLite's own automatic threshold, which runs
+/// inside the commit that crosses it and so makes that commit, and every request behind it, wait for the disk). The
+/// file's size is no measure: a checkpoint leaves it as large as it was.
 const WAL_SOFT: u64 = 4 << 20;
 
-/// `journal_size_limit`: the WAL a checkpoint resets is cut back to this size.
+/// `journal_size_limit`: the WAL a restart of the log cuts back to this size. It only bounds the file on the disk; the
+/// pressure and the checkpoint trigger read the pending frames ([`Frames`]), so a file that stays at this size with
+/// nothing pending is calm.
 const WAL_LIMIT: i64 = 64 << 20;
 
 /// Whose request it is. The thread takes every waiting interactive request before a background one: a request of the
@@ -57,6 +61,8 @@ struct Req {
 enum Job {
     /// A request, for a lane.
     Run(Lane, Req),
+    /// A checkpoint ran: the frames in the log, and the frames it copied back (the sync thread's report).
+    Checkpointed(u64, u64),
     Stop,
 }
 
@@ -67,11 +73,14 @@ struct Waiting {
     background: std::collections::VecDeque<Req>,
     /// The stop was taken: nothing more is read, what waits runs, then the thread ends.
     stopping: bool,
+    /// The newest report of a checkpoint, until the thread has counted it.
+    checkpointed: Option<(u64, u64)>,
 }
 
 impl Waiting {
     fn take(&mut self, job: Job) {
         match job {
+            Job::Checkpointed(log, done) => self.checkpointed = Some((log, done)),
             Job::Run(Lane::Interactive, req) => self.interactive.push_back(req),
             Job::Run(Lane::Background, req) => self.background.push_back(req),
             Job::Stop => self.stopping = true,
@@ -81,13 +90,6 @@ impl Waiting {
     fn is_empty(&self) -> bool {
         self.interactive.is_empty() && self.background.is_empty()
     }
-}
-
-/// The WAL file of the store at PATH: its size in bytes (none: no WAL).
-fn wal_bytes(b: &saman::Blocking, path: &std::path::Path) -> u64 {
-    let mut name = path.as_os_str().to_owned();
-    name.push("-wal");
-    eitri::fs::metadata(b, std::path::PathBuf::from(name)).map_or(0, |m| m.len())
 }
 
 /// The store thread's one writer of its pressure: EVENT goes to the GAUGE, and the reading is published when the pressure
@@ -196,11 +198,14 @@ struct Syncer {
 }
 
 impl Syncer {
-    /// The thread on PATH; COUNTED is how many checkpoints it has run; BEFORE runs ahead of each one.
+    /// The thread on PATH; COUNTED is how many checkpoints it has run; BEFORE runs ahead of each one. REPORT is the store
+    /// thread's channel (weak: it does not keep the thread's queue open): each checkpoint tells the store thread how
+    /// many frames the log held and how many it copied back, before it is counted.
     fn start(
         path: &std::path::Path,
         counted: Arc<std::sync::atomic::AtomicU64>,
         before: Option<Before>,
+        report: mpsc::WeakSender<Job>,
     ) -> Result<Syncer> {
         let conn = crate::open::open_maintenance(path)?;
         let (tx, rx) = std::sync::mpsc::channel::<()>();
@@ -212,8 +217,22 @@ impl Syncer {
                     before();
                 }
                 // PASSIVE: a reader that holds the WAL never makes it wait; what it could not copy stays for the next one
-                if let Err(e) = conn.execute_batch("pragma wal_checkpoint(passive)") {
-                    tracing::debug!(error = %e, "urdr: a checkpoint did not run");
+                // the row is (busy, frames in the log, frames copied back); the log's frames are -1 outside WAL mode
+                match conn.query_row("pragma wal_checkpoint(passive)", [], |r| {
+                    Ok((r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+                }) {
+                    Ok((log, done)) => {
+                        if let (Ok(log), Ok(done)) = (u64::try_from(log), u64::try_from(done))
+                            && let Some(tx) = report.upgrade()
+                            && tx.try_send(Job::Checkpointed(log, done)).is_err()
+                        {
+                            // the report is lost: the pending count stays high until the next checkpoint's report
+                            tracing::debug!(
+                                "urdr: a checkpoint's report found the store's queue full"
+                            );
+                        }
+                    }
+                    Err(e) => tracing::debug!(error = %e, "urdr: a checkpoint did not run"),
                 }
                 counted.fetch_add(1, Ordering::Relaxed);
                 asked.store(false, Ordering::Release);
@@ -331,12 +350,26 @@ impl Store {
         before: Option<Before>,
     ) -> Result<(Store, Handle)> {
         let writable = !matches!(spec.mode, Mode::ReadOnly);
-        let conn = open_store(b, &spec)?;
-        if writable {
+        let mut conn = open_store(b, &spec)?;
+        // the frames in the log after the last commit: SQLite's WAL hook sets it on this thread, and this thread reads it
+        let log = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        // the bytes of a WAL page, for the frames' size
+        let page: u64 = if writable {
             // the WAL is checkpointed by the sync thread, never inside a commit and never by this thread (`WAL_SOFT`)
             conn.pragma_update(None, "wal_autocheckpoint", 0)?;
             conn.pragma_update(None, "journal_size_limit", WAL_LIMIT)?;
-        }
+            // the hook comes after the pragma: `wal_autocheckpoint` registers a hook of its own and this one replaces it
+            let held = log.clone();
+            conn.wal_hook(Some(move |_wal: &mut rusqlite::hooks::Wal, frames| {
+                held.store(u64::try_from(frames).unwrap_or(0), Ordering::Relaxed);
+                Ok(())
+            }))?;
+            let size: i64 = conn.query_row("pragma page_size", [], |r| r.get(0))?;
+            u64::try_from(size).unwrap_or(4096)
+        } else {
+            4096
+        };
+        let (tx, mut rx) = mpsc::channel::<Job>(QUEUE);
         // a writable store reads on connections of its own, and its WAL is flushed by a thread of its own
         let readers = if writable {
             Some(Readers::start(&spec.path)?)
@@ -346,11 +379,13 @@ impl Store {
         let reads = readers.as_ref().map(|r| r.tx.clone());
         let syncer = if writable {
             let counted = Arc::new(std::sync::atomic::AtomicU64::new(0));
-            Some((Syncer::start(&spec.path, counted.clone(), before)?, counted))
+            Some((
+                Syncer::start(&spec.path, counted.clone(), before, tx.downgrade())?,
+                counted,
+            ))
         } else {
             None
         };
-        let (tx, mut rx) = mpsc::channel::<Job>(QUEUE);
         let running: Running = Arc::default();
         let seen = running.clone();
         let beat = beat_of(spec.schema.map_or("urdr-store", |s| s.file));
@@ -396,6 +431,8 @@ impl Store {
                 let mut waiting = Waiting::default();
                 // a write left the WAL past `WAL_SOFT`: a checkpoint is due (an event of a request, never a timer)
                 let mut due = false;
+                // the frames that wait for a checkpoint: this thread is their one writer
+                let mut frames = Frames::default();
                 loop {
                     // what has come is taken in, so that the next request is chosen by lane
                     while !waiting.stopping {
@@ -406,6 +443,15 @@ impl Store {
                                 waiting.stopping = true;
                             }
                         }
+                    }
+                    // a checkpoint ran: what it copied back is no longer pending, and the gauge hears it
+                    if let Some((in_log, copied)) = waiting.checkpointed.take() {
+                        frames.checkpointed(in_log, copied);
+                        feed(
+                            &mut gauge,
+                            &out,
+                            Event::Checkpointed(frames.pending() * page),
+                        );
                     }
                     let next = waiting.interactive.pop_front();
                     let next = match next {
@@ -455,7 +501,8 @@ impl Store {
                         feed(&mut gauge, &out, event);
                     }
                     if write {
-                        let wal = wal_bytes(b, &path);
+                        frames.committed(log.load(Ordering::Relaxed));
+                        let wal = frames.pending() * page;
                         feed(&mut gauge, &out, Event::Wal(wal));
                         if wal > WAL_SOFT {
                             due = true;
@@ -1650,6 +1697,85 @@ mod pressure_tests {
                     )
                 })
                 .await;
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    }
+
+    /// The pressure reads the frames that no checkpoint has copied back, not the size of the WAL file: a file that a
+    /// checkpoint left large (SQLite cuts it to `journal_size_limit`, not to nothing) with no frame pending is `normal`,
+    /// and a write after it asks for no checkpoint.
+    #[test]
+    fn a_large_wal_file_with_no_frame_pending_reads_normal_and_asks_for_no_checkpoint() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            // the limits of a real hub: the file ends past `wal_hard` and `journal_size_limit` (64 MiB)
+            let limits = Limits::DEFAULT;
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            let h = h.on_owner();
+            saman::block_on_current(async {
+                // one write that leaves the log past `WAL_SOFT`: the sync thread copies every frame back
+                h.write(|c| Ok(c.execute("insert into t values (zeroblob(73400320))", [])?))
+                    .await
+                    .unwrap();
+                let waiting = h.clone();
+                saman::spawn_blocking("urdr-test", move |_b| {
+                    skuld::wait_until("the sync thread checkpointed", 30, || {
+                        (waiting.checkpoints() >= 1).then_some(())
+                    });
+                })
+                .await
+                .unwrap();
+                // the thread has taken the checkpoint's result before it takes this request
+                h.read(|_| Ok(())).await.unwrap();
+                // the gauge judges again, as the hub's does after a restart: the file (70 MiB) is over `wal_hard`
+                h.observe(Event::JudgeBy(limits)).await.unwrap();
+                h.write(|c| Ok(c.execute("insert into t values (1)", [])?))
+                    .await
+                    .unwrap();
+                h.read(|_| Ok(())).await.unwrap();
+                let reading = h.pressure();
+                assert_eq!(reading.pressure, Pressure::Normal, "{reading:?}");
+                assert_eq!(h.checkpoints(), 1, "a small write asks for no checkpoint");
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    }
+
+    /// Frames that wait for a checkpoint past the limit still raise `checkpoint-behind`.
+    #[test]
+    fn pending_frames_past_the_limit_raise_checkpoint_behind() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let limits = Limits {
+                wal_warn: 1 << 20,
+                wal_hard: 2 << 20,
+                ..Limits::DEFAULT
+            };
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            let h = h.on_owner();
+            saman::block_on_current(async {
+                // 3 MiB: past the hard limit and under `WAL_SOFT`, so no checkpoint runs
+                h.write(|c| Ok(c.execute("insert into t values (zeroblob(3145728))", [])?))
+                    .await
+                    .unwrap();
+                until(&h, "the pending frames saturated the store", |r| {
+                    matches!(
+                        r.pressure,
+                        Pressure::Saturated {
+                            why: PressureWhy::CheckpointBehind { .. },
+                            ..
+                        }
+                    )
+                })
+                .await;
+                assert_eq!(h.checkpoints(), 0);
                 saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
                     .await
                     .unwrap();

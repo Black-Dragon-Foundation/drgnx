@@ -47,3 +47,110 @@ fn a_wake_between_the_landing_and_the_install_keeps_its_turn_for_the_install() {
         assert_eq!(starts(&cell.take_unstarted()), 0);
     });
 }
+
+/// A hub that holds one live cell with no process (a launch landed, no install), its record read back.
+fn hub_with_cell() -> (crate::Hub, Arc<SessionCell>) {
+    let hub = crate::Hub::default();
+    let cell = SessionCell::new("s1", Row::new(), Arc::new(HubCell::default()));
+    cell.record((
+        "s1".into(),
+        "n".into(),
+        "mock".into(),
+        "worker".into(),
+        "/w".into(),
+        None,
+        None,
+        "acp1".into(),
+        None,
+        0.0,
+    ));
+    hub.insert_cell(cell.clone());
+    cell.apply(Event::Launched { epoch: 1 });
+    (hub, cell)
+}
+
+/// A cell in the hub's table whose process slot is empty answers `agents/get` with its own state, never `no session`:
+/// after the agent exited, in the window of a stop or a kill before the cell leaves the table, and while closed.
+#[test]
+fn a_cell_with_no_process_answers_get_with_its_state() {
+    use super::life::{AgentExit, CloseWhy};
+    use runstav::methods::agents::{Closed, EndedReason};
+    saman::block_on_current(async {
+        let (hub, cell) = hub_with_cell();
+        let exit = AgentExit {
+            code: None,
+            signal: Some(9),
+            stderr_tail: "boom".into(),
+            stop_due: false,
+        };
+        cell.apply(Event::Exited(exit));
+        let got = hub.get("s1");
+        assert!(
+            got.is_ok(),
+            "an exited session is readable: {:?}",
+            got.err()
+        );
+        let t = got.unwrap();
+        assert_eq!(t.session.exit, Some(137), "{:?}", t.session);
+        assert!(t.entries.is_empty() && t.seq == 0, "no process, no entries");
+
+        let (hub, cell) = hub_with_cell();
+        cell.apply(Event::Close(CloseWhy::IdleOnJob));
+        let t = hub.get("s1");
+        assert!(
+            t.is_ok(),
+            "a closed session is readable: {:?}",
+            t.as_ref().err()
+        );
+        assert_eq!(t.unwrap().session.closed, Some(Closed::IdleOnJob));
+
+        // the window of a stop or a kill: the row has ended, the cell is in the table until its list is run
+        let (hub, cell) = hub_with_cell();
+        cell.apply(Event::Kill);
+        let t = hub.get("s1");
+        assert!(
+            t.is_ok(),
+            "an ended session is readable until it leaves the table: {:?}",
+            t.as_ref().err()
+        );
+        let ended = t.unwrap().session.ended.expect("the end is named");
+        assert_eq!(ended.reason, EndedReason::UserKill);
+
+        // a session the hub does not hold is still no session
+        assert!(hub.get("other").is_err());
+    });
+}
+
+/// A restarted session whose row holds the user's wheel is held in the first answer of its cell, before any process
+/// serves it: a client that reads it then must not find it free (`held_by`, `paused`, and the queue kept).
+#[test]
+fn a_cell_whose_row_holds_the_wheel_answers_held_before_its_process_is_up() {
+    use super::life::{Hold, WheelHold};
+    saman::block_on_current(async {
+        let hub = crate::Hub::default();
+        let mut row = Row::new();
+        row.holds.insert(Hold::Wheel {
+            wheel: WheelHold::Held { base: None },
+        });
+        row.queue
+            .push("kept while held".into(), Origin::User, false);
+        let cell = SessionCell::new("s1", row, Arc::new(HubCell::default()));
+        cell.record((
+            "s1".into(),
+            "n".into(),
+            "mock".into(),
+            "worker".into(),
+            "/w".into(),
+            None,
+            None,
+            "acp1".into(),
+            None,
+            0.0,
+        ));
+        hub.insert_cell(cell);
+        let s = hub.get("s1").expect("the cell answers").session;
+        assert_eq!(s.held_by.as_deref(), Some("user"), "{s:?}");
+        assert_eq!(s.paused, Some(true), "{s:?}");
+        assert_eq!(s.queue, ["kept while held"], "{s:?}");
+    });
+}

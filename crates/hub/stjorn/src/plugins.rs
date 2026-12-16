@@ -49,11 +49,7 @@ const SETTING_RULES: &str = "agents.hook-rules";
 const SETTING_RULES_OFF: &str = "agents.hook-rules-off";
 
 fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
-    Error {
-        code,
-        message: message.to_string(),
-        path: path.map(str::to_owned),
-    }
+    Error::new(code, message.to_string()).with_path_opt(path.map(str::to_owned))
 }
 
 fn internal(e: impl std::fmt::Display) -> Error {

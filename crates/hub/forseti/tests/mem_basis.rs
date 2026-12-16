@@ -119,3 +119,41 @@ fn a_stored_row_without_a_basis_is_old_and_a_new_row_is_current() {
     let stored: RowSizing = serde_json::from_value(v).unwrap();
     assert_eq!(stored.mem_basis, 0);
 }
+
+/// [D] pure (proof ipf9, conformance-2): one old row of the key ended `oom` at a cap of 12288 MiB, and the pack now
+/// declares the job at 2048 to 6144 MiB. The learned need (`12288 × oom-bump` = 18432) is above the job's own range, so it
+/// never reaches the reservation: the job waits for at most its maximum, never for 18432 that no spec of it can hold.
+#[test]
+fn a_learned_need_above_the_jobs_maximum_never_raises_its_floor() {
+    let oom = row(
+        100,
+        12_288,
+        RowSizing {
+            censored_mem: true,
+            reuse: Reuse::None,
+            ..Default::default()
+        },
+    );
+    let e = est(&[HistRow {
+        verdict: Verdict::Oom,
+        ..oom
+    }]);
+    let mut c = ctx();
+    c.heavy = false;
+    c.mem = Range {
+        min: 2048,
+        max: 6144,
+    };
+    c.budget_mem_mib = 4582;
+    match size(&e, &c, &SizingSettings::default()) {
+        Err(forseti::WaitReason::NoRoom { need_mib, .. }) => assert_eq!(need_mib, 6144),
+        other => panic!("{other:?}"),
+    }
+    c.budget_mem_mib = 28_000;
+    let g = size(&e, &c, &SizingSettings::default()).expect("with room the job starts");
+    assert_eq!(
+        (g.grant.reserve_mib, g.grant.mem_cap_mib),
+        (6144, 6144),
+        "{g:?}"
+    );
+}

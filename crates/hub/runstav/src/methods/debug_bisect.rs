@@ -61,6 +61,7 @@ pub struct DebugBisectStates {
 
 /// The states: `{id, kind, at, label, author?, step?, decision?, record?}`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugBisectStateList {
     pub states: Vec<Value>,
 }
@@ -77,6 +78,7 @@ pub struct DebugBisect {
 
 /// A bisect started: its id, its states and the estimate (`{runs, slots, states}`); `debug-bisect` events follow.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugBisectStarted {
     pub bisect: String,
     pub states: Vec<Value>,
@@ -192,24 +194,28 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "debug/bisect", DebugBisect(DebugBisect) -> DebugBisectStarted,
+            size: Small,
             classes: [User], writes: false,
             doc: "which change broke it: the good state re-checked, then the states up to now (agent steps, saves, launch snapshots, commits) run by the predicate in slots, each slot one folder restored by delta; `debug-bisect` events give the dots and the first bad state with its author, step and decision",
             check: check_bisect,
         ),
         method!(
             "debug/bisect/cancel", DebugBisectCancel(DebugBisectId) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "stop a bisect and its runs",
             check: check_id,
         ),
         method!(
             "debug/bisect/narrow", DebugBisectNarrow(DebugBisectId) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "narrow a bisect's first bad state to the hunks that make it fail (delta debugging); a `debug-bisect` event gives them",
             check: check_id,
         ),
         method!(
             "debug/bisect/states", DebugBisectStates(DebugBisectStates) -> DebugBisectStateList,
+            size: Small,
             classes: [User], writes: false,
             doc: "the states a bisect of a project can stop at after a good state: agent steps, saves, launch snapshots and commits, oldest first",
             check: check_states,

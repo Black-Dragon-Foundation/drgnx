@@ -462,6 +462,22 @@ pub async fn rename_file_async(from: &Path, to: &Path) -> Result<(), FsError> {
     on_fs("eitri-rename-file", move |b| rename_file(b, &from, &to)).await
 }
 
+/// [`rename_file`] with no directory sync: for a caller that makes a whole tree durable with one [`sync_fs`] after its
+/// many renames (a rename that is synced costs two `fsync`s a file).
+pub fn rename_file_unsynced(_b: &Blocking, from: &Path, to: &Path) -> Result<(), FsError> {
+    write::rename_file_unsynced(from, to)
+}
+
+/// Everything written so far on the file system that holds the directory DIR is on disk when this returns: one `syncfs`
+/// (an `fsync` of DIR where the system has none).
+pub fn sync_fs(_b: &Blocking, dir: &Path) -> Result<(), FsError> {
+    write::sync_fs(dir)
+}
+
+/// How many directory syncs this thread has made, for a test that counts them over a step.
+#[cfg(any(test, feature = "test-support"))]
+pub use write::dir_syncs;
+
 /// The unix socket FROM renamed to TO (absolute paths, no link in either parent; FROM itself a socket).
 pub fn rename_socket(_b: &Blocking, from: &Path, to: &Path) -> Result<(), FsError> {
     write::rename_socket(from, to)

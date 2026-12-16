@@ -108,11 +108,7 @@ impl Views {
 }
 
 fn invalid(path: &str, message: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.into(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
 
 /// `review-screen/subscribe`.

@@ -667,8 +667,14 @@ impl<W: Write + 'static> Serve<W> {
         let (dir, meta, pool) = (l.dir.clone(), l.meta.clone(), l.pool.take());
         let ctx = self.ctx();
         let k = key.clone();
+        // an artifact's commit may take minutes: it waits on its own class, never in front of another job's end
+        let class = if meta.spec.derived.build.is_some() {
+            &calls::COMMIT
+        } else {
+            &calls::ATTEMPT
+        };
         self.call(
-            &calls::ATTEMPT,
+            class,
             "commit",
             Some(key),
             move |b| ctx.commit(b, &dir, &meta, pool),
@@ -804,10 +810,20 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         };
         let r = l.meta.r.clone();
+        // a job in the jobserver returns the parallelism it had (the pool's tokens, its most compilers, its `{jobs}`)
+        let parallel = l
+            .meta
+            .spec
+            .derived
+            .jobserver
+            .then(|| l.parallel.report(l.meta.jobs));
         if self.send_returned(&r, f.returned) == Next::Stop {
             return Next::Stop;
         }
-        let result = f.result;
+        let mut result = f.result;
+        if let (Some(p), Some(o)) = (parallel, result.as_object_mut()) {
+            o.insert("parallel".into(), p);
+        }
         let rows = result["rows"].as_array().cloned().unwrap_or_default();
         let rows = rows
             .into_iter()

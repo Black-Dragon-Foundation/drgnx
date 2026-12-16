@@ -66,6 +66,7 @@ pub struct FoldsLoad {
 /// The answer of `folds/load`, in the order they were saved.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct FoldsLoaded {
     pub anchors: Vec<Anchor>,
 }
@@ -113,12 +114,14 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "folds/save", FoldsSave(FoldsSave) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "Emacs-era, re-decide at B1: a file's folds and pinned regions now (sent on kill, save and an idle 30 s after a fold changes): kept as Urdr anchor records per worktree and path, replacing the file's last ones; true when they changed",
             check: check_save,
         ),
         method!(
             "folds/load", FoldsLoad(FoldsLoad) -> FoldsLoaded,
+            size: Small,
             classes: [User], writes: false,
             doc: "Emacs-era, re-decide at B1: the folds and pinned regions kept for a file (asked when it opens): the editor matches each to its text by kind and first-line hash within 50 lines",
             check: |p: &FoldsLoad| check_file(&p.worktree, &p.path),

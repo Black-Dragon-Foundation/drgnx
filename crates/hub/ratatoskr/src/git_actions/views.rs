@@ -63,8 +63,11 @@ impl Checkout {
         Ok(w::GitBlamed {
             head: self.head.clone(),
             commits: blamed.0,
+            lines_from: 1,
             lines: blamed.1,
             agents,
+            next: None,
+            remaining: None,
         })
     }
 

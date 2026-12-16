@@ -152,7 +152,11 @@ pub(crate) fn compare(
             hunks,
         });
     }
-    Ok(Some(w::Compared { files }))
+    Ok(Some(w::Compared {
+        files,
+        next: None,
+        remaining: None,
+    }))
 }
 
 /// The trunk of `new_branch` started from the texts of `source_branch`'s stream as they were at the cut of session `sid`'s

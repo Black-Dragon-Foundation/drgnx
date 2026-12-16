@@ -337,6 +337,70 @@ fn ignored_files_have_no_hunk_vectors() {
     .unwrap()
 }
 
+/// B1, decision 3. The history applies the files index's content rule: a file whose text holds a secret (a private key
+/// block, a token) under an ordinary name has its name listed and no hunk, in the commit that adds it, in the one that
+/// removes the secret, and in one that changes another line of it; a harmless file stays kept. The secrets are fake and
+/// built here, so no literal is in the source.
+#[test]
+fn a_secret_inside_a_file_keeps_the_history_to_its_name() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::shared(state.path());
+            let r = Repo::new(b);
+            let pem = format!(
+                "-----{} RSA PRIVATE KEY-----\n{}\n-----END RSA PRIVATE KEY-----\n",
+                "BEGIN", "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5"
+            );
+            let token = format!("gh{}_{}", "p", "a1".repeat(18));
+            r.write(b, "notes.txt", &format!("pemword\n{pem}"));
+            r.write(
+                b,
+                "log.txt",
+                &format!("tokenword\nkey = {token}\nfillerline\n"),
+            );
+            r.write(b, "plain.txt", "plainword here\n");
+            let first = r.commit(b, "add three files");
+            r.ok(b, &["rm", "-q", "notes.txt"]);
+            let second = r.commit(b, "drop the notes");
+            r.write(
+                b,
+                "log.txt",
+                &format!("tokenword\nkey = {token}\nchangedword\n"),
+            );
+            let third = r.commit(b, "change one line");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let texts = lacking(&h, &caches).await.join("\n");
+            assert!(texts.contains("plainword"), "{texts}");
+            for word in ["pemword", "tokenword", "changedword", "fillerline"] {
+                assert!(!texts.contains(word), "{word} was to be embedded: {texts}");
+                let got = h.commits(&query(word), None).await.unwrap();
+                assert!(got.is_empty(), "{word} is searchable: {got:?}");
+            }
+            assert_eq!(h.commits(&query("plainword"), None).await.unwrap().len(), 1);
+            for (sha, path) in [
+                (&first, "notes.txt"),
+                (&first, "log.txt"),
+                (&second, "notes.txt"),
+                (&third, "log.txt"),
+            ] {
+                let view = h.commit(sha, None).await.unwrap().unwrap();
+                let file = view.files.iter().find(|x| x.path == path).unwrap();
+                assert_eq!(file.treat, Treat::Names, "{path} in {sha}");
+                assert!(
+                    view.hunks.iter().all(|x| x.path != path),
+                    "{path}: {view:?}"
+                );
+            }
+            let view = h.commit(&first, None).await.unwrap().unwrap();
+            let plain = view.files.iter().find(|x| x.path == "plain.txt").unwrap();
+            assert_eq!(plain.treat, Treat::Embed);
+        })
+    })
+    .unwrap()
+}
+
 /// 27a. A commit of 300 files keeps its whole file list, the hunks of the first 50, and says it cut.
 #[test]
 fn a_wide_commit_keeps_its_file_list_and_says_it_cut() {
@@ -953,6 +1017,20 @@ async fn project(
     power: &Path,
     permits: &Arc<Semaphore>,
 ) -> Project {
+    // these tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
+    let never = Some(urdr::pressure::Limits::never_moved());
+    project_judged(b, home, state, (sources, power, permits), never).await
+}
+
+/// [`project`] with the store's pressure judged by LIMITS (none: the real gauge, as a hub has it).
+async fn project_judged(
+    b: &saman::Blocking,
+    home: &Path,
+    state: &Path,
+    wiring: (Vec<Arc<dyn Source>>, &Path, &Arc<Semaphore>),
+    limits: Option<urdr::pressure::Limits>,
+) -> Project {
+    let (sources, power, permits) = wiring;
     let root = home.join("src/p");
     eitri::fs::create_dir_all_async(root.join("core"))
         .await
@@ -981,8 +1059,7 @@ async fn project(
         power_root: power.to_path_buf(),
         base: None,
         test_permits: Some(permits.clone()),
-        // these tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
-        test_pressure: Some(urdr::pressure::Limits::never_moved()),
+        test_pressure: limits,
     })
     .await
     .unwrap();
@@ -1036,7 +1113,19 @@ fn history_backfill_waits_with_the_file_index() {
             )
             .await;
             let why = "the engine is not installed".to_string();
-            p.set_sources(Vec::new(), Some(why.clone()));
+            let (_owner, view) = tokio::sync::watch::channel(std::sync::Arc::new(
+                ratatoskr::search::engine_owner::Snapshot {
+                    version: 1,
+                    machine: None,
+                    state: ratatoskr::search::engine_owner::EngineState::Off {
+                        why: ratatoskr::search::engine_owner::OffWhy::NotInstalled,
+                    },
+                    extra: Vec::new(),
+                    bulk_hold: None,
+                },
+            ));
+            p.set_engine_view(view);
+            p.set_sources(Vec::new(), true);
             p.history_sync().await.unwrap();
             let st = p.history_status().await.unwrap();
             assert_eq!(st.commits, 3);
@@ -1047,6 +1136,36 @@ fn history_backfill_waits_with_the_file_index() {
                 st.waiting.as_deref(),
                 Some(file_index.as_str()),
                 "the same reason"
+            );
+        })
+    })
+    .unwrap()
+}
+
+/// B4: the real gauge. With no test limits on the store, the history backfill of a quiet machine counts its commits and
+/// the store's gauge has heard the pass (its reading is the disk's, never asserted).
+#[test]
+fn history_backfill_reads_its_commits_under_the_real_pressure_gauge() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let permits = Arc::new(Semaphore::new(100));
+            let p = project_judged(
+                b,
+                home.path(),
+                state.path(),
+                (Vec::new(), Path::new("/nonexistent"), &permits),
+                None,
+            )
+            .await;
+            p.history_sync().await.unwrap();
+            let st = p.history_status().await.unwrap();
+            assert_eq!(st.commits, 3);
+            // the real gauge heard the pass's own events; what it reads is the disk's, so no speed is asserted
+            let r = p.store().pressure();
+            assert!(
+                r.seen_at.is_some(),
+                "the store's gauge heard nothing of the pass: {r:?}"
             );
         })
     })

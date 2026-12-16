@@ -1,0 +1,22 @@
+{"scenario": "jobs/status-pages", "requires": ["v1"], "doc": "jobs/status pages its `jobs` (and the `waiters` of those jobs) with `limit` and `cursor`, `next` and `remaining`; `machines` and `at` stay whole. Three running jobs with a limit of two are a page of two and a page of one; a cursor that this hub did not give is invalid-params at `cursor`."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "exec/start", "params": {"argv": ["sleep", "300"], "cwd": "$ROOT", "name": "one"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:j1"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "exec/start", "params": {"argv": ["sleep", "300"], "cwd": "$ROOT", "name": "two"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:j2"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "exec/start", "params": {"argv": ["sleep", "300"], "cwd": "$ROOT", "name": "three"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$capture:j3"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "jobs/status", "params": {"limit": 2}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"jobs": [{"id": "$any"}, {"id": "$any"}], "next": "$capture:n1", "remaining": 1, "at": {"store": "jobs"}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "jobs/status", "params": {"limit": 2, "cursor": "$n1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"jobs": [{"id": "$any"}], "next": "$absent", "remaining": "$absent"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "jobs/status", "params": {"cursor": "7b7d"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "invalid-params", "path": "cursor"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "exec/stop", "params": {"id": "$j1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"id": "$j1"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "exec/stop", "params": {"id": "$j2"}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": {"id": "$j2"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "exec/stop", "params": {"id": "$j3"}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"id": "$j3"}}, "within_ms": 10000}

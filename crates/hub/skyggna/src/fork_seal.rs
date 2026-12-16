@@ -416,19 +416,10 @@ fn seatbelt(spec: Spec, ctx: gleipnir::Context) -> super::blocked::Seal {
             let mut argv = vec![d.program.display().to_string()];
             argv.extend(d.args.iter().map(|a| a.to_string_lossy().into_owned()));
             // the sandbox is prepared on a blocking thread (it writes the profile)
-            let prepared = crate::clock::blocking(move |b| {
-                sb.prepare(
-                    b,
-                    valid,
-                    argv,
-                    None,
-                    #[cfg(feature = "test-hooks")]
-                    gleipnir::TestHooks::default(),
-                )
-            })
-            .await?
-            .map_err(|r| format!("the fork's sandbox: {}", r.message))
-            .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let prepared = crate::clock::blocking(move |b| sb.prepare(b, valid, argv, None))
+                .await?
+                .map_err(|r| format!("the fork's sandbox: {}", r.message))
+                .map_err(|e| villa::Error::invalid(e.to_string()))?;
             Ok(crate::sandbox::to_draugr(prepared.invocation))
         })
     })
@@ -650,18 +641,9 @@ impl Launcher for SealedLauncher {
                 .map_err(|r| villa::Error::invalid(format!("the fork's sandbox: {}", r.message)))?;
             // the sandbox is prepared on a blocking thread (it writes the profile)
             let argv = self.argv.clone();
-            let prepared = crate::clock::blocking(move |b| {
-                sb.prepare(
-                    b,
-                    valid,
-                    argv,
-                    None,
-                    #[cfg(feature = "test-hooks")]
-                    gleipnir::TestHooks::default(),
-                )
-            })
-            .await?
-            .map_err(|r| villa::Error::invalid(format!("the fork's sandbox: {}", r.message)))?;
+            let prepared = crate::clock::blocking(move |b| sb.prepare(b, valid, argv, None))
+                .await?
+                .map_err(|r| villa::Error::invalid(format!("the fork's sandbox: {}", r.message)))?;
             let mut spec = crate::sandbox::to_draugr(prepared.invocation);
             spec.stdin_null = false;
             let mut child = draugr::spawn_pinned(spec).await.map_err(|e| {

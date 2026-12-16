@@ -159,19 +159,11 @@ impl Scms {
 }
 
 fn invalid(path: &str, message: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.into(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
 
 fn failed(message: String) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message,
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, message)
 }
 
 impl Views {

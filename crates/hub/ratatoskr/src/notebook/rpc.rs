@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 
 use runstav::methods::Params;
 use runstav::methods::notebook::{
-    NotebookCell, NotebookCellText, NotebookEnded, NotebookKernel, NotebookKernels, NotebookLog,
-    NotebookLogEntry, NotebookOpened, NotebookOutput, NotebookSkipped, NotebookStarted,
-    NotebookTail,
+    LOG_DEFAULT_LIMIT, LOG_MAX_LIMIT, NotebookCell, NotebookCellText, NotebookEnded,
+    NotebookKernel, NotebookKernels, NotebookLog, NotebookLogEntry, NotebookOpened, NotebookOutput,
+    NotebookSkipped, NotebookStarted, NotebookTail,
 };
+use runstav::page::{Page, page_vec};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
 
@@ -29,11 +30,7 @@ pub struct Hub {
 }
 
 fn err(message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, message.to_string())
 }
 
 /// The folder the notebooks' private folder is made in: XDG_RUNTIME_DIR when it is an absolute path, else FALLBACK (the user's own
@@ -243,23 +240,39 @@ pub async fn serve(
             .map(|outputs| json!(NotebookOutput { outputs }))
             .map_err(err),
         Params::NotebookClear(p) => ok(nb.clear(conn, &p.id, p.cell.as_deref()).await),
-        Params::NotebookLog(p) => nb
-            .kernel_log(conn, &p.id, p.since.unwrap_or(0))
-            .map(|(entries, next, lost)| {
-                json!(NotebookLog {
-                    entries: entries
+        Params::NotebookLog(p) => {
+            let scope = format!("notebook/log|{}|{:?}", p.id, p.since);
+            let page = match Page::resolve(
+                p.limit,
+                p.cursor.as_ref(),
+                LOG_DEFAULT_LIMIT,
+                LOG_MAX_LIMIT,
+                &scope,
+            ) {
+                Ok(page) => page,
+                Err(e) => return Ok(Err(e)),
+            };
+            nb.kernel_log(conn, &p.id, p.since.unwrap_or(0))
+                .map_err(err)
+                .and_then(|(entries, _, lost)| {
+                    let entries: Vec<NotebookLogEntry> = entries
                         .into_iter()
                         .map(|e| NotebookLogEntry {
                             seq: e.seq,
                             ty: e.msg_type,
-                            text: e.text
+                            text: e.text,
                         })
-                        .collect(),
-                    next,
-                    lost,
+                        .collect();
+                    // an entry is named by its number, which counts from 1 and never repeats
+                    let (entries, info) = page_vec(entries, &page, &scope, |e| e.seq)?;
+                    Ok(json!(NotebookLog {
+                        entries,
+                        next: info.next,
+                        remaining: info.remaining,
+                        lost,
+                    }))
                 })
-            })
-            .map_err(err),
+        }
         Params::NotebookClose(p) => {
             nb.close(conn, &p.id).await;
             Ok(json!(true))

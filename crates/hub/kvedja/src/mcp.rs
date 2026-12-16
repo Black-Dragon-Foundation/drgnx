@@ -187,10 +187,23 @@ struct Args {
     include: Option<Vec<String>>,
     #[serde(default)]
     exclude: Option<Vec<String>>,
+    /// A file, a folder (everything below it) or a glob: the one `include` glob list of one name.
+    #[serde(default)]
+    path: Option<String>,
     #[serde(default)]
     git_scope: Option<w::GitScopeKind>,
     #[serde(default)]
     git_base: Option<String>,
+}
+
+/// The globs a `path` argument stands for: a glob, or a name with a trailing `/`, as it is; any other name is the file or
+/// the folder of that name (the folder is a second glob, with the trailing `/` that means everything below it).
+fn path_globs(p: &str) -> Vec<String> {
+    if p.ends_with('/') || p.contains(['*', '?', '[', '{']) {
+        vec![p.to_owned()]
+    } else {
+        vec![p.to_owned(), format!("{p}/")]
+    }
 }
 
 /// The shape of a glob list (`include`, `exclude`): at most 20 relative globs of 1 to 200 characters. What a glob
@@ -429,6 +442,20 @@ fn decode(args: &Value) -> Result<Args, ArgsError> {
     worktree_ok(&a.worktree)?;
     globs_ok("include", &a.include)?;
     globs_ok("exclude", &a.exclude)?;
+    if let Some(p) = &a.path {
+        if !rel_ok(p) {
+            return Err(arg_err(
+                "path",
+                "a file, a folder or a glob of this project, relative to its root (no leading /, no ..)",
+            ));
+        }
+        if a.include.is_some() {
+            return Err(arg_err(
+                "path",
+                "path or include, not both: path is one include glob",
+            ));
+        }
+    }
     git_base_ok(a.git_scope, &a.git_base)?;
     Ok(a)
 }
@@ -531,8 +558,11 @@ pub fn render_at(a: &w::QueryAnswer, hashes: &Hashes) -> String {
     out.push('\n');
     out.push_str(&a.view.line());
     out.push('\n');
-    out.push_str(&a.lag_line);
-    out.push('\n');
+    // a question that asked for no vectors (text, regex, pattern) has no vectors line
+    if !a.lag_line.is_empty() {
+        out.push_str(&a.lag_line);
+        out.push('\n');
+    }
     out
 }
 
@@ -563,6 +593,7 @@ impl Tool<SearchCtx> for Search {
                 "word": {"type": "boolean", "description": "exact modes: whole words only"},
                 "include_ignored": {"type": "boolean", "description": "also gitignored files and dot paths (secret-looking files never)"},
                 "lang": {"type": "string", "maxLength": 40, "description": "pattern mode's language: rust, python, typescript, …"},
+                "path": {"type": "string", "minLength": 1, "maxLength": 500, "description": "only this file, folder (everything below it) or glob, relative to the project: `crates/hub`, `src/main.rs`, `**/*.toml`; instead of include"},
                 "include": globs_schema("only files that match one of these globs (`*.rs` at any depth, `src/` everything below)"),
                 "exclude": globs_schema("never files that match one of these globs"),
                 "git_scope": {"type": "string", "enum": ["changed", "staged", "branch"], "description": "only the files git sees as changed, staged, or changed on this branch"},
@@ -593,6 +624,10 @@ impl Tool<SearchCtx> for Search {
                 let params = json!({"root": root, "query": a.query, "k": a.k});
                 return commits_call(ctx, params).await;
             }
+            let include = match &a.path {
+                Some(p) => Some(path_globs(p)),
+                None => a.include.clone(),
+            };
             let params = json!({
                 "root": root,
                 "text": a.query,
@@ -604,7 +639,7 @@ impl Tool<SearchCtx> for Search {
                 "include_ignored": a.include_ignored,
                 "lang": a.lang,
                 "base": a.base,
-                "include": a.include,
+                "include": include,
                 "exclude": a.exclude,
                 "git_scope": a.git_scope,
                 "git_base": a.git_base,
@@ -849,7 +884,7 @@ impl Tool<SearchCtx> for Symbols {
                 "names": names_schema(),
                 "match": {"type": "string", "enum": ["auto", "exact", "prefix", "contains", "regex"], "description": "auto (default): exact, else prefix, else contains; the answer says which matched"},
                 "kind": {"type": "array", "items": {"type": "string"}, "maxItems": 12, "description": "only these kinds, e.g. function, method, struct, class, macro, variable"},
-                "path": {"type": "string", "maxLength": 500, "description": "only files matching this glob, relative to the project"},
+                "path": {"type": "string", "maxLength": 500, "description": "only this file, folder (everything below it) or glob, relative to the project: `crates/hub`, `src/main.rs`, `**/*.toml`"},
                 "scope": {"type": "string", "enum": ["code", "tests", "docs", "all"], "description": "all by default; tests are listed after code"},
                 "k": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many; 20 by default"},
                 "base": base_schema(),
@@ -879,7 +914,11 @@ impl Tool<SearchCtx> for Symbols {
                 ("names", json!(a.names)),
                 ("match", json!(a.mode)),
                 ("kind", json!(a.kind)),
-                ("path", json!(a.path)),
+                // a plain name is the file or the folder of that name: its globs, comma-separated as the hub takes them
+                (
+                    "path",
+                    json!(a.path.as_deref().map(|p| path_globs(p).join(","))),
+                ),
                 ("scope", json!(a.scope)),
                 ("k", json!(a.k)),
                 ("base", json!(a.base)),
@@ -1026,7 +1065,7 @@ pub fn render_usages_at(name: &str, a: &w::UsagesAnswer, hashes: &Hashes) -> Str
         None => usage_lines(&mut out, name, &a.defined, &a.usages, hashes),
     }
     if let Some(next) = &a.next {
-        out.push_str(&format!("more: cursor {next}\n"));
+        out.push_str(&format!("more: cursor {}\n", next.as_str()));
     }
     out.push('\n');
     out.push_str(&fresh_line(&a.fresh));
@@ -1263,7 +1302,8 @@ impl Tool<SearchCtx> for FindUsages {
                 ("name", json!(a.name)),
                 ("names", json!(a.names)),
                 ("scope", json!(a.scope)),
-                ("k", json!(a.k)),
+                // the tool's `k` is the method's `limit`
+                ("limit", json!(a.k)),
                 ("cursor", json!(a.cursor)),
                 ("base", json!(a.base)),
                 ("include", json!(a.include)),
@@ -1353,6 +1393,22 @@ impl Tool<SearchCtx> for IndexList {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatusArgs {
+    #[serde(default)]
+    worktree: Option<String>,
+}
+
+fn decode_status(args: &Value) -> Result<StatusArgs, ArgsError> {
+    let a: StatusArgs = match args {
+        Value::Null => StatusArgs { worktree: None },
+        args => decode_as(args)?,
+    };
+    worktree_ok(&a.worktree)?;
+    Ok(a)
+}
+
 /// `search/status` of this project for an agent.
 struct IndexStatus;
 
@@ -1363,25 +1419,35 @@ impl Tool<SearchCtx> for IndexStatus {
 
     fn description(&self) -> &'static str {
         "This project's search index: its state and why it waits, files and chunks, the models that have vectors, and \
-         where vectors come from. Read only."
+         where vectors come from. Read only. Pass `worktree` for the project of a worktree or of a repository nested in \
+         your folder."
     }
 
     fn input_schema(&self) -> Value {
-        json!({"type": "object", "properties": {}, "additionalProperties": false})
+        json!({
+            "type": "object",
+            "properties": {"worktree": worktree_schema()},
+            "additionalProperties": false
+        })
     }
 
     fn check(&self, args: &Value) -> Result<(), ArgsError> {
-        no_args(args)
+        decode_status(args).map(drop)
     }
 
     fn call<'a>(&'a self, ctx: &'a SearchCtx, args: Value) -> BoxFuture<'a, ToolResult> {
         Box::pin(async move {
-            if let Err(e) = no_args(&args) {
-                return ToolResult::Err(e.to_string());
-            }
+            let a = match decode_status(&args) {
+                Ok(a) => a,
+                Err(e) => return ToolResult::Err(e.to_string()),
+            };
+            let root = match view_root(ctx, a.worktree.as_deref()).await {
+                Ok(r) => r,
+                Err(e) => return ToolResult::Err(e),
+            };
             match ctx
                 .backend
-                .call("search/status", json!({"root": ctx.root}))
+                .call("search/status", json!({"root": root}))
                 .await
             {
                 Ok(v) => match serde_json::from_value::<w::StatusAnswer>(v.clone()) {
@@ -1748,6 +1814,8 @@ pub fn render_why(path: &str, a: &w::WhyAnswer) -> String {
 #[serde(deny_unknown_fields)]
 struct WhyArgs {
     path: String,
+    #[serde(default)]
+    worktree: Option<String>,
 }
 
 fn decode_why(args: &Value) -> Result<WhyArgs, ArgsError> {
@@ -1758,6 +1826,7 @@ fn decode_why(args: &Value) -> Result<WhyArgs, ArgsError> {
             "a file of this project, relative to its root (no leading /, no ..)",
         ));
     }
+    worktree_ok(&a.worktree)?;
     Ok(a)
 }
 
@@ -1770,14 +1839,16 @@ impl Tool<SearchCtx> for Why {
     }
 
     fn description(&self) -> &'static str {
-        "Why a file is or is not in the search index: the layer (built-in, repo, user) and the rule that decided it."
+        "Why a file is or is not in the search index: the layer (built-in, repo, user) and the rule that decided it \
+         (also: git does not list it, or its content is a secret). Pass your worktree when you work in one."
     }
 
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "path": {"type": "string", "minLength": 1, "maxLength": 500, "description": "a file, relative to the project"}
+                "path": {"type": "string", "minLength": 1, "maxLength": 500, "description": "a file, relative to the project"},
+                "worktree": worktree_schema()
             },
             "required": ["path"],
             "additionalProperties": false
@@ -1794,7 +1865,11 @@ impl Tool<SearchCtx> for Why {
                 Ok(a) => a,
                 Err(e) => return ToolResult::Err(e.to_string()),
             };
-            let params = json!({"root": ctx.root, "path": a.path});
+            let root = match view_root(ctx, a.worktree.as_deref()).await {
+                Ok(r) => r,
+                Err(e) => return ToolResult::Err(e),
+            };
+            let params = json!({"root": root, "path": a.path});
             match ctx.backend.call("search/why", params).await {
                 Ok(v) => match serde_json::from_value::<w::WhyAnswer>(v.clone()) {
                     Ok(answer) => ToolResult::Ok {

@@ -34,7 +34,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20          | check NAME | bench NAME | upgrade NAME | trust NAME T | unbench NAME | remove NAME [--yes] | audit   (the runners)\n\
     \x20      ratatoskr runner feature NAME F on|off --project P   (a runner's opt-in for a project; NAME local: this machine)\n\
     \x20      ratatoskr jobs [--once]   (the runners' live jobs and each machine)\n\
-    \x20      ratatoskr jobs why J | log J [-f] | stop J | history JOB | peaks [JOB] [--top N] [--over SIZE]\n\
+    \x20      ratatoskr jobs why J | log J [-f] | stop J | history JOB | peaks [JOB] [--top N] [--cursor C] [--over SIZE]\n\
     \x20      ratatoskr jobs check WORKTREE [tag=NAME] [STAGE[@PRIORITY]...] [--wait|--detach] [--out DIR] [--fresh] [--role gate] [--image NAME] [--priority urgent|gate|author|background]\n\
     \x20      ratatoskr jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T] [--role author|gate]   (exit 0: every gate unit has a pass record; 1: MISSING lines)\n\
     \x20      ratatoskr jobs run [--light] [--machine M] [--mem SIZE] [--wall MIN] [--feature F]... --image NAME -- CMD...\n\
@@ -61,7 +61,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20          (the outside agents you bind to a role in a project)\n\
     \x20      ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]\n\
     \x20          (the MCP servers, the hook, the skills and the rules an agent CLI needs to use drgnx's tools)\n\
-    \x20      ratatoskr agents hook EVENT [--kind K] [--project DIR] | stats [--since D] [--json]   (the agent hooks: pre-bash, post-bash, pre-edit, post-edit, pre-monitor, stop, session-end)\n\
+    \x20      ratatoskr agents hook EVENT [--kind K] [--project DIR] | stats [--since D] [--json]   (the agent hooks: pre-bash, post-bash, pre-edit, post-edit, pre-monitor, pre-grep, stop, session-end)\n\
     \x20      ratatoskr settings get KEY [--project DIR] [--json]   (a setting's value, where it comes from, every level that sets it)\n\
     \x20      ratatoskr settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]\n\
     \x20      ratatoskr card list [--open] | settle CARD CHOICE   (answer what agents ask: ask_user, escalate, access, changes)\n\

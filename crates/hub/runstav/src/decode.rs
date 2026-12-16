@@ -16,11 +16,8 @@ pub fn typed<T: DeserializeOwned>(v: &Value) -> Result<(T, Vec<String>), Error> 
     let de = serde_ignored::Deserializer::new(v, &mut note);
     match serde_path_to_error::deserialize(de) {
         Ok(t) => Ok((t, ignored)),
-        Err(e) => Err(Error {
-            code: ErrorCode::InvalidParams,
-            message: e.inner().to_string(),
-            path: e.path().iter().next().map(|_| e.path().to_string()),
-        }),
+        Err(e) => Err(Error::new(ErrorCode::InvalidParams, e.inner().to_string())
+            .with_path_opt(e.path().iter().next().map(|_| e.path().to_string()))),
     }
 }
 

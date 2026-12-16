@@ -128,14 +128,7 @@ impl Sandboxed {
         let valid = gleipnir::validate(b, spec, &self.ctx, target).map_err(|r| r.message)?;
         let prepared = self
             .sandbox
-            .prepare(
-                b,
-                valid,
-                command,
-                None,
-                #[cfg(feature = "test-hooks")]
-                gleipnir::TestHooks::default(),
-            )
+            .prepare(b, valid, command, None)
             .map_err(|r| r.message)?;
         Ok((
             crate::sandbox::to_draugr(prepared.invocation),

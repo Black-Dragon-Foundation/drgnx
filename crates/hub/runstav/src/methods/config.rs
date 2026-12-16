@@ -20,11 +20,11 @@ const MAX_VALUE_BYTES: usize = 65536;
 fn check_settings(p: &SettingsParams) -> Result<(), Error> {
     for (i, o) in p.overrides.iter().enumerate() {
         if o.value.0.to_string().len() > MAX_VALUE_BYTES {
-            return Err(Error {
-                code: ErrorCode::InvalidParams,
-                message: "a value is at most 64 KiB as JSON".into(),
-                path: Some(format!("overrides[{i}].value")),
-            });
+            return Err(Error::new(
+                ErrorCode::InvalidParams,
+                "a value is at most 64 KiB as JSON",
+            )
+            .with_path(format!("overrides[{i}].value")));
         }
     }
     Ok(())
@@ -41,6 +41,7 @@ impl JsonSchema for SettingValue {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({"type": ["object", "array", "string", "number", "boolean", "null"],
+                      "maxItems": 32768,
                       "description": "JSON of the setting's runtime type (an alist is an object): at most 64 KiB (65536 bytes as JSON)"})
     }
 }
@@ -67,6 +68,7 @@ pub struct SettingsParams {
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SettingsApplied {
     pub applied: u64,
     /// The overrides of trust keys the hub holds for the user's answer (`config/settings-confirm`); the value of
@@ -136,22 +138,26 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "config/style", ConfigStyle(StyleParams) -> StyleAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "the writing style in effect (the setting `ai.writing-style` for the project): its name and text, for the editor's `chat` request; none when the setting is empty; a name that no style has is refused with the names that exist",
         ),
         method!(
             "config/settings", ConfigSettings(SettingsParams) -> SettingsApplied,
+            size: Small,
             classes: [User], writes: false,
             doc: "Emacs-era, re-decide at B1: the editor's runtime settings values per project (or global), each set kept as last good; a bad value is refused with its path; replaces config/providers",
             check: check_settings,
         ),
         method!(
             "config/settings-confirm", ConfigSettingsConfirm(SettingsConfirmParams) -> SettingsConfirmed,
+            size: Small,
             classes: [User], writes: false,
             doc: "the user's answer to an override `config/settings` held (its `pending` id): allowed, the value applies; denied, it is dropped with a notice; an id nothing waits on (answered, timed out after two minutes, lost in a restart) is refused",
         ),
         method!(
             "config/changed", ConfigChanged(Empty) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "Emacs-era, re-decide at B1: settings.el may have changed: its stamp is checked now",
         ),

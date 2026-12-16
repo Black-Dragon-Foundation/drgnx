@@ -20,8 +20,10 @@ use crate::host::Host;
 use norn::store::{CoordDb, CoordError};
 use norn::write::work::{self as w, CommentNew};
 use runstav::methods::comments::{
-    AddParams, Added, Anchor, Comment, ListParams, ReplyParams, ResolveParams, Thread, Threads,
+    AddParams, Added, Anchor, Comment, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT, ListParams, ReplyParams,
+    ResolveParams, Thread, Threads,
 };
+use runstav::page::{Page, page_vec};
 use runstav::wire::Error;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -690,10 +692,23 @@ async fn root_thread(db: &CoordDb, root: &str) -> Option<Root> {
 
 /// `comments/list`.
 pub async fn list(f: &dyn Host, _: &Caller, p: ListParams) -> Result<Threads, Error> {
-    let threads = threads(&f.writer().db, &p.record)
+    let scope = format!("comments/list|{}", p.record);
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        LIST_DEFAULT_LIMIT,
+        LIST_MAX_LIMIT,
+        &scope,
+    )?;
+    let all = threads(&f.writer().db, &p.record)
         .await
         .map_err(|e| internal(e.to_string()))?;
-    Ok(Threads { threads })
+    let (threads, info) = page_vec(all, &page, &scope, |t| t.root.id.clone())?;
+    Ok(Threads {
+        threads,
+        next: info.next,
+        remaining: info.remaining,
+    })
 }
 
 /// `comments/resolve`.

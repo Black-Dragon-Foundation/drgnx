@@ -146,6 +146,7 @@ fn once_gpus_is_all_the_hub_has_no_extra_gpus_to_offer() {
     let st = EngineSettings::from_values(&v);
     let plan = ratatoskr::search::engine_pick::Plan::Wait {
         why: String::new(),
+        cause: ratatoskr::search::engine_pick::WaitCause::NoGpuChoice,
         options: Vec::new(),
         notes: Vec::new(),
     };

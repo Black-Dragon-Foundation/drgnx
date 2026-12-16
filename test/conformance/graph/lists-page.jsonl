@@ -1,0 +1,28 @@
+{"scenario": "graph/lists-page", "requires": ["v1"], "doc": "graph/history, graph/entity (`include`) and graph/sql are pages: `limit` and `cursor`, `next` and `remaining`. An entity with three versions and a limit of two: graph/history gives versions 1 and 2 with `next`, then version 3 with none; graph/entity with `include: [history]` pages the same list (and its `links` and `notes` with the same cursor); graph/sql pages its rows. A cursor sent with other params is invalid-params at `cursor`."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/alpha && cd $ROOT/work/alpha && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m alpha"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "tasks/write", "params": {"op": "create", "title": "one", "cwd": "$ROOT/work/alpha"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:task", "ver": 1}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "tasks/write", "params": {"op": "update", "id": "$task", "ver": 1, "title": "two"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"ver": 2}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "tasks/write", "params": {"op": "update", "id": "$task", "ver": 2, "title": "three"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"ver": 3}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "graph/history", "params": {"id": "$task", "limit": 2}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"versions": [{"ver": 1}, {"ver": 2}], "next": "$capture:h1", "remaining": 1}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "graph/history", "params": {"id": "$task", "limit": 2, "cursor": "$h1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"versions": [{"ver": 3}], "next": "$absent", "remaining": "$absent"}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "graph/entity", "params": {"id": "$task", "include": ["history"], "limit": 2}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"entity": {"id": "$task"}, "history": [{"ver": 1}, {"ver": 2}], "next": "$capture:e1", "remaining": 1}}}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "graph/entity", "params": {"id": "$task", "include": ["history"], "limit": 2, "cursor": "$e1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"history": [{"ver": 3}], "next": "$absent"}}}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "graph/entity", "params": {"id": "$task", "include": ["links"], "limit": 2, "cursor": "$e1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "error": {"code": "invalid-params", "path": "cursor"}}}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "graph/sql", "params": {"sql": "select ver from (select 1 as ver union all select 2 union all select 3) order by ver", "limit": 2}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"columns": ["ver"], "rows": [[1], [2]], "next": "$capture:s1", "remaining": 1, "truncated": false}}}
+{"do": "send", "conn": "c", "json": {"id": 10, "method": "graph/sql", "params": {"sql": "select ver from (select 1 as ver union all select 2 union all select 3) order by ver", "limit": 2, "cursor": "$s1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 10, "result": {"rows": [[3]], "next": "$absent"}}}
+{"do": "send", "conn": "c", "json": {"id": 11, "method": "graph/history", "params": {"id": "$task", "limit": 2, "since": 2, "cursor": "$h1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 11, "error": {"code": "invalid-params", "path": "cursor"}}}

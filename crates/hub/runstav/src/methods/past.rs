@@ -4,7 +4,7 @@
 
 use super::method;
 use crate::registry::Method;
-use crate::types::{AbsPath, Bounded, null_as_empty};
+use crate::types::{AbsPath, Bounded, Cursor, null_as_empty};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -57,7 +57,19 @@ pub struct PastSubscribe {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct PastSearch {
     pub query: Bounded<String, 512>,
+    /// How many hits at most: 1 to [`PAST_MAX_LIMIT`]; [`PAST_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `query` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many hits `agents/history/search` answers in a page when `limit` is not given.
+pub const PAST_DEFAULT_LIMIT: u32 = 50;
+
+/// The most hits that `limit` of `agents/history/search` may ask for.
+pub const PAST_MAX_LIMIT: u32 = 200;
 
 /// One search hit: its session and a piece of the text that matched.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -69,9 +81,18 @@ pub struct PastHit {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PastHits {
+    /// A page of the hits, best first.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 200))]
     pub hits: Vec<PastHit>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many hits follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -83,6 +104,7 @@ pub struct PastRef {
 /// `agents/history/open`'s answer: the view that shows the transcript (`agent-history/PROVIDER:ID`) and the session.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PastOpened {
     pub view: String,
     pub session: PastSession,
@@ -141,6 +163,7 @@ pub struct PastDrift {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PastStatus {
     pub on: bool,
     pub sessions: u64,
@@ -152,26 +175,31 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "agents/history/search", PastSearch(PastSearch) -> PastHits,
+            size: Paged { default: PAST_DEFAULT_LIMIT, max: PAST_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "past sessions whose title or transcript holds every word of the query, best first, with a snippet",
+            doc: "past sessions whose title or transcript holds every word of the query, best first, with a snippet, a page at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "agents/history/open", PastOpen(PastRef) -> PastOpened,
+            size: Small,
             classes: [User], writes: false,
             doc: "a past session's transcript as a read-only view, and how it resumes",
         ),
         method!(
             "agents/history/resume", PastResume(PastResume) -> PastResumed,
+            size: Small,
             classes: [User], writes: true,
             doc: "a past session continued as a drgnx agent through its provider's ACP adapter: on a copy, or writing that one original file",
         ),
         method!(
             "agents/history/rescan", PastRescan(super::Empty) -> PastScanned,
+            size: Small,
             classes: [User], writes: false,
             doc: "the CLIs' folders read again for past sessions (read-only)",
         ),
         method!(
             "agents/history/status", PastStatus(super::Empty) -> PastStatus,
+            size: Small,
             classes: [User], writes: false,
             doc: "whether past sessions are on, how many are indexed, and the CLIs whose files read with many unknown lines (format drift)",
         ),

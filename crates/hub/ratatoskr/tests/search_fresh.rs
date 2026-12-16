@@ -220,6 +220,20 @@ async fn fixture(
     power_root: &Path,
     permits: usize,
 ) -> Fx {
+    // the tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
+    let never = Some(urdr::pressure::Limits::never_moved());
+    fixture_judged(b, sources, (power_root, permits), never).await
+}
+
+/// [`fixture`] with the store's pressure judged by LIMITS (none: the real gauge, as a hub has it); POWER is the power
+/// root and the permits.
+async fn fixture_judged(
+    b: &saman::Blocking,
+    sources: Vec<Arc<dyn Source>>,
+    power: (&Path, usize),
+    limits: Option<urdr::pressure::Limits>,
+) -> Fx {
+    let (power_root, permits) = power;
     let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let root = home.path().join("src/p");
     eitri::fs::create_dir_all_async(root.join("core"))
@@ -236,7 +250,13 @@ async fn fixture(
     }
     git(b, &root, &["add", "-A"]);
     git(b, &root, &["commit", "-q", "-m", "three files"]);
-    let p = open_at(b, home.path(), state.path(), power_root, permits).await;
+    let p = open_at(
+        b,
+        (home.path(), state.path()),
+        (power_root, permits),
+        limits,
+    )
+    .await;
     p.refresh_now().await.unwrap();
     p.add_sources(sources);
     Fx {
@@ -250,11 +270,11 @@ async fn fixture(
 /// The project of HOME/src/p with its state in STATE.
 async fn open_at(
     b: &saman::Blocking,
-    home: &Path,
-    state: &Path,
-    power_root: &Path,
-    permits: usize,
+    dirs: (&Path, &Path),
+    power: (&Path, usize),
+    limits: Option<urdr::pressure::Limits>,
 ) -> Project {
+    let ((home, state), (power_root, permits)) = (dirs, power);
     Project::open(ProjectSpec {
         door: norn::project::Door::in_dir(b, state),
         root: home.join("src/p"),
@@ -268,7 +288,7 @@ async fn open_at(
         power_root: power_root.to_path_buf(),
         base: None,
         test_permits: Some(Arc::new(tokio::sync::Semaphore::new(permits))),
-        test_pressure: Some(urdr::pressure::Limits::never_moved()),
+        test_pressure: limits,
     })
     .await
     .unwrap()
@@ -292,7 +312,9 @@ async fn reopen(
     } = fx;
     drop(p);
     between(&root);
-    let p = open_at(b, home.path(), state.path(), power_root, permits).await;
+    // the tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
+    let never = Some(urdr::pressure::Limits::never_moved());
+    let p = open_at(b, (home.path(), state.path()), (power_root, permits), never).await;
     p.add_sources(sources);
     Fx {
         _home: home,
@@ -374,6 +396,34 @@ async fn status_until(p: &Project, what: &str, f: impl Fn(&Status) -> bool) -> S
 }
 
 // ---- Task 34: the dirty set embedded at query time ----
+
+/// B4: the real gauge. The fresh step of a query embeds an edit while the store's pressure is the real gauge's, and the
+/// store's gauge has heard the pass (its reading is the disk's, never asserted).
+#[test]
+fn the_fresh_step_embeds_an_edit_under_the_real_pressure_gauge() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+            let fx = fixture_judged(b, vec![m.clone()], (Path::new("/nonexistent"), 0), None).await;
+            append(b, &fx.root, "core/alpha.el", SUITCASE);
+            fx.p.fresh_for_query().await.unwrap();
+            let cache = fx.p.cache(&ident()).await.unwrap();
+            let done =
+                fx.p.embed_dirty(&cache, Duration::from_millis(150))
+                    .await
+                    .unwrap();
+            assert_eq!(done.left, 0, "{done:?}");
+            assert!(done.embedded > 0, "{done:?}");
+            // the real gauge heard the pass's own events; what it reads is the disk's, so no speed is asserted
+            let r = fx.p.store().pressure();
+            assert!(
+                r.seen_at.is_some(),
+                "the store's gauge heard nothing of the pass: {r:?}"
+            );
+        })
+    })
+    .unwrap()
+}
 
 /// Task 34. An edit, then a question at once: the query's fresh step embeds the edited file's new keys (tier 2 never
 /// runs here), and the question finds the new function by its vector.
@@ -791,11 +841,14 @@ fn a_burst_of_saves_embeds_the_last_text_once() {
                 .unwrap();
                 heard(&fx.p, &tx, saved("core/alpha.el")).await;
                 clock::advance(Duration::from_millis(30)).await;
-                assert!(fx.p.tick().await.unwrap().is_none(), "not while it saves");
+                assert!(
+                    fx.p.run_due().await.unwrap().is_none(),
+                    "not while it saves"
+                );
             }
             clock::advance(Duration::from_millis(100)).await;
             let r =
-                fx.p.tick()
+                fx.p.run_due()
                     .await
                     .unwrap()
                     .expect("one refresh after the last save settled");
@@ -843,10 +896,13 @@ fn a_branch_switch_goes_through_the_batch_path() {
             };
             heard(&fx.p, &tx, git_moved).await;
             clock::advance(Duration::from_millis(100)).await;
-            assert!(fx.p.tick().await.unwrap().is_none(), "not on the save path");
+            assert!(
+                fx.p.run_due().await.unwrap().is_none(),
+                "not on the save path"
+            );
             clock::advance(ratatoskr::search::project::GIT_QUIET).await;
             let r =
-                fx.p.tick()
+                fx.p.run_due()
                     .await
                     .unwrap()
                     .expect("the batch path after git's quiet");
@@ -1001,7 +1057,7 @@ fn f1a_a_save_survives_a_kill_before_its_pass() {
             append(b, &fx.root, "core/alpha.el", SUITCASE);
             heard(&fx.p, &tx, saved("core/alpha.el")).await;
             clock::advance(Duration::from_millis(30)).await;
-            assert!(fx.p.tick().await.unwrap().is_none(), "not settled yet");
+            assert!(fx.p.run_due().await.unwrap().is_none(), "not settled yet");
             assert_eq!(
                 dirty(&fx.p).await,
                 ["core/alpha.el"],
@@ -1010,7 +1066,7 @@ fn f1a_a_save_survives_a_kill_before_its_pass() {
             let fx = reopen(b, fx, vec![m.clone()], Path::new("/nonexistent"), 0, |_| {}).await;
             assert_eq!(dirty(&fx.p).await, ["core/alpha.el"], "and after the kill");
             clock::advance(ratatoskr::search::project::SAVE_DEBOUNCE).await;
-            let r = fx.p.tick().await.unwrap().expect("the save's pass");
+            let r = fx.p.run_due().await.unwrap().expect("the save's pass");
             assert_eq!(r.files_changed, 1);
             assert!(dirty(&fx.p).await.is_empty());
         })
@@ -1039,7 +1095,7 @@ fn f1b_an_edit_while_the_hub_was_down_is_caught_up_at_open() {
             .await;
             assert_eq!(dirty(&fx.p).await, ["core/beta.el"]);
             clock::advance(ratatoskr::search::project::SAVE_DEBOUNCE).await;
-            let r = fx.p.tick().await.unwrap().expect("the catch-up's pass");
+            let r = fx.p.run_due().await.unwrap().expect("the catch-up's pass");
             assert_eq!(r.files_changed, 1);
             assert!(dirty(&fx.p).await.is_empty());
             let fx = reopen(b, fx, vec![m.clone()], Path::new("/nonexistent"), 0, |_| {}).await;
@@ -1096,7 +1152,7 @@ fn f4_new_sources_keep_the_project_and_tier2() {
             })
             .await;
             let b = Meaning::of(SourceKind::LocalEngine, Duration::ZERO, ident_of("other"));
-            fx.p.set_sources(vec![b.clone()], None);
+            fx.p.set_sources(vec![b.clone()], false);
             until("the new source fills its own cache", || {
                 b.texts().iter().any(|t| t.contains("gamma-run"))
             })

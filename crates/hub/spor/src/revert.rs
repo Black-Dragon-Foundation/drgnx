@@ -254,6 +254,17 @@ fn read_running(c: &Connection, sid: Option<&str>) -> villa::Result<Vec<RevertRo
     rows_of(&mut st, [sid])
 }
 
+/// The reverts of session `sid` that are planned and not begun, oldest first.
+fn read_planned(c: &Connection, sid: &str) -> villa::Result<Vec<RevertRow>> {
+    let mut st = c
+        .prepare(
+            "select id, session, stream, seq, plan, state_json, held_json from reverts \
+             where json_extract(state_json, '$.state') = 'planned' and session = ?1 order by id",
+        )
+        .map_err(db)?;
+    rows_of(&mut st, [sid])
+}
+
 fn lines_before(text: &[char], pos: usize) -> usize {
     1 + text[..pos.min(text.len())]
         .iter()
@@ -599,6 +610,22 @@ impl Store {
     /// The reverts that run now (a restart finds them here).
     pub fn reverts_running(&mut self) -> villa::Result<Vec<RevertRow>> {
         read_running(&self.conn, None)
+    }
+
+    /// The cards of session `sid` that no revert has used: each ends as failed with REASON (a newer preview, or the
+    /// session's end).  Their ids.
+    pub fn reverts_end_planned(&mut self, sid: &str, reason: &str) -> villa::Result<Vec<i64>> {
+        let mut ended = Vec::new();
+        for row in read_planned(&self.conn, sid)? {
+            self.revert_event(
+                row.id,
+                &RevertEvent::Fail {
+                    reason: reason.to_owned(),
+                },
+            )?;
+            ended.push(row.id);
+        }
+        Ok(ended)
     }
 
     /// Whether a revert of session `sid` runs.

@@ -34,18 +34,21 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "budgets/page/subscribe", BudgetsPageSubscribe(Subscribe) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "a hub-fed view shows the Budgets page: the subscriptions' meters with their pace, then the scope tree (meter, spent per unit, an editable limit cell, forecast, burn, state; a run's share of its plan), read a page at a time",
             check: |p: &Subscribe| check_ids(&p.view, None),
         ),
         method!(
             "budgets/page/set", BudgetsPageSet(Set) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "a change to a Budgets page view: refresh reads the tree and the meters again",
             check: |p: &Set| check_ids(&p.view, None),
         ),
         method!(
             "budgets/page/close", BudgetsPageClose(ViewId) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "a Budgets page view is shown no more",
             check: |p: &ViewId| check_ids(&p.view, None),

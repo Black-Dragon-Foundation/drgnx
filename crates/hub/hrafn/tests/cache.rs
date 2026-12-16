@@ -250,7 +250,8 @@ fn second_writer_is_refused_readers_continue() {
                 .await
                 .unwrap();
             match crate::open_writer_on(dir.path(), &fp('a'), REC).await {
-                Err(StoreError::Busy(why)) => {
+                Err(e @ StoreError::Busy { .. }) => {
+                    let why = e.to_string();
                     assert!(why.contains("the cache is written by hub"), "{why}");
                     assert!(why.contains(&std::process::id().to_string()), "{why}");
                 }
@@ -273,6 +274,35 @@ fn second_writer_is_refused_readers_continue() {
                 .await
                 .unwrap();
             assert_eq!(r.has(KeyKind::Chunk, &[key(3)]).await.unwrap(), [true]);
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A refused writer waits for the holder's release, with no clock: `writer_released` ends when the holder's
+/// cache is gone, and not before.
+#[test]
+fn a_refused_writer_is_told_when_the_holder_lets_go() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let w = writer_on(dir.path()).await;
+            let file = w.path().to_path_buf();
+            let (tx, mut rx) = tokio::sync::oneshot::channel();
+            let waiter = saman::spawn_thread("cache-writer-wait", move |b2| {
+                let released = VectorCache::writer_released(b2, &file).is_ok();
+                saman::delivered(tx.send(released).map_err(|_| ()), "the release is told");
+            })
+            .unwrap();
+            // the holder still holds the lock: nothing is told before it lets go
+            assert!(rx.try_recv().is_err(), "told while the writer was held");
+            w.shutdown(b);
+            let told = stund::real::timeout(Duration::from_secs(10), rx).await;
+            assert!(
+                told.expect("not told after the holder let go").unwrap(),
+                "the wait failed"
+            );
+            saman::join(b, waiter).unwrap();
         })
     })
     .unwrap();

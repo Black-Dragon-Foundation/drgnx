@@ -1644,7 +1644,7 @@ fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
         // the local engine, when the role names it and it may run (its download consented and in place)
         let engine = front
             .search
-            .engine(&front)
+            .engine_bulk(&front)
             .await
             .map(|(id, e)| (id, e as Arc<dyn urdr::graph::search::Embedder>));
         let engine = engine.as_ref().map(|(id, e)| (id.as_str(), e.clone()));

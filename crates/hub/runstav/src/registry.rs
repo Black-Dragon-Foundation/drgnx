@@ -3,6 +3,7 @@
 //! table are printed from it (`ratatoskr methods --json|--markdown`, [`methods_json_text`], [`markdown_table`]) and no
 //! copy of either is kept in git.
 
+use crate::cap::Caps;
 use crate::decode;
 use crate::events::events;
 use crate::methods::{self, Params};
@@ -12,7 +13,7 @@ use schemars::{JsonSchema, Schema};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 /// The protocol this hub speaks, and the oldest it still serves.
 pub const PROTO: u32 = 1;
@@ -48,6 +49,37 @@ impl Class {
 /// A method's params, decoded, and the dotted paths of the keys it dropped (the answer's `ignored`).
 pub type Decoded = (Params, Vec<String>);
 
+/// How a method's answer stays inside [`crate::line::REPLY_BUDGET`] (docs/develop/hub.md, "Reply size"): each method
+/// declares one class, and the registry's tests read its types to check the class is true.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    /// The result type has no list or text that grows: every array has `maxItems` in its schema.
+    Small,
+    /// The params embed [`crate::page::Page`] and the result [`crate::page::PageInfo`]: a page ends at `limit` items
+    /// (default `default`, at most `max`) or at the byte budget.
+    Paged { default: u32, max: u32 },
+    /// A read of a byte range: the params give where to start and `max_bytes` (default `default_bytes`, at most
+    /// `REPLY_BUDGET`), and the result says where the next read starts.
+    Ranged { default_bytes: u32 },
+    /// The result names a file or an artifact and its size; the client reads the bulk itself.
+    Handle,
+    /// A subscription: the data comes as events, and each event is inside the budget.
+    Live,
+}
+
+impl Size {
+    /// The class as a word, as `ratatoskr methods --json` prints it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Size::Small => "small",
+            Size::Paged { .. } => "paged",
+            Size::Ranged { .. } => "ranged",
+            Size::Handle => "handle",
+            Size::Live => "live",
+        }
+    }
+}
+
 /// One method.
 pub struct Method {
     pub name: &'static str,
@@ -55,6 +87,8 @@ pub struct Method {
     pub classes: &'static [Class],
     /// It writes work.db.
     pub writes: bool,
+    /// How its answer stays inside the reply budget.
+    pub size: Size,
     /// The [`Params`] variant its params decode to (one per method: [`Params::VARIANTS`]).
     pub variant: &'static str,
     pub doc: &'static str,
@@ -84,12 +118,58 @@ pub fn registry() -> &'static [Method] {
     &REGISTRY
 }
 
+/// The caps of each method's result (index as in [`registry`]), built from its schema the first time one is asked for.
+/// The registry is static, so a cap never goes stale.
+static RESULT_CAPS: LazyLock<Vec<OnceLock<Caps>>> =
+    LazyLock::new(|| registry().iter().map(|_| OnceLock::new()).collect());
+
+/// The caps of METHOD's result: where each list of it is cut ([`Caps::cut`]); none for a method the registry does not
+/// know.
+pub fn result_caps(method: &str) -> Option<&'static Caps> {
+    let all = registry();
+    let i = all.binary_search_by_key(&method, |m| m.name).ok()?;
+    Some(RESULT_CAPS[i].get_or_init(|| Caps::of(&(all[i].result)().to_value())))
+}
+
 /// The method called `name`.
 pub fn find(name: &str) -> Option<&'static Method> {
     let all = registry();
     all.binary_search_by_key(&name, |m| m.name)
         .ok()
         .map(|i| &all[i])
+}
+
+/// The params that make METHOD's answer smaller: the ones of its params object that bound a count or a size, or
+/// start a read later (a `too-large` error names them).  Empty for a method the registry does not know.
+pub fn narrowing_params(method: &str) -> Vec<String> {
+    const NARROWS: [&str; 10] = [
+        "limit",
+        "cursor",
+        "top",
+        "after",
+        "n",
+        "from",
+        "at",
+        "max_bytes",
+        "tail_bytes",
+        "offset",
+    ];
+    let Some(m) = find(method) else {
+        return Vec::new();
+    };
+    let schema = (m.params)();
+    let Some(props) = schema
+        .as_value()
+        .get("properties")
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+    NARROWS
+        .iter()
+        .filter(|n| props.contains_key(**n))
+        .map(|n| (*n).to_string())
+        .collect()
 }
 
 /// `T`'s JSON Schema (2020-12), named types under `$defs`.
@@ -123,17 +203,12 @@ pub fn decode_params<T: DeserializeOwned>(v: &Value) -> Result<(T, Vec<String>),
 /// `v` as the result or event type `T`, encoded again.  What does not fit is `internal` with its path.
 pub fn check_as<T: DeserializeOwned + Serialize>(v: &Value) -> Result<Value, Error> {
     let t: T = serde_path_to_error::deserialize(v).map_err(|e| {
-        field_in_path(Error {
-            code: ErrorCode::Internal,
-            message: e.inner().to_string(),
-            path: e.path().iter().next().map(|_| e.path().to_string()),
-        })
+        field_in_path(
+            Error::new(ErrorCode::Internal, e.inner().to_string())
+                .with_path_opt(e.path().iter().next().map(|_| e.path().to_string())),
+        )
     })?;
-    serde_json::to_value(&t).map_err(|e| Error {
-        code: ErrorCode::Internal,
-        message: e.to_string(),
-        path: None,
-    })
+    serde_json::to_value(&t).map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))
 }
 
 /// The registry as `ratatoskr methods --json` prints it: `{proto, proto_min, records, schema, methods, events}`.
@@ -145,6 +220,7 @@ pub fn methods_json() -> Value {
                 "name": m.name,
                 "classes": m.classes.iter().map(|c| c.name()).collect::<Vec<_>>(),
                 "writes": m.writes,
+                "size": size_json(m.size),
                 "doc": m.doc,
                 "params": (m.params)().to_value(),
                 "result": (m.result)().to_value(),
@@ -155,10 +231,23 @@ pub fn methods_json() -> Value {
         .iter()
         .map(|e| json!({"name": e.name, "doc": e.doc, "data": (e.data)().to_value()}))
         .collect();
+    // what the envelope of an answer and of an event adds to `result` and `data`
+    let envelope = json!({"truncated": schema_of::<Vec<crate::cap::Truncated>>().to_value()});
     sorted(json!({
         "proto": PROTO, "proto_min": PROTO_MIN, "records": RECORDS, "schema": SCHEMA,
-        "methods": methods, "events": events,
+        "methods": methods, "events": events, "envelope": envelope,
     }))
+}
+
+/// A size class as the JSON of `ratatoskr methods --json` has it.
+fn size_json(s: Size) -> Value {
+    match s {
+        Size::Paged { default, max } => json!({"class": "paged", "default": default, "max": max}),
+        Size::Ranged { default_bytes } => {
+            json!({"class": "ranged", "default_bytes": default_bytes})
+        }
+        other => json!({"class": other.word()}),
+    }
 }
 
 /// `methods_json()` as `ratatoskr methods --json` prints it: pretty, keys sorted, a newline at the end.
@@ -1031,5 +1120,17 @@ mod tests {
             t.contains("`{env: [{name: EnvName, value: string}]}`"),
             "{t}"
         );
+    }
+
+    /// [14a] a too-large error names the params that ask for less, read from the method's own params
+    #[test]
+    fn narrowing_params_are_the_methods_own() {
+        assert_eq!(narrowing_params("jobs/peaks"), ["limit", "cursor"]);
+        let log = narrowing_params("exec/log");
+        for p in ["from", "n", "tail_bytes", "at", "max_bytes"] {
+            assert!(log.iter().any(|l| l == p), "{p} in {log:?}");
+        }
+        assert!(narrowing_params("ping").is_empty());
+        assert!(narrowing_params("no/such").is_empty());
     }
 }

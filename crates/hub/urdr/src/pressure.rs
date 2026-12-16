@@ -26,7 +26,7 @@ pub enum PressureWhy {
     CommitSlow { ms: u64 },
     /// A background request waited long for the thread (milliseconds).
     QueueAge { ms: u64 },
-    /// The WAL is large: the checkpoint is behind (bytes).
+    /// The checkpoint is behind: the WAL holds this many bytes of frames that none has copied back.
     CheckpointBehind { wal_bytes: u64 },
     /// The background lane's room is taken: producers wait for it.
     BackgroundFull,
@@ -203,8 +203,12 @@ pub enum Event {
     Commit(Duration),
     /// A background request, when the thread took it, had waited this long.
     QueueAge(Duration),
-    /// The WAL file's size after a write or a checkpoint.
+    /// The bytes of the frames that the WAL holds and no checkpoint has copied back, after a write (not the file's size:
+    /// a checkpoint leaves the file as large as it was).
     Wal(u64),
+    /// The same after a checkpoint's report: the one reading that also ends a state the WAL raised (a write's reading
+    /// before the checkpoint ran says only that frames still wait).
+    Checkpointed(u64),
     /// The background requests that wait, when the thread took one.
     Depth(usize),
     /// A test's: the gauge judges by these limits from now on (a test that waits for a store's work must not meet the
@@ -272,7 +276,7 @@ impl Gauge {
                 let ms = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX);
                 (1, PressureWhy::QueueAge { ms })
             }),
-            Event::Wal(bytes) => {
+            Event::Wal(bytes) | Event::Checkpointed(bytes) => {
                 let why = PressureWhy::CheckpointBehind { wal_bytes: bytes };
                 if bytes >= l.wal_hard {
                     Some((2, why))
@@ -294,6 +298,8 @@ impl Gauge {
     ///   as it is (its reason stays the one it was entered with, so a change is one change).
     /// - The way down is by commits only: `calm` commits in a row under the state's level step it down, to the highest
     ///   level those commits showed (`normal` when none showed one). A commit at the state's level starts the count again.
+    ///   A state that the WAL raised (`CheckpointBehind`) also falls with the WAL: a `Wal` reading below its level (the
+    ///   checkpoint's report) sets the state to the level that reading reaches, or `normal`.
     pub fn observe(&mut self, now: Instant, event: Event) -> bool {
         // a test's: the gauge starts over under the new limits (no state, no smoothed time, no count)
         #[cfg(feature = "test-hooks")]
@@ -314,6 +320,20 @@ impl Gauge {
                 self.easing = None;
             }
             Some((level, _)) if level == current => {
+                self.calm = 0;
+                self.easing = None;
+            }
+            // the checkpoint's report is an event of the cause that raised this state: the frames that wait fell, so the
+            // state falls with them (no commit may follow it on an idle store, and the commits that ran while the
+            // checkpoint was behind each read the frames that still pended)
+            lower
+                if matches!(event, Event::Checkpointed(_))
+                    && matches!(self.state.why(), Some(PressureWhy::CheckpointBehind { .. })) =>
+            {
+                self.state = match lower {
+                    Some((level, why)) => Pressure::at(level, why, now),
+                    None => Pressure::Normal,
+                };
                 self.calm = 0;
                 self.easing = None;
             }
@@ -516,12 +536,58 @@ mod tests {
         );
     }
 
+    /// The WAL reading that raised a state also ends it: the checkpoint's report (a `Wal` event of the frames still
+    /// pending) arrives after the commits that ran while it was behind, and no commit follows it on an idle store.
+    #[test]
+    fn a_wal_reading_that_falls_ends_the_state_it_raised() {
+        let mut g = Gauge::new(Limits::DEFAULT);
+        g.observe(at(1), Event::Wal(80 << 20));
+        // the commits of the wait read the frames that still pend: the state stays
+        for i in 0..24u64 {
+            g.observe(at(2 + i), Event::Commit(ms(1)));
+            g.observe(at(2 + i), Event::Wal(80 << 20));
+        }
+        assert!(matches!(g.reading().pressure, Pressure::Saturated { .. }));
+        // the checkpoint's report: nothing pends, and no commit follows
+        assert!(g.observe(at(100), Event::Checkpointed(0)));
+        assert_eq!(g.reading().pressure, Pressure::Normal);
+        // a write's reading of no pending frames does not end it: no checkpoint has run
+        g.observe(at(101), Event::Wal(80 << 20));
+        g.observe(at(102), Event::Wal(0));
+        assert!(matches!(g.reading().pressure, Pressure::Saturated { .. }));
+        // a lower reading that is still a warning leaves the lower level, with its own number
+        g.observe(at(103), Event::Checkpointed(20 << 20));
+        assert!(
+            matches!(
+                g.reading().pressure,
+                Pressure::Elevated {
+                    why: PressureWhy::CheckpointBehind { wal_bytes },
+                    ..
+                } if wal_bytes == 20 << 20
+            ),
+            "{:?}",
+            g.reading()
+        );
+        // a state that another cause raised is not the WAL's to end
+        let mut g = Gauge::new(Limits::DEFAULT);
+        g.observe(at(1), Event::QueueAge(Duration::from_secs(5)));
+        g.observe(at(2), Event::Checkpointed(0));
+        assert!(matches!(
+            g.reading().pressure,
+            Pressure::Elevated {
+                why: PressureWhy::QueueAge { .. },
+                ..
+            }
+        ));
+    }
+
     fn any_event() -> impl proptest::strategy::Strategy<Value = Event> {
         use proptest::prelude::*;
         prop_oneof![
             (0u64..4000).prop_map(|n| Event::Commit(Duration::from_millis(n))),
             (0u64..4000).prop_map(|n| Event::QueueAge(Duration::from_millis(n))),
             (0u64..(128 << 20)).prop_map(Event::Wal),
+            (0u64..(128 << 20)).prop_map(Event::Checkpointed),
             (0usize..64).prop_map(Event::Depth),
         ]
     }
@@ -562,6 +628,21 @@ mod tests {
             // the exit: fast commits alone end any state
             for i in 0..200u64 {
                 g.observe(at(1000 + i), Event::Commit(ms(1)));
+            }
+            proptest::prop_assert_eq!(g.reading().pressure, Pressure::Normal);
+            // the exit of a real producer: each write sends its commit and then the frames that wait for a checkpoint
+            // (none), and that pair ends any state too
+            for i in 0..8u64 {
+                g.observe(at(2000 + i), Event::Commit(Duration::from_secs(5)));
+            }
+            proptest::prop_assert!(
+                matches!(g.reading().pressure, Pressure::Saturated { .. }),
+                "{:?}",
+                g.reading()
+            );
+            for i in 0..200u64 {
+                g.observe(at(3000 + 2 * i), Event::Commit(ms(1)));
+                g.observe(at(3001 + 2 * i), Event::Wal(0));
             }
             proptest::prop_assert_eq!(g.reading().pressure, Pressure::Normal);
         }

@@ -294,6 +294,9 @@ impl PartDir {
         if let Err(e) = blobs::share(b, reg.root(), &self.part, &hashed) {
             tracing::warn!(error = %e, "the artifact store: the files were not all shared with the blob store");
         }
+        // the files and the blobs are made durable in this one step, not by two directory syncs a file (a fetch of 40,934
+        // files took ten minutes: proof ipf9); the rename of the folder then makes the artifact appear whole
+        eitri::sync_fs(b, &self.part).map_err(|e| io_err("syncing", &self.part, e.into()))?;
         match eitri::rename_dir(
             b,
             std::path::Path::new(&self.part),
@@ -542,6 +545,38 @@ mod tests {
 
     fn key(c: char) -> ArtifactKey {
         ArtifactKey(c.to_string().repeat(64))
+    }
+
+    // [D] tmpfs root (proof ipf9: a fetch's commit made two directory syncs a file): a commit of a part costs the same few
+    // syncs for 5 files or 60 (the rename of the folder, once), the second part's files all being links of blobs the first made
+    #[test]
+    fn a_commit_syncs_a_few_directories_whatever_the_number_of_files() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let mut reg = crate::sync::register::Register::open(b, t.path()).unwrap();
+            let mut syncs = |k: char, n: usize| {
+                let part = store
+                    .begin(b, "p", Variant::Gate, "fetch", &key(k))
+                    .unwrap()
+                    .part()
+                    .unwrap();
+                for i in 0..n {
+                    eitri::fs::create_dir_all(b, part.path().join("d")).unwrap();
+                    eitri::fs::write(b, part.path().join(format!("d/f{i}")), format!("f{i}"))
+                        .unwrap();
+                }
+                let before = eitri::dir_syncs();
+                part.commit(b, &mut reg, 5).unwrap();
+                eitri::dir_syncs() - before
+            };
+            let small = syncs('a', 5);
+            let big = syncs('b', 60);
+            // the register's own writes and the folder's rename sync a few directories, whatever the files
+            assert!(big <= small + 1, "5 files: {small} syncs, 60 files: {big}");
+            assert!(big < 10, "{big} directory syncs for one commit");
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root

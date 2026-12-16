@@ -58,6 +58,16 @@ has `[lints] workspace = true`); the generated files; the layers; and, over ever
 and the ownership check. The scanner resolves `use … as`, `type` aliases and glob imports within a file and reads
 macro arguments; clippy, which resolves paths across files, covers the rest.
 
+## Each crate alone
+
+`cargo check --workspace` unifies features, so a crate whose `test-hooks` feature forgets what its code or tests need
+still compiles there. `cargo xtask crate-alone [-p PACKAGE]...` runs `cargo check --locked --all-targets --all-features
+-p CRATE` for each member alone and lists the crates that fail with their first errors. Fix such a crate in its own
+`[features]` (forward the feature that it needs, as `einherjar`'s `test-hooks` does to `gleipnir/escape-fixture`) and its
+`[dev-dependencies]` (a dev-dependency may turn on a feature, as `kvedja` does for `urdr/test-hooks`); never add a crate
+only because it turns the feature on. It costs one check per crate, so it runs on the desktop (`xtask=crate-alone`), not
+in the gate.
+
 ## The fixer
 
 `cargo xtask fix RULE[,RULE] [-p PACKAGE]... [--root DIR] [--dry-run]` rewrites the sites of a rule that the compiler

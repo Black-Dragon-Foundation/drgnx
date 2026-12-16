@@ -4,7 +4,8 @@
 //!   INDEXED_TIPS`), and each commit's message, files (renames found) and hunks, through the trusted git. A merge keeps
 //!   its file list and its conflict resolution only (`--cc`, MP-28).
 //! - **§11's rules** ([`Filter`]): a file the built-in layer refuses or ignores (locks, vendored and minified files,
-//!   images, dot paths, secrets' names) has its name listed and no hunks ([`Treat::Names`]); one the repo's or the user's
+//!   images, dot paths, secrets' names) has its name listed and no hunks ([`Treat::Names`]), and so has a file with a
+//!   secret inside under any name (`holds_secret`, the file index's content rule); one the repo's or the user's
 //!   layer ignores, or any layer marks `no-embed`, gets keyword rows and no vectors ([`Treat::Keyword`]); the rest embed.
 //!   A commit of more than [`WIDE_FILES`] files keeps its list and the hunks of the first [`WIDE_KEEP`] files (`cut`).
 //! - **Keys** (MP-29): a message's vector is keyed by the sha256 of its text, a hunk row's by that of its text without
@@ -616,6 +617,36 @@ pub fn history_path(state: &Path, id: &str) -> PathBuf {
     state.join("history").join(format!("{id}.db"))
 }
 
+/// Whether the file F of commit C holds a secret ([`hrafn::files::secret_content`], the rule the file index applies):
+/// in the text of its hunks (the diff's prefix dropped, so a removed line counts as the added one does), in its text at
+/// the commit, or in its text at the first parent (the commit that removes a secret shows it only there). One rule for
+/// the files and the history; the hunks alone would miss a secret that the diff shows in part, and the texts alone a
+/// file too big to read ([`read::show`] gives none).
+fn holds_secret(b: &saman::Blocking, repo: &Path, c: &read::RawCommit, f: &read::RawFile) -> bool {
+    let diff: String = f
+        .hunks
+        .iter()
+        .flat_map(|h| &h.lines)
+        .map(|l| format!("{}\n", l.get(1..).unwrap_or_default()))
+        .collect();
+    if hrafn::files::secret_content(diff.as_bytes()) {
+        return true;
+    }
+    let before_path = f.old_path.as_deref().unwrap_or(&f.path);
+    let after = (f.status != "D")
+        .then(|| read::show(b, repo, &c.sha, &f.path))
+        .flatten();
+    let before = c
+        .parents
+        .first()
+        .filter(|_| f.status != "A")
+        .and_then(|p| read::show(b, repo, p, before_path));
+    [after, before]
+        .iter()
+        .flatten()
+        .any(|t| hrafn::files::secret_content(t.as_bytes()))
+}
+
 /// The rows of the commits SHAS of REPO (blocking: runs git).
 fn rows_of(
     b: &saman::Blocking,
@@ -627,9 +658,20 @@ fn rows_of(
     let raws = read::commits(b, repo, shas)?;
     let mut out = Vec::with_capacity(raws.len());
     for c in raws {
-        let treats: Vec<Treat> = c.files.iter().map(|f| filter.treat(b, &f.path)).collect();
+        let mut treats: Vec<Treat> = c.files.iter().map(|f| filter.treat(b, &f.path)).collect();
         let cut = c.files.len() > WIDE_FILES;
         let keep = if cut { WIDE_KEEP } else { c.files.len() };
+        // the files index's content rule, for the files whose hunks are read: a secret inside, under any name, keeps
+        // the file's name and no hunk
+        for (i, f) in c.files.iter().enumerate().take(keep) {
+            if treats[i] != Treat::Names
+                && !f.binary
+                && !f.hunks.is_empty()
+                && holds_secret(b, repo, &c, f)
+            {
+                treats[i] = Treat::Names;
+            }
+        }
         let mut hunks = Vec::new();
         let mut syms = Vec::new();
         for (i, f) in c.files.iter().enumerate().take(keep) {

@@ -92,7 +92,13 @@ pub enum Sub {
         /// The project's folder: the value is that project's own, not every project's.
         project: Option<String>,
     },
-    Sql(String),
+    Sql {
+        sql: String,
+        /// How many rows at most in the page.
+        limit: Option<u32>,
+        /// The `next` of the page before.
+        cursor: Option<String>,
+    },
     Compact {
         dry_run: bool,
     },
@@ -173,8 +179,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<GraphCom
     let mut opts: Vec<(String, Option<String>)> = Vec::new();
     // options that take a value
     let valued = [
-        "project", "out", "since", "tx", "entity", "to-ver", "field", "reason", "who", "access",
-        "expires", "with", "root", "only", "path", "where", "what", "until", "profile",
+        "limit", "cursor", "project", "out", "since", "tx", "entity", "to-ver", "field", "reason",
+        "who", "access", "expires", "with", "root", "only", "path", "where", "what", "until",
+        "profile",
     ];
     while let Some(arg) = p.next().map_err(e)? {
         match arg {
@@ -516,14 +523,19 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<GraphCom
             }
         }
         "sql" => {
-            known(&[]).map_err(|e| villa::Error::invalid(e.to_string()))?;
+            known(&["limit", "cursor"]).map_err(|e| villa::Error::invalid(e.to_string()))?;
             no_words(1).map_err(|e| villa::Error::invalid(e.to_string()))?;
-            Sub::Sql(
-                words
+            Sub::Sql {
+                sql: words
                     .first()
                     .cloned()
                     .ok_or_else(|| villa::Error::invalid("graph sql needs a SELECT"))?,
-            )
+                limit: get("limit")
+                    .map(|l| l.parse())
+                    .transpose()
+                    .map_err(|_| villa::Error::invalid("--limit is a number"))?,
+                cursor: get("cursor"),
+            }
         }
         "compact" => {
             known(&["dry-run"]).map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -760,7 +772,16 @@ impl GraphCommand {
                     None => json!({"get": {}}),
                 },
             ),
-            Sub::Sql(sql) => ("graph/sql", json!({"sql": sql})),
+            Sub::Sql { sql, limit, cursor } => {
+                let mut p = json!({"sql": sql});
+                if let Some(l) = limit {
+                    p["limit"] = json!(l);
+                }
+                if let Some(c) = cursor {
+                    p["cursor"] = json!(c);
+                }
+                ("graph/sql", p)
+            }
             Sub::Compact { dry_run } => ("graph/compact", json!({"dry_run": dry_run})),
             Sub::Proposed { accept, reject } => {
                 let mut p = json!({});
@@ -852,13 +873,29 @@ fn forget_run(b: &saman::Blocking, env: &Env, cmd: &GraphCommand) -> i32 {
             return 1;
         }
     };
-    let rows = match client.call("graph/sql", listing, LONG) {
+    // the listing comes a page at a time: every page, in order
+    let mut listing = listing;
+    let mut rows = match client.call("graph/sql", listing.clone(), LONG) {
         Ok(a) => a,
         Err(e) => {
             annall::err_line(&format!("ratatoskr graph: {e}"));
             return 1;
         }
     };
+    while let Some(next) = rows["next"].as_str().map(str::to_owned) {
+        listing["cursor"] = json!(next);
+        let page = match client.call("graph/sql", listing.clone(), LONG) {
+            Ok(a) => a,
+            Err(e) => {
+                annall::err_line(&format!("ratatoskr graph: {e}"));
+                return 1;
+            }
+        };
+        if let (Some(have), Some(more)) = (rows["rows"].as_array_mut(), page["rows"].as_array()) {
+            have.extend(more.iter().cloned());
+        }
+        rows["next"] = page["next"].clone();
+    }
     let known: Vec<String> = rows["rows"]
         .as_array()
         .into_iter()
@@ -1134,7 +1171,7 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
                 }
             ));
         }
-        Sub::Sql(_) => {
+        Sub::Sql { .. } => {
             let cols = list(&a["columns"]);
             out.push_str(&format!("{}\n", cols.join("\t")));
             for row in a["rows"].as_array().into_iter().flatten() {
@@ -1152,6 +1189,9 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
             }
             if a["truncated"] == true {
                 out.push_str("(truncated: more rows than the cap or the deadline allowed)\n");
+            }
+            if let Some(next) = a["next"].as_str() {
+                out.push_str(&format!("more: --cursor {next}\n"));
             }
         }
         Sub::Compact { .. } => {
@@ -1764,7 +1804,11 @@ mod tests {
         );
         assert!(!ok);
         let (t, _) = render(
-            &Sub::Sql("x".into()),
+            &Sub::Sql {
+                sql: "x".into(),
+                limit: None,
+                cursor: None,
+            },
             &json!({"columns": ["a", "b"], "rows": [[1, "x"], [null, "y"]], "truncated": true}),
         );
         assert!(

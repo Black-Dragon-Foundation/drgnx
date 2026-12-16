@@ -513,7 +513,7 @@ async fn board_cards(f: &Front, conn: u64, map: &str, plans: &[String]) -> Vec<b
     let caller = hub_caller();
     let mut cards = Vec::new();
     if plans.is_empty() {
-        let mut cursor: Option<u64> = None;
+        let mut cursor: Option<runstav::types::Cursor> = None;
         for _ in 0..BOARD_PAGES {
             let Ok(p) = serde_json::from_value::<FindParams>(json!({"cursor": cursor})) else {
                 break;
@@ -538,7 +538,7 @@ async fn board_cards(f: &Front, conn: u64, map: &str, plans: &[String]) -> Vec<b
                 status: t["status"].as_str().unwrap_or_default().to_owned(),
                 ..board::Card::default()
             }));
-            cursor = list.cursor;
+            cursor = list.next;
             if cursor.is_none() {
                 break;
             }

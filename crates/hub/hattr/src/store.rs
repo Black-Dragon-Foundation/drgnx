@@ -146,18 +146,18 @@ fn refused_notice(p: &Pending, why: &str) -> Value {
 /// The checks `config/settings` makes of a whole set before anything changes.
 fn check_set(project: Option<&str>, list: &[Override]) -> Result<(), runstav::wire::Error> {
     if project == Some("global") {
-        return Err(runstav::wire::Error {
-            code: runstav::wire::ErrorCode::InvalidParams,
-            message: "global is the name of the global set, not a project".into(),
-            path: Some("project".into()),
-        });
+        return Err(runstav::wire::Error::new(
+            runstav::wire::ErrorCode::InvalidParams,
+            "global is the name of the global set, not a project",
+        )
+        .with_path("project"));
     }
     if let Err((i, why)) = overrides::validate(list, project.is_some()) {
-        return Err(runstav::wire::Error {
-            code: runstav::wire::ErrorCode::InvalidParams,
-            message: why.message,
-            path: Some(format!("overrides[{i}].{}", why.path)),
-        });
+        return Err(runstav::wire::Error::new(
+            runstav::wire::ErrorCode::InvalidParams,
+            why.message,
+        )
+        .with_path(format!("overrides[{i}].{}", why.path)));
     }
     Ok(())
 }
@@ -186,11 +186,11 @@ async fn check_set_styles(list: &[Override]) -> Result<(), runstav::wire::Error>
         .map_err(|e| stofn::errors::internal(format!("the styles were not checked: {e}")))?;
     match first_bad {
         None => Ok(()),
-        Some((i, message)) => Err(runstav::wire::Error {
-            code: runstav::wire::ErrorCode::InvalidParams,
+        Some((i, message)) => Err(runstav::wire::Error::new(
+            runstav::wire::ErrorCode::InvalidParams,
             message,
-            path: Some(format!("overrides[{i}].value")),
-        }),
+        )
+        .with_path(format!("overrides[{i}].value"))),
     }
 }
 
@@ -1199,13 +1199,11 @@ impl Settings {
             deadline,
         }) = taken
         else {
-            return Err(runstav::wire::Error {
-                code: runstav::wire::ErrorCode::InvalidParams,
-                message:
-                    "nothing waits for that answer: it was answered, timed out or lost in a restart"
-                        .into(),
-                path: Some("id".into()),
-            });
+            return Err(runstav::wire::Error::new(
+                runstav::wire::ErrorCode::InvalidParams,
+                "nothing waits for that answer: it was answered, timed out or lost in a restart",
+            )
+            .with_path("id"));
         };
         if allow {
             let mut set: Vec<Override> = saman::lock(&self.overrides)

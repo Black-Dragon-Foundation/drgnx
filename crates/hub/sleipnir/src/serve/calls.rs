@@ -32,6 +32,10 @@ pub(super) static SAMPLE: Class = Class::new("serve-sample", 1, 2);
 pub(super) static ADMIT: Class = Class::new("serve-admit", 1, 16);
 /// An attempt's checkout, preparation, launch and end.
 pub(super) static ATTEMPT: Class = Class::new("serve-attempt", 2, 32);
+/// The end of an attempt that builds an artifact: its commit hashes, links and syncs every file of a folder, minutes for a
+/// large fetch. A class of its own, so that such a commit never holds a thread of [`ATTEMPT`]: the end of every other
+/// job (its result, its reservation given back) goes through whatever commits are slow (proof ipf9).
+pub(super) static COMMIT: Class = Class::new("serve-commit", 2, 32);
 /// Marks, kills, pauses, weights, keys to a helper, the island.
 pub(super) static CONTROL: Class = Class::new("serve-control", 2, 64);
 /// The inputs: blobs, bundle chunks and their unpack, the origin fetch.

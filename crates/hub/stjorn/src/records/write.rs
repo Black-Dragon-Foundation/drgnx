@@ -36,19 +36,11 @@ pub struct Actor {
 }
 
 fn invalid(msg: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: msg.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::InvalidParams, msg.to_string())
 }
 
 fn refuse(msg: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::NotAllowed,
-        message: msg.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::NotAllowed, msg.to_string())
 }
 
 /// The actor of caller C writing as METHOD, with SCOPE (`effects::scope_of`) and the project named PROJECT (a user's

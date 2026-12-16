@@ -109,6 +109,9 @@ pub struct Context {
     /// The roots the hub serves and their git worktrees, each with its MCP server.
     pub served: Vec<Served>,
     pub exempt: Exempt,
+    /// Files under a served root that Hrafn does not hold (git ignores them, they hold a secret, they are binary): the
+    /// search rules leave them alone. The hook asks the hub before a refusal and fills this in ([`command_files`]).
+    pub unheld: Vec<String>,
     /// How the agent names an MCP tool: `claude` (`mcp__S__T`) or `opencode` (`S_T`).
     pub kind: String,
     /// `agents.hook-search` is `relaxed`: the search verdicts allow (and the log says so); the edit ones still refuse.
@@ -123,7 +126,7 @@ pub struct Context {
 
 impl Context {
     /// The served root that holds P most closely.
-    pub(super) fn root_of(&self, p: &str) -> Option<&Served> {
+    pub fn root_of(&self, p: &str) -> Option<&Served> {
         let p = Path::new(p);
         self.served
             .iter()
@@ -131,9 +134,11 @@ impl Context {
             .max_by_key(|s| s.root.as_os_str().len())
     }
 
-    /// A file the rule is about: under a served root, not exempt.
+    /// A file the rule is about: under a served root, not exempt, and one Hrafn holds (not in [`Context::unheld`]).
     fn guarded(&self, p: &str) -> bool {
-        self.root_of(p).is_some() && !self.exempt.matches(Path::new(p))
+        self.root_of(p).is_some()
+            && !self.exempt.matches(Path::new(p))
+            && !self.unheld.iter().any(|u| u == p)
     }
 
     /// P as an absolute path from D (`~` is the home; `.` and `..` folded, as the shell's `cd` does).
@@ -727,6 +732,15 @@ fn def_names(pats: &[String]) -> Vec<String> {
     names
 }
 
+/// P lists headings: after a leading `^` it is `#`s and then only the pattern's own syntax for "any heading" (spaces,
+/// counts like `{1,3}`, `\+`, `.*`). A pattern with a word in it looks for one heading: an exact string.
+fn heading_listing(p: &str) -> bool {
+    let p = p.trim_start_matches('^');
+    p.starts_with('#')
+        && p.chars()
+            .all(|c| "# \t{},0123456789+*.\\s$()|?".contains(c))
+}
+
 fn judge_grep(g: &Grep, cx: &Context) -> Verdict {
     if g.paths.is_empty() || !g.paths.iter().any(|p| cx.guarded(p)) {
         return Verdict::of("allow");
@@ -736,9 +750,7 @@ fn judge_grep(g: &Grep, cx: &Context) -> Verdict {
     }
     if g.paths.iter().all(|p| p.ends_with(".md"))
         && !g.pats.is_empty()
-        && g.pats
-            .iter()
-            .all(|p| p.trim_start_matches('^').starts_with('#'))
+        && g.pats.iter().all(|p| heading_listing(p))
     {
         return Verdict::about("deny-headings", &g.paths);
     }
@@ -1035,6 +1047,72 @@ pub fn judge_run(cmd: &str, cwd: &Path, background: bool, cx: &Context) -> Verdi
         all.push(Verdict::because("deny-build", &why));
     }
     settle(all, cx)
+}
+
+/// The files the search rules of CMD (run in CWD) are about: each path of a grep that is under a served root and not
+/// exempt, as the rules judge it. The caller drops the folders and asks Hrafn about the files.
+pub fn command_files(cmd: &str, cwd: &str, cx: &Context) -> Vec<String> {
+    let Some(segs) = segments(cmd, cwd, cx) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for s in segs.iter().filter(|s| !s.piped) {
+        if let Some(g) = parse_grep(&s.argv, &s.dir, cx) {
+            for p in g.paths {
+                if cx.guarded(&p) && !unknown(&p) && !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The grep a native Grep call INPUT stands for: its pattern, its path (the call's folder when none), and what the
+/// output mode says (`files_with_matches`, the default, and `count` only list; `content` shows lines).
+fn native_grep(input: &Value, cx: &Context) -> Grep {
+    let ti = &input["tool_input"];
+    let cwd = input["cwd"].as_str().unwrap_or("/");
+    let path = ti["path"].as_str().filter(|p| !p.is_empty()).unwrap_or(cwd);
+    let mode = ti["output_mode"].as_str().unwrap_or("files_with_matches");
+    let lines = |k: &str| ti[k].as_u64().unwrap_or(0) > 0;
+    Grep {
+        pats: ti["pattern"]
+            .as_str()
+            .map(|p| vec![p.to_owned()])
+            .unwrap_or_default(),
+        dialect: Dialect::Extended,
+        paths: vec![cx.norm(cwd, path)],
+        context: lines("-A") || lines("-B") || lines("-C") || lines("context"),
+        from_file: false,
+        listing: mode != "content",
+    }
+}
+
+/// The files a native Grep call INPUT searches in content mode (none for a list or a count), as [`command_files`].
+pub fn grep_files(input: &Value, cx: &Context) -> Vec<String> {
+    let g = native_grep(input, cx);
+    if g.listing {
+        return Vec::new();
+    }
+    g.paths
+        .into_iter()
+        .filter(|p| cx.guarded(p) && !unknown(p))
+        .collect()
+}
+
+/// The hook's answer to the agent's native Grep or Glob tool: a Glob is allowed (`allow-glob`); a Grep is judged as the
+/// shell's grep is (a list of files or a count is allowed).
+pub fn decide_grep(input: &Value, cx: &Context) -> (Verdict, Option<String>) {
+    if input["tool_name"].as_str() == Some("Glob") {
+        return (Verdict::of("allow-glob"), None);
+    }
+    let v = settle(vec![judge_grep(&native_grep(input, cx), cx)], cx);
+    if !v.denies() {
+        return (v, None);
+    }
+    let out = deny_output(&message(&v, cx));
+    (v, Some(out))
 }
 
 // ---------------------------------------------------------------- messages

@@ -15,6 +15,7 @@ mod parsers;
 mod refs;
 mod registry;
 mod text;
+mod tomlmap;
 mod ts;
 pub mod worker;
 
@@ -61,8 +62,8 @@ pub fn embed_text_and_key(chunk: &Chunk) -> (&str, [u8; 32]) {
 /// references): tier 1 parses every stored file again, and the chunks keep their content keys, so no vector changes.
 /// Only ever up, never back to a number used before: a store stamped with it by another parse would not parse again
 /// (7 was a reverted parse's before the references'). 9: markdown headings are symbols. 10: every segment of a Rust
-/// path is a reference.
-pub const PARSE_VERSION: u32 = 10;
+/// path is a reference. 11: a TOML file's tables and keys are symbols.
+pub const PARSE_VERSION: u32 = 11;
 
 /// The text of a chunk's FTS columns. `symbols` is raw: the store encodes it (`encode_symbol`) on write.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -172,6 +173,12 @@ pub fn chunk_file_refs(
             Ok(done) => return done,
             Err(e) => set.say(pack.pack(), Unavailable::Worker(e.to_string())),
         }
+    }
+    // a TOML file: plain text chunks, and its tables and keys as the symbols of its outline
+    if lang == Lang::Text && path.ends_with(".toml") {
+        let (chunks, _) = text::chunk(path, generated, text, budget);
+        let symbols = tomlmap::symbols(text, &chunks);
+        return (chunks, symbols, Vec::new());
     }
     let tree_sitter = |kind| ts::chunk(set, kind, path, generated, text, budget);
     let none = |(c, s): (Vec<Chunk>, Vec<Symbol>)| (c, s, Vec::new());

@@ -637,6 +637,35 @@ fn a_software_rasteriser_is_no_gpu() {
     ));
 }
 
+/// B2-d (decision 6). A question on battery plans as on AC in `pause` mode and by its own rule in `igpu` and `dgpu`; only
+/// `pause` holds bulk work, and says why.
+#[test]
+fn a_question_on_battery_plans_as_on_ac_in_pause_mode_and_bulk_work_waits() {
+    use ratatoskr::search::engine_pick::{BATTERY_BULK_WHY, bulk_hold, question_on_battery};
+    let cfg = |b: BatteryGpu| Config {
+        battery: b,
+        ..Config::default()
+    };
+    // on AC nothing is held and nothing is planned as on battery
+    for b in [
+        BatteryGpu::Pause,
+        BatteryGpu::Integrated,
+        BatteryGpu::Discrete,
+    ] {
+        assert!(!question_on_battery(&cfg(b), false), "{b:?}");
+    }
+    assert!(
+        !question_on_battery(&cfg(BatteryGpu::Pause), true),
+        "a question in pause mode plans as on AC"
+    );
+    assert!(question_on_battery(&cfg(BatteryGpu::Integrated), true));
+    assert!(question_on_battery(&cfg(BatteryGpu::Discrete), true));
+    assert_eq!(bulk_hold(&cfg(BatteryGpu::Pause)), Some(BATTERY_BULK_WHY));
+    assert_eq!(bulk_hold(&cfg(BatteryGpu::Integrated)), None);
+    assert_eq!(bulk_hold(&cfg(BatteryGpu::Discrete)), None);
+    assert!(BATTERY_BULK_WHY.contains("question"), "{BATTERY_BULK_WHY}");
+}
+
 #[test]
 fn battery_pauses_or_uses_the_integrated_or_the_discrete_gpu() {
     let m = machine(

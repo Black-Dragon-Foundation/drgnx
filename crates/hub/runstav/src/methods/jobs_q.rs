@@ -26,6 +26,7 @@ pub struct ProjectRemoveParams {
 /// A registered project: the hub's id, its display name, its origin URL (empty: none) and its root commits.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Project {
     pub id: String,
     pub name: String,
@@ -40,6 +41,7 @@ pub struct Project {
 /// `jobs/project-list`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Projects {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub projects: Vec<Project>,
@@ -66,6 +68,7 @@ fn yes() -> bool {
 /// `jobs/allow`'s answer: the list as it is now.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Allowed {
     pub project: String,
     pub class: String,
@@ -132,36 +135,43 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "jobs/project-add", JobsProjectAdd(ProjectAddParams) -> Project,
+            size: Small,
             classes: [User], writes: true,
             doc: "a repository registered as a project: its root commits and origin recorded; every clone and worktree of it maps to its id. A shallow clone, or the same repository registered again, is refused",
         ),
         method!(
             "jobs/project-list", JobsProjectList(Empty) -> Projects,
+            size: Small,
             classes: [User], writes: false,
             doc: "the registered projects",
         ),
         method!(
             "jobs/project-remove", JobsProjectRemove(ProjectRemoveParams) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "a project removed from the registry, with the clones mapped to it",
         ),
         method!(
             "jobs/allow", JobsAllow(AllowParams) -> Allowed,
+            size: Small,
             classes: [User], writes: true,
             doc: "what a project's jobs may pull or run: a value added to or removed from its image, tool, host, net or build-net allow-list, or the list read; only the user's own connection may, an agent is refused",
         ),
         method!(
             "jobs/move", JobsMove(MoveJobParams) -> JobMoved,
+            size: Small,
             classes: [User, Agent], writes: true,
             doc: "a waiting job pinned to a machine (local or a runner's name); a running one is refused naming `restart`, unless restart is set: its attempt is then stopped and the job queued again on the machine, and its record notes who, when and the attempt it ended. A machine that cannot take it (podman, arch, disk, trust) is refused with why. The user's connection always may; an agent's session needs the matrix row job.move. The job's record and one WARN line name who did it",
         ),
         method!(
             "jobs/force", JobsForce(ForceParams) -> JobForced,
+            size: Small,
             classes: [User, Agent], writes: true,
             doc: "a waiting job started past the soft holds (pressure, battery, a probe that waits, a memory reservation held for the head); the hard limits (podman, arch, disk, trust) still refuse and the job still runs under its memory limit. The user's connection always may; an agent's session needs the matrix row job.force. The record and one WARN line name who did it",
         ),
         method!(
             "jobs/project-send", JobsProjectSend(ProjectSendParams) -> ProjectSend,
+            size: Small,
             classes: [User, Agent], writes: true,
             doc: "a project's send mode (all, heavy or none) set in its project-local settings, kept across a restart. The user's connection always may; an agent's session needs the matrix row job.send-mode. One WARN line names who did it",
         ),

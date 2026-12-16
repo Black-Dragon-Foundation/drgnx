@@ -376,11 +376,7 @@ fn keys(store: &Store, conn: u64, view: &str) -> Vec<Key> {
 }
 
 fn invalid(path: &str, message: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.into(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
 
 /// Run git's status in ROOT.

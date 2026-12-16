@@ -52,18 +52,21 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "changes/subscribe", ChangesSubscribe(Subscribe) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "a hub-fed view shows what the agents changed, grouped by the task each worked on (task, file, hunk; the hunks no task owns last), as rows",
             check: |p: &Subscribe| check_view(&p.view),
         ),
         method!(
             "changes/set", ChangesSet(Set) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "a change to a Changes view: refresh reads the sessions' edits again; a filter keeps one task's or one agent's groups",
             check: |p: &Set| check_view(&p.view),
         ),
         method!(
             "changes/close", ChangesClose(ViewId) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "a Changes view is shown no more",
             check: |p: &ViewId| check_view(&p.view),

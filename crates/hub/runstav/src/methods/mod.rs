@@ -64,18 +64,23 @@ pub struct Empty {}
 
 /// A params check's refusal at PATH.
 pub(crate) fn invalid(path: &str, message: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.into(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
+
+/// A method's `size:` as the value of [`crate::registry::Size`].
+macro_rules! size_of {
+    ($size:ident $({ $($sf:ident: $sv:expr),+ })?) => {
+        $crate::registry::Size::$size $({ $($sf: $sv),+ })?
+    };
+}
+pub(crate) use size_of;
 
 /// One method's definition (`registry::Method`): the params and result types give its schemas, its typed decode
 /// (wrapped in `Params::$variant`) and its result check.  `check:` adds a check of meaning after the decode.
 macro_rules! method {
     (
         $name:literal, $variant:ident($params:ty) -> $result:ty,
+        size: $size:ident $({ $($sf:ident: $sv:expr),+ $(,)? })?,
         classes: [$($class:ident),+], writes: $writes:expr, doc: $doc:literal
         $(, check: $check:expr)? $(,)?
     ) => {
@@ -83,6 +88,7 @@ macro_rules! method {
             name: $name,
             classes: &[$($crate::registry::Class::$class),+],
             writes: $writes,
+            size: $crate::methods::size_of!($size $({ $($sf: $sv),+ })?),
             variant: stringify!($variant),
             doc: $doc,
             params: $crate::registry::schema_of::<$params>,
@@ -197,7 +203,7 @@ params! {
     GatewayKeysHeld(Empty),
     AgentsList(Empty),
     AgentsStart(agents::StartParams),
-    AgentsGet(agents::ById),
+    AgentsGet(agents::GetParams),
     AgentsSend(agents::SendParams),
     AgentsStop(agents::ById),
     AgentsKill(agents::ById),
@@ -407,7 +413,7 @@ params! {
     GitUndoCommit(scm::Root),
     GitRemote(scm::Remote),
     GitRemoteStop(scm::RemoteId),
-    GitBranches(scm::Root),
+    GitBranches(scm::BranchesParams),
     GitCheckout(scm::Checkout),
     GitDeleteBranch(scm::DeleteBranch),
     GitStash(scm::Stash),
@@ -505,7 +511,7 @@ params! {
     JobsCheck(runners::CheckParams),
     JobsCheckState(runners::CheckRef),
     JobsChecks(runners::ChecksParams),
-    JobsStatus(Empty),
+    JobsStatus(runners::JobsStatusParams),
     JobsWhy(exec::ById),
     JobsTests(runners::TestsParams),
     JobsTestsSubscribe(runners::TestsSubscribe),
@@ -532,7 +538,7 @@ params! {
     StreamsFork(streams::ForkParams),
     StreamsMerge(streams::MergeParams),
     StreamsList(streams::ListParams),
-    StreamsStatus(streams::StreamRef),
+    StreamsStatus(streams::StatusParams),
     StreamsEvents(streams::EventsParams),
     StreamsText(streams::TextParams),
     StreamsUndo(streams::UndoParams),

@@ -6,7 +6,7 @@ use super::hub::EnvVar;
 use super::matrix::Role;
 use super::{Empty, invalid, method};
 use crate::registry::Method;
-use crate::types::{AbsPath, Bounded, Id, Prompt, RequestId, TaskRef, null_as_empty};
+use crate::types::{AbsPath, Bounded, Cursor, Id, Prompt, RequestId, TaskRef, null_as_empty};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -50,6 +50,7 @@ pub enum RpcId {
 /// A permission request the agent waits on.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Permission {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<RpcId>,
@@ -88,6 +89,7 @@ pub struct Usage {
 /// `agents/list` gets only `{id, name, job, task}`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Snapshot {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -443,6 +445,7 @@ pub struct HuddleReply {
 /// the replies, the proposed decision of an agreement, the user's decision, and its card.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Huddle {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -496,6 +499,7 @@ pub struct Grant {
 /// `agents/grants`: a session's Always grants, revoked ones included, oldest first.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Grants {
     pub grants: Vec<Grant>,
 }
@@ -550,6 +554,7 @@ pub struct WheelSaved {
 /// `compact-preview`, `before-tool`) and its last `_drgnx/context`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Panel {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub features: Vec<String>,
@@ -683,6 +688,7 @@ pub struct Fact {
 /// The facts behind a chip, as the hub knows them (nothing is guessed; an unknown value is not listed).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Explained {
     pub item: ExplainItem,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -694,6 +700,7 @@ pub struct Explained {
 /// agent runs them without asking). Fixed at the session's start; never faked.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Hooked {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub before_tool: Vec<String>,
@@ -777,20 +784,48 @@ pub struct Started {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Sessions {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub sessions: Vec<Snapshot>,
 }
 
-/// A session, its whole transcript and its change number.
+/// A session, a page of its transcript and its change number.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Transcript {
     pub session: Snapshot,
+    /// A page of the entries, oldest first.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 1000))]
     pub entries: Vec<Entry>,
     pub seq: u64,
+    /// The `cursor` of the next page of entries; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many entries follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
+
+/// `agents/get`: the session ID, with a page of its entries.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct GetParams {
+    pub id: Id,
+    /// How many entries at most: 1 to [`TRANSCRIPT_MAX_LIMIT`]; [`TRANSCRIPT_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `id` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
+}
+
+/// How many entries `agents/get` answers in a page when `limit` is not given.
+pub const TRANSCRIPT_DEFAULT_LIMIT: u32 = 200;
+
+/// The most entries that `limit` of `agents/get` may ask for.
+pub const TRANSCRIPT_MAX_LIMIT: u32 = 1000;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct SendParams {
@@ -866,6 +901,7 @@ pub struct SliceParams {
     pub from_step: u64,
     /// At most 50 steps (default 20).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 50))]
     pub n: Option<u64>,
 }
 
@@ -962,11 +998,14 @@ pub struct ToolOutput {
 /// A slice of a session's transcript by steps (never a whole transcript): the steps and their entries.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Slice {
     pub id: String,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 50))]
     pub steps: Vec<super::timeline::Step>,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 2000))]
     pub entries: Vec<(u64, Entry)>,
     /// The step after the slice, when there is more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1069,169 +1108,202 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "agents/list", AgentsList(Empty) -> Sessions,
+            size: Small,
             classes: [User, Agent, Service], writes: false,
             doc: "the sessions: snapshots for the user, {id, name, job, task} for the others (an agent: its own job's)",
         ),
         method!(
             "agents/start", AgentsStart(StartParams) -> Started,
+            size: Small,
             classes: [User], writes: true,
             doc: "a session the hub holds",
         ),
         method!(
-            "agents/get", AgentsGet(ById) -> Transcript,
+            "agents/get", AgentsGet(GetParams) -> Transcript,
+            size: Paged { default: TRANSCRIPT_DEFAULT_LIMIT, max: TRANSCRIPT_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "a session's snapshot, whole transcript and change number",
+            doc: "a session's snapshot, a page of its transcript (limit, cursor; next and remaining in the answer) and change number; a session with no process (exited, closed, ended and not yet out of the table) answers its snapshot with `exit`, `closed` or `ended` and no entries",
         ),
         method!(
             "agents/send", AgentsSend(SendParams) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "a prompt to the session (queued or steering as its mode says; intent ask: answer only, no plan change and no file touched; with if_free, only when it is free, else false)",
         ),
         method!(
             "agents/stop", AgentsStop(ById) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "the session's turn stops",
         ),
         method!(
             "agents/kill", AgentsKill(ById) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "the session ends",
         ),
         method!(
             "agents/resume", AgentsResume(ById) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "a session whose agent exited (or that was closed on a job) starts its agent again on the same transcript",
         ),
         method!(
             "agents/permission", AgentsPermission(PermissionParams) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user's answer to a permission request: the only way one is answered",
         ),
         method!(
             "agents/do", AgentsDo(DoParams) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user's other actions on a session: deliver-queue, unqueue, requeue, review",
         ),
         method!(
             "agents/move", AgentsMove(MoveParams) -> Started,
+            size: Small,
             classes: [User], writes: true,
             doc: "a session moved to another profile: stopped after its tool call, the new one started in the same worktree with a summary handoff",
         ),
         method!(
             "agents/role", AgentsRole(RoleParams) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "a session's role (its matrix column): the user's only, the one way to make a manager",
         ),
         method!(
             "agents/slice", AgentsSlice(SliceParams) -> Slice,
+            size: Small,
             classes: [User], writes: false,
             doc: "steps of a session's transcript with their entries (at most 50; never a whole transcript)",
             check: check_slice,
         ),
         method!(
             "agents/entries/subscribe", AgentsEntriesSubscribe(SessionRef) -> EntriesSubscribed,
+            size: Small,
             classes: [User], writes: false,
             doc: "this connection gets the session's `agent-entries` events from now on (they go to no one else); the change number to continue from",
         ),
         method!(
             "agents/entries/unsubscribe", AgentsEntriesUnsubscribe(SessionRef) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "this connection no longer gets the session's `agent-entries` events",
         ),
         method!(
             "agents/tool-input", AgentsToolInput(ToolInputParams) -> ToolInput,
+            size: Small,
             classes: [User], writes: false,
             doc: "a tool call's raw input, which no event carries (at most 256 KiB, else its JSON text cut and `truncated`)",
         ),
         method!(
             "agents/tool-output", AgentsToolOutput(ToolOutputParams) -> ToolOutput,
+            size: Small,
             classes: [User], writes: false,
             doc: "bytes `from`..`to` of a tool call's output, at most 256 KiB an answer (beyond what the hub kept: its head and tail, `truncated`), with the whole size",
         ),
         method!(
             "agents/pause", AgentsPause(ById) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "the session's turn is cancelled once the tool call running now completes, and its queue is held",
         ),
         method!(
             "agents/grants", AgentsGrants(ById) -> Grants,
+            size: Small,
             classes: [User], writes: false,
             doc: "the Always grants the user gave a session, as the hub's ledger keeps them (revoked ones included)",
         ),
         method!(
             "agents/grants/revoke", AgentsGrantsRevoke(GrantRevoke) -> Revoked,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user takes back an Always: the ledger marks it revoked, so the hub asks again for a matching request; says whether the agent's own rule is cleared or kept until it starts again, and whether a restart at the current step would clear it",
         ),
         method!(
             "agents/huddle/get", AgentsHuddleGet(ById) -> Huddle,
+            size: Small,
             classes: [User], writes: false,
             doc: "a huddle's record: its clash, the two sessions, its state, the replies (agent text), the agreement's proposal and the user's decision",
         ),
         method!(
             "agents/huddle/start", AgentsHuddleStart(HuddleStart) -> Huddle,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user opens a huddle between two sessions, or about a clash card's key (never a clash against a decision): each gets a brief of the facts and states its position with huddle_reply",
         ),
         method!(
             "agents/wheel/take", AgentsWheelTake(ById) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user takes the session's wheel: it stops after its current step, and once that turn has ended (agent-wheel held) nothing of it is written until the give",
         ),
         method!(
             "agents/wheel/give", AgentsWheelGive(ById) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user gives the wheel back (refused until held, and while the editor has unsaved buffers in the session's own worktree): the user's changes since the take go to the agent first, then its queue",
         ),
         method!(
             "agents/wheel/saved", AgentsWheelSaved(WheelSaved) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "the editor's answer to wheel-save: the files it left unsaved (true when a give was waiting for it)",
         ),
         method!(
             "agents/probe", AgentsProbe(ProbeParams) -> ProbeResult,
+            size: Small,
             classes: [User], writes: false,
             doc: "whether a profile's agent starts and answers initialize (it is started in its sandbox, asked, and ended; no session is made)",
             check: check_probe,
         ),
         method!(
             "agents/hook-session", AgentsHookSession(HookSessionParams) -> HookSessionAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "an outside agent CLI's hook session starts or ends (a hook's session-start and session-end): the hub joins it to the bridge of the agent process, the first of the hook's ancestors that is the agent of a live bridge of that kind; the answer is the bridge identity, or none",
             check: check_hook_session,
         ),
         method!(
             "agents/background-cancel", AgentsBackgroundCancel(BackgroundCancelParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "stop one item of the session's background list by its own request (`terminal/cancel`, `tool_call/cancel`, `session/cancel` of the child session; a job of the hub's own: its stop); an item that does not advertise cancel is refused with nothing sent (not-allowed), an item that is not listed: invalid-params",
         ),
         method!(
             "agents/background-output", AgentsBackgroundOutput(BackgroundOutputParams) -> ToolOutput,
+            size: Small,
             classes: [User], writes: false,
             doc: "the output of one item of the session's background list: a terminal's newest bytes as the hub kept them (at most 256 KiB, `truncated` when older ones were left out), a tool call's output; an item that is not listed or has no output: invalid-params",
         ),
         method!(
             "agents/context-drop", AgentsContextDrop(ContextDropParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "the agent drops an item of its context (`_drgnx/context/drop`, 10 s); an agent without the `drop` feature: invalid-params",
         ),
         method!(
             "agents/context-pin", AgentsContextPin(ContextPinParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "the agent pins or unpins an item of its context (`_drgnx/context/pin`, 10 s); an agent without the `pin` feature: invalid-params",
         ),
         method!(
             "agents/config", AgentsConfig(ConfigParams) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user switches a session's mode or model (`option` mode|model): a mode only to one on the provider's lock allow-list, else refused with the reason; the agent is asked by `session/set_config_option`, falling back to `session/set_mode` / `session/set_model` when it lacks the method",
         ),
         method!(
             "agents/explain", AgentsExplain(ExplainParams) -> Explained,
+            size: Small,
             classes: [User], writes: false,
             doc: "the facts behind a chip (context, cost, mode, model, waiting, mcp): facts only, from the hub's own state and the adapter's last report",
         ),
         method!(
             "agents/compact-preview", AgentsCompactPreview(ById) -> CompactPreview,
+            size: Small,
             classes: [User], writes: false,
             doc: "what a compaction would free, keep and summarise now, as the agent says (`_drgnx/compact/preview`, 10 s; nothing is compacted); an agent without the `compact-preview` feature: invalid-params",
         ),

@@ -1,0 +1,13 @@
+{"scenario": "history/lists-take-a-cursor", "requires": ["v1"], "doc": "The history lists are pages: history/blame, history/hunks, history/compare, history/op/hunks and git/blame take `limit` and `cursor`; a cursor that this hub did not give is invalid-params at `cursor`, and it is refused before the hub looks for the branch or the file (so it is the same for a branch the hub does not know)."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "history/blame", "params": {"path": "a.txt", "worktree_root": "$ROOT", "start": 0, "end": 4, "cursor": "7b7d"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params", "path": "cursor"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "history/hunks", "params": {"branch": "none", "since": 0, "cursor": "7b7d"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params", "path": "cursor"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "history/compare", "params": {"a": "x", "b": "y", "cursor": "7b7d"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params", "path": "cursor"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "history/op/hunks", "params": {"worktree": "$ROOT", "op": 1, "cursor": "7b7d"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "invalid-params", "path": "cursor"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "git/blame", "params": {"path": "a.txt", "worktree_root": "$ROOT", "cursor": "7b7d"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "invalid-params", "path": "cursor"}}, "within_ms": 10000}

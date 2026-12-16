@@ -16,11 +16,7 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 const LIST_WITHIN: Duration = Duration::from_millis(200);
 
 fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
-    Error {
-        code,
-        message: message.to_string(),
-        path: path.map(str::to_owned),
-    }
+    Error::new(code, message.to_string()).with_path_opt(path.map(str::to_owned))
 }
 
 fn no_such(id: &str) -> Error {

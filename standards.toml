@@ -62,7 +62,7 @@ hlaup = { clean = true, state = true }
 stund = { clean = true, state = true }
 eitri = { clean = true, state = true }
 draugr = { clean = true, state = true, state_later = ["no-poll"] }
-ratatoskr = { clean = true, state = true, state_later = ["no-poll"] }
+ratatoskr = { clean = true, state = true }
 stofn = { clean = true, state = true }
 kvedja = { clean = true, state = true }
 eykt = { clean = true, state = true, state_later = ["no-poll"] }
@@ -75,7 +75,7 @@ las = { clean = true, state = true }
 kanna = { clean = true, state = true }
 dromi = { clean = true, state = true }
 bok = { clean = true, state = true }
-muninn = { clean = true, state = true, state_later = ["no-poll"] }
+muninn = { clean = true, state = true }
 skynja = { clean = true, state = true }
 skyggna = { clean = true, state = true }
 leidangr = { clean = true, state = true, state_later = ["no-poll"] }

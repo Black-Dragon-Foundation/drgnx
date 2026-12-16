@@ -19,11 +19,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 fn err(message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::InvalidParams, message.to_string())
 }
 
 /// The Urdr records, written in the order put, on one task.
@@ -214,7 +210,15 @@ fn list(
     rec: &super::record::Records,
     p: DebugRunsList,
 ) -> Result<DebugRuns, Error> {
-    let runs = rec
+    let scope = format!("debug/runs/list|{}", p.root);
+    let page = runstav::page::Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        runstav::methods::debug_runs::RUNS_DEFAULT_LIMIT,
+        runstav::methods::debug_runs::RUNS_MAX_LIMIT,
+        &scope,
+    )?;
+    let runs: Vec<Value> = rec
         .list(b, &p.root)
         .into_iter()
         .map(|mut m| {
@@ -223,7 +227,15 @@ fn list(
             serde_json::to_value(m).unwrap_or(Value::Null)
         })
         .collect();
-    Ok(DebugRuns { runs })
+    // a run is named by its id: a run that retention removes between two pages does not move the others
+    let (runs, info) = runstav::page::page_vec(runs, &page, &scope, |r| {
+        r["id"].as_str().unwrap_or_default().to_owned()
+    })?;
+    Ok(DebugRuns {
+        runs,
+        next: info.next,
+        remaining: info.remaining,
+    })
 }
 
 fn get(

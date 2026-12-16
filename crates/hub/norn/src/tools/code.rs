@@ -14,6 +14,26 @@ pub const OPS: [&str; 15] = [
     "status", "why", "at", "bases", "searches",
 ];
 
+/// What the tool says about itself (a deferred-tool search matches it, and an agent reads it first): each op with its main
+/// arguments, then the rules of use.
+const DESCRIPTION: &str = "Search this project's code, docs and plans from its index, instead of grep, find or reading whole files. {op, args}:
+- search: query, mode (text, regex, name, pattern), scope, path, k; exact matches first
+- files: query (a file name's words)
+- symbols: name or names, match, kind, path: where it is defined
+- outline: path: a file's definitions or headings, with lines
+- read: path and lines \"A-B\", or symbol, or handle
+- map: the project's main definitions
+- usages: name: every use
+- commits: history by symbol, path or text
+- commit: one commit
+- index: every project's index state
+- status: this project's
+- why: path: why a file is or is not indexed
+- at: file, line: the definition there
+- bases: branches for git_scope
+- searches: your saved searches
+Pass `worktree` (absolute path) in args when you work in a worktree. Use search or usages before grep; Read only the range outline or symbols gives. Grep stays right for docs, git-ignored files, counts and file lists.";
+
 /// The `code` tool.
 struct Code;
 
@@ -42,7 +62,7 @@ impl Tool<Ctx> for Code {
     }
 
     fn description(&self) -> &str {
-        "Ask about this project's code. op: search, files, symbols, outline, read, map, usages, commits, commit, index, status, why, at, bases, searches."
+        DESCRIPTION
     }
 
     fn input_schema(&self) -> Value {
@@ -50,7 +70,7 @@ impl Tool<Ctx> for Code {
             "type": "object",
             "properties": {
                 "op": {"type": "string", "enum": OPS},
-                "args": {"type": "object", "description": "the op's arguments (`code` with op `search`: query, scope, k, mode, worktree, …)"}
+                "args": {"type": "object", "description": "the op's arguments (the list gives the main ones); every op takes `worktree`, an absolute path; `path` names a file, folder or glob"}
             },
             "required": ["op"],
             "additionalProperties": false

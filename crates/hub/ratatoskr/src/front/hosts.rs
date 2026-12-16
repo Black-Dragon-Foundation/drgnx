@@ -365,6 +365,7 @@ impl Agents for Front {
 impl Timeline for Front {
     fn session_finished(&self, sid: &str) {
         self.core.timeline.session_finished(sid);
+        crate::undo::revert::session_ended(self, sid);
     }
     fn wire_for(&self, s: norn::read::steps::Step) -> Boxed<'_, runstav::methods::timeline::Step> {
         Box::pin(self.core.timeline.wire_for_async(self, s))

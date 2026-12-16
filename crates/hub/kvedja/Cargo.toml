@@ -9,7 +9,7 @@ publish = false
 
 [features]
 # `version --json` says whether this is a test build; ratatoskr's `test-hooks` turns it on.
-test-hooks = []
+test-hooks = ["dromi/test-hooks"]
 
 [dependencies]
 annall.workspace = true
@@ -57,6 +57,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks"] }  # `Tx::for_test`: the graph tests' write
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }
 annall = { workspace = true, features = ["test-support"] }

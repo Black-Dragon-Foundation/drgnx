@@ -37,6 +37,8 @@ impl Session {
         // the slot follows the transition: `Install` put this process there, `ProcessGone` takes it out (a newer
         // process in the slot stays), so a door that finds no process sees the session as it is
         if gone {
+            // `going` is the typed reason: exited on its own, closed, stopped (`agents/stop`), killed
+            tracing::info!(sid = self.id, ?going, "a session's process leaves its cell");
             self.cell.uninstall(self);
         }
         self.flush_transcript();

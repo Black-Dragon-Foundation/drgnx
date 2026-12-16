@@ -260,6 +260,14 @@ pub async fn follow(f: Arc<Front>) {
 }
 
 pub async fn search(f: &Front, _: &Caller, p: PastSearch) -> Result<PastHits, Error> {
+    let scope = format!("agents/history/search|{}", p.query.0);
+    let page = runstav::page::Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        runstav::methods::past::PAST_DEFAULT_LIMIT,
+        runstav::methods::past::PAST_MAX_LIMIT,
+        &scope,
+    )?;
     if !ready(f).await? {
         return Err(off());
     }
@@ -269,7 +277,13 @@ pub async fn search(f: &Front, _: &Caller, p: PastSearch) -> Result<PastHits, Er
         .await
         .map_err(|e| internal(format!("the search: {e}")))?
         .map_err(internal)?;
-    Ok(PastHits { hits })
+    // best first; a hit is named by its place in that order
+    let (hits, info) = runstav::page::page_offset(hits, &page, &scope)?;
+    Ok(PastHits {
+        hits,
+        next: info.next,
+        remaining: info.remaining,
+    })
 }
 
 /// The session of REF and its file, read from the index on a blocking thread.

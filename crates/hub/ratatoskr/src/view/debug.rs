@@ -72,11 +72,7 @@ pub struct DebugViews {
 }
 
 fn err(message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, message.to_string())
 }
 
 /// C's tree for the session SN now: a new stop (or another frame) starts it again from the stop; a session running

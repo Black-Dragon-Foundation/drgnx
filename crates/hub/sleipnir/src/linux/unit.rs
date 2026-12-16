@@ -3,8 +3,18 @@
 //! itself, and is collected when it ends.
 
 use super::run;
-use crate::serve::platform::UnitState;
 use std::path::PathBuf;
+
+/// What a look at an attempt's unit found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitState {
+    /// The unit runs (or starts).
+    Up,
+    /// The machine said the unit is not up.
+    Down,
+    /// The look failed (the tool did not start or did not answer in time): no word of the unit. Never "not up".
+    Unknown,
+}
 
 /// job-exec's OOM score: still above every process of the user's, below the containers (1000), so in a job that runs
 /// out of memory the kernel takes a container first and job-exec lives to write the verdict (at an equal score the kernel picks by size, and has taken job-exec first).

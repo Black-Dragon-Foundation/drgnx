@@ -45,7 +45,9 @@ What each CLI gets:
   the code of the folder the agent works in (a linked worktree asks its project's index; a repository nested in the
   folder, which the hub indexes, is asked with its root or a worktree as `worktree`, an absolute path): the `op` is `search`,
   `files`, `symbols`, `outline`, `map`, `usages`, `commits`, `commit`, `index`, `status`, `why`, `at`, `bases` or
-  `searches`, and `args` are the arguments of that question. A setup that finds the servers of an older one
+  `searches`, and `args` are the arguments of that question. The tool's description lists each op with its main
+  arguments and the rules of use, and the server sends the same rules as its `instructions` in the MCP `initialize`
+  answer, so a client that defers its tools still tells the model when to use `code`. A setup that finds the servers of an older one
   (`drgnx-search`, `drgnx-code`, `drgnx-work`) takes them out. There is no `ratatoskr search mcp`.
 - **After a hub update the server keeps working.** Your agent starts each MCP server once and never starts it again,
   so a server of the old build runs after `ratatoskr update`. It is a relay: `drgnx` hands every line to the hub, and
@@ -84,6 +86,7 @@ changed entry as drift.
 |---|---|---|
 | `pre-bash` | before a shell command | judges it by the rules below; a refusal names the call to make instead |
 | `pre-monitor` | before a Monitor | the wait rule only (a Monitor already runs in the background) |
+| `pre-grep` | before a Grep or Glob | judges a Grep as the shell's grep (a file list or a count is allowed; a content search over code is refused); a Glob lists names and is always allowed (`allow-glob`) |
 | `pre-edit` | before an Edit, Write or NotebookEdit | refuses a file that is a mirror of the hub's records, and takes the claim on it |
 | `post-bash` | after a shell command | reports to the hub the files it changed outside the tools (`records/edited`), with a note when it was source |
 | `post-edit` | after an Edit or Write | reports the file (`records/edited`) |
@@ -94,10 +97,11 @@ changed entry as drift.
 | `pre-compact` | before the agent compacts | records the transcript's end as the next recap's boundary |
 
 A write of a memory or research file with Edit or Write is not refused: the hub makes it a record write, and the hook
-tells the agent so (`route-memory`). Its `stop` also asks once for each correction the user made to propose a candidate
-memory.
+tells the agent so (`route-memory`): a memory file as "memories are records; use `memory op=write` next time", a file
+under `docs/research/` as written as a record, with `memory op=research_write` for next time. Its `stop` also asks once
+for each correction the user made to propose a candidate memory.
 
-Only `pre-bash`, `pre-monitor` and `pre-edit` can refuse; the rest print nothing (`stop` prints one question). Every
+Only `pre-bash`, `pre-monitor`, `pre-grep` and `pre-edit` can refuse; the rest print nothing (`stop` prints one question). Every
 event talks to the running hub over its socket and never starts one.
 
 **One parse, every rule.** For a shell command the hook parses the line once, judges every rule against it and answers
@@ -109,7 +113,7 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 | a definition by grep (`grep 'fn dial'`, `'struct A\|struct B'`) | `deny-def` | `code op=symbols args={name: "dial", match: "exact"}`, or `args={names: ["A","B"]}` |
 | a body through grep context (`-A`, `-B`, `-C`) | `deny-body` | `code op=symbols` or `code op=outline`, then a Read with offset and limit |
 | a regex search over the project's files | `deny-regex` | `code op=search` with a question |
-| a markdown file's headings (`grep '^#' x.md`) | `deny-headings` | `code op=outline` with the file's path |
+| the listing of a markdown file's headings (`grep '^#' x.md`, `'^## '`, `'^#{1,3} '`) | `deny-headings` | `code op=outline` with the file's path; a search for one heading by its words (`grep '^## Lane 2' x.md`) is an exact string and is allowed |
 | a project file read through a pipe (`cat F \| grep`, `git show REV:F \| …`) | `deny-pipe` | Read, `code op=outline` |
 | sed, awk or perl reading a project file | `deny-read` | Read |
 | sed or perl editing one in place | `deny-edit` | Read, then Edit |
@@ -118,6 +122,9 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 | a build, a test or a compiler run on a machine that does not build (`agents.local-builds = "deny"`) | `deny-build` | the project's check command (`agents.check-command`) |
 | an Edit or Write of a mirror of the hub's records | `deny-mirror` | `work op=task_write`, `work op=records_write` or `work op=plan_write` |
 
+- **Files Hrafn does not hold.** Before the hook refuses a search of a file, it asks the hub (`search/why`) whether the
+  index holds the file. A file that git ignores, that holds a secret or that is binary is not held: the search is allowed
+  (a local note, a build log). A folder counts as held, and a hub that does not answer leaves the refusal in place.
 - **Allowed:** names and exact strings in docs, kb and plans, and a count or a file list over code. A command over files
   no root covers is allowed too: only the project's folder and the repositories the hub serves (with their git
   worktrees) count.

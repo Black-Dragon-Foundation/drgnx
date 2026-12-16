@@ -14,11 +14,13 @@ pub mod engine_hold;
 pub mod engine_install;
 pub mod engine_limits;
 pub mod engine_notice;
+pub mod engine_owner;
 pub mod engine_pick;
 pub mod engine_pool;
 pub mod engine_setup;
 pub mod history;
 pub mod host;
+pub mod host_watch;
 pub mod install;
 pub mod kept;
 pub mod key;
@@ -134,14 +136,6 @@ pub trait DocEmbedder: Send + Sync {
     }
 }
 
-/// The local engine as last resolved: the key it was resolved for (the settings, the power state, the install row's
-/// version), the device set its pool runs on, and the pool or why there is none.
-struct HeldEngine {
-    key: String,
-    devices: String,
-    got: Result<Arc<engine_pool::EnginePool>, String>,
-}
-
 /// The hub's Hrafn state that is not one project's: the built-in model's worker and the local engine, each shared by
 /// every project and by the entity embedder.
 pub struct Search {
@@ -152,15 +146,12 @@ pub struct Search {
     /// The models' installs: whether a model may be used is its row's.
     installs: Arc<install::Installs>,
     builtin: Mutex<Option<Arc<worker::WorkerEmbedder>>>,
-    /// The engine as last resolved: in its slot between the resolves, which take it out and put it back. Every resolve is
-    /// a job of `resolving`, so one runs at a time.
-    engine: Arc<Mutex<Option<HeldEngine>>>,
-    resolving: saman::ordered::Ordered,
-    /// The devices every engine of the hub shares.
-    devices: Arc<engine_hold::Devices>,
-    machine: tokio::sync::OnceCell<engine_pick::Machine>,
-    /// The usable GPUs beyond the chosen one at the last resolve (the one-time notice offers them).
-    extra: Mutex<Vec<engine_pick::EngineDevice>>,
+    /// The kernel's announcements of a change of the GPUs or of the power ([`host_watch`]), while the search runs.
+    host: Mutex<Option<host_watch::HostWatch>>,
+    /// Changes with each power event of the host: a project's tier 2 reads the host's facts again ([`Search::host_view`]).
+    host_moved: tokio::sync::watch::Sender<u64>,
+    /// The local engine's one state and its one writer (`engine_owner`): every reader gets its own access from it.
+    engine: Arc<engine_owner::EngineOwner<EngineResolver>>,
     offer: engine_notice::Offer,
     /// The parser set every project, history and view of the hub parses with: the one owner of it.
     parsers: Arc<hrafn::chunk::Parsers>,
@@ -176,27 +167,74 @@ impl Search {
         parsers: Arc<hrafn::chunk::Parsers>,
         owners: saman::tree::Tree,
     ) -> Search {
+        let models = models_root(env);
         Search {
+            engine: engine_owner::EngineOwner::new(EngineResolver {
+                models: models.clone(),
+                owners: owners.clone(),
+                devices: Arc::default(),
+                #[cfg(test)]
+                fixed: Arc::default(),
+            }),
             owners,
             parsers,
-            models: models_root(env),
+            models,
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ratatoskr")),
             installs: Arc::new(install::Installs::new(runtime)),
             builtin: Mutex::new(None),
-            engine: Arc::new(Mutex::new(None)),
-            resolving: saman::ordered::Ordered::new("search-engine-resolve"),
-            devices: Arc::default(),
-            machine: tokio::sync::OnceCell::new(),
-            extra: Mutex::new(Vec::new()),
+            host: Mutex::new(None),
+            host_moved: tokio::sync::watch::channel(0).0,
             offer: engine_notice::Offer::new(),
             stopped: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
-    /// The owner of the search's engine resolve, started in its stop tree, on the
-    /// runtime the caller runs in: the hub's configuration of the search does it, before any request.
+    /// The owner of the search's engine state, started in its stop tree, on the runtime the caller runs in: the hub's
+    /// configuration of the search does it, before any request.
     pub fn start(&self) {
-        self.resolving.start(&self.owners);
+        self.engine.start(&self.owners);
+        self.watch_host();
+    }
+
+    /// Starts the host watch: a change of the GPUs or of the power is one event of the engine's owner, so the owner is
+    /// told when it happens and nothing asks the host on an interval. No watch on a host that has no uevent socket.
+    fn watch_host(&self) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        // the thread only forwards: a send to an unbounded channel never waits
+        let Some(watch) = host_watch::HostWatch::start("search-host", move |e| {
+            annall::done(
+                tx.send(e).map_err(|e| villa::Error::io(e.to_string())),
+                "search: host event",
+            );
+        }) else {
+            return;
+        };
+        *saman::lock(&self.host) = Some(watch);
+        let engine = self.engine.clone();
+        let moved = self.host_moved.clone();
+        crate::clock::spawn_in(&self.owners, "search:host-events", async move {
+            while let Some(event) = rx.recv().await {
+                match event {
+                    host_watch::HostEvent::Devices => engine.devices_changed().await,
+                    host_watch::HostEvent::Power => {
+                        // the projects' tier 2 reads the power again (a hold on the battery ends by this event)
+                        moved.send_modify(|n| *n += 1);
+                        let on_battery =
+                            crate::clock::blocking(|b| power::on_battery(b, &power::root()))
+                                .await
+                                .unwrap_or(false);
+                        engine.power_changed(on_battery).await;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Changes with each power event of the host, and whether the host sends them (a host with no uevent socket does
+    /// not): a project follows it ([`project::Project::watch_host`]).
+    pub fn host_view(&self) -> (tokio::sync::watch::Receiver<u64>, bool) {
+        let watched = saman::lock(&self.host).is_some();
+        (self.host_moved.subscribe(), watched)
     }
 
     /// The stop tree the search's owners (the worker's and the reranker's turns, a project's tier 1) are started in.
@@ -210,21 +248,16 @@ impl Search {
     pub async fn stop(&self) {
         self.stopped
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        // after the resolve that runs now: it puts its pool in the slot, and the stop takes it from there
-        let slot = self.engine.clone();
-        let taken = slot.clone();
-        let held = match self
-            .resolving
-            .run(async move { saman::lock(&taken).take() })
-            .await
-        {
-            Ok(held) => held,
-            // the owner has ended: no resolve runs, and the slot is taken here
-            Err(_) => saman::lock(&slot).take(),
-        };
-        if let Some(HeldEngine { got: Ok(pool), .. }) = held {
-            pool.stop().await;
+        // the host watch first: no event reaches the owner after its stop
+        let watch = saman::lock(&self.host).take();
+        if let Some(w) = watch {
+            annall::done(
+                crate::clock::blocking(move |b| w.stop(b)).await,
+                "search: host watch",
+            );
         }
+        // the owner stops the pool that serves, and any pool that a later resolve makes
+        self.engine.stop().await;
         let worker = saman::lock(&self.builtin).take();
         if let Some(w) = worker {
             w.stop().await;
@@ -268,7 +301,7 @@ impl Search {
 
     /// The usable GPUs beyond the chosen one, as the last resolve found them.
     pub fn extra_gpus(&self) -> Vec<engine_pick::EngineDevice> {
-        saman::lock(&self.extra).clone()
+        self.engine.snapshot().extra.clone()
     }
 
     /// The one-time notice's state for this run.
@@ -276,83 +309,133 @@ impl Search {
         &self.offer
     }
 
-    /// This machine's GPUs and drivers, read once, on a blocking thread (a read that did not finish is tried again by the
-    /// next caller; this one gets an empty machine).
+    /// This machine's GPUs and drivers, read now, on a blocking thread (a read that did not finish gives an empty machine).
+    /// The engine's owner reads them on its own, and again on a device event; this is for a caller that wants its own
+    /// look (the download's consent).
     pub async fn machine(&self) -> engine_pick::Machine {
-        match self
-            .machine
-            .get_or_try_init(|| crate::clock::blocking(engine_pick::Machine::read_here))
-            .await
-        {
-            Ok(m) => m.clone(),
-            Err(e) => {
-                tracing::warn!("search: this machine's GPUs were not read: {e}");
-                engine_pick::Machine::default()
-            }
-        }
+        read_machine().await
     }
 
-    /// The local engine pool, once CONSENTED (the user consented to the download) and its install row says the GGUF and
-    /// its assets are installed (with their files there); never a download. Otherwise why not, and a chain that names it
-    /// falls through. It resolves the devices when the settings, the power state or the install row changed (one resolve
-    /// at a time), and keeps the pool, or why there is none, until then; a resolve that picks the same devices keeps the
-    /// pool.
-    pub async fn engine(
-        self: &Arc<Self>,
+    /// The machine is read again for the engine's owner (the hub's start does it, so `status.embedder` plans from it;
+    /// a device event does it later).
+    pub async fn read_machine(&self) {
+        self.engine.devices_changed().await;
+    }
+
+    /// The engine's access for PURPOSE: the engine's owner takes the inputs (CONSENTED, SETTINGS, ON_BATTERY and the
+    /// install row, as they are now: equal inputs are no event), and the answer is made from the snapshot at its start.
+    /// It names why there is no pool when there is none, and a chain that names the engine falls through. Never a
+    /// download.
+    pub async fn access(
+        &self,
         consented: bool,
         settings: &engine_setup::EngineSettings,
         on_battery: bool,
-    ) -> Result<Arc<engine_pool::EnginePool>, EmbedError> {
-        let not_installed = || EmbedError("the engine is not installed".into());
-        if !consented {
-            return Err(not_installed());
-        }
-        if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(EmbedError("the engine has ended with the hub".into()));
-        }
-        let cache = self
-            .models
-            .parent()
-            .ok_or_else(not_installed)?
-            .to_path_buf();
-        let ready = self.engine_ready().await.ok_or_else(not_installed)?;
-        // one resolve at a time, a job of `resolving` to the end: concurrent first requests share one resolve (each lists
-        // every installed asset's devices, a process with a GPU context) and one pool
-        let (me, settings) = (self.clone(), settings.clone());
-        self.resolving
-            .run(async move {
-                let mut held = saman::lock(&me.engine).take();
-                let out = me
-                    .resolve(&mut held, &settings, on_battery, cache, ready)
-                    .await;
-                *saman::lock(&me.engine) = held;
-                out
-            })
+        purpose: engine_owner::Purpose,
+    ) -> engine_owner::Access<Arc<engine_pool::EnginePool>> {
+        let install = self
+            .engine_ready()
             .await
-            .map_err(|e| EmbedError(e.to_string()))?
+            .map(|r| engine_owner::InstallView {
+                version: r.version,
+                assets: r.assets,
+            });
+        self.engine
+            .set_inputs(engine_owner::Inputs {
+                consented,
+                settings: settings.clone(),
+                on_battery,
+                install,
+            })
+            .await;
+        self.engine.access(purpose).await
     }
 
-    /// One resolve of [`Search::engine`], on the engine HELD (taken out of its slot for it).
-    async fn resolve(
-        &self,
-        held: &mut Option<HeldEngine>,
-        settings: &engine_setup::EngineSettings,
-        on_battery: bool,
-        cache: PathBuf,
-        ready: install::Ready,
-    ) -> Result<Arc<engine_pool::EnginePool>, EmbedError> {
-        let not_installed = || EmbedError("the engine is not installed".into());
-        let gguf = hrafn_embed::default_gguf();
-        // what the choice depends on: the settings, the power state and the install row (its version)
-        let key = format!("{}|{on_battery}|{}", settings.key(), ready.version);
-        if let Some(h) = held.as_ref()
-            && h.key == key
-        {
-            return h.got.clone().map_err(EmbedError);
+    /// The engine's owner, for a reader that follows its snapshots.
+    pub fn engine_owner(&self) -> &Arc<engine_owner::EngineOwner<EngineResolver>> {
+        &self.engine
+    }
+}
+
+/// This machine's GPUs and drivers, read now (`DRGNX_TEST_SYS` names a stand-in tree in a `test-hooks` build).
+async fn read_machine() -> engine_pick::Machine {
+    match crate::clock::blocking(engine_pick::Machine::read_here).await {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::warn!("search: this machine's GPUs were not read: {e}");
+            engine_pick::Machine::default()
         }
-        let machine = self.machine().await;
-        let (c, st, assets) = (cache.clone(), settings.clone(), ready.assets.clone());
-        let resolved = crate::clock::blocking(move |b| {
+    }
+}
+
+/// What the engine's owner asks of the hub for its effects: the machine, and the plan with a pool for it.
+#[derive(Clone)]
+pub struct EngineResolver {
+    /// `<cache>/models`.
+    models: PathBuf,
+    owners: saman::tree::Tree,
+    /// The devices every engine of the hub shares.
+    devices: Arc<engine_hold::Devices>,
+    /// A unit test's machine, read in place of this one.
+    #[cfg(test)]
+    fixed: Arc<Mutex<Option<engine_pick::Machine>>>,
+}
+
+impl engine_owner::Resolver for EngineResolver {
+    type Pool = Arc<engine_pool::EnginePool>;
+
+    fn read_machine(&self) -> BoxFuture<'static, engine_pick::Machine> {
+        #[cfg(test)]
+        if let Some(m) = saman::lock(&self.fixed).clone() {
+            return Box::pin(async move { m });
+        }
+        Box::pin(read_machine())
+    }
+
+    fn resolve(
+        &self,
+        inputs: engine_owner::Inputs,
+        machine: Arc<engine_pick::Machine>,
+        serving: Option<(String, Self::Pool)>,
+    ) -> BoxFuture<
+        'static,
+        (
+            engine_owner::Outcome<Self::Pool>,
+            Vec<engine_pick::EngineDevice>,
+        ),
+    > {
+        let me = self.clone();
+        Box::pin(async move { me.run(inputs, machine, serving).await })
+    }
+}
+
+impl EngineResolver {
+    /// One resolve: the plan for the inputs and the machine, and a pool for it (the pool that serves stays when its
+    /// device set is the plan's).
+    async fn run(
+        &self,
+        inputs: engine_owner::Inputs,
+        machine: Arc<engine_pick::Machine>,
+        serving: Option<(String, Arc<engine_pool::EnginePool>)>,
+    ) -> (
+        engine_owner::Outcome<Arc<engine_pool::EnginePool>>,
+        Vec<engine_pick::EngineDevice>,
+    ) {
+        use engine_owner::{OffWhy, Outcome, WaitWhy};
+        let (Some(install), Some(cache)) = (
+            inputs.install.clone(),
+            self.models.parent().map(std::path::Path::to_path_buf),
+        ) else {
+            return (Outcome::Off(OffWhy::NotInstalled), Vec::new());
+        };
+        let settings = inputs.settings.clone();
+        let (c, st, assets, on_battery) = (
+            cache,
+            settings.clone(),
+            install.assets.clone(),
+            inputs.on_battery,
+        );
+        let resolved = match crate::clock::blocking(move |b| {
             engine_setup::resolve(
                 b,
                 &c,
@@ -364,11 +447,20 @@ impl Search {
             )
         })
         .await
-        .map_err(|e| EmbedError(format!("the engine's setup did not finish: {e}")))?;
+        {
+            Ok(r) => r,
+            Err(e) => {
+                let why = WaitWhy {
+                    cause: engine_pick::WaitCause::Listing,
+                    text: format!("the engine's setup did not finish: {e}"),
+                };
+                return (Outcome::Wait(why), Vec::new());
+            }
+        };
         for e in &settings.errors {
             tracing::warn!("search: {e}");
         }
-        *saman::lock(&self.extra) = engine_setup::more_gpus(&resolved.plan, &settings.cfg);
+        let extra = engine_setup::more_gpus(&resolved.plan, &settings.cfg);
         let (members, notes): (
             Vec<(&'static hrafn_embed::EngineAsset, String)>,
             Vec<String>,
@@ -383,23 +475,25 @@ impl Search {
             engine_pick::Plan::Cpu { asset, notes, .. } => {
                 (vec![(*asset, "none".to_string())], notes.clone())
             }
-            engine_pick::Plan::Wait { .. } => {
-                // kept for this key: no request resolves again until the settings, the power or the assets change
-                let why = resolved.plan.wait_text().unwrap_or_default();
-                let devices = held.as_ref().map(|h| h.devices.clone()).unwrap_or_default();
-                *held = Some(HeldEngine {
-                    key,
-                    devices,
-                    got: Err(why.clone()),
-                });
-                return Err(EmbedError(why));
+            engine_pick::Plan::Wait { cause, .. } => {
+                let why = WaitWhy {
+                    cause: *cause,
+                    text: resolved.plan.wait_text().unwrap_or_default(),
+                };
+                let outcome = match cause {
+                    engine_pick::WaitCause::NoGpuChoice | engine_pick::WaitCause::PackOnly => {
+                        Outcome::Refused(why)
+                    }
+                    _ => Outcome::Wait(why),
+                };
+                return (outcome, extra);
             }
         };
         for n in notes {
             tracing::info!("search: {n}");
         }
-        // one pool per device set: another key that picks the same devices (the power state moved, the plan did not)
-        // keeps the pool and its engines
+        // one pool per device set: a resolve that picks the same devices (the power state moved, the plan did not) keeps
+        // the pool and its engines
         let devices = format!(
             "{}|{}",
             settings.key(),
@@ -409,18 +503,35 @@ impl Search {
                 .collect::<Vec<_>>()
                 .join(",")
         );
-        if let Some(h) = held.as_ref()
-            && h.devices == devices
-            && let Ok(pool) = &h.got
+        if let Some((held, pool)) = &serving
+            && *held == devices
         {
-            let pool = pool.clone();
-            *held = Some(HeldEngine {
-                key,
-                devices,
-                got: Ok(pool.clone()),
-            });
-            return Ok(pool);
+            return (
+                Outcome::Ready {
+                    pool: pool.clone(),
+                    devices,
+                },
+                extra,
+            );
         }
+        match self.build_pool(&settings, &resolved, members).await {
+            Ok(pool) => (Outcome::Ready { pool, devices }, extra),
+            Err(why) => (Outcome::Wait(why), extra),
+        }
+    }
+
+    /// The pool for MEMBERS: one engine for each, the reranking lane on the first one's GPU, the rates kept in the pin.
+    async fn build_pool(
+        &self,
+        settings: &engine_setup::EngineSettings,
+        resolved: &engine_setup::Resolved,
+        members: Vec<(&'static hrafn_embed::EngineAsset, String)>,
+    ) -> Result<Arc<engine_pool::EnginePool>, engine_owner::WaitWhy> {
+        let not_installed = || engine_owner::WaitWhy {
+            cause: engine_pick::WaitCause::AssetMissing,
+            text: "the engine is not installed".into(),
+        };
+        let gguf = hrafn_embed::default_gguf();
         let ncpu_systemd = engine_systemd().await;
         let pin = Arc::new(Mutex::new((
             resolved.pin.clone(),
@@ -428,6 +539,7 @@ impl Search {
         )));
         let mut lanes: Vec<(String, Arc<dyn engine_pool::Lane>, f64)> = Vec::new();
         let mut identity = None;
+        let ready_devices = self.devices.clone();
         // the reranking lane: the first member's engine build and GPU, when the reranker's GGUF is installed (at its size)
         let mut reranker = None;
         for (asset, device) in members {
@@ -482,7 +594,7 @@ impl Search {
                     })
                 }),
                 free: Some(Arc::new(engine_hold::free_native)),
-                devices: self.devices.clone(),
+                devices: ready_devices.clone(),
                 keep_warm: settings.keep_warm,
             }));
             identity.get_or_insert_with(|| engine.identity());
@@ -506,37 +618,39 @@ impl Search {
         let pool = Arc::new(
             engine_pool::EnginePool::new(lanes, identity, Some(on_rate)).with_reranker(reranker),
         );
-        *held = Some(HeldEngine {
-            key,
-            devices,
-            got: Ok(pool.clone()),
-        });
         Ok(pool)
     }
+}
 
+impl Search {
     /// Why the built-in worker, when there is one, runs on the CPU path after a lost GPU; none while it runs on the device
     /// it chose (or is not started). Read from the worker's own facts when asked.
     pub fn cpu_fallback(&self) -> Option<String> {
         self.worker_facts()?.fallback_reason()
     }
 
-    /// The GPU the engine is planned on, from the machine read at the hub's start (none until that read is in, or when
-    /// no GPU is visible): the reading `doctor`'s `vendors` come from, cheap enough for every `status`.
+    /// The GPU the engine is planned on, from the machine the owner read (none until that read is in, or when no GPU is
+    /// visible): the reading `doctor`'s `vendors` come from, cheap enough for every `status`.
     pub fn planned_gpu(&self) -> Option<engine_pick::PlannedGpu> {
-        engine_pick::planned_gpu(self.machine.get()?, &engine_pick::Visible::from_env())
+        let snapshot = self.engine.snapshot();
+        engine_pick::planned_gpu(
+            snapshot.machine.as_deref()?,
+            &engine_pick::Visible::from_env(),
+        )
     }
 
     /// The machine's GPUs have been read (the hub's start does it): before that `status.embedder` says nothing.
     pub fn machine_read(&self) -> bool {
-        self.machine.get().is_some()
+        self.engine.snapshot().machine.is_some()
     }
 
     /// The engine's pool is up: a resolve made it, and it has not ended.
     pub fn engine_up(&self) -> bool {
-        matches!(
-            saman::lock(&self.engine).as_ref(),
-            Some(HeldEngine { got: Ok(_), .. })
-        )
+        self.engine
+            .snapshot()
+            .access(engine_owner::Purpose::Question)
+            .pool()
+            .is_some()
     }
 
     /// What the built-in worker last said of itself (its device, its fallback), read from the worker when asked; none
@@ -771,6 +885,120 @@ mod tests {
             }
             let (_store, db) = kept::open_test(dir.path()).await;
             assert_eq!(stored_consent(&db).await, Some(consent));
+        })
+    }
+
+    /// B4 (Hrafn repair, F3). The engine's device listing fails once, as a passing fault does (a driver that was busy),
+    /// and answers the next time. The settings, the power and the install row are the same, and the next question must
+    /// look again: it lists the devices a second time. A wait kept until an unrelated input changes lists them once.
+    #[test]
+    fn a_resolve_that_waited_on_a_passing_fault_lists_the_devices_again_for_the_next_question() {
+        use std::os::unix::fs::PermissionsExt;
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let env = Env::new(&[(stig::HOME_VAR, dir.path().to_str().unwrap())], 1);
+            let models = models_root(&env);
+            let cache = models.parent().unwrap().to_path_buf();
+            let gguf = hrafn_embed::default_gguf();
+            let asset = hrafn_embed::engine_for(std::env::consts::OS, std::env::consts::ARCH)
+                .expect("an engine for this machine");
+            let calls = dir.path().join("list-devices-calls");
+            let exe = engine_install::exe_path(asset, &engine_install::dir_for(&cache, asset));
+            let (file, script, log) = (
+                engine_install::gguf_path(&models, gguf),
+                exe.clone(),
+                calls.clone(),
+            );
+            crate::clock::blocking(move |b| {
+                eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+                eitri::create_exclusive(b, &file, 0o666)
+                    .map_err(std::io::Error::from)
+                    .unwrap()
+                    .set_len(gguf.bytes)
+                    .unwrap();
+                eitri::fs::create_dir_all(b, script.parent().unwrap()).unwrap();
+                // `--list-devices` answers from its second call on: the first one is the passing fault
+                let body = format!(
+                    "#!/bin/sh\n[ \"$1\" = --list-devices ] || exit 1\necho x >> '{log}'\n\
+                     [ \"$(wc -l < '{log}')\" -ge 2 ] && echo '  Vulkan0: Intel UHD (8192 MiB, 8000 MiB free)'\nexit 0\n",
+                    log = log.display()
+                );
+                eitri::fs::write(b, &script, body).unwrap();
+                eitri::fs::set_permissions(b, &script, std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+            })
+            .await
+            .unwrap();
+            let (store, db) = kept::open_test(dir.path()).await;
+            let owners = saman::tree::Tree::new("test-search", saman::tree::Mode::InOrder);
+            let search = Arc::new(Search::new(
+                &env,
+                db,
+                Arc::new(hrafn::chunk::Parsers::text_only()),
+                owners,
+            ));
+            search.start();
+            // an Intel GPU: the portable engine lists it; no other GPU of this machine is read
+            let gpu = engine_pick::HostGpu {
+                vendor: engine_pick::Vendor::Intel,
+                name: "Intel UHD".into(),
+                vram_mib: None,
+                integrated: true,
+                gfx: None,
+            };
+            let machine = engine_pick::Machine {
+                os: std::env::consts::OS.into(),
+                arch: std::env::consts::ARCH.into(),
+                gpus: vec![gpu],
+                ..engine_pick::Machine::default()
+            };
+            *saman::lock(&search.engine.resolver().fixed) = Some(machine);
+            // the clock the test moves: an ask inside the gap of a failed listing is no new look
+            let clock = stund::Manual::default();
+            let _on = clock.on_this_thread();
+            let installs = search.installs();
+            installs
+                .apply(gguf.id, install::Event::Start(install::By::Download))
+                .await
+                .unwrap();
+            installs
+                .apply(
+                    gguf.id,
+                    install::Event::Done {
+                        sha: "ab".into(),
+                        assets: vec![asset.id()],
+                    },
+                )
+                .await
+                .unwrap();
+            let settings = engine_setup::EngineSettings::default();
+            let question = engine_owner::Purpose::Question;
+            let first = search.access(true, &settings, false, question).await;
+            assert!(
+                matches!(first, engine_owner::Access::Wait { .. }),
+                "the failed listing leaves the plan waiting: {:?}",
+                first.reason()
+            );
+            clock.advance(engine_owner::ASK_GAP);
+            // what the second question gets does not matter here (the stand-in is no engine): that it listed again does
+            let second = stund::real::timeout(
+                std::time::Duration::from_secs(10),
+                search.access(true, &settings, false, question),
+            )
+            .await;
+            drop(second);
+            let read = calls.clone();
+            let listed = crate::clock::blocking(move |b| {
+                eitri::fs::read_to_string(b, &read).map_or(0, |t| t.lines().count())
+            })
+            .await
+            .unwrap();
+            search.stop().await;
+            kept::end_test(store).await;
+            assert_eq!(
+                listed, 2,
+                "the second question listed the devices again, after a passing fault"
+            );
         })
     }
 }

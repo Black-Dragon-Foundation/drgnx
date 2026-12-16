@@ -30,11 +30,9 @@ pub async fn retract(f: &dyn Host, c: &Caller, p: RetractParams) -> Result<Retra
         .map_err(crate::coord::fail)?;
     match r {
         Some((retracted, status)) => Ok(Retracted { retracted, status }),
-        None => Err(Error {
-            code: ErrorCode::InvalidParams,
-            message: format!("no message {id}"),
-            path: Some("id".into()),
-        }),
+        None => {
+            Err(Error::new(ErrorCode::InvalidParams, format!("no message {id}")).with_path("id"))
+        }
     }
 }
 

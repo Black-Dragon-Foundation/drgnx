@@ -74,16 +74,19 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "say/start", SayStart(SayStart) -> SayStarted,
+            size: Small,
             classes: [User], writes: true,
             doc: "one prompt becomes a proposed plan: a planning chat with no repository answers with a drgnx-proposal block, which the hub checks and proposes (say-proposal, say-message, say-failed)",
         ),
         method!(
             "say/revise", SayRevise(SayRevise) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user's change: the standing proposal is stopped and the planning session asked again",
         ),
         method!(
             "say/end", SayEnd(SayById) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "the planning session is stopped and forgotten (its proposal, a job, stays)",
         ),

@@ -653,21 +653,6 @@ fn a_run_carries_its_share_of_the_plan() {
 }
 
 #[test]
-fn tree_pages_with_after() {
-    let keys: Vec<String> = (0..5).map(|i| format!("k{i}")).collect();
-    let ks: Vec<&str> = keys.iter().map(String::as_str).collect();
-    let (r, next) = page_of(&ks, None, 2);
-    assert_eq!((r, next.as_deref()), (0..2, Some("k1")));
-    let (r, next) = page_of(&ks, Some("k1"), 2);
-    assert_eq!((r, next.as_deref()), (2..4, Some("k3")));
-    let (r, next) = page_of(&ks, Some("k3"), 2);
-    assert_eq!((r, next), (4..5, None));
-    // an exact fit ends without a next
-    let (r, next) = page_of(&ks, None, 5);
-    assert_eq!((r, next), (0..5, None));
-}
-
-#[test]
 fn claude_five_hour_and_week_are_two_meters() {
     let five = json!({"rateLimitType": "five_hour", "utilization": 0.8, "resetsAt": 100});
     let seven = json!({"rateLimitType": "seven_day", "utilization": 0.3, "resetsAt": 900});

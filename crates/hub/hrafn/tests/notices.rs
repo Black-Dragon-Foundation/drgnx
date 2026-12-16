@@ -15,14 +15,39 @@ fn answer(model: Option<&str>) -> Answer {
     }
 }
 
-/// With no notice and no model the line gives the generic reason; with a model and nothing wrong it gives no notice.
+/// With no notice and no model the line states the fact and invents no reason; with a model and nothing wrong it gives no
+/// notice.
 #[test]
 fn an_answer_with_nothing_to_say_says_nothing_extra() {
-    assert_eq!(
-        answer(None).lag_line(),
-        "vectors: not used (no embedding model answered)"
-    );
+    let line = answer(None).lag_line();
+    assert_eq!(line, "vectors: not used");
+    assert!(!line.contains("no embedding model answered"), "{line}");
     assert_eq!(answer(Some("m1")).lag_line(), "vectors: current (m1)");
+}
+
+/// B1. An answer that never asked for vectors (a text or regex question) says so as a typed notice, and prints no vectors
+/// line: nothing was missing from it.
+#[test]
+fn an_answer_that_asked_for_no_vectors_prints_no_vectors_line() {
+    let mut a = answer(None);
+    a.say(Notice::new(
+        NoticeKind::NotAsked,
+        "text mode asks for no vectors",
+    ));
+    assert_eq!(a.lag_line(), "");
+    // another part's notice is still said
+    a.say(Notice::new(NoticeKind::Rerank, "reranker: refused"));
+    assert_eq!(a.lag_line(), "rerank: reranker: refused");
+    // an answer that asked and got none does not say "not asked"
+    let mut b = answer(None);
+    b.say(Notice::new(
+        NoticeKind::NoModel,
+        "the built-in model is off",
+    ));
+    assert_eq!(
+        b.lag_line(),
+        "vectors: not used (the built-in model is off)"
+    );
 }
 
 /// A model answered and another embedder did not: the line says which, with its reason. Before, the second was dropped
@@ -78,9 +103,19 @@ fn a_notice_is_said_once_and_its_kind_has_a_wire_name() {
         NoticeKind::EmbedDown,
         NoticeKind::Rerank,
         NoticeKind::CpuFallback,
+        NoticeKind::NotAsked,
     ]
     .iter()
     .map(|k| k.as_str())
     .collect();
-    assert_eq!(names, ["no-model", "embed-down", "rerank", "cpu-fallback"]);
+    assert_eq!(
+        names,
+        [
+            "no-model",
+            "embed-down",
+            "rerank",
+            "cpu-fallback",
+            "not-asked"
+        ]
+    );
 }

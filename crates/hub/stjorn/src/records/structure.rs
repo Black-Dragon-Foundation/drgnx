@@ -63,11 +63,7 @@ pub(crate) fn wire_of(e: villa::Error) -> Error {
         villa::Kind::Invalid | villa::Kind::NotFound => ErrorCode::InvalidParams,
         _ => ErrorCode::Internal,
     };
-    Error {
-        code,
-        message: e.message().to_owned(),
-        path: None,
-    }
+    Error::new(code, e.message().to_owned())
 }
 
 fn coord(e: CoordError) -> villa::Error {

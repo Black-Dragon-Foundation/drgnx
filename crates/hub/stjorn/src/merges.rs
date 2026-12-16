@@ -48,11 +48,7 @@ pub async fn list(f: &dyn Host, _: &Caller, _: Empty) -> Result<Queue, Error> {
 }
 
 fn not_allowed(message: String) -> Error {
-    Error {
-        code: runstav::wire::ErrorCode::NotAllowed,
-        message,
-        path: None,
-    }
+    Error::new(runstav::wire::ErrorCode::NotAllowed, message)
 }
 
 /// `queue/write`, as the user. An add names a folder of its repository (`repo`), resolved here to the repository's

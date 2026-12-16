@@ -1,6 +1,6 @@
 //! One line of the protocol: the length limits, the codec that enforces the client's, and the strict parse.
 
-use crate::wire::Id;
+use crate::wire::{Error as WireError, ErrorAnswer, Id, too_large_event};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
@@ -12,12 +12,166 @@ pub const MAX_CLIENT_LINE: usize = 1 << 20;
 /// The longest line the hub sends to a client.
 pub const MAX_HUB_LINE: usize = 16 << 20;
 
+/// The soft target for the size of one reply (bytes of its line): a byte range or a page stops here, so the JSON
+/// envelope and its escapes never push a line over [`MAX_HUB_LINE`] (1/16 of it).
+pub const REPLY_BUDGET: usize = 1 << 20;
+
+/// How many bytes of a line over [`MAX_HUB_LINE`] a reader keeps to say what the line was (its `id` or `event` comes
+/// first in it).
+pub const HEAD: usize = 512;
+
 /// The deepest nesting of objects and arrays a line may have (the top object is depth 1).
 pub const MAX_DEPTH: usize = 64;
 
 /// The codec for a client's lines: a line over [`MAX_CLIENT_LINE`] is an error (the connection is then closed).
 pub fn codec() -> tokio_util::codec::LinesCodec {
     tokio_util::codec::LinesCodec::new_with_max_length(MAX_CLIENT_LINE)
+}
+
+/// The value of the top-level key KEY of a JSON object that is cut short in BYTES (a line over a limit): found when
+/// the key and its whole value come before the cut.
+pub fn key_in_prefix(bytes: &[u8], key: &str) -> Option<Value> {
+    let ws = |mut i: usize| {
+        while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        i
+    };
+    let mut i = ws(0);
+    if bytes.get(i) != Some(&b'{') {
+        return None;
+    }
+    i += 1;
+    loop {
+        i = ws(i);
+        if bytes.get(i) != Some(&b'"') {
+            return None;
+        }
+        let after = string_end(bytes, i)?;
+        let name = &bytes[i + 1..after - 1];
+        i = ws(after);
+        if bytes.get(i) != Some(&b':') {
+            return None;
+        }
+        i = ws(i + 1);
+        let end = value_end(bytes, i)?;
+        if name == key.as_bytes() {
+            return serde_json::from_slice::<Value>(&bytes[i..end]).ok();
+        }
+        i = ws(end);
+        if bytes.get(i) != Some(&b',') {
+            return None;
+        }
+        i += 1;
+    }
+}
+
+/// The index after the string that opens at I (a `"`), escapes skipped.
+fn string_end(bytes: &[u8], i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    while let Some(&b) = bytes.get(j) {
+        match b {
+            b'\\' => j += 2,
+            b'"' => return Some(j + 1),
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+/// The index after the value that starts at I; `None` when it runs past the end of BYTES.
+fn value_end(bytes: &[u8], i: usize) -> Option<usize> {
+    match bytes.get(i)? {
+        b'"' => string_end(bytes, i),
+        b'{' | b'[' => {
+            let (mut depth, mut j) = (0usize, i);
+            while let Some(&b) = bytes.get(j) {
+                match b {
+                    b'"' => {
+                        j = string_end(bytes, j)?;
+                        continue;
+                    }
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(j + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            None
+        }
+        _ => {
+            let mut j = i;
+            while let Some(b) = bytes.get(j) {
+                if matches!(b, b',' | b'}' | b']') || b.is_ascii_whitespace() {
+                    return Some(j);
+                }
+                j += 1;
+            }
+            None
+        }
+    }
+}
+
+/// What a reader says of a hub line that is over [`MAX_HUB_LINE`] (BYTES long in all; HEAD its first bytes): the typed
+/// error `too-large` on the id the head names, or, when it names none, the event `too-large` with the event's name.
+/// The reader hands this line on instead of the cut one, so what the caller sees is what a hub of this version sends.
+pub fn too_large_line(head: &[u8], bytes: u64) -> String {
+    let limit = MAX_HUB_LINE as u64;
+    let id = key_in_prefix(head, "id").and_then(|v| serde_json::from_value::<Id>(v).ok());
+    let text = match id {
+        Some(id) => serde_json::to_string(&ErrorAnswer {
+            id,
+            error: WireError::too_large(None, bytes, limit, Vec::new()),
+        }),
+        None => {
+            let name = key_in_prefix(head, "event").and_then(|v| v.as_str().map(str::to_owned));
+            serde_json::to_string(&too_large_event(name.as_deref(), bytes, limit))
+        }
+    };
+    text.expect("a notice serializes")
+}
+
+/// One line of the hub into BUF (appended, without a change to what is there: a wait that ran out keeps the part
+/// read), the newline included; the bytes read, 0 at the end of the stream.  A line over [`MAX_HUB_LINE`] is read to
+/// its end and dropped, and BUF holds [`too_large_line`] in its place: no reader ever hands a cut line to a parser.
+pub fn read_hub_line<R: std::io::BufRead>(r: &mut R, buf: &mut Vec<u8>) -> std::io::Result<usize> {
+    use std::io::{BufRead, Read};
+    // the limit counts the line without its newline: room for one byte more
+    let room = (MAX_HUB_LINE as u64 + 1).saturating_sub(buf.len() as u64);
+    let n = r.by_ref().take(room).read_until(b'\n', buf)?;
+    if buf.len() <= MAX_HUB_LINE || buf.ends_with(b"\n") {
+        return Ok(n);
+    }
+    // over the limit with no end of line yet: the rest of the line is read and dropped
+    let mut total = buf.len() as u64;
+    loop {
+        let avail = r.fill_buf()?;
+        if avail.is_empty() {
+            break;
+        }
+        match avail.iter().position(|b| *b == b'\n') {
+            Some(i) => {
+                total += i as u64 + 1;
+                r.consume(i + 1);
+                break;
+            }
+            None => {
+                let all = avail.len();
+                total += all as u64;
+                r.consume(all);
+            }
+        }
+    }
+    let line = too_large_line(&buf[..buf.len().min(HEAD)], total);
+    buf.clear();
+    buf.extend_from_slice(line.as_bytes());
+    buf.push(b'\n');
+    Ok(buf.len())
 }
 
 /// A line that is not a request object.  `id` is read leniently from it when it can be, so its sender gets an
@@ -312,5 +466,85 @@ mod tests {
         );
         buf.extend_from_slice(&vec![b'a'; MAX_CLIENT_LINE + 1]);
         assert!(c.decode(&mut buf).is_err());
+    }
+
+    /// [14a] the id or the event of a line cut short is found when it comes before the cut
+    #[test]
+    fn a_key_is_found_in_a_line_cut_short() {
+        let cut = br#"{"id":7,"result":{"text":"xxxx"#;
+        assert_eq!(key_in_prefix(cut, "id"), Some(json!(7)));
+        assert_eq!(key_in_prefix(cut, "result"), None, "its value is cut");
+        let ev = br#"{"event":"bus/change","data":{"a":"#;
+        assert_eq!(key_in_prefix(ev, "event"), Some(json!("bus/change")));
+        assert_eq!(key_in_prefix(ev, "id"), None);
+        assert_eq!(key_in_prefix(b"[1,2", "id"), None);
+    }
+
+    /// [14a] a line over the limit becomes the typed answer the hub itself sends for its own too-large answers, on
+    /// the id of the line
+    #[test]
+    fn a_cut_answer_becomes_a_too_large_error_on_its_id() {
+        let line = too_large_line(br#"{"id":7,"result":{"x":"#, 20_000_000);
+        let v: Value = serde_json::from_str(&line).expect("one JSON object");
+        assert_eq!(v["id"], 7, "{line}");
+        assert_eq!(v["error"]["code"], "too-large", "{line}");
+        assert_eq!(v["error"]["data"]["bytes"], 20_000_000, "{line}");
+        assert_eq!(v["error"]["data"]["limit"], MAX_HUB_LINE, "{line}");
+        let message = v["error"]["message"].as_str().expect("a message");
+        assert!(
+            message.contains("20000000") && message.contains(&MAX_HUB_LINE.to_string()),
+            "the message names the size and the limit: {message}"
+        );
+    }
+
+    /// [14a] a cut event has no id to answer: it becomes the event `too-large`, with the event's name, so a
+    /// subscriber knows what to read again
+    #[test]
+    fn a_cut_event_becomes_a_too_large_event_with_its_name() {
+        let line = too_large_line(br#"{"event":"bus/change","data":{"a":"#, 20_000_000);
+        let v: Value = serde_json::from_str(&line).expect("one JSON object");
+        assert_eq!(v["event"], "too-large", "{line}");
+        assert_eq!(v["data"]["event"], "bus/change", "{line}");
+        assert_eq!(v["data"]["bytes"], 20_000_000, "{line}");
+        assert_eq!(v["data"]["limit"], MAX_HUB_LINE, "{line}");
+    }
+
+    /// [14a] the reader never hands a cut line on: it drops the rest of the line, says what it was, and the next line
+    /// reads as it is
+    #[test]
+    fn the_hub_line_reader_skips_a_line_over_the_limit_and_goes_on() {
+        let mut data = br#"{"id":3,"result":""#.to_vec();
+        data.extend(std::iter::repeat_n(b'x', MAX_HUB_LINE + 100));
+        data.extend_from_slice(b"\"}\n{\"id\":4,\"result\":true}\n");
+        let mut r = std::io::BufReader::new(&data[..]);
+        let mut buf = Vec::new();
+        let n = read_hub_line(&mut r, &mut buf).unwrap();
+        assert!(n > 0);
+        let text = String::from_utf8(buf.clone()).expect("UTF-8");
+        assert!(text.ends_with('\n'), "a whole line");
+        assert!(
+            text.len() < 4096,
+            "the cut line is not kept: {} bytes",
+            text.len()
+        );
+        let v: Value = serde_json::from_str(&text).expect("one JSON object");
+        assert_eq!(v["id"], 3, "{text}");
+        assert_eq!(v["error"]["code"], "too-large", "{text}");
+        buf.clear();
+        read_hub_line(&mut r, &mut buf).unwrap();
+        assert_eq!(buf, b"{\"id\":4,\"result\":true}\n");
+        buf.clear();
+        assert_eq!(read_hub_line(&mut r, &mut buf).unwrap(), 0, "the end");
+    }
+
+    /// [14a] a line of exactly the limit (its newline not counted) is read whole
+    #[test]
+    fn a_line_of_the_limit_is_read_whole() {
+        let mut data = vec![b'x'; MAX_HUB_LINE];
+        data.push(b'\n');
+        let mut r = std::io::BufReader::new(&data[..]);
+        let mut buf = Vec::new();
+        assert_eq!(read_hub_line(&mut r, &mut buf).unwrap(), MAX_HUB_LINE + 1);
+        assert_eq!(buf, data);
     }
 }

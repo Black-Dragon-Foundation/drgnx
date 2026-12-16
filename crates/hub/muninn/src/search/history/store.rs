@@ -35,12 +35,14 @@ fn create() -> String {
     TABLES.to_string()
 }
 
-/// The commit history's schema chain: derived (the history is read again from git, no backup), base 3.
+/// The commit history's schema chain: derived (the history is read again from git, no backup), base 4. Base 4 (B1): a
+/// file with a secret inside keeps its name and no hunk, so a history built at base 3, which may hold such hunks, is
+/// below the base and is read again.
 pub(crate) static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
     file: "history/<id>.db",
     place: urdr::schema::Place::Pattern(urdr::schema::Root::State, "history/*.db"),
     class: urdr::schema::Class::Derived,
-    base: 3,
+    base: 4,
     create,
     steps: &[],
     refill: urdr::schema::Refill::OwnerPass,

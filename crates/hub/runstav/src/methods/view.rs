@@ -422,18 +422,21 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "view/env", ViewEnv(ViewEnv) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "how one view looks in one display class (fonts, scale, width, palette), with the editor's epoch: a new epoch makes the next view-patch a reset",
             check: check_env,
         ),
         method!(
             "view/resync", ViewResync(ViewResync) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "the editor's rows of a (view, class) are not the hub's: answered by a view-patch reset; with model, its replica of the view's model is not: answered by a view-model reset",
             check: |p: &ViewResync| check_ids(&p.view, (!p.model).then_some(p.class.as_str())),
         ),
         method!(
             "view/ack", ViewAck(ViewAck) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "the editor applied a (view, class)'s patch of this version: an acknowledged view's next patch may go",
             check: |p: &ViewAck| check_ids(&p.view, Some(&p.class)),
@@ -460,6 +463,7 @@ mod tests {
         let line = serde_json::to_string(&crate::wire::Event {
             event: "view-model".into(),
             data: json!(m),
+            truncated: vec![],
         })
         .unwrap();
         assert!(line.starts_with(r#"{"event":"view-model""#), "{line}");
