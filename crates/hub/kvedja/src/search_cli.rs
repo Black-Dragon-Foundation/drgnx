@@ -10,8 +10,8 @@
 //! - `search why ROOT PATH [--json]`: `search/why`: which layer and rule decide whether PATH is indexed.
 //! - `search map ROOT [--budget N] [--focus PATH]… [--name ID]… [--scope code|all] [--json]`: `search/map`, printed as
 //!   the MCP `repo_map` tool prints it.
-//! - `search usages ROOT NAME [--scope S] [-k N] [--json]`: `search/usages`, printed as the MCP `find_usages` tool
-//!   prints it.
+//! - `search usages ROOT NAME [--scope S] [-k N | --limit N] [--cursor C] [--json]`: `search/usages`, printed as the MCP
+//!   `find_usages` tool prints it; a page ends with `more: cursor C`, which `--cursor C` takes.
 //! - `search commits ROOT [WORD…] [--path P] [--symbol NAME] [--author A] [-k N] [--json]`: `search/commits`, the
 //!   project's history, printed as the MCP `commits` tool prints it.
 //! - `search model import MODEL FROM`: `search/model-import`, MODEL's files from the folder FROM (the air-gapped
@@ -89,6 +89,8 @@ pub enum SearchCommand {
         name: String,
         scope: Option<String>,
         k: Option<u32>,
+        /// The `next` of the page before.
+        cursor: Option<String>,
         json: bool,
     },
     /// ROOT's history (`search/commits`): QUERY words and the narrowing options.
@@ -242,6 +244,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
     let (mut budget, mut focus, mut names) = (None, Vec::new(), Vec::new());
     let (mut out, mut branch, mut all_trees, mut keep_all) = (None, None, false, false);
     let mut history = false;
+    let mut cursor: Option<String> = None;
     let mut consent: Option<u64> = None;
     let asks = matches!(name.as_str(), "query" | "symbols" | "usages");
     let mut words: Vec<String> = Vec::new();
@@ -318,12 +321,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
                 }
                 scope = Some(s);
             }
-            Short('k') if asks => {
+            Short('k') | Long("limit") if asks => {
                 let n: u32 = p.value().map_err(e)?.parse().map_err(e)?;
                 if !(1..=100).contains(&n) {
-                    return Err(villa::Error::invalid("-k is 1 to 100"));
+                    return Err(villa::Error::invalid("-k and --limit are 1 to 100"));
                 }
                 k = Some(n);
+            }
+            Long("cursor") if name == "usages" => {
+                cursor = Some(p.value().map_err(e)?.string().map_err(e)?);
             }
             Word(v) => words.push(v.string().map_err(e)?),
             other => return Err(villa::Error::invalid(other.unexpected().to_string())),
@@ -509,6 +515,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
                 name,
                 scope,
                 k,
+                cursor,
                 json,
             }
         }
@@ -929,6 +936,7 @@ pub fn run(b2: &saman::Blocking, env: &Env, cmd: SearchCommand) -> i32 {
             name,
             scope,
             k,
+            cursor,
             json,
         } => {
             let mut p = json!({"root": absolute(&cwd, root), "name": name});
@@ -936,7 +944,10 @@ pub fn run(b2: &saman::Blocking, env: &Env, cmd: SearchCommand) -> i32 {
                 p["scope"] = json!(s);
             }
             if let Some(k) = k {
-                p["k"] = json!(k);
+                p["limit"] = json!(k);
+            }
+            if let Some(c) = cursor {
+                p["cursor"] = json!(c);
             }
             ("search/usages", p, *json)
         }
@@ -1353,6 +1364,27 @@ mod tests {
                 name: "make_widget".into(),
                 scope: Some("code".into()),
                 k: Some(5),
+                cursor: None,
+                json: false
+            }
+        );
+        assert_eq!(
+            p(&[
+                "usages",
+                "/r",
+                "make_widget",
+                "--limit",
+                "3",
+                "--cursor",
+                "7b7d"
+            ])
+            .unwrap(),
+            SearchCommand::Usages {
+                root: "/r".into(),
+                name: "make_widget".into(),
+                scope: None,
+                k: Some(3),
+                cursor: Some("7b7d".into()),
                 json: false
             }
         );

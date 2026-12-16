@@ -67,11 +67,7 @@ pub fn is_record_tool(tool: &str) -> bool {
 }
 
 fn invalid(path: &str, message: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.into(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
 
 fn check_record(p: &RecordParams) -> Result<(), Error> {
@@ -217,6 +213,7 @@ pub struct Layer {
 /// A setting's value in effect, where it comes from, and every level that sets it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Got {
     pub key: String,
     /// The value in effect.
@@ -256,27 +253,32 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "settings/get", SettingsGet(GetParams) -> Got,
+            size: Small,
             classes: [User], writes: false,
             doc: "one setting's value in effect, the level and place it comes from, and every level that sets it (project-local, project, machine, user, the shipped default), the winner first",
         ),
         method!(
             "settings/set", SettingsSet(SetParams) -> SetDone,
+            size: Small,
             classes: [User], writes: false,
             doc: "set one setting in the user's, the machine's, a project's own or the repository's settings file (`Settings::set`); a key a repository may not set is refused at `project` with the reason; a value the setting's decoder refuses is refused with its path",
         ),
         method!(
             "settings/record", SettingsRecord(RecordParams) -> RecordAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "Emacs-era, re-decide at B1: one write of a settings file recorded as one user-class tx on kind option (data {value, file, line}; null value: removed; a value that looks like a secret is never stored: no value, redacted true), its tool the editor's door (ui:settings, file:<name>, lisp:<file>), keyed by req so a retry is one tx; the project from the ids",
             check: check_record,
         ),
         method!(
             "settings/confirm", SettingsConfirm(ConfirmParams) -> ConfirmAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "Emacs-era, re-decide at B1: the editor's answer to settings/proposed: ok accepts the agent's proposed tx (the editor wrote the file), else it is reverted (blocked when a later change of the setting came first); the agent gets a message either way; only a proposed tx of the tool mcp:settings_change",
         ),
         method!(
             "settings/explained", SettingsExplained(ExplainedParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "Emacs-era, re-decide at B1: the editor's answer to settings/explain (one object per setting) for the settings_get waiting on req; false when none waits (it timed out)",
         ),

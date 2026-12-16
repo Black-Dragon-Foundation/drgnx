@@ -1,0 +1,9 @@
+{"scenario": "jobs/peaks-cursor-refused", "requires": ["v1"], "doc": "jobs/peaks is a page: `limit` (cut to 1000) and `cursor`, and the answer has `next` and `remaining` where lines follow. A cursor that this hub did not give is invalid-params at `cursor`, and a `limit` over the most is cut, not refused. (The old `top` and `omitted` are gone: `top` is an unknown param.)"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/peaks", "params": {"cursor": "7b7d"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params", "path": "cursor"}}, "within_ms": 5000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/peaks", "params": {"limit": 100000}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"lines": []}}, "within_ms": 5000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "jobs/peaks", "params": {"top": 5}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params"}}, "within_ms": 5000}

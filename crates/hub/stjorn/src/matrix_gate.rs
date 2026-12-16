@@ -890,11 +890,7 @@ impl MatrixGate {
 }
 
 fn store_err(e: CoordError) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: format!("{e:?}"),
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, format!("{e:?}"))
 }
 
 pub fn now_secs() -> f64 {

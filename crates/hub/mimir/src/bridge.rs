@@ -3,7 +3,9 @@
 //! Claude Code never respawns a dead stdio server (anthropics/claude-code#82746), so the bridge outlives the hub.
 //!
 //! - Lines are copied both ways. One from the agent over [`Limits::max_in`] is answered `-32600` on its id (dropped
-//!   when it has none) and the bridge goes on; one from the hub over [`Limits::max_out`] drops the connection.
+//!   when it has none) and the bridge goes on; one from the hub over [`Limits::max_out`] is read to its end and
+//!   answered the same way on its id (a `tools/call` gets a tool error that says `too-large`), and the connection and
+//!   the calls in flight stay.
 //! - Cached: the agent's `initialize` (once the hub accepted it) and whether `notifications/initialized` went, and the
 //!   last `server/discover` and `tools/list` answers.
 //! - When the socket drops, the bridge redials ([`BridgeOpts::backoff`] doubling to [`BridgeOpts::backoff_max`]) and
@@ -57,6 +59,45 @@ const INITIALIZED: &str = "notifications/initialized";
 
 /// Lines read and not yet handled, each way.
 const QUEUE: usize = 64;
+
+/// The most characters of one tool text that the bridge gives an agent (far below the socket's line limit: an agent
+/// keeps its context, and Claude Code warns at about 10,000 tokens).  Past it the text is cut and says how to ask for
+/// less; a last `more:` line (the next page's cursor) is kept.
+pub const AGENT_TEXT_BUDGET: usize = 40_000;
+
+/// RESULT, a tool result, with each text of its `content` cut to [`AGENT_TEXT_BUDGET`] characters; whether any was cut.
+fn cut_texts(result: &mut Value) -> bool {
+    let Some(Value::Array(items)) = result.get_mut("content") else {
+        return false;
+    };
+    let mut cut = false;
+    for item in items {
+        let Some(Value::String(text)) = item.get_mut("text") else {
+            continue;
+        };
+        let total = text.chars().count();
+        if total <= AGENT_TEXT_BUDGET {
+            continue;
+        }
+        let more = text
+            .rsplit('\n')
+            .find(|l| !l.is_empty())
+            .filter(|l| l.starts_with("more:"))
+            .map(str::to_owned);
+        let head: String = text.chars().take(AGENT_TEXT_BUDGET).collect();
+        let mut out = format!(
+            "{head}\n[cut: {} of {total} characters shown; ask for less (a smaller limit, a page or a range)]",
+            AGENT_TEXT_BUDGET
+        );
+        if let Some(m) = more {
+            out.push('\n');
+            out.push_str(&m);
+        }
+        *text = out;
+        cut = true;
+    }
+    cut
+}
 
 /// The most agent lines kept while the hub is away: past it a request is answered at once as if it had waited, and a
 /// notification is dropped.
@@ -338,19 +379,35 @@ async fn read_agent<I: AsyncRead + Unpin>(stdin: I, tx: mpsc::Sender<FromAgent>,
     }
 }
 
-/// The hub's lines into TX until the connection ends (TX dropped): its end, a read error, a line over MAX bytes or
-/// one that is not UTF-8.
-async fn read_hub<R: AsyncRead + Unpin>(mut r: BufReader<R>, tx: mpsc::Sender<String>, max: usize) {
+/// What the hub's side sends the bridge.
+enum FromHub {
+    Line(String),
+    /// A line over the limit (dropped to its end), with the id found in its first bytes: the connection goes on.
+    TooLong(Option<Id>, usize),
+}
+
+/// The hub's lines into TX until the connection ends (TX dropped): its end, a read error or a line that is not
+/// UTF-8.  A line over MAX bytes is read to its end and reported with its id ([`FromHub::TooLong`]).
+async fn read_hub<R: AsyncRead + Unpin>(
+    mut r: BufReader<R>,
+    tx: mpsc::Sender<FromHub>,
+    max: usize,
+) {
     let mut buf = Vec::new();
     loop {
         buf.clear();
         match read_bounded(&mut r, &mut buf, max).await {
             Ok(Got::Line) => {}
             Ok(Got::TooLong) => {
-                tracing::warn!(
-                    "the drgnx hub sent a line over {max} bytes: dropping the connection"
-                );
-                return;
+                tracing::warn!("the drgnx hub sent a line over {max} bytes: answering its id");
+                if tx
+                    .send(FromHub::TooLong(id_in_prefix(&buf), max))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
             }
             Ok(Got::Eof) | Err(_) => return,
         }
@@ -361,7 +418,7 @@ async fn read_hub<R: AsyncRead + Unpin>(mut r: BufReader<R>, tx: mpsc::Sender<St
             tracing::warn!("the drgnx hub sent a line that is not UTF-8: dropping the connection");
             return;
         };
-        if tx.send(line).await.is_err() {
+        if tx.send(FromHub::Line(line)).await.is_err() {
             return;
         }
     }
@@ -418,93 +475,9 @@ fn classify(line: &str) -> Msg {
 /// The `id` of a JSON object cut short in BYTES (a line over the limit): found when its top-level `"id"` comes before
 /// the cut.
 fn id_in_prefix(bytes: &[u8]) -> Option<Id> {
-    let ws = |mut i: usize| {
-        while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
-            i += 1;
-        }
-        i
-    };
-    let mut i = ws(0);
-    if bytes.get(i) != Some(&b'{') {
-        return None;
-    }
-    i += 1;
-    loop {
-        i = ws(i);
-        if bytes.get(i) != Some(&b'"') {
-            return None;
-        }
-        let after = string_end(bytes, i)?;
-        let key = &bytes[i + 1..after - 1];
-        i = ws(after);
-        if bytes.get(i) != Some(&b':') {
-            return None;
-        }
-        i = ws(i + 1);
-        let end = value_end(bytes, i)?;
-        if key == b"id" {
-            return serde_json::from_slice::<Value>(&bytes[i..end])
-                .ok()
-                .as_ref()
-                .and_then(id_of);
-        }
-        i = ws(end);
-        if bytes.get(i) != Some(&b',') {
-            return None;
-        }
-        i += 1;
-    }
-}
-
-/// The index after the string that opens at I (a `"`), escapes skipped.
-fn string_end(bytes: &[u8], i: usize) -> Option<usize> {
-    let mut j = i + 1;
-    while let Some(&b) = bytes.get(j) {
-        match b {
-            b'\\' => j += 2,
-            b'"' => return Some(j + 1),
-            _ => j += 1,
-        }
-    }
-    None
-}
-
-/// The index after the value that starts at I; `None` when it runs past the end of BYTES.
-fn value_end(bytes: &[u8], i: usize) -> Option<usize> {
-    match bytes.get(i)? {
-        b'"' => string_end(bytes, i),
-        b'{' | b'[' => {
-            let (mut depth, mut j) = (0usize, i);
-            while let Some(&b) = bytes.get(j) {
-                match b {
-                    b'"' => {
-                        j = string_end(bytes, j)?;
-                        continue;
-                    }
-                    b'{' | b'[' => depth += 1,
-                    b'}' | b']' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return Some(j + 1);
-                        }
-                    }
-                    _ => {}
-                }
-                j += 1;
-            }
-            None
-        }
-        _ => {
-            let mut j = i;
-            while let Some(b) = bytes.get(j) {
-                if matches!(b, b',' | b'}' | b']') || b.is_ascii_whitespace() {
-                    return Some(j);
-                }
-                j += 1;
-            }
-            None
-        }
-    }
+    runstav::line::key_in_prefix(bytes, "id")
+        .as_ref()
+        .and_then(id_of)
 }
 
 /// Does a request carry the stateless era's version in `params._meta`?
@@ -533,7 +506,7 @@ fn tool_error(text: &str, modern: bool) -> Value {
 /// The connection the bridge has.
 struct Live<W> {
     w: W,
-    rx: mpsc::Receiver<String>,
+    rx: mpsc::Receiver<FromHub>,
     /// Held so the task ends with the connection (a dropped task is cancelled).
     _reader: Task<()>,
 }
@@ -570,7 +543,7 @@ struct Waiting {
 
 enum Ev<T> {
     Agent(Option<FromAgent>),
-    Hub(Option<String>),
+    Hub(Option<FromHub>),
     Dialed(Result<T, Dial>),
     Local(Option<Done>),
     Tick,
@@ -609,7 +582,7 @@ struct Bridge<C: Connector, O> {
     done_rx: mpsc::Receiver<Done>,
 }
 
-async fn recv_live<W>(live: &mut Option<Live<W>>) -> Option<String> {
+async fn recv_live<W>(live: &mut Option<Live<W>>) -> Option<FromHub> {
     match live {
         Some(l) => l.rx.recv().await,
         None => std::future::pending().await,
@@ -647,13 +620,16 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         match ev {
             Ev::Local(Some((id, modern, result))) => {
                 self.calls.retain(|t| !t.is_finished());
+                let mut result = result;
+                cut_texts(&mut result);
                 self.say(&glue::result(&id, finish(result, modern))).await
             }
             Ev::Local(None) => Ok(()),
             Ev::Agent(None) => Err(BridgeEnd::StdinClosed),
             Ev::Agent(Some(FromAgent::Line(line))) => self.agent_line(line).await,
             Ev::Agent(Some(FromAgent::TooLong(id))) => self.too_long(id).await,
-            Ev::Hub(Some(line)) => self.hub_line(line).await,
+            Ev::Hub(Some(FromHub::Line(line))) => self.hub_line(line).await,
+            Ev::Hub(Some(FromHub::TooLong(id, max))) => self.hub_too_long(id, max).await,
             Ev::Hub(None) => self.dropped().await,
             Ev::Dialed(d) => {
                 self.dialing = None;
@@ -990,6 +966,32 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         }
     }
 
+    /// A hub line over the limit, dropped to its end: the request it answered gets an answer that says so (a tool
+    /// error for a `tools/call`, the agent reads it; else `-32603`), and the connection and every call in flight go on.
+    async fn hub_too_long(&mut self, id: Option<Id>, max: usize) -> Result<(), BridgeEnd> {
+        let Some(id) = id else {
+            tracing::warn!("dropped a hub line over {max} bytes (it has no id)");
+            return Ok(());
+        };
+        let why = format!(
+            "too-large: the drgnx hub's answer is over {max} bytes; ask for less (a smaller limit, a page or a range)"
+        );
+        if let Some(i) = self.ours.iter().position(|(o, _)| *o == id) {
+            self.ours.remove(i);
+            tracing::warn!("the answer to the bridge's own request was over {max} bytes");
+            return Ok(());
+        }
+        let Some(i) = self.sent.iter().position(|(s, _)| *s == id) else {
+            return Ok(());
+        };
+        let (_, sent) = self.sent.remove(i);
+        let answer = match sent {
+            Sent::Call { modern } => glue::result(&id, tool_error(&why, modern)),
+            _ => glue::error(Some(&id), &ErrorObject::new(INTERNAL_ERROR, why)),
+        };
+        self.say(&answer).await
+    }
+
     /// A hub line: an answer to the bridge's own request stays here; the rest goes to the agent as it came.
     async fn hub_line(&mut self, line: String) -> Result<(), BridgeEnd> {
         if let Msg::Answer { id, result } = classify(&line) {
@@ -1009,7 +1011,13 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
                             self.tools = Some(list.clone());
                             return self.say(&glue::result(&id, list)).await;
                         }
-                        Sent::Call { .. } | Sent::Other => {}
+                        Sent::Call { .. } => {
+                            let mut result = result;
+                            if cut_texts(&mut result) {
+                                return self.say(&glue::result(&id, result)).await;
+                            }
+                        }
+                        Sent::Other => {}
                     }
                 }
             }
@@ -1147,6 +1155,28 @@ mod tests {
     struct Slow;
     /// `extra`: only in the second tool list.
     struct Extra;
+    /// `big`: answers 100,000 bytes of text.
+    struct Big;
+
+    impl Tool<Ctx> for Big {
+        fn name(&self) -> &'static str {
+            "big"
+        }
+        fn description(&self) -> &'static str {
+            "Answer a long text."
+        }
+        fn input_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        fn call<'a>(&'a self, _: &'a Ctx, _: Value) -> BoxFuture<'a, ToolResult> {
+            Box::pin(async move {
+                ToolResult::Ok {
+                    text: "x".repeat(100_000),
+                    structured: None,
+                }
+            })
+        }
+    }
 
     impl Tool<Ctx> for Echo {
         fn name(&self) -> &'static str {
@@ -1897,6 +1927,67 @@ mod tests {
             );
             assert_eq!(fake.echoes(), 0);
         });
+    }
+
+    /// [14a] a hub line over the limit is answered on its id (a tool error the agent reads), and the connection stays:
+    /// the next call is answered on the same socket, with no redial (it dropped the connection, and every call in
+    /// flight with it, before)
+    #[test]
+    fn a_hub_line_over_the_limit_is_an_answer_on_its_id_and_the_connection_stays() {
+        in_clock(async |clock| {
+            let fake = Fake::new();
+            let all: Vec<Box<dyn Tool<Ctx>>> = vec![Box::new(Echo), Box::new(Big)];
+            fake.set_tools(Arc::from(all));
+            let opts = BridgeOpts {
+                limits: Limits {
+                    max_in: 1 << 20,
+                    max_out: 20_000,
+                },
+                ..BridgeOpts::default()
+            };
+            let mut a = start(&clock, &fake, opts);
+            a.handshake().await;
+            a.send(call(7, "big")).await;
+            let answer = a.recv().await;
+            assert_eq!(answer["id"], 7, "{answer}");
+            let text = answer.to_string();
+            assert!(
+                text.len() < 2_000
+                    && (answer.get("error").is_some() || answer["result"]["isError"] == true),
+                "an error on the id, not the long text: {text}"
+            );
+            assert!(
+                text.contains("too-large") || text.contains("bytes"),
+                "it says what was too large: {text}"
+            );
+            a.send(call(8, "echo")).await;
+            let next = a.recv().await;
+            assert_eq!(next["id"], 8, "{next}");
+            assert_eq!(fake.echoes(), 1);
+            assert_eq!(fake.dials().len(), 1, "the connection was not dropped");
+        });
+    }
+
+    #[test]
+    fn a_tool_text_over_the_budget_is_cut_and_keeps_its_more_line() {
+        let long = format!(
+            "{}\nmore: cursor ab12\n",
+            "x".repeat(AGENT_TEXT_BUDGET + 500)
+        );
+        let mut result = json!({"content": [{"type": "text", "text": long}], "isError": false});
+        assert!(cut_texts(&mut result));
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.chars().count() < AGENT_TEXT_BUDGET + 300,
+            "{}",
+            text.len()
+        );
+        assert!(text.contains("[cut: 40000 of "), "{text}");
+        assert!(text.ends_with("\nmore: cursor ab12"), "{text}");
+        // a text inside the budget stays as it is
+        let mut small = json!({"content": [{"type": "text", "text": "short"}]});
+        assert!(!cut_texts(&mut small));
+        assert_eq!(small["content"][0]["text"], "short");
     }
 
     #[test]

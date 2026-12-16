@@ -1,0 +1,12 @@
+{"scenario": "runners/audit-pages", "requires": ["v1"], "doc": "runners/audit is a page: `limit` (default 200, at most 1000) and `cursor`, rows oldest first, and the answer has `next` and `remaining` where rows follow. Three key_sent rows with a limit of two are a page of two and a page of one; a cursor sent with another `key` is invalid-params at `cursor`; a `limit` over the most is cut, not refused."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql": ["insert into entity (n, id, kind, title, status, origin, ver, created_tx, updated_tx, data) values (11, 'key_sent:1', 'key_sent', 'k1', 'open', 'recorded', 1, 1, 1, '{\"kind\":\"sent\",\"job\":\"job-a\",\"attempt\":1,\"key\":\"NPM_TOKEN\",\"runner\":\"local\",\"at\":100}'), (12, 'key_sent:2', 'key_sent', 'k2', 'open', 'recorded', 1, 1, 1, '{\"kind\":\"sent\",\"job\":\"job-a\",\"attempt\":2,\"key\":\"NPM_TOKEN\",\"runner\":\"local\",\"at\":200}'), (13, 'key_sent:3', 'key_sent', 'k3', 'open', 'recorded', 1, 1, 1, '{\"kind\":\"sent\",\"job\":\"job-b\",\"attempt\":1,\"key\":\"CRATES_IO_TOKEN\",\"runner\":\"local\",\"at\":300}')"]}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "runners/audit", "params": {"limit": 2}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"rows": [{"job": "job-a", "attempt": 1}, {"job": "job-a", "attempt": 2}], "next": "$capture:n1", "remaining": 1}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "runners/audit", "params": {"limit": 2, "cursor": "$n1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"rows": [{"job": "job-b", "attempt": 1, "key": "CRATES_IO_TOKEN"}], "next": "$absent", "remaining": "$absent"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "runners/audit", "params": {"limit": 2, "key": "NPM_TOKEN", "cursor": "$n1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params", "path": "cursor"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "runners/audit", "params": {"limit": 100000}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"rows": [{"job": "job-a"}, {"job": "job-a"}, {"job": "job-b"}], "next": "$absent"}}, "within_ms": 10000}

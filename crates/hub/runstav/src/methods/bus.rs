@@ -21,6 +21,7 @@ pub struct SubscribeParams {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Subscribed {
+    #[schemars(length(max = 256))]
     pub cursors: Vec<Cursor>,
 }
 
@@ -29,6 +30,7 @@ pub struct Subscribed {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Heads {
+    #[schemars(length(max = 256))]
     pub heads: Vec<Cursor>,
 }
 
@@ -36,16 +38,19 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "bus/subscribe", BusSubscribe(SubscribeParams) -> Subscribed,
+            size: Small,
             classes: [User], writes: false,
             doc: "follow the stores' changes from these cursors: every change after a cursor comes as a bus/change event in commit order per store, and a cursor the hub cannot serve (it is behind the ring, its store is another instance, or it is new) as one bus/resync naming the head to read a snapshot at; a second call replaces the first",
         ),
         method!(
             "bus/unsubscribe", BusUnsubscribe(Empty) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "stop the connection's bus subscription",
         ),
         method!(
             "bus/heads", BusHeads(Empty) -> Heads,
+            size: Small,
             classes: [User], writes: false,
             doc: "every store's instance and newest version",
         ),

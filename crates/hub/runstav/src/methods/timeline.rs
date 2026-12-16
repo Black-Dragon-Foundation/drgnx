@@ -6,7 +6,7 @@ use super::graph::ParsedId;
 use super::matrix::{Limit, Unit};
 use super::{invalid, method};
 use crate::registry::Method;
-use crate::types::{Bounded, Id, null_as_empty};
+use crate::types::{Bounded, Cursor, Id, null_as_empty};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -74,6 +74,7 @@ pub struct Slots {
 /// One row of the `step` table.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Step {
     pub id: i64,
     pub session: String,
@@ -178,6 +179,7 @@ pub struct TimelineParams {
     pub rollup: Option<bool>,
     /// Page backwards: the last `limit` steps (1 to 500), newest last; with `before`, those before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 500))]
     pub limit: Option<u32>,
     /// Steps before this one (a session's `seq`, else a step id); with `limit`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -204,6 +206,7 @@ pub struct Tokens {
 /// Time by class, cost by unit (never summed across units) and tokens.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Rollup {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub secs: Vec<ClassSecs>,
@@ -220,8 +223,10 @@ pub struct Rollup {
 /// At most 500 steps a call; `next` continues.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Timeline {
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 500))]
     pub steps: Vec<Step>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollup: Option<Rollup>,
@@ -295,13 +300,23 @@ pub struct BudgetTreeParams {
     /// How many levels below the root (0: only the root); none: all.
     #[serde(default)]
     pub depth: Option<u8>,
-    /// The `next` of the page before.
+    /// How many nodes at most: 1 to [`TREE_MAX_LIMIT`]; [`TREE_DEFAULT_LIMIT`] when not given.
     #[serde(default)]
-    pub after: Option<Bounded<String, 256>>,
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `root` and `depth` must come with it.
+    #[serde(default)]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many nodes `budget/tree` answers when `limit` is not given.
+pub const TREE_DEFAULT_LIMIT: u32 = 200;
+
+/// The most nodes `limit` may ask for (a page also stops at the reply budget).
+pub const TREE_MAX_LIMIT: u32 = 1000;
 
 /// One scope of the tree.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct BudgetNode {
     pub scope: BudgetScope,
     pub parent: Option<BudgetScope>,
@@ -326,9 +341,12 @@ pub struct BudgetNode {
 pub struct BudgetTree {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub nodes: Vec<BudgetNode>,
-    /// Pass as `after` for the next page; none at the end.
+    /// Pass as `cursor` for the next page; none at the end.
     #[serde(default)]
-    pub next: Option<String>,
+    pub next: Option<Cursor>,
+    /// How many nodes follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -347,6 +365,7 @@ pub struct BudgetSetParams {
 /// A scope's budget: its own limits, what it spent and what remains (least over its ancestors), each by unit.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct BudgetView {
     pub scope: BudgetScope,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -382,6 +401,7 @@ pub struct BudgetHeld {
 /// What `budget/raise` did: the card's scope as it is now, what went on and what a limit still holds.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct BudgetRaised {
     pub view: BudgetView,
     /// The sessions sent the continue ("resumed by you"), or the job resumed.
@@ -404,6 +424,7 @@ pub struct PaceParams {
 /// A subscription meter's pace, linear over the last 24 h (an estimate).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Pace {
     pub provider: String,
     /// Which of the provider's windows: `5h`, `week`, or the agent's own name for it.
@@ -428,6 +449,7 @@ pub struct Pace {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Paces {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub meters: Vec<Pace>,
@@ -494,33 +516,39 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "timeline/get", TimelineGet(TimelineParams) -> Timeline,
+            size: Small,
             classes: [User], writes: false,
             doc: "the steps of a session, task, plan or project (500 a page), or their rollup: time by class, cost by unit, tokens",
         ),
         method!(
             "budget/get", BudgetGet(BudgetGetParams) -> BudgetView,
+            size: Small,
             classes: [User], writes: false,
             doc: "a scope's budget: its limits, spend and what remains (the least over its ancestors), by unit",
         ),
         method!(
             "budget/tree", BudgetTreePage(BudgetTreeParams) -> BudgetTree,
+            size: Paged { default: TREE_DEFAULT_LIMIT, max: TREE_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "the budget scopes the hub knows as a tree (200 nodes a page, depth first): limits, spend, remaining, state, burn, and a run's share of its plan",
+            doc: "the budget scopes the hub knows as a tree (200 nodes a page, depth first; limit, cursor, next, remaining): limits, spend, remaining, state, burn, and a run's share of its plan",
         ),
         method!(
             "budget/set", BudgetSet(BudgetSetParams) -> BudgetView,
+            size: Small,
             classes: [User], writes: true,
             doc: "a scope's limits, one per unit (empty clears); the gateway admits usd against the nested minimum",
             check: check_budget_set,
         ),
         method!(
             "budget/raise", BudgetRaise(BudgetRaiseParams) -> BudgetRaised,
+            size: Small,
             classes: [User], writes: true,
             doc: "from an open budget card: the card's scope gets LIMITS (its other units kept); with resume, what it paused goes on unless another limit holds it",
             check: check_budget_raise,
         ),
         method!(
             "pace/get", PaceGet(PaceParams) -> Paces,
+            size: Small,
             classes: [User], writes: false,
             doc: "the subscriptions' meters: share used, rate per hour and when it runs out at that rate (estimates)",
         ),

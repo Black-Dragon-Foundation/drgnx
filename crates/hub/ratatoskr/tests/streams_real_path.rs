@@ -64,6 +64,8 @@ fn a_real_hub_takes_an_editor_journal_and_publishes_the_change() {
                     &JournalParams {
                         root: proj.display().to_string(),
                         paths: vec!["a.txt".into()],
+                        limit: None,
+                        cursor: None,
                     },
                     CALL,
                 )
@@ -142,6 +144,8 @@ fn a_real_hub_takes_an_editor_journal_and_publishes_the_change() {
                         stream: opened.trunk,
                         doc: None,
                         from: Vec::new(),
+                        limit: None,
+                        cursor: None,
                     },
                     CALL,
                 )

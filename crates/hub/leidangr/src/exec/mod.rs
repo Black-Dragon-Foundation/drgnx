@@ -1981,11 +1981,7 @@ fn tail_bytes(b: &saman::Blocking, path: &Path, max: u64) -> Vec<u8> {
 
 /// A method's error: CODE and MESSAGE (the handlers in `ratatoskr::exec` answer with it too).
 pub fn error(code: ErrorCode, message: impl ToString) -> Error {
-    Error {
-        code,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(code, message.to_string())
 }
 
 /// The request's `machine`: `auto` (the default), `local`, or a runner the queue knows; any other name is refused.

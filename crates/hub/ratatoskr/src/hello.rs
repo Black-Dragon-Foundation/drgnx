@@ -98,11 +98,10 @@ pub fn hello(
     schema: u32,
 ) -> Result<HelloReply, Error> {
     if s.hello_done {
-        return Err(Error {
-            code: ErrorCode::Proto,
-            message: "hello was already answered on this connection".into(),
-            path: None,
-        });
+        return Err(Error::new(
+            ErrorCode::Proto,
+            "hello was already answered on this connection",
+        ));
     }
     s.hello_done = true;
     s.proto = u32::try_from(p.proto).unwrap_or(u32::MAX);
@@ -116,11 +115,10 @@ pub fn hello(
                 class = s.class.name(),
                 "refused a hello with a wrong proof"
             );
-            return Err(Error {
-                code: ErrorCode::NotAllowed,
-                message: "hello: the proof does not match this hub's cap and challenge".into(),
-                path: None,
-            });
+            return Err(Error::new(
+                ErrorCode::NotAllowed,
+                "hello: the proof does not match this hub's cap and challenge",
+            ));
         }
         if s.socket == Socket::Main {
             s.class = Class::User;

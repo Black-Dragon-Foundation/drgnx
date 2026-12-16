@@ -124,6 +124,31 @@ pub(crate) async fn planned(svc: &Service, id: i64) -> Option<String> {
     matches!(row.state, RevertState::Planned).then_some(row.plan)
 }
 
+/// The cards of session `sid` that no revert used end, with REASON: a newer preview of the session replaces them, and so
+/// does the session's end.  The ids of the cards that ended.
+pub(crate) async fn end_cards(svc: &Service, sid: &str, reason: &'static str) -> Vec<i64> {
+    let sid = sid.to_owned();
+    match svc
+        .call(move |_b, st| st.reverts_end_planned(&sid, reason))
+        .await
+    {
+        Ok(Ok(ids)) => ids,
+        Ok(Err(e)) | Err(e) => {
+            tracing::warn!("the cards of a session are not ended: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// [`end_cards`] for a blocking caller.
+pub(crate) fn end_cards_sync(b2: &saman::Blocking, svc: &Service, sid: &str, reason: &'static str) {
+    let sid = sid.to_owned();
+    match svc.call_sync(b2, move |_b, st| st.reverts_end_planned(&sid, reason)) {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) | Err(e) => tracing::warn!("the cards of a session are not ended: {e}"),
+    }
+}
+
 /// One event of revert `id`: the row's one transition.
 pub(crate) async fn event(svc: &Service, id: i64, ev: RevertEvent) -> villa::Result<()> {
     svc.call(move |_b, st| st.revert_event(id, &ev).map(drop))

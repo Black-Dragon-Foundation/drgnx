@@ -5,6 +5,7 @@
 
 use super::method;
 use crate::registry::Method;
+use crate::types::Cursor;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -30,91 +31,109 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "history/revert/preview", HistoryRevertPreview(RevertPreviewParams) -> RevertCard,
+            size: Paged { default: PREVIEW_DEFAULT_LIMIT, max: PREVIEW_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "what reverting an agent's work to a step would do: the files, the user's later edits it meets, what it cannot undo, and whether it is blocked",
+            doc: "what reverting an agent's work to a step would do: the files, the user's later edits it meets, what it cannot undo, and whether it is blocked; the card is kept whole under its `preview_id` (it ends with the revert that uses it, a newer preview of the session, or the session's end) and its lists are read a page at a time with `preview_id` and `cursor`",
         ),
         method!(
             "history/revert/apply", HistoryRevertApply(RevertApplyParams) -> Applied,
+            size: Small,
             classes: [User], writes: true,
             doc: "apply a revert preview: the files, the steps and conclusions after it, the conversation and one forward commit, as one record; the user's later edits are kept or merged",
         ),
         method!(
             "history/fork", HistoryFork(ForkParams) -> Forked,
+            size: Small,
             classes: [User], writes: true,
             doc: "fork from a step: a second agent in its own tree at the step's checkpoint, its conversation forked there (or told a labelled summary), started with the user's message; no task, no job, no approval",
         ),
         method!(
             "history/fork/drop", HistoryForkDrop(ForkDropParams) -> Done,
+            size: Small,
             classes: [User], writes: true,
             doc: "end a fork: its agent stopped, its tree removed, its history branch frozen (kept for compare until it expires)",
         ),
         method!(
             "history/compare", HistoryCompare(CompareParams) -> Compared,
+            size: Paged { default: HUNKS_DEFAULT_LIMIT, max: HUNKS_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "the hunks branch B has that branch A does not, per file, each with who wrote it and in which record and step",
+            doc: "the hunks branch B has that branch A does not, per file, each with who wrote it and in which record and step, a page of hunks at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "history/blame", HistoryBlame(BlameParams) -> Blamed,
+            size: Paged { default: SPANS_DEFAULT_LIMIT, max: SPANS_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "who wrote a range of a tracked file's text and in which record and step, from the edit history (not git's blame)",
+            doc: "who wrote a range of a tracked file's text and in which record and step, from the edit history (not git's blame), a page of spans at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "history/hunks", HistoryHunks(BranchHunksParams) -> BranchHunks,
+            size: Paged { default: SPANS_DEFAULT_LIMIT, max: SPANS_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "what changed on a history branch since a record: per file, hunks numbered as git diff --unified=0 numbers them; the edits ledger and the review view read this",
+            doc: "what changed on a history branch since a record: per file, hunks numbered as git diff --unified=0 numbers them, a page of hunks at a time (limit, cursor; next and remaining in the answer); the edits ledger and the review view read this",
         ),
         method!(
             "git/blame", GitBlame(GitBlameParams) -> GitBlamed,
+            size: Paged { default: GIT_BLAME_DEFAULT_LIMIT, max: GIT_BLAME_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "git's blame of a whole file in one answer: per line the commit that last changed it, for the text of the editor's tracked buffer (unsaved typing included) or else the file; lines an agent wrote ride along; cached by path, HEAD and text",
+            doc: "git's blame of a file, a page of lines at a time (limit, cursor; next and remaining in the answer; each page holds the commits its lines name): per line the commit that last changed it, for the text of the editor's tracked buffer (unsaved typing included) or else the file; lines an agent wrote ride along; cached by path, HEAD and text",
         ),
         method!(
             "history/line-positions", HistoryLinePositions(LinePositionsParams) -> LinePositions,
+            size: Small,
             classes: [User], writes: false,
             doc: "where the given lines of the editor's tracked buffer start in the text the hub holds (and just after them): the editor moves a mark to them without counting lines; none when the buffer is not tracked or the text is over the marks' limit",
         ),
         method!(
             "history/eol-fit", HistoryEolFit(EolFitParams) -> EolFits,
+            size: Small,
             classes: [User], writes: false,
             doc: "end-of-line diagnostics fitted: each text cut with an ellipsis to the room its window has after the end of its line in the text the hub holds of the editor's tracked buffer (tabs counted); the editor shows the fitted strings and fits nothing itself",
         ),
         method!(
             "git/blame/line", GitBlameLine(GitBlameLineParams) -> BlamedLine,
+            size: Small,
             classes: [User], writes: false,
             doc: "the inline blame text of one line of the editor's tracked buffer (git/blame's answer for the text the hub holds), fitted to the columns the editor has room for: author, age, commit subject; no text when the buffer is not tracked, the line has none or there is no room",
         ),
         method!(
             "history/hunks/head", HistoryHunksHead(HeadHunksParams) -> HeadHunks,
+            size: Small,
             classes: [User], writes: false,
             doc: "Emacs-era, re-decide at B1: what the editor's tracked buffer of a file changed against the last commit (HEAD), as hunks numbered as git diff --unified=0 numbers them; for the change marks in the margin",
         ),
         method!(
             "git/stage-hunk", GitStageHunk(StageHunkParams) -> Staged,
+            size: Small,
             classes: [User], writes: true,
             doc: "stage one hunk of the editor's tracked buffer against HEAD in git's index (git apply --cached); the work tree is untouched",
         ),
         method!(
             "history/take", HistoryTake(TakeParams) -> Taken,
+            size: Small,
             classes: [User], writes: true,
             doc: "whole hunks of a branch taken into a worktree's branch as the user's new text, with where it came from; the files are written",
         ),
         method!(
             "history/redo", HistoryRedo(RedoParams) -> Redone,
+            size: Small,
             classes: [User], writes: true,
             doc: "redo a revert: the files it changed go back to what they were before it (the user's later edits stay), one record and one forward commit; the agent is told by a message, its conversation is not restored",
         ),
         method!(
             "history/op/hunks", HistoryOpHunks(OpHunksParams) -> OpHunks,
+            size: Paged { default: HUNKS_DEFAULT_LIMIT, max: HUNKS_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "the hunks of one record of a worktree's history, or of every record of a session's agent there (a paired chat's), each with what is still there and who undid it",
+            doc: "the hunks of one record of a worktree's history, or of every record of a session's agent there (a paired chat's), each with what is still there and who undid it, a page of hunks at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "history/provenance", HistoryProvenance(ProvenanceParams) -> Provenance,
+            size: Small,
             classes: [User], writes: false,
             doc: "why a hunk is there: the record that wrote the line under a position (or hunk INDEX of record OP), its agent's session, the task it worked on and the conclusion it recorded in the same turn at or before the write, in the agent's words; none recorded is said so, never an older turn's",
         ),
         method!(
             "history/revert/hunk", HistoryRevertHunk(RevertHunkParams) -> HunkReverted,
+            size: Small,
             classes: [User], writes: true,
             doc: "revert one hunk of an agent's record, keeping the user's later typing: applied and written by the hub, or handed to the editor buffer that holds the file; a hunk whose old text has no place to go back to is a conflict and changes nothing",
         ),
@@ -130,7 +149,25 @@ pub struct OpHunksParams {
     pub op: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// How many hunks at most: 1 to [`HUNKS_MAX_LIMIT`]; [`HUNKS_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `worktree`, `op` and `session` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many hunks `history/op/hunks` and `history/compare` answer when `limit` is not given.
+pub const HUNKS_DEFAULT_LIMIT: u32 = 100;
+
+/// The most hunks that `limit` of `history/op/hunks` and `history/compare` may ask for.
+pub const HUNKS_MAX_LIMIT: u32 = 500;
+
+/// How many spans or line hunks `history/blame` and `history/hunks` answer when `limit` is not given.
+pub const SPANS_DEFAULT_LIMIT: u32 = 200;
+
+/// The most spans or line hunks that `limit` of `history/blame` and `history/hunks` may ask for.
+pub const SPANS_MAX_LIMIT: u32 = 1000;
 
 /// How much of a hunk is still there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -210,6 +247,7 @@ pub struct Provenance {
 /// One hunk of a record: its lines in the text now (1-based), the record's text still there, the text it removed.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct OpHunk {
     pub op: i64,
     /// Why its record was made (hunk provenance).
@@ -227,8 +265,16 @@ pub struct OpHunk {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct OpHunks {
+    #[schemars(length(max = 500))]
     pub hunks: Vec<OpHunk>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many hunks follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// `history/revert/hunk`: hunk HUNK (an `OpHunk.index`) of record OP in PATH, in the worktree WORKTREE.
@@ -268,6 +314,7 @@ pub struct HunkConflict {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct HunkReverted {
     pub state: HunkRevertState,
     /// The `revert` record (applied).
@@ -320,6 +367,12 @@ pub struct ForkDropParams {
 pub struct CompareParams {
     pub a: String,
     pub b: String,
+    /// How many hunks at most, over all the files: 1 to [`HUNKS_MAX_LIMIT`]; [`HUNKS_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `a` and `b` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
 /// One place B differs from A: character offsets in each branch's text, the texts, and who wrote B's text in which
@@ -345,15 +398,27 @@ pub struct ComparedHunk {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ComparedFile {
     pub path: String,
+    #[schemars(length(max = 500))]
     pub hunks: Vec<ComparedHunk>,
 }
 
+/// `history/compare`'s answer: one page of the hunks (at most `limit`), grouped by file; a file that goes over two
+/// pages is in both.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Compared {
+    #[schemars(length(max = 500))]
     pub files: Vec<ComparedFile>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many hunks follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// `history/blame`: who wrote the characters START..END (0-based offsets in the document's LF text) of PATH in the
@@ -366,6 +431,12 @@ pub struct BlameParams {
     pub worktree_root: String,
     pub start: i64,
     pub end: i64,
+    /// How many spans at most: 1 to [`SPANS_MAX_LIMIT`]; [`SPANS_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `path`, `worktree_root`, `start` and `end` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
 /// A run of one author's text, in the record it was made in.  Typing no record holds yet, and text of the base, are
@@ -388,8 +459,16 @@ pub struct BlameSpan {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Blamed {
+    #[schemars(length(max = 1000))]
     pub spans: Vec<BlameSpan>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many spans follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// `history/hunks`: what changed on the history branch BRANCH since record SINCE.
@@ -398,6 +477,12 @@ pub struct Blamed {
 pub struct BranchHunksParams {
     pub branch: String,
     pub since: i64,
+    /// How many hunks at most, over all the files: 1 to [`SPANS_MAX_LIMIT`]; [`SPANS_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `branch` and `since` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
 /// One hunk with git's numbers (`@@ -old_start,old_count +new_start,new_count @@` of `git diff --unified=0`).
@@ -412,16 +497,27 @@ pub struct LineHunk {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct FileHunks {
     pub path: String,
+    #[schemars(length(max = 1000))]
     pub hunks: Vec<LineHunk>,
 }
 
-/// `history/hunks`' answer: the files that changed, in path order of their documents.
+/// `history/hunks`' answer: one page of the hunks (at most `limit`), grouped by the files that changed, in path order
+/// of their documents; a file that goes over two pages is in both.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct BranchHunks {
+    #[schemars(length(max = 1000))]
     pub files: Vec<FileHunks>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many hunks follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// `git/blame`: PATH of the worktree at WORKTREE_ROOT, as the editor's tracked buffer holds it (else the file).
@@ -431,6 +527,12 @@ pub struct GitBlameParams {
     /// Relative to the worktree.
     pub path: String,
     pub worktree_root: String,
+    /// How many lines a page holds at most: 1 to [`GIT_BLAME_MAX_LIMIT`]; [`GIT_BLAME_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `path` and `worktree_root` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
 /// One commit of a blame.  The lines not committed yet name the commit `0000000000000000000000000000000000000000`, no
@@ -458,16 +560,87 @@ pub struct AgentLines {
     pub step: Option<String>,
 }
 
-/// `git/blame`'s answer: COMMITS, and for each line of the text (in order) the index of its commit.
+/// `git/blame`'s answer: a page of LINES, each the index of its commit in COMMITS.  The page starts at line
+/// `lines_from` (1-based); COMMITS holds only the commits the page's lines name, so every page is whole by itself.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct GitBlamed {
     /// The commit HEAD named when the blame was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
     pub commits: Vec<BlameCommit>,
+    /// The line (1-based) that `lines` starts at.
+    #[serde(default = "first_line")]
+    pub lines_from: u64,
+    #[schemars(length(max = 50000))]
     pub lines: Vec<u32>,
+    /// The lines of this page that agents wrote (line numbers are the file's).
     pub agents: Vec<AgentLines>,
+    /// The cursor of the next page of lines; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many lines follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
+}
+
+fn first_line() -> u64 {
+    1
+}
+
+/// How many lines `git/blame` answers when `limit` is not given, and the most that `limit` may ask for.
+pub const GIT_BLAME_DEFAULT_LIMIT: u32 = 10_000;
+pub const GIT_BLAME_MAX_LIMIT: u32 = 50_000;
+
+impl GitBlamed {
+    /// The page of this whole blame that holds LIMIT lines from line index FROM (0-based): its commits are only those the
+    /// lines name (renumbered in their order), its agent ranges only those that touch the page.  The second value is the
+    /// index the next page starts at; none at the end.
+    pub fn window(self, from: usize, limit: usize) -> (Self, Option<usize>) {
+        let Self {
+            head,
+            commits: all,
+            lines: every,
+            agents,
+            ..
+        } = self;
+        let end = from.saturating_add(limit).min(every.len());
+        let from = from.min(end);
+        let named = &every[from..end];
+        // the commits the page names, in the order of their numbers in the whole blame
+        let mut used: Vec<u32> = named.to_vec();
+        used.sort_unstable();
+        used.dedup();
+        let lines = named
+            .iter()
+            .map(|i| used.binary_search(i).map_or(0, |at| at as u32))
+            .collect();
+        let commits = used
+            .iter()
+            .filter_map(|&i| all.get(i as usize).cloned())
+            .collect();
+        let (first, last) = ((from + 1) as i64, end as i64);
+        let agents = agents
+            .into_iter()
+            .filter(|a| a.to >= first && a.from <= last)
+            .map(|a| AgentLines {
+                from: a.from.max(first),
+                to: a.to.min(last),
+                ..a
+            })
+            .collect();
+        let page = Self {
+            head,
+            commits,
+            lines_from: (from + 1) as u64,
+            lines,
+            agents,
+            next: None,
+            remaining: None,
+        };
+        (page, (end < every.len()).then_some(end))
+    }
 }
 
 /// `history/line-positions`: where LINES (1-based) of the editor's tracked buffer of PATH of the worktree at
@@ -494,6 +667,7 @@ pub struct LinePosition {
 /// tracked or its text is over the marks' limit.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct LinePositions {
     pub tracked: bool,
     pub positions: Vec<LinePosition>,
@@ -535,6 +709,7 @@ pub struct EolFitted {
 /// is over the marks' limit.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct EolFits {
     pub tracked: bool,
     pub items: Vec<EolFitted>,
@@ -583,6 +758,7 @@ pub struct HeadHunksParams {
 /// A hunk against HEAD: git's numbers and the lines HEAD has there (the text a revert puts back and a stage applies).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct HeadHunk {
     pub old_start: i64,
     pub old_count: i64,
@@ -596,6 +772,7 @@ pub struct HeadHunk {
 /// a file HEAD does not hold is one hunk of all its lines.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct HeadHunks {
     pub tracked: bool,
     pub hunks: Vec<HeadHunk>,
@@ -666,10 +843,15 @@ pub struct TakeParams {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Taken {
     pub op: i64,
+    /// The first paths written (at most 256); `written_total` counts them all.  The record `op` holds the rest.
     pub written: Vec<String>,
+    pub written_total: u64,
+    /// The first paths left as they were (at most 256); `skipped_total` counts them all.
     pub skipped: Vec<RevertSkipped>,
+    pub skipped_total: u64,
 }
 
 /// `history/redo`: SESSION's revert record OP.
@@ -682,16 +864,21 @@ pub struct RedoParams {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Redone {
     pub op: i64,
+    /// The first paths written (at most 256); `written_total` counts them all.  The record `op` holds the rest.
     pub written: Vec<String>,
+    pub written_total: u64,
+    /// The first paths left as they were (at most 256); `skipped_total` counts them all.
     pub skipped: Vec<RevertSkipped>,
+    pub skipped_total: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
 }
 
 /// The step a revert goes back to: SESSION's step SEQ, or the step DECISION was recorded in.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RevertPreviewParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -700,7 +887,23 @@ pub struct RevertPreviewParams {
     pub seq: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<i64>,
+    /// A card made before: the answer is a page of that stored card (no `session`, `seq` or `decision` with it).  The
+    /// card ends when a revert uses it, a newer preview of its session replaces it, or the session ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_id: Option<i64>,
+    /// Rows per list: 1 to 200, 50 when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; `preview_id` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many rows of each list `history/revert/preview` answers when `limit` is not given.
+pub const PREVIEW_DEFAULT_LIMIT: u32 = 50;
+
+/// The most rows of each list that `limit` of `history/revert/preview` may ask for.
+pub const PREVIEW_MAX_LIMIT: u32 = 200;
 
 /// Whether the conversation goes back with the code.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -736,6 +939,7 @@ pub struct RevertSkipped {
 /// `history/revert/preview`: the revert card.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RevertCard {
     pub preview_id: i64,
     pub session: String,
@@ -756,6 +960,13 @@ pub struct RevertCard {
     pub conversation: ConversationRestore,
     /// A fork from the step is offered beside the revert (a finished worker, a blocked revert).
     pub fork: bool,
+    /// The `cursor` of the next page of the lists (with `preview_id`); missing at the end.  The card is kept whole under
+    /// `preview_id`, so each page is read from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many rows of the lists follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// How the user's own later edits are treated.
@@ -798,6 +1009,7 @@ pub struct RevertApplyParams {
 /// `history/revert/apply`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Applied {
     /// The revert's record in the edit history.
     pub op: i64,
@@ -830,6 +1042,7 @@ pub enum RestoreLevel {
 /// A commit made after the step that a remote already has: the remote-tracking refs that contain it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Pushed {
     pub commit: String,
     pub refs: Vec<String>,
@@ -846,6 +1059,7 @@ pub struct Spent {
 /// What a revert to a step cannot undo, each from a hub record after the step began: listed first on the card.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RevertEffects {
     pub pushed: Vec<Pushed>,
     /// Messages the session sent that their recipient has read.
@@ -879,6 +1093,79 @@ pub struct Blocked {
 #[cfg(test)]
 mod tests {
     // pattern: D
+    use super::*;
+
+    fn blame_of_ten_lines() -> GitBlamed {
+        let c = |sha: &str| BlameCommit {
+            sha: sha.into(),
+            author: "ann".into(),
+            time: Some(1),
+            summary: sha.into(),
+        };
+        GitBlamed {
+            head: Some("h".into()),
+            commits: vec![c("A"), c("B"), c("C")],
+            lines_from: 1,
+            lines: vec![0, 0, 1, 1, 2, 2, 2, 0, 1, 1],
+            agents: vec![
+                AgentLines {
+                    from: 2,
+                    to: 5,
+                    session: Some("s1".into()),
+                    step: None,
+                },
+                AgentLines {
+                    from: 9,
+                    to: 10,
+                    session: Some("s2".into()),
+                    step: None,
+                },
+            ],
+            next: None,
+            remaining: None,
+        }
+    }
+
+    /// A page of a blame holds the commits its lines name (renumbered), the agent ranges that touch it (cut to it), and
+    /// says where the next page starts; the pages together are the whole blame.
+    #[test]
+    fn a_blame_page_is_whole_by_itself_and_the_pages_make_the_blame() {
+        let whole = blame_of_ten_lines();
+        let (page, next) = whole.clone().window(3, 4);
+        assert_eq!(next, Some(7));
+        assert_eq!(page.lines_from, 4);
+        assert_eq!(page.lines, vec![0, 1, 1, 1], "lines 4 to 7 name B, C, C, C");
+        let shas: Vec<&str> = page.commits.iter().map(|c| c.sha.as_str()).collect();
+        assert_eq!(shas, ["B", "C"], "only the commits the page names");
+        assert_eq!(
+            page.agents
+                .iter()
+                .map(|a| (a.from, a.to))
+                .collect::<Vec<_>>(),
+            [(4, 5)],
+            "the range 2..5 touches the page and is cut to it; 9..10 does not"
+        );
+        // following `next` to the end gives every line once, each with its own commit
+        let mut seen = Vec::new();
+        let mut from = 0;
+        loop {
+            let (p, next) = whole.clone().window(from, 4);
+            seen.extend(p.lines.iter().map(|&i| p.commits[i as usize].sha.clone()));
+            match next {
+                Some(n) => from = n,
+                None => break,
+            }
+        }
+        let expect: Vec<String> = whole
+            .lines
+            .iter()
+            .map(|&i| whole.commits[i as usize].sha.clone())
+            .collect();
+        assert_eq!(seen, expect);
+        let (last, none) = whole.window(8, 4);
+        assert_eq!((last.lines.len(), none), (2, None));
+    }
+
     #[test]
     fn the_editor_buffer_methods_are_gone_and_the_rest_stay() {
         for gone in [

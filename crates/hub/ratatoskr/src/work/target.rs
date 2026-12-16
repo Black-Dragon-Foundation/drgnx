@@ -28,9 +28,5 @@ pub async fn target_set(
             },
         )
         .await
-        .map_err(|e| Error {
-            code: ErrorCode::Internal,
-            message: format!("work/target/set: {e}"),
-            path: None,
-        })
+        .map_err(|e| Error::new(ErrorCode::Internal, format!("work/target/set: {e}")))
 }

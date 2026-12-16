@@ -386,11 +386,7 @@ impl Snap {
 }
 
 fn internal(e: impl std::fmt::Display) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: format!("timeline/get: {e}"),
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, format!("timeline/get: {e}"))
 }
 
 fn unit_of(name: &str) -> Option<Unit> {

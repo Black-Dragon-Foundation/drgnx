@@ -25,11 +25,7 @@ use crate::front::Front;
 use crate::sessions::Sessions;
 
 fn internal(message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, message.to_string())
 }
 
 /// The event a hook's SOURCE makes for the hook session ID.
@@ -225,11 +221,7 @@ const DEFAULT_LINES: u32 = 100;
 const READ_MAX: u64 = 2_000_000;
 
 fn invalid(path: &str, message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.to_string(),
-        path: Some(path.to_owned()),
-    }
+    Error::new(ErrorCode::InvalidParams, message.to_string()).with_path(path)
 }
 
 /// The text of the file REL under ROOT: no link in the path is followed, and a file that is large, not text or outside

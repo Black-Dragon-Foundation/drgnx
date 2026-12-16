@@ -13,7 +13,7 @@
 
 use super::{Empty, invalid, method};
 use crate::registry::Method;
-use crate::types::{Bounded, Id, null_as_empty};
+use crate::types::{Bounded, Capped, Cursor, Id, null_as_empty};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,7 @@ pub struct MachineReport {
 /// A machine as the hub lists it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Machine {
     pub machine: String,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -69,6 +70,7 @@ pub struct Machine {
 /// `machines/list`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct MachinesList {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub machines: Vec<Machine>,
@@ -79,7 +81,19 @@ pub struct MachinesList {
 #[serde(deny_unknown_fields)]
 pub struct ConclusionsParams {
     pub session: String,
+    /// How many conclusions at most: 1 to [`WORK_MAX_LIMIT`]; [`WORK_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `session` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many conclusions (or edited files) `work/conclusions` and `work/files` answer in a page when `limit` is not given.
+pub const WORK_DEFAULT_LIMIT: u32 = 100;
+
+/// The most that `limit` of `work/conclusions` and `work/files` may ask for.
+pub const WORK_MAX_LIMIT: u32 = 500;
 
 /// A spec or plan edit under review: the document now, against its text before (`from`, the git blob id of that
 /// text in the document's repository).
@@ -196,6 +210,7 @@ pub struct ConclusionSource {
 /// The steps a conclusion links back to (timeline step ids).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ConclusionLinks {
     /// The steps its named sources match ("named").
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -211,6 +226,7 @@ pub struct ConclusionLinks {
 /// A decision or a finding, as the Work space shows it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Conclusion {
     /// Its number in the session, from 1.
     pub n: u32,
@@ -234,9 +250,18 @@ pub struct Conclusion {
 /// `work/conclusions`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Conclusions {
+    /// A page of the session's conclusions, in their order.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 500))]
     pub conclusions: Vec<Conclusion>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many conclusions follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// How a session is in a file.
@@ -305,6 +330,7 @@ pub struct PresenceEntry {
 /// Who is in FILE now; the data of `agent-presence`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct FilePresence {
     pub file: String,
     /// FILE relative to the top of its git checkout, so a badge lands on the user's tree whatever worktree the agent
@@ -342,6 +368,7 @@ pub struct PresenceGet {
 /// The files with someone in them now, each with its entries.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PresenceFiles {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub files: Vec<FilePresence>,
@@ -687,6 +714,12 @@ fn check_conclusions(p: &ConclusionsParams) -> Result<(), Error> {
 #[serde(deny_unknown_fields)]
 pub struct EditedFiles {
     pub session: Id,
+    /// How many files at most: 1 to [`WORK_MAX_LIMIT`]; [`WORK_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `session` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
 /// One edited file: its added and removed lines against the worktree's base.
@@ -707,8 +740,17 @@ pub struct EditedFile {
 /// `work/files`' answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct EditedFilesList {
+    /// A page of the files, sorted by path.
+    #[schemars(length(max = 500))]
     pub files: Vec<EditedFile>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many files follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// `work/hunks`: one file's changes.
@@ -810,62 +852,73 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "agents/presence/subscribe", AgentsPresenceSubscribe(PresenceSubscribe) -> PresenceFiles,
+            size: Small,
             classes: [User], writes: false,
             doc: "this connection gets agent-presence for the files under a workspace's roots, or for one file; the answer is who is in them now",
             check: check_presence_subscribe,
         ),
         method!(
             "agents/presence/get", AgentsPresenceGet(PresenceGet) -> FilePresence,
+            size: Small,
             classes: [User], writes: false,
             doc: "who is in a file now: each session's last mode, line, source and step there",
             check: check_presence_get,
         ),
         method!(
             "machines/report", MachinesReport(MachineReport) -> Machine,
+            size: Small,
             classes: [User], writes: false,
             doc: "a machine's slots and who holds them, valid for ttl seconds (jobq reports; an agent may not)",
             check: check_report,
         ),
         method!(
             "machines/move", MachinesMove(MoveParams) -> MoveResult,
+            size: Small,
             classes: [User], writes: true,
             doc: "move a job (job:ID) or an agent's next jobs (session:ID) to a machine: a waiting job is placed there; a running one is never stopped here, a card asks Restart or Keep; an unknown or untrusted machine is refused with why",
             check: check_move,
         ),
         method!(
             "machines/list", MachinesList(Empty) -> MachinesList,
+            size: Small,
             classes: [User], writes: false,
             doc: "the machines the hub knows: local, and those reported and not yet expired",
         ),
         method!(
-            "review/effects", ReviewEffects(EffectsParams) -> Vec<TaskEffect>,
+            "review/effects", ReviewEffects(EffectsParams) -> Capped<TaskEffect, 256>,
+            size: Small,
             classes: [User], writes: false,
             doc: "what a spec, plan or code change would do to the tasks under way or queued: a removed task (or a retired plan or spec) stops, a running task whose brief changes gets a steer, a task whose agent edits or reads a changed file would need to rebase; tasks not started or done are left out",
         ),
         method!(
             "work/conclusions", WorkConclusions(ConclusionsParams) -> Conclusions,
+            size: Paged { default: WORK_DEFAULT_LIMIT, max: WORK_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "a session's decisions and findings, numbered, each with the step the hub stamped and the steps it rests on",
+            doc: "a session's decisions and findings, numbered, each with the step the hub stamped and the steps it rests on, a page at a time (limit, cursor; next and remaining in the answer)",
             check: check_conclusions,
         ),
         method!(
             "work/target/set", WorkTargetSet(TargetSetParams) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "set (or with null clear) the target date of a spec or a plan; true when the item exists",
             check: check_target_set,
         ),
         method!(
             "work/files", WorkFiles(EditedFiles) -> EditedFilesList,
+            size: Paged { default: WORK_DEFAULT_LIMIT, max: WORK_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "the files a session edited, with added and removed lines against its worktree's base (new files included)",
+            doc: "the files a session edited, with added and removed lines against its worktree's base (new files included), a page at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "work/hunks", WorkHunks(HunksParams) -> Hunks,
+            size: Small,
             classes: [User], writes: false,
             doc: "one edited file's unified diff against its worktree's base",
         ),
         method!(
             "work/file-at", WorkFileAt(FileAtParams) -> FileAt,
+            size: Small,
             classes: [User], writes: false,
             doc: "a file's bytes (base64) as the agent had it after its newest edit-history record at or before step seq",
         ),

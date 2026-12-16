@@ -226,6 +226,7 @@ impl Fx {
                 session: Some("s1".into()),
                 seq: Some(2),
                 decision: None,
+                ..Default::default()
             },
         )
         .await
@@ -601,6 +602,161 @@ fn stale_preview_is_refused() {
     })
 }
 
+impl Fx {
+    /// A page of card ID: its lists from the card the row holds.
+    async fn page(
+        &self,
+        id: i64,
+        limit: u32,
+        cursor: Option<runstav::types::Cursor>,
+    ) -> Result<w::RevertCard, Error> {
+        preview(
+            &self.f,
+            &user(),
+            w::RevertPreviewParams {
+                preview_id: Some(id),
+                limit: Some(limit),
+                cursor,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+}
+
+/// The card is kept whole under its `preview_id`: a page of it is read from the row, the pages follow `next` to the end,
+/// and the card is not worked out again (a file the user typed after the preview changes no page).
+#[test]
+fn a_card_is_paged_from_the_row_that_holds_it() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let fx = Fx::new(false, true).await;
+        let whole = fx.preview().await.unwrap();
+        assert_eq!(whole.files, ["a.txt", "b.txt"]);
+        assert!(whole.next.is_none() && whole.remaining.is_none());
+        let id = whole.preview_id;
+        eitri::fs::write_async(fx.wt.join("c.txt"), "typed\n")
+            .await
+            .unwrap();
+        let first = fx.page(id, 1, None).await.unwrap();
+        assert_eq!(
+            (first.files.clone(), first.preview_id),
+            (vec!["a.txt".to_owned()], id)
+        );
+        assert_eq!(first.remaining, Some(1));
+        let second = fx.page(id, 1, first.next.clone()).await.unwrap();
+        assert_eq!(second.files, ["b.txt"]);
+        assert!(second.next.is_none() && second.remaining.is_none());
+        assert_eq!(second.effects, whole.effects);
+        // the row still holds the card: a page changes nothing
+        assert_eq!(fx.row(id).await.state, spor::RevertState::Planned);
+        fx.f.end_now().await;
+    })
+}
+
+/// A cursor of another card, a cursor with no card, a card with a step, and a card that is not there are refused.
+#[test]
+fn a_page_of_a_card_that_is_not_there_or_not_its_own_is_refused() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let fx = Fx::new(false, true).await;
+        let a = fx.preview().await.unwrap();
+        let first = fx.page(a.preview_id, 1, None).await.unwrap();
+        let b = fx.preview().await.unwrap();
+        let e = fx
+            .page(b.preview_id, 1, first.next.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(e.path.as_deref(), Some("cursor"), "{e:?}");
+        let e = fx.page(9999, 1, None).await.unwrap_err();
+        assert!(e.message.starts_with("stale:"), "{e:?}");
+        let both = w::RevertPreviewParams {
+            preview_id: Some(b.preview_id),
+            seq: Some(2),
+            session: Some("s1".into()),
+            ..Default::default()
+        };
+        let e = preview(&fx.f, &user(), both).await.unwrap_err();
+        assert_eq!(e.path.as_deref(), Some("preview_id"), "{e:?}");
+        let lone = w::RevertPreviewParams {
+            session: Some("s1".into()),
+            seq: Some(2),
+            cursor: first.next,
+            ..Default::default()
+        };
+        let e = preview(&fx.f, &user(), lone).await.unwrap_err();
+        assert_eq!(e.path.as_deref(), Some("cursor"), "{e:?}");
+        fx.f.end_now().await;
+    })
+}
+
+/// A card ends with the revert that uses it, with a newer preview of its session, or with the session's end: after that
+/// its `preview_id` is stale, to a page and to an apply.  There is no timer.
+#[test]
+fn a_card_ends_with_its_revert_a_newer_preview_or_the_session() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let fx = Fx::new(false, true).await;
+        let old = fx.preview().await.unwrap();
+        let newer = fx.preview().await.unwrap();
+        assert!(matches!(
+            fx.row(old.preview_id).await.state,
+            spor::RevertState::Failed { .. }
+        ));
+        assert_eq!(
+            fx.row(newer.preview_id).await.state,
+            spor::RevertState::Planned
+        );
+        let e = fx.page(old.preview_id, 1, None).await.unwrap_err();
+        assert!(e.message.starts_with("stale:"), "{e:?}");
+        let e = fx.apply(old.preview_id, None, vec![]).await.unwrap_err();
+        assert!(e.message.starts_with("stale:"), "{e:?}");
+        // the session ends
+        let svc = crate::streams::service_of(&fx.f).unwrap();
+        let ended = crate::streams::revert::end_cards(&svc, "s1", SESSION_ENDED).await;
+        assert_eq!(ended, [newer.preview_id]);
+        let e = fx.page(newer.preview_id, 1, None).await.unwrap_err();
+        assert!(e.message.starts_with("stale:"), "{e:?}");
+        // a revert that used its card ends it
+        let last = fx.preview().await.unwrap();
+        fx.apply(last.preview_id, None, vec![]).await.unwrap();
+        let e = fx.page(last.preview_id, 1, None).await.unwrap_err();
+        assert!(e.message.starts_with("stale:"), "{e:?}");
+        fx.f.end_now().await;
+    })
+}
+
+/// The session ends: the host's hook (`Timeline::session_finished`) ends its cards, and its `preview_id` is stale to a
+/// page and an apply.  The hook lets the ending thread go; the test joins it, and then reads the card's pages.
+#[test]
+fn a_session_that_finishes_ends_its_card() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let fx = Fx::new(false, true).await;
+        let card = fx.preview().await.unwrap();
+        let first = fx.page(card.preview_id, 1, None).await.unwrap();
+        assert!(first.next.is_some());
+        // the hook's own function, joined so that the test needs no wait
+        let ending = session_ended(&fx.f, "s1").expect("a thread");
+        crate::clock::blocking(move |b| saman::join(b, ending))
+            .await
+            .unwrap()
+            .expect("the thread ends");
+        let e = fx.page(card.preview_id, 1, first.next).await.unwrap_err();
+        assert_eq!(e.path.as_deref(), Some("preview_id"), "{e:?}");
+        let e = fx.apply(card.preview_id, None, vec![]).await.unwrap_err();
+        assert!(e.message.starts_with("stale:"), "{e:?}");
+        // another session's card is not touched
+        let other = fx.preview().await.unwrap();
+        let ending = session_ended(&fx.f, "s2").expect("a thread");
+        crate::clock::blocking(move |b| saman::join(b, ending))
+            .await
+            .unwrap()
+            .expect("the thread ends");
+        assert_eq!(
+            fx.row(other.preview_id).await.state,
+            spor::RevertState::Planned
+        );
+        fx.f.end_now().await;
+    })
+}
+
 /// An agent's own connection cannot preview or apply a revert.
 #[test]
 fn agent_class_is_refused() {
@@ -616,6 +772,7 @@ fn agent_class_is_refused() {
             session: Some("s1".into()),
             seq: Some(2),
             decision: None,
+            ..Default::default()
         };
         let e = preview(&fx.f, &agent, p).await.unwrap_err();
         assert!(e.message.starts_with("not-revertible:"), "{e:?}");
@@ -652,6 +809,7 @@ fn preview_by_decision_is_its_step() {
                 session: None,
                 seq: None,
                 decision: Some(1),
+                ..Default::default()
             },
         )
         .await

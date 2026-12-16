@@ -33,9 +33,6 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 /// How long an outside bridge's prelude (the challenge, `hello`, `mcp/attach`) may take on one connect.
 pub const PRELUDE: Duration = Duration::from_secs(5);
 
-/// The longest hub line the prelude reads.
-const MAX_PRELUDE_LINE: u64 = 1 << 20;
-
 /// A session's `mcp.sock`.
 pub struct Inside {
     pub socket: PathBuf,
@@ -147,13 +144,19 @@ async fn attach(
 
 async fn line(r: &mut BufReader<OwnedReadHalf>) -> Result<Value, Dial> {
     let mut text = String::new();
-    if (&mut *r)
-        .take(MAX_PRELUDE_LINE)
+    // one more byte than the hub's limit: a line of the limit and its newline is read whole
+    let read = (&mut *r)
+        .take(runstav::line::MAX_HUB_LINE as u64 + 1)
         .read_line(&mut text)
-        .await?
-        == 0
-    {
+        .await?;
+    if read == 0 {
         return Err(Dial::Again("the hub closed the connection".into()));
+    }
+    if !text.ends_with('\n') && text.len() > runstav::line::MAX_HUB_LINE {
+        return Err(Dial::Again(format!(
+            "the hub sent a line over {} bytes",
+            runstav::line::MAX_HUB_LINE
+        )));
     }
     serde_json::from_str(&text)
         .map_err(|e| Dial::Again(format!("the hub sent a line that is not JSON: {e}")))

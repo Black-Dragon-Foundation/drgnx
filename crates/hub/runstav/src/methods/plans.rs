@@ -5,7 +5,7 @@
 use super::graph::ParsedId;
 use super::{invalid, method};
 use crate::registry::Method;
-use crate::types::{Bounded, Status, Text, null_as_empty};
+use crate::types::{Bounded, Cursor, Status, Text, null_as_empty};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,25 @@ pub type CommitId = Bounded<String, 64>;
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct ByPlan {
     pub plan: ParsedId,
+    /// Tasks per page (default 50, at most 200).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The answer's `next`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many tasks `plans/get` answers in a page when `limit` is not given.
+pub const PLAN_DEFAULT_LIMIT: u32 = 50;
+
+/// The most tasks that `limit` of `plans/get` may ask for.
+pub const PLAN_MAX_LIMIT: u32 = 200;
+
+/// How many reports `reports/get` answers in a page when `limit` is not given.
+pub const REPORTS_DEFAULT_LIMIT: u32 = 20;
+
+/// The most reports that `limit` of `reports/get` may ask for.
+pub const REPORTS_MAX_LIMIT: u32 = 100;
 
 /// One checkbox step of a task.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -33,6 +51,7 @@ pub struct PlanStep {
 /// A plan's task as `plan_read` gives it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PlanTask {
     pub id: String,
     pub number: String,
@@ -58,6 +77,7 @@ pub struct PlanTask {
 /// A plan in the graph.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PlanView {
     pub id: String,
     pub title: String,
@@ -67,8 +87,16 @@ pub struct PlanView {
     pub project: Option<String>,
     /// The graph version it was read at (`plans/write`'s `base_version`).
     pub version: u64,
+    /// A page of the plan's tasks, in the plan's order.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 200))]
     pub tasks: Vec<PlanTask>,
+    /// The `cursor` of the next page of tasks; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many tasks follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// One step of a task, written.
@@ -157,6 +185,7 @@ pub struct TaskId {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PlanWritten {
     pub plan: String,
     pub tx: u64,
@@ -202,6 +231,7 @@ pub struct BriefPartText {
 /// A task's brief (at most 16 KiB; over it the plan section is cut at a heading with a pointer).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Brief {
     pub task: String,
     pub text: String,
@@ -290,6 +320,7 @@ pub struct ReportSubmit {
 /// A report as the graph keeps it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Report {
     pub id: String,
     pub task: String,
@@ -325,13 +356,28 @@ pub struct ReportsParams {
     /// One report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<ParsedId>,
+    /// How many reports at most: 1 to [`REPORTS_MAX_LIMIT`]; [`REPORTS_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `task` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Reports {
+    /// A page of the task's reports, newest first.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 100))]
     pub reports: Vec<Report>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many reports follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -352,6 +398,7 @@ pub struct Hunk {
 /// What a decision's commits went on to touch, computed from git (nothing inferred): labelled `computed`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Effects {
     pub decision: String,
     /// The commits that implement it.
@@ -383,33 +430,39 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "plans/get", PlansGet(ByPlan) -> PlanView,
+            size: Paged { default: PLAN_DEFAULT_LIMIT, max: PLAN_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "a plan from the graph: its tasks with status, deps, interfaces, steps and their reports' interfaces",
+            doc: "a plan from the graph: its tasks with status, deps, interfaces, steps and their reports' interfaces, a page of tasks at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "plans/write", PlansWrite(WriteParams) -> PlanWritten,
+            size: Small,
             classes: [User], writes: true,
             doc: "a plan created or changed with its tasks, steps and blocks links, in one tx (refused when base_version is behind)",
             check: check_write,
         ),
         method!(
             "brief/build", BriefBuild(ByTask) -> Brief,
+            size: Small,
             classes: [User], writes: false,
             doc: "a task's brief from the graph (plan section, AGENTS.md, the matrix as it applies, base branch, earlier interfaces, the check), or the user's edited one",
         ),
         method!(
             "brief/set", BriefSet(BriefSetParams) -> BriefSet,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user's edited brief for a task (a brief note the runner uses at dispatch)",
         ),
         method!(
             "reports/get", ReportsGet(ReportsParams) -> Reports,
+            size: Paged { default: REPORTS_DEFAULT_LIMIT, max: REPORTS_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "a task's structured reports, or one by id",
+            doc: "a task's structured reports, newest first, a page at a time (limit, cursor; next and remaining in the answer), or one by id",
             check: check_reports,
         ),
         method!(
             "decisions/effects", DecisionsEffects(EffectsParams) -> Effects,
+            size: Small,
             classes: [User], writes: false,
             doc: "a decision's commits and the later hunks that overlap its lines (computed from git)",
         ),

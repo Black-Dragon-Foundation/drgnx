@@ -192,6 +192,7 @@ impl Live {
                 session: Some(self.sid.clone()),
                 seq: Some(self.target),
                 decision: None,
+                ..Default::default()
             },
         )
         .await;

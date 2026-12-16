@@ -52,6 +52,7 @@ pub struct HeapField {
 
 /// An object: its ID (the adapter's identity, or its path), TYPE, the PATH that reached it first, its FIELDS.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_1000)]
 pub struct HeapNode {
     pub id: String,
     #[serde(rename = "type")]
@@ -73,6 +74,7 @@ pub struct HeapCard {
 /// A reference: from field FIELD's row of card FROM into card TO's top row, through POINTS ([col, row] cells,
 /// straight runs).  A CUT one (drawn dashed) has no TO: it ends at the stub of its FROM and FIELD.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct HeapEdge {
     pub from: String,
     pub field: u32,
@@ -97,6 +99,7 @@ pub struct HeapCut {
 /// limit, the depth or the time), the layout (CARDS, EDGES, the cut fields' stubs CUTS, WIDTH × HEIGHT cells); against the graph's last read, the
 /// objects ADDED, CHANGED (a field's value or reference) and GONE.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_1000)]
 pub struct DebugHeapGraph {
     pub graph: String,
     pub session: String,
@@ -105,16 +108,22 @@ pub struct DebugHeapGraph {
     pub locals: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
+    #[schemars(length(max = 200))]
     pub nodes: Vec<HeapNode>,
     pub cut: u32,
+    #[schemars(length(max = 200))]
     pub cards: Vec<HeapCard>,
+    #[schemars(length(max = 200))]
     pub edges: Vec<HeapEdge>,
     #[serde(default)]
     pub cuts: Vec<HeapCut>,
     pub width: u32,
     pub height: u32,
+    #[schemars(length(max = 200))]
     pub added: Vec<String>,
+    #[schemars(length(max = 200))]
     pub changed: Vec<String>,
+    #[schemars(length(max = 200))]
     pub gone: Vec<String>,
 }
 
@@ -174,12 +183,14 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "debug/heap", DebugHeap(DebugHeap) -> DebugHeapGraph,
+            size: Small,
             classes: [User], writes: false,
             doc: "the objects reachable from an expression, or from a frame's locals (the frame the first card), at the current stop as cards and edges laid out in cells (each adapter's object identity: a shared object is one card, a cycle closes); with an open graph, it read again at the current stop with what was added, changed and gone",
             check: check,
         ),
         method!(
             "debug/heap/close", DebugHeapClose(DebugHeapClose) -> DebugHeapClosed,
+            size: Small,
             classes: [User], writes: false,
             doc: "forget an open heap graph",
             check: check_close,

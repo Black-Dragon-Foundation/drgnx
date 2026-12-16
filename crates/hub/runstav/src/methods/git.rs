@@ -34,6 +34,7 @@ pub struct LettersError {
 pub(crate) fn methods() -> Vec<Method> {
     vec![method!(
         "git/letters", GitLetters(LettersParams) -> bool,
+        size: Small,
         classes: [User], writes: false,
         doc: "read a repository's git status on a thread and give a hub-fed view its rows (a letter per changed path, a mark per shown folder with a change, the branch): the view-patch follows, only what changed after the first",
     )]

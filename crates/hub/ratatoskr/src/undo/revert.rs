@@ -22,6 +22,7 @@ use crate::dispatch::Caller;
 use crate::front::Front;
 use crate::timeline::snapshot;
 use runstav::methods::history::{self as w, RestoreLevel, RevertChoice, RevertMode};
+use runstav::page::{Multi, Page};
 use runstav::registry::Class;
 use runstav::wire::Error;
 use serde::{Deserialize, Serialize};
@@ -130,27 +131,91 @@ async fn goes_on(f: &Front, at: RevertStep) -> bool {
     p.go.await.unwrap_or(false)
 }
 
-/// PLAN kept as a revert row in the streams' store, a card under a new id (the row's).
-async fn keep(f: &Front, plan: &Plan) -> Result<i64, Error> {
+/// What a planned row holds: the plan, and the card the user saw (its lists whole).  The row is the one owner of both; a
+/// page of the card is read from here, and the card is never worked out again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Kept {
+    plan: Plan,
+    card: w::RevertCard,
+}
+
+/// Why a card ends: a newer preview of its session replaced it.
+const REPLACED: &str = "replaced by a newer preview of the session";
+/// Why a card ends: its session ended.
+pub(crate) const SESSION_ENDED: &str = "the session ended";
+
+/// PLAN and CARD kept as a revert row in the streams' store, a card under a new id (the row's).  The session's older
+/// cards that no revert used end first: a session has one card at a time.
+async fn keep(f: &Front, plan: &Plan, card: &w::RevertCard) -> Result<i64, Error> {
     let svc =
         crate::streams::service_of(f).ok_or_else(|| internal("the streams are not started"))?;
     let branch = svc
         .branch_at(&plan.cwd)
         .await
         .ok_or_else(|| internal(format!("{} follows no branch", plan.cwd.display())))?;
-    let json = serde_json::to_string(plan).map_err(|e| internal(e.to_string()))?;
+    let kept = Kept {
+        plan: plan.clone(),
+        card: card.clone(),
+    };
+    let json = serde_json::to_string(&kept).map_err(|e| internal(e.to_string()))?;
+    crate::streams::revert::end_cards(&svc, &plan.sid, REPLACED).await;
     crate::streams::revert::plan(&svc, &branch, &plan.sid, plan.seq, &json)
         .await
         .map_err(|e| internal(e.to_string()))
 }
 
-/// The plan of card ID while it has not been applied (a card is applied once: the row leaves `Planned` at its first step).
-pub(crate) async fn take(f: &Front, id: i64) -> Option<Plan> {
+/// The row of card ID while it has not been applied (a card is applied once: the row leaves `Planned` at its first step).
+async fn kept(f: &Front, id: i64) -> Option<Kept> {
     let svc = crate::streams::service_of(f)?;
     let json = crate::streams::revert::planned(&svc, id).await?;
     serde_json::from_str(&json)
         .map_err(|e| tracing::warn!(id, "a stored card cannot be read: {e}"))
         .ok()
+}
+
+/// The plan of card ID while it has not been applied.
+pub(crate) async fn take(f: &Front, id: i64) -> Option<Plan> {
+    kept(f, id).await.map(|k| k.plan)
+}
+
+/// The session SID ended: its cards that no revert used end with it (the card's `preview_id` is stale from then on).
+/// The thread that ends them: the host's hook lets it go, a test joins it.
+pub(crate) fn session_ended(f: &Front, sid: &str) -> Option<std::thread::JoinHandle<()>> {
+    let svc = crate::streams::service_of(f)?;
+    let sid = sid.to_owned();
+    saman::spawn_thread("revert-cards", move |b| {
+        crate::streams::revert::end_cards_sync(b, &svc, &sid, SESSION_ENDED);
+    })
+    .map_err(|e| tracing::warn!("the cards of an ended session are not ended: {e}"))
+    .ok()
+}
+
+/// A page of the lists of card `CARD`, read from the card the row holds (nothing is worked out again).
+fn page_of_card(
+    mut card: w::RevertCard,
+    p: &w::RevertPreviewParams,
+) -> Result<w::RevertCard, Error> {
+    let scope = format!("history/revert/preview|{}", card.preview_id);
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        w::PREVIEW_DEFAULT_LIMIT,
+        w::PREVIEW_MAX_LIMIT,
+        &scope,
+    )?;
+    let mut pager = Multi::new(&page, 5)?;
+    card.files = pager.take_indexed("files", std::mem::take(&mut card.files))?;
+    card.overlaps = pager.take_indexed("overlaps", std::mem::take(&mut card.overlaps))?;
+    card.non_overlapping_files = pager.take_indexed(
+        "non_overlapping_files",
+        std::mem::take(&mut card.non_overlapping_files),
+    )?;
+    card.blocked = pager.take_indexed("blocked", std::mem::take(&mut card.blocked))?;
+    card.skipped = pager.take_indexed("skipped", std::mem::take(&mut card.skipped))?;
+    let info = pager.finish(&scope);
+    card.next = info.next;
+    card.remaining = info.remaining;
+    Ok(card)
 }
 
 /// A runner returned job JOB's patch for session SID: true when a revert of the session runs, and then the patch is
@@ -496,6 +561,30 @@ pub async fn preview(
     p: w::RevertPreviewParams,
 ) -> Result<w::RevertCard, Error> {
     user_only(c)?;
+    if let Some(id) = p.preview_id {
+        if p.session.is_some() || p.seq.is_some() || p.decision.is_some() {
+            return Err(invalid(
+                "preview_id",
+                "a card made before takes no session, seq or decision",
+            ));
+        }
+        let k = kept(f, id)
+            .await
+            .ok_or_else(|| refused(STALE, format!("no preview {id}: preview the revert again")))?;
+        return page_of_card(
+            w::RevertCard {
+                preview_id: id,
+                ..k.card
+            },
+            &p,
+        );
+    }
+    if p.cursor.is_some() {
+        return Err(invalid(
+            "cursor",
+            "a cursor goes with the preview_id of its card",
+        ));
+    }
     let t = target_of(f, &p).await?;
     let (mut plan, overlaps) = plan_for(f, &t).await?;
     let effects = crate::timeline::effects::of(f, &t).await?;
@@ -532,12 +621,17 @@ pub async fn preview(
         blocked,
         skipped: skipped_of(&plan.skipped),
         conversation,
+        next: None,
+        remaining: None,
     };
-    let id = keep(f, &plan).await?;
-    Ok(w::RevertCard {
-        preview_id: id,
-        ..card
-    })
+    let id = keep(f, &plan, &card).await?;
+    page_of_card(
+        w::RevertCard {
+            preview_id: id,
+            ..card
+        },
+        &p,
+    )
 }
 
 fn skipped_of(v: &[(PathBuf, String)]) -> Vec<w::RevertSkipped> {

@@ -48,7 +48,7 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr card settle CARD CHOICE [--json]\n\
     \x20      ratatoskr message send TO TEXT [--json]\n\
     \x20      ratatoskr message reply ID TEXT [--json]\n\
-    \x20      ratatoskr task list [--query WORDS] [--status S] [--assignee A] [--label L]... [--project P] [--cursor N] [--json]\n\
+    \x20      ratatoskr task list [--query WORDS] [--status S] [--assignee A] [--label L]... [--project P] [--cursor C] [--json]\n\
     \x20      ratatoskr task ready [--label L]... [--project P] [--limit N] [--json]\n\
     \x20      ratatoskr task show ID [--history] [--json]\n\
     \x20      ratatoskr task status ID STATUS [--reason TEXT] [--json]\n\
@@ -110,7 +110,7 @@ pub enum Sub {
         assignee: Option<String>,
         labels: Vec<String>,
         project: Option<String>,
-        cursor: Option<u64>,
+        cursor: Option<String>,
     },
     /// The ready tracker tasks (`tasks/ready`).
     TaskReady {
@@ -371,9 +371,7 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             assignee: take_opt(&mut opts, "assignee"),
             labels: take_all(&mut opts, "label"),
             project: take_opt(&mut opts, "project"),
-            cursor: take_opt(&mut opts, "cursor")
-                .map(|c| whole(&c, "--cursor"))
-                .transpose()?,
+            cursor: take_opt(&mut opts, "cursor"),
         },
         ("task", ["ready"]) => Sub::TaskReady {
             labels: take_all(&mut opts, "label"),
@@ -547,6 +545,40 @@ fn sql(text: &str, params: Value) -> (&'static str, Value) {
     ("graph/sql", json!({"sql": text, "params": params}))
 }
 
+/// The answer of a paged read through HUB, every page: the lists named in LISTS of each later page are added to the first
+/// page's, and the answer has no `next` and no `remaining` left. A read that is not paged answers as it is.
+fn all_pages(
+    hub: &mut Hub<'_>,
+    method: &str,
+    mut params: Value,
+    lists: &[&str],
+) -> villa::Result<Value> {
+    let mut whole = hub(method, params.clone())?;
+    while let Some(next) = whole["next"].as_str().map(str::to_owned) {
+        params["cursor"] = json!(next);
+        let page = hub(method, params.clone())?;
+        for l in lists {
+            if let Some(more) = page[*l].as_array().cloned()
+                && let Some(have) = whole[*l].as_array_mut()
+            {
+                have.extend(more);
+            }
+        }
+        match page.get("next") {
+            Some(n) => whole["next"] = n.clone(),
+            None => {
+                if let Some(o) = whole.as_object_mut() {
+                    o.remove("next");
+                }
+            }
+        }
+    }
+    if let Some(o) = whole.as_object_mut() {
+        o.remove("remaining");
+    }
+    Ok(whole)
+}
+
 /// Runs the command through HUB: its text, its last answer, and whether it did what was asked.
 pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bool)> {
     match sub {
@@ -556,7 +588,7 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
                 if *open { " where state = 'open'" } else { "" }
             );
             let (m, p) = sql(&text, json!([]));
-            let a = hub(m, p)?;
+            let a = all_pages(hub, m, p, &["rows"])?;
             let mut out = String::new();
             for r in a["rows"].as_array().into_iter().flatten() {
                 let cell = |i: usize| match &r[i] {
@@ -660,7 +692,12 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             if *history {
                 include.push("history");
             }
-            let a = hub("graph/entity", json!({"id": id, "include": include}))?;
+            let a = all_pages(
+                hub,
+                "graph/entity",
+                json!({"id": id, "include": include}),
+                &["links", "notes", "history"],
+            )?;
             Ok((entity_text(id, &a), a, true))
         }
         Sub::TaskStatus { id, status, reason } => {
@@ -696,7 +733,7 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             status,
             reason,
         } => {
-            let view = hub("plans/get", json!({"plan": plan}))?;
+            let view = all_pages(hub, "plans/get", json!({"plan": plan}), &["tasks"])?;
             let Some(t) = view["tasks"]
                 .as_array()
                 .into_iter()
@@ -729,10 +766,12 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             Ok((format!("{plan} task {task}: {status}\n"), a, true))
         }
         Sub::RecordsStatus { path } => {
-            let a = hub(
+            let a = all_pages(
+                hub,
                 "records/status",
                 path.as_ref()
                     .map_or_else(|| json!({}), |p| json!({"path": p})),
+                &["views", "skipped"],
             )?;
             let mut out = String::new();
             let mut ok = true;
@@ -1030,9 +1069,11 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             Ok((format!("{test}: won't fix ({reason})\n"), a, true))
         }
         Sub::MemoryList { candidates } => {
-            let a = hub(
+            let a = all_pages(
+                hub,
                 "memory/read",
                 json!({"op": "list", "candidates": candidates}),
+                &["rows"],
             )?;
             let mut out = String::new();
             for m in a["rows"].as_array().into_iter().flatten() {
@@ -1094,7 +1135,7 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             if let Some(f) = recall {
                 p["recall"] = json!(f);
             }
-            let a = hub("memory/read", p)?;
+            let a = all_pages(hub, "memory/read", p, &["rows"])?;
             let mut out = String::new();
             for r in a["rows"].as_array().into_iter().flatten() {
                 out.push_str(&format!(
@@ -1147,7 +1188,7 @@ fn task_rows(a: &Value) -> String {
     if out.is_empty() {
         out.push_str("no tasks\n");
     }
-    if let Some(c) = a["cursor"].as_u64() {
+    if let Some(c) = a["next"].as_str() {
         out.push_str(&format!("more: --cursor {c}\n"));
     }
     out
@@ -1732,26 +1773,26 @@ mod tests {
             "task",
             &[
                 "list", "--query", "doors", "--status", "open", "--label", "a", "--label", "b",
-                "--cursor", "50",
+                "--cursor", "7b7d",
             ],
         )
         .unwrap();
         let page = json!({"tasks": [
             {"id": "task:aa-1", "title": "first", "status": "open", "assignee": "agent:s-1"},
             {"id": "task:aa-2", "title": "second", "status": "open", "assignee": null}],
-            "cursor": 100});
+            "next": "ab12"});
         let (r, seen) = run_fake(&l.sub, vec![Ok(page)]);
         assert_eq!(
             seen,
             [(
                 "tasks/find".into(),
-                json!({"query": "doors", "status": "open", "labels": ["a", "b"], "cursor": 50})
+                json!({"query": "doors", "status": "open", "labels": ["a", "b"], "cursor": "7b7d"})
             )]
         );
         let (t, _, ok) = r.unwrap();
         assert_eq!(
             t,
-            "task:aa-1  open  first  @agent:s-1\ntask:aa-2  open  second\nmore: --cursor 100\n"
+            "task:aa-1  open  first  @agent:s-1\ntask:aa-2  open  second\nmore: --cursor ab12\n"
         );
         assert!(ok);
         let bare = p("task", &["list"]).unwrap();
@@ -1811,9 +1852,7 @@ mod tests {
     #[test]
     fn task_reader_flags_go_with_their_commands() {
         for (g, bad) in [
-            ("task", &["list", "--cursor", "x"][..]),
-            ("task", &["list", "--limit", "5"]),
-            ("task", &["ready", "--query", "x"]),
+            ("task", &["ready", "--query", "x"][..]),
             ("task", &["ready", "--limit", "-1"]),
             ("task", &["list", "--history"]),
             ("task", &["show"]),

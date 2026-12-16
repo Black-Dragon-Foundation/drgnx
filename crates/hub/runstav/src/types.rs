@@ -128,6 +128,14 @@ named_string!(
 );
 
 named_string!(
+    /// A page cursor: opaque lower-case hex that a method gave in `next`; a client sends it back as it is
+    /// ([`crate::page`]).
+    Cursor, max: 512, pattern: Some("^([0-9a-f]{2})+$"),
+    ok: |s| !s.is_empty() && s.len() % 2 == 0 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+    what: "a page cursor: lower-case hex that a method gave in next, at most 512"
+);
+
+named_string!(
     /// An environment variable's name.
     EnvName, max: 128, pattern: Some("^[A-Za-z_][A-Za-z0-9_]*$"),
     ok: |s| {
@@ -328,6 +336,84 @@ impl<T: JsonSchema + Bound, const MAX: usize> JsonSchema for Bounded<T, MAX> {
         let mut s = T::json_schema(g);
         s.insert(T::KEYWORD.into(), MAX.into());
         s
+    }
+}
+
+/// A list in a result: at most `N` items.  The one way to build it is [`Capped::new`], which cuts the list to `N` and
+/// says how many items it left out, so a result never carries more than its schema says and never fails to encode
+/// for its size.  The producer puts the count left in the result's own typed field (`omitted`, `remaining` or the
+/// page's `next`) where the data can really reach `N`; where it cannot by design, the doc of the field says why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Capped<T, const N: usize>(Vec<T>);
+
+impl<T, const N: usize> Capped<T, N> {
+    /// The first `N` of ITEMS, and how many were left out.
+    pub fn new(mut items: Vec<T>) -> (Self, u64) {
+        let left = items.len().saturating_sub(N) as u64;
+        items.truncate(N);
+        (Self(items), left)
+    }
+
+    pub fn into_vec(self) -> Vec<T> {
+        self.0
+    }
+}
+
+impl<T, const N: usize> Default for Capped<T, N> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T, const N: usize> std::ops::Deref for Capped<T, N> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl<T, const N: usize> IntoIterator for Capped<T, N> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl<'a, T, const N: usize> IntoIterator for &'a Capped<T, N> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+/// A list as a client reads it: more than `N` items is a peer that broke the contract.
+impl<'de, T: Deserialize<'de>, const N: usize> Deserialize<'de> for Capped<T, N> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Vec::<T>::deserialize(d)?;
+        if v.len() > N {
+            return Err(de::Error::custom(format!(
+                "at most {N} items, not {}",
+                v.len()
+            )));
+        }
+        Ok(Self(v))
+    }
+}
+
+impl<T: JsonSchema, const N: usize> JsonSchema for Capped<T, N> {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        format!("Capped_{}_{N}", T::schema_name()).into()
+    }
+
+    fn json_schema(g: &mut SchemaGenerator) -> Schema {
+        json_schema!({"type": "array", "items": g.subschema_for::<T>(), "maxItems": N})
     }
 }
 
@@ -633,6 +719,38 @@ mod tests {
 
     fn path_of<T: serde::de::DeserializeOwned>(v: Value) -> Option<String> {
         crate::decode::typed::<T>(&v).err().and_then(|e| e.path)
+    }
+
+    /// For every input length, the list on the wire is at most N and the count left is exact.
+    fn capped_holds<const N: usize>() {
+        for len in 0..=(N + 40) {
+            let (c, left) = Capped::<usize, N>::new((0..len).collect());
+            let wire = serde_json::to_value(&c).unwrap();
+            let items = wire.as_array().unwrap();
+            assert!(items.len() <= N, "N={N} len={len}");
+            assert_eq!(items.len() as u64 + left, len as u64, "N={N} len={len}");
+            assert_eq!(left, len.saturating_sub(N) as u64, "N={N} len={len}");
+            let first: Vec<usize> = c.into_vec();
+            assert_eq!(first, (0..len.min(N)).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_capped_list_is_within_its_cap_and_the_count_left_is_exact() {
+        capped_holds::<0>();
+        capped_holds::<1>();
+        capped_holds::<2>();
+        capped_holds::<7>();
+        capped_holds::<64>();
+    }
+
+    #[test]
+    fn a_capped_list_says_its_cap_in_the_schema_and_refuses_more_as_a_client() {
+        let s = serde_json::to_value(crate::registry::schema_of::<Capped<u8, 3>>()).unwrap();
+        assert_eq!(s["maxItems"], 3);
+        assert_eq!(s["type"], "array");
+        assert!(serde_json::from_value::<Capped<u8, 3>>(json!([1, 2, 3])).is_ok());
+        assert!(serde_json::from_value::<Capped<u8, 3>>(json!([1, 2, 3, 4])).is_err());
     }
 
     #[derive(Debug, Deserialize)]

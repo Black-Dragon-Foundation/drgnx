@@ -17,11 +17,7 @@ use urdr::graph::entity::Origin;
 pub const KIND: &str = "anchor";
 
 fn store_err(e: CoordError) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: format!("{e:?}"),
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, format!("{e:?}"))
 }
 
 /// The live anchors of PATH in WORKTREE, in the order they were saved: (entity n, anchor) each.  A row whose data

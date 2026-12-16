@@ -880,8 +880,10 @@ store is disposable, and `graph/backup` (the daily copies) is the only copy.
 
 ### Errors
 
-An error is `{"id", "error": {"code", "message", "path"?}}`. Every line goes through the dispatcher
-(`dispatch::prelude`) before any method runs, in the contract's order:
+An error is `{"id", "error": {"code", "message", "path"?, "data"?}}`: one shape, as JSON-RPC 2.0's error object. `path`
+says where in the params; `data` is what a client can act on. Code builds
+it with `runstav::wire::Error::new(code, message)`, then `.with_path(..)` and `.with_data(..)`; no site fills the struct
+by hand. Every line goes through the dispatcher (`dispatch::prelude`) before any method runs, in the contract's order:
 
 | Step | Refusal | When |
 |---|---|---|
@@ -892,6 +894,117 @@ An error is `{"id", "error": {"code", "message", "path"?}}`. Every line goes thr
 | 4 | `invalid-params` with `path` | the typed decode failed. Keys the method does not know are dropped and listed in the answer's `ignored`, and so is a top-level key besides `id`, `method` and `params` (by its name) |
 | 5 | `schema` | the method writes while the hub is read-only: "work.db is schema N, newer than this hub's 7: update drgnx" |
 | 6 | `internal` | the handler failed |
+
+### Line limits and `too-large`
+
+The limit of a line the hub sends has one definition, `runstav::line::MAX_HUB_LINE` (16 MiB); every reader of hub lines
+imports it (the CLI client, the MCP bridges, the hub's own senders), and a test (`xtask` `hub_line_limit`) fails when a
+hub crate defines a line limit of its own. A client's line to the hub is at most `MAX_CLIENT_LINE` (1 MiB). A soft target,
+`REPLY_BUDGET` (1 MiB), is for a page or a byte range, so the envelope and its JSON escapes stay far under the hard limit.
+
+- An answer over `MAX_HUB_LINE` is never sent cut. It is the error `too-large` on the request's id:
+  `{"id", "error": {"code": "too-large", "message", "data": {"method", "bytes", "limit", "narrow": [..]}}}`. `narrow`
+  names the params of the method that ask for less (`limit`, `top`, `cursor`, `n`, `max_bytes`, ... read from the method's
+  own params); the message says so.
+- An event over `MAX_HUB_LINE` is sent as the event `too-large` with `{event, bytes, limit}`, so a subscriber reads again
+  what the event announced (the bus: from the version it has). It is no longer dropped with a log line only.
+- A client that meets a line over the limit (a hub of another version) reads it to its end and turns it into the same
+  `too-large` answer (on the id read from the line's first bytes) or event; the connection goes on. A reader never hands a
+  cut line to a JSON parser (`runstav::line::read_hub_line`).
+- The MCP bridge answers a hub line over its limit on its id (a tool error that says `too-large` for a `tools/call`,
+  `-32603` otherwise); it no longer drops the connection and the calls in flight. It also keeps each tool text it gives
+  an agent to `AGENT_TEXT_BUDGET` (40,000 characters): a longer text is cut, a line says how to ask for less, and a last
+  `more:` line (the next page's cursor) is kept.
+- `exec/log` stays inside `REPLY_BUDGET` after JSON escaping: a read whose line would be longer is made again for half as
+  many bytes (or lines), and `next_at` or `next` says where the next read starts.
+
+### Reply size
+
+Every method has a size class in the registry (`size:` in `method!`, printed by `ratatoskr methods --json` as
+`"size": {"class": ...}`), so a result never grows without a bound:
+
+| Class | Meaning |
+|---|---|
+| `small` | No list of the result grows. Every array of the result type has `maxItems` (`runstav::types::Capped`). |
+| `paged` `{default, max}` | A list that grows: `limit` and `cursor` in the params, the page and `next` (and `remaining`) in the result. |
+| `ranged` `{default_bytes}` | Byte content (a log, a file): the params give the start and `max_bytes` (or `tail_bytes`), at most `REPLY_BUDGET`; the result says where the next read starts. |
+| `handle` | Bulk (artifacts, dumps): the result names a file and its size; the client reads it itself. |
+| `live` | A subscription: the data comes as events, each inside the budget. |
+
+- **One paging form** (`runstav::page`). `limit` is cut down to the method's maximum (not refused); `next` missing is the
+  end of the list. A page stops at `limit` rows or at half of `REPLY_BUDGET` in JSON, so it can be shorter than `limit`
+  and still have `next`; it holds at least one row. `remaining` is how many rows follow, where the store can count them.
+- **The cursor is opaque** (`runstav::types::Cursor`: lower-case hex). It holds the last sort key of the page and a hash of
+  the method's other params, so a cursor sent with other params, or one that this hub did not give, is `invalid-params`
+  at `cursor`; so is a cursor whose row is gone (ask again from the first page). A client never builds or reads one.
+- **A cap never shows as an error.** The cap of a list is `maxItems` in the schema of its type (`Capped<T, N>`, or
+  `#[schemars(length(max = N))]` on a `Vec`). One walker (`runstav::cap`) enforces every cap, and every value the hub
+  sends to a connection passes it: an answer through `ratatoskr::front::answer_line` (`kall::cut_result`) and an event
+  through `kall::event_line` (`kall::cut_event`); a scan (`xtask` `hub_cap_walker`) fails when another place serializes
+  `wire::Answer` or `wire::Event`. A list over its cap is cut, and the envelope says so: `{"id", "result", "truncated":
+  [{"path": ".sessions[].queue", "left": 3}]}` (`path`: `[]` is each item, `.*` each value of a map; `left` is exact).
+  An event has `truncated` too. A cut also writes one warning in the hub's log (method or event, path, count), because a
+  cut means that a cap or a size class is wrong: the lists that grow page, and the others are small by nature.
+  `Capped::new` cuts a list where a handler knows its count and returns that count.
+- **How a type sets its caps.** A result type that holds lists carries `#[schemars(transform = crate::cap::lists_256)]`
+  (or `lists_1000`): each list property of the type that has no cap of its own gets that cap (256 by default). A field
+  that needs another cap says it itself, `#[schemars(length(max = N))]` (an inner list: `inner(length(max = N))`), and
+  keeps it. A list whose real size can pass 256 is not capped by the default: it pages (`paged`), or its field has its
+  own, larger cap that the request bounds (a count in the params with `#[schemars(range(max = N))]`).
+- A top-k method (`search/query`, `search/symbols`, `search/commits`, `search/files`) is `small`: the schema's `maximum`
+  of its count (`k` or `n`) is at most the cap of the list it fills, so a request that the schema allows is never cut.
+- `events/since` reads the event log from an id on, so its cursor is `since` and `last`, not the shared page: it is `small`,
+  `limit` is at most 1000 (the cap of `events`), and `more: true` says that the log goes on after `last` (read again
+  with `since` = `last`). The page fills by bytes (`page::fill_json`): it ends at `limit` rows or at half of
+  `REPLY_BUDGET`, whichever comes first, keeps at least one row, and says `more: true` when it ended early, so a page of
+  large rows is shorter, never `too-large`.
+- **The lists of the store-backed methods page** (the walker's cap of 256 is the last resort, not the way to read them).
+  Besides `limit` and `cursor`, the shapes are:
+  - **One list**: `page_vec` names a row by its key (an id), so a row that goes away between two pages moves no other
+    row (`graph/history` by version, `memory/read` list by id, `notebook/log` by `seq`, `plans/get` tasks by number,
+    `reports/get` by id, `work/conclusions` by number, `streams/list` by id, `job/status` by id, `debug/runs/list` by id).
+    `page_offset` names a row by its place, for a list that only grows at its end, or whose key could be longer than a
+    cursor holds: `graph/sql` (the query runs again for each page), `agents/get` entries, `streams/events`, `work/files`,
+    `agents/history/search`, `git/branches`, `memory/read` check, `streams/journal` `taken`.
+  - **Several lists, one cursor** (`page::Multi`): the cursor holds the last key of each list, a list that ended on an
+    earlier page is empty on the next, `remaining` is the exact count over all lists. `graph/entity` (links, notes,
+    history), `records/status` (views, skipped), `records/read` (sections, links), `streams/status` (writers, conflicts,
+    coarse, takes), `jobs/status` (jobs, waiters; the machines are whole on every page, at most 256).
+  - **Hunks across files** (`history/compare`, `history/hunks`, `history/op/hunks`, `history/branch-hunks`, blame): the
+    hunks are one list by place; a page is regrouped by file (`group_runs`), so a file can come on two pages.
+  - `git/blame` computes the whole blame once (it stays cached) and a page is a window of lines: `lines_from` (1-based),
+    the page's own `commits` (renumbered, only those the page names) and agent ranges clipped to the page, `next`,
+    `remaining`; default 10000 lines, at most 50000.
+  - `runners/telemetry/range` pages by time: `limit` is the points of a series (default 1024, at most 4096) and `cursor`
+    is the start of the next window. A window past the points, the 1000 markers or half of `REPLY_BUDGET` ends early with
+    `next`, never silently. With a `step_ms` the window is cut before the runner is asked.
+  - `search/usages` takes `limit` and the shared cursor (key `[epoch, offset]`; a cursor of an older epoch is refused).
+    With `names`, the answer has only `by_name` (each group has its own `defined` and `usages`).
+  - `streams/events` returns the store's `version` on each page; while `next` is there the client has not read every event
+    up to it, so it takes `version` from the last page only. `streams/text` is `ranged`: `from_byte` and `max_bytes`
+    (default 64 KiB) give a byte range that starts and ends at a character, with `bytes` (the whole size) and
+    `next_byte`.
+  - `history/revert/preview` stores the whole card, not a page of it, in the revert row (`Planned`, beside the plan:
+    one owner, never worked out again). The first call returns page 1 and the `preview_id`; `{preview_id, cursor, limit}`
+    reads the next pages from the stored card (`Multi` over `files`, `overlaps`, `non_overlapping_files`, `blocked`,
+    `skipped`; `limit` default 50, at most 200). The card ends, with no timer, when the revert that uses it starts, when a
+    newer preview of the same session replaces it, or when the session ends; after that `preview_id` is `stale`
+    (`invalid-params` at `preview_id`), for a page and for an apply.
+  - **Write results with a capped list carry its total** (the walker's cap of 256 still cuts the list, and `truncated`
+    says so): `history/take` and `history/redo` (`written_total`, `skipped_total`: the revert record `op`, read with
+    `history/op/hunks`, holds every path), `graph/revert` and `graph/proposed` (`entities_total`, `links_total`,
+    `blocked_total`: the store's tx holds every entity and link; read each entity's versions with `graph/history`).
+  - **Small by nature** (bounded by their input, with a documented field cap): `graph/neighbors` and `graph/path` (the walk
+    has its own budget: at most 200 nodes and 1000 links, `truncated: "cap"` when it cut), `graph/record` (`ids`, one for
+    each commit of the request, at most 1000), `jobs/history` (one line for each machine, at most 256), `job/status` for
+    one job (each list has the cap of its plan, 1000), `streams/journal` `docs` (one for each path asked, at most 256).
+- **The control socket** (`runstav::control`, `hub-HASH.ctl.sock`) has text rows and no schemas, so the walker does not
+  cut its answers. Its bound is the line: `answer_line` answers a result whose line passes `MAX_HUB_LINE` as the refusal
+  `too-large` (with the size), and never sends it.
+- Registry tests (`runstav::size_check`) check this for every method: each result array has `maxItems` unless its method
+  pages it; a paged method has `limit`, `cursor` and `next`; a ranged one has `max_bytes` or `tail_bytes` inside the budget;
+  the count of a top-k method fits its list.
+- `too-large` (above) is the answer of last resort for a method that cannot be narrowed.
 
 A notification (no `id`) is dispatched the same way and never answered. Every refusal (steps 1–5, and a handler's own,
 such as a wrong proof or a second hello) is logged at info ("refused a call") and counted. `status.refusals` is
@@ -904,7 +1017,7 @@ from now on), `shutdown` (answers `true`, then the hub stops as on SIGTERM), `re
 drgnx_version, schema, read_only?, store, runtime, refusals, job_agents: "every session runs in the job sandbox; where
 it cannot, none starts"}`. `events/since` reads work.db's `event` table: `{since,
 last, events: [{id, at, agent, job, task, kind, summary, data?}]}`, after `since` (0), at most `limit` (200, at most
-1000), `data` the parsed JSON object. `last` is the newest id answered, or `since` when there is none. `status` also
+1000), `data` the parsed JSON object; the page also ends at half of `REPLY_BUDGET` with `more: true`. `last` is the newest id answered, or `since` when there is none. `status` also
 says `gateway: {port?, registrations, requests,
 errors, fallbacks, bytes_in, bytes_out, providers, keys_held, keys_refused?, warnings}`, the front's own gateway
 ([Registrations](#registrations)): `registrations` counts the agents' and editors' (the token the hub's own embedders
@@ -1351,7 +1464,9 @@ A revert takes an agent's work back to one of its steps: the files, the decision
   changes), `blocked`, the paths left out, the conversation (`restored`, or
   `not-restored` with a label: a finished worker's is "conversation not restored: the agent has finished") and
   `fork` (offered beside Apply for a finished worker or a blocked revert). The preview is kept by the hub's one
-  revert owner (`undo::revert`, under a random 52-bit id), and is taken once on apply.
+  revert owner (`undo::revert`: the plan and the whole card in the revert row), and is taken once on apply. Its lists
+  page: `{preview_id, cursor, limit}` reads the next page from the stored card (see "Reply size"). The card ends with the
+  revert that uses it, a newer preview of the session, or the session's end.
   `history/revert/apply {preview_id, mode, choices, message}` answers `Applied {op, session, level,
   commit, skipped, conversation, kept_patches, undone}` and broadcasts `history/applied {op, paths, worktree}`.
   Refusals start with their reason: `stale` (the files or the session moved since the preview, or no such

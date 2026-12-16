@@ -1946,6 +1946,14 @@ pub async fn status(
             summary(front, id.as_str(), decisions).await?,
         )));
     }
+    let scope = format!("job/status|{decisions}");
+    let page = runstav::page::Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        runstav::methods::jobs::JOB_STATUS_DEFAULT_LIMIT,
+        runstav::methods::jobs::JOB_STATUS_MAX_LIMIT,
+        &scope,
+    )?;
     let ids = front
         .writer()
         .db
@@ -1958,7 +1966,13 @@ pub async fn status(
             jobs.push(s);
         }
     }
-    Ok(JobStatusResult::All { jobs })
+    // a job is named by its id
+    let (jobs, info) = runstav::page::page_vec(jobs, &page, &scope, |j| j.id.clone())?;
+    Ok(JobStatusResult::All {
+        jobs,
+        next: info.next,
+        remaining: info.remaining,
+    })
 }
 
 /// The job of TASK (an id), when the task is there and not done or dropped: else why not.

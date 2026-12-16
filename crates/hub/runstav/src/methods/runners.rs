@@ -5,7 +5,7 @@
 
 use super::{Empty, invalid, method};
 use crate::registry::Method;
-use crate::types::{AbsPath, Bounded, Id, KeyName, RunnerKeys, null_as_empty};
+use crate::types::{AbsPath, Bounded, Cursor, Id, KeyName, RunnerKeys, null_as_empty};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -148,6 +148,7 @@ pub struct RemoveParams {
 /// What reaches a host over ssh under the generated config (`ssh -G`): shown before the user adds it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Effective {
     pub forward_agent: bool,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -182,6 +183,7 @@ pub struct Missing {
 /// `runners/probe-host`'s answer: what applies to the connection, and the host's facts or what it lacks.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Probed {
     pub effective: Effective,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -222,6 +224,7 @@ pub struct HostKeyFp {
 /// [`RunnerStatus::text`], made at the edge (the runner list, the map): nobody parses them.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub enum RunnerStatus {
     /// The hub has no link to it (not linked yet).
     NotConnected,
@@ -319,6 +322,7 @@ impl RunnerStatus {
 /// A runner as the registry lists it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Runner {
     pub name: String,
     pub host: String,
@@ -375,6 +379,7 @@ pub struct Runner {
 /// A runner's memory load as its ladder reads it (MiB), and the jobs it froze because other programs use the memory.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct MemLoad {
     /// What our jobs use (their used memory, never their page cache).
     pub ours_mib: u64,
@@ -425,6 +430,7 @@ pub struct LinkHealth {
 /// `runners/list`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Runners {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub runners: Vec<Runner>,
@@ -452,6 +458,7 @@ pub struct KeysParams {
 /// event `runners/need-keys`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct KeyNames {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub names: Vec<KeyName>,
@@ -465,7 +472,18 @@ pub struct AuditParams {
     pub job: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<KeyName>,
+    /// How many rows at most: 1 to [`AUDIT_MAX_LIMIT`]; [`AUDIT_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `job` and `key` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many rows `runners/audit` answers when `limit` is not given.
+pub const AUDIT_DEFAULT_LIMIT: u32 = 200;
+/// The most rows `limit` of `runners/audit` may ask for.
+pub const AUDIT_MAX_LIMIT: u32 = 1000;
 
 /// What an audit row records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -498,7 +516,14 @@ pub struct AuditRow {
 #[serde(deny_unknown_fields)]
 pub struct Audit {
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 1000))]
     pub rows: Vec<AuditRow>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many rows follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// `runners/disk`'s params: one machine's disk, or every machine's.
@@ -559,6 +584,7 @@ pub struct DiskEntry {
 /// One machine's disk, as its runner last reported it (bytes; GB is 10⁹).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct MachineDisk {
     pub name: String,
     pub free: u64,
@@ -632,6 +658,7 @@ pub enum HeldBy {
 /// One filesystem of a machine (bytes). `level` is `ok`, `warn` or `alarm`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DiskFs {
     pub mount: String,
     pub fstype: String,
@@ -703,6 +730,7 @@ pub struct DiskNote {
 /// `runners/disk`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Disks {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub machines: Vec<MachineDisk>,
@@ -728,6 +756,7 @@ pub struct NetAddress {
 /// One interface of a runner's host (runner networking design §4.3).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct NetInterface {
     pub iface: String,
     /// `ethernet`, `wireguard`, `tun`, `bridge` or `other`.
@@ -745,6 +774,7 @@ pub struct NetInterface {
 /// One runner's interfaces and what they say.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RunnerNet {
     pub name: String,
     /// Whether the runner's probe has answered: until it has, no interface is known.
@@ -759,6 +789,7 @@ pub struct RunnerNet {
 /// `runners/net`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Nets {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub runners: Vec<RunnerNet>,
@@ -777,6 +808,7 @@ pub struct ReclaimParams {
 /// `runners/reclaim`'s answer: the items ordered removed (or, dry, that would be), in order.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Reclaimed {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub ids: Vec<String>,
@@ -796,6 +828,7 @@ pub struct DiskWhyParams {
 /// rule that planned it, a refusal, the settings that matter).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DiskWhy {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub lines: Vec<String>,
@@ -907,6 +940,7 @@ pub struct TestRow {
 /// One stage's end, as `runners/check-ended` carries it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct StageEnded {
     pub job: String,
     pub stage: String,
@@ -940,6 +974,7 @@ pub struct StageEnded {
 /// `Queue::on_check_ended`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct CheckEnded {
     pub check: String,
     pub project: String,
@@ -1001,6 +1036,7 @@ pub struct StageStarted {
 /// `jobs/check`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct CheckStarted {
     pub check: String,
     pub project: String,
@@ -1018,6 +1054,7 @@ pub struct CheckRef {
 /// One stage's state: what `jobs check --wait` prints and writes (`summary.txt`'s `STAGE rc=N`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct StageState {
     pub stage: String,
     pub job: String,
@@ -1055,6 +1092,7 @@ pub enum NeedsUser {
 /// `jobs/check-state`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct CheckState {
     pub check: String,
     /// Every stage ended.
@@ -1117,6 +1155,7 @@ pub struct StageCell {
 /// One check in `jobs/checks`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct CheckLine {
     pub check: String,
     /// Who asked for it: the session's id, or `user`.
@@ -1135,6 +1174,7 @@ pub struct CheckLine {
 /// `jobs/checks`' answer: the open checks, then the last ended ones, newest first.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Checks {
     /// The `jobs` store's place when the lines were read: a client that applies bus changes drops each change at or
     /// below `at.version`.
@@ -1153,6 +1193,7 @@ fn check_checks(p: &ChecksParams) -> Result<(), Error> {
 /// One machine's line in `jobs/status`: what `slot-status.sh` showed.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct MachineLine {
     pub name: String,
     pub free_mib: u64,
@@ -1205,18 +1246,49 @@ fn default_waiter_priority() -> u8 {
 /// `jobs/status`'s answer: the live jobs and the machines.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct JobsStatus {
+    /// A page of the live jobs, by id.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 500))]
     pub jobs: Vec<super::exec::ExecRow>,
+    /// Every machine, whole on each page: one line for each machine of the fleet, at most 256.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 256))]
     pub machines: Vec<MachineLine>,
-    /// Each waiting job's place.
+    /// A page of each waiting job's place.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 500))]
     pub waiters: Vec<WaiterLine>,
     /// The `jobs` store's place when the rows were read: a client that applies bus changes drops each change at or
     /// below `at.version`.
     pub at: straumr::Cursor,
+    /// The `cursor` of the next page: the jobs and the waiters each go on where they ended; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many jobs and waiters follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
+
+/// `jobs/status`'s params: a page of the jobs and of the waiters.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobsStatusParams {
+    /// How many jobs (and, apart, waiters) at most: 1 to [`JOBS_STATUS_MAX_LIMIT`]; [`JOBS_STATUS_DEFAULT_LIMIT`] when
+    /// not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
+}
+
+/// How many jobs `jobs/status` answers in a page when `limit` is not given.
+pub const JOBS_STATUS_DEFAULT_LIMIT: u32 = 100;
+
+/// The most jobs that `limit` of `jobs/status` may ask for.
+pub const JOBS_STATUS_MAX_LIMIT: u32 = 500;
 
 /// `runners/graph`'s params: the resource graph now, or as it was at a time; or the subgraph around a node.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -1257,6 +1329,7 @@ pub struct GraphEdge {
 /// `runners/graph`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct GraphAnswer {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub nodes: Vec<GraphNode>,
@@ -1277,6 +1350,7 @@ pub struct RunnerWhyParams {
 /// `runners/why`'s answer: the wait chain to its root, a line a step.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RunnerWhy {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub lines: Vec<String>,
@@ -1292,6 +1366,7 @@ pub struct RunnerUsesParams {
 /// `runners/uses`'s answer: who holds or uses it, a line each.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RunnerUses {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub holders: Vec<String>,
@@ -1346,6 +1421,7 @@ pub struct WhyStep {
 /// store's end is `leidangr::runners::job::end_reason`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(transform = crate::cap::lists_256)]
 pub enum EndReason {
     /// It ran to its end and passed.
     Passed,
@@ -1402,6 +1478,7 @@ pub enum EndReason {
 /// How an ended job ended: the typed reason, when, and the last lines of its log.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct JobEnd {
     pub reason: EndReason,
     /// Seconds since the epoch.
@@ -1429,6 +1506,7 @@ pub struct CacheHits {
 /// `jobs/why`'s answer: the job, then what it waits for, to the end of the chain; for a job that ended, its end.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Why {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub steps: Vec<WhyStep>,
@@ -1444,6 +1522,7 @@ pub struct Why {
 /// How far a test run is (`jobs/tests`, and the `jobs/tests` event): what the job's runner read from the tool's output.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct TestProgress {
     /// The tests that ended.
     #[serde(default)]
@@ -1564,20 +1643,27 @@ pub struct HistoryLine {
 /// `jobs/history`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct History {
+    /// One line for each machine of the fleet: at most 256 (small by nature, bounded by the fleet, not by the history).
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 256))]
     pub lines: Vec<HistoryLine>,
 }
 
-/// `jobs/peaks`'s params: one job's memory peaks, or every job's; the `top` biggest, and only those over `over_mib`.
+/// `jobs/peaks`'s params: one job's memory peaks, or every job's, biggest first, a page at a time; only those over
+/// `over_mib`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PeaksParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<Bounded<String, 64>>,
-    /// The page: how many lines to answer, 1 to [`PEAKS_MAX_TOP`]; [`PEAKS_DEFAULT_TOP`] when not given.
+    /// How many lines at most: 1 to [`PEAKS_MAX_LIMIT`]; [`PEAKS_DEFAULT_LIMIT`] when not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub top: Option<u32>,
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `job` and `over_mib` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
     /// Only the units whose peak is above this many MiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub over_mib: Option<u64>,
@@ -1593,26 +1679,24 @@ pub struct PeakLine {
     pub peak_mib: u64,
 }
 
-/// How many lines `jobs/peaks` answers when `top` is not given: a page, so the answer fits a client's line (1 MiB).
-pub const PEAKS_DEFAULT_TOP: u32 = 200;
+/// How many lines `jobs/peaks` answers when `limit` is not given.
+pub const PEAKS_DEFAULT_LIMIT: u32 = 200;
 
-/// The most lines `top` may ask for: 1000 lines of the longest unit name still fit a client's line.
-pub const PEAKS_MAX_TOP: u32 = 1000;
+/// The most lines `limit` may ask for (a page also stops at the reply budget).
+pub const PEAKS_MAX_LIMIT: u32 = 1000;
 
-/// `jobs/peaks`'s answer, the biggest first: one page ([`PEAKS_DEFAULT_TOP`] lines, or `top`), and how many more the
-/// filter left.
+/// `jobs/peaks`'s answer, the biggest first: one page, the cursor of the next, and how many lines follow.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Peaks {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub lines: Vec<PeakLine>,
-    /// How many lines the page leaves out (ask a smaller set with `over_mib`, or a bigger page with `top`).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub omitted: u64,
-}
-
-fn is_zero(n: &u64) -> bool {
-    *n == 0
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many lines follow this page (ask fewer with `over_mib`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// `jobs/pin`'s params: an item of a runner's register, or an artifact key, kept (ON) or let go; without an `id` the
@@ -1633,6 +1717,7 @@ fn yes() -> bool {
 /// `jobs/pin`'s answer: every pin now.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Pins {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub pins: Vec<String>,
@@ -1664,6 +1749,7 @@ pub struct ArtifactLine {
 /// `jobs/artifacts`' answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Artifacts {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub artifacts: Vec<ArtifactLine>,
@@ -1714,6 +1800,7 @@ pub struct GreenMissing {
 /// `jobs/green`'s answer: what is still missing (none: green) and the stages `run` submitted.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct GreenAnswer {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub missing: Vec<GreenMissing>,
@@ -1789,7 +1876,23 @@ pub struct TelemetryRange {
     pub to: u64,
     #[serde(default)]
     pub step_ms: u64,
+    /// How many points one series holds at most in the window: 1 to [`TELEMETRY_LIMIT_MAX`] (the cap of `points`);
+    /// [`TELEMETRY_LIMIT_DEFAULT`] when not given.  The answer is the window from FROM (or from the cursor) that holds at
+    /// most that many points in every series and at most half of the reply budget in all; `next` is where the next
+    /// window starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the window before; the same params (but `limit`) must come with it.  It holds the next window's
+    /// start, which stands in for FROM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many points a series holds in a window of `runners/telemetry/range` when `limit` is not given.
+pub const TELEMETRY_LIMIT_DEFAULT: u32 = 1024;
+
+/// The most points `limit` of `runners/telemetry/range` may ask for: the cap of a series' `points`.
+pub const TELEMETRY_LIMIT_MAX: u32 = TELEMETRY_POINTS_MAX as u32;
 
 /// One metric's value in a reading.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -1839,6 +1942,7 @@ pub struct TelemetrySeries {
     pub id: String,
     pub metric: String,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 4096))]
     pub points: Vec<TelemetryPoint>,
 }
 
@@ -1846,10 +1950,80 @@ pub struct TelemetrySeries {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TelemetryHistory {
+    /// At most 2048: 256 ids (the most a request names) of up to 8 metrics each.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 2048))]
     pub series: Vec<TelemetrySeries>,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 1000))]
     pub markers: Vec<TelemetryMarker>,
+    /// The `cursor` of the next window, which starts at the first instant this one left out; missing when the window
+    /// holds all that is left up to TO.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+}
+
+/// The most points one series of a [`TelemetryHistory`] holds (the `maxItems` of `points`).
+pub const TELEMETRY_POINTS_MAX: usize = 4096;
+
+/// The most markers a [`TelemetryHistory`] holds (the `maxItems` of `markers`).
+pub const TELEMETRY_MARKERS_MAX: usize = 1000;
+
+impl TelemetryHistory {
+    /// This history cut to the window that starts at its first instant and ends before the first instant that would
+    /// pass a bound: MAX_POINTS points in one series, [`TELEMETRY_MARKERS_MAX`] markers, or BUDGET bytes of JSON in all.
+    /// An instant is never split, and the first one is always kept (a window is never empty while the history is not).
+    /// The second value is the start of the next window, the first instant left out; none when nothing is left out.
+    pub fn cut_window(mut self, max_points: usize, budget: usize) -> (Self, Option<u64>) {
+        fn size<T: Serialize>(v: &T) -> usize {
+            serde_json::to_string(v).map_or(0, |s| s.len())
+        }
+        for s in &mut self.series {
+            s.points.sort_by_key(|p| p.t);
+        }
+        self.markers.sort_by_key(|m| m.at_ms);
+        let mut times: Vec<u64> = self
+            .series
+            .iter()
+            .flat_map(|s| s.points.iter().map(|p| p.t))
+            .chain(self.markers.iter().map(|m| m.at_ms))
+            .collect();
+        times.sort_unstable();
+        times.dedup();
+        let mut taken = vec![0usize; self.series.len()];
+        let (mut marks, mut bytes) = (0usize, 0usize);
+        let mut cut = None;
+        for (n, &t) in times.iter().enumerate() {
+            let mut fits = true;
+            let mut add = 0usize;
+            let mut now = taken.clone();
+            for (i, s) in self.series.iter().enumerate() {
+                while let Some(p) = s.points.get(now[i]).filter(|p| p.t <= t) {
+                    add += size(p);
+                    now[i] += 1;
+                }
+                fits &= now[i] <= max_points;
+            }
+            let mut now_marks = marks;
+            while let Some(m) = self.markers.get(now_marks).filter(|m| m.at_ms <= t) {
+                add += size(m);
+                now_marks += 1;
+            }
+            fits &= now_marks <= TELEMETRY_MARKERS_MAX && bytes + add <= budget;
+            if n > 0 && !fits {
+                cut = Some(t);
+                break;
+            }
+            (taken, marks, bytes) = (now, now_marks, bytes + add);
+        }
+        if let Some(t) = cut {
+            for s in &mut self.series {
+                s.points.retain(|p| p.t < t);
+            }
+            self.markers.retain(|m| m.at_ms < t);
+        }
+        (self, cut)
+    }
 }
 
 /// The event `runners-telemetry`: a batch of a stream's samples and markers.
@@ -1956,208 +2130,248 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "runners/list", RunnersList(Empty) -> Runners,
+            size: Small,
             classes: [User], writes: false,
             doc: "the runners: each with its trust, profile, load, jobs and, when it is out of rotation, why",
         ),
         method!(
             "runners/probe-host", RunnersProbeHost(ProbeParams) -> Probed,
+            size: Small,
             classes: [User], writes: false,
             doc: "what applies to a host's connection (ssh -G under the generated config) and what the host is, or everything the runner contract finds missing, each with its fix; the host is not recorded. A host that the user's known_hosts does not know answers its host keys (host_keys, host_key unconfirmed) and nothing more until the user confirms a fingerprint with pin; a key that differs from the user's known_hosts is refused with both fingerprints",
             check: check_probe_host,
         ),
         method!(
             "runners/add", RunnersAdd(AddParams) -> Runner,
+            size: Small,
             classes: [User], writes: true,
             doc: "a host made a runner: probe and the contract, the bundle for its architecture copied, images pulled, benched, recorded; the hub's own machine is refused. A host key that the user's known_hosts does not know is refused until the user confirms its fingerprint with pin; the confirmed keys are recorded and pinned (the hub never asks)",
             check: check_add,
         ),
         method!(
             "runners/check", RunnersCheck(ByName) -> Runner,
+            size: Small,
             classes: [User], writes: true,
             doc: "a runner's health check now: its probe and contract, a canary job, the clock",
         ),
         method!(
             "runners/bench", RunnersBench(ByName) -> Runner,
+            size: Small,
             classes: [User, Agent], writes: true,
             doc: "a runner benched again: the reference workload under the runner's caps; the user's connection, or an agent's session that the matrix row runner.bench lets through (never by default)",
         ),
         method!(
             "runners/upgrade", RunnersUpgrade(ByName) -> Runner,
+            size: Small,
             classes: [User], writes: true,
             doc: "a runner given the hub's own bundle now (every link does this when the bundle differs): copied, recorded, and serve started again from it, its features and profile kept; a failed copy leaves the old one running and says why",
         ),
         method!(
             "runners/set", RunnersSet(SetParams) -> Runner,
+            size: Small,
             classes: [User], writes: true,
             doc: "a runner's trust, profile or accept changed",
             check: check_set,
         ),
         method!(
             "runners/disk", RunnersDisk(DiskParams) -> Disks,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "each runner's disk as it last reported it: free, total, what drgnx keeps, the owner's quota, btrfs's unallocated, the use per kind and every item with its state",
         ),
         method!(
             "runners/disk/why", RunnersDiskWhy(DiskWhyParams) -> DiskWhy,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "why one item on a runner's disk is in its state: the state with its reason, the step and the setting that planned it, a refusal, and the settings that name it",
         ),
         method!(
             "runners/net", RunnersNet(NetParams) -> Nets,
+            size: Small,
             classes: [User], writes: false,
             doc: "each runner's network facts as its last probe read them: its interfaces with kind, MTU, state, addresses (each with its class) and the overlay tool the name suggests, and notes on what the facts say; facts only, nothing is changed",
         ),
         method!(
             "runners/reclaim", RunnersReclaim(ReclaimParams) -> Reclaimed,
+            size: Small,
             classes: [User], writes: false,
             doc: "a runner's items past their age and not pinned or in use ordered removed (dry_run: only listed); each is re-checked on the runner first",
         ),
         method!(
             "runners/pin", RunnersPin(PinParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "an item on a runner's disk kept (on) or let go: a pinned item goes only to the owner's quota",
         ),
         method!(
             "runners/telemetry/subscribe", RunnersTelemetrySubscribe(TelemetrySubscribe) -> TelemetryWatching,
+            size: Small,
             classes: [User], writes: false,
             doc: "this connection hears a runner's resource samples (runner, slot, reservation or job level) as `runners-telemetry` events, every every_ms at most and never faster than the runner's live_min_ms, while it stays connected",
             check: check_telemetry_subscribe,
         ),
         method!(
             "runners/telemetry/range", RunnersTelemetryRange(TelemetryRange) -> TelemetryHistory,
+            size: Paged { default: TELEMETRY_LIMIT_DEFAULT, max: TELEMETRY_LIMIT_MAX },
             classes: [User], writes: false,
-            doc: "a runner's stored resource history of one level between two times, in points that keep each window's min, max, mean and last, with the markers (admitted, waited, paused, killed, evicted) on the same timeline",
+            doc: "a runner's stored resource history of one level between two times, in points that keep each window's min, max, mean and last, with the markers (admitted, waited, paused, killed, evicted) on the same timeline; paged by time window (limit points a series, cursor, next): a window that would pass its bounds is cut and next says where the next one starts",
             check: check_telemetry_range,
         ),
         method!(
             "runners/feature", RunnersFeature(FeatureParams) -> Runner,
+            size: Small,
             classes: [User], writes: true,
             doc: "a container feature (sandbox, udmabuf, render, kvm) allowed or not on a runner, for one project's jobs; offered only while the runner is mine",
         ),
         method!(
             "runners/unbench", RunnersUnbench(ByName) -> Runner,
+            size: Small,
             classes: [User, Agent], writes: true,
             doc: "a runner back in rotation, with no strikes; the user's connection, or an agent's session that the matrix row runner.bench lets through (never by default)",
         ),
         method!(
             "runners/remove", RunnersRemove(RemoveParams) -> Removed,
+            size: Small,
             classes: [User], writes: true,
             doc: "a runner removed: our units and containers there stopped, its folder deleted (confirm: true)",
             check: check_remove,
         ),
         method!(
             "runners/keys", RunnersKeys(KeysParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "job keys to the hub's memory (never a file), sent to the runners' jobs that name them",
         ),
         method!(
             "runners/keys-held", RunnersKeysHeld(Empty) -> KeyNames,
+            size: Small,
             classes: [User], writes: false,
             doc: "the job keys the hub holds (names only)",
         ),
         method!(
             "jobs/check", JobsCheck(CheckParams) -> CheckStarted,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "a check of a worktree started: the stages of the project file (or its pipelines) as jobs, the tree frozen once; a job another check already runs on the same tree is joined, a pass of the author's own reused. role gate: the user's connections only",
         ),
         method!(
             "jobs/check-state", JobsCheckState(CheckRef) -> CheckState,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "where a check stands: each stage's state and, once every stage ended, the check's end",
         ),
         method!(
             "jobs/checks", JobsChecks(ChecksParams) -> Checks,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "the open checks and the last ended ones (limit 1 to 200, default the jobs.checks-shown setting), newest first: each with its stages in order, how each stands (pass, red, red-infra, running with its percent, waiting, cached, not asked), the seconds, and the critical path",
             check: check_checks,
         ),
         method!(
-            "jobs/status", JobsStatus(Empty) -> JobsStatus,
+            "jobs/status", JobsStatus(JobsStatusParams) -> JobsStatus,
+            size: Paged { default: JOBS_STATUS_DEFAULT_LIMIT, max: JOBS_STATUS_MAX_LIMIT },
             classes: [User, Agent], writes: false,
-            doc: "the live jobs with what each waits for, and each machine's free memory, pressure, reservations, island holder and disk classes",
+            doc: "the live jobs with what each waits for (a page of jobs and of waiters at a time: limit, cursor; next and remaining in the answer), and each machine's free memory, pressure, reservations, island holder and disk classes (whole on each page, at most 256 machines)",
         ),
         method!(
             "jobs/why", JobsWhy(super::exec::ById) -> Why,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "what a job waits for, followed through the jobs it needs to the end of the chain, with the expected time of each",
         ),
         method!(
             "jobs/tests", JobsTests(TestsParams) -> TestsAnswer,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "how far a running job's tests are, as its runner last told it: the counts, the total when the tool says it, and the running tests that the tool names (slow ones, retries); none for a job that does not run or whose stage names no test-output reader",
         ),
         method!(
             "jobs/tests/subscribe", JobsTestsSubscribe(TestsSubscribe) -> TestsSubscribed,
+            size: Small,
             classes: [User], writes: false,
             doc: "the connection hears the test progress of the named jobs (none named: every running job) as `jobs/tests` events, each change once, at most one a second for a job; a slow connection gets the latest state of each job, never an old one",
         ),
         method!(
             "jobs/tests/unsubscribe", JobsTestsUnsubscribe(TestsSubscribe) -> TestsUnsubscribed,
+            size: Small,
             classes: [User], writes: false,
             doc: "the connection no longer hears the test progress of the named jobs (none named: of any); the answer says whether it had a subscription",
         ),
         method!(
             "jobs/history", JobsHistory(HistoryParams) -> History,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "a job name's expected minutes and p95 memory on each machine, from its recent runs",
         ),
         method!(
             "jobs/peaks", JobsPeaks(PeaksParams) -> Peaks,
+            size: Paged { default: PEAKS_DEFAULT_LIMIT, max: PEAKS_MAX_LIMIT },
             classes: [User, Agent], writes: false,
-            doc: "the biggest processes by memory peak, by command and the unit they work on (a crate, a source file), of one job or of every job a runner ran; the top n, and only those over over_mib",
+            doc: "the biggest processes by memory peak, by command and the unit they work on (a crate, a source file), of one job or of every job a runner ran, a page at a time (limit, cursor; next and remaining in the answer); only those over over_mib",
         ),
         method!(
             "jobs/pin", JobsPin(JobsPinParams) -> Pins,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "a register item or an artifact key kept through the disk guard (or let go); without an id the pins are listed. The user's connection only",
         ),
         method!(
             "jobs/artifacts", JobsArtifacts(ArtifactsParams) -> Artifacts,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "the artifacts the hub knows: key, kind, size, holder and last use",
         ),
         method!(
             "jobs/retire", JobsRetire(RetireParams) -> Retired,
+            size: Small,
             classes: [User], writes: false,
             doc: "the register's slots of retired worktrees released; the user's connection only",
         ),
         method!(
             "jobs/green", JobsGreen(GreenParams) -> GreenAnswer,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "whether every unit of the project file's gate stages has a pass record at a tree (a worktree, or a commit frozen from the repository): the missing units, and with run the stages submitted for them",
         ),
         method!(
             "jobs/output", JobsOutput(OutputParams) -> OutputAnswer,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "the files a stage returned (its `outputs`) in the job whose pass answers the stage at a tree's key: the folder that holds them, or an error that says which command makes a pass",
         ),
         method!(
             "jobs/records-prune", JobsRecordsPrune(Empty) -> RecordsPruned,
+            size: Small,
             classes: [User], writes: false,
             doc: "the pass records unused for 14 days dropped now (the hub also does it daily); the user's connection only",
         ),
         method!(
             "runners/graph", RunnersGraph(GraphParams) -> GraphAnswer,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "the runners' resource graph: runner, slot, job, stage, reservation, lease, cache, image, artifact and disk nodes with their runs_in, holds, uses, waits_for, stored_on and evicts edges, now or at a past time (rebuilt from the kept events), or the subgraph around a node",
         ),
         method!(
             "runners/why", RunnersWhy(RunnerWhyParams) -> RunnerWhy,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "a job's wait chain to its root through the graph's waits_for edges: what it waits for, who holds that and until when",
         ),
         method!(
             "runners/uses", RunnersUses(RunnerUsesParams) -> RunnerUses,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "who holds or uses a path, an image, a cache or an artifact now, from the resource graph",
         ),
         method!(
             "runners/switch", RunnersSwitch(SwitchParams) -> Switches,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "this machine's switches: battery_ok (jobs may start on battery, flagged), the laptop-only mode for a while (heavy jobs may run here, ends by itself) a ceiling on one job's memory and jobs (false: this machine takes no job, every one goes to a runner); a set is the user's, or an agent's session that the matrix row runner.switch lets through (never by default), and with no field it only reads them",
         ),
         method!(
             "runners/audit", RunnersAudit(AuditParams) -> Audit,
+            size: Paged { default: AUDIT_DEFAULT_LIMIT, max: AUDIT_MAX_LIMIT },
             classes: [User], writes: false,
             doc: "the keys sent to jobs (key_sent) and their reads as runners report them (key_use): names, jobs, attempts, runners, times",
         ),
@@ -2176,6 +2390,8 @@ mod telemetry_tests {
             from,
             to,
             step_ms: 0,
+            limit: None,
+            cursor: None,
         }
     }
 
@@ -2202,6 +2418,165 @@ mod telemetry_tests {
         assert!(check_telemetry_subscribe(&sub("slot", 0)).is_ok());
         assert!(check_telemetry_subscribe(&sub("nope", 5)).is_err());
         assert!(check_telemetry_subscribe(&sub("slot", 3_600_001)).is_err());
+    }
+
+    fn history(points: &[u64], series: usize, markers: &[u64]) -> TelemetryHistory {
+        TelemetryHistory {
+            series: (0..series)
+                .map(|s| TelemetrySeries {
+                    level: "job".into(),
+                    id: format!("j{s}"),
+                    metric: "mem_mib".into(),
+                    points: points
+                        .iter()
+                        .map(|&t| TelemetryPoint {
+                            t,
+                            min: 1.0,
+                            max: 2.0,
+                            mean: 1.5,
+                            last: 2.0,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            markers: markers
+                .iter()
+                .map(|&at_ms| TelemetryMarker {
+                    at_ms,
+                    id: "j0".into(),
+                    kind: "admitted".into(),
+                    detail: String::new(),
+                })
+                .collect(),
+            next: None,
+        }
+    }
+
+    /// Cut WHOLE at each `next` until none is left; the windows, each checked on the way.
+    fn windows(
+        whole: &TelemetryHistory,
+        max_points: usize,
+        budget: usize,
+    ) -> Vec<TelemetryHistory> {
+        let mut out = Vec::new();
+        let mut from = 0u64;
+        loop {
+            let rest = TelemetryHistory {
+                series: whole
+                    .series
+                    .iter()
+                    .map(|s| TelemetrySeries {
+                        points: s.points.iter().filter(|p| p.t >= from).cloned().collect(),
+                        ..s.clone()
+                    })
+                    .collect(),
+                markers: whole
+                    .markers
+                    .iter()
+                    .filter(|m| m.at_ms >= from)
+                    .cloned()
+                    .collect(),
+                next: None,
+            };
+            let (w, next) = rest.cut_window(max_points, budget);
+            assert!(w.series.iter().all(|s| s.points.len() <= max_points));
+            assert!(w.markers.len() <= TELEMETRY_MARKERS_MAX);
+            let first = w.series.iter().flat_map(|s| s.points.first()).count()
+                + w.markers.first().iter().count();
+            assert!(
+                first > 0,
+                "a window is never empty while the history is not"
+            );
+            out.push(w);
+            match next {
+                Some(t) => {
+                    assert!(t > from || from == 0, "the next window starts later");
+                    from = t;
+                }
+                None => return out,
+            }
+        }
+    }
+
+    /// [D] pure: a window that would pass the points a series may hold is cut with the start of the next one, and following
+    /// the starts gives every point and every marker once.
+    #[test]
+    fn a_window_over_the_point_cap_is_cut_with_the_start_of_the_next() {
+        let times: Vec<u64> = (1..=10_000).collect();
+        let whole = history(&times, 2, &[5, 4097, 9000]);
+        let ws = windows(&whole, TELEMETRY_POINTS_MAX, usize::MAX);
+        assert_eq!(
+            ws.len(),
+            3,
+            "10,000 points are three windows of at most 4096"
+        );
+        let (first, next) = whole.clone().cut_window(TELEMETRY_POINTS_MAX, usize::MAX);
+        assert_eq!(first.series[0].points.len(), TELEMETRY_POINTS_MAX);
+        assert_eq!(next, Some(4097), "the first instant left out");
+        assert_eq!(first.markers.len(), 1, "only the marker inside the window");
+        let points: usize = ws.iter().map(|w| w.series[0].points.len()).sum();
+        let markers: usize = ws.iter().map(|w| w.markers.len()).sum();
+        assert_eq!((points, markers), (10_000, 3));
+    }
+
+    /// [D] pure: a history inside every bound is one window and has no next.
+    #[test]
+    fn a_window_inside_the_bounds_has_no_next() {
+        let whole = history(&[1, 2, 3], 2, &[2]);
+        let (w, next) = whole.clone().cut_window(TELEMETRY_POINTS_MAX, usize::MAX);
+        assert_eq!((w, next), (whole, None));
+    }
+
+    /// [D] pure: the byte budget cuts a window too (many series, few points each), and one instant over the budget is a
+    /// window of its own.
+    #[test]
+    fn the_byte_budget_cuts_a_window_and_one_instant_is_never_split() {
+        let whole = history(&(1..=100).collect::<Vec<u64>>(), 50, &[]);
+        let budget = 5_000;
+        let ws = windows(&whole, TELEMETRY_POINTS_MAX, budget);
+        assert!(ws.len() > 10, "{} windows", ws.len());
+        for w in &ws {
+            // the budget counts the points and markers; a series' name is the same in every window
+            let bytes: usize = w
+                .series
+                .iter()
+                .flat_map(|s| s.points.iter())
+                .map(|p| serde_json::to_string(p).unwrap().len())
+                .sum();
+            let instants: std::collections::BTreeSet<u64> = w
+                .series
+                .iter()
+                .flat_map(|s| s.points.iter().map(|p| p.t))
+                .collect();
+            assert!(
+                bytes <= budget || instants.len() == 1,
+                "a window of {} instants holds {bytes} bytes",
+                instants.len()
+            );
+        }
+        let points: usize = ws
+            .iter()
+            .flat_map(|w| w.series.iter())
+            .map(|s| s.points.len())
+            .sum();
+        assert_eq!(points, 5_000);
+        // one instant of 50 series is over a budget of 100 bytes: still a window, never an empty one
+        let (w, next) = whole.cut_window(TELEMETRY_POINTS_MAX, 100);
+        assert_eq!(w.series.iter().map(|s| s.points.len()).sum::<usize>(), 50);
+        assert_eq!(next, Some(2));
+    }
+
+    /// [D] pure: the constants say what the schema says.
+    #[test]
+    fn the_window_bounds_are_the_schemas_caps() {
+        let schema = schemars::schema_for!(TelemetryHistory);
+        let v = serde_json::to_value(&schema).unwrap();
+        assert_eq!(
+            v["properties"]["markers"]["maxItems"],
+            TELEMETRY_MARKERS_MAX
+        );
+        let series = &v["$defs"]["TelemetrySeries"]["properties"]["points"];
+        assert_eq!(series["maxItems"], TELEMETRY_POINTS_MAX);
     }
 
     /// [D] pure (Task 23): the IO limit of `runners/add` and `runners/set` is a percent, 1 to 100, or absent

@@ -49,27 +49,15 @@ pub const NOT_BOUND: &str = "this outside agent is not bound here";
 pub use vitni::coord::is_ext;
 
 fn refuse(msg: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::NotAllowed,
-        message: msg.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::NotAllowed, msg.to_string())
 }
 
 fn invalid(msg: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: msg.to_string(),
-        path: Some("root".into()),
-    }
+    Error::new(ErrorCode::InvalidParams, msg.to_string()).with_path("root")
 }
 
 fn internal(msg: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: msg.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, msg.to_string())
 }
 
 /// An attached outside bridge: its id, kind, the project's top-level its folder is in, that project's id, the folder

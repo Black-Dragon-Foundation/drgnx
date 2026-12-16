@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use runstav::methods::history as w;
+use runstav::page::{Page, after_key, cursor_after, cursor_gone, group_runs, page_offset};
 use runstav::wire::Error;
 use serde_json::{Value, json};
 use skra::{EventId, StreamId, WriterId};
@@ -245,6 +246,17 @@ pub(super) fn spans_of(
 /// `history/blame`.
 pub async fn blame(f: &Front, c: &Caller, p: w::BlameParams) -> Result<w::Blamed, Error> {
     user_only(c)?;
+    let scope = format!(
+        "history/blame|{}|{}|{}|{}",
+        p.worktree_root, p.path, p.start, p.end
+    );
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        w::SPANS_DEFAULT_LIMIT,
+        w::SPANS_MAX_LIMIT,
+        &scope,
+    )?;
     let (Ok(start), Ok(end)) = (usize::try_from(p.start), usize::try_from(p.end)) else {
         return Err(invalid("start", "offsets are not negative"));
     };
@@ -258,7 +270,13 @@ pub async fn blame(f: &Front, c: &Caller, p: w::BlameParams) -> Result<w::Blamed
         spans_of(b, st, s, &rel, start..end)
     })
     .await?;
-    Ok(w::Blamed { spans })
+    // the spans of the range are in the order of the text: a span is named by its place in them
+    let (spans, info) = page_offset(spans, &page, &scope)?;
+    Ok(w::Blamed {
+        spans,
+        next: info.next,
+        remaining: info.remaining,
+    })
 }
 
 /// What stream `s` changed since its first `since` events, as the files' hunks numbered as git numbers them.
@@ -306,6 +324,14 @@ pub async fn hunks(
     p: w::BranchHunksParams,
 ) -> Result<w::BranchHunks, Error> {
     user_only(c)?;
+    let scope = format!("history/hunks|{}|{}", p.branch, p.since);
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        w::SPANS_DEFAULT_LIMIT,
+        w::SPANS_MAX_LIMIT,
+        &scope,
+    )?;
     let svc = service(f)?.clone();
     let since = usize::try_from(p.since).map_err(|_| invalid("since", "a negative record"))?;
     let name = p.branch.clone();
@@ -325,10 +351,23 @@ pub async fn hunks(
         found.map(|s| hunks_since(b, st, s, since)).transpose()
     })
     .await?;
-    match files {
-        Some(files) => Ok(w::BranchHunks { files }),
-        None => Err(invalid("branch", format!("no stream holds {}", p.branch))),
-    }
+    let Some(files) = files else {
+        return Err(invalid("branch", format!("no stream holds {}", p.branch)));
+    };
+    // a page is a number of hunks, over all the files; each page groups its hunks by file again
+    let rows: Vec<(String, w::LineHunk)> = files
+        .into_iter()
+        .flat_map(|f| f.hunks.into_iter().map(move |h| (f.path.clone(), h)))
+        .collect();
+    let (rows, info) = page_offset(rows, &page, &scope)?;
+    Ok(w::BranchHunks {
+        files: group_runs(rows)
+            .into_iter()
+            .map(|(path, hunks)| w::FileHunks { path, hunks })
+            .collect(),
+        next: info.next,
+        remaining: info.remaining,
+    })
 }
 
 /// The names `history/op/hunks` gives a hunk's undoers.
@@ -414,6 +453,14 @@ pub(crate) fn hunks_of(
 /// `history/op/hunks`.
 pub async fn op_hunks(f: &Front, c: &Caller, p: w::OpHunksParams) -> Result<w::OpHunks, Error> {
     user_only(c)?;
+    let scope = format!("history/op/hunks|{}|{:?}|{:?}", p.worktree, p.op, p.session);
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        w::HUNKS_DEFAULT_LIMIT,
+        w::HUNKS_MAX_LIMIT,
+        &scope,
+    )?;
     if p.op.is_some() == p.session.is_some() {
         return Err(invalid("op", "name one record (op) or one session"));
     }
@@ -426,7 +473,12 @@ pub async fn op_hunks(f: &Front, c: &Caller, p: w::OpHunksParams) -> Result<w::O
         hunks_of(b, st, &branch, op, session.as_deref())
     })
     .await?;
-    Ok(w::OpHunks { hunks })
+    let (hunks, info) = page_offset(hunks, &page, &scope)?;
+    Ok(w::OpHunks {
+        hunks,
+        next: info.next,
+        remaining: info.remaining,
+    })
 }
 
 /// Where LINE (1-based) of TEXT starts, in bytes; none past the text (the empty line after a last line break is no line).
@@ -850,18 +902,38 @@ fn blocked<T>(r: Result<villa::Result<T>, impl std::fmt::Display>) -> Result<T, 
 /// `git/blame`.
 pub async fn git_blame(f: &Front, c: &Caller, p: w::GitBlameParams) -> Result<w::GitBlamed, Error> {
     user_only(c)?;
+    let scope = format!("git/blame|{}|{}", p.worktree_root, p.path);
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        w::GIT_BLAME_DEFAULT_LIMIT,
+        w::GIT_BLAME_MAX_LIMIT,
+        &scope,
+    )?;
     let (svc, root, branch) = at(f, &p.worktree_root).await?;
     let held = held(&svc, branch, PathBuf::from(&p.path)).await?;
     let (text, agents) = match held {
         Some((t, a)) => (Some(t), a),
         None => (None, Vec::new()),
     };
-    blocked(
+    let whole = blocked(
         crate::clock::blocking(move |b| {
             checkout(b, &root).git_blame(b, &p.path, text.as_deref(), agents)
         })
         .await,
-    )
+    )?;
+    // a page of the blame's lines (the whole blame is cached by path, HEAD and text, below this)
+    let total = whole.lines.len();
+    let from = after_key::<usize>(&page)?.map_or(0, |last| last + 1);
+    if from > total {
+        return Err(cursor_gone());
+    }
+    let (mut page_of, next) = whole.window(from, page.limit);
+    if let Some(end) = next {
+        page_of.next = Some(cursor_after(&json!(end - 1), &scope));
+        page_of.remaining = Some((total - end) as u64);
+    }
+    Ok(page_of)
 }
 
 /// `history/eol-fit`.

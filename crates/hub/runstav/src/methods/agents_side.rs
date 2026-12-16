@@ -36,18 +36,21 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "agents/side/subscribe", AgentsSideSubscribe(Subscribe) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "a hub-fed view shows the Agents side: a card per session (needs you first, then running, then the rest by last activity), each with one button, and the five newest past sessions under Earlier; one session's change patches only its card's rows",
             check: |p: &Subscribe| check_ids(&p.view, None),
         ),
         method!(
             "agents/side/set", AgentsSideSet(Set) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "a change to an Agents side view: refresh reads the sessions and the past sessions again",
             check: |p: &Set| check_ids(&p.view, None),
         ),
         method!(
             "agents/side/close", AgentsSideClose(ViewId) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "an Agents side view is shown no more",
             check: |p: &ViewId| check_ids(&p.view, None),

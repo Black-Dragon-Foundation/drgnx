@@ -1065,7 +1065,7 @@ pub fn render_usages_at(name: &str, a: &w::UsagesAnswer, hashes: &Hashes) -> Str
         None => usage_lines(&mut out, name, &a.defined, &a.usages, hashes),
     }
     if let Some(next) = &a.next {
-        out.push_str(&format!("more: cursor {next}\n"));
+        out.push_str(&format!("more: cursor {}\n", next.as_str()));
     }
     out.push('\n');
     out.push_str(&fresh_line(&a.fresh));
@@ -1302,7 +1302,8 @@ impl Tool<SearchCtx> for FindUsages {
                 ("name", json!(a.name)),
                 ("names", json!(a.names)),
                 ("scope", json!(a.scope)),
-                ("k", json!(a.k)),
+                // the tool's `k` is the method's `limit`
+                ("limit", json!(a.k)),
                 ("cursor", json!(a.cursor)),
                 ("base", json!(a.base)),
                 ("include", json!(a.include)),

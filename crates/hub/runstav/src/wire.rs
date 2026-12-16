@@ -1,7 +1,8 @@
 //! What crosses the socket, one JSON object per line: requests `{id, method, params}`, answers `{id, result,
-//! ignored?}` or `{id, error: {code, message, path?}}`, and events `{event, data}`.  A request without `id` is a
-//! notification.  Not JSON-RPC: there is no `jsonrpc` key and error codes are strings.
+//! ignored?, truncated?}` or `{id, error: {code, message, path?}}`, and events `{event, data, truncated?}`.  A request
+//! without `id` is a notification.  Not JSON-RPC: there is no `jsonrpc` key and error codes are strings.
 
+use crate::cap::Truncated;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -34,6 +35,9 @@ pub struct Answer {
     pub result: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored: Vec<String>,
+    /// The lists of `result` that were cut to their caps ([`crate::cap`]); left out when none was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub truncated: Vec<Truncated>,
 }
 
 /// A refused or failed request.
@@ -43,13 +47,51 @@ pub struct ErrorAnswer {
     pub error: Error,
 }
 
-/// What went wrong; `path` (where in the params) is left out when there is none.
+/// What went wrong; `path` (where in the params) and `data` (what a client can act on, as JSON-RPC 2.0's error `data`
+/// member) are left out when there is none.  Make one with [`Error::new`], then [`Error::with_path`] and
+/// [`Error::with_data`]: no site builds the struct by hand, so a new member costs no edit at them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Error {
     pub code: ErrorCode,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Boxed: an error is the `Err` of nearly every check, and a value inline would make each of them large.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Box<Value>>,
+}
+
+impl Error {
+    /// An error with CODE and MESSAGE, no path and no data.
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Error {
+        Error {
+            code,
+            message: message.into(),
+            path: None,
+            data: None,
+        }
+    }
+
+    /// This error at PATH in the params (`a.b[0]`).
+    #[must_use]
+    pub fn with_path(mut self, path: impl Into<String>) -> Error {
+        self.path = Some(path.into());
+        self
+    }
+
+    /// This error at PATH, when there is one.
+    #[must_use]
+    pub fn with_path_opt(mut self, path: Option<String>) -> Error {
+        self.path = path;
+        self
+    }
+
+    /// This error with DATA.
+    #[must_use]
+    pub fn with_data(mut self, data: Value) -> Error {
+        self.data = Some(Box::new(data));
+        self
+    }
 }
 
 /// The contract's error codes, in the dispatcher's order (design 4.3), and `internal` for a handler's failure.
@@ -61,6 +103,62 @@ pub enum ErrorCode {
     Proto,
     InvalidParams,
     Internal,
+    /// The answer (or a line of the client's) is over a limit; the error's `data` is [`TooLargeData`].
+    TooLarge,
+}
+
+/// The `data` of a `too-large` error: what was too large and how to ask for less.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TooLargeData {
+    /// The method whose answer it was, when the sender knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    pub bytes: u64,
+    pub limit: u64,
+    /// The params of the method that make an answer smaller (a page's `limit` and `cursor`, a byte range's
+    /// `max_bytes`, a filter).
+    pub narrow: Vec<String>,
+}
+
+impl Error {
+    /// The error for an answer of METHOD (when known) that was BYTES long where LIMIT is the most; NARROW names the
+    /// params that ask for less.  Its `data` is [`TooLargeData`].
+    pub fn too_large(method: Option<&str>, bytes: u64, limit: u64, narrow: Vec<String>) -> Error {
+        let what = method.map_or("The answer".to_string(), |m| format!("The answer of {m}"));
+        let how = if narrow.is_empty() {
+            "This method has no param that asks for less.".to_string()
+        } else {
+            format!(
+                "Ask for less: {}.",
+                narrow
+                    .iter()
+                    .map(|n| format!("`{n}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        let data = TooLargeData {
+            method: method.map(str::to_string),
+            bytes,
+            limit,
+            narrow,
+        };
+        Error::new(
+            ErrorCode::TooLarge,
+            format!("{what} is {bytes} bytes. The limit is {limit} bytes. {how}"),
+        )
+        .with_data(serde_json::to_value(data).expect("plain data serializes"))
+    }
+}
+
+/// The event that stands for an event over the limit: NAME is the event's (when known), BYTES its size. A subscriber
+/// reads again what the event announced (the bus: from the version it has).
+pub fn too_large_event(name: Option<&str>, bytes: u64, limit: u64) -> Event {
+    Event {
+        event: "too-large".into(),
+        data: serde_json::json!({"event": name, "bytes": bytes, "limit": limit}),
+        truncated: Vec::new(),
+    }
 }
 
 /// Something the hub tells a client unasked.
@@ -68,6 +166,9 @@ pub enum ErrorCode {
 pub struct Event {
     pub event: String,
     pub data: Value,
+    /// The lists of `data` that were cut to their caps ([`crate::cap`]); left out when none was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub truncated: Vec<Truncated>,
 }
 
 #[cfg(test)]
@@ -93,6 +194,7 @@ mod tests {
             id: Id::Num(3),
             result: json!(true),
             ignored: vec![],
+            truncated: vec![],
         };
         assert_eq!(
             serde_json::to_value(&a).unwrap(),
@@ -108,15 +210,22 @@ mod tests {
         );
         let e = ErrorAnswer {
             id: Id::Str("q".into()),
-            error: Error {
-                code: ErrorCode::InvalidParams,
-                message: "m".into(),
-                path: None,
-            },
+            error: Error::new(ErrorCode::InvalidParams, "m"),
         };
         assert_eq!(
             serde_json::to_value(&e).unwrap(),
             json!({"id": "q", "error": {"code": "invalid-params", "message": "m"}})
+        );
+        // `path` and `data` are members of the one error shape, left out when there are none
+        let with = ErrorAnswer {
+            id: Id::Num(1),
+            error: Error::new(ErrorCode::InvalidParams, "m")
+                .with_path("a.b")
+                .with_data(json!({"x": 1})),
+        };
+        assert_eq!(
+            serde_json::to_value(&with).unwrap(),
+            json!({"id": 1, "error": {"code": "invalid-params", "message": "m", "path": "a.b", "data": {"x": 1}}})
         );
         let codes: Vec<Value> = [
             ErrorCode::NoMethod,
@@ -141,6 +250,7 @@ mod tests {
         let ev = Event {
             event: "challenge".into(),
             data: json!({"nonce": "00"}),
+            truncated: vec![],
         };
         assert_eq!(
             serde_json::to_value(&ev).unwrap(),

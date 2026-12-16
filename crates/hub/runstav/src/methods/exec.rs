@@ -6,7 +6,7 @@
 use super::hub::EnvVar;
 use super::{invalid, method};
 use crate::registry::Method;
-use crate::types::{AbsPath, Bounded, Id, null_as_empty};
+use crate::types::{AbsPath, Bounded, Cursor, Id, null_as_empty};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -65,6 +65,7 @@ pub enum ExecStatus {
 /// A job's end, as the wake and `exec/get` give it: at most 20 lines.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ExecSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<i32>,
@@ -80,6 +81,7 @@ pub struct ExecSummary {
 /// One job.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ExecRow {
     pub id: String,
     /// The session that started it; none: the user.
@@ -356,13 +358,31 @@ pub struct ListParams {
     /// Only running jobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
+    /// How many jobs at most: 1 to [`LIST_MAX_LIMIT`]; [`LIST_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `session` and `running` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many jobs `exec/list` answers when `limit` is not given.
+pub const LIST_DEFAULT_LIMIT: u32 = 50;
+/// The most jobs `limit` of `exec/list` may ask for.
+pub const LIST_MAX_LIMIT: u32 = 200;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Jobs {
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 200))]
     pub jobs: Vec<ExecRow>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many jobs follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -383,6 +403,9 @@ pub struct LogParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
     /// With `at`: at most this many bytes (1 to 1048576, default 65536), cut before a character that would be split.
+    /// The answer's line is at most `REPLY_BUDGET` (1 MiB) after JSON escaping (a control byte is six): a read that
+    /// would be longer is made for fewer bytes, and `next_at` says where the next read starts (`tail_bytes` and `n`
+    /// are cut the same way).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u64>,
 }
@@ -407,6 +430,7 @@ pub struct LogSlice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<u64>,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 1000))]
     pub lines: Vec<String>,
     /// The line after the slice, when there is more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -427,6 +451,7 @@ pub struct LogSlice {
         deserialize_with = "null_as_empty",
         skip_serializing_if = "Vec::is_empty"
     )]
+    #[schemars(length(max = 32768))]
     pub times: Vec<LineTime>,
 }
 
@@ -593,43 +618,51 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "exec/start", ExecStart(StartParams) -> Started,
+            size: Small,
             classes: [User], writes: true,
             doc: "a job the hub queues and runs on whichever allowed machine finishes it first (machine auto), this one (local) or a runner; a container job from the allowed images only",
             check: check_start,
         ),
         method!(
             "exec/bump", ExecBump(ById) -> ExecRow,
+            size: Small,
             classes: [User], writes: true,
             doc: "a queued job raised to priority 1 (the user's own connections only)",
         ),
         method!(
             "exec/get", ExecGet(ById) -> ExecRow,
+            size: Small,
             classes: [User], writes: false,
             doc: "one job: its status and, once it ended, its summary",
         ),
         method!(
             "exec/list", ExecList(ListParams) -> Jobs,
+            size: Paged { default: LIST_DEFAULT_LIMIT, max: LIST_MAX_LIMIT },
             classes: [User], writes: false,
             doc: "the jobs (a session's, or the running ones), newest first",
         ),
         method!(
             "exec/stop", ExecStop(ById) -> ExecRow,
+            size: Small,
             classes: [User], writes: true,
             doc: "a running job ended (its unit stopped); its starter is woken as for any end",
         ),
         method!(
             "exec/log", ExecLog(LogParams) -> LogSlice,
+            size: Ranged { default_bytes: 65536 },
             classes: [User], writes: false,
             doc: "lines of a job's log (at most 1000 a call), its end (tail_bytes), or bytes of it with the time of each line (at, max_bytes)",
             check: check_log,
         ),
         method!(
             "exec/log/subscribe", ExecLogSubscribe(LogSubscribe) -> LogSubscribed,
+            size: Small,
             classes: [User], writes: false,
             doc: "the connection hears a job's log from byte `at` on: its bytes so far, then each new chunk (`exec/log-chunk`, at most 64 KiB, cut at a line end), a `exec/log-resync` when it is too slow, and `exec/log-end` when the job ends; a job that ended sends the rest and the end at once",
         ),
         method!(
             "exec/log/unsubscribe", ExecLogUnsubscribe(ById) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "the connection no longer hears a job's log; refused for a job the hub does not know",
         ),

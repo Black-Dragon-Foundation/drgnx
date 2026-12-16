@@ -51,6 +51,7 @@ pub struct Runtime {
 /// The hub's answer to `hello`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct HelloReply {
     pub proto: u64,
     pub proto_min: u64,
@@ -97,6 +98,7 @@ pub struct BrowserCheckResult {
 /// The refusals the hub counted, and the last ones (method, code, class, path; never params).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Refusals {
     pub count: u64,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -136,6 +138,7 @@ pub struct StoreOutcome {
 /// work.db as the front's writer has it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct StoreStatus {
     /// `meta.schema` at the last look (0: no file).
     pub schema: u64,
@@ -204,6 +207,7 @@ pub struct McpStatus {
 /// The hub's status: the Lisp hub's keys and the front's.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct HubStatus {
     pub pid: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -363,6 +367,7 @@ impl StorePressure {
 /// `status.watch`: the inotify budget and each open project's watches.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct WatchStatus {
     /// `fs.inotify.max_user_watches` (none off Linux or when unreadable).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -423,6 +428,7 @@ pub struct SettingsStatus {
 /// provider table's size, the ids whose key the hub holds (never a key) and the clear-text warnings.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct GatewayStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u64>,
@@ -450,6 +456,7 @@ pub struct EventsSinceParams {
     pub since: Option<u64>,
     /// At most this many (default 200, at most 1000).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 1000))]
     pub limit: Option<u64>,
 }
 
@@ -481,7 +488,12 @@ pub struct EventsPage {
     pub since: u64,
     pub last: u64,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 1000))]
     pub events: Vec<EventRow>,
+    /// `true` when the log has events after `last`: the client reads again with `since` = `last`.  The cursor of this
+    /// method is `since` and `last`, so it has no `cursor` and `next` of the shared page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
     /// `true` when the retention removed events after `since`: the client reads the log again from 0 (retention, hub
     /// supervisor design S4). Absent when its cursor is whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -531,14 +543,14 @@ fn check_env(p: &EnvSetParams) -> Result<(), Error> {
                 .split(':')
                 .all(|d| d.starts_with('/') && !d.contains('\0'))
         {
-            return Err(Error {
-                code: ErrorCode::InvalidParams,
-                message: format!(
+            return Err(Error::new(
+                ErrorCode::InvalidParams,
+                format!(
                     "{} is a `:`-separated list of absolute directories",
                     var.name.as_str()
                 ),
-                path: Some(format!("env[{i}].value")),
-            });
+            )
+            .with_path(format!("env[{i}].value")));
         }
     }
     Ok(())
@@ -546,6 +558,7 @@ fn check_env(p: &EnvSetParams) -> Result<(), Error> {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct EnvSetResult {
     /// The names the hub allowed and applied.
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -556,46 +569,55 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "hello", Hello(HelloParams) -> HelloReply,
+            size: Small,
             classes: [User, Agent, Service], writes: false,
             doc: "a connection's first line: versions, and the proofs that make it a user connection",
         ),
         method!(
             "ping", Ping(Empty) -> PingResult,
+            size: Small,
             classes: [User, Agent, Service], writes: false,
             doc: "the hub's pid",
         ),
         method!(
             "status", Status(Empty) -> HubStatus,
+            size: Small,
             classes: [User, Agent, Service], writes: false,
             doc: "the hub's state: versions, refusals, read-only, the gateway",
         ),
         method!(
             "browser/check", BrowserCheck(Empty) -> BrowserCheckResult,
+            size: Small,
             classes: [User], writes: false,
             doc: "runs a throwaway browser session (a screenshot of a data: page) and caches the result for the doctor",
         ),
         method!(
             "restart", Restart(Empty) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "answers true, then the hub exits 75 for its supervisor to start it again",
         ),
         method!(
             "shutdown", Shutdown(Empty) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "answers true, then the hub exits",
         ),
         method!(
             "subscribe", Subscribe(Empty) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "this connection receives the events from now on",
         ),
         method!(
             "events/since", EventsSince(EventsSinceParams) -> EventsPage,
+            size: Small,
             classes: [User], writes: false,
             doc: "the event log after since (0), oldest first, at most limit (200; at most 1000)",
         ),
         method!(
             "env/set", EnvSet(EnvSetParams) -> EnvSetResult,
+            size: Small,
             classes: [User], writes: false,
             doc: "Emacs-era, re-decide at B1: the user's login-shell variables the hub allows (never a key), for the agents and jobs it starts next",
             check: check_env,

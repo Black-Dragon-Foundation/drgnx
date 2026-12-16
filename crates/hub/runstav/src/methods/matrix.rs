@@ -390,6 +390,7 @@ pub struct EffectiveRow {
 /// effective verdicts.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct MatrixView {
     pub preset: Preset,
     /// The preset in force now (a time preset may replace the base).
@@ -411,6 +412,7 @@ pub struct MatrixView {
 /// them).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct OutsideCaps {
     /// The actions an outside agent never gets.
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -460,17 +462,20 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "matrix/get", MatrixGet(GetParams) -> MatrixView,
+            size: Small,
             classes: [User], writes: false,
             doc: "the permissions matrix: the preset, the one in force, the layers' cells, and the effective verdicts for who",
         ),
         method!(
             "matrix/check", MatrixCheck(CheckParams) -> CheckAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "what the matrix decides for who doing action (no card is made)",
             check: check_check,
         ),
         method!(
             "presence/set", PresenceSet(PresenceParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "the editor says the user is away or back (never an agent): the time presets follow from the next action",
         ),

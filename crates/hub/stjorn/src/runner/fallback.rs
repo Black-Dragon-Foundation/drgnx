@@ -360,6 +360,8 @@ mod tests {
             session: serde_json::from_value(json!({"id": "s1"})).unwrap(),
             entries,
             seq: 0,
+            next: None,
+            remaining: None,
         }
     }
 

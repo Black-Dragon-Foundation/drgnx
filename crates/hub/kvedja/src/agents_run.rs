@@ -288,7 +288,13 @@ struct Look {
 }
 
 fn look(wire: &mut dyn Wire, id: &str) -> villa::Result<Look> {
-    let v = wire.call("agents/get", json!({ "id": id }), CALL)?;
+    let mut v = wire.call("agents/get", json!({ "id": id }), CALL)?;
+    // the transcript comes a page at a time: every page, in order
+    let mut entries = v["entries"].as_array().cloned().unwrap_or_default();
+    while let Some(next) = v["next"].as_str().map(str::to_owned) {
+        v = wire.call("agents/get", json!({ "id": id, "cursor": next }), CALL)?;
+        entries.extend(v["entries"].as_array().cloned().unwrap_or_default());
+    }
     let s = &v["session"];
     Ok(Look {
         status: s["status"].as_str().unwrap_or_default().to_owned(),
@@ -296,7 +302,7 @@ fn look(wire: &mut dyn Wire, id: &str) -> villa::Result<Look> {
         permissions: s["permissions"].as_array().cloned().unwrap_or_default(),
         exited: !s["exit"].is_null() || !s["ended"].is_null() || s["status"] == "exited",
         seq: v["seq"].as_u64().unwrap_or(0),
-        entries: v["entries"].as_array().cloned().unwrap_or_default(),
+        entries,
         commands: s["commands"].as_array().cloned().unwrap_or_default(),
     })
 }

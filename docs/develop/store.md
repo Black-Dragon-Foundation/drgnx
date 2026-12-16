@@ -980,8 +980,8 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   backup's age (above 48 h) and check, the opt-in file's warnings and count, and the pre-migration copies. It does not
   open the live file: the full-text and integrity checks run on each copy before it is kept.
 - **Tasks for the editor:** `tasks/ready {labels?, limit?, project?}` and `tasks/find {query?, status?, assignee?,
-  labels?, project?, cursor?}` → `{tasks: [{id, title, status, priority, assignee, labels, project, ver, lease}],
-  cursor?}` (50 at a time); `tasks/write {op, …}` runs one tracker op as the user (`create` needs `project` or
+  labels?, project?, limit?, cursor?}` → `{tasks: [{id, title, status, priority, assignee, labels, project, ver, lease}],
+  next?, remaining?}` (50 at a time, `limit` up to 200; `next` is the `cursor` of the next page); `tasks/write {op, …}` runs one tracker op as the user (`create` needs `project` or
   `cwd`; `tools {id, tracker?}` sets a task's tracker tools) and answers `{id, title, ver, lease?, parts?}` or the
   op's `{conflict}`, `{lease_lost}` or `{proposed}`.
 

@@ -38,6 +38,7 @@ impl Default for Shown {
             tree: BudgetTree {
                 nodes: Vec::new(),
                 next: None,
+                remaining: None,
             },
             paces: Vec::new(),
             forecasts: BTreeMap::new(),
@@ -109,7 +110,7 @@ async fn load(f: &Front, c: &Caller, view: &str) -> Result<(), Error> {
         paces,
         ..Shown::default()
     };
-    let mut after: Option<String> = None;
+    let mut cursor: Option<runstav::types::Cursor> = None;
     loop {
         let page = crate::budget::tree(
             f,
@@ -117,7 +118,8 @@ async fn load(f: &Front, c: &Caller, view: &str) -> Result<(), Error> {
             BudgetTreeParams {
                 root: None,
                 depth: None,
-                after: after.take().map(Bounded),
+                limit: None,
+                cursor: cursor.take(),
             },
         )
         .await?;
@@ -133,7 +135,7 @@ async fn load(f: &Front, c: &Caller, view: &str) -> Result<(), Error> {
                 if lock(&f.core.views.budget_pages.views)
                     .contains_key(&(c.conn_id, view.to_owned())) =>
             {
-                after = Some(n)
+                cursor = Some(n)
             }
             _ => return Ok(()),
         }
@@ -188,11 +190,11 @@ pub async fn subscribe(f: &Front, c: &Caller, p: Subscribe) -> Result<bool, Erro
 /// `budgets/page/set`: refresh reads the tree and the meters again.
 pub async fn set(f: &Front, c: &Caller, p: Set) -> Result<bool, Error> {
     if !lock(&f.core.views.budget_pages.views).contains_key(&(c.conn_id, p.view.clone())) {
-        return Err(Error {
-            code: ErrorCode::InvalidParams,
-            message: "not a Budgets page view (budgets/page/subscribe first)".into(),
-            path: Some("view".into()),
-        });
+        return Err(Error::new(
+            ErrorCode::InvalidParams,
+            "not a Budgets page view (budgets/page/subscribe first)",
+        )
+        .with_path("view"));
     }
     if p.refresh {
         load(f, c, &p.view).await?;

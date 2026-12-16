@@ -15,7 +15,7 @@
 
 use super::{Empty, method};
 use crate::registry::Method;
-use crate::types::{AbsPath, Bounded, JsonObject, Status, Text, null_as_empty};
+use crate::types::{AbsPath, Bounded, Cursor, JsonObject, Status, Text, null_as_empty};
 use crate::wire::{Error, ErrorCode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -152,6 +152,7 @@ pub struct Refusal {
 /// `graph/put-parsed`'s answer: entities made or given a new version, entities retired, and what was refused.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PutParsedAnswer {
     pub changed: u64,
     pub retired: u64,
@@ -195,20 +196,22 @@ pub struct RecordParams {
     pub collected: Option<CollectedKey>,
 }
 
-/// `graph/record`'s answer: the commits' ids, in the order sent.
+/// `graph/record`'s answer: the commits' ids, in the order sent.  Small by nature: one id for each commit of the
+/// request, which holds at most 1000.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RecordAnswer {
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 1000))]
     pub ids: Vec<String>,
 }
 
 fn bad_key(path: String) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: "a collected key is `job ` and a job's id".into(),
-        path: Some(path),
-    }
+    Error::new(
+        ErrorCode::InvalidParams,
+        "a collected key is `job ` and a job's id",
+    )
+    .with_path(path)
 }
 
 fn check_put(p: &PutParsedParams) -> Result<(), Error> {
@@ -229,11 +232,11 @@ fn check_record(p: &RecordParams) -> Result<(), Error> {
     for (i, c) in p.commits.iter().enumerate() {
         let ok = (4..=64).contains(&c.sha.len()) && c.sha.bytes().all(|b| b.is_ascii_hexdigit());
         if !ok {
-            return Err(Error {
-                code: ErrorCode::InvalidParams,
-                message: "a commit's sha is 4 to 64 hex digits".into(),
-                path: Some(format!("commits[{i}].sha")),
-            });
+            return Err(Error::new(
+                ErrorCode::InvalidParams,
+                "a commit's sha is 4 to 64 hex digits",
+            )
+            .with_path(format!("commits[{i}].sha")));
         }
     }
     Ok(())
@@ -264,11 +267,24 @@ pub struct EntityParams {
     pub as_of: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include: Option<Bounded<Vec<Include>, 3>>,
+    /// How many rows of each included list at most: 1 to [`ENTITY_MAX_LIMIT`]; [`ENTITY_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `id`, `as_of` and `include` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many rows of each list `graph/entity` answers when `limit` is not given.
+pub const ENTITY_DEFAULT_LIMIT: u32 = 50;
+
+/// The most rows of each list that `limit` of `graph/entity` may ask for.
+pub const ENTITY_MAX_LIMIT: u32 = 200;
 
 /// One entity with who wrote it (`by` of its creating and its last tx); the store's columns as they are.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct EntityAnswer {
     /// The entity's columns (`n`, `id`, `kind`, `project`, `title`, `status`, `body`, `data`, `ver`, …).
     pub entity: Value,
@@ -280,6 +296,12 @@ pub struct EntityAnswer {
     pub notes: Option<Vec<Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<Vec<Value>>,
+    /// The cursor of the next page: each included list goes on where it ended; missing when every list has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many rows follow this page, in all the included lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// Which way links are followed.
@@ -320,18 +342,25 @@ pub struct PathParams {
 }
 
 /// A walk's answer: the nodes and links found, how many were out of scope (`hidden`, never named), and why it
-/// stopped early.
+/// stopped early.  Small by nature: a walk has its own budget (at most 200 nodes, and at most
+/// [`WALK_LINKS_MAX`] links among them), and `truncated` says which one stopped it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct WalkAnswer {
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 200))]
     pub nodes: Vec<Value>,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 1000))]
     pub links: Vec<Value>,
     pub hidden: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated: Option<String>,
 }
+
+/// The most links of a graph walk's answer (the links among its at most 200 nodes).
+pub const WALK_LINKS_MAX: usize = 1000;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct HistoryParams {
@@ -339,14 +368,34 @@ pub struct HistoryParams {
     /// Versions from this tx on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<u64>,
+    /// How many versions at most: 1 to [`HISTORY_MAX_LIMIT`]; [`HISTORY_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `id` and `since` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many versions `graph/history` answers when `limit` is not given.
+pub const HISTORY_DEFAULT_LIMIT: u32 = 100;
+
+/// The most versions that `limit` of `graph/history` may ask for.
+pub const HISTORY_MAX_LIMIT: u32 = 500;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct HistoryAnswer {
-    /// Each version: `{ver, tx, at, actor, class, tool, session, fields}`.
+    /// Each version, oldest first: `{ver, tx, at, actor, class, tool, session, fields}`.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 500))]
     pub versions: Vec<Value>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many versions follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -368,22 +417,32 @@ pub struct RevertParams {
 /// that block it (nothing written).  `listed`: a `cascade` look, nothing written either way.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RevertAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reverted: Option<Reverted>,
+    /// The first later txs that block it (at most 256); `blocked_total` counts them all (the store's txs hold the rest).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<Vec<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_total: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Reverted {
     #[serde(default, deserialize_with = "null_as_empty")]
+    /// The first entities (at most 256); `entities_total` counts them all (`graph/history` of each entity lists its versions).
     pub entities: Vec<i64>,
+    #[serde(default)]
+    pub entities_total: u64,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub links: Vec<i64>,
+    #[serde(default)]
+    pub links_total: u64,
 }
 
 /// An excise's target: a tx, or an entity by id.
@@ -437,6 +496,7 @@ pub struct ExciseParams {
 /// it), and the files outside `work.db` that hold the excised text.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ExciseAnswer {
     pub tx: i64,
     pub entities: u64,
@@ -545,6 +605,7 @@ pub struct GrantsParams {
 /// A grant as the user sees it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct GrantView {
     pub id: String,
     pub who: String,
@@ -567,6 +628,7 @@ pub struct GrantView {
 /// `graph/grants`' answer: the list, the new grant, or whether a grant was revoked.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct GrantsAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grants: Option<Vec<GrantView>>,
@@ -607,20 +669,41 @@ pub struct SqlParams {
     /// At most 10000 (default 2000).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_ms: Option<u64>,
-    /// At most 10000 (default 1000).
+    /// At most 10000 (default 1000): how many rows the query reads.  A page of them is `limit`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<u64>,
+    /// How many rows a page holds at most: 1 to [`SQL_MAX_LIMIT`]; [`SQL_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `sql`, `params` and `rows` must come with it (the query runs again).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many rows `graph/sql` answers in a page when `limit` is not given.
+pub const SQL_DEFAULT_LIMIT: u32 = 200;
+
+/// The most rows that `limit` of `graph/sql` may ask for.
+pub const SQL_MAX_LIMIT: u32 = 1000;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SqlAnswer {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub columns: Vec<String>,
     /// Each row's values (a blob as `{"blob": LEN}`).
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 1000), inner(length(max = 256)))]
     pub rows: Vec<Vec<Value>>,
+    /// The query hit its row cap (`rows`): more rows exist that this and no page holds.
     pub truncated: bool,
+    /// The `cursor` of the next page of the rows read; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many of the rows read follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -649,6 +732,7 @@ pub struct ImportParams {
 /// What an export or import did.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PortAnswer {
     pub dir: String,
     pub entities: u64,
@@ -665,6 +749,7 @@ pub struct PortAnswer {
 /// What a backup did: the checked copy, and the old copies rotation removed.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct BackupAnswer {
     pub path: String,
     pub ok: bool,
@@ -739,6 +824,7 @@ pub struct PrivacyParams {
 /// What applying a change of the opt-ins did (`norn::privacy::PrivacyReport`), and the copies deleted.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PrivacyAnswer {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub added: Vec<String>,
@@ -758,11 +844,7 @@ pub struct PrivacyAnswer {
 }
 
 fn invalid(path: &str, message: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.into(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
 
 fn check_neighbors(p: &NeighborsParams) -> Result<(), Error> {
@@ -882,102 +964,120 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "graph/put-parsed", GraphPutParsed(PutParsedParams) -> PutParsedAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "what a tracker scan read, by typed source, in one transaction: every path a record carries checked against the personal-notes deny-list (a denied path refuses its whole source), unchanged entities untouched, derived statuses, collected keys",
             check: check_put,
         ),
         method!(
             "graph/record", GraphRecord(RecordParams) -> RecordAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "commits that did a task (implements links), once per collected key (the request's key: a second record answers the first)",
             check: check_record,
         ),
         method!(
             "graph/entity", GraphEntity(EntityParams) -> EntityAnswer,
+            size: Paged { default: ENTITY_DEFAULT_LIMIT, max: ENTITY_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "an entity (as of a tx) with who wrote it; its links, the notes about it and its history on request",
+            doc: "an entity (as of a tx) with who wrote it; its links, the notes about it and its history on request, each a page of limit rows (cursor, next and remaining in the answer)",
         ),
         method!(
             "graph/neighbors", GraphNeighbors(NeighborsParams) -> WalkAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "a breadth-first walk from an entity (depth 1 to 4, kinds past 3), within its budget: what stopped it in truncated",
             check: check_neighbors,
         ),
         method!(
             "graph/path", GraphPath(PathParams) -> WalkAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "a shortest path between two entities (at most 6 links), within its budget",
             check: check_path,
         ),
         method!(
             "graph/history", GraphHistory(HistoryParams) -> HistoryAnswer,
+            size: Paged { default: HISTORY_DEFAULT_LIMIT, max: HISTORY_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "every version of an entity, with its tx's author, class and tool",
+            doc: "every version of an entity, oldest first, with its tx's author, class and tool, a page at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "graph/revert", GraphRevert(RevertParams) -> RevertAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "a tx reverted (or an entity put back to a version) as a new tx of the user's; a later change to what it wrote blocks it and is named; cascade only lists",
             check: check_revert,
         ),
         method!(
             "graph/excise", GraphExcise(ExciseParams) -> ExciseAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "an entity's (or a tx's) text blanked in every version, its search rows and copies in the coordination tables, then a WAL checkpoint; the backups and transcripts still holding it, removed or redacted on request",
             check: check_excise,
         ),
         method!(
             "graph/grants", GraphGrants(GrantsParams) -> GrantsAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user's grants: list them, grant a project, profile or session read access (or the edit of user-made tasks, or the change of settings: access options, what options:global or options:project, names globs), revoke one; the store refuses a grant from any other class",
             check: check_grants,
         ),
         method!(
             "graph/proposed", GraphProposed(ProposedParams) -> RevertAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "proposed txs accepted, or rejected (reverted newest first)",
             check: check_proposed,
         ),
         method!(
             "graph/sql", GraphSql(SqlParams) -> SqlAnswer,
+            size: Paged { default: SQL_DEFAULT_LIMIT, max: SQL_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "one read-only SELECT on a hardened connection of its own (no ATTACH, PRAGMA, writes, recursive CTEs or extension loading), with a deadline and a row cap",
+            doc: "one read-only SELECT on a hardened connection of its own (no ATTACH, PRAGMA, writes, recursive CTEs or extension loading), with a deadline and a row cap; the rows come a page at a time (limit, cursor; next and remaining in the answer: the query runs again for each page)",
             check: check_sql,
         ),
         method!(
             "graph/export", GraphExport(ExportParams) -> PortAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "the store as sorted JSON lines (entities, links, txs; history and activity on request) in <data>/export/ or OUT, the personal-notes deny-list applied",
             check: check_export,
         ),
         method!(
             "graph/import", GraphImport(ImportParams) -> PortAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "an export read back, idempotent by version, the personal-notes deny-list applied; never a grant",
         ),
         method!(
             "graph/backup", GraphBackup(Empty) -> BackupAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "a checked copy of work.db in <data>/backup/ (VACUUM INTO), then the old copies rotated",
         ),
         method!(
             "graph/compact", GraphCompact(CompactParams) -> CompactAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "parsed entities' old versions thinned and retired sessions' link stats folded (authored facts never)",
         ),
         method!(
             "graph/scrub", GraphScrub(Empty) -> ScrubAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "a WAL checkpoint (TRUNCATE) of work.db as a writer request, saying when readers keep the WAL from being truncated",
         ),
         method!(
             "graph/settings", GraphSettings(SettingsParams) -> Settings,
+            size: Small,
             classes: [User], writes: true,
             doc: "the hub's work setting (only_user_closes: only I close my tasks, `work.only-user-closes`), set for the user or for one project (set.project), the user's connection only",
             check: check_settings,
         ),
         method!(
             "graph/privacy", GraphPrivacy(PrivacyParams) -> PrivacyAnswer,
+            size: Small,
             classes: [User], writes: true,
             doc: "the personal-notes opt-ins and hard entries read again now and applied: a removed opt-in excises what came in",
             check: check_privacy,

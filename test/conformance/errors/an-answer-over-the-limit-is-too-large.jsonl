@@ -1,0 +1,7 @@
+{"scenario": "errors/an-answer-over-the-limit-is-too-large", "requires": ["v1"], "doc": "An answer over the hub's line limit (16 MiB) is the error `too-large` on the request's id, with data {method, bytes, limit, narrow}: never a cut line, never `internal`. The connection goes on: the next call is answered. (`__test_big_answer` is a test-hooks method that answers `bytes` bytes of text through the hub's own guard.)"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "__test_big_answer", "params": {"bytes": 17000000}}}
+{"do": "expect_next", "conn": "c", "json": {"id": 1, "error": {"code": "too-large", "data": {"method": "__test_big_answer", "limit": 16777216, "narrow": []}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "job/status"}}
+{"do": "expect_next", "conn": "c", "json": {"id": 2, "result": {"jobs": []}}, "within_ms": 10000}

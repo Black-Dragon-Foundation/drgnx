@@ -6,26 +6,25 @@
 
 use crate::dispatch::Caller;
 use crate::front::Front;
+use runstav::line::REPLY_BUDGET;
 use runstav::methods::Empty;
 use runstav::methods::jobs_q::{
     AllowParams, Allowed, ForceParams, JobForced, JobMoved, MoveJobParams, Project,
     ProjectAddParams, ProjectRemoveParams, ProjectSend, ProjectSendParams, Projects,
 };
 use runstav::methods::runners::{
-    AddParams, Audit, AuditParams, ByName, DiskBtrfs, DiskClass, DiskEntry, DiskFs, DiskNote,
-    DiskParams, DiskWhy, DiskWhyParams, Disks, FeatureParams, HeldBy, KeyNames, KeysParams,
-    MachineDisk, NetParams, Nets, PinParams, ProbeParams, Probed, QuotaShort, ReclaimParams,
-    Reclaimed, RemoveParams, Removed, Runner, Runners, SetParams, TelemetryHistory, TelemetryRange,
-    TelemetrySubscribe, TelemetryWatching,
+    AUDIT_DEFAULT_LIMIT, AUDIT_MAX_LIMIT, AddParams, Audit, AuditParams, ByName, DiskBtrfs,
+    DiskClass, DiskEntry, DiskFs, DiskNote, DiskParams, DiskWhy, DiskWhyParams, Disks,
+    FeatureParams, HeldBy, KeyNames, KeysParams, MachineDisk, NetParams, Nets, PinParams,
+    ProbeParams, Probed, QuotaShort, ReclaimParams, Reclaimed, RemoveParams, Removed, Runner,
+    Runners, SetParams, TELEMETRY_LIMIT_DEFAULT, TELEMETRY_LIMIT_MAX, TelemetryHistory,
+    TelemetryRange, TelemetrySubscribe, TelemetryWatching,
 };
+use runstav::page::{Page, after_key, cursor_after, cursor_gone, page_vec};
 use runstav::wire::{Error, ErrorCode};
 #[cfg(all(unix, not(target_os = "android")))]
 fn error(code: ErrorCode, message: impl ToString) -> Error {
-    Error {
-        code,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(code, message.to_string())
 }
 
 /// The wire's view of a registered project.
@@ -53,11 +52,7 @@ pub async fn project_add(f: &Front, _: &Caller, p: ProjectAddParams) -> Result<P
 
 /// A refused input as the wire says it: `invalid-params` at PATH, with the reason and its fix.
 fn invalid_at(e: villa::Error, path: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: e.message().to_string(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, e.message().to_string()).with_path(path)
 }
 
 /// `jobs/project-list`: every registered project.
@@ -810,6 +805,35 @@ pub async fn telemetry_range(
     _: &Caller,
     p: TelemetryRange,
 ) -> Result<TelemetryHistory, Error> {
+    // the params are read before the runner is looked up: a cursor of other params is refused first
+    let scope = format!(
+        "runners/telemetry/range|{}|{}|{}|{}|{}|{}",
+        p.runner.as_str(),
+        p.level,
+        p.ids.join(","),
+        p.from,
+        p.to,
+        p.step_ms
+    );
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        TELEMETRY_LIMIT_DEFAULT,
+        TELEMETRY_LIMIT_MAX,
+        &scope,
+    )?;
+    let from = match after_key::<u64>(&page)? {
+        Some(at) if at > p.from && at < p.to => at,
+        Some(_) => return Err(cursor_gone()),
+        None => p.from,
+    };
+    // a stepped window holds a known count of points: it is cut before the runner is asked
+    let to = match p.step_ms {
+        0 => p.to,
+        step => {
+            p.to.min(from.saturating_add(step.saturating_mul(page.limit as u64)))
+        }
+    };
     let q = crate::exec::queue(f)?;
     let level = telemetry_level(&p.level)?;
     let rx = q
@@ -818,15 +842,21 @@ pub async fn telemetry_range(
             sleipnir::proto::telemetry::Range {
                 level,
                 ids: p.ids,
-                from: p.from,
-                to: p.to,
+                from,
+                to,
                 step_ms: p.step_ms,
             },
         )
         .await
         .map_err(disk_error)?;
     match stund::timeout(RANGE_WITHIN, rx).await {
-        Ok(Ok(h)) => Ok(h),
+        Ok(Ok(h)) => {
+            let (mut h, cut) = h.cut_window(page.limit, REPLY_BUDGET / 2);
+            // where the next window starts: the first instant the cut left out, else the end of the stepped window
+            let next = cut.or((to < p.to).then_some(to));
+            h.next = next.map(|t| cursor_after(&serde_json::json!(t), &scope));
+            Ok(h)
+        }
         Ok(Err(_)) => Err(error(
             ErrorCode::Internal,
             format!("the link to {} ended before it answered", p.runner.as_str()),
@@ -866,11 +896,26 @@ pub async fn audit(f: &Front, _: &Caller, p: AuditParams) -> Result<Audit, Error
             crate::exec::queue(f)?.keys().audit(None, None)
         }
     };
+    let scope = format!("runners/audit|{}|{}", job.unwrap_or(""), key.unwrap_or(""));
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        AUDIT_DEFAULT_LIMIT,
+        AUDIT_MAX_LIMIT,
+        &scope,
+    )?;
+    // oldest first and only appended to: a row's place in the filtered list is its key
+    let rows: Vec<(u64, _)> = rows
+        .into_iter()
+        .filter(|r| job.is_none_or(|j| r.job == j) && key.is_none_or(|k| r.key.as_str() == k))
+        .enumerate()
+        .map(|(i, r)| (i as u64, r))
+        .collect();
+    let (rows, info) = page_vec(rows, &page, &scope, |r| r.0)?;
     Ok(Audit {
-        rows: rows
-            .into_iter()
-            .filter(|r| job.is_none_or(|j| r.job == j) && key.is_none_or(|k| r.key.as_str() == k))
-            .collect(),
+        rows: rows.into_iter().map(|(_, r)| r).collect(),
+        next: info.next,
+        remaining: info.remaining,
     })
 }
 

@@ -91,11 +91,7 @@ impl Replay for ForkReplay {
 }
 
 fn err(code: ErrorCode, message: impl ToString) -> Error {
-    Error {
-        code,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(code, message.to_string())
 }
 
 /// The files the static candidates are looked for in: the stop's and those of its stack, as they ran.

@@ -29,6 +29,7 @@ pub enum PluginState {
 /// What one hook of a plugin may see and say: the manifest's declaration, as written.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct HookReach {
     /// `before-tool`, `after-edit`, `before-commit` or `at-review`.
     pub point: String,
@@ -49,6 +50,7 @@ pub struct HookReach {
 /// Everything a manifest lets a plugin do.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Reach {
     /// The abilities' names (the tools it offers).
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -67,6 +69,7 @@ pub struct Reach {
 /// One installed plugin.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PluginRow {
     pub name: String,
     /// The manifest's version; none when the manifest does not read.
@@ -97,6 +100,7 @@ pub struct PluginRow {
 /// `plugins/list`'s answer.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct PluginList {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub plugins: Vec<PluginRow>,
@@ -122,16 +126,19 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "plugins/list", PluginsList(Empty) -> PluginList,
+            size: Small,
             classes: [User], writes: false,
             doc: "the installed plugins (the folder is read again): state, hash, what each reaches, and for a changed one the reach that was approved",
         ),
         method!(
             "plugins/approve", PluginsApprove(ApproveParams) -> PluginRow,
+            size: Small,
             classes: [User], writes: true,
             doc: "approve the plugin whose files hash to hash (the hash the user was shown; a stale one is refused); only the user does",
         ),
         method!(
             "plugins/disable", PluginsDisable(DisableParams) -> PluginRow,
+            size: Small,
             classes: [User], writes: true,
             doc: "switch a plugin off until the user approves it again",
         ),

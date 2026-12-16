@@ -4,38 +4,22 @@ use runstav::wire::{Error, ErrorCode};
 
 /// `invalid-params` for the parameter at PATH.
 pub fn invalid_at(path: &str, message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.to_string(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message.to_string()).with_path(path)
 }
 
 /// `invalid-params` with no path.
 pub fn invalid(message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::InvalidParams, message.to_string())
 }
 
 /// `internal`.
 pub fn internal(message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, message.to_string())
 }
 
 /// `not-allowed`.
 pub fn refuse(message: &str) -> Error {
-    Error {
-        code: ErrorCode::NotAllowed,
-        message: message.into(),
-        path: None,
-    }
+    Error::new(ErrorCode::NotAllowed, message)
 }
 
 #[cfg(test)]

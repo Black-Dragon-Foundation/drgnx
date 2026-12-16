@@ -5,6 +5,7 @@
 
 use super::{invalid, method};
 use crate::registry::Method;
+use crate::types::Cursor;
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -139,6 +140,7 @@ pub struct NotebookHeadPart {
 
 /// A cell's head: its parts (run button, count, language or kind), the same as plain TEXT, and STATE (`idle`, `queued`, `running`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct NotebookHead {
     pub text: String,
     pub state: String,
@@ -149,6 +151,7 @@ pub struct NotebookHead {
 /// (`more_lines` are left out), the head that goes with it, the cell's execution count, VERSION (counts up with each change) and
 /// whether the output is `stale` (the file's own, no kernel ran it in this hub).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct NotebookTail {
     pub id: String,
     pub cell: String,
@@ -170,6 +173,7 @@ pub struct NotebookTail {
 /// have output in the file: the first 200 of them within 1 MiB of JSON (a cell without a tail has no output), and how many more there are
 /// (`more_tails`: ask `notebook/tail` for the cells it names).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct NotebookOpened {
     pub id: String,
     pub cells: Vec<NotebookCell>,
@@ -200,6 +204,7 @@ pub struct NotebookSkipped {
 
 /// `notebook/kernels`' answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct NotebookKernels {
     pub kernels: Vec<NotebookKernel>,
     pub skipped: Vec<NotebookSkipped>,
@@ -253,6 +258,12 @@ pub struct NotebookLogParams {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<u64>,
+    /// How many entries at most: 1 to [`LOG_MAX_LIMIT`]; [`LOG_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `id` and `since` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
 /// `notebook/focus`: the editor is in cell CELL of notebook ID (none: in none of its cells, such as in a view of it). The outline marks
@@ -274,17 +285,30 @@ pub struct NotebookLogEntry {
     pub text: String,
 }
 
-/// `notebook/log`'s answer: the ENTRIES after SINCE (the hub keeps the last 500), NEXT the number to pass as `since` to get what is
-/// newer, LOST how many entries after SINCE the hub no longer holds.
+/// `notebook/log`'s answer: a page of the ENTRIES after SINCE (the hub keeps the last 500), NEXT the cursor of the page
+/// after it (missing at the end: pass the last entry's `seq` as `since` later to get what is newer), REMAINING how many
+/// entries follow, LOST how many entries after SINCE the hub no longer holds.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct NotebookLog {
+    #[schemars(length(max = 500))]
     pub entries: Vec<NotebookLogEntry>,
-    pub next: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
     pub lost: u64,
 }
 
+/// How many entries `notebook/log` answers in a page when `limit` is not given.
+pub const LOG_DEFAULT_LIMIT: u32 = 100;
+
+/// The most entries that `limit` of `notebook/log` may ask for: all the hub keeps.
+pub const LOG_MAX_LIMIT: u32 = 500;
+
 /// `notebook/output`'s answer: the cell's whole output as nbformat objects (within the hub's limits).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct NotebookOutput {
     pub outputs: Vec<Value>,
 }
@@ -366,89 +390,104 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "notebook/open", NotebookOpen(NotebookOpen) -> NotebookOpened,
+            size: Small,
             classes: [User], writes: false,
             doc: "open a Jupyter notebook in the hub (from the buffer's text, else the file): its id, cells, kernelspec and each code cell's tail from the file",
             check: check_open,
         ),
         method!(
             "notebook/sync", NotebookSync(NotebookCells) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "the editor's cells (id, type, source) in order become the notebook's: removed ones go, moved ones move, new ones come",
             check: check_cells,
         ),
         method!(
             "notebook/execute", NotebookExecute(NotebookCells) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "queue cells (id, type, source, in order) to run in the notebook's kernel: their text becomes the notebook's first; an error aborts the rest, an interrupt or a restart cancels them",
             check: check_cells,
         ),
         method!(
             "notebook/save", NotebookSave(NotebookSave) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "write the notebook (after taking the editor's cells when given) by a temporary file and a rename; a symbolic link is replaced by a regular file",
             check: check_save,
         ),
         method!(
             "notebook/kernels", NotebookKernels(super::Empty) -> NotebookKernels,
+            size: Small,
             classes: [User], writes: false,
             doc: "the installed kernelspecs, and the ones found and not used with the reason",
         ),
         method!(
             "notebook/start", NotebookStart(NotebookStart) -> NotebookStarted,
+            size: Small,
             classes: [User], writes: false,
             doc: "start a kernel for the notebook, unconfined (the user's code as a terminal runs it); refused in a sealed session; ready when it answers kernel_info and publishes a status",
             check: check_start,
         ),
         method!(
             "notebook/restart", NotebookRestart(NotebookId) -> NotebookStarted,
+            size: Small,
             classes: [User], writes: false,
             doc: "end the notebook's kernel (asked, then its process group killed after the grace), cancel what was queued, and start a new one of the same kernelspec with a new connection and key",
             check: check_id,
         ),
         method!(
             "notebook/shutdown", NotebookShutdown(NotebookId) -> NotebookEnded,
+            size: Small,
             classes: [User], writes: false,
             doc: "end the notebook's kernel and say how it ended",
             check: check_id,
         ),
         method!(
             "notebook/interrupt", NotebookInterrupt(NotebookId) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "interrupt the running cell (SIGINT to the kernel's group, or an interrupt_request when its kernelspec says so) and cancel what is queued",
             check: check_id,
         ),
         method!(
             "notebook/input", NotebookInput(NotebookInput) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "answer a kernel's input request (the id notebook-input-request named)",
             check: check_input,
         ),
         method!(
             "notebook/tail", NotebookTail(NotebookCellRef) -> NotebookTail,
+            size: Small,
             classes: [User], writes: false,
             doc: "the tail of one cell as the hub holds it (an editor that lost a string asks for it again)",
             check: check_cell,
         ),
         method!(
             "notebook/output", NotebookOutput(NotebookCellRef) -> NotebookOutput,
+            size: Small,
             classes: [User], writes: false,
             doc: "the whole output of one cell as nbformat objects, within the hub's limits (the inline tail is cut at 20 rows)",
             check: check_cell,
         ),
         method!(
             "notebook/log", NotebookLog(NotebookLogParams) -> NotebookLog,
+            size: Paged { default: LOG_DEFAULT_LIMIT, max: LOG_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "the kernel's log of a notebook after entry `since`: the messages that answered no cell (the kernel's own logging, messages from other clients), the last 500, each cut at 4096 characters",
+            doc: "the kernel's log of a notebook after entry `since`: the messages that answered no cell (the kernel's own logging, messages from other clients), the last 500, each cut at 4096 characters, a page at a time (limit, cursor; next and remaining in the answer)",
             check: check_log,
         ),
         method!(
             "notebook/clear", NotebookClear(NotebookClear) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "clear one cell's output and execution count, or every code cell's; a queued or running cell is left as it is",
             check: check_clear,
         ),
         method!(
             "notebook/close", NotebookClose(NotebookId) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "forget the notebook (its kernel ends first); unsaved changes are the editor's",
             check: check_id,

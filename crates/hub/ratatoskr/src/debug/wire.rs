@@ -130,19 +130,11 @@ fn not_bound() -> villa::Error {
 }
 
 fn err(message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: message.to_string(),
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, message.to_string())
 }
 
 fn bad(path: &str, message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.to_string(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message.to_string()).with_path(path)
 }
 
 /// ROOT's `.vscode/launch.json`: none when there is none; a syntax error with its place.

@@ -159,13 +159,9 @@ pub async fn wire(
     _: &crate::dispatch::Caller,
     p: runstav::methods::lanes::LaneId,
 ) -> Result<runstav::methods::lanes::LaneBrief, runstav::wire::Error> {
-    let brief = lane_brief(&f.writer().db, &p.lane)
-        .await
-        .map_err(|e| runstav::wire::Error {
-            code: runstav::wire::ErrorCode::InvalidParams,
-            message: e.to_string(),
-            path: None,
-        })?;
+    let brief = lane_brief(&f.writer().db, &p.lane).await.map_err(|e| {
+        runstav::wire::Error::new(runstav::wire::ErrorCode::InvalidParams, e.to_string())
+    })?;
     Ok(runstav::methods::lanes::LaneBrief { brief })
 }
 

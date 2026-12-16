@@ -215,8 +215,10 @@ for its views.
   number); a first row `lost  N earlier entries` (property `drgnx-notebook-lost` N) says how many earlier entries were dropped. The type is a
   chip, `drgnx-kit-chip-neutral-soft` (`drgnx-kit-chip-error-soft` for an `error`), and every line of an `error` entry has `drgnx-notebook-error-row`.
   `notebook/log {id, since?}` returns the same as data:
-  `{entries: [{seq, type, text}], next, lost}` for the entries after `since` (a number from a former answer, or from the
-  `notebook-log` event); `lost` counts the entries after `since` the hub no longer holds.
+  `{entries: [{seq, type, text}], next?, remaining?, lost}` for the entries after `since` (the `seq` of the last entry
+  of a former answer, or of the `notebook-log` event), a page of `limit` (default 100, at most 500) at a time: `next` is
+  the cursor of the next page (missing at the end) and `remaining` how many entries follow; `lost` counts the entries
+  after `since` the hub no longer holds.
 
 **Bounds of the views** (design bounds, none a security limit; what a kernel sends is held under the output limits above): the
 outline lists at most 2000 cells; a notebook has at most 16 full-output views, each built 1000 lines at a time; the kernel log holds

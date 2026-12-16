@@ -33,6 +33,7 @@ pub struct LaneRow {
     #[serde(default)]
     pub uncommitted: Option<u32>,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 256))]
     pub owns: Vec<String>,
     #[serde(default)]
     pub current: Option<String>,
@@ -41,6 +42,7 @@ pub struct LaneRow {
     #[serde(default)]
     pub last_run: Option<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 256))]
     pub waits_for: Vec<String>,
     /// `working`, `waiting`, `paused`, `idle` or `closed`.
     pub state: String,
@@ -53,6 +55,7 @@ pub struct LaneRow {
 #[serde(deny_unknown_fields)]
 pub struct Lanes {
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 256))]
     pub lanes: Vec<LaneRow>,
 }
 
@@ -96,6 +99,7 @@ pub struct FlakeRow {
 #[serde(deny_unknown_fields)]
 pub struct Flakes {
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 1000))]
     pub flakes: Vec<FlakeRow>,
 }
 
@@ -121,21 +125,25 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "lanes/list", LanesList(LaneList) -> Lanes,
+            size: Small,
             classes: [User], writes: false,
             doc: "the lanes (of a plan, or all): branch, worktree, head, uncommitted count, task, next step, state",
         ),
         method!(
             "lanes/brief", LanesBrief(LaneId) -> LaneBrief,
+            size: Small,
             classes: [User], writes: false,
             doc: "a lane's resume brief: plan and wave, branch and worktree, last run, task and next step, waits, notes, owned paths",
         ),
         method!(
             "flakes/list", FlakesList(super::Empty) -> Flakes,
+            size: Small,
             classes: [User], writes: false,
             doc: "the flake register: tests that failed where nothing touched them, with their runs, owner and state",
         ),
         method!(
             "flakes/write", FlakesWrite(FlakeWrite) -> FlakeWritten,
+            size: Small,
             classes: [User], writes: true,
             doc: "the flake register changed: own a flake, mark it fixed at a commit (proved by green runs with the fix), or won't fix with a reason",
         ),

@@ -83,6 +83,7 @@ pub struct Decision {
 /// (nothing was sent; `changes` are the decisions after `seen`, newest first).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SendResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ok: Option<bool>,
@@ -262,36 +263,43 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "messages/retract", MessagesRetract(RetractParams) -> Retracted,
+            size: Small,
             classes: [User], writes: true,
             doc: "the user's message taken back while it is still queued (never once delivered)",
         ),
         method!(
             "coord/notify", CoordNotify(Empty) -> bool,
+            size: Small,
             classes: [User, Agent, Service], writes: false,
             doc: "a coordination server wrote: the new events go out (coalesced: one a 0.25 s) and delivery runs (a notification; users too, SB-T12-4)",
         ),
         method!(
             "cards/settle", CardsSettle(SettleParams) -> Settled,
+            size: Small,
             classes: [User], writes: true,
             doc: "an open card settled with a choice, once (drgnx-coord-card-settle)",
         ),
         method!(
             "messages/send", MessagesSend(SendParams) -> SendResult,
+            size: Small,
             classes: [User], writes: true,
             doc: "a message, from the user (a sender param is refused); held when seen is behind the decision log (drgnx-coord-send)",
         ),
         method!(
             "messages/mark", MessagesMark(MarkParams) -> Changed,
+            size: Small,
             classes: [User], writes: true,
             doc: "a message moved on to delivered, read or acted, never back (drgnx-coord-mark)",
         ),
         method!(
             "events/add", EventsAdd(AddEventParams) -> Added,
+            size: Small,
             classes: [User], writes: true,
             doc: "Emacs-era, re-decide at B1: an event in the log (drgnx-coord-event-add; best_effort: a busy work.db is no error)",
         ),
         method!(
             "review/mark", ReviewMark(ReviewMarkParams) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "Emacs-era, re-decide at B1: a review mark on an agent's change, and its event, in one transaction (drgnx-coord-review-mark)",
         ),

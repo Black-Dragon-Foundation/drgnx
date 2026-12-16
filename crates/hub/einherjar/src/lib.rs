@@ -481,10 +481,11 @@ impl Hub {
         self.find_process(p.id.as_str())?.do_op(p)
     }
 
-    /// Session ID as it is now.  The cell owns the session's state and stays in the table until the session's list has
-    /// run, so a cell whose process is gone (the agent exited, a relaunch or a close is under way, a stop or a kill has
-    /// ended the row) answers with its own snapshot: the typed state (`exit`, `closed`, `ended`) and no entries (the
-    /// transcript was written with the process's end).  Only a session the hub does not hold is `no session`.
+    /// Session ID as it is now, with every entry (the hub's own readers: the plan runner).  The cell owns the session's
+    /// state and stays in the table until the session's list has run, so a cell whose process is gone (the agent exited,
+    /// a relaunch or a close is under way, a stop or a kill has ended the row) answers with its own snapshot: the typed
+    /// state (`exit`, `closed`, `ended`) and no entries (the transcript was written with the process's end).  Only a
+    /// session the hub does not hold is `no session`.
     pub fn get(&self, id: &str) -> Result<Transcript, Error> {
         let cell = self.find_cell(id)?;
         if let Some(p) = cell.process() {
@@ -495,8 +496,36 @@ impl Hub {
                 session,
                 entries: Vec::new(),
                 seq: 0,
+                next: None,
+                remaining: None,
             })
             .ok_or_else(|| session::no_session(id))
+    }
+
+    /// The session ID with a page of its entries. The entries only grow at the end, so an entry is named by its place.
+    /// A cell with no process answers as `get` does: its typed state and no entries.
+    pub fn get_page(
+        &self,
+        id: &str,
+        limit: Option<u32>,
+        cursor: Option<&runstav::types::Cursor>,
+    ) -> Result<Transcript, Error> {
+        use runstav::methods::agents::{TRANSCRIPT_DEFAULT_LIMIT, TRANSCRIPT_MAX_LIMIT};
+        use runstav::page::{Page, page_offset};
+        let scope = format!("agents/get|{id}");
+        let page = Page::resolve(
+            limit,
+            cursor,
+            TRANSCRIPT_DEFAULT_LIMIT,
+            TRANSCRIPT_MAX_LIMIT,
+            &scope,
+        )?;
+        let mut t = self.get(id)?;
+        let (entries, info) = page_offset(std::mem::take(&mut t.entries), &page, &scope)?;
+        t.entries = entries;
+        t.next = info.next;
+        t.remaining = info.remaining;
+        Ok(t)
     }
 
     /// Every session the hub holds, as snapshots, oldest first (the plan runner's view: no shaping, no copy of the

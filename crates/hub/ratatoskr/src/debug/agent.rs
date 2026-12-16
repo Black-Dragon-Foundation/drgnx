@@ -240,6 +240,11 @@ async fn read(f: &Front, args: &Value) -> villa::Result<Value> {
                 f,
                 Params::DebugRunsList(DebugRunsList {
                     root: arg(args, "root")?.to_owned(),
+                    limit: args.get("limit").and_then(Value::as_u64).map(|n| n as u32),
+                    cursor: args
+                        .get("cursor")
+                        .and_then(Value::as_str)
+                        .and_then(|c| runstav::types::Cursor::new(c.to_owned()).ok()),
                 }),
             )
             .await

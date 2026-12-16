@@ -13,8 +13,8 @@ use crate::dispatch::Caller;
 use crate::front::Front;
 use run::{As, GitError, LOCAL};
 use runstav::methods::scm::{
-    Branch, Branches, Checkout, Commit, Committed, DeleteBranch, Paths, Remote, RemoteEvent,
-    RemoteId, RemoteOp, Root, Stash, StashOp,
+    Branch, Branches, BranchesParams, Checkout, Commit, Committed, DeleteBranch, Paths, Remote,
+    RemoteEvent, RemoteId, RemoteOp, Root, Stash, StashOp,
 };
 use runstav::wire::{Error, ErrorCode};
 use serde_json::json;
@@ -44,19 +44,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn invalid(path: &str, message: &str) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.into(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message).with_path(path)
 }
 
 fn failed(message: String) -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message,
-        path: None,
-    }
+    Error::new(ErrorCode::Internal, message)
 }
 
 /// ROOT as a folder that is a repository's top.
@@ -327,7 +319,15 @@ pub fn parse_branches(output: &[u8]) -> Vec<Branch> {
 }
 
 /// `git/branches`.
-pub async fn branches(p: Root) -> Result<Branches, Error> {
+pub async fn branches(p: BranchesParams) -> Result<Branches, Error> {
+    let scope = format!("git/branches|{}", p.root.as_str());
+    let page = runstav::page::Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        runstav::methods::scm::BRANCHES_DEFAULT_LIMIT,
+        runstav::methods::scm::BRANCHES_MAX_LIMIT,
+        &scope,
+    )?;
     let root = repo_root(p.root.as_str()).await?;
     let out = crate::clock::blocking(move |b| {
         let args = [
@@ -342,8 +342,11 @@ pub async fn branches(p: Root) -> Result<Branches, Error> {
     .await
     .map_err(|e| failed(e.to_string()))?
     .map_err(|e| failed(e.message().to_owned()))?;
+    let (branches, info) = runstav::page::page_offset(parse_branches(&out), &page, &scope)?;
     Ok(Branches {
-        branches: parse_branches(&out),
+        branches,
+        next: info.next,
+        remaining: info.remaining,
     })
 }
 

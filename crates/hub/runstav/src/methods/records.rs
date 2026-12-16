@@ -6,7 +6,7 @@
 use super::graph::ParsedId;
 use super::{Empty, invalid, method};
 use crate::registry::Method;
-use crate::types::{AbsPath, Bounded, Id, Status, Text, null_as_empty};
+use crate::types::{AbsPath, Bounded, Cursor, Id, Status, Text, null_as_empty};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,7 @@ pub struct ImportedFile {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ImportReport {
     pub dry_run: bool,
     /// Where every file was copied before the import (none on a dry run).
@@ -77,11 +78,31 @@ pub struct ByPath {
     /// One view's file; none: every view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<AbsPath>,
+    /// How many views at most (and, apart, how many skipped files): 1 to [`STATUS_MAX_LIMIT`]; [`STATUS_DEFAULT_LIMIT`]
+    /// when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `path` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
+
+/// How many views `records/status` answers in a page when `limit` is not given.
+pub const STATUS_DEFAULT_LIMIT: u32 = 100;
+
+/// The most views that `limit` of `records/status` may ask for.
+pub const STATUS_MAX_LIMIT: u32 = 500;
+
+/// How many sections (and, apart, how many links) `records/read` answers in a page when `limit` is not given.
+pub const READ_DEFAULT_LIMIT: u32 = 50;
+
+/// The most sections or links that `limit` of `records/read` may ask for.
+pub const READ_MAX_LIMIT: u32 = 200;
 
 /// One view file and where it stands.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct ViewStatus {
     pub path: String,
     pub kind: RecordKind,
@@ -102,12 +123,21 @@ pub struct ViewStatus {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Views {
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 500))]
     pub views: Vec<ViewStatus>,
     /// The files the last full import of each root left out: over 2 MiB, or git-ignored.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 500))]
     pub skipped: Vec<Skipped>,
+    /// The `cursor` of the next page: the views and the skipped files each go on where they ended; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many rows (views and skipped files) follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// Why the importer left a record file out.
@@ -264,6 +294,7 @@ pub struct SectionId {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RecordWritten {
     pub record: String,
     pub path: String,
@@ -276,6 +307,13 @@ pub struct RecordWritten {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct RecordRead {
     pub record: ParsedId,
+    /// How many sections (and, apart, how many links) at most: 1 to [`READ_MAX_LIMIT`]; [`READ_DEFAULT_LIMIT`] when not
+    /// given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `record` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -299,6 +337,7 @@ pub struct RecordLink {
 /// A spec or decision with its sections, as `records/write` takes them back.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RecordView {
     pub record: String,
     pub kind: DocKind,
@@ -309,10 +348,20 @@ pub struct RecordView {
     pub status: Option<String>,
     pub version: u64,
     pub head: String,
+    /// A page of the sections, in the record's order.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 200))]
     pub sections: Vec<SectionView>,
+    /// A page of the links.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 200))]
     pub links: Vec<RecordLink>,
+    /// The `cursor` of the next page: the sections and the links each go on where they ended; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many sections and links follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -352,6 +401,7 @@ pub struct AdoptProblem {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct AdoptReport {
     pub dry_run: bool,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -379,6 +429,7 @@ pub struct MirrorRow {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Mirrors {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub mirrors: Vec<MirrorRow>,
@@ -476,67 +527,80 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "records/import", RecordsImport(ImportParams) -> ImportReport,
+            size: Small,
             classes: [User], writes: true,
             doc: "a project's record files adopted into the graph (the files and the store backed up first; idempotent; the notice sent once per root); the hub never commits",
         ),
         method!(
             "records/status", RecordsStatus(ByPath) -> Views,
+            size: Paged { default: STATUS_DEFAULT_LIMIT, max: STATUS_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "the record files: when each was written, whether it changed since, its conflicted records",
+            doc: "the record files: when each was written, whether it changed since, its conflicted records, a page at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "records/conflict", RecordsConflict(crate::methods::exec::ById) -> Conflict,
+            size: Small,
             classes: [User], writes: false,
             doc: "a conflicted record: the file's text and the graph's version",
         ),
         method!(
             "records/write", RecordsWrite(RecordWrite) -> RecordWritten,
+            size: Small,
             classes: [User], writes: true,
             doc: "a spec or decision record created or changed by section, in one tx (refused when base_version is behind); a new one names its view file under the project's docs/specs|decisions/<repo>/",
             check: check_write,
         ),
         method!(
             "records/read", RecordsRead(RecordRead) -> RecordView,
+            size: Paged { default: READ_DEFAULT_LIMIT, max: READ_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "a spec or decision record: its head, sections with keys, links and version",
+            doc: "a spec or decision record: its head, sections with keys, links and version; the sections and the links come a page at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "records/resolve", RecordsResolve(ResolveParams) -> Resolved,
+            size: Small,
             classes: [User], writes: true,
             doc: "a conflicted record resolved: the file's text becomes the record's, or the graph's version is written back to the file",
         ),
         method!(
             "records/forget-root", RecordsForgetRoot(ForgetRootParams) -> Forgotten,
+            size: Small,
             classes: [User], writes: true,
             doc: "not for this project: the root's records retired and its records.adopt turned off (an import refuses it until adopt: true); the files are never touched",
         ),
         method!(
             "records/adopt", RecordsAdopt(AdoptParams) -> AdoptReport,
+            size: Small,
             classes: [User], writes: true,
             doc: "plans, specs and decision records adopted once: the records become the source and each file their view (a file with a status word that maps to none is refused, every problem named)",
         ),
         method!(
             "records/mirrors", RecordsMirrors(Empty) -> Mirrors,
+            size: Small,
             classes: [User], writes: false,
             doc: "every mirror from its row: the file, the entity it shows, its state (rendering, clean, applying, held, detached), why a held one waits, the digest of its last render",
         ),
         method!(
             "records/saved", RecordsSaved(SavedParams) -> Mirrors,
+            size: Small,
             classes: [User], writes: true,
             doc: "mirror files the user saved by hand: each change is the user's (applied, or held only for a text that does not parse, a conflict or a checkout), answered with the mirrors' rows after it",
         ),
         method!(
             "records/claim", RecordsClaim(ClaimParams) -> Claimed,
+            size: Small,
             classes: [User], writes: true,
             doc: "mirror files a shell command is about to change, claimed until its release (records/release), the agent's session end or a hub restart, never by time: a change seen while the claim is open is the agent's and held with its bytes",
         ),
         method!(
             "records/release", RecordsRelease(ClaimParams) -> Claimed,
+            size: Small,
             classes: [User], writes: true,
             doc: "a shell command on mirror files ended: its claims end, and a change it made that the hub has not seen yet is seen as the agent's; with no paths the agent's session ended and all its claims end",
         ),
         method!(
             "records/edited", RecordsEdited(EditedParams) -> Edited,
+            size: Small,
             classes: [User], writes: true,
             doc: "files an outside agent's tool changed (a hook's report): an edit event with the tool, touched links from the lane whose worktree holds each file, and an optional rule note on that lane",
         ),

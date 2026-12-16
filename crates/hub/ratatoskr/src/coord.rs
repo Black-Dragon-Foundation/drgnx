@@ -85,11 +85,11 @@ pub async fn serve(
         Params::MessagesSend(p) => {
             // the sender is the connection's, never a param: no caller names one
             if p.sender.is_some() {
-                return Ok(Err(Error {
-                    code: ErrorCode::InvalidParams,
-                    message: "a message's sender is its connection's; no caller names one".into(),
-                    path: Some("sender".into()),
-                }));
+                return Ok(Err(Error::new(
+                    ErrorCode::InvalidParams,
+                    "a message's sender is its connection's; no caller names one",
+                )
+                .with_path("sender")));
             }
             let s = messages::Send {
                 job: p.job.map(|j| j.as_str().to_owned()),

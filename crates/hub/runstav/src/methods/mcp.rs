@@ -126,6 +126,7 @@ pub struct SurfaceParams {
 /// One tool of a surface.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SurfaceTool {
     pub name: String,
     /// In the tool list now (a rare tool is served from the start and listed once loaded).
@@ -137,6 +138,7 @@ pub struct SurfaceTool {
 /// `tools/surface`'s answer: the tools the caller is served, in table order, and the tools it lists.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct SurfaceAnswer {
     pub tools: Vec<SurfaceTool>,
 }
@@ -145,21 +147,25 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "tools/surface", ToolsSurface(SurfaceParams) -> SurfaceAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "what a caller is served, computed now from its kind, tier, role, sets and loaded tools: the one answer the tool list, the refusals, the hooks and the guide read",
         ),
         method!(
             "mcp/session", McpSession(SessionParams) -> SessionAnswer,
+            size: Small,
             classes: [User], writes: false,
             doc: "the coordination tools on a session's own mcp.sock (the socket is the identity), kept in runtime.db with its profile and tool sets, and closed with its owner; the tracker tools unless the session's task or its profile turns them off",
         ),
         method!(
             "mcp/session-close", McpSessionClose(SessionCloseParams) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "a session's mcp.sock and its directory gone (false: no such session)",
         ),
         method!(
             "mcp/attach", McpAttach(AttachParams) -> AttachAnswer,
+            size: Small,
             classes: [Service], writes: false,
             doc: "an outside agent's bridge: the connection carries MCP after the answer, as ext:KIND:PID-HASH from the peer process",
         ),

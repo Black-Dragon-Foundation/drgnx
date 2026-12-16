@@ -35,11 +35,7 @@ const OPEN: i64 = 4_611_686_018_427_387_904;
 pub struct Briefs {}
 
 fn err(code: ErrorCode, msg: impl ToString) -> Error {
-    Error {
-        code,
-        message: msg.to_string(),
-        path: None,
-    }
+    Error::new(code, msg.to_string())
 }
 
 fn store_err(e: CoordError) -> Error {

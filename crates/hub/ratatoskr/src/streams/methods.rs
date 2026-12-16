@@ -8,12 +8,15 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use runstav::line::REPLY_BUDGET;
 use runstav::methods::streams::{
-    CoarseRow, ConflictRow, EditParams, Edited, Events, EventsParams, ForkParams, Journal,
-    JournalDoc, JournalParams, ListParams, Listed, MergeParams, Merged, OpenParams, Opened,
-    ResolveParams, Resolved, SettingRow, SettingSet, SettingSetParams, Settings, Status, StreamRef,
-    StreamView, Taken, TextParams, UndoParams, Undone,
+    CoarseRow, ConflictRow, EditParams, Edited, Events, EventsParams, ForkParams,
+    JOURNAL_PATHS_MAX, Journal, JournalDoc, JournalParams, ListParams, Listed, MergeParams, Merged,
+    OpenParams, Opened, ResolveParams, Resolved, STREAMS_DEFAULT_LIMIT, STREAMS_MAX_LIMIT,
+    SettingRow, SettingSet, SettingSetParams, Settings, Status, StatusParams, StreamRef,
+    StreamView, TEXT_DEFAULT_BYTES, Taken, TextParams, UndoParams, Undone,
 };
+use runstav::page::{Multi, Page, page_offset, page_vec};
 use runstav::registry::Class;
 use runstav::wire::{Error, ErrorCode};
 use skra::{DocId, Event, Record, StreamId, TaskId, Version, WriterId};
@@ -159,6 +162,8 @@ impl Service {
         let branch = saman::lock(&self.opened).get(Path::new(&p.root)).cloned();
         let Some(branch) = branch else {
             return Ok(Listed {
+                next: None,
+                remaining: None,
                 streams: Vec::new(),
             });
         };
@@ -170,6 +175,8 @@ impl Service {
                 .map(|s| s.id)
             else {
                 return Ok(Listed {
+                    next: None,
+                    remaining: None,
                     streams: Vec::new(),
                 });
             };
@@ -180,7 +187,11 @@ impl Service {
             {
                 streams.push(view(st, s.id)?);
             }
-            Ok(Listed { streams })
+            Ok(Listed {
+                streams,
+                next: None,
+                remaining: None,
+            })
         })
         .await?
     }
@@ -241,6 +252,8 @@ impl Service {
                 conflicts,
                 coarse,
                 takes,
+                next: None,
+                remaining: None,
             })
         })
         .await?
@@ -259,6 +272,8 @@ impl Service {
             Ok(Events {
                 events,
                 version: ids_of(&st.stream_version(b, s)?),
+                next: None,
+                remaining: None,
             })
         })
         .await?
@@ -272,8 +287,10 @@ impl Service {
                 .text(b, s, Path::new(&p.path))?
                 .map(|b| String::from_utf8_lossy(&b).into_owned());
             Ok(runstav::methods::streams::Text {
+                bytes: text.as_ref().map(|t| t.len() as u64),
                 text,
                 version: ids_of(&st.stream_version(b, s)?),
+                next_byte: None,
             })
         })
         .await?
@@ -419,6 +436,8 @@ impl Service {
         Ok(Journal {
             folder: folder.display().to_string(),
             taken,
+            next: None,
+            remaining: None,
             writer: writer.0.iter().map(|b| format!("{b:02x}")).collect(),
             next_seq,
             docs,
@@ -477,27 +496,18 @@ pub(super) fn wire(e: villa::Error) -> Error {
         }
         _ => ErrorCode::Internal,
     };
-    Error {
-        code,
-        message: e.message().to_owned(),
-        path: None,
-    }
+    Error::new(code, e.message().to_owned())
 }
 
 pub(super) fn invalid(path: &str, message: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: message.to_string(),
-        path: Some(path.into()),
-    }
+    Error::new(ErrorCode::InvalidParams, message.to_string()).with_path(path)
 }
 
 fn unavailable() -> Error {
-    Error {
-        code: ErrorCode::Internal,
-        message: "the streams are not served: the hub has not started them".into(),
-        path: None,
-    }
+    Error::new(
+        ErrorCode::Internal,
+        "the streams are not served: the hub has not started them",
+    )
 }
 
 pub(super) fn service(f: &Front) -> Result<&Arc<Service>, Error> {
@@ -594,15 +604,64 @@ pub async fn merge(f: &Front, c: &Caller, p: MergeParams) -> Result<Merged, Erro
 }
 
 pub async fn list(f: &Front, _c: &Caller, p: ListParams) -> Result<Listed, Error> {
-    service(f)?.list(p).await.map_err(wire)
+    let scope = format!("streams/list|{}", p.root);
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        STREAMS_DEFAULT_LIMIT,
+        STREAMS_MAX_LIMIT,
+        &scope,
+    )?;
+    let mut all = service(f)?.list(p).await.map_err(wire)?;
+    // a stream is named by its number, which never changes
+    let (streams, info) = page_vec(std::mem::take(&mut all.streams), &page, &scope, |s| s.id)?;
+    all.streams = streams;
+    all.next = info.next;
+    all.remaining = info.remaining;
+    Ok(all)
 }
 
-pub async fn status(f: &Front, _c: &Caller, p: StreamRef) -> Result<Status, Error> {
-    service(f)?.status(p).await.map_err(wire)
+pub async fn status(f: &Front, _c: &Caller, p: StatusParams) -> Result<Status, Error> {
+    let scope = format!("streams/status|{}", p.stream);
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        STREAMS_DEFAULT_LIMIT,
+        STREAMS_MAX_LIMIT,
+        &scope,
+    )?;
+    let mut pager = Multi::new(&page, 4)?;
+    let mut s = service(f)?
+        .status(StreamRef { stream: p.stream })
+        .await
+        .map_err(wire)?;
+    // each list is named by its place in its own order
+    s.writers = pager.take_indexed("writers", std::mem::take(&mut s.writers))?;
+    s.conflicts = pager.take_indexed("conflicts", std::mem::take(&mut s.conflicts))?;
+    s.coarse = pager.take_indexed("coarse", std::mem::take(&mut s.coarse))?;
+    s.takes = pager.take_indexed("takes", std::mem::take(&mut s.takes))?;
+    let info = pager.finish(&scope);
+    s.next = info.next;
+    s.remaining = info.remaining;
+    Ok(s)
 }
 
 pub async fn events(f: &Front, _c: &Caller, p: EventsParams) -> Result<Events, Error> {
-    service(f)?.events(p).await.map_err(wire)
+    let scope = format!("streams/events|{}|{:?}|{:?}", p.stream, p.doc, p.from);
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        STREAMS_DEFAULT_LIMIT,
+        STREAMS_MAX_LIMIT,
+        &scope,
+    )?;
+    let mut e = service(f)?.events(p).await.map_err(wire)?;
+    // the events after a version come in the store's order, which only grows at its end: an event is named by its place
+    let (events, info) = page_offset(std::mem::take(&mut e.events), &page, &scope)?;
+    e.events = events;
+    e.next = info.next;
+    e.remaining = info.remaining;
+    Ok(e)
 }
 
 pub async fn text(
@@ -610,7 +669,30 @@ pub async fn text(
     _c: &Caller,
     p: TextParams,
 ) -> Result<runstav::methods::streams::Text, Error> {
-    service(f)?.text(p).await.map_err(wire)
+    let from = p.from_byte.unwrap_or(0);
+    let max = p
+        .max_bytes
+        .map_or(TEXT_DEFAULT_BYTES as usize, |m| m as usize)
+        .clamp(1, REPLY_BUDGET);
+    let mut t = service(f)?.text(p).await.map_err(wire)?;
+    if let Some(whole) = t.text.take() {
+        // a read starts and ends at a character
+        let mut start = usize::try_from(from).unwrap_or(usize::MAX).min(whole.len());
+        while !whole.is_char_boundary(start) {
+            start += 1;
+        }
+        let mut end = (start + max).min(whole.len());
+        while !whole.is_char_boundary(end) {
+            end -= 1;
+        }
+        // one character is always taken, so a read of a few bytes still moves on
+        if end == start && start < whole.len() {
+            end = start + whole[start..].chars().next().map_or(0, char::len_utf8);
+        }
+        t.next_byte = (end < whole.len()).then_some(end as u64);
+        t.text = Some(whole[start..end].to_owned());
+    }
+    Ok(t)
 }
 
 pub async fn undo(f: &Front, c: &Caller, p: UndoParams) -> Result<Undone, Error> {
@@ -622,7 +704,28 @@ pub async fn resolve(f: &Front, c: &Caller, p: ResolveParams) -> Result<Resolved
 }
 
 pub async fn journal(f: &Front, _c: &Caller, p: JournalParams) -> Result<Journal, Error> {
-    service(f)?.journal(p).await.map_err(wire)
+    let scope = format!("streams/journal|{}|{:?}", p.root, p.paths);
+    let page = Page::resolve(
+        p.limit,
+        p.cursor.as_ref(),
+        STREAMS_DEFAULT_LIMIT,
+        STREAMS_MAX_LIMIT,
+        &scope,
+    )?;
+    if p.paths.len() > JOURNAL_PATHS_MAX {
+        return Err(Error::new(
+            ErrorCode::InvalidParams,
+            format!("at most {JOURNAL_PATHS_MAX} paths"),
+        )
+        .with_path("paths"));
+    }
+    let mut j = service(f)?.journal(p).await.map_err(wire)?;
+    // the documents with a journal are in the store's order: one is named by its place
+    let (taken, info) = page_offset(std::mem::take(&mut j.taken), &page, &scope)?;
+    j.taken = taken;
+    j.next = info.next;
+    j.remaining = info.remaining;
+    Ok(j)
 }
 
 pub async fn setting_set(f: &Front, c: &Caller, p: SettingSetParams) -> Result<SettingSet, Error> {
@@ -635,11 +738,10 @@ pub async fn settings(f: &Front, _c: &Caller, p: StreamRef) -> Result<Settings, 
 
 pub async fn edit(f: &Front, c: &Caller, p: EditParams) -> Result<Edited, Error> {
     let Some(sid) = c.sid.clone() else {
-        return Err(Error {
-            code: ErrorCode::NotAllowed,
-            message: "an edit tool is an agent session's: the user edits through the editor".into(),
-            path: None,
-        });
+        return Err(Error::new(
+            ErrorCode::NotAllowed,
+            "an edit tool is an agent session's: the user edits through the editor",
+        ));
     };
     service(f)?.edit_as(&Agent { sid }, p).await.map_err(wire)
 }

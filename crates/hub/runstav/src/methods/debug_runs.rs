@@ -7,6 +7,7 @@
 
 use super::{invalid, method};
 use crate::registry::Method;
+use crate::types::Cursor;
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -54,6 +55,7 @@ pub const PROBE_OPS: &[&str] = &["add", "result", "remove", "edit"];
 
 /// A project's probes (`{id, path, line, expr, enabled}`), the path OP changed and the probe it ADDED.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugProbes {
     pub root: String,
     pub probes: Vec<Value>,
@@ -67,12 +69,32 @@ pub struct DebugProbes {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct DebugRunsList {
     pub root: String,
+    /// How many runs at most: 1 to [`RUNS_MAX_LIMIT`]; [`RUNS_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `root` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
-/// The runs: each `{id, n, name, started, ended?, outcome?, stops, hits, thinned, dropped, pinned, task?, …}`.
+/// How many runs `debug/runs/list` answers in a page when `limit` is not given.
+pub const RUNS_DEFAULT_LIMIT: u32 = 50;
+
+/// The most runs that `limit` of `debug/runs/list` may ask for.
+pub const RUNS_MAX_LIMIT: u32 = 200;
+
+/// A page of the runs: each `{id, n, name, started, ended?, outcome?, stops, hits, thinned, dropped, pinned, task?, …}`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugRuns {
+    #[schemars(length(max = 200))]
     pub runs: Vec<Value>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many runs follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 /// `debug/run/get`: run RUN for the strip: COUNT of its stops from FROM (0-based), and the probes' lanes over them.
@@ -96,6 +118,7 @@ fn page() -> u32 {
 /// many it has, the lanes (`{probe, expr, path, line, hits: [{seq, t, thread, value}], shown_from}`), whether more
 /// stops follow, and the strip's rows (docs/develop/hub.md, "Rows": a head, the lane of stops, one lane per probe).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DebugRunView {
     pub run: Value,
     pub stops: Vec<Value>,
@@ -265,44 +288,51 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "debug/probe/op", DebugProbeOp(DebugProbeOp) -> DebugProbes,
+            size: Small,
             classes: [User], writes: false,
             doc: "a project's probes (logpoints whose values are recorded, never printed): add one, add one for what a line assigns on the next line that runs, edit or remove one; it reaches the project's sessions at once",
             check: check_probe_op,
         ),
         method!(
             "debug/run/export", DebugRunExport(DebugRunExport) -> DebugRunExported,
+            size: Small,
             classes: [User], writes: false,
             doc: "send a recorded run: it and the files that ran, sealed into one file under a one-time key; the answer's share code opens it and is shown once, never stored (the hub sends nothing)",
             check: check_export,
         ),
         method!(
             "debug/run/get", DebugRunGet(DebugRunGet) -> DebugRunView,
+            size: Small,
             classes: [User], writes: false,
             doc: "a recorded run for the stop timeline: a page of its stops and each probe's values over them",
             check: check_get,
         ),
         method!(
             "debug/run/import", DebugRunImport(DebugRunImport) -> DebugRunImported,
+            size: Small,
             classes: [User], writes: false,
             doc: "add a run someone sent (its file and share code) to a project's runs: read-only, its stops readable, its program never run here",
             check: check_import,
         ),
         method!(
             "debug/run/pin", DebugRunPin(DebugRunPin) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "keep a recorded run past the 14 days, or let it go with the others",
             check: check_pin,
         ),
         method!(
             "debug/run/stop", DebugRunStop(DebugRunStop) -> DebugPastStop,
+            size: Small,
             classes: [User], writes: false,
             doc: "a past stop of a recorded run: its variables and stack as captured then, and a file as it ran (from the launch snapshot), marked when it was unsaved at the launch",
             check: check_stop,
         ),
         method!(
             "debug/runs/list", DebugRunsList(DebugRunsList) -> DebugRuns,
+            size: Paged { default: RUNS_DEFAULT_LIMIT, max: RUNS_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "a project's recorded runs, newest first",
+            doc: "a project's recorded runs, newest first, a page at a time (limit, cursor; next and remaining in the answer)",
             check: check_list,
         ),
     ]

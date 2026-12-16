@@ -56,18 +56,21 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "review-screen/subscribe", ReviewScreenSubscribe(Subscribe) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "a hub-fed view shows one change under review (an agent session's code, or a document against its last reviewed text): what changed, the effect on tasks, the reason of each change, then the actions, as rows",
             check: check_subscribe,
         ),
         method!(
             "review-screen/set", ReviewScreenSet(Set) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "a change to a review screen: refresh reads the change and its effects again",
             check: |p: &Set| check_ids(&p.view, None),
         ),
         method!(
             "review-screen/close", ReviewScreenClose(ViewId) -> bool,
+            size: Small,
             classes: [User], writes: false,
             doc: "a review screen is shown no more",
             check: |p: &ViewId| check_ids(&p.view, None),

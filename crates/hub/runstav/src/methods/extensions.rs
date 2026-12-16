@@ -7,6 +7,7 @@
 
 use super::{Empty, invalid, method};
 use crate::registry::Method;
+use crate::types::Cursor;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -79,6 +80,7 @@ pub enum Signed {
 /// Why a package is wanted or installed.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
+#[schemars(transform = crate::cap::lists_256)]
 pub enum Why {
     /// A module names it.
     Module(String),
@@ -96,6 +98,7 @@ pub enum Why {
 /// One line of the list.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Row {
     /// `pkg:NAME`, `module:NAME`, `plugin:NAME`.
     pub id: String,
@@ -185,19 +188,26 @@ pub struct SearchParams {
     pub filters: Filters,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort: Option<Sort>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset: Option<u32>,
     /// 1 to 500; default 200.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// The `next` of the page before; the same `query`, `filters` and `sort` must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchResult {
     pub rows: Vec<Row>,
-    /// Every row that matched, before `offset` and `limit`.
+    /// Every row that matched, before `limit`.
     pub total: u32,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many rows follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -216,6 +226,7 @@ pub struct Requirement {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct DetailsResult {
     pub row: Row,
     pub requires: Vec<Requirement>,
@@ -388,8 +399,9 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "extensions/search", ExtensionsSearch(SearchParams) -> SearchResult,
+            size: Paged { default: LIMIT_DEFAULT, max: LIMIT_MAX },
             classes: [User, Agent], writes: false,
-            doc: "rows of the extensions catalog (packages, modules) matching words, filters and an order; reads the refresh job's catalog, the lock and the modules, never the network",
+            doc: "rows of the extensions catalog (packages, modules) matching words, filters and an order, a page at a time (limit, cursor; next and remaining in the answer); reads the refresh job's catalog, the lock and the modules, never the network",
             check: |p| {
                 if p.query.chars().count() > QUERY_MAX {
                     return Err(invalid("query", "the query is too long"));
@@ -402,16 +414,19 @@ pub(crate) fn methods() -> Vec<Method> {
         ),
         method!(
             "extensions/details", ExtensionsDetails(DetailsParams) -> DetailsResult,
+            size: Small,
             classes: [User, Agent], writes: false,
             doc: "one row with its requirements, who needs it, where it comes from and its cached readme",
         ),
         method!(
             "extensions/modules", ExtensionsModules(ModulesParams) -> Empty,
+            size: Small,
             classes: [User], writes: false,
             doc: "the editor's module table (name, doc, packages, flags, state), held in memory so the list can show modules; replaces the last table",
         ),
         method!(
             "extensions/recommended", ExtensionsRecommended(RecommendedParams) -> Empty,
+            size: Small,
             classes: [User], writes: false,
             doc: "the editor's Recommended set (ids) at a version, held in memory for this connection and replaced by each call; a search names it by its version (`filters.recommended`) instead of sending the ids",
             check: |p| {

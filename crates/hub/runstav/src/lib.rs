@@ -14,18 +14,22 @@
 //! - [`recording`]: live recordings' format, normalizers, match key, secret scrub and lint.
 
 pub mod call;
+pub mod cap;
 pub mod control;
 pub mod decode;
 pub mod events;
 pub mod jsonrpc;
 pub mod line;
 pub mod methods;
+pub mod page;
 pub mod paths;
 pub mod proof;
 pub mod recording;
 pub mod registry;
 pub mod secret_text;
 pub mod secrets;
+#[cfg(test)]
+mod size_check;
 pub mod text;
 pub mod types;
 pub mod url;

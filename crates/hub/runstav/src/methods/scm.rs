@@ -5,7 +5,7 @@
 
 use super::method;
 use crate::registry::Method;
-use crate::types::AbsPath;
+use crate::types::{AbsPath, Cursor};
 use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -161,9 +161,37 @@ pub struct Branch {
 /// `git/branches`' answer: local branches, then remote ones, each newest first.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct Branches {
+    /// A page of the branches, in that order.
+    #[schemars(length(max = 1000))]
     pub branches: Vec<Branch>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many branches follow this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
 }
+
+/// `git/branches`: the repository at ROOT, a page of its branches.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BranchesParams {
+    pub root: AbsPath,
+    /// How many branches at most: 1 to [`BRANCHES_MAX_LIMIT`]; [`BRANCHES_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before; the same `root` must come with it. A branch is named by its place in the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
+}
+
+/// How many branches `git/branches` answers in a page when `limit` is not given.
+pub const BRANCHES_DEFAULT_LIMIT: u32 = 200;
+
+/// The most branches that `limit` of `git/branches` may ask for.
+pub const BRANCHES_MAX_LIMIT: u32 = 1000;
 
 /// `git/checkout`: switch ROOT to BRANCH (CREATE: a new branch from HEAD; a remote branch `origin/x`: a local `x`
 /// tracking it).
@@ -255,62 +283,73 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
             "git/stage", GitStage(Paths) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "stage paths of a repository (git add), on a thread, with a deadline",
             check: check_paths,
         ),
         method!(
             "git/unstage", GitUnstage(Paths) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "unstage paths of a repository (git restore --staged), on a thread, with a deadline",
             check: check_paths,
         ),
         method!(
             "git/discard", GitDiscard(Paths) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "discard the unstaged changes of tracked paths (git restore --worktree, from the index); untracked files are the editor's to move to the trash",
             check: check_paths,
         ),
         method!(
             "git/commit", GitCommit(Commit) -> Committed,
+            size: Small,
             classes: [User], writes: true,
             doc: "commit what is staged (all: every change first; amend: rewrite the last commit) with the message on stdin; the repository's hooks run as in a terminal, and their output is the error",
             check: check_commit,
         ),
         method!(
             "git/undo-commit", GitUndoCommit(Root) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "undo the last commit, keeping its changes staged (git reset --soft HEAD~1)",
         ),
         method!(
             "git/remote", GitRemote(Remote) -> RemoteId,
+            size: Small,
             classes: [User], writes: true,
             doc: "push, pull, fetch, sync (pull then push) or publish a repository on a thread: answers its id at once; the event scm-remote says it ended; git/remote-stop stops it; a password prompt is refused (the user's credential helper and ssh agent are used)",
         ),
         method!(
             "git/remote-stop", GitRemoteStop(RemoteId) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "stop a running git/remote command",
         ),
         method!(
-            "git/branches", GitBranches(Root) -> Branches,
+            "git/branches", GitBranches(BranchesParams) -> Branches,
+            size: Paged { default: BRANCHES_DEFAULT_LIMIT, max: BRANCHES_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "a repository's branches for the picker: local, then remote, each newest first",
+            doc: "a repository's branches for the picker: local, then remote, each newest first, a page at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "git/checkout", GitCheckout(Checkout) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "switch a repository to a branch (create: a new one from HEAD; a remote one: a local branch tracking it)",
             check: |p: &Checkout| check_branch(&p.branch),
         ),
         method!(
             "git/delete-branch", GitDeleteBranch(DeleteBranch) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "delete a local branch of a repository (force: also when it is not merged)",
             check: |p: &DeleteBranch| check_branch(&p.branch),
         ),
         method!(
             "git/stash", GitStash(Stash) -> bool,
+            size: Small,
             classes: [User], writes: true,
             doc: "stash a repository's changes (untracked files too), or pop the last stash",
         ),
