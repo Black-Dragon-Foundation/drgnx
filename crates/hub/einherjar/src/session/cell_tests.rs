@@ -161,11 +161,17 @@ fn a_cell_whose_row_holds_the_wheel_answers_held_before_its_process_is_up() {
 fn waiting_for_the_process_of_a_session_that_ends_first_is_an_error() {
     saman::block_on_current(async {
         let cell = SessionCell::new("s1", Row::new(), Arc::new(HubCell::default()));
-        let (waited, _) = tokio::join!(cell.serving(), async {
-            tokio::task::yield_now().await;
-            cell.apply(Event::Kill);
-        });
-        let e = waited
+        let waiting = cell.serving();
+        tokio::pin!(waiting);
+        // a launch under way: the wait is still open, it does not answer at once
+        let open = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(waiting.as_mut(), cx).is_pending())
+        })
+        .await;
+        assert!(open, "a launch is under way: the wait stays open");
+        cell.apply(Event::Kill);
+        let e = waiting
+            .await
             .err()
             .expect("an ended session has no process to wait for");
         assert!(e.message.contains("s1"), "{e:?}");
