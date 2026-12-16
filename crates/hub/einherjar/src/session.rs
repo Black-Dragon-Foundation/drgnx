@@ -2133,7 +2133,9 @@ pub async fn wheel_take(f: &dyn Host, c: &Caller, p: ById) -> Result<bool, Error
         return Err(refuse("only the user takes an agent's wheel"));
     }
     f.agent_hub()
-        .find_process(p.id.as_str())?
+        .find_cell(p.id.as_str())?
+        .serving()
+        .await?
         .wheel_take()
         .await?;
     Ok(true)
@@ -2144,8 +2146,11 @@ pub async fn wheel_give(f: &dyn Host, c: &Caller, p: ById) -> Result<bool, Error
     if c.class != Class::User {
         return Err(refuse("only the user gives an agent's wheel back"));
     }
+    // a restarted session is held before its process is up: the give waits for the resume under way
     f.agent_hub()
-        .find_process(p.id.as_str())?
+        .find_cell(p.id.as_str())?
+        .serving()
+        .await?
         .wheel_give()
         .await?;
     Ok(true)

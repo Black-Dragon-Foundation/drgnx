@@ -154,3 +154,20 @@ fn a_cell_whose_row_holds_the_wheel_answers_held_before_its_process_is_up() {
         assert_eq!(s.queue, ["kept while held"], "{s:?}");
     });
 }
+
+/// A session whose process is not up yet (a restart's resume under way) is waited for by whoever needs the process:
+/// the wait ends with an error when the session ends first, never with a missing answer.
+#[test]
+fn waiting_for_the_process_of_a_session_that_ends_first_is_an_error() {
+    saman::block_on_current(async {
+        let cell = SessionCell::new("s1", Row::new(), Arc::new(HubCell::default()));
+        let (waited, _) = tokio::join!(cell.serving(), async {
+            tokio::task::yield_now().await;
+            cell.apply(Event::Kill);
+        });
+        let e = waited
+            .err()
+            .expect("an ended session has no process to wait for");
+        assert!(e.message.contains("s1"), "{e:?}");
+    });
+}
