@@ -114,6 +114,9 @@ impl Run {
                 .is_some_and(|j| j.phase.ended().is_some())
         })
         .await;
+        // the end is in the store, and what the owner told with it may still be in its output: one settle takes it (a look
+        // at the store is a look, not a drain of the output), so both paths show the job layer's end
+        self.outcomes.extend(self.q.settle_owner(false).outcomes);
     }
 
     /// The job's end without the site it ran on: its verdict, and that it ran to it.

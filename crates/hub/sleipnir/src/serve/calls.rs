@@ -23,6 +23,11 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 use stund::Instant;
 
+/// The time a call is sent at (the loop's own clock, [`stund::Instant`]).
+fn sent_now() -> stund::Pace {
+    stund::Pace::sent_at(Instant::now())
+}
+
 /// The probes of the machine and of this runner's folder: the contract, the hello's attempt scan, the inventory and the
 /// disk report. Start values (the proof run measures them).
 pub(super) static PROBE: Class = Class::new("serve-probe", 1, 4);
@@ -192,7 +197,7 @@ impl<W: Write + 'static> Serve<W> {
             Flight {
                 label,
                 key,
-                since: stund::Pace::sent_at(Instant::now()),
+                since: sent_now(),
                 then,
             },
         );
@@ -246,7 +251,7 @@ impl<W: Write + 'static> Serve<W> {
             Flight {
                 label,
                 key: None,
-                since: stund::Pace::sent_at(Instant::now()),
+                since: sent_now(),
                 then: Box::new(|_, _, _| Next::Go),
             },
         );
