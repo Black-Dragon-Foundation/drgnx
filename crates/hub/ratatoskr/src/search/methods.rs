@@ -1351,7 +1351,7 @@ impl Hub {
         let mut labels: HashMap<Fingerprint, String> = HashMap::new();
         let mut ids: HashMap<Fingerprint, Identity> = HashMap::new();
         // each part asked that did not answer, with its reason: they reach the answer whether another part answered or not
-        let mut notices: Vec<hrafn::Notice> = Vec::new();
+        let mut notices: Vec<hrafn::VectorsWhy> = Vec::new();
         // the local engine is asked as a server is: first, when it covers enough or is the only way to vectors
         // this query's own access: its reason and its pool (the reranker's too) come from the one snapshot it was made from
         let engine_access = self.engine_access(front, Purpose::Question).await;
