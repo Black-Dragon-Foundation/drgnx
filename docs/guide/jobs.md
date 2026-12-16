@@ -68,7 +68,8 @@ snapshot, whatever you edit meanwhile.
   jobs queued when you upgrade to this store are not carried over: start them again.
 - Waits are announced: `--wait` says why a stage waits when the wait starts, when its reason changes to another kind, and
   every five minutes while it lasts; a job that waits ten minutes is also said so, once. The hub keeps each job's waits
-  (14 days) and `jobs why J` lists them: `waited 12 min for: …`.
+  (14 days) and `jobs why J` lists them: `waited 12 min for: …`. Waits of one kind that follow each other (a job offered and sent back
+  again and again) are one line: `waited 3 s for: … (37 times)`.
 - No stage words: the project file's `default-pipeline` runs. A file without one asks you to name the stages.
 - A stage ended because what it needs (an artifact, another stage) failed shows `setup rc=1` first in `summary.txt`, and
   the stages after it `rc=no-result`.

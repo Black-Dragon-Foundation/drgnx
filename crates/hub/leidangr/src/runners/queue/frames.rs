@@ -770,19 +770,24 @@ impl Queue {
                 // its threads, slot family, island or an output folder are in use, or its admission had no place for the
                 // offer: nothing is offered to it for this job until an attempt finishes there, a newer room, a core more
                 // free, or (a full admission) another answer: no room frame follows these refusals, and an offer again at
-                // once is a loop at the speed of the link (the concurrency audit, C3)
+                // once is a loop at the speed of the link (the concurrency audit, C3). So is every other reason a runner
+                // names (a drain, a disk that is read-only or has no space to allocate, a head's protection, and the
+                // refusals for room, which a room frame ends but only after this pass: the proof run ipf12 offered one job
+                // many times a second, each offer refused, "waited 0 s"): the only refusals with a hold of their own are
+                // the gap, a full probe slot, a pressure, and the ones that never end by themselves or end with the
+                // machine's own state
                 if let Some(held) = &reason
-                    && matches!(
+                    && !matches!(
                         held,
-                        WaitReason::Threads
-                            | WaitReason::IslandBusy
-                            | WaitReason::State { .. }
-                            | WaitReason::OutputBusy { .. }
-                            | WaitReason::Busy
+                        WaitReason::Gap { .. }
+                            | WaitReason::Probe { .. }
+                            | WaitReason::Pressure { .. }
                     )
+                    && !state_refusal(held)
                     && current
                     && !is_canary(&job)
                     && let Some(rr) = st.runners.get_mut(runner)
+                    && !matches!(class_of(held, runner, Some(&rr.state)), Class::Never)
                 {
                     rr.busy_cpu = rr.ready.as_ref().map_or(0.0, |rd| rd.budget.cpu);
                     rr.busy_held.insert(job.clone(), held.clone());

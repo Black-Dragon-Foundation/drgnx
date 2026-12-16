@@ -77,17 +77,51 @@ impl Said {
 }
 
 /// `jobs why`'s history lines: each wait with its length ("waited 12 min for ...", "waits since ...").
+///
+/// Ended waits of one kind ([`kind`]), one after the other, are one line: their whole length and `(N times)` (a job that
+/// is offered and sent back again and again says so once, not once for each offer). A wait that goes on is a line of its
+/// own.
 pub fn history_lines(rows: &[WaitRow], now: u64) -> Vec<String> {
-    rows.iter()
-        .map(|r| match r.ended {
-            Some(e) => format!("waited {} for: {}", span(e.saturating_sub(r.at)), r.reason),
-            None => format!(
-                "waiting for {}: {}",
-                span(now.saturating_sub(r.at)),
-                r.reason
-            ),
-        })
-        .collect()
+    // each line: the first wait's words, the length of all of them, how many
+    let mut ended: Vec<(&str, u64, u32)> = vec![];
+    let mut out = vec![];
+    let flush = |ended: &mut Vec<(&str, u64, u32)>, out: &mut Vec<String>| {
+        for (reason, len, n) in ended.drain(..) {
+            let times = if n > 1 {
+                format!(" ({n} times)")
+            } else {
+                String::new()
+            };
+            out.push(format!("waited {} for: {reason}{times}", span(len)));
+        }
+    };
+    for r in rows {
+        match r.ended {
+            Some(e) => {
+                let len = e.saturating_sub(r.at);
+                let same = ended
+                    .last()
+                    .is_some_and(|(first, _, _)| kind(first) == kind(&r.reason));
+                if same && let Some((_, total, n)) = ended.last_mut() {
+                    *total += len;
+                    *n += 1;
+                } else {
+                    flush(&mut ended, &mut out);
+                    ended.push((&r.reason, len, 1));
+                }
+            }
+            None => {
+                flush(&mut ended, &mut out);
+                out.push(format!(
+                    "waiting for {}: {}",
+                    span(now.saturating_sub(r.at)),
+                    r.reason
+                ));
+            }
+        }
+    }
+    flush(&mut ended, &mut out);
+    out
 }
 
 fn span(s: u64) -> String {
