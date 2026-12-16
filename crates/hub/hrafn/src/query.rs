@@ -220,7 +220,22 @@ impl VectorsWhy {
 
     /// The reason in words.
     pub fn detail(&self) -> String {
-        String::new()
+        match self {
+            VectorsWhy::NotAsked => "this mode asks for no vectors".to_owned(),
+            VectorsWhy::NoModel(NoModelWhy::EngineWaits(why)) => format!("the engine waits: {why}"),
+            VectorsWhy::NoModel(NoModelWhy::Builtin(why)) => why.clone(),
+            VectorsWhy::EmbedDown { part, error } => match part {
+                Part::Named(label) => format!("{label}: {error}"),
+                Part::Gateway => format!("the gateway's embedders: {error}"),
+                Part::Builtin => format!("the built-in model did not answer: {error}"),
+                Part::NewerChunks => format!("newer chunks have no vectors: {error}"),
+            },
+            VectorsWhy::Rerank(RerankWhy::NotInstalled) => "search.rerank is on, but the reranker is not installed or has no GPU engine (ratatoskr search download)".to_owned(),
+            VectorsWhy::Rerank(RerankWhy::Failed(error)) => error.clone(),
+            VectorsWhy::CpuFallback { reason } => {
+                format!("the built-in model lost its GPU and runs on the CPU: {reason}")
+            }
+        }
     }
 }
 
