@@ -1056,6 +1056,15 @@ pub fn pooled(derived: &forseti::Derived, trust: JobTrust) -> bool {
     not_pooled(derived, trust).is_none()
 }
 
+/// Whether the job's source must be a private clone of its slot: a pooled output whose tool trusts mtimes
+/// ([`OutputDecl::mtime`]) makes each borrow set the mtimes of the source against that folder ([`sync_mtimes`]). The slot
+/// is shared by every job of one tree, and two folders disagree about a file (equal to the one's manifest, differing from
+/// the other's), so one source cannot have both times: the job whose sync ran first was given the other's, and its tool took
+/// another tree's output for current (F15, 2026-12-17). Each such job has its own source, so its times are its own.
+pub fn needs_own_source(derived: &forseti::Derived, trust: JobTrust) -> bool {
+    pooled(derived, trust) && derived.outputs.iter().any(|d| d.mtime)
+}
+
 /// Why an attempt's outputs are not pooled (none: they are).
 pub fn not_pooled(derived: &forseti::Derived, trust: JobTrust) -> Option<NotPooled> {
     if derived.outputs.is_empty() {
@@ -2228,6 +2237,24 @@ mod tests {
             );
         })
         .unwrap();
+    }
+
+    // [D] pure (F15): a job whose pooled output trusts mtimes reads its own clone of the source, never the shared slot: two
+    // folders disagree about a file's time, and one source cannot have both
+    #[test]
+    fn a_pooled_mtime_output_needs_its_own_source() {
+        let with = |mtime: bool, unpooled: bool| forseti::Derived {
+            outputs: vec![decl("target", mtime, TrimDecl::default())],
+            unpooled,
+            ..Default::default()
+        };
+        assert!(needs_own_source(&with(true, false), JobTrust::Private));
+        assert!(!needs_own_source(&with(false, false), JobTrust::Private));
+        assert!(!needs_own_source(&with(true, true), JobTrust::Private));
+        assert!(!needs_own_source(
+            &forseti::Derived::default(),
+            JobTrust::Private
+        ));
     }
 
     #[test]

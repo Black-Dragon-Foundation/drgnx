@@ -162,7 +162,7 @@ impl<W: Write + 'static> Serve<W> {
                         }
                         load = Some((*available_mib, *floor_mib, *ours_mib, *others_mib));
                     }
-                    self.pause(&id.0, load);
+                    self.pause(&id.0, load, None);
                     return;
                 }
                 Action::Pause(_) | Action::StopAdmitting => return,

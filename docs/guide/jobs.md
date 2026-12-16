@@ -323,7 +323,14 @@ record (`jobs why J`) and one WARN line of the hub say `user`, or `agent NAME (s
 - `jobs start J --force` offers the waiting job J to a machine past the soft holds: a pressure over its limit, the
   battery, a probe slot that waits and the memory reserved for the head of the queue. The hard limits still hold: a
   machine that has no podman, the wrong architecture, no disk or no trust still refuses, and the job still runs in its
-  container with its memory limit, under the memory guard.
+  container with its memory limit, under the memory guard. The runner's own room check is not a soft hold: a runner that has less memory free than the job
+  needs (for example "needs 512 MiB; -5551 MiB free") refuses it again, and `--force` says so in its reply.
+- `jobs pause J` holds a queued job (placement skips it; `jobs why J` names who paused it) or freezes a running job's attempt
+  (the cgroup freezer; its time box keeps running). `jobs resume J` queues it again or lets the attempt go on. An ended job,
+  or one that starts or is offered, is refused with its state. A runner that predates the `freeze` frame ignores a pause of a
+  running job there; the job stays running.
+- `jobs priority J|tag=T urgent|gate|author|background` sets the scheduler priority of a live job, or of every live job of
+  the check tagged T. A running job keeps running; only the queue's order changes.
 - `jobs project send ID heavy|all|none` sets what a project may send to a runner. It is written to the project-local
   settings of the project (the key `runners.send`), so it stays across a restart: every job start reads that file
   itself, also when no session has served the project since the hub started. `jobs project list` shows it.

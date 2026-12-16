@@ -670,6 +670,17 @@ pub enum Frame {
         ours_mib: u64,
         others_mib: u64,
         box_left_s: u64,
+        /// Who paused it (`jobs pause`), when the freeze is the user's and not the ladder's (the numbers above are then 0): the
+        /// answer to a `freeze` frame. An older runner never sends it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
+    /// hub → runner: freeze the attempt for BY (`jobs pause`): the cgroup freezer, as the ladder's freeze is; the runner
+    /// answers with `froze` and BY, and thaws it only for the hub's `thaw`. An attempt the runner does not hold running
+    /// changes nothing. A runner that does not know this frame ignores it: the hub's job stays `running`.
+    Freeze {
+        r: JobRef,
+        by: String,
     },
     /// hub → runner: let the frozen attempt go on. Only the hub's job store decides it ([`Frame::Froze`] is a fact, the
     /// thaw is a transition): the runner never thaws a job it froze for the load by itself.
@@ -969,6 +980,7 @@ impl Frame {
             | Frame::Finished { r, .. }
             | Frame::Cancel { r }
             | Frame::Froze { r, .. }
+            | Frame::Freeze { r, .. }
             | Frame::Thaw { r }
             | Frame::Fetch { r, .. }
             | Frame::Attach { r, .. }

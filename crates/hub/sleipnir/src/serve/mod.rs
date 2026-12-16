@@ -1084,6 +1084,13 @@ impl<W: Write + 'static> Serve<W> {
                 }
                 Next::Go
             }
+            // `jobs pause` of a running job: the hub's freeze, held until the hub's `thaw`
+            Frame::Freeze { r, by } => {
+                if self.live.values().any(|l| l.meta.r == r) {
+                    self.pause(&r.job, None, Some(by));
+                }
+                Next::Go
+            }
             Frame::Head { at, mem_mib, cpu } => {
                 self.head = (at > 0).then_some(admit::HeadHere {
                     need: forseti::Need { mem_mib, cpu },
@@ -1463,8 +1470,9 @@ impl<W: Write + 'static> Serve<W> {
     ///
     /// LOAD: the numbers of a freeze for other programs' load (available memory, the floor, ours, the others'). Such a job
     /// is told to the hub as a fact (`froze`, with what is left of its time box) once the freeze took, and is let go only
-    /// by the hub's `thaw`.
-    fn pause(&mut self, id: &str, load: Option<(u64, u64, u64, u64)>) {
+    /// by the hub's `thaw`. BY: the user's `jobs pause` (the hub's `freeze` frame): held the same way, and `froze` names BY
+    /// with no numbers.
+    fn pause(&mut self, id: &str, load: Option<(u64, u64, u64, u64)>, by: Option<String>) {
         let Some(l) = self.live.values().find(|l| l.meta.r.job == id) else {
             return;
         };
@@ -1481,7 +1489,7 @@ impl<W: Write + 'static> Serve<W> {
                 .max(1),
         );
         self.paused.push(id.to_string());
-        if load.is_some() {
+        if load.is_some() || by.is_some() {
             self.load_frozen.push(id.to_string());
         }
         let id = id.to_string();
@@ -1498,6 +1506,17 @@ impl<W: Write + 'static> Serve<W> {
                     Ok(()) => {
                         annall::eline!("sleipnir serve: the ladder pauses {id}");
                         s.mark(&id, "paused", "memory pressure");
+                        if let Some(by) = by {
+                            return s.send(&Frame::Froze {
+                                r,
+                                available_mib: 0,
+                                floor_mib: 0,
+                                ours_mib: 0,
+                                others_mib: 0,
+                                box_left_s,
+                                by: Some(by),
+                            });
+                        }
                         if let Some((available_mib, floor_mib, ours_mib, others_mib)) = load {
                             return s.send(&Frame::Froze {
                                 r,
@@ -1506,6 +1525,7 @@ impl<W: Write + 'static> Serve<W> {
                                 ours_mib,
                                 others_mib,
                                 box_left_s,
+                                by: None,
                             });
                         }
                     }

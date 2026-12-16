@@ -116,6 +116,9 @@ pub enum Held {
     /// Placement chose MACHINE for it; the artifacts it uses named in WAITS are made present there first (artifact
     /// placement spec §5.3): a copy or a build of each runs.
     Inputs { machine: String, waits: Vec<String> },
+    /// BY paused it at AT (`jobs pause`): placement skips it until `jobs resume`, whatever the machines have. It has no
+    /// deadline of its own: it waits for the user.
+    Paused { by: String, at: u64 },
 }
 
 /// Why a job that may be placed is not placed yet.
@@ -290,12 +293,15 @@ pub enum FrozenWhy {
         ours_mib: u64,
         others_mib: u64,
     },
+    /// BY paused the running attempt (`jobs pause`): only `jobs resume` lets it go on, never the calm of the memory.
+    User { by: String },
 }
 
 impl FrozenWhy {
     /// The reason as `jobs why` shows it.
     pub fn text(&self) -> String {
         match self {
+            FrozenWhy::User { by } => format!("paused by {by}"),
             FrozenWhy::ExternalLoad {
                 available_mib,
                 floor_mib,

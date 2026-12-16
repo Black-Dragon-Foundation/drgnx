@@ -1033,13 +1033,17 @@ impl Queue {
                 ours_mib,
                 others_mib,
                 box_left_s,
+                by,
             } => {
                 if st.attempts.frame_ok(runner, &r) == Some(false) {
-                    let why = crate::runners::job::phase::FrozenWhy::ExternalLoad {
-                        available_mib,
-                        floor_mib,
-                        ours_mib,
-                        others_mib,
+                    let why = match by {
+                        Some(by) => crate::runners::job::phase::FrozenWhy::User { by },
+                        None => crate::runners::job::phase::FrozenWhy::ExternalLoad {
+                            available_mib,
+                            floor_mib,
+                            ours_mib,
+                            others_mib,
+                        },
                     };
                     let fx = st.apply(
                         &r.job,

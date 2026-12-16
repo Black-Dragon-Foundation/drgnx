@@ -113,6 +113,44 @@ pub struct JobForced {
     pub by: String,
 }
 
+/// `jobs/pause`'s and `jobs/resume`'s params: the job JOB.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PauseParams {
+    pub job: Bounded<String, 128>,
+}
+
+/// `jobs/pause`'s and `jobs/resume`'s answer: the job, who did it, and the job's phase now, in words.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobPaused {
+    pub job: String,
+    pub by: String,
+    pub now: String,
+}
+
+/// `jobs/priority`'s params: the live jobs of JOB, or of the check tagged TAG (one of the two), go to PRIORITY
+/// (`urgent`, `gate`, `author` or `background`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PriorityParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<Bounded<String, 128>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<Bounded<String, 128>>,
+    pub priority: Bounded<String, 16>,
+}
+
+/// `jobs/priority`'s answer: the ids of the jobs whose priority changed, and the priority.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct Reprioritized {
+    pub jobs: Vec<String>,
+    pub priority: String,
+    pub by: String,
+}
+
 /// `jobs/project-send`'s params: the send mode MODE (`all`, `heavy` or `none`) of PROJECT.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -168,6 +206,24 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User, Agent], writes: true,
             doc: "a waiting job started past the soft holds (pressure, battery, a probe that waits, a memory reservation held for the head); the hard limits (podman, arch, disk, trust) still refuse and the job still runs under its memory limit. The user's connection always may; an agent's session needs the matrix row job.force. The record and one WARN line name who did it",
+        ),
+        method!(
+            "jobs/pause", JobsPause(PauseParams) -> JobPaused,
+            size: Small,
+            classes: [User, Agent], writes: true,
+            doc: "a queued job held until `jobs/resume` (placement skips it, `jobs why` says who paused it), or a running job's attempt frozen (the cgroup freezer; its time box keeps running). An ended job, or one that starts or is offered, is refused with its state. The user's connection always may; an agent's session needs the matrix row job.force. The record and one WARN line name who did it",
+        ),
+        method!(
+            "jobs/resume", JobsResume(PauseParams) -> JobPaused,
+            size: Small,
+            classes: [User, Agent], writes: true,
+            doc: "a paused job queued again, or its frozen attempt let go on; a job that is not paused is refused. The user's connection always may; an agent's session needs the matrix row job.force",
+        ),
+        method!(
+            "jobs/priority", JobsPriority(PriorityParams) -> Reprioritized,
+            size: Small,
+            classes: [User, Agent], writes: true,
+            doc: "the scheduler priority of a live job, or of every live job of the check with a tag, set to urgent, gate, author or background (a running job keeps running; only the queue's order changes). The user's connection always may; an agent's session needs the matrix row job.move",
         ),
         method!(
             "jobs/project-send", JobsProjectSend(ProjectSendParams) -> ProjectSend,

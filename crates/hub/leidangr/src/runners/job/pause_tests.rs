@@ -1,0 +1,184 @@
+//! test-pattern: pure (D): [`transition`] on a job built by hand and an event. `jobs pause` and `jobs resume`: a queued job
+//! is held with its pauser, a running attempt is frozen (here at once, on a runner by a `freeze` effect and the runner's
+//! `froze`), and `resume` undoes each; nothing but the store's one writer changes the phase.
+
+use super::phase::{FrozenWhy, Held, Job, Phase, Site, Why};
+use super::testkit::*;
+use super::transition::{Effect, Event, transition};
+
+fn runner() -> Site {
+    Site::Runner("r1".into())
+}
+
+fn user() -> FrozenWhy {
+    FrozenWhy::User { by: "you".into() }
+}
+
+fn running_on(site: Site) -> Job {
+    let mut j = job("x1", &[]);
+    j.attempt = 1;
+    if site == Site::Local {
+        j.room = Some(room(100));
+    }
+    j.phase = Phase::Running { site, attempt: 1 };
+    j
+}
+
+fn paused_job() -> Job {
+    let mut j = job("x1", &[]);
+    j.phase = Phase::Held(Held::Paused {
+        by: "you".into(),
+        at: 300,
+    });
+    j
+}
+
+fn pause() -> Event {
+    Event::Paused { by: "you".into() }
+}
+
+// [D] pure: a queued job paused is held with who and when
+#[test]
+fn a_queued_job_paused_is_held_with_its_pauser() {
+    let mut j = job("x1", &[]);
+    j.phase = Phase::Ready {
+        why: Why::New(None),
+        since: 100,
+        deadline: Some(900),
+    };
+    let r = transition(&j, &pause(), &ctx(300));
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(
+        r.unwrap().0,
+        Phase::Held(Held::Paused {
+            by: "you".into(),
+            at: 300
+        })
+    );
+}
+
+// [D] pure: resume queues a paused job again, with a fresh wait
+#[test]
+fn a_resumed_job_is_queued_again() {
+    let r = transition(&paused_job(), &Event::Resumed, &ctx(400));
+    assert!(r.is_ok(), "{r:?}");
+    assert!(
+        matches!(r.unwrap().0, Phase::Ready { since: 400, .. }),
+        "ready since the resume"
+    );
+}
+
+// [D] pure: a running attempt here is frozen at once for the user, and the unit's freezer follows as an effect
+#[test]
+fn a_running_attempt_here_paused_is_frozen_for_the_user() {
+    let r = transition(&running_on(Site::Local), &pause(), &ctx(300));
+    assert!(r.is_ok(), "{r:?}");
+    let (p, fx) = r.unwrap();
+    assert!(
+        matches!(&p, Phase::Frozen { why, since: 300, .. } if *why == user()),
+        "{p:?}"
+    );
+    assert_eq!(fx, vec![Effect::Freeze { attempt: 1 }]);
+}
+
+// [D] pure: an attempt on a runner stays running until the runner says it froze; the hub asks it to
+#[test]
+fn a_running_attempt_on_a_runner_paused_asks_the_runner_to_freeze() {
+    let r = transition(&running_on(runner()), &pause(), &ctx(300));
+    assert!(r.is_ok(), "{r:?}");
+    let (p, fx) = r.unwrap();
+    assert_eq!(
+        p,
+        Phase::Running {
+            site: runner(),
+            attempt: 1
+        }
+    );
+    assert_eq!(
+        fx,
+        vec![Effect::FreezeAsk {
+            runner: "r1".into(),
+            attempt: 1,
+            by: "you".into()
+        }]
+    );
+}
+
+// [D] pure: resume lets a user-frozen attempt go on; a job frozen for the load is not the user's to resume
+#[test]
+fn resume_thaws_a_user_freeze_and_refuses_a_load_freeze() {
+    let mut j = running_on(runner());
+    j.phase = Phase::Frozen {
+        site: runner(),
+        attempt: 1,
+        since: 200,
+        deadline: 900,
+        why: user(),
+    };
+    let (p, fx) = transition(&j, &Event::Resumed, &ctx(400)).unwrap();
+    assert_eq!(
+        p,
+        Phase::Running {
+            site: runner(),
+            attempt: 1
+        }
+    );
+    assert_eq!(
+        fx,
+        vec![Effect::Thaw {
+            site: runner(),
+            attempt: 1
+        }]
+    );
+    j.phase = Phase::Frozen {
+        site: runner(),
+        attempt: 1,
+        since: 200,
+        deadline: 900,
+        why: FrozenWhy::ExternalLoad {
+            available_mib: 1,
+            floor_mib: 2,
+            ours_mib: 3,
+            others_mib: 4,
+        },
+    };
+    assert!(transition(&j, &Event::Resumed, &ctx(400)).is_err());
+}
+
+// [D] pure: pausing twice changes nothing; resuming a job that is not paused, or pausing one that starts, is refused
+#[test]
+fn pause_twice_is_nothing_and_the_wrong_state_is_refused() {
+    let r = transition(&paused_job(), &pause(), &ctx(500)).unwrap();
+    assert_eq!(r.0, paused_job().phase);
+    let mut j = job("x1", &[]);
+    j.attempt = 1;
+    j.phase = Phase::Offered {
+        runner: "r1".into(),
+        attempt: 1,
+    };
+    assert!(transition(&j, &pause(), &ctx(300)).is_err());
+    assert!(transition(&running_on(runner()), &Event::Resumed, &ctx(300)).is_err());
+}
+
+// [D] pure: stop works from a paused job
+#[test]
+fn a_paused_job_can_be_stopped() {
+    let stop = super::phase::Stop {
+        by: "you".into(),
+        at: 500,
+    };
+    let (p, _) = transition(&paused_job(), &Event::Stop(stop), &ctx(500)).unwrap();
+    assert!(p.ended().is_some());
+}
+
+// [D] pure: a restart keeps a paused job paused, twice over (the store holds `Held::Paused`; nothing re-queues it)
+#[test]
+fn a_restart_keeps_a_paused_job_paused() {
+    let mut j = paused_job();
+    for now in [500, 600] {
+        let (p, fx) = transition(&j, &Event::HubRestarted { alive: false }, &ctx(now)).unwrap();
+        assert_eq!(p, paused_job().phase);
+        assert_eq!(fx, vec![]);
+        j.phase = p;
+    }
+}

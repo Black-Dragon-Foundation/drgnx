@@ -1105,6 +1105,11 @@ attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its r
   and the times are cleared at borrow and written at release (`finish`, on a pass or a red): a folder a crash left, or one
   whose job ended otherwise, is touched whole at the next borrow. A fresh empty folder touches nothing. A seeded copy takes
   the seed's manifest and times with its files, so a copy of a folder at the job's tree builds nothing again.
+  The times belong to one job, never to the slot: the slot is shared by the jobs of one tree, whose folders disagree about a
+  file (equal to the manifest of one, differing from the other's), so one source cannot have both times, and the job whose
+  sync ran first got the other's (F15: a check compiled one tree against another's output). A job whose pooled output has
+  `mtime = true` therefore reads its own clone of the slot (`outputs::needs_own_source`; a reflink where the file system has
+  them), and its sync sets the times there.
 - **Writable at borrow.** A folder that has files is made writable by its owner at borrow (`make_writable`: files and
   folders, no link followed). A tool that copies a read-only input (a vendored crate's file) keeps its mode, and the job's
   container has no right to write over such a file, so the next build in the folder would end `Permission denied`.
@@ -1198,7 +1203,10 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
 - **`carry_out_told(reg, plan, told, …)`** is what `serve` runs (artifact placement spec §7.2): before the first
   removal the hub hears the plan's artifact items and why in one `evicting` frame, and at each removal the pins the
   hub added since the plan (`pins.json`, read again) refuse it, so an artifact a job entered for meanwhile stays. A
-  queued pin the plan itself took at the stop floor still goes.
+  queued pin the plan itself took at the stop floor still goes. Every item that `evicting` announced gets an answer in the
+  `evicted` frame: a pass that skips an item (its step's floor, or the quota, was met before it) answers it as kept
+  (`not needed: the floor was met`). The hub's copy of an announced item stays `evicting` until that answer (or the
+  next hello's inventory), and the jobs held for it wait; an unanswered item was a hold that never ended (F12).
 
 `pull(reg, reference, allow, owner)` pulls only `<repository>@sha256:<digest>` whose digest (or the index digest that
 lists it) is on the project's image allow-list, the hub's own list of digests (`check_pull`, deciding with
@@ -1723,6 +1731,10 @@ or the system's memory `some` is over its bar. Every `ready` carries `ours_mib`,
 in `runners/list`, and moves a frozen job
 to another runner that has room when that runner's `ready` arrives (`queue::frozen::move_frozen`, one
 cancel and a requeue pinned to it).
+
+The user's `jobs pause` of a running job is a `freeze` frame (hub to runner: `r`, `by`): the runner freezes the attempt as the
+ladder does and answers `froze` with `by` set and no load numbers; only the hub's `thaw` (`jobs resume`) lets it go. A runner
+that does not know `freeze` ignores it and the job stays `running` on the hub.
 
 After the ladder, `ready` grows the jobs near their caps and sets the CPU weights (live
 resizing, above).

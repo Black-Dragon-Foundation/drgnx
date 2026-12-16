@@ -41,6 +41,7 @@ fn froze(q: &Queue, r: &JobRef, now: u64) {
         ours_mib: 3000,
         others_mib: 20_000,
         box_left_s: 3000,
+        by: None,
     };
     frame(q, "r1", f, now);
 }

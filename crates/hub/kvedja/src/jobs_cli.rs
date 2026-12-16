@@ -169,6 +169,21 @@ pub enum Sub {
     StartForce {
         id: String,
     },
+    /// `pause J`: queued job J is held, running job J is frozen, until `resume` (the matrix's `job.force` for an agent).
+    Pause {
+        id: String,
+    },
+    /// `resume J`: paused job J is queued again, or its frozen attempt goes on.
+    Resume {
+        id: String,
+    },
+    /// `priority J|tag=T WORD`: the live job J, or every live job of the check tagged T, goes to priority WORD
+    /// (`urgent`, `gate`, `author` or `background`; the matrix's `job.move` for an agent).
+    Priority {
+        job: Option<String>,
+        tag: Option<String>,
+        word: String,
+    },
     /// `project send ID heavy|all|none`: project ID's send mode (the matrix's `job.send-mode` for an agent).
     ProjectSend {
         id: String,
@@ -595,6 +610,40 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 id: one("a job id", &rest)?,
             }
         }
+        Some("pause") => {
+            allowed(&[])?;
+            Sub::Pause {
+                id: one("a job id", &rest)?,
+            }
+        }
+        Some("resume") => {
+            allowed(&[])?;
+            Sub::Resume {
+                id: one("a job id", &rest)?,
+            }
+        }
+        Some("priority") => {
+            allowed(&[])?;
+            let [what, word] = rest.as_slice() else {
+                return Err(bad(
+                    "priority is `JOB|tag=TAG urgent|gate|author|background`",
+                ));
+            };
+            if !matches!(word.as_str(), "urgent" | "gate" | "author" | "background") {
+                return Err(bad(format!(
+                    "priority is urgent, gate, author or background, not {word:?}"
+                )));
+            }
+            let (job, tag) = match what.strip_prefix("tag=") {
+                Some(t) => (None, Some(t.to_string())),
+                None => (Some(what.clone()), None),
+            };
+            Sub::Priority {
+                job,
+                tag,
+                word: word.clone(),
+            }
+        }
         Some("allow") => {
             allowed(&["rm"])?;
             let (project, class, value) = match rest.as_slice() {
@@ -778,6 +827,18 @@ impl JobsCommand {
                 ("jobs/move", p)
             }
             Sub::StartForce { id } => ("jobs/force", json!({"job": id})),
+            Sub::Pause { id } => ("jobs/pause", json!({"job": id})),
+            Sub::Resume { id } => ("jobs/resume", json!({"job": id})),
+            Sub::Priority { job, tag, word } => {
+                let mut p = json!({"priority": word});
+                if let Some(j) = job {
+                    p["job"] = json!(j);
+                }
+                if let Some(t) = tag {
+                    p["tag"] = json!(t);
+                }
+                ("jobs/priority", p)
+            }
             Sub::ProjectSend { id, mode } => {
                 ("jobs/project-send", json!({"project": id, "mode": mode}))
             }
@@ -1978,8 +2039,29 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
         }
         Sub::StartForce { id } => {
             say(&format!(
-                "job {id} starts past its soft holds, by {}",
+                "job {id} starts past its soft holds, by {}; the machine's own memory check still applies: a runner with less memory free than the job needs refuses it again (`jobs why {id}` says what it needs)",
                 answer["by"].as_str().unwrap_or("user")
+            ));
+            0
+        }
+        Sub::Pause { id } | Sub::Resume { id } => {
+            say(&format!(
+                "job {id}: {}",
+                answer["now"].as_str().unwrap_or_default()
+            ));
+            0
+        }
+        Sub::Priority { .. } => {
+            let jobs: Vec<&str> = answer["jobs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            say(&format!(
+                "priority {} for {}",
+                answer["priority"].as_str().unwrap_or_default(),
+                jobs.join(", ")
             ));
             0
         }

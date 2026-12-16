@@ -138,3 +138,41 @@ fn a_ready_carries_what_our_jobs_use_and_what_the_others_use() {
     })
     .unwrap();
 }
+
+/// [D] The hub's `freeze` (`jobs pause`) freezes the attempt at calm memory and is answered with a `froze` that names the
+/// user and carries no load numbers; the calm of the memory never lets it go, only the hub's `thaw` does.
+#[test]
+fn a_freeze_frame_freezes_the_attempt_for_the_user_until_the_hubs_thaw() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _pressure) = started_j1(b, d.path());
+        out.take();
+        s.handle(
+            b,
+            Frame::Freeze {
+                r: jr(),
+                by: "you".into(),
+            },
+        );
+        assert_eq!(saman::lock(&calls).paused, vec!["j1".to_string()]);
+        let told: Vec<Frame> = out
+            .take()
+            .into_iter()
+            .filter(|f| matches!(f, Frame::Froze { .. }))
+            .collect();
+        assert!(
+            matches!(
+                told.as_slice(),
+                [Frame::Froze { r, by: Some(by), floor_mib: 0, .. }] if *r == jr() && by == "you"
+            ),
+            "{told:?}"
+        );
+        for _ in 0..10 {
+            s.ready(b);
+        }
+        assert!(saman::lock(&calls).unpaused.is_empty());
+        s.handle(b, Frame::Thaw { r: jr() });
+        assert_eq!(saman::lock(&calls).unpaused, vec!["j1".to_string()]);
+    })
+    .unwrap();
+}

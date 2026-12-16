@@ -227,6 +227,8 @@ PATH`, which prints the id), through the hub's methods:
 | `jobs/project-send` | `{project, mode}` | sets the project's send mode (`all`, `heavy`, `none`) in its project-local settings |
 | `jobs/move` | `{job, machine}` | pins a waiting job to a machine |
 | `jobs/force` | `{job}` | starts a waiting job past the soft holds |
+| `jobs/pause`, `jobs/resume` | `{job}` | holds a queued job or freezes a running one; queues or thaws it again |
+| `jobs/priority` | `{job}` or `{tag}`, `{priority}` | sets the scheduler priority of live jobs |
 
 The hub records the repository's root commits (every one: a repository may have several), its origin URL and the name
 (default: the folder's), and gives the project an id. Every clone and worktree of that repository is that project: the
