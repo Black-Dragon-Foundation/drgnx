@@ -238,7 +238,27 @@ pub fn v0_call(b: &saman::Blocking, socket: &Path, method: &str) -> bool {
     false
 }
 
+/// The running hub's answer to which browser agent sessions get (`browser/found`), within WITHIN. The hub is the one
+/// owner of that answer: only it has the login shell's `PATH`. No connection to a hub is [`kanna::resolve::Hub::None`]
+/// (the caller looks in its own environment and says so); a hub that was reached and did not answer is `Silent`, never
+/// a guess from this process's `PATH`.
+pub fn hub_browser(b: &saman::Blocking, env: &Env, within: Duration) -> kanna::resolve::Hub {
+    let Ok(mut c) = Client::user(b, env, within) else {
+        return kanna::resolve::Hub::None;
+    };
+    c.browser_found(within)
+}
+
 impl Client {
+    /// This connection's hub's answer to which browser agent sessions get (`browser/found`), within WITHIN.
+    pub fn browser_found(&mut self, within: Duration) -> kanna::resolve::Hub {
+        use kanna::resolve::Hub;
+        match self.call("browser/found", json!({}), within) {
+            Ok(v) => Hub::from_wire(&v),
+            Err(e) => Hub::Silent(e.to_string()),
+        }
+    }
+
     /// A user connection to the hub at ENV's socket.  Errors say what failed (no cap, no socket, a wrong proof).
     pub fn user(b: &saman::Blocking, env: &Env, within: Duration) -> villa::Result<Client> {
         let socket = paths::socket_path(b, env);

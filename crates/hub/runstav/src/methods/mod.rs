@@ -147,6 +147,7 @@ params! {
     Ping(Empty),
     Status(Empty),
     BrowserCheck(Empty),
+    BrowserFound(Empty),
     Restart(Empty),
     Shutdown(Empty),
     Subscribe(Empty),

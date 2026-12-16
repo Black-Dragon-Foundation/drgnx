@@ -46,6 +46,7 @@
   "agents/wheel/take": ["user"],
   "brief/build": ["user"],
   "browser/check": ["user"],
+  "browser/found": ["user"],
   "brief/set": ["user"],
   "bus/heads": ["user"],
   "bus/subscribe": ["user"],

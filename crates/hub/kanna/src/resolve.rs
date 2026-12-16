@@ -22,7 +22,7 @@ const SYSTEM_FULL: [&str; 3] = [
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A headless shell has no UI and needs no `--headless`; a full Chromium or Chrome does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     HeadlessShell,
@@ -30,7 +30,7 @@ pub enum Kind {
 }
 
 /// Where a found browser came from.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Source {
     /// `agents.browser-program`.
@@ -41,13 +41,49 @@ pub enum Source {
     Downloaded { released: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Found {
     pub path: PathBuf,
     pub kind: Kind,
     /// Known for the setting's program (its `--version`) and for a download; not for a system package.
     pub version: Option<String>,
     pub source: Source,
+}
+
+/// What the running hub says of the browser (`browser/found`), as the command-line side takes it: the one owner of "which
+/// browser does this machine have" is the hub, which alone has the login shell's `PATH`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hub {
+    /// The hub's answer.
+    Answered(Result<Found, NotFound>),
+    /// A hub runs and gave no usable answer (too slow, an older hub, a refusal): WHY.
+    Silent(String),
+    /// No hub runs: the caller looks in its own environment and says so.
+    None,
+}
+
+impl Hub {
+    /// The hub's `browser/found` RESULT (`found`, `fix`) read back.
+    pub fn from_wire(result: &serde_json::Value) -> Hub {
+        match (result.get("found"), result["fix"].as_str()) {
+            (Some(f), _) if !f.is_null() => match serde_json::from_value::<Found>(f.clone()) {
+                Ok(f) => Hub::Answered(Ok(f)),
+                Err(e) => Hub::Silent(format!("an answer this binary cannot read: {e}")),
+            },
+            (_, Some(fix)) => Hub::Answered(Err(NotFound {
+                fix: fix.to_owned(),
+            })),
+            _ => Hub::Silent("an answer with neither a browser nor a fix".into()),
+        }
+    }
+
+    /// Where an answer came from, in the words the doctor and `browser list` print.
+    pub fn said(&self) -> &'static str {
+        match self {
+            Hub::Answered(_) | Hub::Silent(_) => "the hub",
+            Hub::None => "no hub: from this shell's PATH",
+        }
+    }
 }
 
 /// No browser anywhere; FIX says what to do about it.
@@ -341,6 +377,36 @@ mod tests {
             serde_json::to_string(&file).unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn the_hub_answer_is_read_back_whole_and_a_bad_one_is_silent_not_a_guess() {
+        let found = serde_json::json!({"found": {"path": "/h/chrome-headless-shell", "kind": "headless-shell",
+            "version": null, "source": "system"}, "fix": null});
+        match Hub::from_wire(&found) {
+            Hub::Answered(Ok(f)) => {
+                assert_eq!(f.path, PathBuf::from("/h/chrome-headless-shell"));
+                assert_eq!(f.kind, Kind::HeadlessShell);
+                assert_eq!(f.source, Source::System);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            Hub::from_wire(&serde_json::json!({"found": null, "fix": "install one"})),
+            Hub::Answered(Err(NotFound {
+                fix: "install one".into()
+            }))
+        );
+        assert!(matches!(
+            Hub::from_wire(&serde_json::json!({"found": {"path": 3}, "fix": null})),
+            Hub::Silent(_)
+        ));
+        assert!(matches!(
+            Hub::from_wire(&serde_json::json!({"found": null, "fix": null})),
+            Hub::Silent(_)
+        ));
+        assert_eq!(Hub::None.said(), "no hub: from this shell's PATH");
+        assert_eq!(Hub::Silent("x".into()).said(), "the hub");
     }
 
     #[test]

@@ -64,8 +64,11 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
   **Which browser the machine has** has one owner, `kanna::resolve::resolve(values, env, shell)`: it searches the `PATH`
   of the `ShellEnv` it is given. The hub's session start and its `browser/check` give the hub's `ShellEnv` (the login
   shell's directories first). `doctor` and `browser list` run in a command-line process, which has no overlay, so they
-  give `ShellEnv::default()` (the process's own `PATH`); the hub's own answer is the `browser` of the check's result,
-  which `doctor` shows as `last_check`.
+  ask the running hub: `browser/found` (user class, `writes: false`) answers `{found, fix}` from the same lookup over the
+  hub's `ShellEnv` and starts nothing. They print that answer and say `from: "the hub"` (doctor: `browser.from`; `browser
+  list --json`: `from`; the text form says `answered by: the hub`). A hub that runs and gives no answer (too slow, or a
+  refusal) is a `fix` that says so, never a guess from the command's `PATH`. Only when no hub runs do they look in the
+  process's own `PATH` (`ShellEnv::default()`), and the output says `no hub: from this shell's PATH`.
 - **Ratatoskr** (`crates/hub/ratatoskr`, binary `ratatoskr`; [runtime.md](runtime.md)), the hub: the only
   server, the only writer of `work.db` and the owner of every agent session and job.
   `ratatoskr serve [--foreground] [--parent-pid PID] [--supervisor none|self|launchd]`,
@@ -6259,6 +6262,10 @@ crash (Review Focus 3), a reconnect while the router detaches, and a log with no
 {socket}` starts a broker with no browser behind it and answers its secret.
 
 ## The browser check
+
+`browser/found` (user class, `writes: false`) is the cheap half: the lookup `kanna::resolve::resolve` over the hub's own
+`ShellEnv`, as `{found: {path, kind, version, source} | null, fix: string | null}`. It runs no browser. The doctor and
+`browser list` ask it on the connection they already hold (conformance: `cli/browser-asks-the-hub`).
 
 `browser/check` (user class, `writes: false`) is the doctor's smoke run (`browser::check`). `ratatoskr doctor --json`
 has two seconds, so the doctor only reads `<state>/hub/browser-check.json`, which this method writes. The method runs a

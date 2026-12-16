@@ -902,6 +902,7 @@ impl Front {
                     Ok(json!(crate::browser::check::run(self).await))
                 })
             }
+            Params::BrowserFound(_) => Ok(json!(crate::browser::check::found(self).await)),
             Params::Restart(_) => {
                 restart = true;
                 Ok(json!(true))

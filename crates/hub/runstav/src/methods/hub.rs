@@ -99,6 +99,16 @@ pub struct BrowserCheckResult {
     pub at: String,
 }
 
+/// `browser/found`: the browser an agent session of this hub gets now, the answer of the one lookup (`kanna::resolve`) over
+/// the hub's own shell environment (the login shell's `PATH` first). `found` is `{path, kind, version, source}`; with none,
+/// `fix` says what to do. The doctor and `drgnx browser list` ask this, since only the hub knows that environment.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserFoundResult {
+    pub found: Option<Value>,
+    pub fix: Option<String>,
+}
+
 /// The refusals the hub counted, and the last ones (method, code, class, path; never params).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -642,6 +652,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false,
             doc: "runs a throwaway browser session (a screenshot of a data: page) and caches the result for the doctor",
+        ),
+        method!(
+            "browser/found", BrowserFound(Empty) -> BrowserFoundResult,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the browser an agent session gets now, looked up over the hub's own shell environment (the doctor and `browser list` ask it)",
         ),
         method!(
             "restart", Restart(Empty) -> bool,

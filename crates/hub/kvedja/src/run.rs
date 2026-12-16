@@ -62,7 +62,9 @@ pub fn run_client(
         Command::Settings(s) => code(settings_cli::run(b2, &env(), s)),
         Command::Door(d) => code(door_cli::run(b2, &env(), d)),
         // Its own current-thread runtime for the download; never started but by this command.
-        Command::Browser(b) => code(kanna::run(b2, &env(), b)),
+        Command::Browser(b) => code(kanna::run(b2, &env(), b, || {
+            crate::client::hub_browser(b2, &env(), std::time::Duration::from_secs(8))
+        })),
         // No runtime either: the job commands are one call each to the running hub.
         Command::Job(j) => code(job_cli::run(b2, &env(), j)),
         Command::Jobs(j) => code(jobs_cli::run(b2, &env(), j)),
