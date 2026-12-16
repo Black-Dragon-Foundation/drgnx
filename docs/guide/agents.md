@@ -128,7 +128,8 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 
 - **Files Hrafn does not hold.** Before the hook refuses a search of a file, it asks the hub (`search/why`) whether the
   index holds the file. A file that git ignores, that holds a secret or that is binary is not held: the search is allowed
-  (a local note, a build log). A folder counts as held, and a hub that does not answer leaves the refusal in place.
+  (a local note, a build log). A folder counts as held, and a hub that answers with something else leaves the refusal in place. A hub that fails the question
+  allows the search (there is no Hrafn to call instead).
 - **Allowed:** names and exact strings in docs, kb and plans, and a count or a file list over code. A command over files
   no root covers is allowed too: only the project's folder and the repositories the hub serves (with their git
   worktrees) count.

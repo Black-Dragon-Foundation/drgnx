@@ -209,6 +209,50 @@ fn adopting_a_memory_makes_its_file_read_only_for_an_agent_and_names_the_tool() 
 }
 
 #[test]
+fn a_forgotten_memory_loses_its_mirror_and_the_next_pass_does_not_bring_it_back() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let (p, _) = adopt_one(&f, "kb/memory/desktop-builder.md", FACT).await;
+        render_all(f.mirrors.lane(), &f.db).await.unwrap();
+        assert!(
+            super::super::mirror::live(&f.db)
+                .await
+                .unwrap()
+                .contains(&p)
+        );
+        let id = norn::write::memory::memory_id(&Scope::Org, "desktop-builder");
+        f.db.write(
+            urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "memory/write"),
+            move |tx| {
+                let caller = norn::lifecycle::caller_of(tx);
+                mem::forget(tx, &id, "it is wrong", &caller).map_err(co)?;
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        render_all(f.mirrors.lane(), &f.db).await.unwrap();
+        let live = super::super::mirror::live(&f.db).await.unwrap();
+        assert!(
+            !live.contains(&p),
+            "a forgotten memory keeps its mirror: {live:?}"
+        );
+        // the index no longer lists it, and a second pass attaches nothing
+        let index = eitri::fs::read_to_string_async(f.root.join("kb/memory/MEMORY.md"))
+            .await
+            .unwrap();
+        assert!(!index.contains("desktop-builder"), "{index}");
+        assert!(
+            !super::super::mirror::live(&f.db)
+                .await
+                .unwrap()
+                .contains(&p)
+        );
+        assert_eq!(render_all(f.mirrors.lane(), &f.db).await.unwrap(), 0);
+    })
+}
+
+#[test]
 fn an_iso_time_is_seconds_since_the_epoch() {
     assert_eq!(parse_iso("1970-01-02T00:00:00.000Z"), Some(86_400.0));
     assert_eq!(parse_iso("2000-03-01T00:00:00Z"), Some(951_868_800.0));

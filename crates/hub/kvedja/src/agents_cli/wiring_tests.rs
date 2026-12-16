@@ -10,9 +10,17 @@ use super::*;
 struct FakeHub {
     calls: Vec<(String, Value)>,
     answers: BTreeMap<String, Value>,
+    /// The methods (`METHOD`) or keyed calls (`METHOD:KEY`) the hub fails with an error.
+    failing: Vec<String>,
 }
 
 impl FakeHub {
+    /// METHOD (or `METHOD:KEY`) answers with an error.
+    fn failing(mut self, method: &str) -> FakeHub {
+        self.failing.push(method.to_owned());
+        self
+    }
+
     /// METHOD answers V; `METHOD:KEY` answers a call whose `key` (a setting) or `path` (a file) is KEY, before METHOD does.
     fn answering(mut self, method: &str, v: Value) -> FakeHub {
         self.answers.insert(method.to_owned(), v);
@@ -36,6 +44,13 @@ impl Calls for FakeHub {
             .find_map(|k| params[*k].as_str())
             .map(|k| format!("{method}:{k}"));
         self.calls.push((method.to_owned(), params));
+        if self
+            .failing
+            .iter()
+            .any(|f| f == method || keyed.as_deref() == Some(f.as_str()))
+        {
+            return Err(villa::Error::invalid("the hub did not answer"));
+        }
         Ok(keyed
             .and_then(|k| self.answers.get(&k))
             .or_else(|| self.answers.get(method))
@@ -188,6 +203,43 @@ fn the_native_grep_asks_hrafn_before_it_refuses_and_a_glob_asks_nothing() {
         let mut hub = serving(&s, &code).answering("search/why:src/held.rs", json!({"nonsense": 1}));
         let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep("src/held.rs", "content")).unwrap();
         assert_eq!(d.rule, "deny-name");
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_search_rule_allows_when_hrafn_cannot_be_asked() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let mut hub = serving(&s, &code).failing("search/why");
+        let grep = json!({"tool_name": "Grep", "session_id": "s1", "cwd": s.dir.path(),
+            "tool_input": {"pattern": "needle", "path": code.join("src/held.rs"), "output_mode": "content"}});
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None), "{:?}", d.fired);
+        let mut hub = serving(&s, &code).failing("search/why");
+        let cmd = format!("grep -n needle {}", code.join("src/held.rs").display());
+        let bash = json!({"tool_name": "Bash", "session_id": "s1", "cwd": s.dir.path(), "tool_input": {"command": cmd}});
+        let d = run(b, &s, &mut hub, HookEvent::PreBash, bash).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None), "{:?}", d.fired);
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn every_refusal_names_only_the_one_server_and_its_tool() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let mut hub = serving(&s, &code);
+        let grep = json!({"tool_name": "Grep", "session_id": "s1", "cwd": s.dir.path(),
+            "tool_input": {"pattern": "needle", "path": code.join("src/held.rs"), "output_mode": "content"}});
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep).unwrap();
+        let out = d.out.unwrap();
+        assert!(out.contains("mcp__drgnx__code"), "{out}");
+        assert!(!out.contains("drgnx-code") && !out.contains("drgnx-search"), "{out}");
     })
     .unwrap();
 }

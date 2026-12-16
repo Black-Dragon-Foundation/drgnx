@@ -536,6 +536,8 @@ A memory (`kb/memory/<name>.md`) and a research (`docs/research/<repo>/<file>.md
   Adoption (`adopt`) skips the last: a file written before the rule stays as it was.
 - **The index.** `kb/memory/MEMORY.md` is rendered from the active memories, rules first, then facts by section and
   recency, at most 200 lines and 25,600 bytes; the oldest facts are cut first, never a rule, with a footer line.
+  A memory that is forgotten or replaced (`invalid`, `superseded`) ends its mirror (`detached`, `forgot`) at the next
+  pass: its file stays as it is (the hub deletes no file), it is no longer rendered, and the index no longer lists it.
 - **Research.** `head`, numbered sources (`- S<n> …`), `tail`. A source is a record keyed by its locator, so two
   researches share one. A claim is a numbered item with an `[S1]` citation; adoption makes each cited claim a finding
   (`first-hand`, or `secondhand` when its source was read by snippets).

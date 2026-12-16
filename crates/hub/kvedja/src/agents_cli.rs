@@ -924,8 +924,8 @@ fn context(
 }
 
 /// The files of FILES that Hrafn does not hold, by its own answer (`search/why`: the verdict `ignored`). A folder is
-/// held (the index serves the tree), and a hub that does not answer, or answers with something else, holds the file too:
-/// the refusal then stands, as it did before the question.
+/// held (the index serves the tree), and a hub that answers with something else holds the file too: the refusal then
+/// stands. A hub that fails the question is no Hrafn to call, so the file counts as not held and the call is allowed.
 fn unheld_of(
     b: &saman::Blocking,
     c: &mut dyn Calls,
@@ -944,10 +944,11 @@ fn unheld_of(
             continue;
         }
         let params = json!({"root": root, "path": rel});
-        if let Ok(v) = c.call("search/why", params, HOOK_SLICE)
-            && v["verdict"] == "ignored"
-        {
-            out.push(f.clone());
+        match c.call("search/why", params, HOOK_SLICE) {
+            Ok(v) if v["verdict"] == "ignored" => out.push(f.clone()),
+            Ok(_) => {}
+            // Hrafn cannot be asked: the search rules fail open (the refusal names a call that cannot be served)
+            Err(_) => out.push(f.clone()),
         }
     }
     out
