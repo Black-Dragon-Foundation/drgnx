@@ -2581,5 +2581,5 @@ struct Ran {
 /// The most memory an `oom` re-run may ask (design §5.6): the job's own `mem.max`, and no more than the machine gives
 /// jobs when the hub knows that figure (MACHINE_MIB, [`Core::machine_mib`]).
 pub(super) fn ceiling_mib(job_max_mib: u64, machine_mib: Option<u64>) -> u64 {
-    machine_mib.map_or(job_max_mib, |m| m.min(job_max_mib))
+    forseti::ceiling::hard(job_max_mib, machine_mib)
 }

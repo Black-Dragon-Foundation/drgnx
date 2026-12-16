@@ -10,5 +10,10 @@ pub const AUTO: u64 = 0;
 /// [`AUTO`] job takes the machine's room, or no limit where the hub has no figure (the grant then waits for the room it
 /// needs, and the live grow stops at the budget); an explicit maximum is the smaller of it and the machine's.
 pub fn hard(spec_max_mib: u64, machine_mib: Option<u64>) -> u64 {
-    spec_max_mib
+    match (spec_max_mib, machine_mib) {
+        (AUTO, Some(m)) => m,
+        (AUTO, None) => u64::MAX,
+        (max, Some(m)) => max.min(m),
+        (max, None) => max,
+    }
 }

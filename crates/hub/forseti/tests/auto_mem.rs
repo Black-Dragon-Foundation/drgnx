@@ -79,7 +79,7 @@ fn ctx(heavy: bool) -> SizeCtx {
         heavy,
         unit_mib: None,
         has_jobs: false,
-        budget_mem_mib: 28_000,
+        budget_mem_mib: 30_000,
         budget_cpu: 8.0,
         waiting_fit: 1,
         usable_mem_mib: 30_720,

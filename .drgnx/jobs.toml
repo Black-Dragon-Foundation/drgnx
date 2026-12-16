@@ -100,7 +100,6 @@ features = ["sandbox"]
 # the script builds the hub (`cargo run -p ratatoskr -- packs sync`): that is a compile of the whole hub, so it has the
 # stages' sccache, the tarballs the build script reads and their memory, not a cold build in 4 GiB
 caches = ["sccache"]
-mem = [2048, 22528]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # What the conformance shards run, built once for the tree (proof run ipf6: each shard ran its own `cargo build` from another
@@ -138,7 +137,6 @@ cp -R target/plugin-fixtures "$1/plugin-fixtures"
 keep = { from = ".", paths = ["bin/**", "plugin-fixtures/**"] }
 class = "io-heavy"
 caches = ["sccache"]
-mem = [2048, 22528]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # The pinned libghostty-vt tarballs that ghostty-vt-sys's build script reads (it never downloads): fetch.sh checks the
@@ -185,7 +183,6 @@ uses = [{ artifact = "agents-dsh-src", use = "cow" }]
 steps = [["bash", "etc/agents/tools/fetch.sh", "dsh-build", "{art:agents-dsh-src}", "{build}"]]
 keep = { from = ".", paths = ["**"] }
 class = "io-heavy"
-mem = [1024, 8192]
 
 [[artifact]]
 name = "test-models"
@@ -204,7 +201,6 @@ toolchain = "ci-rust"
 git = "ro"
 run = ["cargo", "fmt", "--check"]
 class = "light"
-mem = [256, 512]
 caches = ["cargo-home"]
 env = { CARGO_TERM_COLOR = "never" }
 
@@ -225,10 +221,6 @@ prune = true
 run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--all-features", "--", "-D", "warnings"]
 parser = "exit"
 caches = ["sccache"]
-# the ceiling is the peak that `jobs history clippy` measured (proof 10e, one cold run: 3736 MiB) times the
-# `cap-margin` 1.2, rounded up; a probe reserves it only until its peak is told (docs/develop/forseti.md)
-# (D2, 2026-12-16: 32 runs, highest peak 3639 MiB x 1.25, rounded up to 512 MiB)
-mem = [2048, 5120]
 # clippy writes metadata, not the code the stages below build: it names its own share of the pool's folders
 outputs-share = "metadata"
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
@@ -253,9 +245,6 @@ run = ["cargo", "build", "--locked", "--workspace", "--all-targets", "-j", "{job
 parser = "exit"
 caches = ["sccache"]
 outputs-share = "compiled"
-# `jobs history build` (proof 10e, one cold run: 11141 MiB) times the `cap-margin` 1.2, rounded up
-# (D2, 2026-12-16: 23 runs, highest peak 11286 MiB x 1.25, rounded up to 512 MiB)
-mem = [2048, 14336]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -271,7 +260,6 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 run = ["cargo", "check", "--locked", "-j", "{jobs}", "--keep-going", "--workspace", "--all-targets", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--message-format", "short"]
 parser = "exit"
 caches = ["sccache"]
-mem = [2048, 4484]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -288,7 +276,6 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 run = ["bash", "-c", 'rc=0; for m in $(grep -l "^\[workspace\]$" $(find crates -name Cargo.toml -not -path "*/target/*") | sort); do echo "== $m"; cargo clippy -j {jobs} --offline --manifest-path "$m" --all-targets --keep-going -- -D warnings || rc=1; done; exit $rc']
 parser = "exit"
 caches = ["sccache"]
-mem = [2048, 4484]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never" }
 
 [[stage]]
@@ -321,9 +308,6 @@ select = "args:--filterset={?expr:{expr}:?}{?class:binary_id(={class}) & :?}{?te
 class = "io-heavy"
 caches = ["sccache"]
 outputs-share = "compiled"
-# `jobs history nextest` (proof 10e, one cold run: 11335 MiB) times the `cap-margin` 1.2, rounded up
-# (D2, 2026-12-16: 41 runs, highest peak 13602 MiB x 1.25, rounded up to 512 MiB)
-mem = [2048, 17408]
 # the tests are 16 threads wide and llvmpipe draws on the CPU: a job placed on one or two cores starves the frame tests
 # (the proof run of 2026-12-12: `first_frame` took 14 s), so the stage asks for cores, as conformance does
 cores = [8, 16]
@@ -340,8 +324,6 @@ needs = ["build"]
 run = ["cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--doc", "--features", "ratatoskr/test-hooks,ferja/test-hooks"]
 parser = "exit"
 caches = ["sccache"]
-# (D2, 2026-12-16: 5 runs, highest peak 4935 MiB x 1.25, rounded up to 512 MiB)
-mem = [6144, 6656]
 cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
@@ -361,7 +343,6 @@ uses = [{ artifact = "deny-data", use = "ro" }]
 run = ["sh", "-c", 'cp -R --no-preserve=mode "$0/advisory-dbs" "$CARGO_HOME/advisory-dbs" && exec cargo deny --locked --offline check', "{art:deny-data}"]
 parser = "exit"
 class = "light"
-mem = [256, 512]
 
 [[stage]]
 name = "xtask"
@@ -372,8 +353,6 @@ deps = true
 run = ["cargo", "xtask", "standards"]
 parser = "exit"
 caches = ["sccache"]
-# (D2, 2026-12-16: 6 runs, highest peak 3767 MiB x 1.25, rounded up to 512 MiB)
-mem = [3072, 5120]
 cores = [2, 4]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
@@ -391,8 +370,6 @@ run = ["bash", "xtask/runner-bundle.sh", "--arch", "x86_64"]
 parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
-# (D2, 2026-12-16: the peak x 1.25 is below MIN, so MAX = MIN: bundle 6 runs, 1157 MiB; ship 13 runs, 2654 MiB)
-mem = [6144, 6144]
 cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
@@ -415,8 +392,6 @@ select = "args:--arch={name}"
 outputs = ["install-build/"]
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
-# (D2, 2026-12-16: 12 runs, highest peak 7373 MiB x 1.25, rounded up to 512 MiB)
-mem = [6144, 9728]
 cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
@@ -433,7 +408,6 @@ lane = "timing"
 run = ["sh", "-c", 'export DRGNX_PERF_ISLAND="$0"; exec "$@"', "{island}", "cargo", "xtask", "measure", "records_org_scale"]
 parser = "exit"
 caches = ["sccache"]
-mem = [2048, 8192]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
 
 
@@ -467,8 +441,7 @@ select = "args:--only={name}"
 class = "io-heavy"
 wall-min = 60
 tools = ["bash"]
-# a hub and its cases, no compiler (the first value is for the runner to learn from: `jobs history conformance-1`)
-mem = [2048, 6144]
+# a hub and its cases, no compiler
 cores = [4, 8]
 # the rows start a hub that parses with the pack-built grammars and reads the pinned models, as the nextest stage's tests do
 # (`drgnx-check.sh` gives its conformance stage the same two: DRGNX_PACK_LOCK, DRGNX_PACK_GRAMMARS, DRGNX_TEST_MODELS), and
@@ -500,7 +473,6 @@ select = "args:--only={name}"
 class = "io-heavy"
 wall-min = 60
 tools = ["bash"]
-mem = [2048, 6144]
 cores = [4, 8]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
@@ -529,7 +501,6 @@ select = "args:--only={name}"
 class = "io-heavy"
 wall-min = 60
 tools = ["bash"]
-mem = [2048, 6144]
 cores = [4, 8]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
@@ -550,8 +521,6 @@ run = ["bash", "-c", 'CARGO_BUILD_JOBS={jobs} bash xtask/runner-bundle.sh --chec
 parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
-# (D2, 2026-12-16: the peak x 1.25 is below MIN, so MAX = MIN: bundle 6 runs, 1157 MiB; ship 13 runs, 2654 MiB)
-mem = [6144, 6144]
 cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
@@ -568,8 +537,6 @@ run = ["cargo", "test", "--locked", "-j", "{jobs}", "-p", "runstav", "registry"]
 parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
-# (D2, 2026-12-16: 6 runs, highest peak 7841 MiB x 1.25, rounded up to 512 MiB)
-mem = [2048, 10240]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -594,7 +561,6 @@ select = "args:{name}"
 writes = ["**/*.rs"]
 outputs = ["fix-report.json"]
 caches = ["sccache"]
-mem = [2048, 12288]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -611,7 +577,6 @@ run = ["sh", "-c", 'rc=0; cargo update --workspace --offline || rc=1; for m in $
 parser = "exit"
 writes = ["Cargo.lock", "**/Cargo.lock"]
 class = "light"
-mem = [512, 2048]
 env = { CARGO_TERM_COLOR = "never" }
 
 # The committed schema dumps (`crates/hub/vitni/schema/`), rewritten after a store schema change.
@@ -625,7 +590,6 @@ run = ["env", "UPDATE_SCHEMA_DUMPS=1", "cargo", "test", "--locked", "-j", "{jobs
 parser = "exit"
 writes = ["crates/hub/vitni/schema/**"]
 caches = ["sccache"]
-mem = [2048, 12288]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -644,7 +608,6 @@ parser = "exit"
 select = "args:{name}"
 outputs = ["scene-out/"]
 caches = ["sccache"]
-mem = [2048, 12288]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -684,8 +647,6 @@ inputs = [
   ".cargo/**",
 ]
 caches = ["sccache"]
-# (D2, 2026-12-16: 13 runs, highest peak 3730 MiB x 1.25, rounded up to 512 MiB)
-mem = [2048, 5120]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -709,8 +670,6 @@ git = "ro"
 run = ["bash", ".github/ci/workflows-stage.sh", "{art:workflows-tools}"]
 parser = "exit"
 class = "light"
-# (D2, 2026-12-16: 15 runs, highest peak 90 MiB x 1.25, rounded up to 512 MiB)
-mem = [256, 512]
 uses = [{ artifact = "workflows-tools", use = "ro" }]
 
 # The gate is `tooling/drgnx-green.sh`'s list. Its `offline` stage is ghostty-vt-sys's `builds_offline`, which the shell's

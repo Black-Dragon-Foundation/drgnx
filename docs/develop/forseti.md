@@ -265,8 +265,12 @@ a timer or a count of runs.
   the ceiling. The peak is a fact of the attempt's job-exec: it writes `mem-peak` (MiB) in the attempt's folder each time
   its peak grew by 64 MiB (an event on growth, no clock), and `serve` reads it at every machine read (`work::running_of`),
   so a restart restores the reservation from the folder. `probes` is the upper bound of probes at once; how many run is
-  what the budget lets in. The ceiling of a stage (`mem = [min, max]` in `.drgnx/jobs.toml`) is the measured peak of its
-  basis-1 rows times the pack's margin, rounded up; the comment at each line names the source.
+  what the budget lets in. A stage writes no memory number (a `mem` line is refused when it is planned): its spec's
+  `mem_mib.max` is `ceiling::AUTO`, and `ceiling::hard(spec_max, machine_mib)` is the one ceiling, the machine's room (the
+  runner's per-job figure, else its usable memory). The grant, the live grow and the `oom` re-run go up to it and not past
+  it; the figure of a key is its rows (the need, times `cap-margin`). A key with no cold row and not heavy starts at
+  `light-cap` (`jobs.sizing.light-cap`, 1024 MiB); a heavy one is a probe at the machine's room. A disturbed run (paused,
+  squeezed, evicted) never enters the cold window; a censored one stays, as the lower bound it is.
 - **The warm mode** (`warm::mode`, `predict`): a key earns the warm figure when its last `warm-hits` warm predictions were
   all hits; the mode is a function of the rows. `warm-reserve` is `cold`, `typical` or `auto`.
 - **The `oom` re-run** (`rerun::next(mode, max, prior, want_mib, ceiling_mib)`, pure): each re-run is strictly larger than
@@ -285,9 +289,10 @@ a timer or a count of runs.
 - **Paused jobs resume at once when a `serve` starts**: an attempt whose `disturbed` mark says `paused` (an earlier
   `serve` left it frozen) is unpaused at the start, not one per calm tick: a frozen job never waits for a ladder that
   is gone. The one-per-tick resume is for jobs this `serve` paused.
-- **The `oom` ceiling** is the job's `mem.max`, and no more than what the machine gives jobs when its runner has
-  reported (`St::machine_mib`: the room of its last `ready` and what the hub's jobs hold there); with no figure it is
-  `mem.max`.
+- **The `oom` ceiling** is `ceiling::hard(mem.max, machine_mib)`: what the machine gives jobs when its runner has
+  reported (`St::machine_mib`: the room of its last `ready` and what the hub's jobs hold there), and a job's own
+  explicit maximum (a user's `mem_mib`) when that is lower; with no figure, an automatic job has no ceiling and the
+  re-run asks what the estimate wants.
 - **`why`** (`forseti::why`) words the sizing for `jobs why`: the estimate's state and source, the need at one job and
   at the run's `{jobs}`, the grant and why, the probe slot, the warm mode with its record (each prediction a hit or a
   miss), the ladder's trigger and last step (in the machine block), and each `oom` attempt with its end.

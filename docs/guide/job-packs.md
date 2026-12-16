@@ -100,10 +100,12 @@ it is swapping its own pages, and more time would not help. Nothing to configure
 
 Do not size a stage by hand: the runner sizes it from what the stage used before.
 
-- `mem = [MIN, MAX]` are bounds, not a size. Leave `MIN` low (`2048`) and `MAX` at the most one run may ever take: the
-  grant between them comes from the stage's cold runs (the biggest need they showed, times a margin). A stage or an
-  artifact build with no `mem` gets 4096 MiB at most (4 GiB): name `MAX` for any job that may need more. Do not set `MIN` near a cold build's peak to avoid an `oom`: that holds
-  room for every run, warm ones too.
+- A stage has **no memory line**. A `mem` line is refused by name when the stage is planned: the limits are automatic.
+  The ceiling of a job is the machine's room, and its figure comes from the stage's measured runs (the biggest need the
+  cold runs showed, times `cap-margin`; an `oom` run counts as `peak × oom-bump`, and a run that was disturbed counts
+  for nothing). A stage with no run yet starts at `light-cap` (1024 MiB, a `jobs.sizing` setting), or, if its class is
+  not `light`, as a probe that reserves what the machine can give. An `oom` re-runs at once, larger, up to the
+  machine's room.
 - `cores` is left out for a stage that compiles: the default is one core up to the cores the machine can give, learned down
   from what the stage's runs used. A pack that names a range keeps it. An artifact's build is sized the same way: with no
   `cores` it may use the cores the machine can give, not one.
@@ -232,9 +234,8 @@ each time (a row of a split): the next job would find its units gone. The cargo 
 `check` and `clippy` (`used-units`, the 16-digit unit hash in `debug/deps`, `debug/build`, `debug/.fingerprint`); a
 command of any other `cargo` subcommand runs as it is.
 
-A job that is a **probe** (heavy, with no recorded peak) reserves its `mem` ceiling at first, and the reservation then
-follows its peak (peak times the hub's `probe-margin`, never under `probe-floor`). A ceiling is the stage's measured
-peak times `cap-margin`, rounded up; the pack's comment names the run it came from.
+A job that is a **probe** (heavy, with no recorded peak) reserves what the machine can give at first, and the reservation then
+follows its peak (peak times the hub's `probe-margin`, never under `probe-floor`).
 
 A stage reaches its output folders through its preset (the `cargo` preset sets `CARGO_TARGET_DIR`), or by name with
 `{out:NAME}`. `{build}` and a bare `{out}` are an artifact build's own folders: a stage that names one is refused with
@@ -303,8 +304,8 @@ change that breaks that build is red; it is in `full`, not in the gate), `ship` 
 set `deps = true` and read their crates from the `deps-cargo` fetch; `deny` reads the advisory database from the
 `deny-data` fetch; the grammars are built from the `grammar-sources` fetch (`.gitlinks`, the packs' own pins), and the
 models are the `test-models` fetch (`.github/ci/models.files`, the `files` preset). A test keeps each list equal to the
-pins it copies. The stages that compile give `mem = [2048, 22528]` and `-j {jobs}`
-and no `cores`: the runner sizes them from their own runs. Two pipelines: `quick` (`fmt clippy build`) and `full`. It names no machine; the timing stage's island is the `{island}` the runner fills in, and anything that pins a
+pins it copies. The stages that compile give `-j {jobs}`
+and no `mem` and no `cores`: the runner sizes them from their own runs. Two pipelines: `quick` (`fmt clippy build`) and `full`. It names no machine; the timing stage's island is the `{island}` the runner fills in, and anything that pins a
 stage to one of your machines goes in your overlay (`ratatoskr jobs pack show` marks what the overlay adds or replaces).
 Run it with `ratatoskr jobs check WORKTREE quick` ([jobs](jobs.md)).
 

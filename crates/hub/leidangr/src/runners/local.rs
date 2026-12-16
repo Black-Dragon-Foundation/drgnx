@@ -872,9 +872,7 @@ pub fn admit_on_with(
     }
     forseti::admit(job, eff, exp, m, &budget, limits)?;
     // the runner's per-job ceiling holds under a count too
-    let cap = limits
-        .max_job_mib
-        .map_or(job.spec.mem_mib.max, |c| job.spec.mem_mib.max.min(c));
+    let cap = forseti::ceiling::hard(job.spec.mem_mib.max, limits.max_job_mib).min(m.mem_total_mib);
     Ok(Grant {
         cores: job.spec.cores.min,
         mem_cap_mib: cap,

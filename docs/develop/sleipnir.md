@@ -401,7 +401,7 @@ quarter of the shortest limit when that is shorter (the host rows' test settings
 The moves on a running job that never throttle it (the job scheduler's "grow and shrink while running"):
 
 - **Grow.** When the container's `memory.current` passes 85 % of its cap and the machine has room, the cap grows by a
-  quarter (at least 256 MiB), never past the job's `mem_mib.max` and never past the room: the budget now, and, on
+  quarter (at least 256 MiB), never past the job's own maximum (an automatic job has none: `forseti::ceiling::hard`) and never past the room: the budget now, and, on
   the machine where the backfill head has its reserved start, what the head still needs then (`Head::of` takes the
   reservation and `forseti::budget_at` at its start; the grow is taken from that budget). `grow(job, budget, head)`
   decides; `apply` carries it out.
