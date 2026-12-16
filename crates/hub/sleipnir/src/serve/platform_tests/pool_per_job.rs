@@ -94,10 +94,11 @@ fn each_job_in_the_jobserver_has_its_own_fifo() {
         out.take();
         start_job(b, &mut s, &out, "j1", forseti::Priority::P3);
         start_job(b, &mut s, &out, "j2", forseti::Priority::P3);
-        assert!(fifo_of(d.path(), "j1").exists());
-        assert!(fifo_of(d.path(), "j2").exists());
+        let there = |p: PathBuf| eitri::fs::exists(b, p).unwrap();
+        assert!(there(fifo_of(d.path(), "j1")));
+        assert!(there(fifo_of(d.path(), "j2")));
         assert!(
-            !d.path().join("root").join("jobserver").join(FIFO).exists(),
+            !there(d.path().join("root").join("jobserver").join(FIFO)),
             "the shared fifo is gone"
         );
     })

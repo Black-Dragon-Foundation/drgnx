@@ -26,6 +26,9 @@ pub(super) struct Fifo {
     turn: Arc<saman::Serial>,
 }
 
+/// One sizing to do: the job, its pool and the pool's turn, and the processes the job may run.
+type Sizing = (String, Arc<Mutex<Option<Pool>>>, Arc<saman::Serial>, u32);
+
 /// One job of the pool.
 pub(super) struct Entry {
     /// The measured unit peaks the job was admitted with, MiB, biggest first.
@@ -75,7 +78,7 @@ fn clean(b: &saman::Blocking, root: &Path, keep: &BTreeSet<String>) {
             continue;
         }
         let path = e.path();
-        let gone = if path.is_dir() {
+        let gone = if eitri::fs::is_dir(b, &path) {
             eitri::fs::remove_dir_all(b, &path)
         } else {
             eitri::fs::remove_file(b, &path)
@@ -309,7 +312,7 @@ impl<W: Write + 'static> Serve<W> {
     /// The pools of ITEMS (job, processes it may run) sized on the control class; LOOK jobs are counted at the same look
     /// (their compilers, their tokens): a change of tokens is an event of the job's result (`parallel`).
     fn pool_set(&mut self, items: Vec<(String, u32)>, look: Vec<String>) {
-        let sets: Vec<(String, Arc<Mutex<Option<Pool>>>, Arc<saman::Serial>, u32)> = items
+        let sets: Vec<Sizing> = items
             .into_iter()
             .filter_map(|(id, n)| {
                 let f = self.pool_jobs.get(&id)?.fifo.as_ref()?;
