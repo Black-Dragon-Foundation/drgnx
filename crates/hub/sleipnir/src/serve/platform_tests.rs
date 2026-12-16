@@ -2776,56 +2776,39 @@ fn an_admitted_attempt_is_lost_after_a_serve_restart() {
 
 /// [D] (runners batch 2 row, Task 10a: the pool did not survive a `serve` restart) A `serve` started again beside a
 /// running job that takes part in the jobserver takes the pool over at its hello, without waiting for a new job that takes
-/// part: the tokens in the fifo are drained and the tokens the job holds are the ones counted (the count file less the ones
-/// found in the fifo), so the pool is sized again by the budget and never grows past it when the job returns them.
+/// part: it drains the fifo, writes its own tokens, and sizes them by the budget. A token the job returns later is taken as
+/// the pool's and trimmed, so the pool never grows past its target when the job returns what it held.
 #[test]
 fn a_restarted_serve_takes_over_the_jobserver_pool_its_running_job_holds() {
-    use crate::linux::jobserver::{FIFO, TOTAL};
+    use crate::linux::jobserver::FIFO;
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("root");
-        let pool = root.join("jobserver");
         let mut spec = super::tests_spec();
         spec.derived.jobserver = true;
-        let up = {
+        let (s1, up) = {
             let (mut s, out, _, up) = serve(b, d.path());
             hello(b, &mut s);
+            out.take();
             offer_and_start(b, &mut s, &out, &spec);
             // a running attempt has no result yet
             eitri::fs::remove_file(b, attempts::dir(&root, "j1", 1).join(RESULT)).unwrap();
             out.take();
-            up
+            (s, up)
         };
-        let read = |what: &str| eitri::read_string(b, &pool.join(what), eitri::SMALL_FILE);
-        let first: u32 = read(TOTAL)
-            .expect("the first serve made the pool")
-            .trim()
-            .parse()
-            .unwrap();
-        assert!(first >= 1);
-        // the job holds one token; the count file says the pool had 1000, so the job holds 1000 less the fifo's
-        let fifo = rustix::fs::open(
-            pool.join(FIFO),
+        // the job's own end of the fifo: it holds the fifo open, as a running cargo does
+        let job = rustix::fs::open(
+            root.join("jobserver").join(FIFO),
             rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NONBLOCK,
             rustix::fs::Mode::empty(),
         )
         .unwrap();
-        let in_fifo = |fifo: &rustix::fd::OwnedFd| {
-            (0..4096)
-                .filter(|_| rustix::io::read(fifo, &mut [0u8; 1]) == Ok(1))
-                .count()
-        };
-        let mut left = in_fifo(&fifo);
-        assert_eq!(
-            left as u32, first,
-            "the first serve left its tokens in the fifo"
-        );
-        // give back all but one: one token is out with the job
-        for _ in 1..first {
-            assert_eq!(rustix::io::write(&fifo, b"+"), Ok(1));
-        }
-        left = first as usize - 1;
-        eitri::replace_file(b, &pool.join(TOTAL), b"1000").unwrap();
+        let free = || rustix::io::ioctl_fionread(&job).unwrap();
+        let size = free();
+        assert!(size >= 1, "the first serve sized its pool");
+        // the job holds one token
+        assert_eq!(rustix::io::read(&job, &mut [0u8; 1]), Ok(1));
+        drop(s1);
         // the second `serve`, the job still running
         let (mut s, _out, _, _) = serve_up(
             b,
@@ -2838,16 +2821,14 @@ fn a_restarted_serve_takes_over_the_jobserver_pool_its_running_job_holds() {
         );
         hello(b, &mut s);
         assert_eq!(
-            in_fifo(&fifo),
-            0,
-            "the {left} tokens a serve before left in the fifo are drained at the hello"
+            free(),
+            size,
+            "the hello made the pool again: drained, then sized by the budget"
         );
-        let held = read(TOTAL).unwrap();
-        assert_eq!(
-            held.trim(),
-            (1000 - left).to_string(),
-            "the count is what the job holds: the recorded total less the tokens found"
-        );
+        // the job returns its token: the pool is over its target by it for one look, and at it after
+        assert_eq!(rustix::io::write(&job, b"+"), Ok(1));
+        s.ready(b);
+        assert_eq!(free(), size, "the pool never grows past its target");
     })
     .unwrap();
 }
