@@ -2774,6 +2774,121 @@ fn an_admitted_attempt_is_lost_after_a_serve_restart() {
     .unwrap();
 }
 
+/// [D] (runners batch 2 row, Task 10a: the pool did not survive a `serve` restart) A `serve` started again beside a
+/// running job that takes part in the jobserver takes the pool over at its hello, without waiting for a new job that takes
+/// part: it drains the fifo, writes its own tokens, and sizes them by the budget. A token the job returns later is taken as
+/// the pool's and trimmed, so the pool never grows past its target when the job returns what it held.
+#[test]
+fn a_restarted_serve_takes_over_the_jobserver_pool_its_running_job_holds() {
+    use crate::linux::jobserver::FIFO;
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        let mut spec = super::tests_spec();
+        spec.derived.jobserver = true;
+        let (s1, up) = {
+            let (mut s, out, _, up) = serve(b, d.path());
+            hello(b, &mut s);
+            out.take();
+            offer_and_start(b, &mut s, &out, &spec);
+            // a running attempt has no result yet
+            eitri::fs::remove_file(b, attempts::dir(&root, "j1", 1).join(RESULT)).unwrap();
+            out.take();
+            (s, up)
+        };
+        // the job's own end of the fifo: it holds the fifo open, as a running cargo does
+        let job = rustix::fs::open(
+            root.join("jobserver").join(FIFO),
+            rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NONBLOCK,
+            rustix::fs::Mode::empty(),
+        )
+        .unwrap();
+        let free = || rustix::io::ioctl_fionread(&job).unwrap();
+        let size = free();
+        assert!(size >= 1, "the first serve sized its pool");
+        // the job holds one token, and tokens beyond the pool's are in the fifo (returned by jobs of a `serve` before)
+        assert_eq!(rustix::io::read(&job, &mut [0u8; 1]), Ok(1));
+        for _ in 0..16 {
+            assert_eq!(rustix::io::write(&job, b"+"), Ok(1));
+        }
+        let left = free();
+        drop(s1);
+        // the second `serve`, the job still running
+        let (mut s, _out, _, _) = serve_up(
+            b,
+            d.path(),
+            Profile::Dedicated,
+            Shared::default(),
+            None,
+            None,
+            up,
+        );
+        hello(b, &mut s);
+        let sized = free();
+        assert!(
+            sized >= 1 && sized < left,
+            "the hello made the pool again: {left} tokens left in the fifo, {sized} after it was drained and sized"
+        );
+        s.ready(b);
+        assert_eq!(free(), sized, "the budget sizes it the same way again");
+        // the job returns its token: the pool is over its target by it for one look, and at it after
+        assert_eq!(rustix::io::write(&job, b"+"), Ok(1));
+        s.ready(b);
+        assert_eq!(free(), sized, "the pool never grows past its target");
+    })
+    .unwrap();
+}
+
+/// [D] (ipf10: does the build follow the jobserver?) A job that takes part in the jobserver returns, in its result, the
+/// parallelism it had: the tokens the pool held at each look (a change only), the most `rustc` processes its cgroup ran at
+/// a look, and the `{jobs}` it was sized with, so a proof shows whether cargo followed the pool or `-j` overrode it.
+#[test]
+fn a_job_in_the_jobserver_returns_its_parallelism_in_its_result() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, up) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        let mut spec = super::tests_spec();
+        spec.derived.jobserver = true;
+        offer_and_start(b, &mut s, &out, &spec);
+        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+        // a running attempt has no result yet
+        eitri::fs::remove_file(b, dir.join(RESULT)).unwrap();
+        out.take();
+        // the build runs 3 compilers at one look and 5 at the next
+        for n in [3, 5, 2] {
+            saman::lock(&calls).rustc = n;
+            s.ready(b);
+        }
+        eitri::replace_file(
+            b,
+            std::path::Path::new(&dir.join(RESULT)),
+            br#"{"verdict":"Pass"}"#,
+        )
+        .unwrap();
+        saman::lock(&up).clear();
+        assert!(s.pump(b, true) == Next::Go);
+        s.cleanup(b);
+        let result = out
+            .take()
+            .into_iter()
+            .find_map(|f| match f {
+                Frame::Finished { result, .. } => Some(result),
+                _ => None,
+            })
+            .expect("a finished frame");
+        let par = &result["parallel"];
+        assert_eq!(par["peak_rustc"], 5, "{result}");
+        assert!(par["samples"].as_u64().unwrap_or(0) >= 3, "{par}");
+        let tokens = par["tokens"].as_array().expect("the tokens over time");
+        assert!(!tokens.is_empty(), "{par}");
+        assert!(tokens[0][1].as_u64().unwrap_or(0) >= 1, "{par}");
+        assert!(par.get("jobs").is_some(), "{par}");
+    })
+    .unwrap();
+}
+
 /// A serve with attempt j1.1 admitted, started and running (its unit up, no result yet), its output taken.
 fn running_j1(b: &saman::Blocking, d: &Path) -> Started {
     let (mut s, out, calls, up) = serve(b, d);

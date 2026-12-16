@@ -810,10 +810,20 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         };
         let r = l.meta.r.clone();
+        // a job in the jobserver returns the parallelism it had (the pool's tokens, its most compilers, its `{jobs}`)
+        let parallel = l
+            .meta
+            .spec
+            .derived
+            .jobserver
+            .then(|| l.parallel.report(l.meta.jobs));
         if self.send_returned(&r, f.returned) == Next::Stop {
             return Next::Stop;
         }
-        let result = f.result;
+        let mut result = f.result;
+        if let (Some(p), Some(o)) = (parallel, result.as_object_mut()) {
+            o.insert("parallel".into(), p);
+        }
         let rows = result["rows"].as_array().cloned().unwrap_or_default();
         let rows = rows
             .into_iter()

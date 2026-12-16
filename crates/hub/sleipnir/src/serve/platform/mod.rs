@@ -422,4 +422,9 @@ pub trait Platform: Send + Sync {
     fn job_cgroup(&self, _b: &saman::Blocking, _id: &str) -> Option<std::path::PathBuf> {
         None
     }
+    /// How many processes of job ID's cgroup run a program named COMM (`rustc`) now: the parallelism a build has, which
+    /// the job's result records. A platform with no cgroups counts none.
+    fn job_procs(&self, _b: &saman::Blocking, _id: &str, _comm: &str) -> u32 {
+        0
+    }
 }

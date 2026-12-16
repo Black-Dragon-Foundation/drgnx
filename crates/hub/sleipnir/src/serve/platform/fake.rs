@@ -31,6 +31,8 @@ pub struct Calls {
     pub killed: Vec<String>,
     /// The memory every running attempt uses, MiB, as the fake reads it (none: 10).
     pub used_mib: Option<u64>,
+    /// The processes named `rustc` the fake counts in every job's cgroup.
+    pub rustc: u32,
     /// The jobs the ladder paused and let go on, in order.
     pub paused: Vec<String>,
     /// The jobs the ladder let go on.
@@ -349,6 +351,13 @@ impl Platform for Fake {
     ) -> villa::Result<super::ArtifactEnd> {
         self.at(b, "artifact-commit");
         Ok(super::ArtifactEnd::Committed)
+    }
+    fn job_procs(&self, _b: &saman::Blocking, _id: &str, comm: &str) -> u32 {
+        if comm == "rustc" {
+            saman::lock(&self.calls).rustc
+        } else {
+            0
+        }
     }
     fn active(&self, _b: &saman::Blocking, unit: &str) -> bool {
         saman::lock(&self.up).contains(unit)
