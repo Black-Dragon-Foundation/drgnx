@@ -614,19 +614,6 @@ where
     ];
     // the prepare opens every source, which waits on the disk: it runs on a blocking class, never on this worker
     let probe = sandbox.clone();
-    #[cfg(feature = "test-hooks")]
-    let prepared = saman::blocking::FS
-        .run("gleipnir-check-prepare", move |b| {
-            probe.prepare(
-                b,
-                valid,
-                command,
-                None,
-                crate::backend::TestHooks::default(),
-            )
-        })
-        .await;
-    #[cfg(not(feature = "test-hooks"))]
     let prepared = saman::blocking::FS
         .run("gleipnir-check-prepare", move |b| {
             probe.prepare(b, valid, command, None)

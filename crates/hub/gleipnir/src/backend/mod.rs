@@ -209,10 +209,32 @@ impl Sandbox {
         spec: ValidSpec,
         command: Vec<String>,
         browser_hub: Option<OwnedFd>,
-        #[cfg(feature = "test-hooks")] hooks: TestHooks,
     ) -> Result<Prepared, Refusal> {
-        #[cfg(not(feature = "test-hooks"))]
-        let hooks: Hooks = ();
+        self.prepare_hooked(b, spec, command, browser_hub, Hooks::default())
+    }
+
+    /// [`Sandbox::prepare`] with the escape rows' `hooks`. A feature only adds: `prepare` has one signature under
+    /// every feature set, so a crate that shares no `test-hooks` with its callers still compiles.
+    #[cfg(feature = "test-hooks")]
+    pub fn prepare_with_hooks(
+        &self,
+        b: &saman::Blocking,
+        spec: ValidSpec,
+        command: Vec<String>,
+        browser_hub: Option<OwnedFd>,
+        hooks: TestHooks,
+    ) -> Result<Prepared, Refusal> {
+        self.prepare_hooked(b, spec, command, browser_hub, hooks)
+    }
+
+    fn prepare_hooked(
+        &self,
+        b: &saman::Blocking,
+        spec: ValidSpec,
+        command: Vec<String>,
+        browser_hub: Option<OwnedFd>,
+        hooks: Hooks,
+    ) -> Result<Prepared, Refusal> {
         let Some(target) = self.target() else {
             return Err(none::refusal("this host has none"));
         };

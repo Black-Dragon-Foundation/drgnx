@@ -315,14 +315,7 @@ fn launch_in(
         }
         None => (None, None),
     };
-    let prepared = sb.prepare(
-        b,
-        valid,
-        command,
-        host,
-        #[cfg(feature = "test-hooks")]
-        gleipnir::TestHooks::default(),
-    )?;
+    let prepared = sb.prepare(b, valid, command, host)?;
     Ok(Launch {
         spec: sandbox::to_draugr(prepared.invocation),
         status: prepared.status,

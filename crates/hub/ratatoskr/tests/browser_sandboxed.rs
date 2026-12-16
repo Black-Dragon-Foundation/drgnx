@@ -156,14 +156,7 @@ fn the_host_starts_under_its_layer() {
             "sleep 60".into(),
         ];
         let prepared = sb
-            .prepare(
-                b2,
-                valid,
-                command,
-                Some(end.into()),
-                #[cfg(feature = "test-hooks")]
-                gleipnir::TestHooks::default(),
-            )
+            .prepare(b2, valid, command, Some(end.into()))
             .unwrap_or_else(|r| panic!("refused: {r}"));
         saman::block_on_current(async {
             let mut child = draugr::spawn_pinned(sandbox::to_draugr(prepared.invocation))

@@ -148,10 +148,7 @@ fn prep_with(
     hub: Option<OwnedFd>,
 ) -> Result<Prepared, Refusal> {
     let cmd = cmd.iter().map(|s| s.to_string()).collect();
-    #[cfg(feature = "test-hooks")]
-    return sb.prepare(b, spec, cmd, hub, TestHooks::default());
-    #[cfg(not(feature = "test-hooks"))]
-    sb.prepare(spec, cmd, hub)
+    sb.prepare(b, spec, cmd, hub)
 }
 
 /// One end of a fresh socketpair (the hub would keep the other).
@@ -628,7 +625,7 @@ fn test_hooks_reach_the_inner_spec() {
         ] {
             let p = fx
                 .sandbox(b2, kind)
-                .prepare(
+                .prepare_with_hooks(
                     b2,
                     fx.spec(target),
                     vec!["/bin/true".into()],
@@ -644,7 +641,7 @@ fn test_hooks_reach_the_inner_spec() {
         let probe = vec!["/opt/probe".to_string(), "--as-browser".into()];
         let p = fx
             .sandbox(b2, BackendKind::Bwrap)
-            .prepare(
+            .prepare_with_hooks(
                 b2,
                 fx.browser_spec(Target::LinuxBwrap),
                 vec!["/bin/true".into()],

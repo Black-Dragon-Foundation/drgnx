@@ -636,7 +636,7 @@ mod run {
                 .map_err(|e| setup(format!("the browser's socketpair: {e}")))?;
             (Some(hub), Some(std::os::fd::OwnedFd::from(host)))
         };
-        let prepared = sandbox.prepare(b, valid, a.command.clone(), host, hooks)?;
+        let prepared = sandbox.prepare_with_hooks(b, valid, a.command.clone(), host, hooks)?;
         Ok((prepared, hub))
     }
 
