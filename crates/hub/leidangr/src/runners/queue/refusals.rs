@@ -40,6 +40,46 @@ pub(super) fn class_of(r: &WaitReason, runner: &str, state: Option<&RunnerState>
     }
 }
 
+/// The requeue a reason of the attempt protocol's ([`attempts::RUNNER_LOST`], …) is.
+pub(super) fn requeue_of(reason: &str) -> jb::Requeue {
+    // a refusal with a wait names the runner's reason after the fixed words: `refused: waits: disk-read-only`
+    if let Some(rest) = reason.strip_prefix(attempts::WAITED) {
+        return match rest.strip_prefix(": ") {
+            Some(name) if !name.is_empty() => jb::Requeue::WaitedFor(name.to_string()),
+            _ => jb::Requeue::Waited,
+        };
+    }
+    match reason {
+        attempts::PREEMPTED => jb::Requeue::Preempted,
+        attempts::REFUSED => jb::Requeue::Refused,
+        attempts::MOVED => jb::Requeue::Moved,
+        attempts::EVICTED => jb::Requeue::Evicted,
+        _ => jb::Requeue::RunnerLost,
+    }
+}
+
+/// The name of a runner's refusal reason, as `jobs why` and the hub's log say it: the variant in lower case with dashes
+/// (`disk-read-only`, `no-room`), none of its numbers.
+pub(super) fn wait_name(r: &WaitReason) -> String {
+    let dbg = format!("{r:?}");
+    let word: String = dbg
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let mut out = String::new();
+    for (i, c) in word.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('-');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Whether R is a refusal for the machine's own state (its battery): it ends when that state changes, and the job is
 /// offered to that machine no more until it does ([`Queue::never_may_end`]: a new link, a change of its battery, a
 /// change of its switches), never again at the next tick.

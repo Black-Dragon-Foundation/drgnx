@@ -490,6 +490,40 @@ impl Queue {
         }
     }
 
+    /// Runner NAME said a room that lets more in (more free memory or disk, the stop over, less held): only the refusals
+    /// that depend on the room end: no room for the memory, the ladder's stop, the disk need and the disk's stop floor.
+    /// Every other refusal ends with its own event (a finish there, a core more free, a new link, and a disk report for
+    /// the disk's state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
+    fn room_may_end(st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
+            r.busy_held.retain(|_, why| {
+                !matches!(
+                    why,
+                    WaitReason::NoRoom { .. }
+                        | WaitReason::LadderStop
+                        | WaitReason::DiskNeed { .. }
+                        | WaitReason::DiskFloorStop { .. }
+                )
+            });
+        }
+    }
+
+    /// Runner NAME's disk report REP: the refusals for its disk's state end when the report says it is over: a read-only
+    /// filesystem that is writable now, a btrfs with 4 GiB or more unallocated (or no btrfs).
+    fn disk_may_end(st: &mut Core, name: &str, rep: &forseti::disk::DiskReport) {
+        let writable = !rep.fs.iter().any(|f| f.read_only);
+        let allocated = rep
+            .btrfs_unallocated
+            .is_none_or(|u| u >= 4 * forseti::disk::GIB);
+        if let Some(r) = st.runners.get_mut(name) {
+            r.busy_held.retain(|_, why| match why {
+                WaitReason::DiskReadOnly => !writable,
+                WaitReason::DiskAlloc => !allocated,
+                _ => true,
+            });
+        }
+    }
+
     /// Runner NAME's `ready` read FREE_CPU cores free: a core more than at its last busy refusal may be the one that the
     /// refused jobs wait for (a program that is not ours ended; no job of ours finished). A runner admits whole cores.
     fn busy_cpu_rose(st: &mut Core, name: &str, free_cpu: f64) {
@@ -770,19 +804,24 @@ impl Queue {
                 // its threads, slot family, island or an output folder are in use, or its admission had no place for the
                 // offer: nothing is offered to it for this job until an attempt finishes there, a newer room, a core more
                 // free, or (a full admission) another answer: no room frame follows these refusals, and an offer again at
-                // once is a loop at the speed of the link (the concurrency audit, C3)
+                // once is a loop at the speed of the link (the concurrency audit, C3). So is every other reason a runner
+                // names (a drain, a disk that is read-only or has no space to allocate, a head's protection, and the
+                // refusals for room, which a room frame ends but only after this pass: the proof run ipf12 offered one job
+                // many times a second, each offer refused, "waited 0 s"): the only refusals with a hold of their own are
+                // the gap, a full probe slot, a pressure, and the ones that never end by themselves or end with the
+                // machine's own state
                 if let Some(held) = &reason
-                    && matches!(
+                    && !matches!(
                         held,
-                        WaitReason::Threads
-                            | WaitReason::IslandBusy
-                            | WaitReason::State { .. }
-                            | WaitReason::OutputBusy { .. }
-                            | WaitReason::Busy
+                        WaitReason::Gap { .. }
+                            | WaitReason::Probe { .. }
+                            | WaitReason::Pressure { .. }
                     )
+                    && !state_refusal(held)
                     && current
                     && !is_canary(&job)
                     && let Some(rr) = st.runners.get_mut(runner)
+                    && !matches!(class_of(held, runner, Some(&rr.state)), Class::Never)
                 {
                     rr.busy_cpu = rr.ready.as_ref().map_or(0.0, |rd| rd.budget.cpu);
                     rr.busy_held.insert(job.clone(), held.clone());
@@ -802,17 +841,21 @@ impl Queue {
                 }
                 // a refusal that names a wait (room, a probe slot, a disk pass, a gap) came before any admission: the offer
                 // was no start, and takes no attempt number
-                let waited = reason.is_some();
+                let waited = reason.as_ref().map(wait_name);
                 let effects = st.attempts.step(
                     now,
                     AEvent::Refused {
                         runner: runner.into(),
                         r,
-                        waited,
+                        waited: waited.clone(),
                     },
                 );
                 if current && !is_canary(&job) {
-                    tracing::info!("runners: {runner} refused job {job}: {why}");
+                    // the reason's name is in the line, so a loop of refusals shows which one it is
+                    tracing::info!(
+                        "runners: {runner} refused job {job} ({}): {why}",
+                        waited.as_deref().unwrap_or("no wait")
+                    );
                 }
                 self.apply(b, st, effects, now, out);
                 Self::put_attempts(st, &job);
@@ -848,8 +891,24 @@ impl Queue {
                     disk_waits,
                     wanted,
                 };
+                // only a room that lets more in can end a busy hold: one that lets less in (a refusal's own room says
+                // the memory it counted; a read that fell) changes nothing the refused jobs wait for
+                let holds = |v: &forseti::attempt::RoomView| {
+                    v.held.iter().map(|h| h.reserve_mib).sum::<u64>()
+                };
+                let more = match st.runners.get(runner).and_then(|r| r.room.as_ref()) {
+                    None => true,
+                    Some(was) => {
+                        view.free_mib > was.free_mib
+                            || (was.stopped && !view.stopped)
+                            || holds(&view) < holds(was)
+                            || view.disk.map(|d| d.free_mib) > was.disk.map(|d| d.free_mib)
+                    }
+                };
                 if Self::take_room(st, runner, view) {
-                    Self::busy_may_end(st, runner);
+                    if more {
+                        Self::room_may_end(st, runner);
+                    }
                     // the memory this runner says it has may let a job frozen on it go on, and another runner that has
                     // room takes a job another froze for other programs' load
                     self.thaw_frozen(b, st, runner, now, out);
@@ -1185,6 +1244,7 @@ impl Queue {
                     .map(|id| (id, None, "the runner's guard removed it".to_string()))
                     .collect();
                 self.evicted_copies(b, st, runner, &gone, now);
+                Self::disk_may_end(st, runner, &rep);
                 st.disk.report(runner, &rep, now);
                 self.tell_disk_notices(st);
                 // the runner plans its own disk: the hub keeps the view and sends the pins, never an order

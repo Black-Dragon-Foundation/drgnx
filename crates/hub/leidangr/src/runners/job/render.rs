@@ -33,8 +33,12 @@ pub fn machines(each: &[Refusal]) -> String {
     each.iter().map(refusal).collect::<Vec<_>>().join("; ")
 }
 
-fn requeue(r: Requeue) -> &'static str {
-    match r {
+fn requeue(r: &Requeue) -> std::borrow::Cow<'static, str> {
+    if let Requeue::WaitedFor(name) = r {
+        return format!("its runner could not take it now: {name}: it waits there").into();
+    }
+    let text: &'static str = match r {
+        Requeue::WaitedFor(_) => "its runner could not take it now: it waits there",
         Requeue::RunnerLost => "its runner was lost",
         Requeue::Preempted => "preempted",
         Requeue::Refused => "its runner refused it",
@@ -49,14 +53,15 @@ fn requeue(r: Requeue) -> &'static str {
         Requeue::Setup => "its attempt could not start on its runner (infra: setup); it runs again",
         Requeue::NotStarted => "the hub restarted before its start here, which never ran",
         Requeue::Rebooted => "its machine started again while it was frozen: it runs again",
-    }
+    };
+    text.into()
 }
 
 /// WHY a ready job waits.
 pub fn why(w: &Why) -> String {
     match w {
         Why::New(None) => "not looked at yet".into(),
-        Why::New(Some(r)) => format!("back in the queue: {}", requeue(*r)),
+        Why::New(Some(r)) => format!("back in the queue: {}", requeue(r)),
         Why::Behind(p) => super::super::queue::wait_text(&forseti::WaitReason::Behind(*p)),
         Why::Drain(m) => format!("{m}: the machine is draining"),
         Why::DrainGaveUp(m) => {

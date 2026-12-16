@@ -77,17 +77,51 @@ impl Said {
 }
 
 /// `jobs why`'s history lines: each wait with its length ("waited 12 min for ...", "waits since ...").
+///
+/// Ended waits of one kind ([`kind`]), one after the other, are one line: their whole length and `(N times)` (a job that
+/// is offered and sent back again and again says so once, not once for each offer). A wait that goes on is a line of its
+/// own.
 pub fn history_lines(rows: &[WaitRow], now: u64) -> Vec<String> {
-    rows.iter()
-        .map(|r| match r.ended {
-            Some(e) => format!("waited {} for: {}", span(e.saturating_sub(r.at)), r.reason),
-            None => format!(
-                "waiting for {}: {}",
-                span(now.saturating_sub(r.at)),
-                r.reason
-            ),
-        })
-        .collect()
+    // each line: the first wait's words, the length of all of them, how many
+    let mut ended: Vec<(&str, u64, u32)> = vec![];
+    let mut out = vec![];
+    let flush = |ended: &mut Vec<(&str, u64, u32)>, out: &mut Vec<String>| {
+        for (reason, len, n) in ended.drain(..) {
+            let times = if n > 1 {
+                format!(" ({n} times)")
+            } else {
+                String::new()
+            };
+            out.push(format!("waited {} for: {reason}{times}", span(len)));
+        }
+    };
+    for r in rows {
+        match r.ended {
+            Some(e) => {
+                let len = e.saturating_sub(r.at);
+                let same = ended
+                    .last()
+                    .is_some_and(|(first, _, _)| kind(first) == kind(&r.reason));
+                if same && let Some((_, total, n)) = ended.last_mut() {
+                    *total += len;
+                    *n += 1;
+                } else {
+                    flush(&mut ended, &mut out);
+                    ended.push((&r.reason, len, 1));
+                }
+            }
+            None => {
+                flush(&mut ended, &mut out);
+                out.push(format!(
+                    "waiting for {}: {}",
+                    span(now.saturating_sub(r.at)),
+                    r.reason
+                ));
+            }
+        }
+    }
+    flush(&mut ended, &mut out);
+    out
 }
 
 fn span(s: u64) -> String {
@@ -238,6 +272,31 @@ mod tests {
                 "waited 1 min for: needs 100 MiB",
                 "waited 1 min for: the machine is on battery",
                 "waiting for 1 min: r1: unreachable"
+            ]
+        );
+    }
+
+    /// [D] pure: waits of one kind, one after the other, are one line with their count and their whole length (a job
+    /// offered and sent back again and again says so once), and a wait of another kind between them splits the line.
+    #[test]
+    fn repeated_waits_of_one_kind_are_one_line_with_a_count() {
+        let back = "back in the queue: its runner could not take it now: it waits there";
+        let mut history = vec![];
+        for n in 0..5u64 {
+            history.push((100 + n, Some(back.to_string())));
+            history.push((100 + n, None));
+        }
+        history.push((110, Some("needs 100 MiB".to_string())));
+        history.push((130, None));
+        history.push((140, Some(back.to_string())));
+        history.push((141, None));
+        let r = rows(&history);
+        assert_eq!(
+            history_lines(&r, 200),
+            [
+                format!("waited 0 s for: {back} (5 times)"),
+                "waited 20 s for: needs 100 MiB".to_string(),
+                format!("waited 1 s for: {back}"),
             ]
         );
     }

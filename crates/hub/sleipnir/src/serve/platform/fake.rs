@@ -246,6 +246,12 @@ impl Platform for Fake {
         // the free space is what `df` reads next: admission and the disk guard see one disk
         // read before the literal below: a lock taken inside it lives to its end, where `on_ac` takes it again
         let mem_some10 = saman::lock(&self.calls).mem_psi;
+        // as the Linux platform reads it: what the work disk's filesystem says of itself
+        let disk_health = saman::lock(&self.calls)
+            .fs
+            .first()
+            .map(|r| r.health())
+            .unwrap_or_default();
         let disk_free_gb = saman::lock(&self.calls)
             .disk_free
             .front()
@@ -264,7 +270,7 @@ impl Platform for Fake {
             disk_free_gb,
             disk_total_gb: 1000,
             disk_unused_gib: 0,
-            disk_health: Default::default(),
+            disk_health,
             on_ac: !saman::lock(&self.calls).on_battery,
             last_start: None,
             last_start_small: false,

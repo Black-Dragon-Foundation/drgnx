@@ -1227,7 +1227,7 @@ impl<W: Write + 'static> Serve<W> {
                     let sized = measured > 0 && !s.disk.pass.running();
                     match why {
                         Some(why) if !s.disk.pass.running() => s.guard_pass(None, why),
-                        _ if sized => s.disk_report(),
+                        _ if sized || s.health_owed => s.disk_report(),
                         _ => Next::Go,
                     }
                 }

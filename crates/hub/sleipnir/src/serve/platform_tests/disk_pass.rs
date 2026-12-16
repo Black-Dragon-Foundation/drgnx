@@ -106,3 +106,52 @@ fn the_free_space_check_has_a_timer_only_while_something_waits_for_disk() {
     })
     .unwrap();
 }
+
+/// [D] The work disk's health as the Linux platform reads it (a read-only flip, btrfs's unallocated bytes) is what admission
+/// refuses for, and the refusal is followed at once by the `disk` frame that says it, so the hub holds the job until a report
+/// says the disk is fine. Every disk event after it (a job's end, an output commit) reports again while the refusal stands, and
+/// no timer does.
+#[test]
+fn a_read_only_refusal_is_followed_by_the_disk_report_and_each_disk_event_reports_again() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        let fs = |read_only: bool| forseti::disk::FsReading {
+            mount: "/".into(),
+            fstype: "ext4".into(),
+            free: 500 * GB,
+            total: 1000 * GB,
+            read_only,
+            ..Default::default()
+        };
+        saman::lock(&calls).fs = vec![fs(true)];
+        offer(b, &mut s);
+        let frames = out.take();
+        let at = |f: &Frame| match f {
+            Frame::Refuse {
+                reason: Some(forseti::WaitReason::DiskReadOnly),
+                ..
+            } => Some("refused"),
+            Frame::Disk(r) if r.fs.iter().any(|f| f.read_only) => Some("read-only report"),
+            _ => None,
+        };
+        assert_eq!(
+            frames.iter().filter_map(at).collect::<Vec<_>>(),
+            ["refused", "read-only report"],
+            "{frames:?}"
+        );
+        // the disk is writable now, and the next disk event says so
+        saman::lock(&calls).fs = vec![fs(false)];
+        s.disk_event();
+        let frames = out.take();
+        assert!(
+            frames
+                .iter()
+                .any(|f| matches!(f, Frame::Disk(r) if !r.fs.iter().any(|f| f.read_only))),
+            "the disk event reports the writable disk: {frames:?}"
+        );
+    })
+    .unwrap();
+}
