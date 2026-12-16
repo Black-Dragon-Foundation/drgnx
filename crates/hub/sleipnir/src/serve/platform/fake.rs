@@ -226,6 +226,8 @@ impl Platform for Fake {
         _limits: &Limits,
     ) -> io::Result<forseti::MachineState> {
         // the free space is what `df` reads next: admission and the disk guard see one disk
+        // read before the literal below: a lock taken inside it lives to its end, where `on_ac` takes it again
+        let mem_some10 = saman::lock(&self.calls).mem_psi;
         let disk_free_gb = saman::lock(&self.calls)
             .disk_free
             .front()
@@ -238,7 +240,7 @@ impl Platform for Fake {
             mem_total_mib: 32_768,
             mem_available_mib: *saman::lock(&self.avail_mib),
             psi: forseti::Psi {
-                mem_some10: saman::lock(&self.calls).mem_psi,
+                mem_some10,
                 ..Default::default()
             },
             disk_free_gb,
