@@ -231,6 +231,7 @@ impl Ctx {
             .as_ref()
             .map_or_else(Default::default, |b| b.settings.follow());
         let need_mib = o.spec.mem_mib.min;
+        let takes_part = o.spec.derived.jobserver;
         let meta = Meta {
             hub_id: self.cfg.hub_id.clone(),
             r: o.r.clone(),
@@ -252,6 +253,7 @@ impl Ctx {
             ),
             input_key: o.input_key,
             slot: None,
+            pool_base_mib: takes_part.then_some(admitted.grant.mem_cap_mib),
         };
         // R1: the register entry first, then the folder; an entry that cannot be written refuses the offer
         if let Err(e) = self.register_job(b, &dir, &meta.spec) {

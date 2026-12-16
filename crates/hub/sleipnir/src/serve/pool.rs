@@ -155,7 +155,13 @@ impl<W: Write + 'static> Serve<W> {
             .live
             .values()
             .filter(|l| l.meta.started().is_some() && l.meta.spec.derived.jobserver && !l.ended())
-            .map(|l| (l.meta.r.job.clone(), l.meta.grant.mem_cap_mib))
+            // the base of the cap is the one the job was admitted with, not the cap the raises made of it
+            .map(|l| {
+                (
+                    l.meta.r.job.clone(),
+                    l.meta.pool_base_mib.unwrap_or(l.meta.grant.mem_cap_mib),
+                )
+            })
             .collect();
         if running.is_empty() {
             return Next::Go;
@@ -288,11 +294,6 @@ impl<W: Write + 'static> Serve<W> {
             waiting_p12_cores,
         };
         let shares = forseti::alloc::share(&jobs, &room);
-        annall::eline!(
-            "sleipnir serve: pool diagnosis: jobs {} room {room:?} shares {:?}",
-            jobs.len(),
-            shares.tokens
-        );
         let machine_mib = self.limits.max_job_mib.unwrap_or(m.mem_total_mib);
         let (mut now, mut raises) = (vec![], vec![]);
         for (job, tokens) in jobs.iter().zip(&shares.tokens) {
@@ -322,13 +323,6 @@ impl<W: Write + 'static> Serve<W> {
             };
             let tokens = (1..=*tokens).rev().find(|n| fits(*n)).unwrap_or(1);
             let need = cap_for(tokens).min(hard.max(e.base_mib));
-            annall::eline!(
-                "sleipnir serve: pool diagnosis: {} tokens {tokens} (share {}) need {need} cap {cap_now} started {} parallelism {}",
-                job.id,
-                tokens,
-                l.meta.started().is_some(),
-                e.parallelism()
-            );
             if tokens <= e.parallelism() || cap_now >= need {
                 now.push((job.id.clone(), tokens));
             } else if l.meta.started().is_some() {
