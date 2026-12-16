@@ -120,3 +120,37 @@ fn a_cell_with_no_process_answers_get_with_its_state() {
         assert!(hub.get("other").is_err());
     });
 }
+
+/// A restarted session whose row holds the user's wheel is held in the first answer of its cell, before any process
+/// serves it: a client that reads it then must not find it free (`held_by`, `paused`, and the queue kept).
+#[test]
+fn a_cell_whose_row_holds_the_wheel_answers_held_before_its_process_is_up() {
+    use super::life::{Hold, WheelHold};
+    saman::block_on_current(async {
+        let hub = crate::Hub::default();
+        let mut row = Row::new();
+        row.holds.insert(Hold::Wheel {
+            wheel: WheelHold::Held { base: None },
+        });
+        row.queue
+            .push("kept while held".into(), Origin::User, false);
+        let cell = SessionCell::new("s1", row, Arc::new(HubCell::default()));
+        cell.record((
+            "s1".into(),
+            "n".into(),
+            "mock".into(),
+            "worker".into(),
+            "/w".into(),
+            None,
+            None,
+            "acp1".into(),
+            None,
+            0.0,
+        ));
+        hub.insert_cell(cell);
+        let s = hub.get("s1").expect("the cell answers").session;
+        assert_eq!(s.held_by.as_deref(), Some("user"), "{s:?}");
+        assert_eq!(s.paused, Some(true), "{s:?}");
+        assert_eq!(s.queue, ["kept while held"], "{s:?}");
+    });
+}
