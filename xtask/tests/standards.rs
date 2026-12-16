@@ -1164,6 +1164,7 @@ fn state_lines(out: &str, file: &str, rule: &str) -> Vec<String> {
         "one-door",
         "raw-graph-write",
         "no-sqlite-open",
+        "no-checkpoint-outside-sync",
     ]
     .contains(&rule)
     {
@@ -1881,6 +1882,55 @@ fn an_error_behind_a_feature_fails_the_all_features_clippy() {
             clippy_on_feature_gate(b, &["--all-features"]),
             0,
             "--all-features must reach the feature-gated error"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_flush_outside_the_files_owner_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        // `sync_all()`, `sync_data()` and `fsync(..)` flush a file: only eitri's `sync` does; a method of the same name
+        // that takes an argument is another call
+        let hits = lines(
+            &out,
+            "crates/bad/src/fsync.rs",
+            "[files/no-fsync-outside-owner]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["5", "6", "7"], "{out}");
+        assert!(
+            !out.lines()
+                .any(|l| l.starts_with("crates/villa/") && l.contains("no-fsync-outside-owner")),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// A WAL checkpoint is the store owner's sync thread's, in its one file (`sync.rs` of the owner's crate): the text
+/// `wal_checkpoint` in the code of another file is a finding, in the owner's own crate too. A test may name it.
+#[test]
+fn a_wal_checkpoint_outside_the_owners_sync_file_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        assert_eq!(
+            state_lines(&out, "checkpoint.rs", "no-checkpoint-outside-sync"),
+            ["2"],
+            "{out}"
+        );
+        assert!(
+            lines(
+                &out,
+                "crates/owner/src/sync.rs",
+                "[store/no-checkpoint-outside-sync]"
+            )
+            .is_empty(),
+            "{out}"
         );
     })
     .unwrap();

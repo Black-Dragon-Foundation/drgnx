@@ -49,6 +49,7 @@ const RULES: &[&str] = &[
     "one-door",
     "raw-graph-write",
     "no-sqlite-open",
+    "no-checkpoint-outside-sync",
     "no-content-length-framing",
 ];
 
@@ -1425,6 +1426,26 @@ impl<'ast> Visit<'ast> for State<'_> {
     fn visit_lit_str(&mut self, s: &'ast syn::LitStr) {
         let v = s.value();
         self.check_framing(s);
+        // `no-checkpoint-outside-sync`: a WAL checkpoint is the store owner's sync thread's, in its one file
+        if self.tests == 0
+            && v.contains("pragma")
+            && v.contains("wal_checkpoint")
+            && !self
+                .ctx
+                .rel
+                .ends_with(&format!("/{}/src/sync.rs", self.ctx.store_owner))
+            && let Some(id) = self.rule("no-checkpoint-outside-sync")
+        {
+            self.hit(
+                s.span(),
+                &id,
+                "no-checkpoint-outside-sync",
+                format!(
+                    "a WAL checkpoint outside `{owner}`'s sync thread (`{owner}::sync`): a store is checkpointed only there, never on a request or owner thread",
+                    owner = self.ctx.store_owner
+                ),
+            );
+        }
         if let Some(id) = self.rule("one-writer") {
             for (class, table) in stores::sql_writes(&v) {
                 self.check_write(s.span(), &id, class, &table);

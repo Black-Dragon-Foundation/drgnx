@@ -227,7 +227,7 @@ impl Log {
         if len > self.committed.1 {
             let f = eitri::open_append(b, &path, Some(0o600))?;
             f.set_len(self.committed.1)?;
-            f.sync_data()?;
+            eitri::sync::data(b, &f)?;
         }
         Ok(())
     }

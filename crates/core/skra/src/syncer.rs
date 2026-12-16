@@ -60,45 +60,47 @@ fn run(b: &saman::Blocking, rx: Receiver<Job>) {
                 Err(_) => break,
             }
         }
-        process(batch);
+        process(b, batch);
     }
 }
 
 /// Writes the batch's records, each segment's in order, and answers each flush after the records before it.
-fn process(batch: Vec<Job>) {
+fn process(b: &saman::Blocking, batch: Vec<Job>) {
     let mut pending: Vec<(Arc<Inner>, Vec<u8>)> = Vec::new();
     for job in batch {
         match job {
             Job::Write { seg, bytes } => {
                 match pending.iter_mut().find(|(s, _)| Arc::ptr_eq(s, &seg)) {
-                    Some((_, b)) => b.extend_from_slice(&bytes),
+                    Some((_, held)) => held.extend_from_slice(&bytes),
                     None => pending.push((seg, bytes)),
                 }
             }
             Job::Flush { reply } => {
-                commit(&mut pending);
+                commit(b, &mut pending);
                 saman::delivered(reply.send(()), "a log flush's waiter");
             }
         }
     }
-    commit(&mut pending);
+    commit(b, &mut pending);
 }
 
-fn commit(pending: &mut Vec<(Arc<Inner>, Vec<u8>)>) {
+fn commit(b: &saman::Blocking, pending: &mut Vec<(Arc<Inner>, Vec<u8>)>) {
     for (seg, bytes) in pending.drain(..) {
-        seg.write_out(&bytes);
+        seg.write_out(b, &bytes);
     }
 }
 
 impl Inner {
     /// Writes `bytes` to the end of the file and makes them durable; on a failure the segment is failed for good
     /// (its appenders and `sync` say so) and nothing more is written to it.
-    fn write_out(&self, bytes: &[u8]) {
+    fn write_out(&self, b: &saman::Blocking, bytes: &[u8]) {
         if self.is_failed() {
             return;
         }
         let mut f = &self.file;
-        let done = f.write_all(bytes).and_then(|()| f.sync_data());
+        let done = f
+            .write_all(bytes)
+            .and_then(|()| eitri::sync::data(b, &self.file));
         match done {
             Ok(()) => self.advance_flushed(bytes.len() as u64),
             Err(e) => self.fail(&e.to_string()),

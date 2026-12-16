@@ -109,7 +109,7 @@ pub(crate) fn create_new_file(
         .map_err(std::io::Error::from)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     f.write_all(text.as_bytes())
-        .and_then(|()| f.sync_all())
+        .and_then(|()| eitri::sync::file(b, &f))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 

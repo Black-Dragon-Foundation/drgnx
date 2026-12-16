@@ -37,6 +37,7 @@ pub mod fs;
 mod open;
 mod read;
 pub mod socket;
+pub mod sync;
 mod token;
 mod tree;
 mod trusted;

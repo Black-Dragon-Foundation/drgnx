@@ -219,7 +219,7 @@ fn a_file_cut_or_rewritten_under_the_map_is_a_conflict() {
         let mut f = eitri::open_existing(b3, &path).expect("open for writing");
         f.seek(std::io::SeekFrom::Start(10)).expect("seek");
         f.write_all(b"ZZ").expect("rewritten in place");
-        f.sync_all().expect("sync");
+        eitri::sync::file(b3, &f).expect("sync");
         assert!(b.base_changed(), "an in-place write makes the base stale");
         let mut b2 = Buffer::open_mapped(b3, &path).expect("mapped again");
         f.set_len(1 << 10).expect("cut");

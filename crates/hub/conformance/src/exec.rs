@@ -939,7 +939,7 @@ impl Runner<'_> {
         // the copy on the disk in this step: hundreds of MB left to write back made the row's next timed step (a
         // bridge's first fsync behind them) wait seconds under a full run's load
         eitri::fs::open(b, &to)
-            .and_then(|f| f.sync_all())
+            .and_then(|f| eitri::sync::file(b, &f))
             .map_err(|e| format!("{}: {e}", to.display()))
     }
 

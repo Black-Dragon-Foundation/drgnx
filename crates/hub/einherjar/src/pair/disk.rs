@@ -378,7 +378,7 @@ pub fn replace(
                     .map_err(|e| io("the mode", e))?;
                 lost = copy_xattrs(b2, old.as_fd(), fd.as_fd());
             }
-            rustix::fs::fsync(&fd).map_err(|e| io("the write", e))?;
+            eitri::sync::fd(b2, &fd).map_err(|e| io("the write", e))?;
             // the name once more, just before the rename: still the file read (or still none)
             let now = rustix::fs::statat(parent.as_fd(), name, AtFlags::SYMLINK_NOFOLLOW).ok();
             let same = match (&st, &now) {

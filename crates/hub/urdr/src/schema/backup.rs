@@ -54,8 +54,8 @@ fn private_dir(b: &saman::Blocking, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn fsync(b: &saman::Blocking, path: &Path) -> Result<()> {
-    Ok(eitri::fs::open(b, path)?.sync_all()?)
+fn flush_path(b: &saman::Blocking, path: &Path) -> Result<()> {
+    Ok(eitri::sync::file(b, &eitri::fs::open(b, path)?)?)
 }
 
 /// Snapshot the file at PATH, read through CONN, into `<backup_root>/pre-<commit>/<path under the data or state root>`.
@@ -100,9 +100,9 @@ pub fn backup_at(
             return Err(Error::Refused(format!("the backup failed its check: {ok}")));
         }
         drop(copy);
-        fsync(b, &tmp)?;
+        flush_path(b, &tmp)?;
         eitri::fs::rename(b, &tmp, &dest)?;
-        fsync(b, dir)?;
+        flush_path(b, dir)?;
         Ok(())
     })();
     if let Err(e) = made {
@@ -180,7 +180,7 @@ pub fn restore(b: &saman::Blocking, backup: &Path, live: &Path) -> Result<()> {
     remove_if_there(b, &tmp)?;
     let copied = (|| -> Result<()> {
         source.execute("vacuum into ?1", [tmp.to_string_lossy().as_ref()])?;
-        fsync(b, &tmp)?;
+        flush_path(b, &tmp)?;
         drop_wal(b, live)?;
         eitri::fs::rename(b, &tmp, live)?;
         Ok(())

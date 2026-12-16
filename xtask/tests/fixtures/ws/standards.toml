@@ -20,7 +20,7 @@ conformance = "crates/owner/tests/conformance.rs"
 id = "files"
 owner = "villa"
 clippy = ["std::fs::File::create"]
-scan = ["no-tree-walk"]
+scan = ["no-tree-walk", "no-fsync-outside-owner"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]
@@ -125,7 +125,7 @@ conformance = "crates/owner/tests/conformance.rs"
 [[standard]]
 id = "store"
 owner = "owner"
-scan = ["one-writer", "one-door", "raw-graph-write", "no-sqlite-open"]
+scan = ["one-writer", "one-door", "raw-graph-write", "no-sqlite-open", "no-checkpoint-outside-sync"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]

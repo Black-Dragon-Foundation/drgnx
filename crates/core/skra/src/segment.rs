@@ -80,7 +80,7 @@ impl Segment {
         let file = eitri::open_append(b, &path, Some(0o600))?;
         if file.metadata()?.len() > valid {
             file.set_len(valid)?;
-            file.sync_data()?;
+            eitri::sync::data(b, &file)?;
         }
         Ok(Segment {
             inner: Arc::new(Inner {

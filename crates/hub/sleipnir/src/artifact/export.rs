@@ -204,7 +204,7 @@ pub fn tar_into(b: &saman::Blocking, dir: &Path, at: &Path) -> villa::Result<()>
     let mut f = eitri::open_append(b, at, Some(0o600))
         .map_err(|e| villa::Error::io(format!("{}: {e}", at.display())))?;
     write_tar(b, dir, &mut f)?;
-    f.sync_data()
+    eitri::sync::data(b, &f)
         .map_err(|e| villa::Error::io(format!("{}: {e}", at.display())).with_source(e))
 }
 

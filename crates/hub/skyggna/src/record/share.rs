@@ -255,7 +255,7 @@ fn export(
             out.write_all(&sealed)?;
             size += 4 + sealed.len() as u64;
         }
-        out.sync_all()?;
+        eitri::sync::file(b, &out)?;
         Ok(size)
     };
     let bytes = write().map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;

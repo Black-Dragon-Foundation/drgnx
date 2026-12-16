@@ -126,7 +126,7 @@ impl Receiver {
         if self.offset != self.want.size {
             return Err(refused(name, "the bundle is not complete"));
         }
-        self.file.sync_all()?;
+        eitri::sync::file(b, &self.file)?;
         let mut h = Sha256::new();
         let mut f = eitri::fs::open(b, &self.path)?;
         let mut buf = vec![0; CHUNK];

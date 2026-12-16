@@ -37,6 +37,7 @@ pub const SCAN_RULES: &[&str] = &[
     "no-dependency-list-api",
     "prim-outside-owner",
     "no-tree-walk",
+    "no-fsync-outside-owner",
     // the places rule (`scan.rs`): enforced on a crate marked `places`
     "no-system-place",
     // the state rules (`state.rs`, data-flow design §5): enforced on a crate marked `state`
@@ -51,6 +52,7 @@ pub const SCAN_RULES: &[&str] = &[
     "one-door",
     "raw-graph-write",
     "no-sqlite-open",
+    "no-checkpoint-outside-sync",
     "no-content-length-framing",
 ];
 

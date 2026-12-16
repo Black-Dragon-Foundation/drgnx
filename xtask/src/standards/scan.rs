@@ -1805,6 +1805,25 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             self.check_runtime_start(last.ident.span(), &last.ident.to_string());
         }
         self.check_lazy_call(c);
+        // `no-fsync-outside-owner`: a flush of a file by its descriptor
+        if let Expr::Path(p) = &*c.func
+            && let Some(last) = p.path.segments.last()
+            && matches!(
+                last.ident.to_string().as_str(),
+                "fsync" | "fdatasync" | "syncfs"
+            )
+            && let Some(id) = self.rule("no-fsync-outside-owner")
+        {
+            self.hit(
+                last.ident.span(),
+                &id,
+                "no-fsync-outside-owner",
+                format!(
+                    "`{}` flushes a file: only eitri flushes (`eitri::sync::{{file, data, dir, fd}}`), on a thread that may wait",
+                    last.ident
+                ),
+            );
+        }
         if let Expr::Path(p) = &*c.func
             && let Some(id) = self.rule("no-colour-literal")
         {
@@ -1872,6 +1891,22 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                 &id,
                 "disallowed-path",
                 format!("`std::fs::OpenOptions::open` is reached only through `{owner}`"),
+            );
+        }
+        // `no-fsync-outside-owner`: `File::sync_all()` and `File::sync_data()` (a method of that name that takes an
+        // argument is another call)
+        if matches!(m.method.to_string().as_str(), "sync_all" | "sync_data")
+            && m.args.is_empty()
+            && let Some(id) = self.rule("no-fsync-outside-owner")
+        {
+            self.hit(
+                m.method.span(),
+                &id,
+                "no-fsync-outside-owner",
+                format!(
+                    "`{}()` flushes a file: only eitri flushes (`eitri::sync::{{file, data, dir, fd}}`), on a thread that may wait",
+                    m.method
+                ),
             );
         }
         // `st_blocks` read through `MetadataExt`: a size walk of its own; trees are sized by eitri's `tree_blocks`

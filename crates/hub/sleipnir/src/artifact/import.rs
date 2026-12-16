@@ -96,7 +96,7 @@ impl Import {
         let mut f = eitri::open_append(b, &self.file, Some(0o600))
             .map_err(|e| villa::Error::io(format!("{}: {e}", self.file.display())))?;
         std::io::Write::write_all(&mut f, bytes).map_err(|e| io_err(&self.file, e))?;
-        f.sync_data().map_err(|e| io_err(&self.file, e))?;
+        eitri::sync::data(b, &f).map_err(|e| io_err(&self.file, e))?;
         Ok(self.have(b))
     }
 

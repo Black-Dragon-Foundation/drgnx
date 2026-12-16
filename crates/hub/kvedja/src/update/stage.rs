@@ -189,9 +189,7 @@ fn copy_and_judge(
     hlaup::copy(b, &from.join(manifest::FILE), &new.join(manifest::FILE))
         .map_err(|e| villa::Error::io(format!("{}: {e}", manifest::FILE)))?;
     judged(b, manifest, new, ask)?;
-    eitri::fs::open(b, new)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| villa::Error::io(format!("{}: {e}", new.display())))
+    eitri::sync::dir(b, new).map_err(|e| villa::Error::io(format!("{}: {e}", new.display())))
 }
 
 /// DIR holds the build MANIFEST names: every sha256, and the binary says the same commit, build and runner protocol.

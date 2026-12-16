@@ -91,7 +91,7 @@ pub fn archive(b: &saman::Blocking, dir: &Path, due: &[Due]) -> villa::Result<()
             writeln!(file, "{}", d.line)
                 .map_err(|e| villa::Error::io("the archive was not written").with_source(e))?;
         }
-        file.sync_all()
+        eitri::sync::file(b, &file)
             .map_err(|e| villa::Error::io("the archive was not made durable").with_source(e))?;
     }
     Ok(())

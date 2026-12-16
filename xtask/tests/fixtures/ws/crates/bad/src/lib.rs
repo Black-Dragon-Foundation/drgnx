@@ -5,6 +5,7 @@ mod allow;
 mod colour;
 mod command;
 mod dequant;
+mod fsync;
 mod home;
 mod join_in_drop;
 mod keys;

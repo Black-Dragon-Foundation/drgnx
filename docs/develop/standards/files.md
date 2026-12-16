@@ -55,6 +55,13 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
 The scanner rule `no-tree-walk` refuses `.blocks()` in a file that brings in `MetadataExt` outside `eitri`: a size walk
 of its own.
 
+**`eitri::sync`** is the one flush of a file or a folder to the disk outside `eitri`'s own writes: `file` (`fsync`), `data`
+(`fdatasync`, for a file that only grows), `fd` (a descriptor), `dir` (so a rename survives a crash) and the async forms
+`file_async` and `data_async`, which run on the `FS` class. Each takes the blocking token: a flush waits for the disk, so it
+belongs on a thread that may wait, never on a request or control path. The scanner rule `no-fsync-outside-owner` refuses
+`.sync_all()`, `.sync_data()` (with no argument) and a call of `fsync`, `fdatasync` or `syncfs` outside `eitri`. A store's
+WAL is flushed only by `urdr`'s sync thread (`docs/develop/standards/store.md`, "One checkpoint policy").
+
 **`eitri::fs`** is the same calls in the `io::Result` form, for code that reports `std::io::Error`: `write`, `write_mode`
 (a private file; the new file has exactly the mode), `write_in_place` (a file a lock is held on), `write_via` (the caller
 names the temporary), `write_atomic`, `read`, `read_to_string`, `read_sys_to_string`, `rename`, `append` and
@@ -74,7 +81,7 @@ build for it. A `File` that `open` returns is the
 caller's: its reads go on a thread that may wait. With the feature `test-support`, `eitri::fs::disk::slow(path)` holds
 a call on that path until the test releases it (a slow disk, deterministically; one path per process).
 
-**Enforced by:** clippy's `disallowed-methods` on the `std::fs` calls above, and the scanner's `no-tree-walk`. Owner: `eitri` (in `crates/hub/eitri`
+**Enforced by:** clippy's `disallowed-methods` on the `std::fs` calls above, and the scanner's `no-tree-walk` and `no-fsync-outside-owner`. Owner: `eitri` (in `crates/hub/eitri`
 until it moves into `crates/std`), with `hlaup` as co-owner: it creates the files a program writes and then runs, with a
 private descriptor table (a rename keeps the same file, so `replace_file` cannot give that), and `saman` as co-owner: its own
 helpers call `std::fs` where the token is made (`co_owners` in `standards.toml`). Conformance: `crates/hub/eitri/tests/conformance.rs` (a planted link; a full disk

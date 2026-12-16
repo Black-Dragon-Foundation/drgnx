@@ -249,7 +249,9 @@ async fn receive(
         }
     };
     out.flush().await.map_err(disk)?;
-    out.sync_data().await.map_err(disk)?;
+    eitri::sync::data_async(out.into_std().await)
+        .await
+        .map_err(disk)?;
     ended.map(|()| have)
 }
 

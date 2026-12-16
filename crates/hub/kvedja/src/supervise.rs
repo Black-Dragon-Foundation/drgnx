@@ -202,7 +202,7 @@ pub fn write_private(b: &saman::Blocking, file: &Path, text: &str) -> io::Result
     let written = (|| {
         let mut f = eitri::create_exclusive(b, &tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text.as_bytes())?;
-        f.sync_all()?;
+        eitri::sync::file(b, &f)?;
         eitri::fs::rename(b, &tmp, file)
     })();
     if written.is_err() {

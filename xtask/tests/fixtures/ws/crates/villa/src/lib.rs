@@ -30,3 +30,7 @@ pub fn owned_lazy() -> &'static u8 {
 }
 
 bod::command! { id: "o", title: "O", doc: "", args: x, exposure: y, handler: z }
+
+pub fn owned_flush(f: &std::fs::File) -> std::io::Result<()> {
+    f.sync_all()
+}

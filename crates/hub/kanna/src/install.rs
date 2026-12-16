@@ -431,8 +431,8 @@ async fn download(
     }
     #[cfg(not(any(test, feature = "test-hooks")))]
     over_http(url, plain(base), &mut sink, limits).await?;
-    sink.file
-        .sync_all()
+    sink.file = eitri::sync::file_async(sink.file)
+        .await
         .map_err(|e| InstallError::Io(format!("writing the download: {e}")))?;
     Ok(sink.finish())
 }
@@ -451,8 +451,8 @@ pub async fn fetch(url: &str, to: &Path, limits: Limits) -> Result<String, Insta
         max: limits.download,
     };
     over_http(url, false, &mut sink, limits).await?;
-    sink.file
-        .sync_all()
+    sink.file = eitri::sync::file_async(sink.file)
+        .await
         .map_err(|e| InstallError::Io(format!("writing the download: {e}")))?;
     Ok(sink.finish())
 }
