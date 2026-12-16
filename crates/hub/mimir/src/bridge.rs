@@ -13,7 +13,9 @@
 //!   era only). The stateless era (2026-07-28) has nothing to replay.
 //! - While away: `tools/list` and `server/discover` are answered from the cache, `ping` with `{}`. Any other request
 //!   waits up to [`BridgeOpts::wait`] for the socket (a dial is tried at once), then a `tools/call` gets the tool error
-//!   [`RESTARTING`] and anything else `-32603`.
+//!   [`RESTARTING`] and anything else `-32603`. A dial that is under way when the wait ends is waited for: the hub
+//!   that answers its prelude late still answers the request, and a dial that fails ends the wait with the error. The
+//!   connector bounds a dial (an outside bridge's prelude: `kvedja::bridge::PRELUDE`, 5 s).
 //! - A request in flight when the socket dropped is never sent again: a write has no request key before schema 7, so
 //!   a resend could write twice. A `tools/call` gets the tool error [`WENT_AWAY`] (the agent decides), anything else
 //!   `-32603`.
@@ -667,11 +669,14 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
 
     /// The next instant something is due: a dial (only while away and not dialing), or a waiting request's end.
     fn wake(&self) -> Option<Instant> {
+        // while a dial is under way its end is the event: a request that is past its wait is answered when the dial
+        // fails, and sent when it succeeds (the connector bounds a dial: `kvedja::bridge::PRELUDE`)
         let waiting = self
             .queue
             .iter()
             .filter_map(|q| q.wait.as_ref().map(|w| w.until.moment()))
-            .min();
+            .min()
+            .filter(|_| self.dialing.is_none());
         let dial = self
             .next_dial
             .filter(|_| self.live.is_none() && self.dialing.is_none());
@@ -688,10 +693,12 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         }
         let mut i = 0;
         while i < self.queue.len() {
-            if self.queue[i]
-                .wait
-                .as_ref()
-                .is_none_or(|w| !w.until.passed(now))
+            // a dial under way ends first: a hub that answers its prelude late still answers the request
+            if self.dialing.is_some()
+                || self.queue[i]
+                    .wait
+                    .as_ref()
+                    .is_none_or(|w| !w.until.passed(now))
             {
                 i += 1;
                 continue;
@@ -1587,6 +1594,63 @@ mod tests {
             assert_eq!(answer["id"], 3, "{answer}");
             assert_eq!(answer["result"]["content"][0]["text"], "ok", "{answer}");
             assert_eq!(fake.echoes(), 1);
+        });
+    }
+
+    /// The hub's prelude (an outside bridge's `hello` and `mcp/attach`) answers late: a dial is under way when
+    /// `BridgeOpts::wait` passes. The call goes on waiting for that dial, and the hub answers it (the dial's own end is
+    /// bounded by the connector: `kvedja::bridge::PRELUDE`). It is not told "restarting; retry" while the hub is
+    /// about to answer.
+    #[test]
+    fn a_call_waits_past_the_wait_for_a_dial_that_is_under_way() {
+        in_clock(async |clock| {
+            let fake = Fake::new();
+            fake.greeting_known();
+            fake.set_hold(true);
+            let opts = BridgeOpts::default();
+            let mut a = start(&clock, &fake, opts);
+            a.handshake().await;
+            a.send(call(1, "echo")).await;
+            idle().await;
+            // the wait is over; the hub has not finished its prelude
+            clock.advance(opts.wait + Duration::from_secs(1));
+            idle().await;
+            fake.set_hold(false);
+            let answer = a.recv().await;
+            assert_eq!(answer["id"], 1, "{answer}");
+            assert_eq!(
+                answer["result"]["content"][0]["text"], "ok",
+                "the call was answered before the hub's prelude ended: {answer}"
+            );
+            assert_eq!(fake.echoes(), 1);
+        });
+    }
+
+    /// The same wait, and the dial that is under way fails: the call is then told "restarting; retry" (the wait is
+    /// the bound; a dial that ends is the event that lets the bridge answer).
+    #[test]
+    fn a_call_is_told_restarting_when_the_dial_under_way_fails_past_the_wait() {
+        in_clock(async |clock| {
+            let fake = Fake::new();
+            fake.greeting_known();
+            fake.set_hold(true);
+            fake.set_up(false);
+            let opts = BridgeOpts::default();
+            let mut a = start(&clock, &fake, opts);
+            a.handshake().await;
+            a.send(call(1, "echo")).await;
+            idle().await;
+            clock.advance(opts.wait + Duration::from_secs(1));
+            idle().await;
+            fake.set_hold(false);
+            assert_eq!(
+                a.recv().await,
+                json!({"jsonrpc": "2.0", "id": 1, "result": {
+                    "content": [{"type": "text", "text": RESTARTING}],
+                    "isError": true,
+                }})
+            );
+            assert_eq!(fake.echoes(), 0);
         });
     }
 
