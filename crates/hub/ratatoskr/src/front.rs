@@ -1977,6 +1977,10 @@ mod tests {
         })
     }
 
+    /// The methods the routing tests below leave out: the stops end the hub, and the browser check runs a real browser
+    /// (seconds of work, a child process, and a result file in the process's state folder); each has its own test.
+    const NOT_ROUTED_HERE: [&str; 3] = ["shutdown", "restart", "browser/check"];
+
     /// Every method that takes empty params reaches its handler: the routing `match` hands no part a method it does
     /// not serve (a part hands such params back, and the answer would be "reached no handler").
     #[test]
@@ -1989,8 +1993,10 @@ mod tests {
             let out = Arc::new(Outbox::new(s.conn));
             let mut tried = Vec::new();
             for m in registry::registry() {
-                // the stops have a test of their own; a method that needs params is refused before any handler
-                if ["shutdown", "restart"].contains(&m.name) || (m.decode)(&json!({})).is_err() {
+                // the stops have a test of their own, and so has the browser check (`tests/browser_sandboxed.rs`: it
+                // runs a real sandboxed browser, and keeps its result in the process's state folder); a method that
+                // needs params is refused before any handler
+                if NOT_ROUTED_HERE.contains(&m.name) || (m.decode)(&json!({})).is_err() {
                     continue;
                 }
                 tried.push(m.name);
@@ -2035,8 +2041,7 @@ mod tests {
                         let out = Arc::new(Outbox::new(s.conn));
                         let mut tried = Vec::new();
                         for m in registry::registry() {
-                            if ["shutdown", "restart"].contains(&m.name)
-                                || (m.decode)(&json!({})).is_err()
+                            if NOT_ROUTED_HERE.contains(&m.name) || (m.decode)(&json!({})).is_err()
                             {
                                 continue;
                             }
