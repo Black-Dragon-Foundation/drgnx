@@ -166,7 +166,9 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
 
 `Verdict` is how a job ended; `Verdict::Infra` carries a named reason without its `infra: ` prefix (the `Display`
 adds it). `WaitReason` is why a job waits; the runners added `Trust`, `Pinned`, `NeedsLogin`, `NeedsKeys`,
-`CloudCap`, `Benched`, `Mode`, `Features`, `Matrix`, `AwaitingConfirm` and `NoRunner` to jobq's.
+`CloudCap`, `Benched`, `Mode`, `Features`, `Matrix`, `AwaitingConfirm` and `NoRunner` to jobq's. `Busy` is a runner whose
+admission has no place for an offer: the hub holds the job off that runner until the runner's next `admit`, `finished`
+or newer `room` (`docs/develop/sleipnir.md`, "Changes between versions", for its wire name).
 
 ## Priority (`priority`)
 

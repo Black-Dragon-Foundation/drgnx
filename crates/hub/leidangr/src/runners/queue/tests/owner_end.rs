@@ -1047,10 +1047,13 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-/// FUT to its end, for at most 10 s of real time: a wait that never ends fails here, naming WHAT, and never hangs.
-fn bounded<T>(what: &str, fut: impl std::future::Future<Output = T>) -> T {
-    saman::block_on_current(stund::real::timeout(Duration::from_secs(10), fut))
-        .unwrap_or_else(|_| panic!("{what}: no answer within 10 s"))
+/// FUT to its end. The answer is the owner's own event (its reply), so no real-time bound stands here: the owner's
+/// rebuild and restart story read the job store, and how long that takes under load decides nothing (do-re8: 36 s of
+/// a loaded machine failed a 10 s bound, with no fault in the queue). An owner that ended answers every ask with
+/// `Cancelled` (never left open), so a wait that never ends is a deadlock in the owner, which the slow-test limit of
+/// the run names.
+fn bounded<T>(_what: &str, fut: impl std::future::Future<Output = T>) -> T {
+    saman::block_on_current(fut)
 }
 
 struct Run {

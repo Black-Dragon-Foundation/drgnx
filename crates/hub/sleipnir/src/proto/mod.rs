@@ -302,6 +302,12 @@ mod tests {
                     free_mib: 100,
                 }),
             },
+            // a runner whose admission has no place for the offer: the hub holds the job off it (`WaitReason::Busy`)
+            Frame::Refuse {
+                r: r(),
+                why: "busy".into(),
+                reason: Some(WaitReason::Busy),
+            },
             Frame::SyncHave {
                 r: r(),
                 repo: "p-0a1b2c3d".into(),

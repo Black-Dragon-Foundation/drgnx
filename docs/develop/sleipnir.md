@@ -1215,7 +1215,11 @@ stays in step. A line is at most 16 MiB (`MAX_LINE`, a `finished` frame's `resul
 **Changes between versions.** Fields a side doesn't know are ignored, fields a side misses take their defaults, and a
 `t` it doesn't know reads as `Frame::Unknown`. A `refuse` frame's structured reason that this side can't read is
 `None`; its `why` text still arrives. So a new hub talks to the runner it just updated while the old bundle's
-attempts run to their end.
+attempts run to their end. The reasons a `refuse` carries are `forseti`'s `WaitReason` in its serde names (`"Busy"`,
+`"Threads"`, `{"NoRoom":{…}}`): `Busy` is a full admission (an offer the runner has no place to answer). The wire names
+are pinned by `forseti::model::tests::the_wait_reasons_a_runner_refuses_with_keep_their_wire_names` and the `refuse`
+entries of the round-trip list (`proto::tests`). The hub's JSON-RPC shows a job's reason as text only, never this value,
+so no conformance case reaches it.
 
 **Every job frame carries a `JobRef`**: job, attempt and nonce. The nonce is 16 random bytes the hub makes when it
 places the attempt, written as 32 hex digits; `Debug` shows only the first 8. A job frame without its whole `JobRef`
