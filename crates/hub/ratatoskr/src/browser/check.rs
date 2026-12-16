@@ -129,13 +129,9 @@ async fn attempt(
 ) -> Result<CheckResult, String> {
     let cur = front.settings.current();
     let v = cur.loaded.values.clone();
-    let data = paths::data_dir(&front.shell_env.paths_env());
-    let (root, path) = (
-        front.shell_env.system_root(),
-        front.shell_env.var_os("PATH"),
-    );
+    let (env, shell) = (front.shell_env.paths_env(), front.shell_env.clone());
     let found = crate::clock::blocking(move |b| {
-        crate::browser::resolve::resolve_on(b, &cur.loaded.values, &data, &root, path.as_deref())
+        crate::browser::resolve::resolve(b, &cur.loaded.values, &env, &shell)
     })
     .await
     .map_err(|e| format!("the browser lookup failed: {e}"))?;

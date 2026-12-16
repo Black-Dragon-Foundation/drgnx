@@ -61,6 +61,11 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
   proved itself), also to a hub that restarted. The hub is never restarted for that: a restart would end its durable
   sessions. Rust ignores SIGPIPE in its own processes, so a write to a connection an agent closed is an error and never
   the hub's end.
+  **Which browser the machine has** has one owner, `kanna::resolve::resolve(values, env, shell)`: it searches the `PATH`
+  of the `ShellEnv` it is given. The hub's session start and its `browser/check` give the hub's `ShellEnv` (the login
+  shell's directories first). `doctor` and `browser list` run in a command-line process, which has no overlay, so they
+  give `ShellEnv::default()` (the process's own `PATH`); the hub's own answer is the `browser` of the check's result,
+  which `doctor` shows as `last_check`.
 - **Ratatoskr** (`crates/hub/ratatoskr`, binary `ratatoskr`; [runtime.md](runtime.md)), the hub: the only
   server, the only writer of `work.db` and the owner of every agent session and job.
   `ratatoskr serve [--foreground] [--parent-pid PID] [--supervisor none|self|launchd]`,

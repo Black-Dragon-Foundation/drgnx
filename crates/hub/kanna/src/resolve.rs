@@ -71,41 +71,29 @@ struct Roots {
     path: Vec<PathBuf>,
 }
 
-/// The browser for a session: see the module comment.  DATA_DIR is drgnx's data folder.
+/// The browser for a session: see the module comment.  The one answer to "which browser does this machine have",
+/// for the session start, the hub's browser check, the doctor and `drgnx browser list`.  ENV gives drgnx's data
+/// folder; SHELL gives the folder system programs are under and the PATH searched: the hub's own shell environment
+/// (`PATH` as the login shell's directories, then the hub's own), or, in a command line process that has no
+/// overlay, `ShellEnv::default()` (the process's PATH).
 pub fn resolve(
     b: &saman::Blocking,
     values: &RuntimeValues,
-    data_dir: &Path,
+    env: &runstav::paths::Env,
+    shell: &stofn::shell_env::ShellEnv,
 ) -> Result<Found, NotFound> {
-    resolve_on(
-        b,
-        values,
-        data_dir,
-        Path::new("/"),
-        std::env::var_os("PATH").as_deref(),
-    )
-}
-
-/// [`resolve`] for a caller that has an environment of its own (a hub part under a test): the system paths are under
-/// PREFIX (`/` for real), and PATH is the one list searched.
-pub fn resolve_on(
-    b: &saman::Blocking,
-    values: &RuntimeValues,
-    data_dir: &Path,
-    prefix: &Path,
-    path: Option<&std::ffi::OsStr>,
-) -> Result<Found, NotFound> {
-    let path = path
-        .map(|p| std::env::split_paths(p).collect())
+    let path = shell
+        .var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
     resolve_in(
         b,
         values.agents_browser_program.as_deref(),
         &Roots {
-            prefix: prefix.to_path_buf(),
+            prefix: shell.system_root(),
             path,
         },
-        data_dir,
+        &runstav::paths::data_dir(env),
     )
 }
 
@@ -534,5 +522,39 @@ mod tests {
         assert_eq!(version_key("157.0.8103.38"), Some(vec![157, 0, 8103, 38]));
         assert_eq!(version_key("157.0.8103.38.partial"), None);
         assert_eq!(version_key("latest"), None);
+    }
+
+    /// The one lookup (`resolve`, which the session start, the hub's browser check, the doctor and `browser list` all
+    /// call) searches the PATH of the shell environment it is given: a login shell's directory that the process's own
+    /// PATH lacks finds the browser, and the same lookup with the other environment does not.
+    #[test]
+    fn the_lookup_searches_the_path_of_the_shell_environment_it_is_given() {
+        saman::entry(|b| {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let values = crate::settings::Settings::load(
+                b,
+                &root.join("config"),
+                &crate::settings::Kv::default(),
+            )
+            .values;
+            script(b, &root.join("login/chrome-headless-shell"), "echo s");
+            // the process's side: PATH has no such directory (and nothing is under the system root)
+            let process = stofn::shell_env::ShellEnv::isolated(root);
+            let env = process.paths_env();
+            assert!(resolve(b, &values, &env, &process).is_err());
+            // the hub's side: the login shell's PATH names it
+            let login = stofn::shell_env::ShellEnv::isolated(root);
+            let login_dir = root.join("login").to_string_lossy().into_owned();
+            assert_eq!(login.set(vec![("PATH".into(), login_dir)], &[]), ["PATH"]);
+            let found = resolve(b, &values, &env, &login).unwrap();
+            assert!(
+                found.path.ends_with("login/chrome-headless-shell"),
+                "{found:?}"
+            );
+            // each answer is the environment's, whichever caller asks
+            assert!(resolve(b, &values, &env, &process).is_err());
+        })
+        .unwrap();
     }
 }

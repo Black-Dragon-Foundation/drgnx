@@ -312,7 +312,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: BrowserCommand) -> i32 {
         }
         Sub::List => {
             let values = Settings::load(b, &config_dir(env), &Kv::default()).values;
-            let found = resolve::resolve(b, &values, &data);
+            let found = resolve::resolve(b, &values, env, &stofn::shell_env::ShellEnv::default());
             let downloads = resolve::installed(b, &data);
             let pins = install::pins(b);
             let platform = install::platform_key();
