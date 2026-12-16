@@ -305,21 +305,24 @@ fn one_tick_per_batch() {
             "three submits in the mailbox"
         );
         gate.release();
+        // the answers are kept until the tick count is read: a dropped slot tells the owner to free its room,
+        // which is a tick of its own
         let answered = rt.block_on(async {
-            let mut ok = 0;
+            let mut kept = Vec::new();
             for s in submits {
-                if matches!(s.await, Ok(Ok(Ok(_)))) {
-                    ok += 1;
+                if let Ok(Ok(Ok(slot))) = s.await {
+                    kept.push(slot);
                 }
             }
-            ok
+            kept
         });
-        assert_eq!(answered, 3, "every submit was answered");
+        assert_eq!(answered.len(), 3, "every submit was answered");
         assert_eq!(
             gate.ticks() - base,
             1,
             "one tick for the batch of three submits after the held one"
         );
+        drop(answered);
     })
     .unwrap();
 }
