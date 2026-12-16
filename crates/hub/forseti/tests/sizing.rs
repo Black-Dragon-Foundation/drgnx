@@ -140,6 +140,7 @@ fn ctx() -> SizeCtx {
         mode: WarmMode::Cold { hits: 0, needed: 5 },
         oom_jobs: None,
         probes_running: 0,
+        probe_start_mib: u64::MAX,
     }
 }
 
@@ -183,6 +184,128 @@ fn a_running_job_holds_what_its_peak_needs_once_it_has_run_half_its_time() {
     // no expected time: two minutes
     assert_eq!(follow_reserve(20_000, 4000, 119, 0, &s), 20_000);
     assert_eq!(follow_reserve(20_000, 4000, 120, 0, &s), 5000);
+}
+
+// ---- a probe does not hold the machine (proof ipf13: xtask-bin asked 24312 MiB, hub-grammars 22 GB, conformance-1 24 GB,
+// while their history said 3.7 GB)
+
+/// [D] A heavy job with no row at all starts at the class figure (`probe-start`), not at the machine's room; one whose
+/// ceiling is under the figure starts at the ceiling; the attempt after `evict-max` evictions keeps the whole ceiling.
+#[test]
+fn a_heavy_job_with_no_row_starts_at_the_class_figure_not_the_ceiling() {
+    let s = SizingSettings::default();
+    let e = est(&[], &s);
+    let c = SizeCtx {
+        probe_start_mib: s.probe_start_mib,
+        reachable_mib: 24_312,
+        mem: Range {
+            min: 2048,
+            max: forseti::ceiling::AUTO,
+        },
+        ..ctx()
+    };
+    let g = size(&e, &c, &s).unwrap();
+    assert!(g.probe);
+    assert_eq!(g.grant.reserve_mib, s.probe_start_mib, "{g:?}");
+    assert_eq!(g.grant.mem_cap_mib, s.probe_start_mib, "{g:?}");
+    let low = SizeCtx {
+        reachable_mib: 6000,
+        ..c.clone()
+    };
+    assert_eq!(
+        size(&e, &low, &s).unwrap().grant.reserve_mib,
+        6000,
+        "never over the ceiling"
+    );
+    let evicted = SizeCtx {
+        probe_start_mib: u64::MAX,
+        ..c
+    };
+    assert_eq!(
+        size(&e, &evicted, &s).unwrap().grant.reserve_mib,
+        24_312,
+        "after evictions: the whole ceiling"
+    );
+}
+
+/// [D] A stage whose own key has no rows, with a sibling key of the same stage (another tree-size bucket) that has a cold
+/// row, is estimated from the sibling: it starts at that need, not at the class figure or the ceiling.
+#[test]
+fn a_stage_on_a_new_tree_starts_at_its_sibling_keys_need() {
+    let s = SizingSettings::default();
+    let sibling = vec![(10u8, vec![cold(100, 3730, 1, &[])])];
+    let e = of(
+        &Rows {
+            here: &[],
+            neighbour: &sibling,
+            elsewhere: &[],
+        },
+        &s,
+    );
+    let c = SizeCtx {
+        probe_start_mib: s.probe_start_mib,
+        reachable_mib: 24_312,
+        ..ctx()
+    };
+    let g = size(&e, &c, &s).unwrap();
+    assert!(!g.probe, "a known need is no probe: {g:?}");
+    assert!(g.grant.reserve_mib <= 3730 * 2, "{g:?}");
+    assert!(g.grant.reserve_mib >= 3730, "{g:?}");
+}
+
+/// [D] An `oom` row's `peak × oom-bump` is a guess at a lower bound: a clean cold run after it ends the guess, so the
+/// figure falls to what the clean run measured.
+#[test]
+fn a_clean_run_ends_an_oom_rows_guess() {
+    let s = SizingSettings::default();
+    let after_oom = est(&[oom(100, 8000, 1)], &s);
+    let Estimate::Known { envelope_mib, .. } = after_oom else {
+        panic!("{after_oom:?}")
+    };
+    assert_eq!(envelope_mib, 12_000, "8000 x 1.5");
+    let clean = est(&[oom(100, 8000, 1), cold(200, 9000, 1, &[])], &s);
+    let Estimate::Known { envelope_mib, .. } = clean else {
+        panic!("{clean:?}")
+    };
+    assert_eq!(
+        envelope_mib, 9000,
+        "the oom guess does not stay after a clean run"
+    );
+    // an oom row newer than the clean run still counts
+    let again = est(&[cold(100, 9000, 1, &[]), oom(200, 10_000, 1)], &s);
+    let Estimate::Known { envelope_mib, .. } = again else {
+        panic!("{again:?}")
+    };
+    assert_eq!(envelope_mib, 15_000);
+}
+
+/// [D] A suite key's siblings are the same stage on another tree-size bucket or selection, nearest first (same selection
+/// by bucket distance, then the others); another stage, dialect or project is never one.
+#[test]
+fn a_keys_siblings_are_the_same_stage_on_other_trees() {
+    let k = |suite: &str, class: &str, bucket: u8, project: &str| {
+        format!("check\u{1f}suite\u{1f}{suite}\u{1f}\u{1f}{class}\u{1f}{bucket}\u{1f}{project}")
+    };
+    let own = k("nextest", "all", 10, "p");
+    let all = [
+        own.clone(),
+        k("nextest", "all", 12, "p"),
+        k("nextest", "all", 9, "p"),
+        k("nextest", "other", 10, "p"),
+        k("clippy", "all", 10, "p"),
+        k("nextest", "all", 11, "q"),
+    ];
+    let got = forseti::sibling_keys(&own, all.iter());
+    let buckets: Vec<(u8, &str)> = got.iter().map(|(b, key)| (*b, key.as_str())).collect();
+    assert_eq!(
+        buckets,
+        vec![
+            (9, all[2].as_str()),
+            (12, all[1].as_str()),
+            (10, all[3].as_str())
+        ]
+    );
+    assert!(forseti::sibling_keys("build\u{1f}cmd\u{1f}x", all.iter()).is_empty());
 }
 
 /// [D] A probe starts at its ceiling, and its reservation then is `peak × probe-margin`: never under `probe-floor`, never
@@ -780,8 +903,10 @@ proptest! {
                 let top = win.iter().map(|c| c.sample_mib).max().unwrap_or(0);
                 prop_assert_eq!(*envelope_mib, top);
                 // the window drops a cold row only when more than `cold-runs` cold rows exist
+                // (an `oom` row's guess goes at once when a clean cold run follows it: `a_clean_run_ends_an_oom_rows_guess`)
                 if let Some((prev, _)) = last_envelope
                     && cold_n <= s.cold_runs
+                    && !rows.iter().any(|r| r.sz.censored_mem)
                 {
                     prop_assert!(*envelope_mib >= prev, "falls with only {cold_n} cold rows");
                 }

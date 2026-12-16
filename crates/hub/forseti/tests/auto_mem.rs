@@ -89,6 +89,7 @@ fn ctx(heavy: bool) -> SizeCtx {
         mode: WarmMode::Cold { hits: 0, needed: 5 },
         oom_jobs: None,
         probes_running: 0,
+        probe_start_mib: u64::MAX,
     }
 }
 

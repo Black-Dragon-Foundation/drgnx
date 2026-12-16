@@ -75,6 +75,10 @@ pub struct SizingSettings {
     pub probe_margin: f64,
     /// The least a probe's reservation falls to, MiB.
     pub probe_floor_mib: u64,
+    /// What a heavy job with no cold row of its own starts at, MiB (never over its ceiling): the class figure, about the
+    /// largest single process of a Rust build (rustc on the biggest library, ~9 GiB) at `probe-margin`. A job that needs
+    /// more is raised ahead of its tokens, or re-run by its `oom`; one that needs less gives the rest back.
+    pub probe_start_mib: u64,
     /// A job whose `mem_max` is at least this share of the machine's usable memory is heavy, percent.
     pub heavy_share_pct: u64,
     /// One unit's memory before any peak is measured, MiB.
@@ -127,6 +131,7 @@ impl Default for SizingSettings {
             probes: 4,
             probe_margin: 1.25,
             probe_floor_mib: 2048,
+            probe_start_mib: 11_264,
             heavy_share_pct: 25,
             unit_mib: 2048,
             light_cap_mib: 1024,
@@ -192,6 +197,10 @@ impl SizingSettings {
         });
         take("probe-floor", floor >= self.probe_floor_mib, &mut |o| {
             o.probe_floor_mib = floor
+        });
+        let start = repo.probe_start_mib;
+        take("probe-start", start >= self.probe_start_mib, &mut |o| {
+            o.probe_start_mib = start
         });
         let light = repo.light_cap_mib;
         take("light-cap", light >= self.light_cap_mib, &mut |o| {

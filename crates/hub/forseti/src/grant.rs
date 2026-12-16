@@ -65,6 +65,9 @@ pub struct SizeCtx {
     pub oom_jobs: Option<u32>,
     /// The probes running on the machine now.
     pub probes_running: u32,
+    /// What a probe starts at, MiB (`probe-start`), never over its ceiling; `u64::MAX`: its whole ceiling (the attempt after
+    /// `evict-max` evictions, which no other load may leave above its reservation).
+    pub probe_start_mib: u64,
 }
 
 /// Why the grant is what it is, for `jobs why`.
@@ -195,6 +198,11 @@ pub fn size_for(
         mode: basis.map_or(WarmMode::Warm, |b| b.mode),
         oom_jobs: basis.and_then(|b| b.oom_jobs),
         probes_running,
+        probe_start_mib: if probe {
+            u64::MAX
+        } else {
+            settings.probe_start_mib
+        },
     };
     size(&estimate, &ctx, &settings)
 }
@@ -276,15 +284,18 @@ pub fn size(est: &Estimate, ctx: &SizeCtx, s: &SizingSettings) -> Result<Sized, 
                 key: ctx.key.clone(),
             });
         }
-        if free < ceiling as i64 {
-            return Err(no_room(ceiling));
+        // it starts at the class figure, not the machine's room (a probe must not hold the machine): never over its
+        // ceiling, never under its minimum; a miss is raised ahead of the tokens or re-run by its `oom`
+        let start = ceiling.min(ctx.probe_start_mib).max(mem.min);
+        if free < start as i64 {
+            return Err(no_room(start));
         }
-        let jobs = largest(&|n| up(need(est, n, unit) as f64 * s.cap_margin) <= ceiling);
+        let jobs = largest(&|n| up(need(est, n, unit) as f64 * s.cap_margin) <= start);
         return Ok(Sized {
             grant: Grant {
                 cores,
-                mem_cap_mib: ceiling,
-                reserve_mib: ceiling,
+                mem_cap_mib: start,
+                reserve_mib: start,
             },
             jobs,
             probe: true,

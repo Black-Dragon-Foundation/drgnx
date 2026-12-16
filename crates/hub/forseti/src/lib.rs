@@ -74,7 +74,7 @@ pub use classify::{ExitEvidence, classify};
 pub use drain::{drain_abandon, drain_may_evict_p5, drain_may_start, drain_paused};
 pub use evict::{may_evict, preempt_victims};
 pub use fair::{Drr, FairOwner};
-pub use history::{HistRow, expected, history_key};
+pub use history::{HistRow, expected, history_key, sibling_keys};
 pub use learn::{Ewma, Learned, Warmth};
 pub use model::*;
 // `place::Send` stays in its module: at the root, a glob import would shadow the `Send` trait.
