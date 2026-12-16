@@ -190,12 +190,16 @@ impl Drop for Mock {
     }
 }
 
-/// A port nothing listens on.
+/// The ports `dead_url` named: held (bound, never listening) for the life of the test's process, so no other socket
+/// can be given one (a port freed by dropping a listener was taken by another test's socket under load: ipf11-a).
+static HELD: std::sync::Mutex<Vec<eitri::socket::RefusedPort>> = std::sync::Mutex::new(Vec::new());
+
+/// A url whose port nothing listens on, and nothing else can take.
 fn dead_url() -> String {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port();
-    drop(l);
-    format!("http://127.0.0.1:{port}")
+    let port = eitri::socket::refused_port().unwrap();
+    let url = format!("http://127.0.0.1:{}", port.port());
+    saman::lock(&HELD).push(port);
+    url
 }
 
 /// The cause of the flake of `a_dead_or_failing_provider_moves_on_too` (ipf11-a, under load): a port the helper freed
