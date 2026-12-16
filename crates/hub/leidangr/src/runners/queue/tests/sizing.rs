@@ -151,3 +151,41 @@ fn a_projects_sizing_table_reaches_the_basis_only_when_safer() {
     })
     .unwrap();
 }
+
+/// [D] pure (proof ipf13: xtask-bin had 13 runs and still asked 24312 MiB): a stage whose tree crossed a size bucket has no
+/// rows under its new key, and the basis reads the same stage's rows of the other bucket: its estimate is known, from the
+/// sibling key, never a blind probe.
+#[test]
+fn a_stage_on_a_tree_of_another_size_bucket_reads_its_siblings_rows() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            let mut spec = blank_spec("x1");
+            spec.suite = Some("nextest".into());
+            spec.derived.tree_bucket = Some(10);
+            let result = json!({
+                "verdict": "Pass", "wall_s": 100.0, "cpu_s": 200.0, "mem_peak_mib": 3730,
+                "grant": {"cores": 4, "mem_cap_mib": 8192, "reserve_mib": 8192}
+            });
+            let old = spec.clone();
+            q.hand(move |_, q, st| q.record_run(st, &old, LOCAL, &result, 10));
+            q.flush().await;
+            let mut grown = spec.clone();
+            grown.derived.tree_bucket = Some(11);
+            assert_ne!(forseti::history_key(&spec), forseti::history_key(&grown));
+            let estimate = q.core(move |st| st.basis_on(&grown, None, LOCAL, 0).estimate);
+            assert!(
+                matches!(
+                    estimate,
+                    forseti::estimate::Estimate::Known {
+                        source: forseti::estimate::Source::NeighbourKey(10),
+                        ..
+                    }
+                ),
+                "{estimate:?}"
+            );
+        })
+    })
+    .unwrap();
+}
