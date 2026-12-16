@@ -395,7 +395,11 @@ fn a_refused_end_gives_the_lent_pool_folders_back_to_its_attempt() {
         // the call was refused: its work never ran, so the folders are still in its hand
         let full = villa::Error::unavailable("the `serve-end` blocking class is full".to_string());
         s.end_refused(&lent(), &k, &full);
-        let back = s.live[&k].pool.take().expect("the lent folders came back");
+        let back = s
+            .live
+            .get_mut(&k)
+            .and_then(|l| l.pool.take())
+            .expect("the lent folders came back");
         assert_eq!(back.worktree, "w");
         // the work ran and took them: nothing comes back
         let taken = lent();
