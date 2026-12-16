@@ -61,7 +61,8 @@ pub fn binary_for(dir: &Path, podman_arch: &str) -> PathBuf {
 }
 
 /// Makes sure the image for TAR exists and returns its reference: `podman image exists`, else `podman import`
-/// from stdin with the entrypoint `/px`. PODMAN runs with exactly ENV and is killed when it outlives LIMIT.
+/// from stdin with the entrypoint `/px`. PODMAN runs with exactly ENV and is killed when it makes no progress for LIMIT
+/// (each call has its own window: a slow podman on a loaded machine that works is never failed).
 pub fn ensure_image(
     b: &saman::Blocking,
     podman: &Path,
@@ -70,14 +71,12 @@ pub fn ensure_image(
     limit: Duration,
 ) -> villa::Result<String> {
     let image = image_ref(tar);
-    let start = stund::Instant::now();
     let exists = podman_run(b, podman, env, &["image", "exists", &image], &[], limit)?;
     if exists.0 {
         return Ok(image);
     }
-    let left = limit.saturating_sub(start.elapsed());
     let args = ["import", "--change", "ENTRYPOINT [\"/px\"]", "-", &image];
-    let (ok, stderr) = podman_run(b, podman, env, &args, tar, left)?;
+    let (ok, stderr) = podman_run(b, podman, env, &args, tar, limit)?;
     if ok {
         Ok(image)
     } else {
@@ -88,8 +87,8 @@ pub fn ensure_image(
     }
 }
 
-/// Runs `podman ARGS` with exactly ENV and STDIN; (success, stderr). Its whole process group is killed when it outlives
-/// LIMIT. Blocks this thread (`draugr::run`), so never from a runtime's thread.
+/// Runs `podman ARGS` with exactly ENV and STDIN; (success, stderr). Its whole process group is killed when it makes no
+/// progress for LIMIT (`draugr::run::run_supervised_with_input`). Blocks this thread, so never from a runtime's thread.
 fn podman_run(
     b: &saman::Blocking,
     podman: &Path,
@@ -107,18 +106,19 @@ fn podman_run(
         pass_fds: Vec::new(),
         new_session: false,
     };
-    let out = draugr::run_with_input(b, spec, stdin.to_vec(), limit).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::TimedOut {
-            villa::Error::timeout(format!(
-                "podman {} took longer than {}s",
-                args.first().copied().unwrap_or(""),
-                limit.as_secs().max(1)
-            ))
-            .with_source(e)
-        } else {
-            villa::Error::unavailable(format!("podman: {e}")).with_source(e)
-        }
-    })?;
+    let out =
+        draugr::run::run_supervised_with_input(b, spec, stdin.to_vec(), limit).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::TimedOut {
+                villa::Error::timeout(format!(
+                    "podman {} made no progress for {}s",
+                    args.first().copied().unwrap_or(""),
+                    limit.as_secs().max(1)
+                ))
+                .with_source(e)
+            } else {
+                villa::Error::unavailable(format!("podman: {e}")).with_source(e)
+            }
+        })?;
     Ok((out.status.success(), out.stderr_text()))
 }
 
@@ -303,8 +303,27 @@ mod tests {
             );
             let e = ensure_image(b, &p, &[], &image_tar(b"px"), Duration::from_millis(300))
                 .unwrap_err();
-            assert!(e.to_string().contains("longer than"), "{e}");
+            assert!(e.to_string().contains("no progress"), "{e}");
             assert_eq!(e.kind(), villa::Kind::Timeout);
+        })
+        .unwrap();
+    }
+
+    /// [D] (the proof run ipf11: the relay image's import has the same fixed bound as the podman calls of F3) A podman that
+    /// is slow but works for many times the limit still imports the image; the limit is a window without progress.
+    #[test]
+    fn a_slow_import_that_works_is_not_killed() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let p = fake_podman(
+                b,
+                t.path(),
+                "[ \"$1 $2\" = \"image exists\" ] && exit 1\ncat > /dev/null\n\
+                 i=0; while [ $i -lt 3000000 ]; do i=$((i+1)); done\nexit 0",
+            );
+            let tar = image_tar(b"px");
+            let image = ensure_image(b, &p, &[], &tar, Duration::from_millis(100)).unwrap();
+            assert_eq!(image, image_ref(&tar));
         })
         .unwrap();
     }

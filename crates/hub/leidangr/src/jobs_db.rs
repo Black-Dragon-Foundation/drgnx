@@ -36,6 +36,14 @@ const STEP_3: &str = MEM_BASIS_COLUMN;
 const MEM_BASIS_COLUMN: &str =
     "alter table rq_history add column mem_basis integer not null default 0;";
 
+/// 3 to 4 (what a jobserver job measured of its parallelism): `rq_history.peak_par`, the most compilers its cgroup ran at
+/// one look (`forseti::RowSizing::peak_par`). Every row that exists has 0: none was measured.
+const STEP_4: &str = PEAK_PAR_COLUMN;
+
+/// The `peak_par` column: a fresh file has it from its start, an older one from [`STEP_4`].
+const PEAK_PAR_COLUMN: &str =
+    "alter table rq_history add column peak_par integer not null default 0;";
+
 /// The `local_switch` table: a fresh file has it from its start, an older one from [`STEP_2`].
 const LOCAL_SWITCH: &str =
     "create table local_switch(name text primary key, value integer not null);";
@@ -99,7 +107,7 @@ create table local_feature(project text primary key, body text not null);";
 /// The whole of jobs.db: the tables above, then the general outbox, version counters and kept commands.
 fn create() -> String {
     format!(
-        "{TABLES}\n{}\n{}\n{}\n{LOCAL_SWITCH}\n{MEM_BASIS_COLUMN}",
+        "{TABLES}\n{}\n{}\n{}\n{LOCAL_SWITCH}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA
@@ -122,6 +130,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 3,
             up: urdr::schema::Up::Sql(STEP_3),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 4,
+            up: urdr::schema::Up::Sql(STEP_4),
             foreign_keys_off: false,
         },
     ],

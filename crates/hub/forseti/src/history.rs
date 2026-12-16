@@ -92,6 +92,11 @@ pub struct RowSizing {
     /// The run's biggest processes by unit: `(unit, peak MiB)`, the 20 biggest.
     #[serde(default)]
     pub units: Vec<(String, u64)>,
+    /// The most compilers (`rustc`) the run's cgroup ran at one look: what a job in the jobserver measured of its own
+    /// parallelism (its result's `parallel.peak_rustc`); 0: it took no part, or none was measured. A floor of the key's
+    /// useful parallelism ([`crate::estimate`]): CPU time over wall time under-reads it when the machine was loaded.
+    #[serde(default)]
+    pub peak_par: u32,
 }
 
 impl Default for RowSizing {
@@ -106,6 +111,7 @@ impl Default for RowSizing {
             warm_figure_mib: 0,
             censored_cpu: false,
             units: vec![],
+            peak_par: 0,
         }
     }
 }

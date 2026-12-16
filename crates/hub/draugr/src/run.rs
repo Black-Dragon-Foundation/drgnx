@@ -39,22 +39,45 @@ pub fn run(b: &saman::Blocking, spec: Spec, deadline: Duration) -> io::Result<Ou
 /// killed, however long it takes (the caller's own time box is the absolute bound). A window with no work kills the
 /// group: [`io::ErrorKind::TimedOut`]. Where progress cannot be read the first window's end kills, as [`run`] does.
 pub fn run_supervised(b: &saman::Blocking, spec: Spec, window: Duration) -> io::Result<Output> {
-    saman::apart(b, "draugr-run", run_supervised_async(spec, window)).map_err(io::Error::other)?
+    run_supervised_with_input(b, spec, Vec::new(), window)
 }
 
-async fn run_supervised_async(spec: Spec, window: Duration) -> io::Result<Output> {
+/// [`run_supervised`] with INPUT written to the child's stdin (as [`run_with_input`] does).
+pub fn run_supervised_with_input(
+    b: &saman::Blocking,
+    spec: Spec,
+    input: Vec<u8>,
+    window: Duration,
+) -> io::Result<Output> {
+    saman::apart(b, "draugr-run", run_supervised_async(spec, input, window))
+        .map_err(io::Error::other)?
+}
+
+async fn run_supervised_async(spec: Spec, input: Vec<u8>, window: Duration) -> io::Result<Output> {
     let mut child = spawn(spec).await?;
     let pgid = child.id();
     let mut stdout = child.take_stdout();
-    let mut read = Box::pin(async {
+    let mut stdin = child.take_stdin();
+    let write = async {
+        if let Some(mut pipe) = stdin.take() {
+            match pipe.write_all(&input).await {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok::<_, io::Error>(())
+    };
+    let read = async {
         let mut bytes = Vec::new();
         if let Some(out) = stdout.as_mut() {
             out.read_to_end(&mut bytes).await?;
         }
         Ok::<_, io::Error>(bytes)
-    });
+    };
+    let mut read = Box::pin(async { tokio::join!(write, read) });
     let mut seen = saman::block_in_place(|b| crate::progress::group_work(b, pgid));
-    let bytes = loop {
+    let (written, bytes) = loop {
         match stund::within(window, &mut read).await {
             Ok(done) => break done,
             Err(over) => {
@@ -76,6 +99,7 @@ async fn run_supervised_async(spec: Spec, window: Duration) -> io::Result<Output
             }
         }
     };
+    written?;
     let status = child
         .wait_deadline(window)
         .await?

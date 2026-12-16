@@ -210,13 +210,15 @@ fn known(rows: &[HistRow], s: &SizingSettings, source: Source) -> Option<Estimat
     let mut par: Vec<f64> = cold_rows
         .iter()
         .map(|r| {
-            if r.sz.censored_cpu {
+            let by_cpu = if r.sz.censored_cpu {
                 f64::from(r.grant.cores) + 2.0
             } else if r.wall_s > 0.0 {
                 r.cpu_s / r.wall_s
             } else {
                 0.0
-            }
+            };
+            // the compilers a jobserver job ran at once are a floor: a loaded machine gives them less CPU than they use
+            by_cpu.max(f64::from(r.sz.peak_par))
         })
         .collect();
     par.sort_by(f64::total_cmp);

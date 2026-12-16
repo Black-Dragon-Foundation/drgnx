@@ -66,6 +66,33 @@ fn cold(at: u64, peak: u64, jobs: u32, units: &[(&str, u64)]) -> HistRow {
     )
 }
 
+/// [D] (the proof run ipf11: a jobserver job's `parallel` reached no history) The most compilers a cold run ran at once
+/// are a floor of the key's useful parallelism: 8 compilers against 5 cores' worth of CPU time give 8 × 1.25.
+#[test]
+fn the_compilers_a_cold_run_ran_at_once_floor_the_keys_parallelism() {
+    let parallel = |par: u32| match est(
+        &[row(
+            DAY,
+            1000,
+            Verdict::Pass,
+            RowSizing {
+                reuse: Reuse::None,
+                peak_par: par,
+                ..Default::default()
+            },
+        )],
+        &SizingSettings::default(),
+    ) {
+        Estimate::Known { parallel, .. } => parallel,
+        other => panic!("{other:?}"),
+    };
+    // 3000 s of CPU over 600 s of wall time is 5 cores' worth
+    assert_eq!(parallel(0), Some(6.25));
+    assert_eq!(parallel(8), Some(10.0));
+    // fewer compilers than the CPU time says change nothing
+    assert_eq!(parallel(3), Some(6.25));
+}
+
 /// A run that ended `oom` at CAP: censored, cold.
 fn oom(at: u64, cap: u64, jobs: u32) -> HistRow {
     row(
