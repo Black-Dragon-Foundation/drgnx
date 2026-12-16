@@ -63,7 +63,11 @@ pub struct HelloReply {
     pub records: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<Class>,
+    /// The API list: every method the hub serves. It is bounded by the build (the registry), not by a client's data, so
+    /// its cap is far over the registry's size and no `hello` is ever cut: a client that sees a cut list takes the
+    /// method it asks for as missing.
     #[serde(default, deserialize_with = "null_as_empty")]
+    #[schemars(length(max = 4096))]
     pub methods: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<Runtime>,

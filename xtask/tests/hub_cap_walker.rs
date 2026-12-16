@@ -55,7 +55,9 @@ fn only_the_two_senders_write_an_answer_or_an_event() {
             }
         }
         // the two senders: front.rs (`answer_line`) and kall's lib.rs (`event_line`), each once
-        let files: Vec<&str> = sites.iter().map(|s| s.split(':').next().unwrap_or("")).collect();
+        // sorted: the walk lists a folder in the file system's order, which is not the same on every disk
+        let mut files: Vec<&str> = sites.iter().map(|s| s.split(':').next().unwrap_or("")).collect();
+        files.sort_unstable();
         assert_eq!(
             files,
             ["kall/src/lib.rs", "ratatoskr/src/front.rs"],
