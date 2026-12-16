@@ -714,9 +714,10 @@ mem = [256, 512]
 uses = [{ artifact = "workflows-tools", use = "ro" }]
 
 # The gate is `tooling/drgnx-green.sh`'s list. Its `offline` stage is ghostty-vt-sys's `builds_offline`, which the shell's
-# nextest left out and this file's `nextest` runs.
+# nextest left out and this file's `nextest` runs. `xtask` is the standards scan (`cargo xtask standards`): a tree with an
+# enforced finding is not green, as in the shell's gate.
 [gate]
-stages = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows"]
+stages = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows", "xtask"]
 max-age = { deny = "24h" }
 
 # `conformance` is the three shards together (a word for `jobs check`; a row filter names one shard: `conformance-2=GROUP/*`)
