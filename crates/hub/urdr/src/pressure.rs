@@ -203,9 +203,12 @@ pub enum Event {
     Commit(Duration),
     /// A background request, when the thread took it, had waited this long.
     QueueAge(Duration),
-    /// The bytes of the frames that the WAL holds and no checkpoint has copied back, after a write or a checkpoint (not
-    /// the file's size: a checkpoint leaves the file as large as it was).
+    /// The bytes of the frames that the WAL holds and no checkpoint has copied back, after a write (not the file's size:
+    /// a checkpoint leaves the file as large as it was).
     Wal(u64),
+    /// The same after a checkpoint's report: the one reading that also ends a state the WAL raised (a write's reading
+    /// before the checkpoint ran says only that frames still wait).
+    Checkpointed(u64),
     /// The background requests that wait, when the thread took one.
     Depth(usize),
     /// A test's: the gauge judges by these limits from now on (a test that waits for a store's work must not meet the
@@ -273,7 +276,7 @@ impl Gauge {
                 let ms = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX);
                 (1, PressureWhy::QueueAge { ms })
             }),
-            Event::Wal(bytes) => {
+            Event::Wal(bytes) | Event::Checkpointed(bytes) => {
                 let why = PressureWhy::CheckpointBehind { wal_bytes: bytes };
                 if bytes >= l.wal_hard {
                     Some((2, why))
@@ -324,7 +327,7 @@ impl Gauge {
             // state falls with them (no commit may follow it on an idle store, and the commits that ran while the
             // checkpoint was behind each read the frames that still pended)
             lower
-                if matches!(event, Event::Wal(_))
+                if matches!(event, Event::Checkpointed(_))
                     && matches!(self.state.why(), Some(PressureWhy::CheckpointBehind { .. })) =>
             {
                 self.state = match lower {
@@ -546,11 +549,14 @@ mod tests {
         }
         assert!(matches!(g.reading().pressure, Pressure::Saturated { .. }));
         // the checkpoint's report: nothing pends, and no commit follows
-        assert!(g.observe(at(100), Event::Wal(0)));
+        assert!(g.observe(at(100), Event::Checkpointed(0)));
         assert_eq!(g.reading().pressure, Pressure::Normal);
-        // a lower reading that is still a warning leaves the lower level, with its own number
+        // a write's reading of no pending frames does not end it: no checkpoint has run
         g.observe(at(101), Event::Wal(80 << 20));
-        g.observe(at(102), Event::Wal(20 << 20));
+        g.observe(at(102), Event::Wal(0));
+        assert!(matches!(g.reading().pressure, Pressure::Saturated { .. }));
+        // a lower reading that is still a warning leaves the lower level, with its own number
+        g.observe(at(103), Event::Checkpointed(20 << 20));
         assert!(
             matches!(
                 g.reading().pressure,
@@ -565,7 +571,7 @@ mod tests {
         // a state that another cause raised is not the WAL's to end
         let mut g = Gauge::new(Limits::DEFAULT);
         g.observe(at(1), Event::QueueAge(Duration::from_secs(5)));
-        g.observe(at(2), Event::Wal(0));
+        g.observe(at(2), Event::Checkpointed(0));
         assert!(matches!(
             g.reading().pressure,
             Pressure::Elevated {
@@ -581,6 +587,7 @@ mod tests {
             (0u64..4000).prop_map(|n| Event::Commit(Duration::from_millis(n))),
             (0u64..4000).prop_map(|n| Event::QueueAge(Duration::from_millis(n))),
             (0u64..(128 << 20)).prop_map(Event::Wal),
+            (0u64..(128 << 20)).prop_map(Event::Checkpointed),
             (0usize..64).prop_map(Event::Depth),
         ]
     }
