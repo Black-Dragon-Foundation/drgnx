@@ -836,6 +836,7 @@ impl Queue {
                 waits,
                 disk,
                 disk_waits,
+                wanted,
             } => {
                 let view = forseti::attempt::RoomView {
                     version,
@@ -845,6 +846,7 @@ impl Queue {
                     waits,
                     disk,
                     disk_waits,
+                    wanted,
                 };
                 if Self::take_room(st, runner, view) {
                     Self::busy_may_end(st, runner);

@@ -473,9 +473,26 @@ pub struct RoomView {
     /// The jobs it refused for disk, with what each needs there (its own need and the disk reserved by admitted jobs).
     #[serde(default)]
     pub disk_waits: Vec<WaitRow>,
+    /// The jobs it refused for room that it has not admitted yet, with their need: unlike `waits` (the hub's gate, dropped
+    /// when the need fits) a job stays here until it is admitted or the hub withdraws it, because the running jobs give
+    /// memory back for it until then. The hub reads it to withdraw a job it no longer offers here.
+    #[serde(default)]
+    pub wanted: Vec<WaitRow>,
 }
 
 impl RoomView {
+    /// The jobs this room still holds a refusal of (a wait or a wanted row) that are not LIVE: the hub no longer offers
+    /// them here (stopped, ended, placed elsewhere), so it withdraws each with a `cancel`, and the runner ends the row.
+    pub fn withdrawals(&self, live: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut dead: Vec<String> = Vec::new();
+        for w in &self.waits {
+            if !live(&w.job) && !dead.contains(&w.job) {
+                dead.push(w.job.clone());
+            }
+        }
+        dead
+    }
+
     /// Why JOB, which needs NEED_MIB of disk, may not be offered here, if its disk does not cover it: what the runner said
     /// it needs there counts when it is more.
     pub fn disk_hold(&self, job: &str, need_mib: u64) -> Option<crate::model::WaitReason> {
@@ -532,10 +549,6 @@ pub struct RoomOut {
     step_mib: u64,
     /// What the last room says is no longer so (a refused job was admitted): the next read says a room.
     dirty: bool,
-    /// The jobs refused for room that are not admitted yet, with their need: from the refusal to the admission or the hub's
-    /// withdrawal, so unlike `last.waits` (the hub's gate, dropped when the need fits) it holds the room that a running
-    /// job gave back for them until they take it.
-    wanted: Vec<WaitRow>,
 }
 
 impl RoomOut {
@@ -548,7 +561,6 @@ impl RoomOut {
             },
             step_mib,
             dirty: false,
-            wanted: Vec::new(),
         }
     }
 
@@ -596,6 +608,7 @@ impl RoomOut {
             waits,
             disk,
             disk_waits,
+            wanted: self.last.wanted.clone(),
         };
         Some(self.last.clone())
     }
@@ -627,8 +640,14 @@ impl RoomOut {
             job: job.to_string(),
             need_mib,
         });
-        self.wanted.retain(|w| w.job != job);
-        self.wanted.push(WaitRow {
+        let mut wanted: Vec<WaitRow> = self
+            .last
+            .wanted
+            .iter()
+            .filter(|w| w.job != job)
+            .cloned()
+            .collect();
+        wanted.push(WaitRow {
             job: job.to_string(),
             need_mib,
         });
@@ -636,6 +655,7 @@ impl RoomOut {
             version: self.last.version.next(),
             free_mib,
             waits,
+            wanted,
             ..self.last.clone()
         };
         self.last.clone()
@@ -668,11 +688,28 @@ impl RoomOut {
     /// JOB is admitted, or the hub withdrew it: it is no refused job any more. Whether a wait row went (the next read then
     /// says a room).
     pub fn admitted(&mut self, job: &str) -> bool {
-        let before = (self.last.waits.len(), self.last.disk_waits.len());
-        self.wanted.retain(|w| w.job != job);
+        let before = (
+            self.last.waits.len(),
+            self.last.disk_waits.len(),
+            self.last.wanted.len(),
+        );
+        self.last.wanted.retain(|w| w.job != job);
         self.last.waits.retain(|w| w.job != job);
         self.last.disk_waits.retain(|w| w.job != job);
-        let went = (self.last.waits.len(), self.last.disk_waits.len()) != before;
+        let went = (
+            self.last.waits.len(),
+            self.last.disk_waits.len(),
+            self.last.wanted.len(),
+        ) != before;
+        self.dirty |= went;
+        went
+    }
+
+    /// A new link (the hello of a hub): the refusals of an old one are the old hub's, and the new hub offers what it wants
+    /// again, so no job stays wanted for a link that ended. Whether a row went (the next read then says a room).
+    pub fn forget_wanted(&mut self) -> bool {
+        let went = !self.last.wanted.is_empty();
+        self.last.wanted.clear();
         self.dirty |= went;
         went
     }
@@ -685,7 +722,7 @@ impl RoomOut {
     /// What the jobs refused for room need, MiB each: the running jobs of the jobserver give memory back for them
     /// ([`crate::alloc::after_waiting`]).
     pub fn waiting_needs_mib(&self) -> Vec<u64> {
-        self.wanted.iter().map(|w| w.need_mib).collect()
+        self.last.wanted.iter().map(|w| w.need_mib).collect()
     }
 
     /// Whether a job refused for disk still waits: no room has said that its disk covers its need.

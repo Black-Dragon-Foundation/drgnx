@@ -658,6 +658,10 @@ mod tests {
                     stop_mib: 20_480,
                 }),
                 disk_waits: vec![],
+                wanted: vec![forseti::attempt::WaitRow {
+                    job: "j2".into(),
+                    need_mib: 30_000,
+                }],
             },
             Frame::Ping { at: 7, ms: 7_001 },
             Frame::Pong {

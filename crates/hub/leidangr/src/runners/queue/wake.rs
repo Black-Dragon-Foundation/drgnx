@@ -178,7 +178,8 @@ impl Core {
                         &room.held,
                         &room.waits,
                         &room.disk,
-                        &room.disk_waits
+                        &room.disk_waits,
+                        &room.wanted
                     )
                 )
                 .hash(&mut h),

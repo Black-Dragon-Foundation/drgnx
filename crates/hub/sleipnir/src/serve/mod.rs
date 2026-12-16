@@ -1375,6 +1375,7 @@ impl<W: Write + 'static> Serve<W> {
             waits: room.waits,
             disk: room.disk,
             disk_waits: room.disk_waits,
+            wanted: room.wanted,
         })
     }
 

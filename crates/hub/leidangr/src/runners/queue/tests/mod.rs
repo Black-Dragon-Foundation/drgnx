@@ -265,6 +265,7 @@ fn send_room(q: &Queue, runner: &str, room: forseti::attempt::RoomView, now: u64
         waits: room.waits,
         disk: room.disk,
         disk_waits: room.disk_waits,
+        wanted: room.wanted,
     };
     frame(q, runner, f, now);
 }

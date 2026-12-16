@@ -408,6 +408,10 @@ pub enum Frame {
         /// The jobs it refused for disk, each with what it needs there (its own need and the disk that admitted jobs reserve).
         #[serde(default)]
         disk_waits: Vec<forseti::attempt::WaitRow>,
+        /// The jobs it refused for room and has not admitted: unlike `waits` they stay until the job is admitted or the hub
+        /// withdraws it with a `cancel` (the hub sends one for each job it no longer offers here).
+        #[serde(default)]
+        wanted: Vec<forseti::attempt::WaitRow>,
     },
 
     // ---- placement
