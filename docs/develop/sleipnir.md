@@ -245,6 +245,11 @@ rootless, SELinux enforcing.
 | each cache the suite declares | its own absolute path, never under `/work`, `/outputs`, `/tmp` or `/run/drgnx` | `rw,z` (jobs that run at once share a cache folder: `Z` would take its SELinux label from the others) |
 | `drgnx-key` | `/run/drgnx/key` | `ro,Z` |
 
+An image build's package cache (`/var/cache/drgnx-build`) and a session's worktree (a container job with no runner) are
+`rw,z` too: builds and jobs that run at once share them, and `Z` would take the label from the others. Every folder a
+job mounts is in its live set for the disk pass and the hub's pins (`sync::cache::mounted_item_ids`: the declared caches,
+a networked job's private ones, an author's gate partition, an image build's cache), so none is removed while it runs.
+
 A keyed job (`KeyMounts.vars`, each `(key name, variable)`) runs as `drgnx-key exec NAME=VAR… -- CMD`: `drgnx-key` is
 the entrypoint, with or without network.
 The argv names the keys and variables only; a name or variable that isn't plain is refused. The job's request has no
@@ -1276,7 +1281,8 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 | `serve-probe` | 1 | 4 | `hello`'s attempt scan, the contract probe, the inventory, the disk report and disk event |
 | `serve-sample` | 1 | 2 | `ready`'s machine read, the telemetry targets, the watchdog's files |
 | `serve-admit` | 1 | 16 | an offer's admission, a grow. The owner holds the offers that arrive meanwhile (`Serve::offers_wait`) and sends one at a time, reading what runs here when its turn comes, so a burst of offers is each weighed against the ones admitted before it; a refusal for a full class says `Busy` |
-| `serve-attempt` | 2 | 32 | a start (checkout, slot, launch), a units-plan launch, an end (`finish`; the commit of a job that builds no artifact), a setup failure |
+| `serve-attempt` | 2 | 32 | a start (checkout, slot, launch), a units-plan launch, a setup failure |
+| `serve-end` | 4 | 256 | an end of an attempt (the commit of a job that builds no artifact, and `finish`): never behind a start, and a burst of starts never refuses an end. A call that a full class refused (`Unavailable`) is retried and is not counted toward the `END_TRIES` of the end; the pool folders it lent come back to the attempt |
 | `serve-commit` | 2 | 32 | the commit of an attempt that builds an artifact (hash, share, one `syncfs`, the folder's rename): minutes for a large fetch, so it never holds a `serve-attempt` thread, and every other job's end goes through |
 | `serve-control` | 2 | 64 | kills, pauses, weights, IO caps, the island, keys to a helper, marks, `attach`, `done`, pins, the heartbeat, the jobserver's pool (made, sized) |
 | `serve-sync` | 2 | 32 | blobs, bundle chunks and their unpack, the sync need, the origin fetch |
@@ -1395,10 +1401,11 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 - **The machine read has a timer while a job refused for a pressure waits.** A pressure that falls sends no event either
   (install proof of 2026-12-16: the only job was refused for a memory pressure of 22.85 %, the figure fell to 0 within
   seconds, and nothing read it again, so the hub never offered the job). A refusal for a pressure (`WaitReason::Pressure`)
-  sets `Serve::pressure_over` with the figure's name and the limit it was refused at. `next_wait` and `tick` read `ready`
-  every `READY_EVERY` while it is set; the read that finds the figure under the limit (`forseti::Psi::figure`) clears it,
-  and that `ready` is the word on which the hub offers the job again (`Queue::pressure_may_end`). Over the limit, or with
-  no figure, the beat goes on; with none refused, an idle runner has no beat. The limit is the admission's: `avg10`, the
+  notes the figure's name and the limit it was refused at in `Serve::pressure_over` (one hold per figure: a refusal for
+  CPU and one for IO are two holds). `next_wait` and `tick` read `ready` every `READY_EVERY` while one is set; the read
+  that finds a figure under its limit, or not given (`forseti::Psi::holds`), ends that hold, and that `ready` is the word
+  on which the hub offers the job again (`Queue::pressure_may_end`, the same rule). Over the limit, the beat goes on;
+  with none refused, an idle runner has no beat. The limit is the admission's: `avg10`, the
   last 10 s, of the whole machine's `some` stall (memory 10 %, CPU, IO `full`), not `avg300`; a build that just ended
   (reclaim, writeback) can leave 20 % in that window with no job running.
 - **The `disk` report is the whole item set.** The hub replaces its list by it; the runner keeps no list of what it

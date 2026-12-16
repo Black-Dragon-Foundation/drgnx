@@ -513,8 +513,16 @@ impl Queue {
     /// The effective priority of each of JOBS: a job lifts what it needs, what makes the inputs it is held for, and the job
     /// that holds a state path it waits for ([`forseti::effective_priorities`]). Read from the store each time.
     pub(super) fn effective_in(st: &Core, jobs: &[Job]) -> HashMap<JobId, Priority> {
-        // STUB (red run): no lock edges
-        forseti::effective_priorities(jobs, &[], &[], &Self::input_makes(st))
+        // a job held for a state path waits for the job that holds it: the holder takes its priority
+        let mut locks: Vec<(PathBuf, JobId)> = vec![];
+        let mut waits: Vec<(JobId, PathBuf)> = vec![];
+        for j in st.store.live_arcs() {
+            if let Phase::Held(Held::StatePath { path, holder }) = &j.phase {
+                locks.push((path.clone(), JobId(holder.clone())));
+                waits.push((JobId(j.id.clone()), path.clone()));
+            }
+        }
+        forseti::effective_priorities(jobs, &locks, &waits, &Self::input_makes(st))
     }
 
     /// What job Q waits for, in words: its phase's, and for a job held for inputs, the wait of each maker that waits too,
@@ -742,8 +750,10 @@ impl Queue {
             return;
         };
         let job = s.id.clone();
-        self.enter_in(b, st, s, now);
-        self.copy_apply(b, st, k, CEvent::BuildStarted { job }, now);
+        // a build that did not enter the store is no build: the copy stays wanted and the next pass tries again (C18)
+        if self.enter_in(b, st, s, now) {
+            self.copy_apply(b, st, k, CEvent::BuildStarted { job }, now);
+        }
     }
 
     /// The build of U for consumer Q, pinned to K's machine: its consumer's tree, project, role and inputs (a fetch's are
@@ -992,6 +1002,24 @@ impl Queue {
             })
             .collect();
         for (q, m, was) in held {
+            // the user moved a job held here to another machine: what it wanted here it wants no more (the move is the
+            // event), and it is placed again, to be held for its inputs there (the audit, C16)
+            if q.place.by_user
+                && let Machine::Runner(to) = &q.place.machine
+                && *to != m
+            {
+                for (k, c) in astore::live(&st.store) {
+                    if k.machine == m && c.consumers().contains(&q.id) {
+                        let ev = CEvent::Unwant {
+                            consumer: q.id.clone(),
+                        };
+                        self.copy_apply(b, st, &k, ev, now);
+                    }
+                }
+                let fx = st.apply(&q.id, jb::Event::InputsReady, now);
+                self.carry(b, st, fx, None, now, out);
+                continue;
+            }
             // a job held here when the user switched this machine's jobs off makes nothing here: its inputs are
             // ready for the next try, which places it again
             let waits = if Self::is_up(st, &m) && (m != LOCAL || self.jobs_off_here().is_none()) {

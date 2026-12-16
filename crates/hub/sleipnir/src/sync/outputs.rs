@@ -461,7 +461,14 @@ impl Pool {
             }
             None => None,
         };
-        let n = (1..).find(|n| !used.contains(n)).unwrap_or(1);
+        // a number whose item is still registered is not taken again: the folder moved to the trash keeps its item until
+        // its removal ends, and the end would drop the register entry of a new folder of that number (the audit, C10)
+        let reg = Register::open(b, &self.root)?;
+        let n = (1..)
+            .find(|n| {
+                !used.contains(n) && reg.get(&self.id_of(&part.join(format!("o{n}")))).is_none()
+            })
+            .unwrap_or(1);
         let dir = part.join(format!("o{n}"));
         eitri::fs::create_dir_all(b, dir.join("data")).map_err(|e| io_err("a new folder", e))?;
         let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)

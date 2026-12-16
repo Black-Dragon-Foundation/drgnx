@@ -514,8 +514,7 @@ impl Psi {
     /// limit. A figure the machine does not give holds nothing: the one rule of the runner (which stops reading for it) and
     /// the hub (which holds the job off the runner for it), so neither waits for a reading that never comes.
     pub fn holds(&self, what: &str, limit: f64) -> bool {
-        // STUB (red run): a missing figure still holds
-        self.figure(what).is_none_or(|v| v >= limit)
+        self.figure(what).is_some_and(|v| v >= limit)
     }
 }
 

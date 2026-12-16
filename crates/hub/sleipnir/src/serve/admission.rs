@@ -472,7 +472,7 @@ impl<W: Write + 'static> Serve<W> {
                 }
                 // a refusal for a pressure over its limit: `ready` is read on the beat until that figure is under it
                 if let Some(forseti::WaitReason::Pressure { what, limit, .. }) = &no.reason {
-                    self.pressure_over.refused(*what, *limit);
+                    self.pressure_over.refused(what, *limit);
                 }
                 // once per wait: the offer comes again until it is admitted
                 if self.waited.insert(r.job.clone()) {

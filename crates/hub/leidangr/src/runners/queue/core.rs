@@ -177,8 +177,7 @@ impl Core {
     /// Whether the machine's use is read on the sampler's beat: a job runs here, or a job waits for this machine's own
     /// admission ([`Core::local_wait`]).
     pub(super) fn wants_sampling(&self) -> bool {
-        // STUB (red run): only a job here
-        self.store.any_here()
+        self.store.any_here() || self.local_wait
     }
 
     /// MSG at NOW changes the state (Q is the queue that holds it, for what it does beside the state): the effects

@@ -30,8 +30,6 @@ pub(super) struct PressureHolds(std::collections::BTreeMap<&'static str, f64>);
 impl PressureHolds {
     /// An offer was refused because figure WHAT was over LIMIT.
     pub(super) fn refused(&mut self, what: &'static str, limit: f64) {
-        // STUB (red run): the last refusal replaces the others
-        self.0.clear();
         self.0.insert(what, limit);
     }
 

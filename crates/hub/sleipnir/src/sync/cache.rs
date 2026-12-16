@@ -200,9 +200,33 @@ pub fn spec_caches(spec: &forseti::JobSpec) -> Vec<SuiteCache> {
 /// ([`spec_caches`]), the gate's read-only partition of each shared one that an author's job also sees, and an image
 /// build's package cache. The one list that the runner's pass and the hub's pins keep while the job runs.
 pub fn mounted_item_ids(spec: &forseti::JobSpec, id: &str) -> Vec<String> {
-    // STUB (red run): the shared caches of the spec alone
-    let caches: Vec<SuiteCache> = spec.derived.caches.iter().map(SuiteCache::from).collect();
-    item_ids(spec.project.as_str(), spec.trust, spec.role, id, &caches)
+    let (project, trust) = (spec.project.as_str(), spec.trust);
+    let caches = spec_caches(spec);
+    let mut ids = item_ids(project, trust, spec.role, id, &caches);
+    if spec.role == Role::Author {
+        let shared: Vec<SuiteCache> = caches
+            .iter()
+            .filter(|c| matches!(c.sharing, Sharing::Shared | Sharing::Locked))
+            .cloned()
+            .collect();
+        ids.extend(item_ids(project, trust, Role::Gate, id, &shared));
+    }
+    if spec
+        .derived
+        .build
+        .as_ref()
+        .is_some_and(|b| b.kind == "image")
+    {
+        let build = SuiteCache {
+            name: IMAGE_BUILD_CACHE.into(),
+            inside: String::new(),
+            sharing: Sharing::Shared,
+            budget_bytes: None,
+            size_env: None,
+        };
+        ids.extend(item_ids(project, trust, spec.role, id, &[build]));
+    }
+    ids
 }
 
 /// Removes the private caches of JOB's attempt (those of SUITE_CACHES that are `private`; every one for a networked job)

@@ -867,7 +867,9 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
     match &req.runner {
         None => {
             a.push("-v".into());
-            a.push(format!("{source}:{WORK}:Z").into());
+            // the session's worktree: `z`, never `Z`. Two container jobs of one session run at once, and `Z` gives the tree
+            // the private label of the one that started last (the first loses every file), after one `setxattr` per file
+            a.push(format!("{source}:{WORK}:z").into());
         }
         Some(m) => {
             a.push("-v".into());
@@ -1172,7 +1174,9 @@ pub fn build_argv(b: &BuildReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusa
         }
     }
     a.push("--volume".into());
-    a.push(format!("{}:{BUILD_CACHE_INSIDE}:Z", mount_source(&b.cache)?).into());
+    // `z`, never `Z`: builds of one project, trust and role that run at once share the folder, and `Z` takes its label from
+    // every other running one (the flock of the recipe comes after the relabel, so it can not keep them apart)
+    a.push(format!("{}:{BUILD_CACHE_INSIDE}:z", mount_source(&b.cache)?).into());
     a.push("--iidfile".into());
     a.push(mount_source(&b.iidfile)?.into());
     a.push("-f".into());

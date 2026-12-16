@@ -2854,7 +2854,14 @@ impl Queue {
 
     /// [`submit`](Self::submit) without waking the tick: a caller that ticks at once itself (`exec`'s start, so a job
     /// admitted at once is its own to launch, never the background tick's) wakes it after that tick.
-    pub(super) fn enter_in(&self, b: &saman::Blocking, st: &mut Core, mut s: Submit, now: u64) {
+    /// Whether the job entered the store (a refusal is logged, and the job is not there).
+    pub(super) fn enter_in(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        mut s: Submit,
+        now: u64,
+    ) -> bool {
         // the session's preference, the user's move: its job goes there when it names no machine and may go there
         if s.place.machine == Machine::Auto
             && let Some(to) = s
@@ -2880,19 +2887,24 @@ impl Queue {
         let ctx = st.ctx(now);
         let fx = st.store.enter(j, s.inputs.as_ref(), &ctx);
         let mut out = vec![];
-        match fx {
+        let entered = match fx {
             Ok(fx) => {
                 // its inputs are in the store with it: kept by their key from now on
                 if let Some(f) = &s.inputs {
                     st.keep_inputs(f);
                 }
-                self.carry(b, st, fx, None, now, &mut out)
+                self.carry(b, st, fx, None, now, &mut out);
+                true
             }
-            Err(e) => tracing::warn!("runners: job {}: {}", s.id, e.message()),
-        }
+            Err(e) => {
+                tracing::warn!("runners: job {}: {}", s.id, e.message());
+                false
+            }
+        };
         st.outbox.extend(out);
         // what the queued job will need is kept on every runner from now on
         Self::send_pins_all(st);
+        entered
     }
 }
 

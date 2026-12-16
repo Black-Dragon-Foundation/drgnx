@@ -138,6 +138,8 @@ impl Queue {
         }
         // what the jobs here use now, from their slices: admission's budget reads it
         self.count_local_use(b, st);
+        // each pass finds afresh whether a job waits for this machine's own admission ([`Core::local_wait`])
+        st.local_wait = false;
         // the jobs held for their inputs: each whose inputs are all there is placed below, in this tick
         self.review_held(b, st, now, &mut t.outcomes);
         // a job's needs before anything else (design §5.2 item 2): the store holds a job whose need hasn't ended, and
@@ -1081,6 +1083,7 @@ impl Queue {
         };
         // the machines the pick passed over after choosing them: held for the head, or refused by admission here
         let mut dropped: Vec<(String, String)> = Vec::new();
+        let mut local_waits = false;
         let placed = loop {
             let pick = match forseti::pick_with(job, &cands, &ctx, &st.learned, &warmth) {
                 // this machine's candidate of a runner job is its own runner: an offer like any other
@@ -1117,6 +1120,9 @@ impl Queue {
                     ) {
                         Ok(g) => break Placed::Here(g, e),
                         Err(r) => {
+                            // what this machine's admission waits for (a gap, room, a pressure) has no event: the
+                            // machine is read on the sampler's beat while a job waits for it (the audit, C11)
+                            local_waits = true;
                             dropped.push((LOCAL.into(), wait_text(&r)));
                             seen.insert(LOCAL.into(), r);
                             cands.retain(|c| !c.local);
@@ -1151,6 +1157,7 @@ impl Queue {
             };
             why_placed(job, &place, &survey, on, &dropped)
         });
+        st.local_wait |= local_waits;
         // the head is placed: nothing is held for it any more
         if !matches!(placed, Placed::Wait(_))
             && st.reservation.as_ref().is_some_and(|r| r.job == job.id)

@@ -373,6 +373,15 @@ struct Live {
     parallel: parallel::Parallel,
 }
 
+/// Says `Cleaned` to the loop when a cleanup thread ends, by return or by unwind (the audit, C20).
+struct CleanEnd(mpsc::Sender<Event>);
+
+impl Drop for CleanEnd {
+    fn drop(&mut self) {
+        saman::delivered(self.0.send(Event::Cleaned), "cleanup end");
+    }
+}
+
 /// The output-pool folders an attempt holds, and what they are released with.
 struct PoolLent {
     leases: Vec<outputs::Lease>,
@@ -1630,7 +1639,6 @@ impl<W: Write + 'static> Serve<W> {
     /// a fall takes tokens back only as the jobs return them. The fifo's tokens and the count file are written on the
     /// control class, one size at a time (the next `ready` sizes it again).
     fn jobserver_tick(&mut self, m: &forseti::MachineState, b: &forseti::Budget) {
-        let cores = std::mem::take(&mut self.p12_cores);
         let JobPool::Open(_, pool, turn) = &self.jobserver else {
             return;
         };
@@ -1638,6 +1646,9 @@ impl<W: Write + 'static> Serve<W> {
         if self.running("jobserver") {
             return;
         }
+        // the cores a refused P1-P2 offer needs are kept for the sizing that uses them: a read that finds no pool, or a
+        // sizing under way, leaves them for the next one (the concurrency audit, C13 b)
+        let cores = std::mem::take(&mut self.p12_cores);
         // a job that takes part may hold tokens until it has ended: when none is alive, the tokens that are not in the
         // fifo are lost with the jobs that were killed, and the pool counts them again (the concurrency audit, C2)
         let jobs_hold = self
@@ -1657,8 +1668,15 @@ impl<W: Write + 'static> Serve<W> {
             .filter_map(|l| l.meta.spec.derived.unit_mib)
             .min()
             .unwrap_or(self.sizing.unit_mib);
-        // the measured peaks of the pool's units, biggest first, from the estimates its jobs were admitted with
-        self.pool_units.retain(|id, _| mine.contains(id));
+        // the measured peaks of the pool's units, biggest first, from the estimates its jobs were admitted with: kept from
+        // the admission until the job's end, also while it waits for its inputs and its start (C13 a)
+        let alive: BTreeSet<&str> = self
+            .live
+            .values()
+            .filter(|l| l.meta.spec.derived.jobserver && !l.ended())
+            .map(|l| l.meta.r.job.as_str())
+            .collect();
+        self.pool_units.retain(|id, _| alive.contains(id.as_str()));
         let mut units: Vec<u64> = self.pool_units.values().flatten().copied().collect();
         units.sort_unstable_by(|a, b| b.cmp(a));
         units.truncate(256);
@@ -2213,8 +2231,9 @@ impl<W: Write + 'static> Serve<W> {
         match self.events.clone() {
             Some(tx) => {
                 let started = saman::spawn_thread("serve-cleanup", move |b| {
+                    // the end is said when the thread ends however it ends: a pass that panics still frees the flag
+                    let _ended = CleanEnd(tx);
                     pass(b);
-                    saman::delivered(tx.send(Event::Cleaned), "cleanup end");
                 });
                 match started {
                     Ok(_) => self.cleaning = true,
