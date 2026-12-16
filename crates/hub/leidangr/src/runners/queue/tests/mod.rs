@@ -31,6 +31,7 @@ mod never_hold;
 mod old_protocol;
 mod owner_end;
 mod owner_tests;
+mod parallel_history;
 mod pin_card;
 mod priority_locks;
 mod priority_order;

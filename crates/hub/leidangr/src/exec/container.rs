@@ -508,7 +508,7 @@ mod name_and_pull_tests {
                 Duration::from_millis(300),
             )
             .unwrap_err();
-            assert!(e.message.contains("longer than"), "{}", e.message);
+            assert!(e.message.contains("no progress"), "{}", e.message);
         })
         .unwrap();
     }
