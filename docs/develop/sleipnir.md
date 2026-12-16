@@ -884,8 +884,10 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   and a blob no copy holds). So a copy's size is what its eviction frees, and `class_of(Blobs)` is `Artifact`: the
   store's bytes count in the artifact class budget, and the plan evicts the copies (it never names the store).
 - **The download asks the store first** (`artifact::files::fetch_with_store`, `blobs::find`): a line of the list whose
-  SHA-256 the store holds (a blob of that name whose bytes hash to it) is a hard link of the blob and makes no request;
-  the others are downloaded. A fetch whose preset has `[fetch.list]` has the hub's list in `derived.fetch.list` (made by
+  SHA-256 the store holds (a blob of that name whose bytes hash to it) is a copy of the blob (a reflink where the file system has them, else the bytes; never a hard link, because the part
+  is mounted `rw,Z` and a shared inode would be relabelled and writable for every job) and makes no request; a copy
+  that fails is a download. The store's own links (`blobs::share`) are made only from committed folders, which reach
+  containers `ro,z` or as an overlay lower layer. The others are downloaded. A fetch whose preset has `[fetch.list]` has the hub's list in `derived.fetch.list` (made by
   `vordr::list::list_text` from the frozen tree's lock files, a field of `FetchKeep`): the runner writes it to the
   attempt's `download-list` file and runs `sleipnir files-fetch --list-file F --store ROOT … -- COMMAND`, where COMMAND
   is the container's `podman run` of the fetch's `steps`. The download runs through a proxy of its own; when it has

@@ -1301,6 +1301,8 @@ pub fn check_limits(
 mod tests {
     use super::*;
 
+    mod store_mounts;
+
     const REF: &str = "registry.example/tools@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     const TAG: &str = "0a1b2c3d";

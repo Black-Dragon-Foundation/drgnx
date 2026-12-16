@@ -92,7 +92,7 @@ pub fn fetch(
 }
 
 /// [`fetch`] that asks the runner's content store (the folder STORE: the runner root, `blobs/` under it) first: a line
-/// whose SHA-256 the store holds (verified by hash) is a hard link of that blob at its NAME and makes no request; the
+/// whose SHA-256 the store holds (verified by hash) is a copy of that blob at its NAME and makes no request; the
 /// others are downloaded as [`fetch`] does. None: no store.
 pub fn fetch_with_store(
     b: &saman::Blocking,
@@ -141,11 +141,13 @@ pub fn fetch_with_store(
                     .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
             }
             remove(b, &part);
-            // the store first: a blob of this sum (verified by hash) is linked, and nothing is requested. A link that
-            // cannot be made (another file system) is a download.
+            // the store first: a blob of this sum (verified by hash) is copied (a reflink where the file system has
+            // them, else the bytes), and nothing is requested. Never a hard link: the part is mounted into a container
+            // `rw,Z`, which relabels and may write every inode in it, and a shared inode would take that from the other
+            // jobs and from the blob. A copy that fails is a download.
             if let Some(root) = store
                 && let Some(blob) = super::blobs::find(b, root, &l.sha256)?
-                && eitri::fs::hard_link(b, &blob, &part).is_ok()
+                && eitri::fs::copy(b, &blob, &part).is_ok()
             {
                 let size = eitri::fs::symlink_metadata(b, &part).map_or(0, |m| m.len());
                 parts.push((part, to, size));
@@ -463,8 +465,8 @@ mod tests {
         .unwrap();
     }
 
-    /// [D] tmpfs root (runner content store): a listed file whose sum the store holds makes no request and is a hard link of
-    /// the blob's copy (its own inode); a file the store lacks is downloaded; a blob whose bytes
+    /// [D] tmpfs root (runner content store): a listed file whose sum the store holds makes no request and is a copy of
+    /// the blob (its own inode); a file the store lacks is downloaded; a blob whose bytes
     /// are not its name's sum is not used (the file is downloaded, the blob stays as it was).
     #[test]
     fn a_listed_file_in_the_store_makes_no_request_and_is_a_copy() {
@@ -569,6 +571,31 @@ mod tests {
             assert_eq!(files, 6);
             assert_eq!(inodes.len(), files, "a file of one folder is another folder's inode too");
             assert_eq!(get.asked.get(), 0, "the store's files are not asked for");
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (C1 b of the concurrency audit) A step of a job writes a fetched file in place (`chmod u+w f; echo x
+    /// > f`). The write changes that job's file only: the blob of the store, and with it every artifact that links it,
+    /// keeps its bytes.
+    #[test]
+    fn a_write_in_a_fetched_file_leaves_the_blob_as_it_was() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, out) = (t.path().join("runner"), t.path().join("out"));
+            let body = b"held crate";
+            eitri::fs::create_dir_all(b, root.join("blobs")).unwrap();
+            eitri::fs::create_dir_all(b, &out).unwrap();
+            let blob = root.join("blobs").join(format!("{}-644", sha(body)));
+            eitri::replace_file(b, &blob, body).unwrap();
+            let list = format!("https://dl.example.org/h.crate {} h.crate\n", sha(body));
+            let get = Fake::with("https://dl.example.org/none", b"");
+            fetch_with_store(b, &list, &out, &hosts(), &get, Some(&root)).unwrap();
+            let other = t.path().join("other");
+            eitri::replace_file(b, &other, b"changed").unwrap();
+            eitri::fs::copy(b, &other, out.join("h.crate")).unwrap();
+            assert_eq!(eitri::fs::read(b, out.join("h.crate")).unwrap(), b"changed");
+            assert_eq!(eitri::fs::read(b, &blob).unwrap(), body);
         })
         .unwrap();
     }
