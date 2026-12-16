@@ -375,6 +375,48 @@ fn an_end_a_full_class_refused_is_retried_and_never_given_up() {
     .unwrap();
 }
 
+/// [D] (C8 of the concurrency audit, the pool folders) The lent pool folders go with the end's call, taken inside it. A call
+/// that never ran (its class was full, or it died before its work) has not taken them: they are back with the attempt, so
+/// its next end releases them. A call that ran took them, and a failure after that gives nothing back.
+#[test]
+fn a_refused_end_gives_the_lent_pool_folders_back_to_its_attempt() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = running_j1(b, d.path()).0;
+        let k = ("j1".to_string(), 1);
+        let lent = || {
+            std::sync::Mutex::new(Some(crate::serve::PoolLent {
+                leases: vec![],
+                worktree: "w".into(),
+                tree: vec![],
+            }))
+        };
+        assert!(s.live[&k].pool.is_none(), "the attempt lent none yet");
+        // the call was refused: its work never ran, so the folders are still in its hand
+        let full = villa::Error::unavailable("the `serve-end` blocking class is full".to_string());
+        s.end_refused(&lent(), &k, &full);
+        let back = s
+            .live
+            .get_mut(&k)
+            .and_then(|l| l.pool.take())
+            .expect("the lent folders came back");
+        assert_eq!(back.worktree, "w");
+        // the work ran and took them: nothing comes back
+        let taken = lent();
+        saman::lock(&taken).take();
+        s.end_refused(
+            &taken,
+            &k,
+            &villa::Error::internal("the end failed".to_string()),
+        );
+        assert!(
+            s.live[&k].pool.is_none(),
+            "folders the call took are its own"
+        );
+    })
+    .unwrap();
+}
+
 /// [D] (C8 of the concurrency audit) The end of an attempt that builds no artifact runs on the class of the ends
 /// ([`calls::END`]), not on the one of the starts, so ends that walk big trees never hold a start, and a burst of starts
 /// never refuses an end; the commit of an artifact has its class too.

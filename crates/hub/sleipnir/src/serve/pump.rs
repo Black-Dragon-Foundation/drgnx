@@ -689,16 +689,26 @@ impl<W: Write + 'static> Serve<W> {
             },
             move |s, b, done| match done {
                 Ok(c) => s.committed(b, k, c),
-                Err(e) => {
-                    if let Some(p) = saman::lock(&back).take()
-                        && let Some(l) = s.live.get_mut(&k)
-                    {
-                        l.pool = Some(p);
-                    }
-                    s.end_failed(&k, &e)
-                }
+                Err(e) => s.end_refused(&back, &k, &e),
             },
         )
+    }
+
+    /// The end's call of attempt K gave no answer (E: its class was full, or it failed). The pool folders the call did
+    /// not take (LENT still holds them: its work never ran) go back to the attempt, so its next end releases them; ones
+    /// the call took are its own.
+    pub(super) fn end_refused(
+        &mut self,
+        lent: &std::sync::Mutex<Option<PoolLent>>,
+        k: &AttemptKey,
+        e: &villa::Error,
+    ) -> Next {
+        if let Some(p) = saman::lock(lent).take()
+            && let Some(l) = self.live.get_mut(k)
+        {
+            l.pool = Some(p);
+        }
+        self.end_failed(k, e)
     }
 
     /// The attempt's artifact is in the store: the hub hears it now (its consumers leave `Held` on it), then the books

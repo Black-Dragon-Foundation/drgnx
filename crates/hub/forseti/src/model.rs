@@ -1165,6 +1165,21 @@ mod tests {
         assert!(serde_json::from_str::<WaitReason>(&bad).is_err());
     }
 
+    // [D] pure (the wire) The reasons a runner's `refuse` frame carries keep their wire names: a runner and a hub of one
+    // bundle read each other's. `Busy` is the runner's full admission (an offer it has no place to answer).
+    #[test]
+    fn the_wait_reasons_a_runner_refuses_with_keep_their_wire_names() {
+        for (r, wire) in [
+            (WaitReason::Busy, r#""Busy""#),
+            (WaitReason::Threads, r#""Threads""#),
+            (WaitReason::IslandBusy, r#""IslandBusy""#),
+        ] {
+            assert_eq!(serde_json::to_string(&r).unwrap(), wire);
+            assert_eq!(serde_json::from_str::<WaitReason>(wire).unwrap(), r);
+        }
+        assert!(serde_json::from_str::<WaitReason>(r#""Occupied""#).is_err());
+    }
+
     // [D] pure (C15 of the concurrency audit) A refusal for a pressure stands while its figure is read at or over the limit;
     // a figure that is under it, or that the machine does not give, ends it: one rule for the runner and the hub.
     #[test]
