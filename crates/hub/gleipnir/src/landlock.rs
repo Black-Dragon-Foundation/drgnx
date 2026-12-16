@@ -1508,6 +1508,37 @@ mod tests {
         r.err().and_then(|e| e.raw_os_error())
     }
 
+    /// A TCP socket bound to 127.0.0.1:PORT (0: any free one) with `SO_REUSEPORT`, never listening: a port a test holds
+    /// for a bind that another socket of the same test makes later (the relay's own bind under the sandbox), so no
+    /// other program can take the port in between, while a second `SO_REUSEPORT` bind of it is allowed.
+    /// STUB (red run): a plain bind.
+    fn bind_shared(port: u16) -> std::io::Result<std::os::fd::OwnedFd> {
+        std::net::TcpListener::bind(("127.0.0.1", port)).map(std::os::fd::OwnedFd::from)
+    }
+
+    fn port_of(fd: &std::os::fd::OwnedFd) -> u16 {
+        match rustix::net::getsockname(fd).unwrap() {
+            rustix::net::SocketAddrAny::V4(a) => a.port(),
+            other => panic!("not a v4 socket: {other:?}"),
+        }
+    }
+
+    /// A port held with [`bind_shared`] cannot be bound by a plain socket, and a second shared bind of it works.
+    #[test]
+    fn a_held_port_is_taken_for_others_and_shared_for_the_test() {
+        let held = bind_shared(0).unwrap();
+        let port = port_of(&held);
+        assert_eq!(
+            errno(std::net::TcpListener::bind(("127.0.0.1", port))),
+            Some(libc::EADDRINUSE),
+            "another program cannot take the port"
+        );
+        assert!(
+            bind_shared(port).is_ok(),
+            "the test's second bind of the held port works"
+        );
+    }
+
     /// [`errno`] for a write through `eitri`.
     fn write_errno(r: Result<(), eitri::FsError>) -> Option<i32> {
         match r {

@@ -119,6 +119,16 @@ pub enum OwnerEvent {
     EventsDropped(u64),
 }
 
+/// The address the sidecar bound, from its first frame (a `READY`) within `limit`, when it was told to listen on `host`
+/// with port 0. STUB (red run): not read.
+pub async fn ready_address(
+    _out: &mut (impl AsyncRead + Unpin),
+    _host: IpAddr,
+    _limit: Duration,
+) -> Result<SocketAddr, End> {
+    Err(End::Ready("stub".into()))
+}
+
 /// Reads the sidecar's first frame, which must be a `READY` naming `want`, within `limit`. Reads nothing past it.
 pub async fn wait_ready(
     out: &mut (impl AsyncRead + Unpin),

@@ -106,6 +106,16 @@ async fn accept_loop(listener: TcpListener, socket: PathBuf) {
     }
 }
 
+/// [`run`] over listeners the caller bound already (no port is chosen before its bind, so no other socket can take it in
+/// between). STUB (red run): serves nothing.
+pub async fn run_on(
+    listeners: Vec<(std::net::TcpListener, PathBuf)>,
+    ready: Option<OwnedFd>,
+) -> io::Result<()> {
+    drop((listeners, ready));
+    Ok(())
+}
+
 /// Binds every pair, writes `ready\n` to `ready`, then forwards for ever. Fails (with `ready` closed unwritten)
 /// when a port cannot be bound. The listen backlog is tokio's default (1024).
 pub async fn run(pairs: Vec<RelayPair>, ready: Option<OwnedFd>) -> io::Result<()> {
@@ -157,6 +167,8 @@ struct Args {
     parent: rustix::process::Pid,
     ready: Option<OwnedFd>,
     pairs: Vec<RelayPair>,
+    /// Listeners the caller bound and passed as descriptors (`fd:N=SOCKET`). STUB (red run): never read.
+    bound: Vec<(OwnedFd, PathBuf)>,
 }
 
 /// The options may come anywhere among the pairs (the helper appends `--parent-pid` after them).
@@ -191,6 +203,7 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             parent,
             ready,
             pairs,
+            bound: Vec::new(),
         }),
         _ => Err(USAGE.into()),
     }
@@ -220,6 +233,7 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
         parent,
         ready,
         pairs,
+        bound: _,
     } = match parse_args(args) {
         Ok(v) => v,
         Err(e) => {
@@ -329,6 +343,55 @@ mod tests {
             );
         }
         panic!("5 sets of free ports were all taken before the relay bound them");
+    }
+
+    /// A relay given listeners the caller bound (port 0 chosen by the kernel at that bind) serves them and says `ready`
+    /// once they accept: no port is picked before its bind, so no other socket of the machine can take it in between.
+    #[test]
+    fn a_relay_given_its_bound_listeners_serves_them_with_no_window() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("e.sock");
+            echo_server(&sock);
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            // another socket tries the port the relay is about to serve: the bound listener holds it
+            assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
+            let (mut r, w) = std::io::pipe().unwrap();
+            let h = saman::spawn("relay", run_on(vec![(l, sock)], Some(OwnedFd::from(w))));
+            let line = saman::spawn_blocking("read-ready", move |_b| {
+                let mut s = String::new();
+                r.read_to_string(&mut s).unwrap();
+                s
+            })
+            .await
+            .unwrap();
+            assert_eq!(line, "ready\n");
+            let mut c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            c.write_all(b"hi").await.unwrap();
+            let mut b = [0u8; 2];
+            c.read_exact(&mut b).await.unwrap();
+            assert_eq!(&b, b"hi");
+            drop(h);
+        });
+    }
+
+    /// A pair `fd:N=SOCKET` names a listener the caller passed as descriptor N; the relay's own bind is not asked for.
+    #[test]
+    fn a_pair_naming_an_inherited_listener_is_parsed() {
+        use std::os::fd::IntoRawFd;
+        let fd = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .into_raw_fd();
+        let args = [
+            "--parent-pid".to_string(),
+            "1".into(),
+            format!("fd:{fd}=/a/s.sock"),
+        ];
+        let parsed = parse_args(args.into_iter().map(OsString::from)).expect("the pair parses");
+        assert!(parsed.pairs.is_empty());
+        assert_eq!(parsed.bound.len(), 1);
+        assert_eq!(parsed.bound[0].1, PathBuf::from("/a/s.sock"));
     }
 
     #[test]
