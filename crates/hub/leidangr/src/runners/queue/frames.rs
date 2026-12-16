@@ -851,8 +851,24 @@ impl Queue {
                     disk,
                     disk_waits,
                 };
+                // only a room that lets more in can end a busy hold: one that lets less in (a refusal's own room says
+                // the memory it counted; a read that fell) changes nothing the refused jobs wait for
+                let holds = |v: &forseti::attempt::RoomView| {
+                    v.held.iter().map(|h| h.reserve_mib).sum::<u64>()
+                };
+                let more = match st.runners.get(runner).and_then(|r| r.room.as_ref()) {
+                    None => true,
+                    Some(was) => {
+                        view.free_mib > was.free_mib
+                            || (was.stopped && !view.stopped)
+                            || holds(&view) < holds(was)
+                            || view.disk.map(|d| d.free_mib) > was.disk.map(|d| d.free_mib)
+                    }
+                };
                 if Self::take_room(st, runner, view) {
-                    Self::busy_may_end(st, runner);
+                    if more {
+                        Self::busy_may_end(st, runner);
+                    }
                     // the memory this runner says it has may let a job frozen on it go on, and another runner that has
                     // room takes a job another froze for other programs' load
                     self.thaw_frozen(b, st, runner, now, out);
