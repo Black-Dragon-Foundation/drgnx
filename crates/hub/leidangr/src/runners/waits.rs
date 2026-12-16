@@ -242,6 +242,31 @@ mod tests {
         );
     }
 
+    /// [D] pure: waits of one kind, one after the other, are one line with their count and their whole length (a job
+    /// offered and sent back again and again says so once), and a wait of another kind between them splits the line.
+    #[test]
+    fn repeated_waits_of_one_kind_are_one_line_with_a_count() {
+        let back = "back in the queue: its runner could not take it now: it waits there";
+        let mut history = vec![];
+        for n in 0..5u64 {
+            history.push((100 + n, Some(back.to_string())));
+            history.push((100 + n, None));
+        }
+        history.push((110, Some("needs 100 MiB".to_string())));
+        history.push((130, None));
+        history.push((140, Some(back.to_string())));
+        history.push((141, None));
+        let r = rows(&history);
+        assert_eq!(
+            history_lines(&r, 200),
+            [
+                format!("waited 0 s for: {back} (5 times)"),
+                "waited 20 s for: needs 100 MiB".to_string(),
+                format!("waited 1 s for: {back}"),
+            ]
+        );
+    }
+
     /// [D] pure: the place line names the priority the order reads and the head, with its need, to everyone behind it.
     #[test]
     fn the_place_line_names_the_priority_and_the_head() {
