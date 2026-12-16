@@ -221,8 +221,9 @@ pub fn size(est: &Estimate, ctx: &SizeCtx, s: &SizingSettings) -> Result<Sized, 
     // never more than the machine can ever free for jobs (`reachable_mib`): a demand above it would wait for a room that
     // no end of any job can make, and every job behind it (proof ipf12: a probe of the machine's total less floor and
     // reserve, 2,786 MiB above what the OS leaves free)
+    // (an explicit maximum is the user's own: a load of the moment never lowers it)
     let ceiling = crate::ceiling::hard(mem.max, room)
-        .min(ctx.reachable_mib)
+        .min(if auto { ctx.reachable_mib } else { u64::MAX })
         .max(mem.min);
     let unit = ctx.unit_mib.unwrap_or(s.unit_mib);
     let cores = cores_of(est, ctx);

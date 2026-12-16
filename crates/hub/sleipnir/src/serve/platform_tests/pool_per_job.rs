@@ -325,8 +325,9 @@ fn a_job_that_waits_for_room_makes_the_running_job_give_memory_back() {
         }
         assert!(
             cap_of(&s, "j1") < held,
-            "the running job gave memory back for the waiting one: {held} then {}",
-            cap_of(&s, "j1")
+            "the running job gave memory back for the waiting one: {held} then {} (the room waits for {:?}; the offer was answered {first:?})",
+            cap_of(&s, "j1"),
+            s.room.waiting_needs_mib()
         );
         let second = offer(&mut s);
         assert!(
