@@ -1447,6 +1447,12 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   starts the pass event and leaves its need in the `room` frame (`disk`, `disk_waits`): the hub offers the job again
   only on a newer room whose disk covers it, never at a tick. The `room` carries the disk with the memory under one
   version (protocol 8).
+- **The disk's own state is read where admission reads it, and said at events.** The Linux platform fills
+  `MachineState::disk_health` from the adapters' reading of the runner folder's filesystem (`statvfs` read-only flag, the
+  network flag, btrfs's unallocated bytes from sysfs, no root), so an offer is refused `DiskReadOnly` or `DiskAlloc`. No pass can end
+  those: the refusal is followed at once by the `disk` frame (its `fs` rows carry `read_only`, its `btrfs_unallocated`), and
+  every disk event after it (a job's end, an output commit) reports again until an offer is admitted (`Serve::health_owed`), so
+  the hub ends its hold when a report says the disk is fine. No timer reads it.
 - **Sizes are read at the item's own events.** An item added with no bytes, and one a job used (`Register::touch`), is
   `Measuring` until `Register::measure` reads it (a job's end, a start, a new pool folder), by its extent map
   (`eitri::tree_extents`: `FS_IOC_FIEMAP`, bounded by `ITEM_EXTENTS` and `ITEM_BUDGET`; a read that reaches a bound is

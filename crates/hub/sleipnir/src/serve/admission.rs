@@ -534,6 +534,13 @@ impl<W: Write + 'static> Serve<W> {
                             | forseti::WaitReason::DiskFloorStop { .. }
                     )
                 );
+                // the disk's own state (read-only, btrfs with no space to allocate): no pass can end it, so the disk is
+                // reported now and at every disk event after, until an offer is admitted: the hub holds the job until a
+                // report says the disk is fine
+                let health_wait = matches!(
+                    &no.reason,
+                    Some(forseti::WaitReason::DiskReadOnly | forseti::WaitReason::DiskAlloc)
+                );
                 if self.send(&Frame::Refuse {
                     r,
                     why: no.why,
@@ -541,6 +548,10 @@ impl<W: Write + 'static> Serve<W> {
                 }) == Next::Stop
                 {
                     return Next::Stop;
+                }
+                if health_wait {
+                    self.health_owed = true;
+                    return self.disk_report();
                 }
                 let sent = match room {
                     Some(room) => self.send_room(room),
@@ -566,6 +577,7 @@ impl<W: Write + 'static> Serve<W> {
                 self.live
                     .insert((r.job.clone(), r.attempt), Live::new(dir, *meta));
                 self.waited.remove(&r.job);
+                self.health_owed = false;
                 if takes_part {
                     // what the pool knows of the job from its admission to its end: its units, its first cap, its bound
                     self.pool_jobs.insert(

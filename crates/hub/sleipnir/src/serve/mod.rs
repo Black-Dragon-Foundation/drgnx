@@ -619,6 +619,9 @@ pub struct Serve<W: Write + 'static> {
     /// for room asks for it: the read finds the change and the `room` frame goes).
     room: room::Out,
     ready_due: bool,
+    /// An offer was refused for the work disk's health (read-only, btrfs with no space to allocate) and no offer was admitted
+    /// since: every disk event reports the disk, so the hub hears when the disk is fine again (an event, never a timer).
+    health_owed: bool,
     /// The attempts the next pump pass takes: their folder changed ([`Event::Changed`]), or something the pass reads
     /// changed, or the last pass left more to read.
     dirty: BTreeSet<calls::AttemptKey>,
@@ -800,6 +803,7 @@ impl<W: Write + 'static> Serve<W> {
             watch_off: None,
             room: room::Out::start(b, &root, now_s().saturating_mul(1000)),
             ready_due: false,
+            health_owed: false,
             dirty: BTreeSet::new(),
             unit_dirty: BTreeSet::new(),
             ending: BTreeMap::new(),
