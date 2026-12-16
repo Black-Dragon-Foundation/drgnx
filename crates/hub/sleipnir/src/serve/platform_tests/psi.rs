@@ -54,13 +54,13 @@ fn two_pressure_refusals_are_two_holds_each_ended_by_its_own_figure() {
         io_full10: io,
         ..Default::default()
     };
+    // IO fell and the app memory is not given: both holds end; the CPU one stands
     holds.read(&read(54.0, 1.0));
     assert!(holds.any(), "the CPU figure is still over its limit");
-    holds.read(&read(60.0, 9.0));
-    assert!(holds.any(), "both are over again");
+    // IO rises again: it is no hold any more (a hold is made by a refusal, not by a reading)
+    holds.read(&read(54.0, 9.0));
+    assert!(holds.any(), "the CPU figure is still over its limit");
     holds.read(&read(10.0, 9.0));
-    assert!(holds.any(), "IO is over its limit");
-    holds.read(&read(10.0, 1.0));
     assert!(
         !holds.any(),
         "every figure fell or is not given (app memory has no reading)"

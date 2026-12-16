@@ -370,10 +370,12 @@ fn the_watchdog_says_when_the_loop_stands_still() {
     .unwrap();
 }
 
-/// [D] (serve frame loop design, item 2) With the admission class full (one offer held in the admission, sixteen
-/// waiting for it), the next offer is refused at once, saying so; the loop never waits for the class.
+/// [D] (serve frame loop design, item 2; the concurrency audit, C4) With the admission held, the offers that come meanwhile
+/// wait in the owner, one is sent to the class at a time (so the class is never full, and each is weighed against the ones
+/// admitted before it); the loop never waits for the class: a ping is answered, and when the admission goes on every
+/// offer is answered.
 #[test]
-fn a_full_class_refuses_an_offer_and_never_waits() {
+fn offers_wait_in_the_owner_while_the_admission_is_held_and_the_loop_never_waits() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (fake, open, said) = gated(b, d.path(), "reservations");
@@ -388,14 +390,19 @@ fn a_full_class_refuses_an_offer_and_never_waits() {
             hub.send(&offer(&format!("j{n}")));
         }
         hub.send(&ping(4));
-        let why = hub
-            .next_within(b, WAIT, |f| match f {
-                Frame::Refuse { why, .. } if why.contains("full") => Some(why.clone()),
-                _ => None,
-            })
-            .expect("no refusal for a full class while the admission is held");
-        assert!(why.contains("serve-admit"), "{why}");
+        hub.next_within(b, WAIT, pong(4))
+            .expect("the loop waited for the held admission");
         drop(open);
+        let mut answered = std::collections::BTreeSet::new();
+        while answered.len() < 18 {
+            let job = hub
+                .next_within(b, WAIT, |f| match f {
+                    Frame::Admit { r, .. } | Frame::Refuse { r, .. } => Some(r.job.clone()),
+                    _ => None,
+                })
+                .expect("an offer was never answered");
+            answered.insert(job);
+        }
         hub.close(b);
     })
     .unwrap();

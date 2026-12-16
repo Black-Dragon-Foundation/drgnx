@@ -233,7 +233,11 @@ fn script_without_jobs(s: &str) -> String {
                 .is_some_and(|rest| rest == JOBS || rest.strip_prefix('=') == Some(JOBS))
         });
         // the words dropped, and the white space after the last of them
-        let dropped = if w == "CARGO_BUILD_JOBS={jobs}" || (own && glued) {
+        // an environment assignment of the count (`NAME={jobs}`, a tool's own variable) is as much a count as a flag
+        let assigned = w.strip_suffix(&format!("={JOBS}")).is_some_and(|n| {
+            !n.is_empty() && n.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+        });
+        let dropped = if assigned || (own && glued) {
             Some((1, gap))
         } else if own && FLAGS.contains(&w) && words.get(i + 1).is_some_and(|n| n.0 == JOBS) {
             Some((2, words[i + 1].1))
