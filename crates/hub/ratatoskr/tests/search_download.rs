@@ -394,11 +394,9 @@ fn offline_is_reported_once() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let r = rig(b, &[]);
-            // nothing listens here any more
-            let port = {
-                let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                l.local_addr().unwrap().port()
-            };
+            // nothing listens here, and no other socket can be given the port: it is held for the whole test
+            let down = eitri::socket::refused_port().unwrap();
+            let port = down.port();
             let dead: Uri = format!("http://127.0.0.1:{port}").parse().unwrap();
             assert_eq!(r.run_from(&dead).await, Err(DownloadError::Offline));
 

@@ -451,11 +451,9 @@ mod tests {
     #[test]
     fn a_connect_failure_ends_within_the_timeout() {
         saman::block_on_current(async {
-            // A port nothing listens on: bind, note the port, drop.
-            let port = {
-                let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                l.local_addr().unwrap().port()
-            };
+            // A port nothing listens on, held for the whole test: no other socket can be given it.
+            let down = eitri::socket::refused_port().unwrap();
+            let port = down.port();
             let up = Upstream::with_proxy(
                 UpstreamOpts {
                     connect_timeout: Duration::from_millis(100),

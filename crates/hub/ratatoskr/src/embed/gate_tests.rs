@@ -332,10 +332,9 @@ fn embed_idle_dead_provider() {
         // the budget the Lisp era kept in test/perf/budgets.eld (gone with it)
         let pct: f64 = 1.0;
         let dir = tempfile::tempdir().unwrap();
-        let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
+        // a port that is down, held for the whole row: no other test's socket can be given it
+        let down = eitri::socket::refused_port().unwrap();
+        let port = down.port();
         let (_gate, e, tree) = tei(dir.path(), port).await;
         let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
         for i in 0..300 {
