@@ -766,6 +766,38 @@ mod tests {
         );
     }
 
+    /// [D] The four stream frames of a debug job (a stream of bytes, both ways, with credit): each reads as itself
+    /// from its wire form (never `Unknown`), names its attempt, and `stream-data` holds its bytes; the bytes are in no
+    /// loggable line.
+    #[test]
+    fn the_stream_frames_are_known_and_name_their_attempt() {
+        let rr = r#""r":{"job":"a","attempt":1,"nonce":"abababababababababababababababab"}"#;
+        let mut stream = Vec::new();
+        for line in [
+            format!(r#"{{"t":"stream-open",{rr},"name":"dap"}}"#),
+            format!(r#"{{"t":"stream-credit",{rr},"name":"dap","upto":9}}"#),
+            format!(r#"{{"t":"stream-close",{rr},"name":"dap","why":"exit"}}"#),
+        ] {
+            stream.extend_from_slice(line.as_bytes());
+            stream.push(b'\n');
+        }
+        stream.extend_from_slice(
+            format!(r#"{{"t":"stream-data",{rr},"name":"dap","offset":4,"len":3}}"#).as_bytes(),
+        );
+        stream.push(b'\n');
+        stream.extend_from_slice(&3u32.to_be_bytes());
+        stream.extend_from_slice(b"SEC");
+        let frames = read_all(&stream).unwrap();
+        assert_eq!(frames.len(), 4);
+        for f in &frames {
+            assert_ne!(f, &Frame::Unknown, "a stream frame reads as unknown");
+            assert_eq!(f.job().map(|j| j.job.as_str()), Some("a"));
+        }
+        assert_eq!(frames[3].payload(), Some(&b"SEC"[..]));
+        let line = frames[3].loggable().unwrap();
+        assert!(line.contains("\"t\":\"stream-data\"") && !line.contains("SEC"));
+    }
+
     /// [D] A key's value is in no `Debug` text and no loggable line, and serde writes it only inside the codec.
     #[test]
     fn a_key_frame_is_never_loggable_or_debug_printed() {
