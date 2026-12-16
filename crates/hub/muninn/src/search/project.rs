@@ -475,6 +475,15 @@ struct Inner {
     /// The tasks the project owns for its whole life (its driver, its history feed, the typing hold's timer): ended by
     /// [`Project::close`], which waits for each.
     owned: Mutex<Vec<crate::clock::Spawned<()>>>,
+    /// Asks the index's merger (a task of `owned`, started by the first ask) to look for merges: what a pass, a save or
+    /// a tree's job wrote asks, and the pass never waits for the merges ([`Inner::merge_soon`]).
+    merge_kick: Notify,
+    /// How many asks were made, and (in `merge_done`) the count the merger had read when it began its last look: a look
+    /// covers every commit before its count, so `merged` waits for `merge_done` to reach the asks made before it.
+    merge_asked: std::sync::atomic::AtomicU64,
+    merge_done: watch::Sender<u64>,
+    /// The merger task is started.
+    merger_started: std::sync::atomic::AtomicBool,
     /// The threads the project owns (the watcher's reader, the edit history's tap): joined by [`Project::close`].
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     /// [`Project::close`] has begun: a thread that polls for it ends.
@@ -680,6 +689,10 @@ impl Project {
                 trees: Mutex::new(HashMap::new()),
                 jobs: Mutex::new(Vec::new()),
                 owned: Mutex::new(Vec::new()),
+                merge_kick: Notify::new(),
+                merge_asked: 0.into(),
+                merge_done: watch::channel(0).0,
+                merger_started: false.into(),
                 threads: Mutex::new(Vec::new()),
                 ending: false.into(),
                 fed: false.into(),

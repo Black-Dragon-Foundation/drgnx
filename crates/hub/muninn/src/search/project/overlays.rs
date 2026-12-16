@@ -226,9 +226,7 @@ impl Inner {
             // the job's write made one more n-gram segment: the owner merges them as an effect after the commit, as after a
             // save. Here, after the count fell, so a query's gate (`wait_idle`) never waits for it; a step is one small
             // transaction of the one writer, so a save or a check's write waits for one step at most
-            if let Err(e) = hrafn::maintain(&inner.store).await {
-                tracing::warn!("search: merge after worktree overlay {}: {e}", t.0);
-            }
+            inner.merge_soon();
         });
         {
             let mut j = saman::lock(&self.jobs);
@@ -464,12 +462,28 @@ impl Project {
             .collect())
     }
 
-    /// Waits until no seed, check, re-check or sweep of the trees runs.
+    /// Waits until the index's merger has looked at every commit made before this call (the merges it found are done;
+    /// while the store's disk is saturated it waits for the thread's next reading).
+    pub async fn merged(&self) {
+        let want = self
+            .inner
+            .merge_asked
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let mut done = self.inner.merge_done.subscribe();
+        while *done.borrow_and_update() < want {
+            if done.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Waits until no seed, check, re-check or sweep of the trees runs, and the merges they asked for are done.
     pub async fn settle_trees(&self) {
         loop {
             let jobs: Vec<crate::clock::Spawned<()>> =
                 saman::lock(&self.inner.jobs).drain(..).collect();
             if jobs.is_empty() {
+                self.merged().await;
                 return;
             }
             for j in jobs {
