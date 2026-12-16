@@ -167,7 +167,7 @@ this returns.
     passes): the full tier, else the reduced tier; neither: refused with the full tier's reason and fix (so a bwrap that
     is installed but cannot run, as in a container without `unmask=ALL`, never gets picked). `launch::launch` and the
     `spawn*` functions are async for it; the check runs on a blocking thread with a runtime of its own.
-- `ratatoskr relay --parent-pid PID [--ready-fd N] PORT=SOCKET…` runs [the relay](#the-relay-task-11).
+- `ratatoskr relay --parent-pid PID [--ready-fd N] (PORT=SOCKET | fd:N=SOCKET)…` runs [the relay](#the-relay-task-11).
 - `ratatoskr sandbox check` and the doctor's `sandbox` section run [the check](#the-check); `sandbox::run_probe`
   spawns its probe, and `sandbox::check_blocking` gives it a runtime of its own. On the reduced tier both add
   `sandbox_settings::REDUCED_CANNOT_PIN` (the text line, and `pins_note` in the JSON; null elsewhere).
@@ -1093,9 +1093,14 @@ nothing unread (a close with unread data resets it, and the client could lose th
   otherwise. In that order a parent that dies after the check is caught by the signal, and one that died before it
   (the relay was reparented before it ran) by the check. The inner helper appends `--parent-pid` and its own pid to
   the relay's argv; under the reduced tier the signal also ends the relay when the program exits.
-- **Interface:** `RelayPair`, `parse_pair` (port 1-65535, absolute path), `run(pairs, ready)` and
-  `main(args)` (`--parent-pid PID [--ready-fd N] PAIR...`, the options anywhere; exit 0 normal, 1 failed to bind or
-  not under `PID`, 2 bad arguments). Ratatoskr runs it as `ratatoskr relay`. It builds on every target; nothing
+- **A caller may pass a listener it bound itself.** A pair `fd:N=SOCKET` names a listening socket that the caller
+  passed as descriptor N: the relay owns it and serves it, and binds nothing for it. A caller that needs a free port
+  binds port 0, reads the port from its own listener and passes the listener on, so no port is picked before its
+  bind and no other socket can take it in between (a "free port" read and dropped is a race). In-process,
+  `run_on(listeners, ready)` is the same.
+- **Interface:** `RelayPair`, `parse_pair` (port 1-65535, absolute path), `run(pairs, ready)`, `run_on(listeners,
+  ready)` and `main(args)` (`--parent-pid PID [--ready-fd N] PAIR...`, a PAIR is `PORT=SOCKET` or `fd:N=SOCKET`, the
+  options anywhere; exit 0 normal, 1 failed to bind or not under `PID`, 2 bad arguments). Ratatoskr runs it as `ratatoskr relay`. It builds on every target; nothing
   starts it on Android, which has no sandbox backend.
 
 ## The proxy (Task 10)

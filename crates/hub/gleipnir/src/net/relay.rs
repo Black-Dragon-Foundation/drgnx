@@ -107,22 +107,34 @@ async fn accept_loop(listener: TcpListener, socket: PathBuf) {
 }
 
 /// [`run`] over listeners the caller bound already (no port is chosen before its bind, so no other socket can take it in
-/// between). STUB (red run): serves nothing.
+/// between).
 pub async fn run_on(
     listeners: Vec<(std::net::TcpListener, PathBuf)>,
     ready: Option<OwnedFd>,
 ) -> io::Result<()> {
-    drop((listeners, ready));
-    Ok(())
+    serve(Vec::new(), listeners, ready).await
 }
 
 /// Binds every pair, writes `ready\n` to `ready`, then forwards for ever. Fails (with `ready` closed unwritten)
 /// when a port cannot be bound. The listen backlog is tokio's default (1024).
 pub async fn run(pairs: Vec<RelayPair>, ready: Option<OwnedFd>) -> io::Result<()> {
-    let mut listeners = Vec::with_capacity(pairs.len());
+    serve(pairs, Vec::new(), ready).await
+}
+
+/// The pairs are bound here; `bound` listeners come already bound (and listening) from the caller.
+async fn serve(
+    pairs: Vec<RelayPair>,
+    bound: Vec<(std::net::TcpListener, PathBuf)>,
+    ready: Option<OwnedFd>,
+) -> io::Result<()> {
+    let mut listeners = Vec::with_capacity(pairs.len() + bound.len());
     for p in pairs {
         let l = TcpListener::bind((Ipv4Addr::LOCALHOST, p.port)).await?;
         listeners.push((l, p.socket));
+    }
+    for (l, socket) in bound {
+        l.set_nonblocking(true)?;
+        listeners.push((TcpListener::from_std(l)?, socket));
     }
     if let Some(fd) = ready {
         saman::spawn_blocking("relay-ready", move |_b| {
@@ -161,14 +173,35 @@ async fn parent_gone(initial: Option<rustix::process::Pid>) {
 /// The option that names the relay's expected parent; the inner helper appends it, with its own pid, last.
 pub const PARENT_PID_ARG: &str = "--parent-pid";
 
-const USAGE: &str = "usage: relay --parent-pid PID [--ready-fd N] PORT=SOCKET...";
+const USAGE: &str = "usage: relay --parent-pid PID [--ready-fd N] (PORT=SOCKET | fd:N=SOCKET)...";
 
 struct Args {
     parent: rustix::process::Pid,
     ready: Option<OwnedFd>,
     pairs: Vec<RelayPair>,
-    /// Listeners the caller bound and passed as descriptors (`fd:N=SOCKET`). STUB (red run): never read.
+    /// Listeners the caller bound and passed as descriptors (`fd:N=SOCKET`): no port is chosen before its bind.
     bound: Vec<(OwnedFd, PathBuf)>,
+}
+
+/// `"fd:5=/run/drgnx/proxy.sock"`: a listening socket the caller passed as descriptor 5, and an absolute path.
+fn parse_bound(s: &str) -> Result<(OwnedFd, PathBuf), String> {
+    let (fd, socket) = s
+        .strip_prefix("fd:")
+        .and_then(|r| r.split_once('='))
+        .ok_or_else(|| format!("relay pair {s:?}: expected fd:N=SOCKET"))?;
+    let n: i32 = fd
+        .parse()
+        .ok()
+        .filter(|n| *n >= 0)
+        .ok_or_else(|| format!("relay pair {s:?}: the descriptor must be a number"))?;
+    let socket = PathBuf::from(socket);
+    if !socket.is_absolute() {
+        return Err(format!(
+            "relay pair {s:?}: the socket path must be absolute"
+        ));
+    }
+    // The caller passed this fd for us to own; nothing else in this process holds it.
+    Ok((unsafe { OwnedFd::from_raw_fd(n) }, socket))
 }
 
 /// The options may come anywhere among the pairs (the helper appends `--parent-pid` after them).
@@ -177,6 +210,7 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let mut ready = None;
     let mut parent = None;
     let mut pairs = Vec::new();
+    let mut bound = Vec::new();
     while let Some(a) = args.next() {
         if a == "--ready-fd" {
             let n: i32 = args
@@ -195,15 +229,19 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             parent = Some(pid);
         } else {
             let s = a.to_str().ok_or("relay pair is not UTF-8")?;
-            pairs.push(parse_pair(s).map_err(|e| e.to_string())?);
+            if s.starts_with("fd:") {
+                bound.push(parse_bound(s)?);
+            } else {
+                pairs.push(parse_pair(s).map_err(|e| e.to_string())?);
+            }
         }
     }
     match parent {
-        Some(parent) if !pairs.is_empty() => Ok(Args {
+        Some(parent) if !(pairs.is_empty() && bound.is_empty()) => Ok(Args {
             parent,
             ready,
             pairs,
-            bound: Vec::new(),
+            bound,
         }),
         _ => Err(USAGE.into()),
     }
@@ -233,7 +271,7 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
         parent,
         ready,
         pairs,
-        bound: _,
+        bound,
     } = match parse_args(args) {
         Ok(v) => v,
         Err(e) => {
@@ -259,7 +297,7 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
             return 1;
         };
         tokio::select! {
-            r = run(pairs, ready) => match r {
+            r = serve(pairs, bound.into_iter().map(|(fd, s)| (std::net::TcpListener::from(fd), s)).collect(), ready) => match r {
                 Ok(()) => 0,
                 Err(e) => {
                     annall::err_line(&format!("gleipnir relay: {e}"));
@@ -280,14 +318,6 @@ mod tests {
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpStream, UnixListener};
-
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    }
 
     /// An echo server: every byte read comes back; half-close is passed on.
     fn echo_server(path: &std::path::Path) {
@@ -314,35 +344,30 @@ mod tests {
             .collect()
     }
 
-    /// Starts the relay in-process on `n` free ports (`make` turns them into its pairs), waits for `ready`, returns the
-    /// ports' task and the ports. Other tests of this process bind and connect on loopback too and can take a port
-    /// between `free_port` and the relay's bind (ci/ci-gate: about 1 run in 13 locally); the relay then fails with
-    /// AddrInUse and no ready line, and fresh ports are asked for. Any other failure fails the test.
-    async fn start(
-        n: usize,
-        make: impl Fn(&[u16]) -> Vec<RelayPair>,
-    ) -> (saman::Task<io::Result<()>>, Vec<u16>) {
-        for _ in 0..5 {
-            let ports: Vec<u16> = (0..n).map(|_| free_port()).collect();
-            let (mut r, w) = std::io::pipe().unwrap();
-            let h = saman::spawn("relay", run(make(&ports), Some(OwnedFd::from(w))));
-            let line = saman::spawn_blocking("read-ready", move |_b| {
-                let mut s = String::new();
-                r.read_to_string(&mut s).unwrap();
-                s
-            })
-            .await
-            .unwrap();
-            if line == "ready\n" {
-                return (h, ports);
-            }
-            let res = h.await.unwrap();
-            assert!(
-                matches!(&res, Err(e) if e.kind() == io::ErrorKind::AddrInUse),
-                "no ready line: {line:?}, {res:?}"
-            );
+    /// Starts the relay in-process with one listener per socket, bound here on port 0 and handed over bound (no port
+    /// is picked before its bind, so no other socket of the machine can take one), waits for `ready`, returns the
+    /// relay's task and the ports.
+    async fn start(sockets: &[PathBuf]) -> (saman::Task<io::Result<()>>, Vec<u16>) {
+        let mut ports = Vec::new();
+        let mut listeners = Vec::new();
+        for s in sockets {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            ports.push(l.local_addr().unwrap().port());
+            listeners.push((l, s.clone()));
         }
-        panic!("5 sets of free ports were all taken before the relay bound them");
+        let (mut r, w) = std::io::pipe().unwrap();
+        let h = saman::spawn("relay", run_on(listeners, Some(OwnedFd::from(w))));
+        let line = saman::spawn_blocking("read-ready", move |_b| {
+            let mut s = String::new();
+            r.read_to_string(&mut s).unwrap();
+            s
+        })
+        .await
+        .unwrap();
+        if line != "ready\n" {
+            panic!("no ready line: {line:?}, {:?}", h.await);
+        }
+        (h, ports)
     }
 
     /// A relay given listeners the caller bound (port 0 chosen by the kernel at that bind) serves them and says `ready`
@@ -423,13 +448,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let sock = dir.path().join("e.sock");
             echo_server(&sock);
-            let (h, ports) = start(1, |p| {
-                vec![RelayPair {
-                    port: p[0],
-                    socket: sock.clone(),
-                }]
-            })
-            .await;
+            let (h, ports) = start(std::slice::from_ref(&sock)).await;
             let port = ports[0];
             let up = pattern(1 << 20, 1);
             let mut c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
@@ -450,21 +469,18 @@ mod tests {
     #[test]
     fn ready_only_after_every_listener() {
         saman::block_on_current(async {
-            // The second port is taken: run fails, and `ready` is closed without a byte.
+            // The second port is taken: serve fails, and `ready` is closed without a byte. The first listener is
+            // bound here and handed over, so nothing but the taken port can make the run fail.
             let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let busy = taken.local_addr().unwrap().port();
+            let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let (mut r, w) = std::io::pipe().unwrap();
-            let res = run(
-                vec![
-                    RelayPair {
-                        port: free_port(),
-                        socket: "/nonexistent/a".into(),
-                    },
-                    RelayPair {
-                        port: busy,
-                        socket: "/nonexistent/b".into(),
-                    },
-                ],
+            let res = serve(
+                vec![RelayPair {
+                    port: busy,
+                    socket: "/nonexistent/b".into(),
+                }],
+                vec![(first, "/nonexistent/a".into())],
                 Some(OwnedFd::from(w)),
             )
             .await;
@@ -476,13 +492,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let sock = dir.path().join("e.sock");
             echo_server(&sock);
-            let (h, ports) = start(1, |p| {
-                vec![RelayPair {
-                    port: p[0],
-                    socket: sock.clone(),
-                }]
-            })
-            .await;
+            let (h, ports) = start(std::slice::from_ref(&sock)).await;
             let mut c = TcpStream::connect(("127.0.0.1", ports[0])).await.unwrap();
             c.write_all(b"hi").await.unwrap();
             let mut b = [0u8; 2];
@@ -498,13 +508,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let sock = dir.path().join("e.sock");
             echo_server(&sock);
-            let (h, ports) = start(1, |p| {
-                vec![RelayPair {
-                    port: p[0],
-                    socket: sock.clone(),
-                }]
-            })
-            .await;
+            let (h, ports) = start(std::slice::from_ref(&sock)).await;
             let port = ports[0];
             let mut set = tokio::task::JoinSet::new();
             for i in 0..100u8 {
@@ -530,19 +534,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let good = dir.path().join("good.sock");
             echo_server(&good);
-            let (h, ports) = start(2, |p| {
-                vec![
-                    RelayPair {
-                        port: p[0],
-                        socket: dir.path().join("missing.sock"),
-                    },
-                    RelayPair {
-                        port: p[1],
-                        socket: good.clone(),
-                    },
-                ]
-            })
-            .await;
+            let (h, ports) = start(&[dir.path().join("missing.sock"), good.clone()]).await;
             let (bad_port, good_port) = (ports[0], ports[1]);
             let mut c = TcpStream::connect(("127.0.0.1", bad_port)).await.unwrap();
             let mut buf = Vec::new();
@@ -581,13 +573,7 @@ mod tests {
                     .unwrap();
             })
             .detach("the server lives until the test's runtime ends");
-            let (h, ports) = start(1, |p| {
-                vec![RelayPair {
-                    port: p[0],
-                    socket: sock.clone(),
-                }]
-            })
-            .await;
+            let (h, ports) = start(std::slice::from_ref(&sock)).await;
             let mut c = TcpStream::connect(("127.0.0.1", ports[0])).await.unwrap();
             c.write_all(&[7u8; 1000]).await.unwrap();
             c.shutdown().await.unwrap();
@@ -679,8 +665,8 @@ mod tests {
     fn refuses_a_parent_it_was_not_given() {
         saman::entry(|b| {
             let exe = std::env::current_exe().unwrap();
-            let port = free_port();
-            let pair = format!("{port}=/nonexistent/s.sock");
+            // the child refuses before it binds: this port is never bound, so no free port is picked
+            let pair = "3128=/nonexistent/s.sock".to_string();
             let run = |args: String| {
                 draugr::run(
                     b,
@@ -746,7 +732,8 @@ mod tests {
     fn ends_when_the_parent_goes() {
         use tokio::io::AsyncBufReadExt;
         let dir = tempfile::tempdir().unwrap();
-        let port = free_port();
+        // The listener is bound here and handed to the relay as descriptor 5: no port is picked before its bind.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let exe = std::env::current_exe().unwrap();
         // the shell's stdout and the relay's are read on a pool of two while this thread waits on the kernel
         let pool = saman::Executor::new(2).unwrap();
@@ -761,12 +748,15 @@ mod tests {
 echo $!; read x"#
                         .into(),
                     exe.into_os_string(),
-                    format!("{port}={}", dir.path().join("s.sock").display()).into(),
+                    format!("fd:5={}", dir.path().join("s.sock").display()).into(),
                 ],
                 env: draugr::env::build(&["PATH", "TMPDIR", "RUST_BACKTRACE"], &[], &[]),
                 cwd: None,
                 stdin_null: false,
-                pass_fds: Vec::new(),
+                pass_fds: vec![draugr::PassFd {
+                    fd: std::sync::Arc::new(OwnedFd::from(listener)),
+                    target: 5,
+                }],
                 new_session: false,
             }))
             .unwrap();
