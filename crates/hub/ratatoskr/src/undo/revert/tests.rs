@@ -723,6 +723,40 @@ fn a_card_ends_with_its_revert_a_newer_preview_or_the_session() {
     })
 }
 
+/// The session ends: the host's hook (`Timeline::session_finished`) ends its cards, and its `preview_id` is stale to a
+/// page and an apply.  The hook lets the ending thread go; the test joins it, and then reads the card's pages.
+#[test]
+fn a_session_that_finishes_ends_its_card() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let fx = Fx::new(false, true).await;
+        let card = fx.preview().await.unwrap();
+        let first = fx.page(card.preview_id, 1, None).await.unwrap();
+        assert!(first.next.is_some());
+        // the hook's own function, joined so that the test needs no wait
+        let ending = session_ended(&fx.f, "s1").expect("a thread");
+        crate::clock::blocking(move |b| saman::join(b, ending))
+            .await
+            .unwrap()
+            .expect("the thread ends");
+        let e = fx.page(card.preview_id, 1, first.next).await.unwrap_err();
+        assert_eq!(e.path.as_deref(), Some("preview_id"), "{e:?}");
+        let e = fx.apply(card.preview_id, None, vec![]).await.unwrap_err();
+        assert!(e.message.starts_with("stale:"), "{e:?}");
+        // another session's card is not touched
+        let other = fx.preview().await.unwrap();
+        let ending = session_ended(&fx.f, "s2").expect("a thread");
+        crate::clock::blocking(move |b| saman::join(b, ending))
+            .await
+            .unwrap()
+            .expect("the thread ends");
+        assert_eq!(
+            fx.row(other.preview_id).await.state,
+            spor::RevertState::Planned
+        );
+        fx.f.end_now().await;
+    })
+}
+
 /// An agent's own connection cannot preview or apply a revert.
 #[test]
 fn agent_class_is_refused() {

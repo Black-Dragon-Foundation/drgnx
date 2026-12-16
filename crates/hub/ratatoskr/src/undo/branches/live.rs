@@ -444,6 +444,7 @@ fn take_writes_whole_hunks_into_the_worktree() {
             .await
             .unwrap();
         assert_eq!(r.written, ["b.txt"]);
+        assert_eq!((r.written_total, r.skipped_total), (1, 0));
         assert_eq!(t.fx.read("b.txt").await, "one\nthree\n");
         // the take is one take of the user in the source's trunk, named by the branch it came from, at the record `r.op`
         let svc = crate::streams::service_of(&t.fx.front).unwrap();

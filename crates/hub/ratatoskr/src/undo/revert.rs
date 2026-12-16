@@ -179,16 +179,15 @@ pub(crate) async fn take(f: &Front, id: i64) -> Option<Plan> {
 }
 
 /// The session SID ended: its cards that no revert used end with it (the card's `preview_id` is stale from then on).
-pub(crate) fn session_ended(f: &Front, sid: &str) {
-    let Some(svc) = crate::streams::service_of(f) else {
-        return;
-    };
+/// The thread that ends them: the host's hook lets it go, a test joins it.
+pub(crate) fn session_ended(f: &Front, sid: &str) -> Option<std::thread::JoinHandle<()>> {
+    let svc = crate::streams::service_of(f)?;
     let sid = sid.to_owned();
-    if let Err(e) = saman::spawn_thread("revert-cards", move |b| {
+    saman::spawn_thread("revert-cards", move |b| {
         crate::streams::revert::end_cards_sync(b, &svc, &sid, SESSION_ENDED);
-    }) {
-        tracing::warn!("the cards of an ended session are not ended: {e}");
-    }
+    })
+    .map_err(|e| tracing::warn!("the cards of an ended session are not ended: {e}"))
+    .ok()
 }
 
 /// A page of the lists of card `CARD`, read from the card the row holds (nothing is worked out again).
