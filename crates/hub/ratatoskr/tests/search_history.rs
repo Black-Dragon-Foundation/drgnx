@@ -1143,7 +1143,7 @@ fn history_backfill_waits_with_the_file_index() {
 }
 
 /// B4: the real gauge. With no test limits on the store, the history backfill of a quiet machine counts its commits and
-/// the store reads `normal`.
+/// the store's gauge has heard the pass (its reading is the disk's, never asserted).
 #[test]
 fn history_backfill_reads_its_commits_under_the_real_pressure_gauge() {
     saman::entry(|b| {
@@ -1161,9 +1161,11 @@ fn history_backfill_reads_its_commits_under_the_real_pressure_gauge() {
             p.history_sync().await.unwrap();
             let st = p.history_status().await.unwrap();
             assert_eq!(st.commits, 3);
-            assert_eq!(
-                p.store().pressure().pressure,
-                urdr::pressure::Pressure::Normal
+            // the real gauge heard the pass's own events; what it reads is the disk's, so no speed is asserted
+            let r = p.store().pressure();
+            assert!(
+                r.seen_at.is_some(),
+                "the store's gauge heard nothing of the pass: {r:?}"
             );
         })
     })

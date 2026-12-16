@@ -596,10 +596,10 @@ async fn status_until(p: &Project, what: &str, f: impl Fn(&Status) -> bool) -> S
     got.unwrap().clone()
 }
 
-/// B4: the real gauge. The first pass of a project whose store has no test limits writes its files, and the store reads
-/// `normal` after it.
+/// B4: the real gauge. The first pass of a project whose store has no test limits writes its files, and the store's
+/// gauge has heard it (its reading is the disk's, never asserted).
 #[test]
-fn tier1_reads_a_normal_store_under_the_real_pressure_gauge() {
+fn tier1_pass_is_heard_by_the_store_under_the_real_pressure_gauge() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
             let f = fixture(b, &lisp_files(3));
@@ -608,9 +608,11 @@ fn tier1_reads_a_normal_store_under_the_real_pressure_gauge() {
             let p = Project::open(spec).await.unwrap();
             let r = p.refresh_now().await.unwrap();
             assert_eq!(r.files_changed, 3);
-            assert_eq!(
-                p.store().pressure().pressure,
-                urdr::pressure::Pressure::Normal
+            // the real gauge heard the pass's own events; what it reads is the disk's, so no speed is asserted
+            let r = p.store().pressure();
+            assert!(
+                r.seen_at.is_some(),
+                "the store's gauge heard nothing of the pass: {r:?}"
             );
         })
     })
