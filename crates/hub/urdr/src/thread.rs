@@ -1,5 +1,6 @@
 //! The store thread: it owns the connection and runs closures sent over a bounded channel (design 5.2).
 
+use crate::disk::Disks;
 use crate::pressure::{Event, Gauge, Limits, Reading};
 use crate::sync::{Before, Syncer};
 use crate::wal::Frames;
@@ -64,8 +65,6 @@ enum Job {
     Run(Lane, Req),
     /// A checkpoint ran: the frames in the log, and the frames it copied back (the sync thread's report).
     Checkpointed(u64, u64),
-    /// The hold of the state has ended (the handle's one deadline): a fall that waited is applied.
-    Settle,
     Stop,
 }
 
@@ -78,15 +77,12 @@ struct Waiting {
     stopping: bool,
     /// The newest report of a checkpoint, until the thread has counted it.
     checkpointed: Option<(u64, u64)>,
-    /// The hold's end was taken, until the thread has told its gauge.
-    settle: bool,
 }
 
 impl Waiting {
     fn take(&mut self, job: Job) {
         match job {
             Job::Checkpointed(log, done) => self.checkpointed = Some((log, done)),
-            Job::Settle => self.settle = true,
             Job::Run(Lane::Interactive, req) => self.interactive.push_back(req),
             Job::Run(Lane::Background, req) => self.background.push_back(req),
             Job::Stop => self.stopping = true,
@@ -98,55 +94,6 @@ impl Waiting {
     }
 }
 
-/// Clears the armed flag when the deadline task ends, however it ends (its runtime may go before the store does).
-struct Disarm(Arc<std::sync::atomic::AtomicBool>);
-
-impl Drop for Disarm {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
-/// The one deadline of a store's state hold: waits for the reading's `settle_at` (a fall that came inside the hold), then
-/// tells the thread ([`Job::Settle`]), which applies the newest reading. It holds no strong sender between its waits and
-/// ends with the store's watch.
-async fn settle_loop(mut rx: watch::Receiver<Reading>, weak: mpsc::WeakSender<Job>) {
-    loop {
-        let due = rx.borrow().settle_at;
-        match due {
-            None => {
-                if rx.changed().await.is_err() {
-                    return;
-                }
-            }
-            Some(at) => {
-                let left = at.saturating_duration_since(Instant::now());
-                tokio::select! {
-                    changed = rx.changed() => {
-                        if changed.is_err() {
-                            return;
-                        }
-                    }
-                    // timer: deadline: the state's hold is a bound the design sets; no event says it has passed
-                    () = stund::sleep(left) => {
-                        // a full queue is waited for (no spin); a store that ended has no queue
-                        let Some(tx) = weak.upgrade() else {
-                            return;
-                        };
-                        if tx.send(Job::Settle).await.is_err() {
-                            return;
-                        }
-                        // the thread's answer moves the reading
-                        if rx.changed().await.is_err() {
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// Whether a checkpoint's report asks the next checkpoint at once: it copied frames back and more than [`WAL_SOFT`] bytes
 /// of frames still wait. A report that copied nothing means a reader holds the log: asking again would only spin, and the
 /// next write asks as it always did.
@@ -154,18 +101,24 @@ fn asks_again(copied: u64, pending_bytes: u64) -> bool {
     copied > 0 && pending_bytes > WAL_SOFT
 }
 
-/// The store thread's one writer of its pressure: EVENT goes to the GAUGE, and the reading is published when the pressure
-/// moved (a reading that only got newer wakes nobody). A change is one log line.
+/// The store thread's one writer of its own pressure: EVENT goes to the GAUGE, the store's own reading is published when
+/// the pressure moved (a reading that only got newer wakes nobody), and the store tells its disk its level: the disk's one
+/// state is what producers wait on ([`crate::disk`]). A change is one log line.
 fn feed(gauge: &mut Gauge, out: &Out, event: Event) {
     let now = Instant::now();
+    // a test's new limits come with their hold: the disk holds by it from now on
+    #[cfg(feature = "test-hooks")]
+    if let Event::JudgeBy(limits) = event {
+        out.member.set_hold(limits.hold);
+    }
     let mut moved = false;
     out.watch.send_if_modified(|r| {
         moved = gauge.observe(now, event);
-        let before = r.settle_at;
         *r = gauge.reading();
-        // a fall that waits for the hold's end is news for the handle's deadline, though the state has not moved
-        moved || before != r.settle_at
+        moved
     });
+    // every event is a measurement of the disk: the disk's reading is as new as the newest event
+    out.member.report(now, gauge.own());
     // the read lane names every read in flight while the log is behind (see `readers`)
     out.held.behind(matches!(
         gauge.reading().pressure,
@@ -195,6 +148,8 @@ fn feed(gauge: &mut Gauge, out: &Out, event: Event) {
 /// Where the store thread says its pressure: the watch every reader holds, and the change bus once the hub gives one.
 struct Out {
     watch: watch::Sender<Reading>,
+    /// The store's place on its disk: it says the store's level, and leaves when the thread ends.
+    member: crate::disk::Member,
     /// The store's folder and file (`code/ab12.db`): its name in the fact.
     name: String,
     bus: Arc<std::sync::OnceLock<straumr::Volatile>>,
@@ -317,11 +272,12 @@ pub struct Handle {
     checkpoints: Arc<std::sync::atomic::AtomicU64>,
     /// The reads of the read lane that run now ([`Handle::held_readers`]).
     held: Arc<crate::readers::Log>,
-    /// The handles' one deadline task for the state's hold runs (a call from a runtime arms it; a task whose runtime ended,
-    /// as a test's short one does, leaves it unarmed for the next call).
-    settler: Arc<std::sync::atomic::AtomicBool>,
-    /// What the thread says of its disk ([`Handle::pressure`]): the thread is its one writer.
-    pressure: watch::Receiver<Reading>,
+    /// What the store's own thread says of its work ([`Handle::own_pressure`]): the thread is its one writer.
+    own: watch::Receiver<Reading>,
+    /// What the store's disk says ([`Handle::pressure`]): the disk's state, shared by every store on it (`urdr::disk`).
+    pressure: crate::pressure::Watch,
+    /// The way to give the disk's fact a bus, with no share in the disk's life.
+    disk: crate::disk::Viewer,
     /// The thread's owner of its pressure fact on the bus, once the hub gives a bus ([`Handle::publish_pressure`]).
     sink: Arc<std::sync::OnceLock<straumr::Volatile>>,
     /// The store's folder and file (`code/ab12.db`): the name of its fact.
@@ -343,12 +299,34 @@ impl Store {
         Store::spawn_tuned(b, spec, limits, None)
     }
 
+    /// [`Store::spawn`] on the disks of DISKS: the store shares its disk's one pressure with every store that DISKS holds
+    /// on the same device (the hub makes one `Disks` and opens every store on it). [`Store::spawn`] makes a private
+    /// `Disks`, on which the store is alone.
+    pub fn spawn_on(
+        b: &saman::Blocking,
+        spec: StoreSpec,
+        disks: &Disks,
+    ) -> Result<(Store, Handle)> {
+        Store::spawn_in(b, spec, Limits::DEFAULT, None, Some(disks))
+    }
+
     /// [`Store::spawn_with`] with BEFORE, which the sync thread runs ahead of each checkpoint (a test holds the thread).
     pub(crate) fn spawn_tuned(
         b: &saman::Blocking,
         spec: StoreSpec,
         limits: Limits,
         before: Option<Before>,
+    ) -> Result<(Store, Handle)> {
+        Store::spawn_in(b, spec, limits, before, None)
+    }
+
+    /// The one open: DISKS (none: a private one, with LIMITS' hold) say which disk the store joins.
+    pub(crate) fn spawn_in(
+        b: &saman::Blocking,
+        spec: StoreSpec,
+        limits: Limits,
+        before: Option<Before>,
+        disks: Option<&Disks>,
     ) -> Result<(Store, Handle)> {
         let writable = !matches!(spec.mode, Mode::ReadOnly);
         let mut conn = open_store(b, &spec)?;
@@ -421,10 +399,28 @@ impl Store {
                 None => part(path.file_name()),
             }
         };
-        let (pressure_tx, pressure) = watch::channel(Reading::UNSEEN);
+        let (pressure_tx, own) = watch::channel(Reading::UNSEEN);
         let sink = Arc::new(std::sync::OnceLock::new());
         let held = crate::readers::Log::new(name.as_str().into());
+        // the store's place on its disk (the device of the file's folder): a store opened with no `Disks` is alone on a
+        // private one
+        let private;
+        let disks = match disks {
+            Some(d) => d,
+            None => {
+                private = Disks::new(stund::current_provider(), limits.hold);
+                &private
+            }
+        };
+        let folder = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        let member = disks.join(b, folder, &name)?;
+        let pressure = member.watch();
+        let disk = member.viewer();
         let out = Out {
+            member,
             watch: pressure_tx,
             name: name.clone(),
             bus: sink.clone(),
@@ -459,10 +455,6 @@ impl Store {
                                 waiting.stopping = true;
                             }
                         }
-                    }
-                    // the state's hold ended: a fall that waited is applied now
-                    if std::mem::take(&mut waiting.settle) {
-                        feed(&mut gauge, &out, Event::Settle);
                     }
                     // a checkpoint ran: what it copied back is no longer pending, and the gauge hears it
                     if let Some((in_log, copied)) = waiting.checkpointed.take() {
@@ -556,8 +548,9 @@ impl Store {
             pooled: true,
             checkpoints,
             held,
-            settler: Arc::default(),
+            own,
             pressure,
+            disk,
             sink,
             name: name.into(),
         };
@@ -612,16 +605,23 @@ impl Handle {
         self.checkpoints.load(Ordering::Relaxed)
     }
 
-    /// What the thread says of its disk now: the pressure and when the thread last measured it ([`Reading`]). The thread
-    /// is the state's one writer; nothing here asks the disk.
+    /// What the store's disk says now: the pressure of the disk, shared by every store on it, and when a store of the disk
+    /// last measured it ([`Reading`]). The disk is the state's one writer (`urdr::disk`); nothing here asks the disk.
     pub fn pressure(&self) -> Reading {
         *self.pressure.borrow()
     }
 
-    /// A receiver of the thread's readings, for a producer that waits on the pressure: it reads the value
+    /// What this store's own thread says of its own work (its own commits and queue): the store's own reading, for a
+    /// status that names the store. Producers wait on [`Handle::pressure`], not on this.
+    pub fn own_pressure(&self) -> Reading {
+        *self.own.borrow()
+    }
+
+    /// A receiver of the disk's readings, for a producer that waits on the pressure: it reads the value
     /// (`borrow_and_update`) before it waits for `changed`, so a change in between is not lost. The receiver is told when
-    /// the pressure moves, never for a reading that only got newer.
-    pub fn pressure_watch(&self) -> watch::Receiver<Reading> {
+    /// the pressure or the pending fall moves (a report, a leave, the fall at the hold's end), never for a reading that
+    /// only got newer. It closes when the last store of the disk has ended ([`crate::pressure::calm`] returns then).
+    pub fn pressure_watch(&self) -> crate::pressure::Watch {
         self.pressure.clone()
     }
 
@@ -630,8 +630,10 @@ impl Handle {
     /// A store whose pressure never leaves `normal` publishes nothing: the fact is absent. Once only; a second call
     /// changes nothing.
     pub fn publish_pressure(&self, bus: &straumr::Bus) {
-        // the read lane's fact (`store-readers/<name>`, see `urdr::readers`) goes on the same bus
+        // the read lane's fact (`store-readers/<name>`, see `urdr::readers`) goes on the same bus, and the disk's
+        // (`disk-pressure/<device>`, see `urdr::disk`)
         self.held.publish_to(bus);
+        self.disk.publish(bus);
         // two handles of one store race here: the first sets the owner, the other's is dropped before it publishes
         if self.sink.get().is_none() {
             let fact = format!("store-pressure/{}", self.name);
@@ -698,7 +700,6 @@ impl Handle {
     ) -> Result<R> {
         #[cfg(feature = "test-hooks")]
         let _waiting = crate::wait::begin();
-        self.arm_settler();
         // a background read holds its room until it has run, as a background request does
         let room = match self.lane {
             Lane::Interactive => None,
@@ -723,27 +724,6 @@ impl Handle {
         });
         reads.send(ReadMsg::Run(run)).map_err(|_| Error::Closed)?;
         answer.await.map_err(|_| Error::Closed)?
-    }
-
-    /// The one deadline task of the state's hold, on the runtime of the first call that has one: it waits for the reading's
-    /// `settle_at` (a fall that came inside the hold) and then tells the thread, which applies the newest reading. It
-    /// holds no strong sender, so it never keeps the store open, and it ends with the store's watch.
-    fn arm_settler(&self) {
-        if self.settler.load(Ordering::Acquire) {
-            return;
-        }
-        let Ok(rt) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        if self.settler.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let armed = Disarm(Arc::clone(&self.settler));
-        let (rx, weak) = (self.pressure.clone(), self.tx.downgrade());
-        rt.spawn(async move {
-            let _armed = armed;
-            settle_loop(rx, weak).await;
-        });
     }
 
     /// Run `f` on the store thread inside `BEGIN IMMEDIATE`; committed on `Ok`, rolled back on `Err` or panic.
@@ -793,7 +773,6 @@ impl Handle {
     ) -> Result<R> {
         #[cfg(feature = "test-hooks")]
         let _waiting = crate::wait::begin();
-        self.arm_settler();
         // a background request holds its room until it has run (or was dropped unrun)
         let room = match self.lane {
             Lane::Interactive => None,
@@ -1879,90 +1858,49 @@ mod hold_tests {
     use super::*;
     use crate::pressure::Pressure;
 
-    /// The lost wakeup of a hold: a store saturates, its checkpoint report (calm) comes two seconds later inside the hold,
-    /// and nothing else happens. The deadline at the hold's end tells the thread, and the state falls to `normal`.
+    /// The store's events reach its disk: the rise wakes the disk's waiters at once; the calm report two seconds on falls
+    /// the store's own state at once and leaves the disk's up, with its fall pending; and the deadline alone, at the hold's
+    /// end, falls the disk and wakes the waiters (the lost wakeup of batch 3: no other event comes).
     #[test]
-    fn a_calm_report_inside_the_hold_ends_the_state_at_the_holds_end_with_no_other_event() {
+    fn a_stores_events_reach_its_disk_and_the_deadline_ends_the_state() {
         let clock = stund::Manual::default();
         let _on = clock.on_this_thread();
-        saman::block_on_current(async {
-            let limits = Limits::DEFAULT;
-            let mut gauge = Gauge::new(limits);
-            let (tx_reading, rx_reading) = watch::channel(Reading::UNSEEN);
-            let (tx, mut rx) = mpsc::channel::<Job>(8);
-            let publish = |gauge: &Gauge| {
-                tx_reading.send_replace(gauge.reading());
-            };
-            let settler = saman::spawn("urdr-test", settle_loop(rx_reading, tx.downgrade()));
-            let settle = async || {
-                for _ in 0..8 {
-                    tokio::task::yield_now().await;
-                }
-            };
-            // t = 0: the WAL is behind
-            gauge.observe(Instant::ORIGIN + clock.elapsed(), Event::Wal(80 << 20));
-            publish(&gauge);
-            settle().await;
-            assert_eq!(clock.sleepers(), 0, "no fall waits yet");
-            // t = 2 s: the checkpoint's report, calm
-            clock.advance(Duration::from_secs(2));
-            assert!(!gauge.observe(Instant::ORIGIN + clock.elapsed(), Event::Checkpointed(0)));
-            publish(&gauge);
-            settle().await;
-            assert_eq!(clock.sleepers(), 1, "the one deadline is armed");
-            assert!(matches!(
-                gauge.reading().pressure,
-                Pressure::Saturated { .. }
-            ));
-            assert!(rx.try_recv().is_err(), "nothing yet");
-            // t = 10 s: the hold ends, and no other event came
-            clock.advance(Duration::from_secs(8));
-            settle().await;
-            let Ok(Job::Settle) = rx.try_recv() else {
-                panic!("the deadline did not tell the thread");
-            };
-            assert!(gauge.observe(Instant::ORIGIN + clock.elapsed(), Event::Settle));
-            publish(&gauge);
-            assert_eq!(gauge.reading().pressure, Pressure::Normal);
-            drop(tx);
-            drop(settler);
-        });
-    }
-
-    /// Every waiter on the gauge wakes on its watch, whatever event moved the state: the fall at the hold's end (an event
-    /// of the deadline, not of a checkpoint or a commit) is published to the same watch that tier 2 and the merges wait on.
-    #[test]
-    fn the_fall_at_the_holds_end_wakes_the_waiters_on_the_watch() {
-        let clock = stund::Manual::default();
-        let _on = clock.on_this_thread();
-        let (tx_reading, mut rx_reading) = watch::channel(Reading::UNSEEN);
+        let disks = Disks::new(stund::current_provider(), Limits::DEFAULT.hold);
+        let member = disks.join_device(3, "code/ab.db").unwrap();
+        let mut disk = member.watch();
+        let (tx_own, rx_own) = watch::channel(Reading::UNSEEN);
         let out = Out {
-            watch: tx_reading,
+            member,
+            watch: tx_own,
             name: "code/ab.db".into(),
             bus: Arc::default(),
             held: crate::readers::Log::new("code/ab.db".into()),
         };
         let mut gauge = Gauge::new(Limits::DEFAULT);
         feed(&mut gauge, &out, Event::Wal(80 << 20));
-        assert!(rx_reading.has_changed().unwrap(), "the rise wakes");
-        rx_reading.mark_unchanged();
-        // two seconds on: the calm report is inside the hold, the state stays and the pending fall is news
+        assert!(
+            disk.has_changed().unwrap(),
+            "the rise wakes the disk's waiters"
+        );
+        disk.mark_unchanged();
+        // two seconds on: the calm report; the store's own state is calm at once, the disk's fall waits for the hold
         clock.advance(Duration::from_secs(2));
         feed(&mut gauge, &out, Event::Checkpointed(0));
-        assert!(rx_reading.has_changed().unwrap(), "the pending fall wakes");
-        rx_reading.mark_unchanged();
+        assert_eq!(rx_own.borrow().pressure, Pressure::Normal);
+        assert!(disk.has_changed().unwrap(), "the pending fall wakes");
         assert!(matches!(
-            rx_reading.borrow().pressure,
-            crate::pressure::Pressure::Saturated { .. }
+            disk.borrow_and_update().pressure,
+            Pressure::Saturated { .. }
         ));
-        // the hold's end: only the deadline's event comes, and the watch carries the fall
+        // the hold's end: only the deadline acts, and the watch carries the fall
+        skuld::wait_until("the deadline sleeps", 10, || {
+            (clock.sleepers() == 1).then_some(())
+        });
         clock.advance(Duration::from_secs(8));
-        feed(&mut gauge, &out, Event::Settle);
-        assert!(rx_reading.has_changed().unwrap(), "the fall wakes");
-        assert_eq!(
-            rx_reading.borrow().pressure,
-            crate::pressure::Pressure::Normal
-        );
+        skuld::wait_until("the disk fell", 10, || {
+            (disk.borrow().pressure == Pressure::Normal).then_some(())
+        });
+        assert!(disk.has_changed().unwrap(), "the fall wakes");
     }
 
     /// A report that made progress and leaves more than the soft limit pending asks the next checkpoint at once; one that

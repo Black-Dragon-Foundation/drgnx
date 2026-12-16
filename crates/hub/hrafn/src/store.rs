@@ -323,12 +323,23 @@ impl CodeStore {
         path: &Path,
         parsers: Arc<crate::chunk::Parsers>,
     ) -> Result<CodeStore, StoreError> {
+        CodeStore::open_in(b, path, parsers, &urdr::disk::Disks::default())
+    }
+
+    /// [`CodeStore::open_with`] on DISKS: the store shares its disk's one pressure with every store opened on the same
+    /// `Disks` (the hub's caches hold one, [`CodeStores::disks`]).
+    pub fn open_in(
+        b: &saman::Blocking,
+        path: &Path,
+        parsers: Arc<crate::chunk::Parsers>,
+        disks: &urdr::disk::Disks,
+    ) -> Result<CodeStore, StoreError> {
         let spec = || StoreSpec {
             path: path.to_path_buf(),
             mode: Mode::ReadWrite { file_mode: 0o600 },
             schema: Some(&crate::schema::SCHEMA_CHAIN),
         };
-        let (store, handle) = Store::spawn(b, spec())?;
+        let (store, handle) = Store::spawn_on(b, spec(), disks)?;
         // a merge a kill cut left a `building` segment: it was never live, and it is gone before anything reads: the
         // store thread's first request, so the file has one writer from its first statement
         saman::apart(b, "hrafn-open-code", async {
@@ -609,9 +620,25 @@ pub struct CodeStores {
     open: Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<CodeStore>>>,
     /// The open of a store, one opener at a time.
     opening: saman::Serial,
+    /// The disks of the stores opened here, and of the other stores of the same owner (the caches' vectors, the history):
+    /// one pressure for each device.
+    disks: urdr::disk::Disks,
 }
 
 impl CodeStores {
+    /// The opener whose stores share DISKS.
+    pub fn with_disks(disks: urdr::disk::Disks) -> CodeStores {
+        CodeStores {
+            disks,
+            ..CodeStores::default()
+        }
+    }
+
+    /// The disks of this owner's stores.
+    pub fn disks(&self) -> &urdr::disk::Disks {
+        &self.disks
+    }
+
     /// Project ID's store under STATE as [`CodeStore::open_project`] opens it, or the one already open on that file.
     pub fn open_project(
         &self,
@@ -632,7 +659,13 @@ impl CodeStores {
         if let Some(store) = held {
             return Ok(store);
         }
-        let store = Arc::new(CodeStore::open_project(b, state, id, parsers)?);
+        let store = Arc::new(CodeStore::open_project_in(
+            b,
+            state,
+            id,
+            parsers,
+            &self.disks,
+        )?);
         saman::lock(&self.open).insert(path, Arc::downgrade(&store));
         Ok(store)
     }

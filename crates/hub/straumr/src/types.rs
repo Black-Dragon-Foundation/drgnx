@@ -80,6 +80,23 @@ pub enum Delta {
         /// The time of day (milliseconds since the epoch) the state was entered.
         at_ms: u64,
     },
+    /// A disk's pressure moved (`urdr::disk`): the state that every store on the disk shares, a fact of this run, not a
+    /// record. The disk is the only publisher; the fact is the value itself, so the ring's newest change is the state. Two
+    /// of them join into the newer.
+    DiskPressure {
+        /// The disk's device id, as text (`41`).
+        disk: String,
+        /// `normal`, `elevated` or `saturated`.
+        state: String,
+        /// The store whose level holds the disk (none for `normal`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held_by: Option<String>,
+        /// That store's reason in words, with its number (none for `normal`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        /// The time of day (milliseconds since the epoch) the state was entered.
+        at_ms: u64,
+    },
     /// A store's read lane has reads that hold their snapshot past the limit (`urdr::readers`): a fact of this run, not a
     /// record. The lane is the only publisher; the fact is the whole list (empty when the last one ended), so the ring's
     /// newest change is the state. Two of them join into the newer.
@@ -122,7 +139,10 @@ impl Delta {
                 Some(names)
             }
             Delta::State { roots } => Some(roots),
-            Delta::Snapshot | Delta::Pressure { .. } | Delta::Readers { .. } => None,
+            Delta::Snapshot
+            | Delta::Pressure { .. }
+            | Delta::DiskPressure { .. }
+            | Delta::Readers { .. } => None,
         };
         set.into_iter().chain(extra).flatten().map(String::as_str)
     }
@@ -181,6 +201,7 @@ impl Delta {
             (Delta::Snapshot, Delta::Snapshot) => true,
             // a pressure fact is the whole state of its store: the newer replaces the older
             (this @ Delta::Pressure { .. }, other @ Delta::Pressure { .. })
+            | (this @ Delta::DiskPressure { .. }, other @ Delta::DiskPressure { .. })
             | (this @ Delta::Readers { .. }, other @ Delta::Readers { .. }) => {
                 *this = other.clone();
                 true

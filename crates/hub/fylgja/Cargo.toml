@@ -38,6 +38,7 @@ skuld = { path = "../skuld", version = "0.1.0" }  # every order of identity's co
 dromi = { path = "../dromi", version = "0.1.0" }  # the resume grant's file check (past's tests)
 norn = { path = "../norn", version = "0.1.0" }  # no agent's coordination tool reads past sessions (past's tests)
 tempfile.workspace = true
+stund = { workspace = true, features = ["test-hooks"] }  # `Manual`: the scan's wait for a calm disk (past's tests)
 
 [lints]
 workspace = true

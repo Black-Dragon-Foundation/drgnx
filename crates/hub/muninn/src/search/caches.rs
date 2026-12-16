@@ -71,6 +71,12 @@ impl Caches {
     /// The caches of STATE (`STATE/vectors/`); every project of the state holds this one, so they share each cache's
     /// one writer.
     pub fn new(state: &Path) -> Arc<Caches> {
+        Caches::with_disks(state, urdr::disk::Disks::default())
+    }
+
+    /// [`Caches::new`] whose stores join DISKS (the hub's, made once: every store of the hub shares the pressure of its
+    /// disk).
+    pub fn with_disks(state: &Path, disks: urdr::disk::Disks) -> Arc<Caches> {
         Arc::new(Caches {
             state: state.to_path_buf(),
             dir: VectorCache::dir_of(state),
@@ -80,7 +86,7 @@ impl Caches {
             cap: Mutex::new(None),
             bus: Arc::default(),
             last_sweep: Mutex::new(None),
-            stores: Default::default(),
+            stores: hrafn::CodeStores::with_disks(disks),
             ended: Default::default(),
             freed: tokio::sync::watch::channel(0).0,
         })
@@ -127,6 +133,12 @@ impl Caches {
         self.stores.open_project(b, &self.state, id, parsers)
     }
 
+    /// The disks of this state's stores (the code stores, the vector caches, the histories): each device has one
+    /// pressure, shared by every store on it.
+    pub fn disks(&self) -> &urdr::disk::Disks {
+        self.stores.disks()
+    }
+
     /// `<state>/vectors/`.
     pub fn dir(&self) -> &Path {
         &self.dir
@@ -142,13 +154,16 @@ impl Caches {
         let open = Arc::clone(&self.open);
         let opening = Arc::clone(&self.opening);
         let bus = Arc::clone(&self.bus);
+        let disks = self.stores.disks().clone();
         let c = crate::clock::blocking(move |b| {
             let _turn = opening.enter(b);
             let held = saman::lock(&open).get(&name).cloned();
             if let Some(c) = held {
                 return Ok(c);
             }
-            let c = Arc::new(VectorCache::open_writer(b, &dir, &name, &record)?);
+            let c = Arc::new(VectorCache::open_writer_in(
+                b, &dir, &name, &record, &disks,
+            )?);
             if let Some(bus) = bus.get() {
                 c.publish_pressure(bus);
             }

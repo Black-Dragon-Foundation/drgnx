@@ -45,13 +45,22 @@ inventory::submit!(urdr::schema::Registered(&SCHEMA));
 /// Open (or make) `decisions.db` in HUB_DIR on its own store thread (0600, WAL, `synchronous=NORMAL`: a commit makes no
 /// flush, the store's sync thread does), made or moved forward by its schema.
 pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
+    open_on(b, hub_dir, &urdr::disk::Disks::default())
+}
+
+/// [`open`] with the store on DISKS (the hub's: one pressure for each disk of its stores).
+pub fn open_on(
+    b: &saman::Blocking,
+    hub_dir: &Path,
+    disks: &urdr::disk::Disks,
+) -> villa::Result<(urdr::Store, urdr::Handle)> {
     let path = hub_dir.join("decisions.db");
     let spec = urdr::StoreSpec {
         path: path.clone(),
         mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
         schema: Some(&SCHEMA),
     };
-    urdr::Store::spawn(b, spec).map_err(|e| match e {
+    urdr::Store::spawn_on(b, spec, disks).map_err(|e| match e {
         urdr::Error::Busy { .. } => {
             villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
         }

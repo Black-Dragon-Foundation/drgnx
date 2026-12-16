@@ -277,6 +277,11 @@ pub struct HubStatus {
     /// is not listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pressure: Vec<StorePressure>,
+    /// The pressure of the disks, as every store on a disk shares it (`urdr::disk`): the newest `disk-pressure/*` fact of
+    /// each, read from the change bus (each disk is the one publisher of its own), with the store whose level holds it.
+    /// A disk whose pressure never left `normal` is not listed. Producers wait on this state, not on a store's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disk_pressure: Vec<DiskPressure>,
     /// The stores whose read lane has reads that hold their snapshot past `urdr::readers::READER_LIMIT` (30 s): the
     /// newest `store-readers/*` fact of each, read from the change bus (each lane is the one publisher of its own). A store
     /// with no such read is not listed.
@@ -361,6 +366,50 @@ pub struct StorePressure {
 
 /// The hub's pressure facts: the newest `store-pressure/*` change of each store, from the bus.
 pub const PRESSURE_FACTS: &str = "store-pressure/";
+
+/// One disk's pressure (`urdr::disk`): the one state that every store on the disk shares.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiskPressure {
+    /// The disk's device id, as text.
+    pub disk: String,
+    /// `normal`, `elevated` or `saturated`.
+    pub state: String,
+    /// The store whose own level holds the disk (`code/ab12.db`); none for `normal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
+    /// That store's reason in words, with its number (none for `normal`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// Seconds since the state was entered, as the fact on the bus says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_s: Option<u64>,
+}
+
+/// The hub's disk facts: the newest `disk-pressure/*` change of each disk, from the bus.
+pub const DISK_FACTS: &str = "disk-pressure/";
+
+impl DiskPressure {
+    /// The entry the fact CHANGE says, at the time of day NOW_MS (milliseconds since the epoch); none for another change.
+    pub fn from_change(change: &straumr::Change, now_ms: u64) -> Option<DiskPressure> {
+        match &change.delta {
+            straumr::Delta::DiskPressure {
+                disk,
+                state,
+                held_by,
+                why,
+                at_ms,
+            } => Some(DiskPressure {
+                disk: disk.clone(),
+                state: state.clone(),
+                held_by: held_by.clone(),
+                why: why.clone(),
+                since_s: Some(now_ms.saturating_sub(*at_ms) / 1000),
+            }),
+            _ => None,
+        }
+    }
+}
 
 /// One store's reads that hold their snapshot too long (`urdr::readers`): a checkpoint cannot copy the log back past them.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

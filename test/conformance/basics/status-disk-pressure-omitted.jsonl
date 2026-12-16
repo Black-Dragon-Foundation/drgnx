@@ -1,0 +1,5 @@
+{"scenario": "basics/status-disk-pressure-omitted", "requires": ["v1"], "doc": "status.disk_pressure lists the disks whose pressure has left normal: the one state that every store on a disk shares (its device id, the state, the store whose own level holds it, that store's reason, and the seconds since the state was entered); a hub whose disks are all normal leaves the key out. Producers of background work wait on this state."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"pid": "$PID(h)", "disk_pressure": "$absent"}}}

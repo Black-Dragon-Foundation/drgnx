@@ -44,9 +44,11 @@ inventory::submit!(urdr::schema::Registered(&SCHEMA));
 pub async fn open(
     hub_dir: &Path,
     runtime: &urdr::Handle,
+    disks: &urdr::disk::Disks,
 ) -> villa::Result<(urdr::Store, urdr::Handle)> {
     let dir = hub_dir.to_owned();
-    let (store, kept) = crate::clock::blocking(move |b| spawn(b, &dir)).await??;
+    let disks = disks.clone();
+    let (store, kept) = crate::clock::blocking(move |b| spawn_on(b, &dir, &disks)).await??;
     carry_over(runtime, &kept).await?;
     Ok((store, kept))
 }
@@ -54,13 +56,22 @@ pub async fn open(
 /// `search.db` in HUB_DIR on its own store thread (0600, WAL, every commit synced: a user's decision), made or moved
 /// forward by its schema; nothing moved in from `runtime.db` ([`open`] does that).
 pub fn spawn(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
+    spawn_on(b, hub_dir, &urdr::disk::Disks::default())
+}
+
+/// [`spawn`] with the store on DISKS (the hub's: one pressure for each disk of its stores).
+pub fn spawn_on(
+    b: &saman::Blocking,
+    hub_dir: &Path,
+    disks: &urdr::disk::Disks,
+) -> villa::Result<(urdr::Store, urdr::Handle)> {
     let path = hub_dir.join("search.db");
     let spec = urdr::StoreSpec {
         path: path.clone(),
         mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
         schema: Some(&SCHEMA),
     };
-    urdr::Store::spawn(b, spec).map_err(|e| match e {
+    urdr::Store::spawn_on(b, spec, disks).map_err(|e| match e {
         urdr::Error::Busy { .. } => {
             villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
         }

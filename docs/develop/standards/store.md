@@ -77,9 +77,19 @@ A read of the read lane that holds its snapshot for 30 s keeps the log from bein
 code line that asked) in `status.held_readers` and in the stack dump (`debug stacks`, part "held readers"), from the fact
 `store-readers/<store>` on the change bus. The lane keeps one deadline for all its reads, never one timer for each.
 
+**One pressure for each disk** (`urdr::disk`). Each store judges its own work and tells its disk its level; producers of
+background work wait on the disk's state (`urdr::pressure::calm`), never on one store's. The hub makes one `Disks` at its
+start and opens every `urdr::Store` on it (`Store::spawn_on`): the Hrafn code stores, vector caches and histories, the
+past-sessions index, `runtime.db`, `decisions.db`, `search.db` and the read connection of `work.db`. A store opened with
+`Store::spawn` (a tool, a test) gets a private `Disks` and is alone on its disks; that costs one thread (`urdr-disks`), which
+starts with the store's first disk and ends with it. A device id is a mount's: two btrfs subvolumes of one physical disk have two
+ids, so they are two disks. The graph writer (`work.db`, records import) and the runners' job store (`jobs.db`) have their own
+writer threads and are not members yet; batch 6 (one writer design) makes them members. The past-sessions scan waits for a
+calm disk before each scan. Jobs telemetry is a relay with no store and has no gate.
+
 What the rules do not cover yet, and the batches that close it: who owns the connection after the open
-(`Store::spawn` is the target for every writer), the hold of background writes for each disk, and the backup paths other than the
-two below. A store opened with `Store::spawn` has the thread, the lanes and the pressure gauge of `urdr::Store`.
+(`Store::spawn` is the target for every writer), the writers that are not members of a disk, and the backup paths other than
+the two below. A store opened with `Store::spawn` has the thread, the lanes and the pressure gauge of `urdr::Store`.
 
 ## Schemas
 

@@ -512,6 +512,7 @@ impl Hub {
         config: PathBuf,
         kept: urdr::Handle,
         parsers: Arc<hrafn::chunk::Parsers>,
+        disks: urdr::disk::Disks,
     ) {
         let search = Arc::new(Search::new(
             env,
@@ -546,7 +547,7 @@ impl Hub {
         );
         annall::done(
             self.dirs.set(Dirs {
-                caches: super::caches::Caches::new(&paths::state_dir(env)),
+                caches: super::caches::Caches::with_disks(&paths::state_dir(env), disks),
                 env: env.clone(),
                 home,
                 config,
@@ -555,6 +556,15 @@ impl Hub {
             }),
             "methods",
         );
+    }
+
+    /// The hub's disks (made at the server's start, given to [`Methods::configure`]): every store of the hub joins them, so
+    /// the pressure of a disk is one state for all. Before `configure`, a private one.
+    pub fn disks(&self) -> urdr::disk::Disks {
+        self.dirs
+            .get()
+            .map(|d| d.caches.disks().clone())
+            .unwrap_or_default()
     }
 
     /// `status.degraded`'s rows from search: the built-in embedder on the CPU path after a lost GPU.

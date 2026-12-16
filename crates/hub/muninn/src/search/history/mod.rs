@@ -285,6 +285,18 @@ impl History {
         repo: &Path,
         parsers: Arc<hrafn::chunk::Parsers>,
     ) -> villa::Result<History> {
+        History::open_in(b, db_path, repo, parsers, &urdr::disk::Disks::default())
+    }
+
+    /// [`History::open`] on DISKS: the history's disk is the one pressure that tier 2 and the merges wait on, shared with
+    /// the code store and the vector caches of the same disk.
+    pub fn open_in(
+        b: &saman::Blocking,
+        db_path: &Path,
+        repo: &Path,
+        parsers: Arc<hrafn::chunk::Parsers>,
+        disks: &urdr::disk::Disks,
+    ) -> villa::Result<History> {
         use std::os::unix::fs::DirBuilderExt;
         if let Some(dir) = db_path.parent() {
             std::fs::DirBuilder::new()
@@ -293,13 +305,14 @@ impl History {
                 .create(dir)
                 .map_err(|e| villa::Error::io(format!("history: {}: {e}", dir.display())))?;
         }
-        let (store, handle) = Store::spawn(
+        let (store, handle) = Store::spawn_on(
             b,
             StoreSpec {
                 path: db_path.to_path_buf(),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
                 schema: Some(&store::SCHEMA_CHAIN),
             },
+            disks,
         )
         .map_err(db)?;
         let stem = db_path
@@ -312,6 +325,11 @@ impl History {
             parsers,
             store: std::sync::Mutex::new(Some(store)),
         })
+    }
+
+    /// A receiver of the history's disk pressure (the one state of every store on that disk), for the waits of tier 2.
+    pub fn pressure_watch(&self) -> urdr::pressure::Watch {
+        self.handle.pressure_watch()
     }
 
     /// The index's thread ends (what is queued to it is written first) and is joined, on the blocking pool; the file is

@@ -53,7 +53,8 @@ async fn ready(f: &Front) -> Result<bool, Error> {
         return Ok(false);
     };
     if f.core.past.roots().as_ref() != Some(&roots) {
-        f.core.past.configure(db, roots);
+        // the index's store joins the hub's disks: a scan waits while the disk is saturated
+        f.core.past.configure_on(db, roots, Some(f.search.disks()));
     }
     Ok(true)
 }
