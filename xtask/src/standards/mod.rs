@@ -39,6 +39,11 @@ const MAX_LINES: usize = 3000;
 /// The id of the standard whose scan rules are the state rules (`state.rs`).
 const STATE_ID: &str = "state";
 
+/// The id of the standard whose scan rules are the store rules (`one-writer`, `one-door`, `raw-graph-write`,
+/// `no-sqlite-open`; they are scanned in `state.rs`): enforced on a crate marked `state`, as the state rules are, and its
+/// row's owner is the crate they skip.
+const STORE_ID: &str = "store";
+
 /// The id of the standard whose scan rule is `no-system-place`: enforced on a crate marked `places`.
 const PLACES_ID: &str = "places";
 
@@ -190,11 +195,11 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
 /// FULL: the run read every file of every crate (a `--changed` run did not, so a count of zero proves nothing).
 fn report(table: &Table, mut findings: Vec<Finding>, full: bool) -> ExitCode {
     findings.sort_by(|x, y| (&x.file, x.line).cmp(&(&y.file, y.line)));
-    // the state rules (their standard's id is `state`) are enforced on a crate marked `state` and not listed in its
-    // `state_later` for that rule, the others on a clean one
+    // the state rules (their standard's id is `state`, or `store` for the store rules) are enforced on a crate marked
+    // `state` and not listed in its `state_later` for that rule, the others on a clean one
     let enforced = |f: &Finding| {
         f.krate.as_deref().is_none_or(|k| {
-            if f.id == STATE_ID {
+            if f.id == STATE_ID || f.id == STORE_ID {
                 table.is_state(k) && !table.is_state_later(k, &f.rule)
             } else if f.id == PLACES_ID {
                 table.is_places(k)
@@ -215,11 +220,12 @@ fn report(table: &Table, mut findings: Vec<Finding>, full: bool) -> ExitCode {
         if enforced(f) {
             failed += 1;
         } else if let Some(k) = &f.krate {
-            if f.id == STATE_ID && table.is_state(k) && table.is_state_later(k, &f.rule) {
+            let is_state_rule = f.id == STATE_ID || f.id == STORE_ID;
+            if is_state_rule && table.is_state(k) && table.is_state_later(k, &f.rule) {
                 *deferred.entry((k.clone(), f.rule.clone())).or_default() += 1;
                 continue;
             }
-            let counts = if f.id == STATE_ID {
+            let counts = if is_state_rule {
                 &mut later_state
             } else if f.id == PLACES_ID {
                 &mut later_places
@@ -509,7 +515,13 @@ fn scan_file(
         starts_log: starts_log && !is_test_path(&rel.to_string_lossy()),
         ..Default::default()
     };
-    for s in table.standard.iter().filter(|s| !s.owned_by(krate)) {
+    // the store rules are scanned in the owner's crate too (urdr writes its own tables, from named modules): only
+    // `no-sqlite-open` skips it, as it is the crate that opens (`Ctx::owns_store`)
+    for s in table
+        .standard
+        .iter()
+        .filter(|s| s.id == STORE_ID || !s.owned_by(krate))
+    {
         for p in &s.clippy {
             rules
                 .methods
@@ -537,6 +549,15 @@ fn scan_file(
             .any(|k| text.contains(k)),
         stores: &table.store,
         raw: &table.raw_graph,
+        owns_store: table
+            .standard
+            .iter()
+            .any(|s| s.id == STORE_ID && s.owned_by(krate)),
+        store_owner: table
+            .standard
+            .iter()
+            .find(|s| s.id == STORE_ID)
+            .map_or("", |s| s.owner.as_str()),
     };
     if ctx.wanted() {
         hits.extend(state::scan(&parsed, &ctx));

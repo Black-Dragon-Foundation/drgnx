@@ -15,6 +15,8 @@
 //! - `sync-transition`: an owner's `transition` is a plain `fn`: no `async`, no `.await`, no blocking receive in it.
 //! - `publish-in-transition`: the bus's `Change` (`straumr::Change`, by path or `use`) is built only inside `transition`;
 //!   another type called `Change` is not a published change.
+//! - The next four are the store rules: they belong to the `store` standard (docs/develop/standards/store.md, owner
+//!   urdr). Only `no-sqlite-open` skips the crate that row names (the crate that opens); the others scan it too.
 //! - `one-writer`: SQL that writes a table, or a raw graph write of a lifecycle kind, only from the store's writer modules;
 //!   a table no store names is a finding; SQL built at run time lives only in a writer (`stores.rs`).
 //! - `one-door`: a store's database file (or, for a templated `db`, its folder) is named only by its owner.
@@ -49,8 +51,7 @@ const RULES: &[&str] = &[
     "no-content-length-framing",
 ];
 
-/// The crate that opens SQLite files (urdr), and the one that frames `Content-Length` messages (vor).
-const SQLITE_OWNER: &str = "crates/hub/urdr/";
+/// The crate that frames `Content-Length` messages (vor). The owner of the store rules is the `store` row's (`Ctx::store_owner`).
 const FRAMING_OWNER: &str = "crates/hub/vor/";
 /// The owners of the file primitives (eitri) and the process primitives (draugr): see `State::blocking_owner`.
 const FILES_OWNER: &str = "crates/hub/eitri/";
@@ -236,6 +237,10 @@ pub struct Ctx<'a> {
     pub source: &'a str,
     pub stores: &'a [Store],
     pub raw: &'a RawGraph,
+    /// The owner of the `store` standard (its row's `owner`), named in the findings of `no-sqlite-open`.
+    pub store_owner: &'a str,
+    /// The file is in the owner's crate: `no-sqlite-open` skips it (it is the crate that opens); the other store rules do not.
+    pub owns_store: bool,
 }
 
 impl Ctx<'_> {
@@ -1175,8 +1180,8 @@ impl<'ast> Visit<'ast> for State<'_> {
                 }
             }
         }
-        if let Some(id) = self.rule("no-sqlite-open")
-            && !self.ctx.rel.starts_with(SQLITE_OWNER)
+        if !self.ctx.owns_store
+            && let Some(id) = self.rule("no-sqlite-open")
         {
             for full in self.aliases.resolve(&segments(&e.path)) {
                 let [first, .., conn, open] = full.as_slice() else {
@@ -1190,7 +1195,11 @@ impl<'ast> Visit<'ast> for State<'_> {
                         e.path.span(),
                         &id,
                         "no-sqlite-open",
-                        format!("`{}` opens a SQLite file: every store is opened through urdr (`open_store`, `open_readonly`)", full.join("::")),
+                        format!(
+                            "`{}` opens a SQLite file: every store is opened through `{}` (`open_store`, `open_readonly`)",
+                            full.join("::"),
+                            self.ctx.store_owner
+                        ),
                     );
                     break;
                 }
