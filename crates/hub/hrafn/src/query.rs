@@ -282,7 +282,7 @@ impl Answer {
                 let rest: String = self
                     .notices
                     .iter()
-                    .filter(|n| !explains(n.kind))
+                    .filter(|n| !explains(n.kind()))
                     .map(|n| format!("; {}: {}", n.kind().as_str(), n.detail()))
                     .collect();
                 let not_asked = self.notices.iter().any(|n| *n == VectorsWhy::NotAsked);
