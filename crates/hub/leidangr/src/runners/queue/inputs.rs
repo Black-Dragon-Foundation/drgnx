@@ -436,15 +436,41 @@ impl Queue {
 
     /// Job ID is placed on M: the artifacts that the jobs waiting for it need get their way on M now (a build there, or a copy), so
     /// they are made while ID runs and not when those jobs are placed after it (F13: the conformance shards waited for
-    /// `conformance-bin` after `build`, which `build` filled the compiler cache for). Nothing is stubbed here yet.
+    /// `conformance-bin` after `build`, which `build` filled the compiler cache for). The waiting jobs stay held for ID; each
+    /// wants its copy (so it is let go when the last of them ends), and a copy no machine can make is none of ID's concern.
     fn prefetch_for_dependents(
         &self,
-        _b: &saman::Blocking,
-        _st: &mut Core,
-        _id: &str,
-        _m: &str,
-        _now: u64,
+        b: &saman::Blocking,
+        st: &mut Core,
+        id: &str,
+        m: &str,
+        now: u64,
     ) {
+        let waiting: Vec<QJob> = st
+            .store
+            .live_arcs()
+            .into_iter()
+            .filter(|j| {
+                matches!(&j.phase, Phase::Held(Held::Needs(ids)) if ids.iter().any(|n| n == id))
+                    && !j.spec.artifacts.is_empty()
+            })
+            .filter_map(|j| st.job(&j.id))
+            .collect();
+        for q in waiting {
+            let inputs = Self::inputs_on(st, &q.spec, m);
+            let (each, _) = self.cost_on(st, &q.spec, &inputs, m, Some(now));
+            for (i, c) in inputs.iter().zip(each) {
+                if let Cost::Way(w, _) = c {
+                    let k = CopyId {
+                        project: q.spec.project.0.clone(),
+                        key: i.u.key.0.clone(),
+                        variant: i.variant,
+                        machine: m.into(),
+                    };
+                    self.start_way(b, st, &q, i, Making { k: &k, w }, now);
+                }
+            }
+        }
     }
 
     /// Job ID, which the pick chose M for, is held there while its inputs not there are made (each gets its way), and
