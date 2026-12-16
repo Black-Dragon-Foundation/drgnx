@@ -2774,6 +2774,84 @@ fn an_admitted_attempt_is_lost_after_a_serve_restart() {
     .unwrap();
 }
 
+/// [D] (runners batch 2 row, Task 10a: the pool did not survive a `serve` restart) A `serve` started again beside a
+/// running job that takes part in the jobserver takes the pool over at its hello, without waiting for a new job that takes
+/// part: the tokens in the fifo are drained and the tokens the job holds are the ones counted (the count file less the ones
+/// found in the fifo), so the pool is sized again by the budget and never grows past it when the job returns them.
+#[test]
+fn a_restarted_serve_takes_over_the_jobserver_pool_its_running_job_holds() {
+    use crate::linux::jobserver::{FIFO, TOTAL};
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        let pool = root.join("jobserver");
+        let mut spec = super::tests_spec();
+        spec.derived.jobserver = true;
+        let up = {
+            let (mut s, out, _, up) = serve(b, d.path());
+            hello(b, &mut s);
+            offer_and_start(b, &mut s, &out, &spec);
+            // a running attempt has no result yet
+            eitri::fs::remove_file(b, attempts::dir(&root, "j1", 1).join(RESULT)).unwrap();
+            out.take();
+            up
+        };
+        let read = |what: &str| eitri::read_string(b, &pool.join(what), eitri::SMALL_FILE);
+        let first: u32 = read(TOTAL)
+            .expect("the first serve made the pool")
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(first >= 1);
+        // the job holds one token; the count file says the pool had 1000, so the job holds 1000 less the fifo's
+        let fifo = rustix::fs::open(
+            pool.join(FIFO),
+            rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NONBLOCK,
+            rustix::fs::Mode::empty(),
+        )
+        .unwrap();
+        let in_fifo = |fifo: &rustix::fd::OwnedFd| {
+            (0..4096)
+                .filter(|_| rustix::io::read(fifo, &mut [0u8; 1]) == Ok(1))
+                .count()
+        };
+        let mut left = in_fifo(&fifo);
+        assert_eq!(
+            left as u32, first,
+            "the first serve left its tokens in the fifo"
+        );
+        // give back all but one: one token is out with the job
+        for _ in 1..first {
+            assert_eq!(rustix::io::write(&fifo, b"+"), Ok(1));
+        }
+        left = first as usize - 1;
+        eitri::replace_file(b, &pool.join(TOTAL), b"1000").unwrap();
+        // the second `serve`, the job still running
+        let (mut s, _out, _, _) = serve_up(
+            b,
+            d.path(),
+            Profile::Dedicated,
+            Shared::default(),
+            None,
+            None,
+            up,
+        );
+        hello(b, &mut s);
+        assert_eq!(
+            in_fifo(&fifo),
+            0,
+            "the {left} tokens a serve before left in the fifo are drained at the hello"
+        );
+        let held = read(TOTAL).unwrap();
+        assert_eq!(
+            held.trim(),
+            (1000 - left).to_string(),
+            "the count is what the job holds: the recorded total less the tokens found"
+        );
+    })
+    .unwrap();
+}
+
 /// A serve with attempt j1.1 admitted, started and running (its unit up, no result yet), its output taken.
 fn running_j1(b: &saman::Blocking, d: &Path) -> Started {
     let (mut s, out, calls, up) = serve(b, d);
