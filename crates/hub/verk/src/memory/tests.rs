@@ -154,6 +154,34 @@ fn a_second_copy_under_a_new_name_is_refused_and_a_write_of_the_same_name_update
 }
 
 #[test]
+fn a_memory_entity_is_titled_with_its_name_and_its_description_so_its_vector_covers_both() {
+    saman::block_on_current(async {
+        let (_d, ctx) = world().await;
+        let made = call(
+            &ctx,
+            "memory_write",
+            memory(
+                "slot-queue",
+                json!({"description": "the desktop takes runs in turn"}),
+            ),
+        )
+        .await
+        .unwrap();
+        let id = made["id"].as_str().unwrap().to_owned();
+        let title = ctx
+            .0
+            .db()
+            .read(move |c| Ok(urdr::graph::entity::by_id(c, &id)?.and_then(|e| e.title)))
+            .await
+            .unwrap();
+        assert_eq!(
+            title.as_deref(),
+            Some("slot-queue. the desktop takes runs in turn")
+        );
+    })
+}
+
+#[test]
 fn a_lean_body_and_an_identity_argument_are_refused() {
     saman::block_on_current(async {
         let (_d, ctx) = world().await;
