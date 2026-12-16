@@ -210,7 +210,12 @@ impl Sandbox {
         command: Vec<String>,
         browser_hub: Option<OwnedFd>,
     ) -> Result<Prepared, Refusal> {
-        self.prepare_hooked(b, spec, command, browser_hub, Hooks::default())
+        // no hooks: the feature's own type with its defaults, or nothing without the feature
+        #[cfg(feature = "test-hooks")]
+        let hooks = TestHooks::default();
+        #[cfg(not(feature = "test-hooks"))]
+        let hooks: Hooks = ();
+        self.prepare_hooked(b, spec, command, browser_hub, hooks)
     }
 
     /// [`Sandbox::prepare`] with the escape rows' `hooks`. A feature only adds: `prepare` has one signature under
