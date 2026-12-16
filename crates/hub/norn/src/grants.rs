@@ -1,6 +1,6 @@
 //! Grants (Task 10; storage §5.5, §12.2 answers 1–2): only the user makes and revokes them, checked in urdr's write
 //! path ([`register`] puts norn's rules into the [`Guard`]: kind `grant` is the user's, and the `hub` actor may
-//! write a stored grant (its timer expires and retires them), never make one; `kv` keys `setting:*` need
+//! write a stored grant (its timer expires and retires them), never make one; `meta` keys `setting:*` need
 //! `Class::User`).
 //!
 //! A grant is an entity of kind `grant` (id `grant:<8 base36>`, no project), `status` its lifecycle's word (`active`,
@@ -505,7 +505,7 @@ pub struct Filter {
     pub active: Option<bool>,
 }
 
-/// Put norn's class rules into GUARD: entities of kind `grant` and `kv` keys `privacy:*` are the user's; entities of kind `option` are the user's, or an agent's under a matching `options` grant
+/// Put norn's class rules into GUARD: entities of kind `grant` and `meta` keys `privacy:*` are the user's; entities of kind `option` are the user's, or an agent's under a matching `options` grant
 /// ([`crate::options::rule`]).
 pub fn register(guard: &mut Guard) {
     guard::register_rule(guard, "grant", grant_rule);
@@ -2143,7 +2143,7 @@ mod tests {
         // the repository's project; a global or private id there, or an option of any other file, refuses its source.
         conn.execute_batch(
             "create table if not exists parsed_file (path text primary key, mtime real);
-             create table if not exists kv (key text primary key, value text);",
+             create table if not exists meta (key text primary key, value text);",
         )
         .unwrap();
         let home = _d.path().join("home");
@@ -2601,7 +2601,7 @@ mod tests {
     #[test]
     fn task_write_grants_are_per_operation_per_scope_and_fail_closed() {
         let (_d, _p, mut conn) = db();
-        conn.execute_batch("create table if not exists kv (key text primary key, value text)")
+        conn.execute_batch("create table if not exists meta (key text primary key, value text)")
             .unwrap();
         let (a, b) = (project(&mut conn, "a"), project(&mut conn, "b"));
         let t1 = task(&mut conn, user(), a, "one");

@@ -1991,7 +1991,7 @@ mod tests {
                 log: log.clone(),
             };
             let derived = dir.path().join("n.db");
-            urdr::Connection::open(&derived)
+            urdr::open_fixture(&derived)
                 .unwrap()
                 .execute_batch(
                     "create table meta(key text primary key, value text not null); \
@@ -2002,9 +2002,9 @@ mod tests {
             assert_eq!(opened.word(), "rebuilt", "{opened:?}");
             let work = dir.path().join("work.db");
             norn::schema::make_file(b, &work).unwrap();
-            urdr::Connection::open(&work)
+            urdr::open_fixture(&work)
                 .unwrap()
-                .execute("update kv set value = '99' where key = 'schema'", [])
+                .execute("update meta set value = '99' where key = 'schema'", [])
                 .unwrap();
             let (none, opened) =
                 open_with(b, &norn::schema::CHAIN, &work, &install, Cfg::default()).unwrap();

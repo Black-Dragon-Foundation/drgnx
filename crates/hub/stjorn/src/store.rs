@@ -145,7 +145,7 @@ impl WorkDb {
         .await
     }
 
-    /// `meta.KEY` of work.db (the `kv` table behind schema 7's `meta` view); none without a file or the key.
+    /// `meta.KEY` of work.db; none without a file or the key.
     pub async fn meta(&self, key: &'static str) -> villa::Result<Option<String>> {
         self.run(move |c| match c {
             None => Ok(None),
@@ -202,11 +202,13 @@ impl WorkDb {
     }
 }
 
-/// The highest event id the retention removed (`kv.event-floor`); 0 when none, or when there is no `kv` table.
+/// The highest event id the retention removed (`meta.event-floor`); 0 when none, or when there is no `meta` table.
 fn event_floor(c: &urdr::Connection) -> u64 {
-    c.query_row("select value from kv where key = 'event-floor'", [], |r| {
-        r.get::<_, String>(0)
-    })
+    c.query_row(
+        "select value from meta where key = 'event-floor'",
+        [],
+        |r| r.get::<_, String>(0),
+    )
     .ok()
     .and_then(|s| s.trim().parse().ok())
     .unwrap_or(0)
@@ -255,7 +257,7 @@ mod tests {
 
     fn db(dir: &std::path::Path, sql: &str) -> PathBuf {
         let path = dir.join("work.db");
-        urdr::Connection::open(&path)
+        urdr::open_fixture(&path)
             .unwrap()
             .execute_batch(sql)
             .unwrap();
@@ -322,7 +324,7 @@ mod tests {
             let w = WorkDb::spawn(path.clone()).unwrap();
             assert_eq!(w.last_event_id().await.unwrap(), 1);
             let next = dir.path().join("next.db");
-            urdr::Connection::open(&next)
+            urdr::open_fixture(&next)
                 .unwrap()
                 .execute_batch(&format!(
                     "{table} insert into event(at, kind) values (1, 'a'), (2, 'b');"
@@ -333,7 +335,7 @@ mod tests {
         })
     }
 
-    // hub supervisor design S4: the retention keeps the highest id it removed in `kv.event-floor`; a cursor below it is told
+    // hub supervisor design S4: the retention keeps the highest id it removed in `meta.event-floor`; a cursor below it is told
     // to read again, one at or above it is not; the feed's cursor is the oldest live one
     #[test]
     fn a_cursor_below_the_cut_gets_a_resync() {
@@ -341,8 +343,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = db(
                 dir.path(),
-                "create table kv (key text primary key, value text);
-                 insert into kv values ('event-floor', '5');
+                "create table meta (key text primary key, value text);
+                 insert into meta values ('event-floor', '5');
                  create table event (id integer primary key autoincrement, at real, agent text, job text, task text, \
                  kind text, summary text, data text);
                  insert into event(id, at, kind) values (6, 1, 'a'), (7, 2, 'b');",

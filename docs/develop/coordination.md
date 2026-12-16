@@ -154,9 +154,9 @@ conformance data). Rules:
   through `tx.sql()` and the entity and link primitives with `&mut tx`; readers take the read connection (`&Tx`,
   a plain `Connection`) and read the kept tables and the compat views. `CoordDb::read` runs on a read-only connection
   of its own, outside any transaction.
-- **Hub keys are `kv`.** `write::meta` (`log-version`, `seen:AGENT`, `held:AGENT`, `rate-told:AGENT`,
-  `event-pruned`) reads and writes the `kv` table, through the class guard (`setting:` keys are the user's); `meta`
-  is the read-only view the editor's readers see.
+- **Hub keys are `meta`.** `write::meta` (`log-version`, `seen:AGENT`, `held:AGENT`, `rate-told:AGENT`,
+  `event-pruned`) reads and writes the `meta` table, through the class guard (`setting:` keys are the user's). Since
+  schema 23 `meta` is the one table of the keys and the schema number (`kv` and the read-only view are gone).
 - **Decisions are entities.** `decide` writes an entity of kind `decision` (`id decision:N`, `title` the subject,
   `status`, `body` the reason, `data {n, kind, task?, paths?, author, at, ver, job?}`), `N` one past the highest
   number so far, a `supersedes` link to the decision it `replaces` (when that number exists; else the number stays in
@@ -301,7 +301,7 @@ commits, and the caller answers with the kept answer.
 - **The user's tasks** (made in a user-class tx): an agent adds notes, links, labels and the priority freely; the
   title, body and acceptance change only under an `edit-user-tasks` grant (`norn::grants`), never `dropped`.
   Without the grant an agent sets only `in-review`, and `complete` gives `in-review`; with it `done` is done, unless
-  **only I close my tasks** (`kv` `setting:only-user-closes`, `1`) is on: then `done` is a `close` card (`card` kind
+  **only I close my tasks** (`meta` `setting:only-user-closes`, `1`) is on: then `done` is a `close` card (`card` kind
   `close`, `entity` the task, `data {task, ver, by, note}`, merged while one is open) and a notice to the user, and
   the task is unchanged, so it unblocks nothing. An agent's own task goes `in-review` on `complete`.
   A `task-write` grant (`norn::grants::may_write_task`) lifts these rules per operation: `update.title|body|acceptance`,

@@ -51,7 +51,7 @@ pub struct PlanRow {
 
 /// What opening the file at PATH under S would do, as `ratatoskr update` runs it. Opens read-only; migrates nothing.
 pub fn plan(b: &saman::Blocking, s: &Schema, path: &Path) -> Result<PlanRow> {
-    let probe = policy::probe(b, s, path)?;
+    let probe = policy::probe(b, path)?;
     let found = match &probe {
         Probe::Found { number, .. } => Some(*number),
         _ => None,

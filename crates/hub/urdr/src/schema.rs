@@ -39,25 +39,6 @@ pub enum Class {
     Derived,
 }
 
-/// Where the schema number is kept.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NumberIn {
-    /// `meta.schema`.
-    Meta,
-    /// work.db's `kv.schema` (its `meta` is a read-only view over `kv`).
-    WorkKv,
-}
-
-impl NumberIn {
-    /// The key-value table that holds `schema`, `instance`, `applied` and `rebuilt`.
-    pub const fn table(self) -> &'static str {
-        match self {
-            NumberIn::Meta => "meta",
-            NumberIn::WorkKv => "kv",
-        }
-    }
-}
-
 /// The folder a store's files are under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Root {
@@ -110,7 +91,6 @@ pub struct Schema {
     pub file: &'static str,
     pub place: Place,
     pub class: Class,
-    pub number: NumberIn,
     /// The oldest number this chain migrates from (the last fold).
     pub base: u32,
     /// The whole schema at [`Schema::target`]: the SQL that makes a new file, apart from `meta` (the manager makes it).
@@ -127,7 +107,6 @@ impl Schema {
             file,
             place: Place::One(Root::State, file),
             class: Class::Derived,
-            number: NumberIn::Meta,
             base: 1,
             create,
             steps: &[],
@@ -266,26 +245,18 @@ pub fn make_on(conn: &mut Connection, s: &Schema) -> Result<()> {
     if tables != 0 {
         return Err(crate::Error::Refused("the database is not empty".into()));
     }
-    if s.number == NumberIn::Meta {
-        tx.execute_batch(check::META_TABLE)?;
-    }
+    tx.execute_batch(check::META_TABLE)?;
     tx.execute_batch(&(s.create)())?;
     let put = |key: &str, value: &str| {
         tx.execute(
-            &format!(
-                "insert or replace into {}(key, value) values (?1, ?2)",
-                s.number.table()
-            ),
+            "insert or replace into meta(key, value) values (?1, ?2)",
             (key, value),
         )
     };
     put("schema", &s.target().to_string())?;
     // an owner whose `create` made the instance itself (hrafn: a UUID) keeps it
     tx.execute(
-        &format!(
-            "insert or ignore into {}(key, value) values ('instance', ?1)",
-            s.number.table()
-        ),
+        "insert or ignore into meta(key, value) values ('instance', ?1)",
         [crate::new_instance()],
     )?;
     put("applied", "[]")?;

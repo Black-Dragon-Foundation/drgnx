@@ -1932,8 +1932,8 @@ pub(crate) mod tests {
                     Arc::new(move |b: &saman::Blocking, c: &mut Connection, p: &Path| {
                         let out = base(b, c, p);
                         c.execute_batch(
-                            "create table if not exists kv (key text primary key, value text);
-                     insert or ignore into kv (key, value) values ('instance', 'i1');",
+                            "create table if not exists meta (key text primary key, value text);
+                     insert or ignore into meta (key, value) values ('instance', 'i1');",
                         )
                         .unwrap();
                         out

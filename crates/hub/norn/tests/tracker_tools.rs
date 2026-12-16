@@ -124,7 +124,7 @@ mod tools {
         }
 
         fn conn(&self) -> Connection {
-            Connection::open(&self.file).unwrap()
+            urdr::open_fixture(&self.file).unwrap()
         }
 
         fn count(&self, sql: &str) -> i64 {

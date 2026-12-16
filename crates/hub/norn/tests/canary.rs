@@ -18,7 +18,6 @@ use norn::parsed::{self, DENIED, PutAnswer, PutParsed};
 use norn::store::CoordDb;
 use norn::tools::{Coord, GraphStore, Hub, Identity, SessionRow, tools};
 use serde_json::{Value, json};
-use urdr::Connection;
 use urdr::graph::entity::{self, Ent, EntityNew, Origin};
 use urdr::graph::export::{self, Allow, Opts};
 use urdr::graph::search::{EmbedError, Embedder};
@@ -412,7 +411,7 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
 }
 
 fn count(db: &Path, sql: &str, args: [String; 2]) -> i64 {
-    Connection::open(db)
+    urdr::open_readonly(db)
         .unwrap()
         .query_row(sql, args, |r| r.get(0))
         .unwrap()
@@ -515,7 +514,7 @@ fn the_hub_never_writes_org() {
         let ran = run_doors(b, &fx).await;
         let todo = format!("todo:{}#1", fx.at("org/board.org"));
         let row = || {
-            Connection::open(fx.db())
+            urdr::open_readonly(&fx.db())
             .unwrap()
             .query_row(
                 "select kind, coalesce(status, ''), coalesce(assignee, ''), ver from entity where id = ?1",

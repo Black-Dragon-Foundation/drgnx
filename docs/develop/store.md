@@ -119,9 +119,9 @@ All in `urdr::graph::{entity, link}`; every function takes the write's `&mut Tx`
 
 ## Guards (Task 2)
 
-`urdr::graph::guard::Guard` maps an entity kind (and a `kv` key prefix) to the one class allowed to write it, with
+`urdr::graph::guard::Guard` maps an entity kind (and a `meta` key prefix) to the one class allowed to write it, with
 the refusal text. Urdr knows no kind: norn registers drgnx's rules. `entity::{create, update, retire}` call
-`guard::check` with the tx's class before writing, on every path (proposed txs and imports included), and the `kv`
+`guard::check` with the tx's class before writing, on every path (proposed txs and imports included), and the `meta`
 writer calls `guard::check_key`. An unregistered kind or key passes; a class other than the registered one gets
 `Refused(<text>)`.
 
@@ -236,7 +236,7 @@ Entity vectors are made by the hub (`muninn/src/embed.rs`), through the gateway,
 - **Door 4.** An entity whose source, id or `data.path` the personal-notes deny-list denies (or whose source form is
   unknown) is never sent, whatever the scan's door let in. It stays stale and is looked at again each round.
 - **Schedule.** `embed::Timer`: a round starts when the graph writer has seen no write that put text (its `texts`
-  count) for a minute and none runs. Lease, status, event and `kv` writes do not count: the hub's
+  count) for a minute and none runs. Lease, status, event and `meta` writes do not count: the hub's
   housekeeping writes every 60 s and would otherwise keep every round away. After a stop the next round begins by sending one text; it goes on only when the provider answers.
 - **Spend.** `norn::write::spend::add_spend` takes the write's `Tx` and sets the row's `tx` (class `system`, tool
   `gateway`).
@@ -451,7 +451,7 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
 the store; `core/drgnx-store-privacy.el` holds the user's commands that write them (call 8; question 5).
 
 - **`apply(writer, deny: Arc<DenyList>) -> PrivacyReport`** compares DENY (just loaded, and already in force in the
-  hub's `SharedDeny`, so no door lets back in what goes) with the **applied state**, `kv` `privacy:applied`
+  hub's `SharedDeny`, so no door lets back in what goes) with the **applied state**, `meta` `privacy:applied`
   (`{opt_ins, denied, ignored}`: the opt-ins that open something, the user's entries as `kind:path`, the
   warnings). Only `apply` writes that key (a test reads the sources); the `privacy:` key guard (`privacy::register`,
   called by `grants::register`) refuses every class but the user's.
@@ -543,7 +543,7 @@ arguments.
   - `may_edit_user_task(conn, &caller, task, now)`: an active `edit-user-tasks` grant for the task, its project or
     `*`, and the task in the caller's own project (a grant never opens writes across projects); the user always.
 - **The class check is in the write path.** `grants::register(&mut Guard)` puts norn's two rules into urdr's guard:
-  kind `grant` needs class `user` ("grants are the user's"), and `kv` keys `setting:*` need class `user` ("settings
+  kind `grant` needs class `user` ("grants are the user's"), and `meta` keys `setting:*` need class `user` ("settings
   are the user's"). `entity::{create, update, retire}` check it on every path, so a proposed tx, an import (class
   `system`), a parsed entity (class `system`) or any agent tool that names kind `grant` is refused;
   `grants::{create, revoke}` check it first too. Test: `grants::tests::every_agent_reachable_write_is_refused`.
@@ -683,7 +683,7 @@ schema manager of `urdr::schema` on the file first, the one decision for every s
 
 | The file | The answer |
 |---|---|
-| missing or empty | made at the schema, with a new `instance` in `kv` |
+| missing or empty | made at the schema, with a new `instance` in `meta` |
 | the schema | kept: `Ready { schema }` |
 | older, down to the chain's base | migrated forward in one transaction after a checked backup (`VACUUM INTO`, under `<data>/backup/pre-<commit>/`) |
 | below the base, or a failed step | a refusal at hub start: a source store that a rebuild would empty is left as it is; only `ratatoskr update` with the user's answer, or `ratatoskr store reset NAME`, makes it again (backup first) |
@@ -929,7 +929,7 @@ after) is never undone by a write that checked the older list.
 - **Cleanups**, as the Lisp scan did: commits no live link reaches are retired, and so is a spec no live plan
   `derives` from (unless it sits under a `specs` folder). Entities sent in the request are exempt: a plan, its spec
   and its ledger's commits go in one request.
-- **`collected`** keys (`job <id>`) are set to `collected` in `kv` (read through the `meta` view).
+- **`collected`** keys (`job <id>`) are set to `collected` in `meta`.
 - **File times** go to `parsed_file` (the `file` view). **Projects** of new entities are resolved (git) before the
   write, on a blocking thread, and registered in it. The tx is `scan:<root>`, class `system`, tool `scan`.
 
@@ -968,7 +968,7 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   (with `ops`). `effective_for` an actor id lists the active grants that apply to it. Only the user's connection makes or revokes one (an agent's or the backend's is
   `not-allowed`, the registry's class check aside); the store's grant guard refuses any other tx too.
 - **`graph/settings {get} | {set: {only_user_closes, project?}}`** → `{only_user_closes}`: the hub setting
-  `work.only-user-closes` (no `kv` row any more): set at the `user` level, or with `project` (a folder) in that
+  `work.only-user-closes` (no `meta` row any more): set at the `user` level, or with `project` (a folder) in that
   project's project-local settings file. norn asks the hub's settings, by the task's project folder, before the write
   that may close a task (`Coord::closes_for_task`, with the hub's `CloseSource`): the answer is a value in the writer's
   transaction, which reads no file there. The method is the user's connection only; the old

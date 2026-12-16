@@ -113,7 +113,7 @@ mod tests {
     fn db(b: &saman::Blocking, dir: &std::path::Path) -> urdr::Connection {
         let (store, _h) = crate::jobs_db::open(b, dir).unwrap();
         store.shutdown();
-        urdr::Connection::open(dir.join("jobs.db")).unwrap()
+        urdr::open_fixture(&dir.join("jobs.db")).unwrap()
     }
 
     fn n(c: &urdr::Connection, table: &str) -> i64 {

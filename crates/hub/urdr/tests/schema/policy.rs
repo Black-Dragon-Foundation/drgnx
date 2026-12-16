@@ -408,10 +408,9 @@ fn an_install_snapshot_is_not_made_twice() {
         let dir = tempfile::tempdir().unwrap();
         let path = path_in(dir.path());
         file_at(&path, 1);
-        let s = t(Class::Source);
         let inst = install(dir.path(), By::HubStart);
         let conn = urdr::open_readonly(&path).unwrap();
-        let first = backup(b, &conn, &s, &path, &inst).unwrap();
+        let first = backup(b, &conn, &path, &inst).unwrap();
         let bytes = eitri::fs::read(b, &first.path).unwrap();
         drop(conn);
         rusqlite::Connection::open(&path)
@@ -419,7 +418,7 @@ fn an_install_snapshot_is_not_made_twice() {
             .execute("insert into a(x) values (8)", [])
             .unwrap();
         let conn = urdr::open_readonly(&path).unwrap();
-        let second = backup(b, &conn, &s, &path, &inst).unwrap();
+        let second = backup(b, &conn, &path, &inst).unwrap();
         assert_eq!(second.path, first.path);
         assert_eq!(
             eitri::fs::read(b, &second.path).unwrap(),

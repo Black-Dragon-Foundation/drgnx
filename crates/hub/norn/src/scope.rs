@@ -254,7 +254,7 @@ pub(crate) mod testkit {
     pub(crate) fn db() -> (tempfile::TempDir, PathBuf, Connection) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("work.db");
-        let conn = Connection::open(&path).unwrap();
+        let conn = urdr::open_fixture(&path).unwrap();
         conn.execute_batch(GRAPH_DDL).unwrap();
         (dir, path, conn)
     }

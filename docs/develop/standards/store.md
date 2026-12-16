@@ -25,7 +25,7 @@ class = "source"
 db = "jobs.db"
 tables = ["job", "attempt"]
 writers = ["crates/hub/leidangr/src/runners/"]
-migrations = ["crates/hub/vitni/src/jobs_db.rs"]
+migrations = ["crates/hub/leidangr/src/jobs_db.rs"]
 version = "the job row's own version, bumped by transition()"
 restart = "queued jobs are kept; running attempts end as lost and are requeued by their rule"
 ```
@@ -46,7 +46,10 @@ a module from naming another store's file, so a writer module has no connection 
 
 They are enforced by `cargo xtask standards` (`xtask/src/standards/state.rs` and `stores.rs`), on a crate marked `state`
 in `[crates]`; for the others the findings are listed with a count until their plan's batch fixes them. Test code (a
-`tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is not scanned yet; a later batch turns it on.
+`tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is scanned for `no-sqlite-open` only; the other three
+rules skip it. A test opens a file through urdr: `open_readonly` to read, `open_fixture` to seed a file or to change a
+made store the way an outside writer would, `open_memory` for a database with no file, `open_scratch` for a shipped
+file. The test code of the owner crate is not scanned.
 
 | Rule | Fails |
 |---|---|

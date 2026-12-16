@@ -30,7 +30,6 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
     file: "search.db",
     place: urdr::schema::Place::One(urdr::schema::Root::State, "hub/search.db"),
     class: urdr::schema::Class::Source,
-    number: urdr::schema::NumberIn::Meta,
     base: 1,
     create,
     steps: &[],
@@ -302,7 +301,7 @@ mod tests {
     /// it), so the next open, through the schema manager, backs it up and makes it again, empty (what every update that
     /// changes runtime.db's schema does).
     fn rebuild_runtime_db(hub: &Path) {
-        let c = urdr::Connection::open(hub.join("runtime.db")).unwrap();
+        let c = urdr::open_fixture(&hub.join("runtime.db")).unwrap();
         c.execute("update meta set value = '6' where key = 'schema'", [])
             .unwrap();
     }
@@ -433,7 +432,7 @@ mod tests {
             let (store, kept) = open_test(dir.path()).await;
             put_pin(&kept, "desk", "ab12").await;
             end_test(store).await;
-            let c = urdr::Connection::open(dir.path().join("search.db")).unwrap();
+            let c = urdr::open_fixture(&dir.path().join("search.db")).unwrap();
             c.execute("update meta set value = '2' where key = 'schema'", [])
                 .unwrap();
             drop(c);
@@ -444,7 +443,7 @@ mod tests {
                     .unwrap(),
                 "a newer source store is refused"
             );
-            let c = urdr::Connection::open(dir.path().join("search.db")).unwrap();
+            let c = urdr::open_readonly(&dir.path().join("search.db")).unwrap();
             let rows: i64 = c
                 .query_row("select count(*) from kept", [], |r| r.get(0))
                 .unwrap();

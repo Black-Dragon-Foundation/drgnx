@@ -62,13 +62,13 @@ fn fx(b: &saman::Blocking) -> Fx {
     }
 }
 
-/// Schema 7's graph tables, and the two hub-owned tables a put writes (`parsed_file`, `kv`).
+/// Schema 7's graph tables, and the two hub-owned tables a put writes (`parsed_file`, `meta`).
 fn db() -> Connection {
-    let c = Connection::open_in_memory().unwrap();
+    let c = urdr::open_memory().unwrap();
     c.execute_batch(GRAPH_DDL).unwrap();
     c.execute_batch(
         "create table parsed_file (path text primary key, mtime real);
-         create table kv (key text primary key, value text);",
+         create table meta (key text primary key, value text);",
     )
     .unwrap();
     c
@@ -763,7 +763,7 @@ fn record_with_collected_is_idempotent() {
             .await
             .unwrap();
         assert!(third.value.ids.is_empty());
-        let c = Connection::open(&path).unwrap();
+        let c = urdr::open_readonly(&path).unwrap();
         assert_eq!(
             count(&c, "select count(*) from entity where kind = 'commit'"),
             2
@@ -779,7 +779,7 @@ fn record_with_collected_is_idempotent() {
         assert_eq!(
             count(
                 &c,
-                "select count(*) from kv where key in ('job j1', 'job j3') and value = 'collected'"
+                "select count(*) from meta where key in ('job j1', 'job j3') and value = 'collected'"
             ),
             2
         );

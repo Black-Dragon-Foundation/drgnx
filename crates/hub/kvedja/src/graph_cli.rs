@@ -1624,10 +1624,10 @@ mod tests {
         );
         eitri::fs::create_dir_all(b, dir.path().join("docs/plans")).unwrap();
         eitri::fs::write(b, &kept, "# K\n").unwrap();
-        let mut c = urdr::Connection::open_in_memory().unwrap();
+        let mut c = urdr::open_memory().unwrap();
         c.execute_batch(GRAPH_DDL).unwrap();
         c.execute_batch(
-            "create table parsed_file (path text primary key, mtime real); create table kv (key text primary key, value text);",
+            "create table parsed_file (path text primary key, mtime real); create table meta (key text primary key, value text);",
         )
         .unwrap();
         fn put(b: &saman::Blocking,

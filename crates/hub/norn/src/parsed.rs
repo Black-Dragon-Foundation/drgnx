@@ -608,7 +608,7 @@ fn kv_put(tx: &mut Tx<'_>, key: &str, value: &str) -> Result<(), WriteError> {
 fn kv_has(tx: &Tx<'_>, key: &str) -> Result<bool, WriteError> {
     let n: i64 = tx
         .sql()
-        .query_row("select count(*) from kv where key = ?1", [key], |r| {
+        .query_row("select count(*) from meta where key = ?1", [key], |r| {
             r.get(0)
         })?;
     Ok(n > 0)

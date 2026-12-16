@@ -220,7 +220,7 @@ pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal
             }
             if eitri::fs::present(b, &path) {
                 let copied = urdr::open_readonly(&path)
-                    .and_then(|c| urdr::schema::backup(b, &c, schema, &path, &install));
+                    .and_then(|c| urdr::schema::backup(b, &c, &path, &install));
                 if let Err(e) = copied {
                     return failed(&format!("{name}: the backup failed, nothing changed: {e}"));
                 }
@@ -276,9 +276,9 @@ mod tests {
         eitri::fs::create_dir_all(b, &data).unwrap();
         let file = data.join("work.db");
         norn::schema::make_file(b, &file).unwrap();
-        let c = urdr::Connection::open(&file).unwrap();
+        let c = urdr::open_fixture(&file).unwrap();
         c.execute_batch(
-            "update kv set value = '19' where key = 'schema'; insert into event (at, kind) values (1.0, 'old');",
+            "update meta set value = '19' where key = 'schema'; insert into event (at, kind) values (1.0, 'old');",
         )
         .unwrap();
         file
@@ -388,16 +388,16 @@ mod tests {
                     .collect();
             assert_eq!(backups.len(), 1, "one snapshot folder");
             let copy = backups[0].path().join("work.db");
-            let old = urdr::Connection::open(&copy).unwrap();
+            let old = urdr::open_readonly(&copy).unwrap();
             let n: i64 = old
                 .query_row("select count(*) from event", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(n, 1, "the backup holds the old rows");
-            let c = urdr::Connection::open(&file).unwrap();
+            let c = urdr::open_readonly(&file).unwrap();
             let (n, schema, rebuilt): (i64, String, String) = c
             .query_row(
-                "select (select count(*) from event), (select value from kv where key = 'schema'), \
-                 (select value from kv where key = 'rebuilt')",
+                "select (select count(*) from event), (select value from meta where key = 'schema'), \
+                 (select value from meta where key = 'rebuilt')",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -576,9 +576,9 @@ mod tests {
                 0,
                 "the passed lock is the hub's"
             );
-            let schema: String = urdr::Connection::open(&file)
+            let schema: String = urdr::open_readonly(&file)
                 .unwrap()
-                .query_row("select value from kv where key = 'schema'", [], |r| {
+                .query_row("select value from meta where key = 'schema'", [], |r| {
                     r.get(0)
                 })
                 .unwrap();
@@ -639,7 +639,7 @@ mod tests {
             let copy = d.path().join("copy.db");
             eitri::fs::copy(b, &file, &copy).unwrap();
             {
-                let c = urdr::Connection::open(&copy).unwrap();
+                let c = urdr::open_fixture(&copy).unwrap();
                 c.execute("insert into event (at, kind) values (2.0, 'copy')", [])
                     .unwrap();
             }
@@ -654,7 +654,7 @@ mod tests {
                 false,
             );
             assert_eq!(code, 0);
-            let c = urdr::Connection::open(&file).unwrap();
+            let c = urdr::open_readonly(&file).unwrap();
             let n: i64 = c
                 .query_row("select count(*) from event", [], |r| r.get(0))
                 .unwrap();

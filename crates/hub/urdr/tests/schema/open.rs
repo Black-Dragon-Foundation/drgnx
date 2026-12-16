@@ -3,8 +3,8 @@
 use crate::common::*;
 use rusqlite::Connection;
 use urdr::schema::{
-    APPLICATION_ID, By, Class, NumberIn, Opened, Place, RebuildWhy, Refill, RefuseWhy, Root,
-    Schema, Step, Up, normalized, open,
+    APPLICATION_ID, By, Class, Opened, Place, RebuildWhy, Refill, RefuseWhy, Root, Schema, Step,
+    Up, normalized, open,
 };
 
 fn plain(dir: &tempfile::TempDir) -> urdr::schema::Install {
@@ -151,7 +151,6 @@ fn foreign_key_violations_fail_the_step() {
             file: "t.db",
             place: Place::One(Root::State, "t.db"),
             class: Class::Derived,
-            number: NumberIn::Meta,
             base: 1,
             create: orphan_create,
             steps: ORPHAN,
@@ -172,6 +171,65 @@ fn foreign_key_violations_fail_the_step() {
             ),
             "{opened:?}"
         );
+    })
+    .unwrap();
+}
+
+fn offline(path: std::path::PathBuf, s: &'static Schema) -> urdr::StoreSpec {
+    urdr::StoreSpec {
+        path,
+        mode: urdr::Mode::Offline {
+            synchronous_full: true,
+        },
+        schema: Some(s),
+    }
+}
+
+/// The update's CLI writes into a file of the number it has, which may be an older build's (put back by `update --back`):
+/// a number up to the chain's target opens read-write and is never migrated (one below the chain's base too); a file of
+/// a newer build, a file with no number and a missing file are typed refusals with nothing created or written.
+#[test]
+fn offline_keeps_a_file_of_an_older_number_and_refuses_the_rest() {
+    static TWO: std::sync::OnceLock<Schema> = std::sync::OnceLock::new();
+    // a chain with one known number: 2 (its base and its target)
+    let two = TWO.get_or_init(|| with(Class::Live, &[], 2, create_two));
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("t.db");
+        assert!(matches!(
+            urdr::open_store(b, &offline(file.clone(), two)),
+            Err(urdr::Error::Missing)
+        ));
+        assert!(!eitri::fs::present(b, &file), "never created");
+        file_at(&file, 3);
+        let before = eitri::fs::read(b, &file).unwrap();
+        assert!(matches!(
+            urdr::open_store(b, &offline(file.clone(), two)),
+            Err(urdr::Error::Schema { found: 3 })
+        ));
+        assert_eq!(eitri::fs::read(b, &file).unwrap(), before, "never written");
+        Connection::open(&file)
+            .unwrap()
+            .execute("delete from meta where key = 'schema'", [])
+            .unwrap();
+        assert!(matches!(
+            urdr::open_store(b, &offline(file.clone(), two)),
+            Err(urdr::Error::Schema { found: 0 })
+        ));
+        // below the chain's base (2): kept as it is, and writable
+        Connection::open(&file)
+            .unwrap()
+            .execute("insert into meta values ('schema', '1')", [])
+            .unwrap();
+        let conn = urdr::open_store(b, &offline(file.clone(), two)).unwrap();
+        conn.execute("insert into meta values ('x', 'y')", [])
+            .unwrap();
+        let schema: String = conn
+            .query_row("select value from meta where key = 'schema'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(schema, "1", "never migrated");
     })
     .unwrap();
 }

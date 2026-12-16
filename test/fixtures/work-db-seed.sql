@@ -1,4 +1,4 @@
--- Test setups write rows as schema 6 kept them (`insert into node ...`, `jtask`, `jdep`, `decision`, `edge`, `meta`,
+-- Test setups write rows as schema 6 kept them (`insert into node ...`, `jtask`, `jdep`, `decision`, `edge`,
 -- `file`). The views of those names are read-only, so these triggers turn such an insert into the graph's rows, for the
 -- length of a test's setup: run this after work-db.sql, run the setup, then work-db-unseed.sql. The hub never has them.
 
@@ -48,10 +48,6 @@ create trigger seed_edge instead of insert on edge begin
          new.origin, new.source, 1
   from entity s, entity d
   where s.id in (new.src, 'file:' || new.src) and d.id in (new.dst, 'file:' || new.dst);
-end;
-
-create trigger seed_meta instead of insert on meta begin
-  insert or replace into kv (key, value) values (new.key, new.value);
 end;
 
 create trigger seed_file instead of insert on file begin

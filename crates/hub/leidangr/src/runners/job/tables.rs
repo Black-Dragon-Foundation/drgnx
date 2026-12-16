@@ -44,38 +44,32 @@ impl Store {
         allow_rows_in(&c)
     }
 
-    /// ROWS written into the `runtime.db` file at PATH by [`Store::put_allow`], the file kept at the schema number it
-    /// has (nothing is migrated: the file may belong to an older build than this one, put back by `update --back`). Each
-    /// row that could not be written is returned with its reason; `Err` when the file does not open or has no
-    /// `runner_allow` table, and then no row was written.
+    /// ROWS written into the file at PATH (of SCHEMA's kind: `runtime.db`) by [`Store::put_allow`], the file kept at the
+    /// schema number it has (an offline open: nothing is migrated, the file may belong to an older build than this one,
+    /// put back by `update --back`). Each row that could not be written is returned with its reason; `Err` when the file
+    /// does not open or has no `runner_allow` table, and then no row was written.
     pub fn carry_allow_at(
         b: &saman::Blocking,
         path: &Path,
+        schema: &'static urdr::Schema,
         rows: &[AllowRow],
     ) -> villa::Result<Vec<(String, String, villa::Error)>> {
-        let found: u32 = urdr::open_readonly(path)
-            .map_err(db)?
-            .query_row("select value from meta where key = 'schema'", [], |r| {
-                r.get::<_, String>(0)
-            })
-            .map_err(db)?
-            .parse()
-            .map_err(db)?;
         let c = urdr::open_store(
             b,
             &urdr::StoreSpec {
                 path: path.to_path_buf(),
-                mode: urdr::Mode::ReadWriteExisting {
-                    expect_schema: found,
+                mode: urdr::Mode::Offline {
                     synchronous_full: true,
                 },
-                schema: None,
+                schema: Some(schema),
             },
         )
         .map_err(db)?;
         if !has_allow_table(&c)? {
             return Err(villa::Error::invalid(format!(
-                "runtime.db at schema {found} has no runner_allow table"
+                "{} at {} has no runner_allow table",
+                schema.file,
+                path.display()
             )));
         }
         let mut failed = Vec::new();

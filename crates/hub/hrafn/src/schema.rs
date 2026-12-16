@@ -288,7 +288,6 @@ pub static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
     file: "code.db",
     place: urdr::schema::Place::Pattern(urdr::schema::Root::State, "code/*.db"),
     class: urdr::schema::Class::Derived,
-    number: urdr::schema::NumberIn::Meta,
     base: SCHEMA_VERSION,
     create,
     steps: &[],

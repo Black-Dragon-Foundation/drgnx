@@ -63,7 +63,7 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   list now ignores is forgotten at the next full import, like a deleted one (its pieces are retired).
 - **The limits.** After the list, a record file over 2 MiB (`MAX_RECORD_BYTES`, by its size: it is never read) and a
   file the root's git ignore rules exclude are **skipped and listed**: `records/status` answers `skipped: [{path, why:
-  too-big | git-ignored}]`, what the last full import of each root left out (`kv` `records-skipped:ROOT`). The git
+  too-big | git-ignored}]`, what the last full import of each root left out (`meta` `records-skipped:ROOT`). The git
   rules are the root's `.gitignore` files (each folder's, read when the walk first asks about a path under it, deeper
   ones first, the last matching line of a file deciding so `!` re-includes) and `.git/info/exclude`, read through
   `gix-ignore` with no `git` process (`records::ignore::GitIgnore`). A git-ignored folder is not entered at all (the
@@ -83,7 +83,7 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   (`hattr`, [settings.md](settings.md)): `records/forget-root` writes `records.adopt = false` to ROOT's project-local
   file (`<config>/projects/<id>/settings.toml`, `<id>` from the root's path, so a folder that is gone keeps its
   setting), whose comment `# root = "…"` (written when the file is made) is how a folder above is told from one below; a repository's own
-  `.drgnx/settings.toml` may set it too (a served project's value counts as well). No `kv` row any more: an earlier
+  `.drgnx/settings.toml` may set it too (a served project's value counts as well). No `meta` row any more: an earlier
   store's `setting:records-adopt:ROOT` rows move into those files at the hub's first start.
 
 - **Forgetting moved files.** `ratatoskr graph forget --root DIR [--missing] [--path FILE]... [--dry-run] [--yes]` retires

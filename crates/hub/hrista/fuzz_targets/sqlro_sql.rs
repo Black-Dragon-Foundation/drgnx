@@ -40,7 +40,7 @@ fn world() -> World {
         .unwrap();
     let db = dir.join("work.db");
     let wal = dir.join("work.db-wal");
-    let writer = Connection::open(&db).unwrap();
+    let writer = urdr::open_fixture(&db).unwrap();
     writer.pragma_update(None, "journal_mode", "wal").unwrap();
     writer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
     writer.execute_batch(GRAPH_DDL).unwrap();

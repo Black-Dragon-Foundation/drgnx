@@ -80,7 +80,7 @@ impl World {
     }
 
     fn conn(&self) -> Connection {
-        Connection::open(&self.file).unwrap()
+        urdr::open_fixture(&self.file).unwrap()
     }
 
     fn count(&self, sql: &str) -> i64 {
@@ -757,7 +757,7 @@ struct Scanned {
 impl Scanned {
     /// The rows the statements insert, read back from a scratch schema-6 database.
     fn of(statements: &[&str]) -> Scanned {
-        let c = Connection::open_in_memory().unwrap();
+        let c = urdr::open_memory().unwrap();
         // schema 6's two tables, only to hold the statements' rows
         c.execute_batch(
             "create table node (id text primary key, kind text, title text, path text, line integer, status text,
@@ -1128,7 +1128,7 @@ fn read_decisions_sets_seen_only_when_it_changed() {
             assert!(!error, "{text}");
             let rowid = |agent: &str| {
                 w.text(&format!(
-                    "select cast(rowid as text) from kv where key = 'seen:{agent}'"
+                    "select cast(rowid as text) from meta where key = 'seen:{agent}'"
                 ))
             };
             assert_eq!(rowid("s-2"), None);
@@ -1140,7 +1140,7 @@ fn read_decisions_sets_seen_only_when_it_changed() {
             );
             // a row that would take the next rowid: a second `insert or replace` of seen:s-2 would move it
             w.conn()
-                .execute("insert into kv values ('zz', '1')", [])
+                .execute("insert into meta values ('zz', '1')", [])
                 .unwrap();
             assert!(!w.call(&other, "read_decisions", json!({})).await.0);
             assert_eq!(
@@ -1223,7 +1223,7 @@ fn a_work_db_made_after_the_start_is_used_by_the_next_tool_call() {
             let (error, text) =
                 call_on(&coord, &who, "report_test", json!({"command": "make"})).await;
             assert!(!error, "{text}");
-            let events: i64 = Connection::open(&file)
+            let events: i64 = urdr::open_readonly(&file)
                 .unwrap()
                 .query_row("select count(*) from event where kind = 'test'", [], |r| {
                     r.get(0)

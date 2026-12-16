@@ -63,24 +63,22 @@ fn fsync(b: &saman::Blocking, path: &Path) -> Result<()> {
 pub fn backup(
     b: &saman::Blocking,
     conn: &Connection,
-    s: &Schema,
     path: &Path,
     install: &Install,
 ) -> Result<Backup> {
-    backup_at(b, conn, s, path, &install.backup_root, install.commit)
+    backup_at(b, conn, path, &install.backup_root, install.commit)
 }
 
 /// [`backup`] into `<backup_root>/pre-<commit>/…` for any COMMIT (the build an update installs).
 pub fn backup_at(
     b: &saman::Blocking,
     conn: &Connection,
-    s: &Schema,
     path: &Path,
     backup_root: &Path,
     commit: &str,
 ) -> Result<Backup> {
     let dest = snapshot_path(path, backup_root, commit);
-    let from = super::policy::number_in(conn, s);
+    let from = super::policy::number_in(conn);
     if let Ok(m) = eitri::fs::metadata(b, &dest) {
         return Ok(Backup {
             path: dest,

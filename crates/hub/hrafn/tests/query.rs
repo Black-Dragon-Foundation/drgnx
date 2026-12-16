@@ -484,7 +484,7 @@ fn what_a_query_keeps_ends_at_the_next_write() {
         assert_eq!(after.hits[0].path, "core/drgnx-ai.el", "{:?}", after.hits);
         assert_eq!(after.lag.files_behind + 1, first.lag.files_behind);
         // another connection takes every vector away
-        let other = rusqlite::Connection::open(c.path()).unwrap();
+        let other = urdr::open_fixture(c.path()).unwrap();
         other.execute("delete from chunk_vec", []).unwrap();
         let gone = ask().await.unwrap();
         assert!(

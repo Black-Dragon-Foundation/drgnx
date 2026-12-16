@@ -363,7 +363,7 @@ fn a_store_from_the_parse_before_references_gains_them() {
         let read = hrafn::read_with(move |_, _| Ok(text.as_bytes().to_vec()));
         refresh(&s, &l, &read, &[]).await.unwrap();
         // an old store's rows, written from outside the hub (the store's own writer never writes these)
-        rusqlite::Connection::open(s.path())
+        urdr::open_fixture(s.path())
             .unwrap()
             .execute_batch(
                 "delete from ref;

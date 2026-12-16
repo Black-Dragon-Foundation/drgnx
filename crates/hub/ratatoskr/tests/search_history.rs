@@ -889,7 +889,7 @@ fn an_exact_symbol_history_caps_at_fifty() {
 #[test]
 fn a_history_hit_names_its_task_when_the_graph_has_the_commit() {
     use ratatoskr::search::history::graph::links;
-    let c = urdr::Connection::open_in_memory().unwrap();
+    let c = urdr::open_memory().unwrap();
     c.execute_batch(urdr::graph::schema::GRAPH_DDL).unwrap();
     let add = |id: &str, kind: &str, data: &str| {
         c.execute(

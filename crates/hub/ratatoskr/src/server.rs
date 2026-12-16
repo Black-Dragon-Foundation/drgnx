@@ -341,7 +341,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // opens, and closed again: the queue's job store is the one connection that writes it afterwards
     let made = {
         let dir = hub_dir.clone();
-        step(move |b| vitni::jobs_db::make(b, &dir)).await
+        step(move |b| leidangr::jobs_db::make(b, &dir)).await
     };
     if let Err(e) = made {
         tracing::error!("cannot start: {e}");

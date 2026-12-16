@@ -12,7 +12,7 @@ fn the_store_file_opens_only_through_its_schema() {
         drop(Store::open_with(b, d.path(), key(), bus(), false).expect("a new store"));
         let file = d.path().join("streams.db");
         {
-            let c = urdr::Connection::open(&file).expect("the file");
+            let c = urdr::open_fixture(&file).expect("the file");
             c.execute("update meta set value = '99' where key = 'schema'", [])
                 .expect("a newer schema number");
         }

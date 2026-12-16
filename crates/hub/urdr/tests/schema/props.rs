@@ -229,9 +229,8 @@ fn run(b2: &saman::Blocking, class_k: u8, events: &[Event]) {
             }
             Event::CrashAfterBackup => {
                 if eitri::fs::present(b2, &path) {
-                    let s = binary(class, last);
                     let c = urdr::open_readonly(&path).unwrap();
-                    backup(b2, &c, &s, &path, &install(dir.path(), By::HubStart)).unwrap();
+                    backup(b2, &c, &path, &install(dir.path(), By::HubStart)).unwrap();
                 }
                 continue;
             }

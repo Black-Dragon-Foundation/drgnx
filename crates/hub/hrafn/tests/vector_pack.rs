@@ -165,11 +165,7 @@ fn pack_holds_no_path_or_text() {
                 "Frobnicate",
                 "defun",
             ];
-            let c = rusqlite::Connection::open_with_flags(
-                &out,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .unwrap();
+            let c = urdr::open_readonly(&out).unwrap();
             let tables: Vec<String> = c
                 .prepare("select name from sqlite_master where type = 'table'")
                 .unwrap()
@@ -278,7 +274,7 @@ fn extra_table_is_refused() {
             pack_of(&fx, &ok, 1).await;
             read_pack(b, &ok).unwrap();
             let table = |p: &Path| -> String {
-                let c = rusqlite::Connection::open(p).unwrap();
+                let c = urdr::open_readonly(p).unwrap();
                 c.query_row(
                     "select name from sqlite_master where type = 'table' and name != 'meta'",
                     [],
@@ -289,14 +285,14 @@ fn extra_table_is_refused() {
             let t = table(&ok);
             let with_table = fx.dir.path().join("table.pack");
             eitri::fs::copy_async(&ok, &with_table).await.unwrap();
-            rusqlite::Connection::open(&with_table)
+            urdr::open_fixture(&with_table)
                 .unwrap()
                 .execute_batch("create table files(path text, body text)")
                 .unwrap();
             assert!(read_pack(b, &with_table).is_err(), "an extra table");
             let with_column = fx.dir.path().join("column.pack");
             eitri::fs::copy_async(&ok, &with_column).await.unwrap();
-            rusqlite::Connection::open(&with_column)
+            urdr::open_fixture(&with_column)
                 .unwrap()
                 .execute_batch(&format!("alter table \"{t}\" add column path text"))
                 .unwrap();

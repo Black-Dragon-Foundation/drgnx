@@ -2,7 +2,8 @@
 //!
 //! - [`exec`]: the execution layer: a job's unit or process group, its log, result and wake, its sandbox, its
 //!   container and network, the progress guard, and the job's queue entry;
-//! - [`runners`]: the queue over every machine, the runners' link, sync, keys, returned changes and clouds.
+//! - [`runners`]: the queue over every machine, the runners' link, sync, keys, returned changes and clouds;
+//! - [`jobs_db`]: the schema of `jobs.db`, the runners' own store, and its opener.
 //!
 //! The `exec/*` and `runners/*` method handlers stay in `ratatoskr` (they read the front); it reaches this crate as
 //! `crate::exec` and `crate::runners`.  What a job reaches above this crate comes in through [`exec::Hooks`]: the
@@ -14,7 +15,7 @@ use dromi as sandbox;
 use eykt::clock;
 use stofn::{proc, shell_env};
 #[cfg(test)]
-use vitni::{jobs_db, runtime_db};
+use vitni::runtime_db;
 
 mod agents {
     pub use dromi::launch;
@@ -40,6 +41,7 @@ mod idle {
 }
 
 pub mod exec;
+pub mod jobs_db;
 pub mod runners;
 
 /// F, a blocking step of a test (a store's open, a repository's commits), on a thread of its own, which gives it its

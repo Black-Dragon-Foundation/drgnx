@@ -417,7 +417,7 @@ mod tests {
             Err(CoordError::Refused(_))
         ));
         tx.sql()
-            .execute("insert into kv values ('log-version', '5')", [])
+            .execute("insert into meta values ('log-version', '5')", [])
             .unwrap();
         assert_eq!(
             send(&mut tx, s, 1.0).unwrap(),

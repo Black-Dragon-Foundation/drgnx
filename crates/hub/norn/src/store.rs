@@ -357,12 +357,12 @@ pub(crate) mod tests {
     use super::*;
     use urdr::graph::Class;
 
-    /// A file at `path` made whole by the schema; `schema` replaces `kv`'s `schema` row (a file of another schema).
+    /// A file at `path` made whole by the schema; `schema` replaces `meta`'s `schema` row (a file of another schema).
     pub(crate) fn make(path: &Path, schema: u32) {
-        let mut c = urdr::Connection::open(path).unwrap();
+        let mut c = urdr::open_fixture(path).unwrap();
         crate::schema::make_fresh(&mut c).unwrap();
         c.execute(
-            "update kv set value = ?1 where key = 'schema'",
+            "update meta set value = ?1 where key = 'schema'",
             [schema.to_string()],
         )
         .unwrap();
@@ -371,7 +371,7 @@ pub(crate) mod tests {
     /// A fresh in-memory database as the opening rule leaves it ([`SCHEMA`]) for a writer's unit tests (`tx_of`
     /// makes the transaction).
     pub(crate) fn db7() -> urdr::Connection {
-        let mut c = urdr::Connection::open_in_memory().unwrap();
+        let mut c = urdr::open_memory().unwrap();
         crate::schema::make_fresh(&mut c).unwrap();
         c
     }
@@ -442,7 +442,7 @@ pub(crate) mod tests {
                 // a file of schema 5 with a row, opened by `ratatoskr update` with the user's answer: backed up, made again
                 // with a new instance and the rebuilt note
                 make(&file, 5);
-                job_task(&urdr::Connection::open(&file).unwrap(), "j#1");
+                job_task(&urdr::open_fixture(&file).unwrap(), "j#1");
                 let (f2, install) = (file.clone(), accepting(dir.path()));
                 let rule = hop(move |b| crate::schema::open_rule_with(b, &f2, &install)).await;
                 let (writer, handle) =
@@ -466,11 +466,11 @@ pub(crate) mod tests {
                 })
                 .await
                 .unwrap();
-                // A write to `meta` fails: it is a read-only view of `kv`.
+                // A write to the view `file` fails: it is a read-only view of `parsed_file`.
                 assert!(
                     db.write(hub_meta(), |tx| Ok(tx
                         .sql()
-                        .execute("insert into meta values ('a', '1')", [])?))
+                        .execute("insert into file values ('a', 1.0)", [])?))
                         .await
                         .is_err()
                 );
@@ -488,7 +488,7 @@ pub(crate) mod tests {
                     eitri::rename_file(b2, next, &file).unwrap();
                 };
                 make(&next, SCHEMA);
-                job_task(&urdr::Connection::open(&next).unwrap(), "j#2");
+                job_task(&urdr::open_fixture(&next).unwrap(), "j#2");
                 replace(&next);
                 handle.tick().await;
                 let d = db.clone();
@@ -587,7 +587,7 @@ pub(crate) mod tests {
                 eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
                 make(&file, 5);
                 for n in 0..200 {
-                    job_task(&urdr::Connection::open(&file).unwrap(), &format!("j#{n}"));
+                    job_task(&urdr::open_fixture(&file).unwrap(), &format!("j#{n}"));
                 }
                 let go = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let calls: Vec<_> = (0..2)
@@ -595,7 +595,7 @@ pub(crate) mod tests {
                         let (rule, go, file) = (rule.clone(), Arc::clone(&go), file.clone());
                         let scratch = dir.path().join(format!("scratch{i}.db"));
                         saman::spawn_thread("norn-rule", move |b| {
-                            let mut conn = urdr::Connection::open(&scratch).unwrap();
+                            let mut conn = urdr::open_fixture(&scratch).unwrap();
                             while !go.load(std::sync::atomic::Ordering::Acquire) {
                                 std::hint::spin_loop();
                             }
@@ -640,23 +640,23 @@ pub(crate) mod tests {
             .await
             .unwrap();
             assert!(eitri::fs::present_async(&file).await);
-            let kv: String = db
+            let number: String = db
                 .read(|c| {
                     Ok(
-                        c.query_row("select value from kv where key = 'schema'", [], |r| {
+                        c.query_row("select value from meta where key = 'schema'", [], |r| {
                             r.get(0)
                         })?,
                     )
                 })
                 .await
                 .unwrap();
-            assert_eq!(kv, SCHEMA.to_string());
+            assert_eq!(number, SCHEMA.to_string());
             let other = dir.path().join("other").join("work.db");
             eitri::fs::create_dir_all_async(other.parent().unwrap())
                 .await
                 .unwrap();
             make(&other, 6);
-            job_task(&urdr::Connection::open(&other).unwrap(), "j#1");
+            job_task(&urdr::open_fixture(&other).unwrap(), "j#1");
             let o2 = other.clone();
             let db = hop(move |b| CoordDb::spawn(b, &o2)).await;
             let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
@@ -665,9 +665,9 @@ pub(crate) mod tests {
                 "a source store of another schema is refused, with the fix: {e}"
             );
             // left as it is: the writer's own connection may set WAL, but the rows and the number are the file's
-            let c = urdr::Connection::open(&other).unwrap();
+            let c = urdr::open_readonly(&other).unwrap();
             let number: String = c
-                .query_row("select value from kv where key = 'schema'", [], |r| {
+                .query_row("select value from meta where key = 'schema'", [], |r| {
                     r.get(0)
                 })
                 .unwrap();
@@ -734,7 +734,7 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
                 // no busy wait: a lock anyone holds is an error at once, never a 5 s sleep
-                let probe = urdr::Connection::open(&file).unwrap();
+                let probe = urdr::open_fixture(&file).unwrap();
                 probe.busy_timeout(std::time::Duration::ZERO).unwrap();
                 probe
                     .execute_batch("begin immediate; rollback;")
@@ -788,7 +788,7 @@ pub(crate) mod tests {
             // A refusal rolls back and comes out as itself.
             let e = db
                 .write(hub_meta(), |tx| {
-                    tx.sql().execute("insert into kv values ('z', '1')", [])?;
+                    tx.sql().execute("insert into meta values ('z', '1')", [])?;
                     Err::<(), _>(CoordError::Refused("no".into()))
                 })
                 .await
@@ -796,7 +796,11 @@ pub(crate) mod tests {
             assert_eq!(e, CoordError::Refused("no".into()));
             let n: i64 = db
                 .read(|c| {
-                    Ok(c.query_row("select count(*) from kv where key = 'z'", [], |r| r.get(0))?)
+                    Ok(
+                        c.query_row("select count(*) from meta where key = 'z'", [], |r| {
+                            r.get(0)
+                        })?,
+                    )
                 })
                 .await
                 .unwrap();

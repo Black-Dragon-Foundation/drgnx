@@ -29,12 +29,12 @@ fn world() -> World {
         eitri::fs::create_dir_all(b, &config).unwrap();
     })
     .unwrap();
-    let conn = Connection::open_in_memory().unwrap();
+    let conn = urdr::open_memory().unwrap();
     conn.execute_batch(GRAPH_DDL).unwrap();
     // the two hub-owned tables a put writes
     conn.execute_batch(
         "create table parsed_file (path text primary key, mtime real);
-         create table kv (key text primary key, value text);",
+         create table meta (key text primary key, value text);",
     )
     .unwrap();
     let mut guard = Guard::default();

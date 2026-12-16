@@ -26,9 +26,9 @@ fn quiet(table: &str) -> bool {
         || table.starts_with("sqlite_")
 }
 
-/// work.db's instance: `kv.instance`, made with the file (norn's `make`), new when the file is made again.
+/// work.db's instance: `meta.instance`, made with the file (norn's `make`), new when the file is made again.
 pub(super) fn instance(conn: &Connection) -> Option<String> {
-    conn.query_row("select value from kv where key = 'instance'", [], |r| {
+    conn.query_row("select value from meta where key = 'instance'", [], |r| {
         r.get(0)
     })
     .ok()

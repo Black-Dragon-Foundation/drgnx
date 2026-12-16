@@ -123,7 +123,7 @@ pub struct Front {
     refusals: Mutex<Refusals>,
     /// work.db's `meta.schema` at the last look (0: none).
     schema: AtomicU32,
-    /// work.db's `kv.instance` and `kv.reset` at the last look (`status.store`).
+    /// work.db's `meta.instance` and `meta.reset` at the last look (`status.store`).
     store_marks: Mutex<(Option<String>, Option<String>)>,
     /// The hub's one stop request, shared with the control thread (`control::Stop`).
     stop: Arc<crate::control::Stop>,
@@ -367,7 +367,7 @@ impl Front {
         }
     }
 
-    /// work.db's `kv.instance` and `kv.rebuilt` (none: the file has none yet): `status.store`'s `instance` and `rebuilt`.
+    /// work.db's `meta.instance` and `meta.rebuilt` (none: the file has none yet): `status.store`'s `instance` and `rebuilt`.
     pub fn note_store_marks(&self, instance: Option<String>, rebuilt: Option<String>) {
         *saman::lock(&self.store_marks) = (instance, rebuilt);
     }

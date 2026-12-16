@@ -11,7 +11,7 @@ use ratatoskr::update::swap::{Layout, swap, version_id};
 use ratatoskr::update::{Args, Checked, Host, HubNow, RunnersMode, Step, UpdateEnd, clean, run};
 use runstav::paths::{self, Env};
 use serde_json::{Value, json};
-use urdr::schema::{Class, NumberIn, Place, Refill, Root, Schema, Step as SchemaStep, Up};
+use urdr::schema::{Class, Place, Refill, Root, Schema, Step as SchemaStep, Up};
 
 // ---- the stores: one file kind at several numbers
 
@@ -67,7 +67,6 @@ const fn schema(
         file,
         place: Place::One(Root::State, file),
         class,
-        number: NumberIn::Meta,
         base,
         create,
         steps,
@@ -1145,7 +1144,7 @@ fn the_rollback_restores_migrated_sources_and_names_the_lost_writes() {
         let d = tempfile::tempdir().unwrap();
         let (fake, file) = installed_twice(b, d.path());
         // a write made after the update
-        urdr::Connection::open(&file)
+        urdr::open_fixture(&file)
             .unwrap()
             .execute_batch("insert into t (a, b) values (8, 9);")
             .unwrap();
@@ -1204,7 +1203,6 @@ static RT_1: Schema = Schema {
     file: "runtime.db",
     place: Place::One(Root::State, "hub/runtime.db"),
     class: Class::Live,
-    number: NumberIn::Meta,
     base: 1,
     create: allow_table,
     steps: &[],
@@ -1216,7 +1214,6 @@ static RT_2: Schema = Schema {
     file: "runtime.db",
     place: Place::One(Root::State, "hub/runtime.db"),
     class: Class::Live,
-    number: NumberIn::Meta,
     base: 1,
     create: allow_table_and_extra,
     steps: &RT_TO_2,
@@ -1225,7 +1222,7 @@ static RT_2: Schema = Schema {
 
 fn put_allow_row(path: &Path, project: &str, class: &str, values: &[&str]) {
     let body = serde_json::to_string(values).unwrap();
-    urdr::Connection::open(path)
+    urdr::open_fixture(path)
         .unwrap()
         .execute(
             "insert or replace into runner_allow(project, class, body) values (?1, ?2, ?3)",
@@ -1261,7 +1258,7 @@ fn runtime_installed_twice(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
     // the user's writes after the update
     put_allow_row(&file, "p", "net", &["new.test:443"]);
     put_allow_row(&file, "q", "host", &["make-docs"]);
-    urdr::Connection::open(&file)
+    urdr::open_fixture(&file)
         .unwrap()
         .execute("delete from runner_allow where class = 'tool'", [])
         .unwrap();
@@ -1328,7 +1325,6 @@ static RT_MOVED: Schema = Schema {
     file: "runtime.db",
     place: Place::One(Root::State, "hub/runtime.db"),
     class: Class::Live,
-    number: NumberIn::Meta,
     base: 1,
     create: no_table,
     steps: &RT_DROPS_TABLE,
@@ -1346,7 +1342,6 @@ static JOBS_1: Schema = Schema {
     file: "jobs.db",
     place: Place::One(Root::State, "hub/jobs.db"),
     class: Class::Live,
-    number: NumberIn::Meta,
     base: 1,
     create: allow_table,
     steps: &[],
@@ -2317,7 +2312,7 @@ fn store_apply_compacts_a_migrated_file_and_not_a_kept_one() {
         let d = tempfile::tempdir().unwrap();
         let env = env_in(d.path());
         let path = old_file(b, &env);
-        let c = urdr::Connection::open(&path).unwrap();
+        let c = urdr::open_fixture(&path).unwrap();
         {
             let tx = c.unchecked_transaction().unwrap();
             for i in 0..3000 {

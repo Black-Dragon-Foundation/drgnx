@@ -310,7 +310,7 @@ fn open_connection(b: &saman::Blocking, path: &Path) -> villa::Result<Opened> {
                 file_mode: 0o600,
                 synchronous_full: true,
             },
-            schema: Some(&vitni::jobs_db::SCHEMA),
+            schema: Some(&crate::jobs_db::SCHEMA),
         },
     )
     .map_err(db)?;

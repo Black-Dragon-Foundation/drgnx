@@ -934,7 +934,7 @@ mod tests {
                 "{s:?}"
             );
             let keys = f
-                .count("select count(*) from kv where key like 'records-%'")
+                .count("select count(*) from meta where key like 'records-%'")
                 .await;
             assert_eq!(keys, 0);
         })

@@ -1523,7 +1523,7 @@ fn bind_refuses_a_binding_another_writer_made() {
     // ... so one is made by hand in the file: the user's binding whose first tx is then not the user's
     w.bind("claude", &w.root, "manager").await;
     let file = w.dir.path().join("hub").join("work.db");
-    let raw = urdr::Connection::open(&file).unwrap();
+    let raw = urdr::open_fixture(&file).unwrap();
     let n = raw
         .execute(
             "update tx set class = 'system' where id = (select created_tx from entity where id = ?1)",

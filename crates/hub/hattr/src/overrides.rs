@@ -914,7 +914,7 @@ mod tests {
             decisions_db::end(runtime_store).await;
             decisions_db::end(kept_store).await;
             // runtime.db left at a number below its chain's base: the next open makes it again, empty
-            let c = urdr::Connection::open(dir.path().join("runtime.db")).unwrap();
+            let c = urdr::open_fixture(&dir.path().join("runtime.db")).unwrap();
             c.execute("update meta set value = '6' where key = 'schema'", [])
                 .unwrap();
             drop(c);

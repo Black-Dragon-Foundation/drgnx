@@ -140,7 +140,7 @@ fn classify(e: rusqlite::Error) -> Result<Probe> {
 }
 
 /// Read PATH read-only: its application id and schema number.
-pub(super) fn probe(b: &saman::Blocking, s: &Schema, path: &Path) -> Result<Probe> {
+pub(super) fn probe(b: &saman::Blocking, path: &Path) -> Result<Probe> {
     match eitri::fs::metadata(b, path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Probe::Missing),
         Err(e) => return Err(e.into()),
@@ -163,11 +163,9 @@ pub(super) fn probe(b: &saman::Blocking, s: &Schema, path: &Path) -> Result<Prob
         Ok(v) => v,
         Err(e) => return classify(e),
     };
-    let sql = format!(
-        "select value from {} where key = 'schema'",
-        s.number.table()
-    );
-    let number = match conn.query_row(&sql, [], |r| r.get::<_, String>(0)) {
+    let number = match conn.query_row("select value from meta where key = 'schema'", [], |r| {
+        r.get::<_, String>(0)
+    }) {
         Ok(v) => v.trim().parse().unwrap_or(0),
         Err(rusqlite::Error::QueryReturnedNoRows) => 0,
         Err(rusqlite::Error::SqliteFailure(_, Some(m))) if m.starts_with("no such table") => 0,
@@ -177,15 +175,13 @@ pub(super) fn probe(b: &saman::Blocking, s: &Schema, path: &Path) -> Result<Prob
 }
 
 /// The schema number CONN's file keeps (0: none, or none that reads).
-pub(super) fn number_in(conn: &crate::Connection, s: &Schema) -> u32 {
-    let sql = format!(
-        "select value from {} where key = 'schema'",
-        s.number.table()
-    );
-    conn.query_row(&sql, [], |r| r.get::<_, String>(0))
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(0)
+pub(super) fn number_in(conn: &crate::Connection) -> u32 {
+    conn.query_row("select value from meta where key = 'schema'", [], |r| {
+        r.get::<_, String>(0)
+    })
+    .ok()
+    .and_then(|v| v.trim().parse().ok())
+    .unwrap_or(0)
 }
 
 /// What to do with the file.

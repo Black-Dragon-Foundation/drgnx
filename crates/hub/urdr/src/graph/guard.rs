@@ -1,6 +1,6 @@
-//! The class guard (Task 2 implements the check; norn registers its rules, Task 10): an entity kind, or a `kv` key
+//! The class guard (Task 2 implements the check; norn registers its rules, Task 10): an entity kind, or a `meta` key
 //! prefix, that only one class may write. [`super::entity::create`] and [`super::entity::update`] check it on every
-//! path (proposed txs and imports included); norn's `kv` writer checks keys (Task 12). Generic: it knows no kind.
+//! path (proposed txs and imports included); norn's `meta` writer checks keys (Task 12). Generic: it knows no kind.
 //!
 //! A kind may also have a rule that decides from the write itself ([`register_rule`]; norn's kind `option`, Urdr
 //! Task 10b): who writes, the entity's id and project, and the rows the rule reads through the tx (grants).
@@ -52,7 +52,7 @@ pub fn check_entity(tx: &Tx<'_>, kind: &str, target: Target<'_>) -> Result<(), W
     }
 }
 
-/// Writes of `kv` keys starting with PREFIX need CLASS; any other class is `Refused(REFUSAL)`.
+/// Writes of `meta` keys starting with PREFIX need CLASS; any other class is `Refused(REFUSAL)`.
 pub fn register_key_prefix(guard: &mut Guard, prefix: &str, class: Class, refusal: &'static str) {
     guard.keys.push((prefix.to_string(), class, refusal));
 }
@@ -67,7 +67,7 @@ pub fn check(guard: &Guard, meta: &TxMeta, kind: &str) -> Result<(), WriteError>
     }
 }
 
-/// Whether META's class may write the `kv` key KEY. A key no prefix matches passes.
+/// Whether META's class may write the `meta` key KEY. A key no prefix matches passes.
 pub fn check_key(guard: &Guard, meta: &TxMeta, key: &str) -> Result<(), WriteError> {
     for (prefix, class, refusal) in &guard.keys {
         if key.starts_with(prefix.as_str()) && *class != meta.class {

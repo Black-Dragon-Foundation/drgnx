@@ -40,7 +40,6 @@ pub(crate) static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
     file: "history/<id>.db",
     place: urdr::schema::Place::Pattern(urdr::schema::Root::State, "history/*.db"),
     class: urdr::schema::Class::Derived,
-    number: urdr::schema::NumberIn::Meta,
     base: 3,
     create,
     steps: &[],

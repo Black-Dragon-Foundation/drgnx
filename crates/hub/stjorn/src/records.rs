@@ -756,7 +756,7 @@ impl ViewEvent {
 }
 
 fn kv_get(c: &urdr::Connection, key: &str) -> Option<String> {
-    c.query_row("select value from kv where key = ?1", [key], |r| r.get(0))
+    c.query_row("select value from meta where key = ?1", [key], |r| r.get(0))
         .ok()
 }
 
@@ -2347,7 +2347,7 @@ pub async fn status_core(
     // what the last full import of each root left out
     let lists: Vec<String> = db
         .read(|c| {
-            let mut q = c.prepare("select value from kv where key like 'records-skipped:%'")?;
+            let mut q = c.prepare("select value from meta where key like 'records-skipped:%'")?;
             Ok(q.query_map([], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?)
         })

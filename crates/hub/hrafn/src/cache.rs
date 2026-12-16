@@ -68,7 +68,6 @@ pub static CACHE_SCHEMA: urdr::Schema = urdr::Schema {
     file: "vectors/<fingerprint>.db",
     place: urdr::schema::Place::Pattern(urdr::schema::Root::State, "vectors/*.db"),
     class: urdr::schema::Class::Derived,
-    number: urdr::schema::NumberIn::Meta,
     base: 1,
     create: cache_create,
     steps: &[],

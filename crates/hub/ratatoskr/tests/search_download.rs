@@ -977,7 +977,7 @@ async fn end(stores: (urdr::Store, urdr::Store)) {
 /// An update that changes runtime.db's schema: the file is left at a number below the chain's base, so the next open,
 /// through the schema manager, backs it up and makes it again, empty.
 fn rebuild_runtime_db(hub: &std::path::Path) {
-    let c = urdr::Connection::open(hub.join("runtime.db")).unwrap();
+    let c = urdr::open_fixture(&hub.join("runtime.db")).unwrap();
     c.execute("update meta set value = '6' where key = 'schema'", [])
         .unwrap();
 }

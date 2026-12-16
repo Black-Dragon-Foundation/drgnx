@@ -22,8 +22,9 @@
 //! - `one-door`: a store's database file (or, for a templated `db`, its folder) is named only by its owner.
 //! - `raw-graph-write`: `entity::create`, `link::add` and `EntityNew` only from the graph's writers.
 //!
-//! Test code (a `tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is not scanned: a test's scratch tables,
-//! sleeps and locks cannot be told from a store's own, and the writers' own tests sit under their paths.
+//! Test code (a `tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is not scanned, except for `no-sqlite-open`
+//! (a test opens a store through urdr): a test's scratch tables, sleeps and locks cannot be told from a store's own, and
+//! the writers' own tests sit under their paths.
 
 use std::collections::BTreeMap;
 
@@ -319,7 +320,12 @@ struct State<'a> {
 impl State<'_> {
     /// The standard's id of RULE when it applies to this node.
     fn rule(&self, name: &str) -> Option<String> {
-        if self.tests > 0 || (HUB_ONLY.contains(&name) && !self.ctx.hub) {
+        // test code is scanned for the one rule that reads how a file is opened (a test opens a store through urdr,
+        // with `raun`'s sandbox, as the product does); the others read SQL text and file names, which a test's scratch
+        // tables and temp files cannot be told from a store's own
+        if (self.tests > 0 && name != "no-sqlite-open")
+            || (HUB_ONLY.contains(&name) && !self.ctx.hub)
+        {
             return None;
         }
         self.ctx.scan.get(name).cloned()

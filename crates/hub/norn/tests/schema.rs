@@ -21,15 +21,15 @@ fn older_work_db(b: &saman::Blocking, file: &Path) {
         b,
         file,
         &[
-            "update kv set value = '19' where key = 'schema'",
+            "update meta set value = '19' where key = 'schema'",
             "insert into event (at, kind) values (1.0, 'old')",
         ],
     );
 }
 
-fn kv(file: &Path, key: &str) -> Option<String> {
-    let c = urdr::Connection::open(file).unwrap();
-    c.query_row("select value from kv where key = ?1", [key], |r| r.get(0))
+fn meta(file: &Path, key: &str) -> Option<String> {
+    let c = urdr::open_readonly(file).unwrap();
+    c.query_row("select value from meta where key = ?1", [key], |r| r.get(0))
         .ok()
 }
 
@@ -96,18 +96,18 @@ fn an_accepted_loss_backs_the_work_db_up_and_makes_it_again() {
             panic!("not rebuilt with a backup: {opened:?}");
         };
         assert_eq!(from, 19);
-        let old = urdr::Connection::open(&b.path).unwrap();
+        let old = urdr::open_readonly(&b.path).unwrap();
         let n: i64 = old
             .query_row("select count(*) from event", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1, "the backup holds the old rows");
         assert_eq!(
-            kv(&file, "schema").as_deref(),
+            meta(&file, "schema").as_deref(),
             Some(norn::schema::SCHEMA.to_string().as_str())
         );
-        assert!(kv(&file, "rebuilt").is_some_and(|r| r.contains("\"from\":19")));
-        assert!(kv(&file, "instance").is_some_and(|i| i != "fixture"));
-        let c = urdr::Connection::open(&file).unwrap();
+        assert!(meta(&file, "rebuilt").is_some_and(|r| r.contains("\"from\":19")));
+        assert!(meta(&file, "instance").is_some_and(|i| i != "fixture"));
+        let c = urdr::open_readonly(&file).unwrap();
         let events: i64 = c
             .query_row("select count(*) from event", [], |r| r.get(0))
             .unwrap();

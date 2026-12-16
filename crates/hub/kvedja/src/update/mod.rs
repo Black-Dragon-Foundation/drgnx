@@ -312,16 +312,16 @@ fn back_up(
         if !eitri::fs::present(b, &r.path) {
             continue;
         }
-        let Some(s) = schemas.iter().find(|s| s.file == r.file) else {
+        if !schemas.iter().any(|s| s.file == r.file) {
             return Err(villa::Error::invalid(format!(
                 "{} cannot be backed up: this binary does not know the kind {}",
                 r.path.display(),
                 r.file
             )));
-        };
+        }
         let conn = urdr::open_readonly(&r.path)
             .map_err(|e| villa::Error::io(format!("{}: {e}", r.path.display())))?;
-        urdr::schema::backup_at(b, &conn, s, &r.path, &layout.backup_root(), commit)
+        urdr::schema::backup_at(b, &conn, &r.path, &layout.backup_root(), commit)
             .map_err(|e| villa::Error::io(format!("{}: {e}", r.path.display())))?;
         n += 1;
     }
@@ -338,13 +338,13 @@ fn allow_to_carry(
 ) -> Option<villa::Result<Vec<leidangr::runners::job::tables::AllowRow>>> {
     use leidangr::runners::job::Store;
     let runtime = file == vitni::runtime_db::SCHEMA.file;
-    if !runtime && file != vitni::jobs_db::SCHEMA.file {
+    if !runtime && file != leidangr::jobs_db::SCHEMA.file {
         return None;
     }
     let read = || -> villa::Result<Vec<_>> {
         let mut rows = Store::allow_rows_at(b, path)?;
         if runtime {
-            let jobs = path.with_file_name(vitni::jobs_db::SCHEMA.file);
+            let jobs = path.with_file_name(leidangr::jobs_db::SCHEMA.file);
             for (project, class, values) in Store::allow_rows_at(b, &jobs)? {
                 match rows.iter_mut().find(|r| r.0 == project && r.1 == class) {
                     Some(r) => r.2 = values,
@@ -383,8 +383,9 @@ fn restore_all(
         ));
         if let Some(kept) = kept
             && leidangr::runners::job::Store::holds_allow_at(b, &r.path)
+            && let Some(schema) = urdr::schema::all().find(|s| s.file == r.file)
         {
-            carry_allow(b, &r.path, kept, &mut lines);
+            carry_allow(b, &r.path, schema, kept, &mut lines);
         }
     }
     Ok(lines)
@@ -392,10 +393,11 @@ fn restore_all(
 
 /// The allow-lists KEPT (read from the current `runtime.db` before it was put back) written into the restored file at
 /// PATH, whatever number it has. A list in both wins from KEPT; a list only in the backup stays. Each list that is not
-/// written is named in a WARNING line.
+/// written is named in a WARNING line. SCHEMA is the file's kind.
 fn carry_allow(
     b: &saman::Blocking,
     path: &Path,
+    schema: &'static urdr::Schema,
     kept: villa::Result<Vec<leidangr::runners::job::tables::AllowRow>>,
     lines: &mut Vec<String>,
 ) {
@@ -411,7 +413,7 @@ fn carry_allow(
     if rows.is_empty() {
         return;
     }
-    match leidangr::runners::job::Store::carry_allow_at(b, path, &rows) {
+    match leidangr::runners::job::Store::carry_allow_at(b, path, schema, &rows) {
         Ok(failed) => {
             for (project, class, e) in &failed {
                 lines.push(format!(

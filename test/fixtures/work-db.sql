@@ -97,9 +97,8 @@ create table spend (at real, job text, task text, agent text, provider text, mod
   input integer, output integer, cost real, status integer, tx integer);
 create index spend_job on spend(job);
 create table parsed_file (path text primary key, mtime real);
-create table kv (key text primary key, value text);
 create view file as select path, mtime from parsed_file;
-create view meta as select key, value from kv;
+create table meta(key text primary key, value text not null);
 
 create table step (
   id integer primary key,
@@ -257,6 +256,6 @@ select json_extract(e.data, '$.n') as n,
 from entity e
 where e.retired_tx is null and e.kind = 'decision';
 
-insert into kv (key, value) values ('schema', '22');
-insert into kv (key, value) values ('compat-read', '6');
-insert into kv (key, value) values ('instance', 'fixture');
+insert into meta (key, value) values ('schema', '23');
+insert into meta (key, value) values ('compat-read', '6');
+insert into meta (key, value) values ('instance', 'fixture');

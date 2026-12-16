@@ -424,7 +424,7 @@ mod tests {
             other.req = serde_json::from_value(json!("stamp-2")).unwrap();
             let third = run(other).await;
             assert_ne!(third.tx, first.tx);
-            let conn = Connection::open(dir.path().join("work.db")).unwrap();
+            let conn = urdr::open_readonly(&dir.path().join("work.db")).unwrap();
             let (txs, ver): (i64, i64) = conn
                 .query_row(
                     "select (select count(*) from tx where tool = 'file:settings.el'), \

@@ -2,7 +2,7 @@
 
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
-use urdr::schema::{By, Class, Install, NumberIn, Place, Refill, Root, Schema, Step, Up};
+use urdr::schema::{By, Class, Install, Place, Refill, Root, Schema, Step, Up};
 
 pub fn create() -> String {
     "create table a(x integer, y text default ''); create table b(z integer);".into()
@@ -56,7 +56,6 @@ pub fn with(class: Class, steps: &'static [Step], base: u32, create: fn() -> Str
         file: "t.db",
         place: Place::One(Root::State, "t.db"),
         class,
-        number: NumberIn::Meta,
         base,
         create,
         steps,

@@ -421,7 +421,7 @@ async fn run(b: &saman::Blocking, input: &Value) -> Replayed {
 
 /// The tables of the case, as `dump` reads them from the database after the calls.
 fn tables_of(r: &Replayed) -> Value {
-    let conn = Connection::open(&r.file).unwrap();
+    let conn = urdr::open_readonly(&r.file).unwrap();
     let tables: serde_json::Map<String, Value> = TABLES
         .iter()
         .map(|t| ((*t).to_owned(), dump(&conn, t)))

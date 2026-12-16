@@ -186,7 +186,7 @@ fn an_approval_and_a_disable_survive_a_rebuild_of_runtime_db() {
             vitni::decisions_db::end(kept_store).await;
         }
         let rebuild = || {
-            let c = urdr::Connection::open(dir.path().join("runtime.db")).unwrap();
+            let c = urdr::open_fixture(&dir.path().join("runtime.db")).unwrap();
             c.execute("update meta set value = '6' where key = 'schema'", [])
                 .unwrap();
         };

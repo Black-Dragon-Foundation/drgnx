@@ -1094,7 +1094,7 @@ mod tests {
         let (store, _h) = crate::jobs_db::open(b, dir).unwrap();
         store.shutdown();
         let c = Arc::new(Mutex::new(
-            urdr::Connection::open(dir.join("jobs.db")).unwrap(),
+            urdr::open_fixture(&dir.join("jobs.db")).unwrap(),
         ));
         let to = c.clone();
         let reg = DiskRegister::new().with_persist(move |op| op(&saman::lock(&to)).unwrap());

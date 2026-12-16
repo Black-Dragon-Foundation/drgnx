@@ -4,7 +4,7 @@
 //! holds the order and the rules between them.
 //!
 //! - `event`: older than `event_days`, and the oldest past `event_rows`; a question, an answer and a decision never; none
-//!   that the `events` feed has not read yet (`unread_after`). The highest id removed is kept in `kv.event-floor`: a client
+//!   that the `events` feed has not read yet (`unread_after`). The highest id removed is kept in `meta.event-floor`: a client
 //!   whose cursor is below it is told to read again (`events/since` answers `resync`).
 //! - `step_detail` older than `step_detail_days`, and `step` older than `step_days`: only of a session with no open step,
 //!   and no step that another step names in `history_op` or `undone_by`.
@@ -202,9 +202,11 @@ mod tests {
         assert_eq!(ids, vec![unread, question, fresh]);
         let floor: String = tx
             .sql()
-            .query_row("select value from kv where key = 'event-floor'", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "select value from meta where key = 'event-floor'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(floor, read.to_string(), "the highest id removed");
     }

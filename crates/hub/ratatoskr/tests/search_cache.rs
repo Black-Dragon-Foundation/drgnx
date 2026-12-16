@@ -34,8 +34,7 @@ use std::time::Duration;
 
 /// The holders' ids in the cache file F.
 fn holders(f: &Path) -> Vec<String> {
-    let c = rusqlite::Connection::open_with_flags(f, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap();
+    let c = urdr::open_readonly(f).unwrap();
     let mut st = c.prepare("select id from holder order by id").unwrap();
     st.query_map([], |r| r.get(0))
         .unwrap()
@@ -134,11 +133,7 @@ fn the_caches_end_at_the_hubs_stop_with_their_writes_in_the_file() {
             c.put(KeyKind::Chunk, dims, &rows).await.is_err(),
             "an ended cache takes no write"
         );
-        let file = rusqlite::Connection::open_with_flags(
-            c.path(),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
+        let file = urdr::open_readonly(c.path()).unwrap();
         let n: i64 = file
             .query_row("select count(*) from chunk_vec", [], |r| r.get(0))
             .unwrap();

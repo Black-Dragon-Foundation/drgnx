@@ -286,7 +286,6 @@ pub(crate) static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
     file: "hub/history.db",
     place: urdr::schema::Place::One(urdr::schema::Root::State, "hub/history.db"),
     class: urdr::schema::Class::Derived,
-    number: urdr::schema::NumberIn::Meta,
     base: 2,
     create,
     steps: &[],

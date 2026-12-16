@@ -1755,7 +1755,7 @@ mod tests {
             let h = hub().await;
             let g = &h.front.gate;
             table(g).await;
-            urdr::Connection::open(h.dir.path().join("work.db"))
+            urdr::open_fixture(&h.dir.path().join("work.db"))
             .unwrap()
             .execute_batch(
                 r#"insert into job(id, title, status, created, data) values ('j1', 't', 'running', 1, '{"budget": 2.5}');

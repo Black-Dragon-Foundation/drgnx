@@ -807,9 +807,9 @@ mod tests {
                 // refuses it (a rebuild would empty it) and the first write says how to go on
                 let file = dir.path().join("work.db");
                 norn::schema::make_file(b, &file).unwrap();
-                urdr::Connection::open(&file)
+                urdr::open_fixture(&file)
                     .unwrap()
-                    .execute("update kv set value = '5' where key = 'schema'", [])
+                    .execute("update meta set value = '5' where key = 'schema'", [])
                     .unwrap();
                 let w = writer(dir.path()).await;
                 assert_eq!(w.signals.writes(), 0);
@@ -878,7 +878,7 @@ mod tests {
                 }
                 assert_eq!(w.signals.writes(), 2);
                 // the refused send wrote nothing
-                let n: i64 = urdr::Connection::open(dir.path().join("work.db"))
+                let n: i64 = urdr::open_readonly(&dir.path().join("work.db"))
                     .unwrap()
                     .query_row("select count(*) from message", [], |r| r.get(0))
                     .unwrap();

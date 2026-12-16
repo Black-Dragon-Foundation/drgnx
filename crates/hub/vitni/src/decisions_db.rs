@@ -33,7 +33,6 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
     file: "decisions.db",
     place: urdr::schema::Place::One(urdr::schema::Root::State, "hub/decisions.db"),
     class: urdr::schema::Class::Source,
-    number: urdr::schema::NumberIn::Meta,
     base: 1,
     create,
     steps: &[],

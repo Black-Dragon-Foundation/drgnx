@@ -30,7 +30,7 @@ fn a_duplicate_command_returns_its_first_outcome() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         drop(open(b, d.path(), &bus()));
-        let mut conn = urdr::Connection::open(d.path().join("streams.db")).expect("the file");
+        let mut conn = urdr::open_fixture(&d.path().join("streams.db")).expect("the file");
         let tx = conn.transaction().expect("a transaction");
         let s = StreamId(5);
         let (first, _) = transition(

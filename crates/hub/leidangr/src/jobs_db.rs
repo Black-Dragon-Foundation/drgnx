@@ -3,7 +3,9 @@
 //! the effect, `leidangr::runners::job::store`). It has its own file so the commits of a busy queue never wait for the
 //! sessions' and the gateway's, and the other way round (docs/develop/store-map.md).
 //!
-//! Its tables came from `runtime.db` at its step 12 ([`crate::runtime_db`]); a new hub makes it at its own base:
+//! This module is the file's schema and its opener: the store is the runners' (`leidangr` owns it, with the job store's
+//! writer), and `vitni::runtime_db` keeps the hub's other recovery state. Its tables came from `runtime.db`; a hub makes
+//! it at its own base:
 //!
 //! - the job store (`leidangr::runners::job`): `job` (one row per job: its phase's word, when it ended, and the whole job
 //!   as JSON: its only truth), `job_event` (the phase history), `job_input`, `job_units`, `attempt`, `job_unit_pass` and
@@ -18,7 +20,7 @@
 
 use std::path::Path;
 
-/// The number jobs.db's chain starts at: it was made whole at once, from the tables `runtime.db` held at its step 11.
+/// The number jobs.db's chain starts at: it was made whole at once, from the tables `runtime.db` held before it.
 pub const BASE: u32 = 1;
 
 /// 1 to 2 (this machine's own switch, `runner switch --jobs`): `local_switch` keeps the user's word that this machine
@@ -38,8 +40,8 @@ const MEM_BASIS_COLUMN: &str =
 const LOCAL_SWITCH: &str =
     "create table local_switch(name text primary key, value integer not null);";
 
-/// The tables jobs.db holds that came from `runtime.db`, in the order they are made; [`MOVED`] names them.
-pub(crate) const TABLES: &str = "\
+/// The tables jobs.db holds that came from `runtime.db`, in the order they are made.
+const TABLES: &str = "\
 create table rq_history(key text not null, machine text not null, warm integer not null, \
  wall real not null, cpu real not null, peak_mib integer, verdict text not null, at real not null, \
  io_mib integer not null default 0, censored_mem integer not null default 0, cap_mib integer, \
@@ -94,33 +96,6 @@ create table runner_allow(project text not null, class text not null, body text 
  primary key (project, class)); \
 create table local_feature(project text primary key, body text not null);";
 
-/// The tables `runtime.db` held at its step 11 that jobs.db holds now: its step 12 copies each, then drops it.
-pub(crate) const MOVED: [&str; 20] = [
-    "rq_history",
-    "rq_rows",
-    "disk_items",
-    "disk_evictions",
-    "disk_fs",
-    "job_unit_pass",
-    "job_listing",
-    "graph_event",
-    "job",
-    "artifact",
-    "artifact_copy",
-    "job_event",
-    "job_input",
-    "attempt",
-    "job_units",
-    "job_tests",
-    "job_check",
-    "runner_health",
-    "runner_allow",
-    "local_feature",
-];
-
-/// The store name of the job store in the general outbox, version and request tables: those rows move with it.
-pub(crate) const STORE: &str = "jobs";
-
 /// The whole of jobs.db: the tables above, then the general outbox, version counters and kept commands.
 fn create() -> String {
     format!(
@@ -136,7 +111,6 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
     file: "jobs.db",
     place: urdr::schema::Place::One(urdr::schema::Root::State, "hub/jobs.db"),
     class: urdr::schema::Class::Live,
-    number: urdr::schema::NumberIn::Meta,
     base: BASE,
     create,
     steps: &[
@@ -197,4 +171,10 @@ pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, 
     // a request of jobs.db that stands still stops the queue: the watchdog counts its stall
     store.beat().set_critical(true);
     Ok((store, handle))
+}
+
+#[cfg(test)]
+mod tests {
+    // the committed dump is what the code makes; migrated equals fresh from every dump; a second open is current
+    urdr::schema_tests!(super::SCHEMA);
 }

@@ -84,9 +84,11 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
      store file) opens it: runtime.db is a live store, so a file of another schema, older than the base or newer
      (after `update --back`), is backed up under `<data>/backup/pre-<commit>/` and made again (`doctor` names it and the
      hub says `store-rebuilt`). The sessions it kept are lost (their bridges fail and their editors open them again).
-     The runners' tables were here until its step 12: that step copies them into `<state>/hub/jobs.db` (0600, WAL,
-     `synchronous=NORMAL`; the schema manager makes it at its own number 1 when it is not there), then drops them, so
-     the job store's queue and history are kept across the step. See [stores](../guide/stores.md).
+     The runners' tables were here until an older step 12 moved them to `<state>/hub/jobs.db` (0600, WAL,
+     `synchronous=NORMAL`; `leidangr::jobs_db` owns its schema, which the schema manager makes at number 1 when the
+     file is not there). The chain of runtime.db starts at 12 since then: a runtime.db below 12 is a live store below its
+     base, so the manager backs it up and makes it again (the queue of such an old file is not carried over). See
+     [stores](../guide/stores.md).
      `jobs.db` is opened right after it, on a store thread of its own: the queue's commits never wait for the
      sessions' and the gateway's. The wait for a file another connection holds (5 s) is `stund`'s clock; a held file
      ends the start with a typed `Busy` (the store named), and no retry follows.

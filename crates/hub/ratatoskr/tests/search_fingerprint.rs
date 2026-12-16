@@ -184,11 +184,7 @@ impl Fixture {
         let mut out: Vec<(String, i64)> = cache_files(b, self._state.path())
             .iter()
             .filter_map(|f| {
-                let c = rusqlite::Connection::open_with_flags(
-                    f,
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-                )
-                .ok()?;
+                let c = urdr::open_readonly(f).ok()?;
                 let fp: String = c
                     .query_row(
                         "select value from meta where key = 'fingerprint'",
@@ -210,11 +206,7 @@ impl Fixture {
     fn written(&self, b: &saman::Blocking) -> std::collections::HashSet<(i64, Vec<u8>)> {
         let mut out = std::collections::HashSet::new();
         for f in cache_files(b, self._state.path()) {
-            let c = rusqlite::Connection::open_with_flags(
-                &f,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .unwrap();
+            let c = urdr::open_readonly(&f).unwrap();
             for (kind, table) in [(0, "chunk_vec"), (1, "path_vec")] {
                 let mut st = c.prepare(&format!("select key from {table}")).unwrap();
                 let keys = st

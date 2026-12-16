@@ -142,11 +142,11 @@ pub struct StoreStatus {
     pub writer: WriterState,
     /// The transactions the front's methods committed since the hub started.
     pub writes: u64,
-    /// This incarnation of the file (`kv.instance`, made with it): a file made again after a reset has another, so a
+    /// This incarnation of the file (`meta.instance`, made with it): a file made again after a reset has another, so a
     /// subscriber resyncs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
-    /// What the file was made again from (`kv.rebuilt`, JSON with the old number and the reason): the schema manager
+    /// What the file was made again from (`meta.rebuilt`, JSON with the old number and the reason): the schema manager
     /// backed it up and made it again, and the records are imported again. None for a file that was not rebuilt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebuilt: Option<String>,

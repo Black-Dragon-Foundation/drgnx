@@ -396,7 +396,7 @@ fn a_new_parse_version_re_derives_without_re_embedding() {
         };
         let before = keys(&s).await;
         // an old store's rows, written from outside the hub (the store's own writer never writes these)
-        rusqlite::Connection::open(s.path())
+        urdr::open_fixture(s.path())
             .unwrap()
             .execute_batch(
                 "update symbol set line_start = 0, line_end = 0, sig = '';

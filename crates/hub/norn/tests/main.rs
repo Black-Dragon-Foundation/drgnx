@@ -76,7 +76,7 @@ pub(crate) fn fixtures(b: &saman::Blocking) -> std::path::PathBuf {
 /// kept them (`insert into node ...`, `jtask`, `decision`, `edge`, `meta`): the views of those names take the inserts
 /// through the triggers of `work-db-seed.sql`, dropped again before the hub opens the file.
 pub(crate) fn seeded_work_db(b: &saman::Blocking, file: &std::path::Path, setup: &[&str]) {
-    let conn = urdr::Connection::open(file).unwrap();
+    let conn = urdr::open_fixture(file).unwrap();
     conn.execute_batch(&read_file(b, fixtures(b).join("work-db.sql")))
         .unwrap();
     conn.execute_batch(&read_file(b, fixtures(b).join("work-db-seed.sql")))

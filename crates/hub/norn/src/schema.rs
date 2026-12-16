@@ -4,8 +4,8 @@
 //! §8.5) and a `rebuilt` note saying what it was; its records are imported again from the org folder's docs.
 //!
 //! The tables: the graph's (`urdr::graph::schema::GRAPH_DDL`), the coordination tables (`agent`, `card`, `event`, `job`,
-//! `message`, `review_mark`, `spend`, each with the `tx` that wrote the row), `parsed_file` and `kv` behind the
-//! read-only views `file` and `meta`, the agent timeline (`step`, `step_detail`, `worktree_base`), the forecasts, the
+//! `message`, `review_mark`, `spend`, each with the `tx` that wrote the row), `parsed_file` behind the read-only view
+//! `file`, the `meta` table (the file's number and keys), the agent timeline (`step`, `step_detail`, `worktree_base`), the forecasts, the
 //! record mirrors, and the views `node`, `edge`, `jtask`, `jdep` and `decision` over the graph.
 
 use std::path::Path;
@@ -19,7 +19,7 @@ use urdr::graph::{OpenOutcome, OpenRule};
 /// replaced went to, 7 to 19, so a file they made is of another schema and is deleted).
 pub const SCHEMA: u32 = runstav::registry::SCHEMA;
 
-/// The read views' level (`kv` `compat-read`).
+/// The read views' level (`meta` `compat-read`).
 pub const COMPAT_READ: u32 = 6;
 
 /// `step_detail.origin`: how the hub learned what a step read, searched or fetched.
@@ -32,7 +32,7 @@ const BUSY_TEXT: &str =
     "work.db is busy (another process writes it); it is opened again at the next tick";
 const CHANGED_TEXT: &str = "work.db changed while it was made; it is read again at the next tick";
 
-/// The coordination tables, `parsed_file` and `kv`, the timeline, the forecasts and the record mirrors.
+/// The coordination tables, `parsed_file`, the timeline, the forecasts and the record mirrors.
 const TABLES: &str = r#"
 create table agent (id text primary key, kind text, name text, cwd text, worktree text, branch text,
   base text, plan text, task text, pid integer, started real, seen real, tx integer);
@@ -58,9 +58,7 @@ create table spend (at real, job text, task text, agent text, provider text, mod
   input integer, output integer, cost real, status integer, tx integer);
 create index spend_job on spend(job);
 create table parsed_file (path text primary key, mtime real);
-create table kv (key text primary key, value text);
 create view file as select path, mtime from parsed_file;
-create view meta as select key, value from kv;
 
 create table step (
   id integer primary key,
@@ -185,6 +183,16 @@ where l.tx_to = 4611686018427387904 and s.retired_tx is null and d.retired_tx is
   and l.kind in ('derives', 'implements', 'on_branch');
 ";
 
+/// 22 to 23 (the store standard, decision 8): the number and the keys of the file are the rows of the `meta` table, as in
+/// every other store file. The table `kv` that `meta` was a read-only view over is `meta` now, and `kv` is gone. (The
+/// manager writes `schema` and `applied` after the steps, so it finds the table.)
+const META_TABLE_FROM_KV: &str = "
+drop view meta;
+create table meta(key text primary key, value text not null);
+insert into meta(key, value) select key, value from kv where value is not null;
+drop table kv;
+";
+
 /// Schema 6's five tables as views over the graph's current, non-retired rows, with their exact columns in order.
 fn views() -> String {
     format!(
@@ -252,22 +260,21 @@ where e.retired_tx is null and e.kind = 'decision';
 }
 
 /// work.db's `create`: the graph's tables, the coordination tables and the views, then the read level (`compat-read`).
-/// The manager adds `schema`, `instance`, `applied` and (after a rebuild) `rebuilt` to `kv`.
+/// The manager makes `meta` first and adds `schema`, `instance`, `applied` and (after a rebuild) `rebuilt` to it.
 fn create() -> String {
     format!(
-        "{GRAPH_DDL}\n{TABLES}\n{SPEND_DAY}\n{}\ninsert into kv (key, value) values ('compat-read', '{COMPAT_READ}');",
+        "{GRAPH_DDL}\n{TABLES}\n{SPEND_DAY}\n{}\ninsert into meta (key, value) values ('compat-read', '{COMPAT_READ}');",
         views()
     )
 }
 
-/// work.db's schema chain: a source store (the records, notes, reports, steps and spend), the number in `kv.schema`.
+/// work.db's schema chain: a source store (the records, notes, reports, steps and spend), the number in `meta.schema`.
 /// At hub start a file that a rebuild would empty is refused, never rebuilt (`ratatoskr store reset work.db`); a
 /// rebuilt file takes its records again from the org folder's docs.
 pub static CHAIN: urdr::Schema = urdr::Schema {
     file: "work.db",
     place: urdr::schema::Place::One(urdr::schema::Root::Data, "work.db"),
     class: urdr::schema::Class::Source,
-    number: urdr::schema::NumberIn::WorkKv,
     base: 20,
     create,
     steps: &[
@@ -279,6 +286,11 @@ pub static CHAIN: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 22,
             up: urdr::schema::Up::Sql(DROP_IMPORTED),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 23,
+            up: urdr::schema::Up::Sql(META_TABLE_FROM_KV),
             foreign_keys_off: false,
         },
     ],
@@ -407,10 +419,10 @@ impl From<urdr::SqliteError> for Stop {
     }
 }
 
-/// `kv.schema` as a number; 0 without one.
+/// `meta.schema` as a number; 0 without one.
 fn schema_of(conn: &Connection) -> Result<u32, String> {
     let v: Option<String> =
-        match conn.query_row("select value from kv where key = 'schema'", [], |r| {
+        match conn.query_row("select value from meta where key = 'schema'", [], |r| {
             r.get(0)
         }) {
             Ok(v) => Some(v),
@@ -421,7 +433,7 @@ fn schema_of(conn: &Connection) -> Result<u32, String> {
 }
 
 /// The schema on an empty database, in one transaction, by the schema manager (`urdr::schema::make_on`): the tables,
-/// the views, `kv`'s `schema`, `compat-read`, `instance`.
+/// the views, `meta`'s `schema`, `compat-read`, `instance`.
 fn make(conn: &mut Connection) -> Result<(), Stop> {
     urdr::schema::make_on(conn, &CHAIN).map_err(|e| match e {
         // not empty any more: another process made it first
@@ -457,6 +469,13 @@ pub(crate) fn make_fresh(conn: &mut Connection) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// The keys of a fresh file as schema 22 kept them: a table `kv`, and `meta` a read-only view over it. A test puts a
+    /// fresh file back in the shape of an older schema with this and the older shape's other changes.
+    const KEYS_IN_KV: &str = "create table kv (key text primary key, value text);
+         insert into kv (key, value) select key, value from meta;
+         drop table meta;
+         create view meta as select key, value from kv;";
+
     /// Every table, index and view with its columns (the FTS shadow tables apart).
     fn shape(c: &Connection) -> Vec<String> {
         let mut q = c
@@ -476,9 +495,9 @@ mod tests {
     /// `test/fixtures/work-db.sql` is what a file put in place before the hub starts runs: it is the schema.
     #[test]
     fn the_fixture_is_the_schema() {
-        let mut made = Connection::open_in_memory().unwrap();
+        let mut made = urdr::open_memory().unwrap();
         assert!(make(&mut made).is_ok(), "the schema is made");
-        let fixture = Connection::open_in_memory().unwrap();
+        let fixture = urdr::open_memory().unwrap();
         fixture
             .execute_batch(include_str!("../../../../test/fixtures/work-db.sql"))
             .unwrap();
@@ -496,16 +515,17 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
             make_file(b, &file).unwrap();
-            let c = Connection::open(&file).unwrap();
-            c.execute_batch(
-                "drop table spend_day; alter table tx add column imported integer not null default 0;
+            let c = urdr::open_fixture(&file).unwrap();
+            c.execute_batch(&format!(
+                "{KEYS_IN_KV}
+                 drop table spend_day; alter table tx add column imported integer not null default 0;
                  update kv set value = '20' where key = 'schema';
-                 insert into spend (at, job, provider, input, output, cost, status) values (1, 'j', 'p', 3, 4, 0.5, 200);",
-            )
+                 insert into spend (at, job, provider, input, output, cost, status) values (1, 'j', 'p', 3, 4, 0.5, 200);"
+            ))
             .unwrap();
             drop(c);
             let rule = open_rule(b, &file);
-            let mut conn = Connection::open(&file).unwrap();
+            let mut conn = urdr::open_fixture(&file).unwrap();
             assert_eq!(rule(b, &mut conn, &file), OpenOutcome::Ready { schema: SCHEMA });
             let days: i64 = conn
                 .query_row("select count(*) from spend_day", [], |r| r.get(0))
@@ -530,16 +550,17 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
             make_file(b, &file).unwrap();
-            let c = Connection::open(&file).unwrap();
-            c.execute_batch(
-                "alter table tx add column imported integer not null default 0;
+            let c = urdr::open_fixture(&file).unwrap();
+            c.execute_batch(&format!(
+                "{KEYS_IN_KV}
+                 alter table tx add column imported integer not null default 0;
                  insert into tx (at, actor, class, imported) values (1, 'old', 'user', 1);
-                 update kv set value = '21' where key = 'schema';",
-            )
+                 update kv set value = '21' where key = 'schema';"
+            ))
             .unwrap();
             drop(c);
             let rule = open_rule(b, &file);
-            let mut conn = Connection::open(&file).unwrap();
+            let mut conn = urdr::open_fixture(&file).unwrap();
             assert_eq!(
                 rule(b, &mut conn, &file),
                 OpenOutcome::Ready { schema: SCHEMA }
@@ -580,15 +601,15 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let file = dir.path().join("work.db");
                 make_file(b, &file).unwrap();
-                let c = Connection::open(&file).unwrap();
-                c.execute("update kv set value = ?1 where key = 'schema'", [found])
+                let c = urdr::open_fixture(&file).unwrap();
+                c.execute("update meta set value = ?1 where key = 'schema'", [found])
                     .unwrap();
                 c.execute("insert into event (at, kind) values (1.0, 'old')", [])
                     .unwrap();
                 drop(c);
                 let before = eitri::fs::read(b, &file).unwrap();
                 let rule = open_rule(b, &file);
-                let mut conn = Connection::open(&file).unwrap();
+                let mut conn = urdr::open_fixture(&file).unwrap();
                 let OpenOutcome::NotReady(text) = rule(b, &mut conn, &file) else {
                     panic!("schema {found}: the store must not be ready");
                 };
@@ -603,9 +624,9 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
             make_file(b, &file).unwrap();
-            let before = urdr::meta(&Connection::open(&file).unwrap(), "instance").unwrap();
+            let before = urdr::meta(&urdr::open_fixture(&file).unwrap(), "instance").unwrap();
             let rule = open_rule(b, &file);
-            let mut conn = Connection::open(&file).unwrap();
+            let mut conn = urdr::open_fixture(&file).unwrap();
             assert_eq!(
                 rule(b, &mut conn, &file),
                 OpenOutcome::Ready { schema: SCHEMA }

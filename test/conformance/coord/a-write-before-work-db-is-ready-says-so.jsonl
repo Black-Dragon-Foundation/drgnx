@@ -6,4 +6,4 @@
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "status"}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"schema": "$capture:schema", "store": {"schema": "$schema", "writer": "ready", "writes": 1, "rebuilt": "$absent", "failed": "$absent"}}}}
 {"do": "sql_expect", "sql": "select kind, summary from event", "rows": [["comment", "early"]]}
-{"do": "sql_expect", "sql": "select cast(value as integer) from kv where key = 'schema'", "rows": [["$schema"]]}
+{"do": "sql_expect", "sql": "select cast(value as integer) from meta where key = 'schema'", "rows": [["$schema"]]}

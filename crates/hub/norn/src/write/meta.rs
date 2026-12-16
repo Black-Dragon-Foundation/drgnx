@@ -1,14 +1,13 @@
-//! The meta helpers (Task 4, moved to `kv` by Urdr Task 12): `log-version`, `seen:AGENT` and `held:AGENT`.
-//! Every value is decimal text, as the old Lisp wrote it.  The hub's keys live in the `kv`
-//! table; `meta` is the read-only view the Lisp readers see.  A write goes through the class guard (`setting:` keys
-//! are the user's).
+//! The meta helpers (Task 4): `log-version`, `seen:AGENT` and `held:AGENT`. Every value is decimal text, as the old
+//! Lisp wrote it.  The hub's keys live in the `meta` table, beside the file's own rows (`schema`, `instance`, ...), which
+//! the schema manager writes.  A write goes through the class guard (`setting:` keys are the user's).
 
 use crate::store::{CoordError, Tx, WTx};
 use urdr::graph::guard;
 
 fn get(conn: &Tx, key: &str) -> Result<u64, CoordError> {
     let v: Option<String> =
-        match conn.query_row("select value from kv where key = ?1", [key], |r| r.get(0)) {
+        match conn.query_row("select value from meta where key = ?1", [key], |r| r.get(0)) {
             Ok(v) => Some(v),
             Err(urdr::SqliteError::QueryReturnedNoRows) => None,
             Err(e) => return Err(e.into()),
@@ -17,35 +16,35 @@ fn get(conn: &Tx, key: &str) -> Result<u64, CoordError> {
     Ok(v.and_then(|s| s.trim().parse().ok()).unwrap_or(0))
 }
 
-/// `kv[key] = value`, after the guard has looked at the key.
+/// `meta[key] = value`, after the guard has looked at the key.
 pub(crate) fn put_text(tx: &mut WTx<'_>, key: &str, value: &str) -> Result<(), CoordError> {
     guard::check_key(tx.guard(), tx.meta(), key)?;
     tx.sql().execute(
-        "insert or replace into kv (key, value) values (?1, ?2)",
+        "insert or replace into meta (key, value) values (?1, ?2)",
         (key, value),
     )?;
     Ok(())
 }
 
-/// `kv[key] = value`, the guard already satisfied by the caller (a transaction whose class the key admits).
+/// `meta[key] = value`, the guard already satisfied by the caller (a transaction whose class the key admits).
 pub fn upsert(tx: &WTx<'_>, key: &str, value: &str) -> Result<(), urdr::SqliteError> {
     tx.sql().execute(
-        "insert into kv (key, value) values (?1, ?2) \
+        "insert into meta (key, value) values (?1, ?2) \
          on conflict (key) do update set value = excluded.value",
         (key, value),
     )?;
     Ok(())
 }
 
-/// `kv[key]` removed, the guard already satisfied by the caller.
+/// `meta[key]` removed, the guard already satisfied by the caller.
 pub fn delete(tx: &WTx<'_>, key: &str) -> Result<(), urdr::SqliteError> {
-    tx.sql().execute("delete from kv where key = ?1", [key])?;
+    tx.sql().execute("delete from meta where key = ?1", [key])?;
     Ok(())
 }
 
-/// The text of `kv[key]`, or `None`.
+/// The text of `meta[key]`, or `None`.
 pub(crate) fn get_text(conn: &Tx, key: &str) -> Result<Option<String>, CoordError> {
-    match conn.query_row("select value from kv where key = ?1", [key], |r| r.get(0)) {
+    match conn.query_row("select value from meta where key = ?1", [key], |r| r.get(0)) {
         Ok(v) => Ok(Some(v)),
         Err(urdr::SqliteError::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(e.into()),

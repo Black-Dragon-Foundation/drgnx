@@ -27,7 +27,7 @@ fn asking(action: Action, verdict: Verdict) -> Effective {
 
 #[test]
 fn delegate_refuses_a_grant_wider_than_the_managers_own() {
-    let conn = urdr::Connection::open_in_memory().unwrap();
+    let conn = urdr::open_memory().unwrap();
     let g = MatrixGate::default();
     let ctx = ActionCtx::default();
     // push.main asks for a manager (Balanced): allowing it is wider
@@ -73,7 +73,7 @@ fn delegate_refuses_a_grant_wider_than_the_managers_own() {
 
 #[test]
 fn no_grant_ever_opens_what_is_never_for_everyone() {
-    let conn = urdr::Connection::open_in_memory().unwrap();
+    let conn = urdr::open_memory().unwrap();
     let g = MatrixGate::default();
     let r = g.delegate(
         &conn,
@@ -94,7 +94,7 @@ fn no_grant_ever_opens_what_is_never_for_everyone() {
 /// A graph file with urdr's real tables, written through urdr's primitives ([`urdr::graph::Tx::for_test`] and
 /// `entity::create`), and the one table the digest also reads that urdr does not own: norn's `card`.
 fn graph_stub() -> urdr::Connection {
-    let c = urdr::Connection::open_in_memory().unwrap();
+    let c = urdr::open_memory().unwrap();
     c.execute_batch(urdr::graph::schema::GRAPH_DDL).unwrap();
     c.execute_batch("create table card (id integer primary key, kind text, title text, state text, tx integer);")
         .unwrap();

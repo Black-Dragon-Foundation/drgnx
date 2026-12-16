@@ -163,7 +163,7 @@ pub struct PutParsedAnswer {
 pub type CollectedKey = Bounded<String, 133>;
 
 /// Whether KEY is a collected key: `job ` and an id (ASCII letters, digits and `._:+-`, not first).  Nothing else
-/// reaches `kv`, so a scan never writes the store's own keys (`schema`, `log-version`, `seen:*`, `setting:*`).
+/// reaches `meta`, so a scan never writes the store's own keys (`schema`, `log-version`, `seen:*`, `setting:*`).
 pub fn is_collected_key(key: &str) -> bool {
     key.strip_prefix("job ")
         .is_some_and(|id| crate::types::Id::new(id).is_ok())

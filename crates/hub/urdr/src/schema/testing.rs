@@ -79,14 +79,17 @@ pub fn migrated_equals_fresh(b: &saman::Blocking, s: &Schema, manifest: &str, sc
         let sql = eitri::read_string(b, &dir.join(format!("{n}.sql")), 4 << 20).expect("the dump");
         {
             let c = Connection::open(&path).expect("a file");
-            if s.number == super::NumberIn::Meta {
+            // a dump from before every file kept its number in the `meta` table defines `meta` itself (work.db's view over
+            // `kv`, up to 22): its number is in the table that view reads
+            let own_meta = sql.to_ascii_lowercase().contains("view meta");
+            if !own_meta {
                 c.execute_batch(check::META_TABLE).expect("meta");
             }
             c.execute_batch(&sql).expect("the dump applies");
             c.execute(
                 &format!(
                     "insert or replace into {}(key, value) values ('schema', ?1)",
-                    s.number.table()
+                    if own_meta { "kv" } else { "meta" }
                 ),
                 [n.to_string()],
             )

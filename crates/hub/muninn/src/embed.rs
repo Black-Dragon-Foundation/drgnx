@@ -1656,9 +1656,14 @@ pub(crate) mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("work.db");
                 norn::schema::make_file(b, &path).unwrap();
-                let c = urdr::Connection::open(&path).unwrap();
+                let c = urdr::open_fixture(&path).unwrap();
+                // a file of schema 21: the keys in `kv` (`meta` a view over it) and the `imported` flag
                 c.execute_batch(
-                    "alter table tx add column imported integer not null default 0;
+                    "create table kv (key text primary key, value text);
+                     insert into kv (key, value) select key, value from meta;
+                     drop table meta;
+                     create view meta as select key, value from kv;
+                     alter table tx add column imported integer not null default 0;
                      insert into tx (at, actor, class, imported) values (1, 'old', 'user', 1);
                      update kv set value = '21' where key = 'schema';",
                 )

@@ -76,7 +76,6 @@ pub static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
     file: "streams/streams.db",
     place: urdr::schema::Place::One(urdr::schema::Root::State, "hub/streams/streams.db"),
     class: urdr::schema::Class::Source,
-    number: urdr::schema::NumberIn::Meta,
     base: 1,
     create,
     steps: &[

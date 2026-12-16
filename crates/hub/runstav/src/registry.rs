@@ -19,9 +19,9 @@ pub const PROTO: u32 = 1;
 pub const PROTO_MIN: u32 = 1;
 /// The records layout: 2 is JSON (design 4.5).
 pub const RECORDS: u32 = 2;
-/// The work.db schema this code knows: the one number (`norn::schema::SCHEMA` is this). A file of schema 20 or 21 is moved
-/// forward by the schema manager (a backup first); a file of any other schema is refused.
-pub const SCHEMA: u32 = 22;
+/// The work.db schema this code knows: the one number (`norn::schema::SCHEMA` is this). A file of schema 20, 21 or 22 is
+/// moved forward by the schema manager (a backup first); a file of any other schema is refused.
+pub const SCHEMA: u32 = 23;
 
 /// What a connection proved (design 4.2): `user` a valid `hello` proof, `agent` the agent socket it came in on,
 /// `service` nothing.

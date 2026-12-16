@@ -2,7 +2,7 @@
 //! hub's start and whenever `personal-notes-allow.json` or `personal-notes-deny.json` changes, by the user's commands
 //! or by anything else (any same-uid process can write them, M9b2-11).
 //!
-//! - **The applied state** (`kv` [`APPLIED_KEY`]: the opt-ins, the user's own deny entries and the ignored entries,
+//! - **The applied state** (`meta` [`APPLIED_KEY`]: the opt-ins, the user's own deny entries and the ignored entries,
 //!   as last applied) is written here only, in a user-class tx (the `privacy:` key guard, [`register`]).
 //! - **What the list now denies goes:** every entity one of whose paths ([`deny::paths_of`]: its source, the path in
 //!   its id, `data.path`) is absolute and denied by the list just loaded is retired with its links and excised (all
@@ -28,10 +28,10 @@ use crate::deny::{self, ALLOW_FILE, DENY_FILE, DenyList, EntryKind, SharedDeny, 
 use crate::store::CoordError;
 use crate::write::event::{self, Event, EventKind};
 
-/// The `kv` key of the applied state. Nothing but [`apply`] writes it.
+/// The `meta` key of the applied state. Nothing but [`apply`] writes it.
 pub const APPLIED_KEY: &str = "privacy:applied";
 
-/// The `kv` keys only the user's class writes (the applied state).
+/// The `meta` keys only the user's class writes (the applied state).
 pub const KEY_PREFIX: &str = "privacy:";
 
 /// The excise's reason in `excise_log`.
@@ -74,18 +74,18 @@ pub struct Watch {
     pub seen: Option<(SystemTime, u64)>,
     /// `personal-notes-deny.json`'s `(mtime, size)`.
     pub deny_seen: Option<(SystemTime, u64)>,
-    /// The first tick has applied (at the hub's start, against the applied state in `kv`).
+    /// The first tick has applied (at the hub's start, against the applied state in `meta`).
     pub started: bool,
     /// The last failure said, so a store that stays unready is said once.
     pub failed: Option<String>,
 }
 
-/// Put the opt-in's class rule into GUARD: `kv` keys `privacy:*` are the user's.
+/// Put the opt-in's class rule into GUARD: `meta` keys `privacy:*` are the user's.
 pub fn register(guard: &mut Guard) {
     guard::register_key_prefix(guard, KEY_PREFIX, Class::User, PRIVACY_IS_THE_USERS);
 }
 
-/// The applied state, as `kv` keeps it.
+/// The applied state, as `meta` keeps it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Applied {
     #[serde(default)]
@@ -158,14 +158,15 @@ fn carries_denied(
 
 /// The applied state in C (none when never applied).
 fn applied_in(c: &urdr::Connection) -> Result<Applied, urdr::SqliteError> {
-    let text: Option<String> =
-        match c.query_row("select value from kv where key = ?1", [APPLIED_KEY], |r| {
-            r.get(0)
-        }) {
-            Ok(v) => v,
-            Err(urdr::SqliteError::QueryReturnedNoRows) => None,
-            Err(e) => return Err(e),
-        };
+    let text: Option<String> = match c.query_row(
+        "select value from meta where key = ?1",
+        [APPLIED_KEY],
+        |r| r.get(0),
+    ) {
+        Ok(v) => v,
+        Err(urdr::SqliteError::QueryReturnedNoRows) => None,
+        Err(e) => return Err(e),
+    };
     Ok(text
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default())
@@ -289,7 +290,7 @@ pub fn forget_held_copy(tx: &urdr::graph::Tx<'_>, path: &str) -> Result<(), urdr
 }
 
 /// Apply DENY, the list just loaded (and already in force, so no door lets back in what goes here), against the
-/// applied state in `kv`: what it now denies is retired and excised, then the applied state and the notice are
+/// applied state in `meta`: what it now denies is retired and excised, then the applied state and the notice are
 /// written in one tx, then the store is scrubbed. Nothing is written when nothing changed. The caller loads DENY;
 /// this reads no file but the store.
 pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<PrivacyReport> {

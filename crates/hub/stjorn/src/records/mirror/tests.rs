@@ -515,7 +515,7 @@ fn a_restart_reads_only_the_view_row() {
         let p = adopted(&f, REL, SMALL).await;
         let keys = one(
             &f,
-            "select cast(count(*) as text) from kv where key like ?1",
+            "select cast(count(*) as text) from meta where key like ?1",
             vec!["records-%".into()],
         )
         .await;

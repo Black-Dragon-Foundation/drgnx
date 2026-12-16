@@ -1752,7 +1752,7 @@ fn an_imported_file_is_never_written_and_its_text_wins() {
 }
 
 fn rusqlite_open(p: &Path) -> i64 {
-    let c = urdr::Connection::open(p).unwrap();
+    let c = urdr::open_readonly(p).unwrap();
     c.query_row(
         "select count(*) from sqlite_master where type = 'table'",
         [],

@@ -440,7 +440,7 @@ mod tests {
                 .unwrap()
             };
             // a merge in flight: its `building` segment is in the file
-            let c = rusqlite::Connection::open(&path).unwrap();
+            let c = urdr::open_fixture(&path).unwrap();
             c.execute("insert into ngram_seg(state) values ('building')", [])
                 .unwrap();
             assert_eq!(building(&c), 1);

@@ -2,19 +2,17 @@
 //! in-memory database. An `ALTER TABLE` changes a table's stored SQL text, so tables are compared by their columns and
 //! keys, and the other objects by their SQL with the white space folded.
 
-use super::{NumberIn, Schema};
+use super::Schema;
 use crate::{Connection, Result};
 
-/// The `meta` table the manager makes in a file whose number is kept there.
+/// The `meta` table the manager makes in every store file: the number and the keys of the file are rows of it.
 pub(super) const META_TABLE: &str =
     "create table if not exists meta(key text primary key, value text not null)";
 
 /// An in-memory database with the schema that `create` makes (and `meta`).
 pub(super) fn fresh(s: &Schema) -> Result<Connection> {
     let conn = Connection::open_in_memory()?;
-    if s.number == NumberIn::Meta {
-        conn.execute_batch(META_TABLE)?;
-    }
+    conn.execute_batch(META_TABLE)?;
     conn.execute_batch(&(s.create)())?;
     Ok(conn)
 }
@@ -115,9 +113,7 @@ pub fn dump_of(s: &Schema) -> Result<String> {
         s.target()
     );
     for (name, sql) in rows {
-        if (s.number == NumberIn::Meta && name == "meta")
-            || virtuals.iter().any(|v| name.starts_with(v.as_str()))
-        {
+        if name == "meta" || virtuals.iter().any(|v| name.starts_with(v.as_str())) {
             continue;
         }
         out.push_str(&sql);

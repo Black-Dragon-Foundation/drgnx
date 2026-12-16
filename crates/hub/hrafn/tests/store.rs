@@ -269,7 +269,7 @@ fn vacuum_keeps_chunk_ids() {
             .unwrap();
         let first = ids[0];
         // a row gone from outside the hub, to leave a hole for the vacuum
-        rusqlite::Connection::open(s.path())
+        urdr::open_fixture(s.path())
             .unwrap()
             .execute("delete from chunk where id = ?1", [first])
             .unwrap();

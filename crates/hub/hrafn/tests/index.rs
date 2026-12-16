@@ -307,7 +307,7 @@ fn a_store_of_another_schema_is_rebuilt() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("old.db");
         {
-            let c = rusqlite::Connection::open(&file).unwrap();
+            let c = urdr::open_fixture(&file).unwrap();
             c.execute_batch(
                 "create table meta(key text primary key, value text not null);
                  insert into meta(key, value) values ('schema', '7');
@@ -777,7 +777,7 @@ fn an_index_of_the_old_chunker_is_chunked_again() {
         assert!(!right.is_empty());
         // the old chunker's rows: the same chunks, each first line one too early, under its version number
         // an old store's rows, written from outside the hub (the store's own writer never writes these)
-        rusqlite::Connection::open(s.path())
+        urdr::open_fixture(s.path())
             .unwrap()
             .execute_batch("update chunk set line_start = line_start - 1")
             .unwrap();

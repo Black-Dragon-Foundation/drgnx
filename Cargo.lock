@@ -4493,6 +4493,7 @@ dependencies = [
  "hlaup",
  "http",
  "http-body-util",
+ "inventory",
  "kall",
  "kanna",
  "las",

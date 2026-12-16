@@ -37,7 +37,7 @@ pub fn events_cap(tx: &mut WTx<'_>) -> Result<Option<usize>, CoordError> {
     events_cap_to(tx, MAX_ROWS)
 }
 
-/// Prune unless it ran in the last 24 hours (then record the time in `kv.event-pruned`), and always hold the log
+/// Prune unless it ran in the last 24 hours (then record the time in `meta.event-pruned`), and always hold the log
 /// to the cap: whether it pruned (`drgnx-coord-events-prune-daily`, inside the caller's transaction).
 pub fn prune_daily_tx(tx: &mut WTx<'_>, now: f64) -> Result<bool, CoordError> {
     let last = super::meta::get_text(tx.sql(), "event-pruned")?;

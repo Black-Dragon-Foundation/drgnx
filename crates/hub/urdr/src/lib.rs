@@ -24,8 +24,8 @@ use std::fmt;
 
 pub use migrate::new_instance;
 pub use open::{
-    Mode, StoreSpec, open_fixture, open_readonly, open_scratch, open_store, open_store_within,
-    query_json, run_script, set_meta,
+    Mode, StoreSpec, open_fixture, open_memory, open_readonly, open_scratch, open_store,
+    open_store_within, query_json, run_script, set_meta,
 };
 pub use rusqlite::types::Value;
 pub use rusqlite::{Connection, Transaction, params_from_iter};
@@ -51,9 +51,9 @@ pub enum Error {
     Closed,
     /// The closure panicked on the store thread.
     Panicked,
-    /// `Mode::ReadWriteExisting`: the file does not exist.
+    /// `Mode::Offline`: the file does not exist.
     Missing,
-    /// `Mode::ReadWriteExisting`: `meta.schema` is not the expected one; nothing was written.
+    /// `Mode::Offline`: `meta.schema` is no number, or one above the schema's target; nothing was written.
     Schema {
         found: u32,
     },

@@ -104,7 +104,7 @@ pub(super) fn open_with(
 ) -> Result<Done> {
     // a second pass when another opener made the file between the probe and the make
     for attempt in 0..2 {
-        let probe = policy::probe(b, s, path)?;
+        let probe = policy::probe(b, path)?;
         let from = match &probe {
             Probe::Found { number, .. } => Some(*number),
             _ => None,
@@ -168,7 +168,7 @@ pub(super) fn reset(
     install: &Install,
     cfg: Cfg,
 ) -> Result<(Connection, Opened)> {
-    let probe = policy::probe(b, s, path)?;
+    let probe = policy::probe(b, path)?;
     let (from, aside) = match &probe {
         Probe::Missing | Probe::Empty => {
             let conn = make_file(b, s, path, cfg)?;
@@ -254,9 +254,9 @@ fn refused(found: u32, e: &Error) -> Opened {
 }
 
 /// A snapshot of the file at PATH through a read-only connection (the file is not opened for writing before it exists).
-fn snapshot(b: &saman::Blocking, s: &Schema, path: &Path, install: &Install) -> Result<Backup> {
+fn snapshot(b: &saman::Blocking, path: &Path, install: &Install) -> Result<Backup> {
     let conn = open_readonly(path)?;
-    backup::backup(b, &conn, s, path, install)
+    backup::backup(b, &conn, path, install)
 }
 
 /// Why a migration did not commit.
@@ -275,7 +275,7 @@ fn migrate(b: &saman::Blocking, c: &Ctx, from: u32) -> Result<Done> {
     let made = if s.class == Class::Derived {
         None
     } else {
-        match snapshot(b, s, path, install) {
+        match snapshot(b, path, install) {
             Ok(b) => Some(b),
             Err(e) => return Ok((None, refused(from, &e))),
         }
@@ -352,13 +352,10 @@ fn run_steps(
                 }));
             }
         }
-        let table = s.number.table();
         let applied: String = tx
-            .query_row(
-                &format!("select value from {table} where key = 'applied'"),
-                [],
-                |r| r.get(0),
-            )
+            .query_row("select value from meta where key = 'applied'", [], |r| {
+                r.get(0)
+            })
             .unwrap_or_else(|_| "[]".into());
         let mut applied: Vec<serde_json::Value> =
             serde_json::from_str(&applied).unwrap_or_default();
@@ -367,7 +364,7 @@ fn run_steps(
         }
         let put = |key: &str, value: &str| {
             tx.execute(
-                &format!("insert or replace into {table}(key, value) values (?1, ?2)"),
+                "insert or replace into meta(key, value) values (?1, ?2)",
                 (key, value),
             )
         };
@@ -439,7 +436,7 @@ fn rebuild(b: &saman::Blocking, c: &Ctx, again: Again) -> Result<Done> {
         let made = if aside {
             backup::move_aside(b, path, install, from)
         } else {
-            snapshot(b, s, path, install)
+            snapshot(b, path, install)
         };
         match made {
             Ok(b) => kept = Some(b),
@@ -461,10 +458,7 @@ fn rebuild(b: &saman::Blocking, c: &Ctx, again: Again) -> Result<Done> {
         "backup": kept.as_ref().map(|b| b.path.display().to_string()),
     });
     conn.execute(
-        &format!(
-            "insert or replace into {}(key, value) values ('rebuilt', ?1)",
-            s.number.table()
-        ),
+        "insert or replace into meta(key, value) values ('rebuilt', ?1)",
         [note.to_string()],
     )?;
     Ok((
