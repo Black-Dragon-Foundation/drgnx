@@ -96,6 +96,8 @@ pub(crate) struct Core {
     /// The jobs here whose slice couldn't be read, said once each; and how many times that was said.
     pub(super) unread: BTreeSet<String>,
     pub(super) unread_said: u32,
+    /// The sizing warnings said already, each once ([`Core::settings_of`]).
+    sizing_said: std::sync::Mutex<BTreeSet<String>>,
     pub(super) drr: Drr,
     pub(super) attempts: attempts::Core,
     pub(super) runners: BTreeMap<String, Remote>,
@@ -251,6 +253,7 @@ impl Core {
             local_wait: false,
             unread: Default::default(),
             unread_said: 0,
+            sizing_said: Default::default(),
             drr: Default::default(),
             attempts: Default::default(),
             runners: Default::default(),
@@ -436,7 +439,9 @@ impl Core {
     }
 
     /// The store's rule's context at NOW: `jobs.wait-limit` as the settings say now.
-    pub(super) fn ctx(&self, now: u64) -> jb::Ctx {
+    /// The store's rules' context at NOW with the retry counts of S: the one constructor, so no context holds a count
+    /// that no setting gave.
+    fn ctx_of(&self, now: u64, s: &forseti::SizingSettings) -> jb::Ctx {
         jb::Ctx {
             now,
             wait_limit_s: self
@@ -444,22 +449,26 @@ impl Core {
                 .as_ref()
                 .map_or(jb::WAIT_LIMIT_S, |read| read()),
             stop_wait_s: jb::STOP_WAIT_S,
-            infra_setup_max: forseti::SizingSettings::default().infra_setup_max,
-            stall_max: forseti::SizingSettings::default().stall_max,
+            infra_setup_max: s.infra_setup_max,
+            stall_max: s.stall_max,
         }
     }
 
-    /// The context of an event of job ID at NOW: [`Core::ctx`] with the job's retry counts as the settings say now (the
-    /// user's table, its runner's own keys, then its project's table for a count that is lower). The one place that reads
-    /// the retry counts of the job rules: [`Core::apply`] and [`Core::apply_ended`] build their context here.
+    /// The context of an event of job ID at NOW: the job's retry counts as the settings say now (the user's table, its
+    /// runner's own keys, then its project's table for a count that is lower). A job the store does not hold yet takes
+    /// this machine's. [`Core::apply`] and [`Core::apply_ended`] build their context here.
     pub(super) fn ctx_for(&self, now: u64, id: &str) -> jb::Ctx {
-        let mut ctx = self.ctx(now);
-        if let Some(j) = self.job(id) {
-            let s = self.settings_of(j.phase.runner().unwrap_or(LOCAL), j.place.sizing.as_ref());
-            ctx.infra_setup_max = s.infra_setup_max;
-            ctx.stall_max = s.stall_max;
-        }
-        ctx
+        let s = match self.job(id) {
+            Some(j) => self.settings_of(j.phase.runner().unwrap_or(LOCAL), j.place.sizing.as_ref()),
+            None => self.settings_of(LOCAL, None),
+        };
+        self.ctx_of(now, &s)
+    }
+
+    /// The context of a store operation that is no one job's event (a new job, the clock, a restart, a check's opening)
+    /// at NOW: this machine's retry counts as the settings say now.
+    pub(super) fn ctx_local(&self, now: u64) -> jb::Ctx {
+        self.ctx_of(now, &self.settings_of(LOCAL, None))
     }
 
     /// EV happens to job ID at NOW (the store's one writer): what it causes. An event the job's phase can't take (a
@@ -624,28 +633,50 @@ impl Core {
     }
 
     /// The sizing settings of MACHINE as the settings say now: the user's table, then the machine's own keys over it,
-    /// then PROJECT's table (the job's project, when it sets one) for what makes the rules safer. A table that does not
-    /// decode is said in the log and the defaults hold: sizing never stops for a typo.
+    /// then PROJECT's table (the job's project, when it sets one) for what makes the rules safer. A user table that does
+    /// not decode is said in the log and the defaults hold: sizing never stops for a typo. A project table that does not
+    /// decode is ignored alone (said once): the user's and the machine's values hold, so a project's typo never raises a
+    /// count the user lowered.
     pub(super) fn settings_of(
         &self,
         machine: &str,
         project: Option<&Value>,
     ) -> forseti::SizingSettings {
+        use crate::runners::sizing_table as table;
         let user = self.sizing.as_ref().map_or(Value::Null, |read| read());
-        match crate::runners::sizing_table::resolve(&user, project, machine) {
+        let base = match table::for_machine(&user, machine) {
+            Ok(s) => s,
+            Err(e) => {
+                self.say_once(format!("runners: {e}; the sizing defaults hold"));
+                return forseti::SizingSettings::default();
+            }
+        };
+        let Some(project) = project.filter(|p| !p.is_null()) else {
+            return base;
+        };
+        match table::with_project(&base, project) {
             Ok((s, refused)) => {
                 if !refused.is_empty() {
-                    tracing::warn!(
+                    self.say_once(format!(
                         "runners: a project's jobs.sizing may only make the rules safer; ignored: {}",
                         refused.join(", ")
-                    );
+                    ));
                 }
                 s
             }
             Err(e) => {
-                tracing::warn!("runners: {e}; the sizing defaults hold");
-                forseti::SizingSettings::default()
+                self.say_once(format!(
+                    "runners: a project's jobs.sizing is ignored ({e}); the user's and the machine's values hold"
+                ));
+                base
             }
+        }
+    }
+
+    /// WHAT in the log as a warning, once for each distinct text (the settings are read at every transition).
+    fn say_once(&self, what: String) {
+        if saman::lock(&self.sizing_said).insert(what.clone()) {
+            tracing::warn!("{what}");
         }
     }
 

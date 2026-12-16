@@ -43,6 +43,11 @@ fn whole(v: &Value) -> Result<u64, String> {
     v.as_u64().ok_or_else(|| "a whole number".to_string())
 }
 
+/// A whole number that fits 32 bits (a count of tries or threads): a larger one is refused, never wrapped.
+fn count(v: &Value) -> Result<u32, String> {
+    u32::try_from(whole(v)?).map_err(|_| format!("a whole number of at most {}", u32::MAX))
+}
+
 fn number(v: &Value) -> Result<f64, String> {
     v.as_f64().ok_or_else(|| "a number".to_string())
 }
@@ -114,13 +119,13 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
                     _ => return Err(at("\"off\", \"once\" or \"smart\"".into())),
                 }
             }
-            "oom-rerun-max" => s.oom_rerun_max = whole(v).map_err(at)? as u32,
+            "oom-rerun-max" => s.oom_rerun_max = count(v).map_err(at)?,
             "oom-bump" => s.oom_bump = number(v).map_err(at)?,
             "cold-runs" => s.cold_runs = whole(v).map_err(at)?.max(1) as usize,
             "heavy-units" => s.heavy_units = whole(v).map_err(at)? as usize,
             "keep-warm" => s.keep_warm = whole(v).map_err(at)? as usize,
             "keep-for" => s.keep_for_s = span_s(v).map_err(at)?,
-            "probes" => s.probes = whole(v).map_err(at)? as u32,
+            "probes" => s.probes = count(v).map_err(at)?,
             "probe-margin" => s.probe_margin = number(v).map_err(at)?,
             "probe-floor" => s.probe_floor_mib = whole(v).map_err(at)?,
             "heavy-share" => s.heavy_share_pct = percent(v).map_err(at)? as u64,
@@ -129,14 +134,14 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "settle" => s.settle_s = span_s(v).map_err(at)?,
             "danger-settle" => s.danger_settle_s = span_s(v).map_err(at)?,
             "free-share" => s.free_share_pct = percent(v).map_err(at)? as u64,
-            "evict-max" => s.evict_max = whole(v).map_err(at)? as u32,
-            "infra-setup-max" => s.infra_setup_max = whole(v).map_err(at)? as u32,
-            "stall-max" => s.stall_max = whole(v).map_err(at)? as u32,
-            "strikes-to-bench" => s.strikes_to_bench = whole(v).map_err(at)?.max(1) as u32,
-            "unknown-checks" => s.unknown_checks = whole(v).map_err(at)?.max(1) as u32,
-            "bundle-tries" => s.bundle_tries = whole(v).map_err(at)?.max(1) as u32,
+            "evict-max" => s.evict_max = count(v).map_err(at)?,
+            "infra-setup-max" => s.infra_setup_max = count(v).map_err(at)?,
+            "stall-max" => s.stall_max = count(v).map_err(at)?,
+            "strikes-to-bench" => s.strikes_to_bench = count(v).map_err(at)?.max(1),
+            "unknown-checks" => s.unknown_checks = count(v).map_err(at)?.max(1),
+            "bundle-tries" => s.bundle_tries = count(v).map_err(at)?.max(1),
             "reserve-mib" => s.reserve_mib = Some(whole(v).map_err(at)?),
-            "reserve-threads" => s.reserve_threads = Some(whole(v).map_err(at)? as u32),
+            "reserve-threads" => s.reserve_threads = Some(count(v).map_err(at)?),
             "triggers" => {
                 let table = v.as_object().ok_or_else(|| at("a table".into()))?;
                 for (name, t) in table {
@@ -161,6 +166,14 @@ pub fn for_machine(v: &Value, machine: &str) -> villa::Result<SizingSettings> {
     if v.is_null() {
         return Ok(SizingSettings::default());
     }
+    // the reserve for the user is a machine's own: the whole table never sets it
+    for key in ["reserve-mib", "reserve-threads"] {
+        if v.get(key).is_some() {
+            return Err(villa::Error::invalid(format!(
+                "jobs.sizing.{key}: a machine's own key (jobs.sizing.machine.NAME.{key})"
+            )));
+        }
+    }
     let base = from_value(&SizingSettings::default(), v).map_err(villa::Error::invalid)?;
     match v.get("machine").and_then(|m| m.get(machine)) {
         Some(own) => from_value(&base, own).map_err(villa::Error::invalid),
@@ -180,7 +193,17 @@ pub fn resolve(
     let Some(project) = project.filter(|p| !p.is_null()) else {
         return Ok((base, vec![]));
     };
-    let asked = from_value(&base, project).map_err(villa::Error::invalid)?;
+    with_project(&base, project)
+}
+
+/// BASE (a machine's settings) with a project's table PROJECT put over it for what makes the rules safer only. A project
+/// table that does not decode is an error here, and BASE is the caller's to keep: a project's typo never loosens the
+/// user's or the machine's own values.
+pub fn with_project(
+    base: &SizingSettings,
+    project: &Value,
+) -> villa::Result<(SizingSettings, Vec<&'static str>)> {
+    let asked = from_value(base, project).map_err(villa::Error::invalid)?;
     Ok(base.only_safer(&asked))
 }
 
@@ -267,6 +290,38 @@ mod tests {
         assert_eq!(refused, ["stall-max", "unknown-checks", "reserve-mib"]);
         let e = for_machine(&json!({"stall-max": -1}), "x").unwrap_err();
         assert!(e.to_string().contains("stall-max"), "{e}");
+    }
+
+    // [D] pure: the reserve is a machine's own key: the whole table refuses it; a count past 32 bits is refused, never
+    // wrapped to a small one
+    #[test]
+    fn the_reserve_is_machine_only_and_a_count_never_wraps() {
+        for key in ["reserve-mib", "reserve-threads"] {
+            let e = for_machine(&json!({ key: 2048 }), "desktop").unwrap_err();
+            assert!(e.to_string().contains(key), "{e}");
+        }
+        let own = json!({"machine": {"desktop": {"reserve-mib": 2048}}});
+        assert_eq!(
+            for_machine(&own, "desktop").unwrap().reserve_mib,
+            Some(2048)
+        );
+        let wrap = 1u64 << 32;
+        for key in ["stall-max", "bundle-tries", "oom-rerun-max", "probes"] {
+            let e = for_machine(&json!({ key: wrap }), "x").unwrap_err();
+            assert!(e.to_string().contains(key), "{e}");
+        }
+        let e = for_machine(
+            &json!({"machine": {"x": {"reserve-threads": wrap + 2}}}),
+            "x",
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("reserve-threads"), "{e}");
+        assert_eq!(
+            for_machine(&json!({"stall-max": u32::MAX}), "x")
+                .unwrap()
+                .stall_max,
+            u32::MAX
+        );
     }
 
     // [D] pure: a project's table may make the rules safer and never looser than the user's or the machine's own

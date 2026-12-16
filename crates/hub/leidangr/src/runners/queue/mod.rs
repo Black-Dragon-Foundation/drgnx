@@ -2754,8 +2754,7 @@ impl Queue {
         self.setup_tell(move |_, _, st| st.wait_limit = Some(read));
     }
 
-    /// `jobs.quiet-minutes` from now on, as READ says at each read of a quiet mark (never kept: a change applies at
-    /// once).
+    /// `jobs.quiet-minutes` from now on, as READ says at each read of a quiet mark (never kept).
     pub fn read_quiet_minutes(&self, read: QuietRead) {
         self.setup_tell(move |_, _, st| st.quiet_minutes = Some(read));
     }
@@ -2768,6 +2767,7 @@ impl Queue {
 
     /// `jobs.sizing` from now on, as READ says at each sizing (never kept: a change applies at once).
     pub fn read_sizing(&self, read: SizingRead) {
+        self.local.read_sizing(read.clone());
         self.setup_tell(move |_, _, st| st.sizing = Some(read));
     }
 
@@ -2890,7 +2890,7 @@ impl Queue {
         // placement spec §5.3), so nothing is built at entry
         let j = new_job(b, &s, now);
         Self::ensure_rows(st, &j, now);
-        let ctx = st.ctx(now);
+        let ctx = st.ctx_local(now);
         let fx = st.store.enter(j, s.inputs.as_ref(), &ctx);
         let mut out = vec![];
         let entered = match fx {

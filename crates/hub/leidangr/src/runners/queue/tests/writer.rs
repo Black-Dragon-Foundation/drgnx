@@ -770,7 +770,7 @@ fn a_duplicate_answers_only_after_the_originals_ack() {
                 let q = q.clone();
                 Box::pin(async move {
                     q.ask_owner(|_, _, st| {
-                        let ctx = st.ctx(T0);
+                        let ctx = st.ctx_local(T0);
                         let stop = jb::Stop {
                             by: "you".into(),
                             at: T0,

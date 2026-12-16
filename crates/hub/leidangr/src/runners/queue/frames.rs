@@ -74,7 +74,7 @@ impl Queue {
                 },
                 now,
             );
-            let ctx = st.ctx(now);
+            let ctx = st.ctx_for(now, &id);
             match st.store.canary(canary, name, &ctx) {
                 Ok(fx) => self.carry(b, st, fx, Some(&id), now, &mut vec![]),
                 Err(e) => tracing::warn!("runners: {name}: its canary {id}: {}", e.message()),

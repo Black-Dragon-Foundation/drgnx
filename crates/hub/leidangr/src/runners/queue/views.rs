@@ -187,7 +187,7 @@ impl Queue {
         rec: super::checks::CheckRec,
         reused: BTreeMap<String, super::checks::JobEnd>,
     ) {
-        let ctx = st.ctx(crate::clock::wall_secs() as u64);
+        let ctx = st.ctx_local(crate::clock::wall_secs() as u64);
         if let Err(e) = st.store.open_check(&rec, &reused, &ctx) {
             tracing::warn!("runners: check {}: {}", rec.check, e.message());
         }

@@ -220,7 +220,7 @@ pub fn start(
 }
 
 /// The reserve for the user (MiB, threads) of the machine [`LOCAL`] in the `jobs.sizing` table SIZING reads now.
-fn reserve_of(sizing: Option<&SizingRead>) -> (Option<u64>, Option<u32>) {
+pub(super) fn reserve_of(sizing: Option<&SizingRead>) -> (Option<u64>, Option<u32>) {
     let user = sizing.map_or(serde_json::Value::Null, |read| read());
     match super::sizing_table::resolve(&user, None, LOCAL) {
         Ok((s, _)) => (s.reserve_mib, s.reserve_threads),
