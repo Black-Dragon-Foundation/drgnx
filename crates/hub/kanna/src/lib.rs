@@ -317,8 +317,7 @@ pub fn run(
             }
         }
         Sub::List => {
-            drop(hub());
-            let asked = resolve::Hub::None;
+            let asked = hub();
             let found = match &asked {
                 resolve::Hub::Answered(found) => found.clone(),
                 resolve::Hub::Silent(why) => Err(resolve::NotFound {

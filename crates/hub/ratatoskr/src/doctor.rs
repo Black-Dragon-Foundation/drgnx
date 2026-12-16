@@ -257,9 +257,7 @@ pub fn report(
     });
     let hub_browser = running
         .as_ref()
-        .map_or(crate::browser::resolve::Hub::None, |_| {
-            crate::browser::resolve::Hub::None
-        });
+        .map_or(crate::browser::resolve::Hub::None, |r| r.browser.clone());
     if let Some(r) = running {
         v["running"] = json!({"pid": r.pid, "commit": r.commit});
         if let Some(g) = r.gateway {
