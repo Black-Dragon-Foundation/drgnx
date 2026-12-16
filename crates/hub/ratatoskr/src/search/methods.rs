@@ -312,10 +312,10 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
         notices: a
             .notices
             .iter()
-            .filter(|n| n.kind != hrafn::NoticeKind::NotAsked)
+            .filter(|n| **n != hrafn::VectorsWhy::NotAsked)
             .map(|n| w::QueryNotice {
-                kind: n.kind.as_str().to_owned(),
-                detail: n.detail.clone(),
+                kind: n.kind().as_str().to_owned(),
+                detail: n.detail(),
             })
             .collect(),
         lag_line: a.lag_line(),
@@ -1191,10 +1191,7 @@ impl Hub {
                 lag,
                 model: None,
                 // a text, regex or pattern question never asks for vectors: nothing is missing, and no vectors line
-                notices: vec![hrafn::Notice::new(
-                    hrafn::NoticeKind::NotAsked,
-                    "this mode asks for no vectors",
-                )],
+                notices: vec![hrafn::VectorsWhy::NotAsked],
             };
             let mut out = wire_answer(&a, wire_view(&of, &a));
             put_exact(&mut out, ex, &of);
@@ -1354,7 +1351,7 @@ impl Hub {
         let mut labels: HashMap<Fingerprint, String> = HashMap::new();
         let mut ids: HashMap<Fingerprint, Identity> = HashMap::new();
         // each part asked that did not answer, with its reason: they reach the answer whether another part answered or not
-        let mut notices: Vec<hrafn::Notice> = Vec::new();
+        let mut notices: Vec<hrafn::VectorsWhy> = Vec::new();
         // the local engine is asked as a server is: first, when it covers enough or is the only way to vectors
         // this query's own access: its reason and its pool (the reranker's too) come from the one snapshot it was made from
         let engine_access = self.engine_access(front, Purpose::Question).await;
@@ -1376,10 +1373,10 @@ impl Hub {
                             "search: the local engine did not answer the question: {}",
                             why.0
                         );
-                        notices.push(hrafn::Notice::new(
-                            hrafn::NoticeKind::EmbedDown,
-                            format!("{}: {}", id.label, why.0),
-                        ));
+                        notices.push(hrafn::VectorsWhy::EmbedDown {
+                            part: hrafn::Part::Named(id.label.clone()),
+                            error: why.0.to_string(),
+                        });
                         false
                     }
                 }
@@ -1391,10 +1388,10 @@ impl Hub {
         }
         let (servers, gate_down) = self.servers_why(front);
         if let Some(why) = gate_down {
-            notices.push(hrafn::Notice::new(
-                hrafn::NoticeKind::EmbedDown,
-                format!("the gateway's embedders: {why}"),
-            ));
+            notices.push(hrafn::VectorsWhy::EmbedDown {
+                part: hrafn::Part::Gateway,
+                error: why.to_string(),
+            });
         }
         for s in servers {
             // a server states its model now (a probe of the last few seconds counts): another model under the same
@@ -1402,10 +1399,10 @@ impl Hub {
             let id = match self.probed_why(&s).await {
                 Ok(id) => id,
                 Err(why) => {
-                    notices.push(hrafn::Notice::new(
-                        hrafn::NoticeKind::EmbedDown,
-                        format!("{}: {why}", s.provider()),
-                    ));
+                    notices.push(hrafn::VectorsWhy::EmbedDown {
+                        part: hrafn::Part::Named(s.provider().to_string()),
+                        error: why.to_string(),
+                    });
                     continue;
                 }
             };
@@ -1424,10 +1421,10 @@ impl Hub {
                             id.label,
                             e.0
                         );
-                        notices.push(hrafn::Notice::new(
-                            hrafn::NoticeKind::EmbedDown,
-                            format!("{}: {}", id.label, e.0),
-                        ));
+                        notices.push(hrafn::VectorsWhy::EmbedDown {
+                            part: hrafn::Part::Named(id.label.clone()),
+                            error: e.0.to_string(),
+                        });
                         false
                     }
                 }
@@ -1459,10 +1456,10 @@ impl Hub {
                         Some((m, v))
                     }
                     Err(e) => {
-                        notices.push(hrafn::Notice::new(
-                            hrafn::NoticeKind::EmbedDown,
-                            format!("the built-in model did not answer: {}", e.0),
-                        ));
+                        notices.push(hrafn::VectorsWhy::EmbedDown {
+                            part: hrafn::Part::Builtin,
+                            error: e.0.to_string(),
+                        });
                         None
                     }
                 },
@@ -1505,10 +1502,10 @@ impl Hub {
                 newer = fresh.left;
                 // a time limit is the budget, and the lag line counts what it left; a source that is down is a notice
                 if let Some(super::project::FreshWhy::SourceDown(why)) = fresh.why {
-                    notices.push(hrafn::Notice::new(
-                        hrafn::NoticeKind::EmbedDown,
-                        format!("newer chunks have no vectors: {why}"),
-                    ));
+                    notices.push(hrafn::VectorsWhy::EmbedDown {
+                        part: hrafn::Part::NewerChunks,
+                        error: why.to_string(),
+                    });
                 }
             }
         }
@@ -1518,10 +1515,7 @@ impl Hub {
             match engine_pool.as_ref().and_then(|pool| pool.reranker()) {
                 Some(r) => Some(r),
                 None => {
-                    notices.push(hrafn::Notice::new(
-                        hrafn::NoticeKind::Rerank,
-                        "search.rerank is on, but the reranker is not installed or has no GPU engine (ratatoskr search download)",
-                    ));
+                    notices.push(hrafn::VectorsWhy::Rerank(hrafn::RerankWhy::NotInstalled));
                     None
                 }
             }
@@ -1546,18 +1540,19 @@ impl Hub {
         if a.model.is_none() {
             let explained = a.notices.iter().chain(&notices).any(|n| {
                 matches!(
-                    n.kind,
+                    n.kind(),
                     hrafn::NoticeKind::NoModel | hrafn::NoticeKind::EmbedDown
                 )
             });
             let why = match no_model {
                 Some(why) => Some(why),
-                None if !explained => Some(self.builtin_reason(front).await),
+                None if !explained => {
+                    Some(hrafn::NoModelWhy::Builtin(self.builtin_reason(front).await))
+                }
                 None => None,
             };
             if let Some(why) = why {
-                a.notices
-                    .insert(0, hrafn::Notice::new(hrafn::NoticeKind::NoModel, why));
+                a.notices.insert(0, hrafn::VectorsWhy::NoModel(why));
             }
         }
         for n in notices {
@@ -2573,20 +2568,22 @@ impl Hub {
 
 /// The notice of an answer the built-in worker's vectors took part in, when that worker lost its GPU and runs on the CPU
 /// path ([`WorkerFacts::fallback`]): none while it runs on the device it chose.
-pub fn cpu_fallback_notice(facts: &muninn::search::worker::WorkerFacts) -> Option<hrafn::Notice> {
+pub fn cpu_fallback_notice(
+    facts: &muninn::search::worker::WorkerFacts,
+) -> Option<hrafn::VectorsWhy> {
     let reason = facts.fallback_reason()?;
-    Some(hrafn::Notice::new(
-        hrafn::NoticeKind::CpuFallback,
-        format!("the built-in model lost its GPU and runs on the CPU: {reason}"),
-    ))
+    Some(hrafn::VectorsWhy::CpuFallback { reason })
 }
 
 /// What a query's `vectors: not used` notice says: the engine's own wait when the chain names it (it is the source
 /// that would have answered), else the built-in model's state. A server that did not answer is a notice of its own.
-pub fn no_vectors_reason(engine: Option<&Reason>, builtin: impl FnOnce() -> String) -> String {
+pub fn no_vectors_reason(
+    engine: Option<&Reason>,
+    builtin: impl FnOnce() -> String,
+) -> hrafn::NoModelWhy {
     match engine {
-        Some(why) => format!("the engine waits: {}", why.text()),
-        None => builtin(),
+        Some(why) => hrafn::NoModelWhy::EngineWaits(why.text().to_string()),
+        None => hrafn::NoModelWhy::Builtin(builtin()),
     }
 }
 
