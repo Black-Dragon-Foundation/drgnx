@@ -208,6 +208,7 @@ mod disk_pass;
 mod idle;
 mod net_watch;
 mod psi;
+mod ready;
 mod record;
 mod wire;
 

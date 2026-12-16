@@ -1739,4 +1739,36 @@ mod tests {
         })
         .unwrap();
     }
+
+    /// [D] (the install proof ipf10) A stage in the machine's jobserver runs its command without the `-j {jobs}` the pack
+    /// names (cargo would make its own jobserver and ignore the machine's); a stage outside it gets the grant's number.
+    #[test]
+    fn a_jobserver_stage_runs_without_its_jobs_flag() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, dir) = (d.path().join("r"), d.path().join("r/jobs/j.1"));
+            let src = d.path().join("src");
+            let at = Attempt {
+                id: "j.1",
+                pooled: &[],
+                jobs: 3,
+            };
+            let mut spec = crate::serve::tests_spec();
+            spec.derived.host = true;
+            spec.derived.expand = true;
+            spec.command = ["cargo", "build", "-j", "{jobs}"]
+                .map(String::from)
+                .to_vec();
+            let argv = |spec: &forseti::JobSpec| match host_stage(b, &root, &dir, &src, spec, &at)
+                .unwrap()
+            {
+                Plan::Host { argv, .. } => argv,
+                _ => panic!("not a host plan"),
+            };
+            assert_eq!(argv(&spec), ["cargo", "build", "-j", "3"]);
+            spec.derived.jobserver = true;
+            assert_eq!(argv(&spec), ["cargo", "build"]);
+        })
+        .unwrap();
+    }
 }

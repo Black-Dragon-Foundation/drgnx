@@ -1196,10 +1196,13 @@ impl<W: Write + 'static> Serve<W> {
     /// `ready`: the machine read on its class ([`work::Ctx::sample`]), then the ladder, the grows, the jobserver, the
     /// weights and the IO steps of that read, and the frame. One read at a time.
     fn ready(&mut self, _b: &saman::Blocking) -> Next {
-        self.last_ready = Instant::now();
         if self.running("ready") {
+            // the read in flight took its lists before the event that asks this one (a job's end), so it can not say what
+            // that event changed: the next read is owed, and the end of the one in flight starts it (an event, no timer)
+            self.ready_due = true;
             return Next::Go;
         }
+        self.last_ready = Instant::now();
         self.ready_due = false;
         let ctx = self.ctx();
         let started = self.started();

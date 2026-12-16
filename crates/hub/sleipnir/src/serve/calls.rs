@@ -231,6 +231,29 @@ impl<W: Write + 'static> Serve<W> {
             .any(|f| f.key.as_ref() == Some(key))
     }
 
+    /// A call LABEL in flight that never ends by itself, for a test that driven by hand needs one running (a call that
+    /// runs on the owner thread has ended before the next line); [`Serve::end_held_calls`] ends them.
+    #[cfg(test)]
+    pub(super) fn hold_call(&mut self, label: &'static str) {
+        let id = self.calls.next;
+        self.calls.next += 1;
+        self.calls.flight.insert(
+            id,
+            Flight {
+                label,
+                key: None,
+                since: stund::Pace::sent_at(Instant::now()),
+                then: Box::new(|_, _, _| Next::Go),
+            },
+        );
+    }
+
+    /// The calls [`Serve::hold_call`] made end, with nothing applied.
+    #[cfg(test)]
+    pub(super) fn end_held_calls(&mut self) {
+        self.calls.flight.clear();
+    }
+
     /// Whether a call LABEL runs now.
     pub(super) fn running(&self, label: &str) -> bool {
         self.calls.flight.values().any(|f| f.label == label)

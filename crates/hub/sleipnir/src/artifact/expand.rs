@@ -162,6 +162,15 @@ fn expand_one(s: &str, ctx: &Ctx) -> Result<String, String> {
     Ok(out)
 }
 
+/// ARGV of a job that takes part in the machine's jobserver, without the flag that gives the tool its own job count
+/// (`-j {jobs}`, `-j{jobs}`, `--jobs {jobs}`, `--jobs={jobs}`, `--build-jobs {jobs}`, `--build-jobs={jobs}`): a cargo
+/// that has a count of its own makes its own jobserver and ignores the machine's. The flags after a lone `--` belong to
+/// another program and stay. The pack's `{jobs}` still sizes the job's memory (the hub reads the spec's command); only the
+/// runner leaves the flag out.
+pub fn without_jobs_flag(argv: &[String]) -> Vec<String> {
+    argv.to_vec()
+}
+
 /// ARGV with its placeholders expanded. A key placeholder is refused: a key reaches a job only through its environment.
 pub fn expand(argv: &[String], ctx: &Ctx) -> villa::Result<Vec<String>> {
     argv.iter()
@@ -247,6 +256,46 @@ mod tests {
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// [D] (the install proof ipf10) A job in the jobserver gets no `-j N` of its own: cargo, which has a count, would
+    /// make its own jobserver and ignore the machine's. Every form of the flag that names `{jobs}` goes, with its value; a
+    /// flag with a number of the pack's own, a flag after `--` and every other word stay.
+    #[test]
+    fn a_jobserver_job_has_no_jobs_flag() {
+        for (given, want) in [
+            (
+                v(&["cargo", "build", "-j", "{jobs}", "--locked"]),
+                v(&["cargo", "build", "--locked"]),
+            ),
+            (
+                v(&["cargo", "build", "-j{jobs}", "--jobs={jobs}"]),
+                v(&["cargo", "build"]),
+            ),
+            (
+                v(&[
+                    "cargo",
+                    "nextest",
+                    "run",
+                    "--build-jobs",
+                    "{jobs}",
+                    "--jobs",
+                    "{jobs}",
+                ]),
+                v(&["cargo", "nextest", "run"]),
+            ),
+            (
+                v(&["cargo", "nextest", "--build-jobs={jobs}"]),
+                v(&["cargo", "nextest"]),
+            ),
+            (
+                v(&["cargo", "test", "-j", "4", "--", "-j", "{jobs}"]),
+                v(&["cargo", "test", "-j", "4", "--", "-j", "{jobs}"]),
+            ),
+            (v(&["make", "-j"]), v(&["make", "-j"])),
+        ] {
+            assert_eq!(without_jobs_flag(&given), want, "{given:?}");
+        }
     }
 
     /// A placeholder the job's spec may not use here is the pack's refusal, never the runner's: the error says so in its
