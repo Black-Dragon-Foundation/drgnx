@@ -1,8 +1,10 @@
 //! The artifact store: `<root>/artifacts/<project>@<role>@<kind>@<key>/`, one folder per committed artifact.
 //!
-//! - **Parts.** A build writes `<name>.part` ([`Store::begin`]) and [`PartDir::commit`] renames it into place, so a
-//!   half-made artifact is never at a name [`Store::path`] answers. A part that is dropped without a commit (a failed
-//!   build) is removed; one left by a crash is replaced by the next `begin` of that key.
+//! - **Parts.** A build writes `<maker>/part` ([`Store::begin_at`]: its maker is an attempt's job folder or an import's
+//!   folder) and [`PartDir::commit`] renames it into place, so a half-made artifact is never at a name [`Store::path`]
+//!   answers. A part belongs to its maker, never to its key: two makers of one key have two parts, and none removes
+//!   another's. A part that is dropped without a commit (a failed build) is removed; one left by a crash goes with its
+//!   maker's folder (the guard's removal of the job folder sweeps its blobs).
 //! - **Presence.** The store is the one owner of whether a key is here: `begin` (and `resume`) of a committed key
 //!   answers [`Begun::Present`], and the build is the same artifact (a key names its content), used as it is and never
 //!   committed again. The hub's view of where an artifact is derives from what its builds answered.
@@ -30,6 +32,9 @@ use crate::sync::register::{Change, Register};
 /// The folder of the store under the runner folder.
 pub const DIR: &str = "artifacts";
 
+/// The name of a part inside its maker's folder (`<maker>/part`).
+pub const PART: &str = "part";
+
 /// The kinds a store keeps.
 pub const KINDS: [&str; 3] = ["image", "command", "fetch"];
 
@@ -52,6 +57,21 @@ pub struct PartDir {
     cost_s: Option<f64>,
     /// The content digest the commit must find (a copy's: the source's), else the commit fails and nothing is kept.
     expect: Option<String>,
+    /// A test's crash: the commit stops there and leaves what it made, as a killed process does.
+    #[cfg(test)]
+    crash: Option<CrashPoint>,
+}
+
+/// Where a test's commit stops ([`PartDir::crash_at`]).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrashPoint {
+    /// After `blobs::share` and the sync, before the commit's intent is recorded.
+    AfterShare,
+    /// After the intent is recorded, before the rename.
+    BeforeRename,
+    /// After the rename, before the item is `Made`.
+    AfterRename,
 }
 
 /// What [`Store::begin`] answers: a part to build into, or the folder of the key's committed artifact. A key names the
@@ -88,6 +108,11 @@ impl Store {
         }
     }
 
+    /// The runner folder this store is under.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// `<root>/artifacts`.
     pub fn dir(&self) -> PathBuf {
         self.root.join(DIR)
@@ -113,11 +138,54 @@ impl Store {
         Ok(())
     }
 
-    /// Starts the artifact KEY of PROJECT in ROLE: an empty `<name>.part` folder (one a crash left is replaced). A key
-    /// that is committed already answers [`Begun::Present`] with its folder.
+    /// [`Store::begin_at`] with the one maker a test with one build has: the folder `<root>/test-makers/<name>`.
+    #[cfg(test)]
     pub fn begin(
         &self,
         b: &saman::Blocking,
+        project: &str,
+        variant: Variant,
+        kind: &str,
+        key: &ArtifactKey,
+    ) -> villa::Result<Begun> {
+        let at = self.test_maker(project, variant, kind, key);
+        self.begin_at(b, &at, project, variant, kind, key)
+    }
+
+    /// [`Store::resume_at`] for the maker of [`Store::begin`].
+    #[cfg(test)]
+    pub fn resume(
+        &self,
+        b: &saman::Blocking,
+        project: &str,
+        variant: Variant,
+        kind: &str,
+        key: &ArtifactKey,
+    ) -> villa::Result<Begun> {
+        let at = self.test_maker(project, variant, kind, key);
+        self.resume_at(b, &at, project, variant, kind, key)
+    }
+
+    #[cfg(test)]
+    fn test_maker(
+        &self,
+        project: &str,
+        variant: Variant,
+        kind: &str,
+        key: &ArtifactKey,
+    ) -> PathBuf {
+        self.root
+            .join("test-makers")
+            .join(Self::name(project, variant, kind, key))
+    }
+
+    /// Starts the artifact KEY of PROJECT in ROLE as the maker whose folder is AT: an empty `<AT>/part` folder. A part
+    /// belongs to its maker (an attempt's job folder, an import's folder), so two makers of one key never share one and no
+    /// maker removes another's. A key that is committed already answers [`Begun::Present`] with its folder.
+    pub fn begin_at(
+        &self,
+        b: &saman::Blocking,
+        at: &Path,
         project: &str,
         variant: Variant,
         kind: &str,
@@ -129,17 +197,14 @@ impl Store {
         if eitri::fs::present(b, &done) {
             return Ok(Begun::Present(done));
         }
-        let part = done.with_file_name(format!(
-            "{}.part",
-            done.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default()
-        ));
+        let part = at.join(PART);
         eitri::fs::create_dir_all(b, &dir).map_err(|e| io_err("making", &dir, e))?;
+        // a part that is there is this maker's own (a second `begin` of one attempt): no part of another maker is ever
+        // named by this path, so none is removed
         if eitri::fs::present(b, &part) {
             eitri::fs::remove_dir_all(b, &part).map_err(|e| io_err("clearing", &part, e))?;
         }
-        eitri::fs::create_dir(b, &part).map_err(|e| io_err("making", &part, e))?;
+        eitri::fs::create_dir_all(b, &part).map_err(|e| io_err("making", &part, e))?;
         Ok(Begun::Part(PartDir {
             part,
             done,
@@ -149,15 +214,18 @@ impl Store {
             committed: false,
             cost_s: None,
             expect: None,
+            #[cfg(test)]
+            crash: None,
         }))
     }
 
     /// The part [`PartDir::release`] left for KEY of PROJECT in ROLE, taken up again to commit or drop: the build ran in
     /// another process, so the part outlives the `begin` that made it. A key with no part that is committed answers
     /// [`Begun::Present`]: its `begin` found it there.
-    pub fn resume(
+    pub fn resume_at(
         &self,
         b: &saman::Blocking,
+        at: &Path,
         project: &str,
         variant: Variant,
         kind: &str,
@@ -165,12 +233,7 @@ impl Store {
     ) -> villa::Result<Begun> {
         Self::check(kind, key)?;
         let done = self.dir().join(Self::name(project, variant, kind, key));
-        let part = done.with_file_name(format!(
-            "{}.part",
-            done.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default()
-        ));
+        let part = at.join(PART);
         if !eitri::fs::is_dir(b, &part) {
             if eitri::fs::present(b, &done) {
                 return Ok(Begun::Present(done));
@@ -189,6 +252,8 @@ impl Store {
             committed: false,
             cost_s: None,
             expect: None,
+            #[cfg(test)]
+            crash: None,
         }))
     }
 
@@ -214,6 +279,25 @@ impl PartDir {
     /// The folder the build writes into.
     pub fn path(&self) -> &Path {
         &self.part
+    }
+
+    /// A test's commit stops at POINT and leaves what it made (the part, the blob links, the entry), as a killed process
+    /// does.
+    #[cfg(test)]
+    pub fn crash_at(&mut self, point: CrashPoint) {
+        self.crash = Some(point);
+    }
+
+    #[cfg(test)]
+    fn crash_if(&mut self, point: CrashPoint) -> villa::Result<()> {
+        if self.crash == Some(point) {
+            // the part (or the folder) stays: no drop of this value removes it
+            self.committed = true;
+            return Err(villa::Error::internal(format!(
+                "a test's crash at {point:?}"
+            )));
+        }
+        Ok(())
     }
 
     /// Leaves the part in place for a build that runs in another process ([`Store::resume`] takes it up again): the
@@ -297,6 +381,48 @@ impl PartDir {
         // the files and the blobs are made durable in this one step, not by two directory syncs a file (a fetch of 40,934
         // files took ten minutes: proof ipf9); the rename of the folder then makes the artifact appear whole
         eitri::sync_fs(b, &self.part).map_err(|e| io_err("syncing", &self.part, e.into()))?;
+        #[cfg(test)]
+        self.crash_if(CrashPoint::AfterShare)?;
+        // R1 and R3: the claim on the part (its inode moves with the rename, so it then holds the committed folder: a
+        // restart of another serve finds a live committer), then the intent in the register, and only then the rename
+        let _claim = eitri::claim::take(b, &self.part)
+            .map_err(|e| villa::Error::unavailable(format!("the part of {}: {e}", self.key.0)))?;
+        let rel = self
+            .done
+            .strip_prefix(reg.root())
+            .map_err(|_| villa::Error::refused("an artifact outside the runner folder"))?
+            .to_path_buf();
+        let id = item_id(self.variant, &self.project, &self.key);
+        // the maker's lock (shared: two commits of one key may meet) is held from before the entry to the end of the
+        // commit, so the entry is never `Making` with no live claim: the part's claim moves with the rename
+        let _lock = crate::sync::guard::take_lock(b, reg.root(), &id, false)?;
+        // an entry that is there already keeps its state: a winner's `Kept` entry is not touched
+        reg.transition(
+            b,
+            &id,
+            Change::Add {
+                item: DiskItem {
+                    id: id.clone(),
+                    kind: ItemKind::Artifact,
+                    owner: self.project.clone(),
+                    machine: String::new(),
+                    bytes: 0,
+                    last_used: now,
+                    created: now,
+                    name: None,
+                    budget_bytes: None,
+                    shared: 0,
+                    family: None,
+                    sizing: Default::default(),
+                    trust: JobTrust::PrivateKeys,
+                },
+                rel,
+                making: true,
+            },
+            now,
+        )?;
+        #[cfg(test)]
+        self.crash_if(CrashPoint::BeforeRename)?;
         let won = match eitri::rename_dir(
             b,
             std::path::Path::new(&self.part),
@@ -310,34 +436,28 @@ impl PartDir {
                     .map_err(|e| io_err("removing", &self.part, e))?;
                 false
             }
-            Err(e) => return Err(io_err("committing", &self.done, e.into())),
+            Err(e) => {
+                // the rename did not happen: the entry that said it would is withdrawn (one a winner made stays)
+                if reg.state(&id) == Some(forseti::disk::state::ItemState::Making)
+                    && let Err(f) = reg.transition(b, &id, Change::Forget, now)
+                {
+                    tracing::warn!(error = %f, "the artifact store: the entry of a failed commit stays");
+                }
+                return Err(io_err("committing", &self.done, e.into()));
+            }
         };
         self.committed = true;
-        let rel = self
-            .done
-            .strip_prefix(reg.root())
-            .map_err(|_| villa::Error::refused("an artifact outside the runner folder"))?
-            .to_path_buf();
-        let id = item_id(self.variant, &self.project, &self.key);
-        reg.add(
-            b,
-            DiskItem {
-                id: id.clone(),
-                kind: ItemKind::Artifact,
-                owner: self.project.clone(),
-                machine: String::new(),
-                bytes: 0,
-                last_used: now,
-                created: now,
-                name: None,
-                budget_bytes: None,
-                shared: 0,
-                family: None,
-                sizing: Default::default(),
-                trust: JobTrust::PrivateKeys,
-            },
-            &rel,
-        )?;
+        #[cfg(test)]
+        self.crash_if(CrashPoint::AfterRename)?;
+        // the commit is made: the item is `Kept` (a winner's entry already is)
+        if reg.state(&id) == Some(forseti::disk::state::ItemState::Making) {
+            reg.transition(
+                b,
+                &id,
+                Change::State(forseti::disk::state::Event::Made),
+                now,
+            )?;
+        }
         // the blob store is one item for all of its files: sized by its walk, never removed by age or budget
         reg.add(
             b,
@@ -685,6 +805,258 @@ mod tests {
                 "one",
                 "the winner's folder stays"
             );
+        })
+        .unwrap();
+    }
+
+    /// The maker folder of build N of a test (an attempt's job folder: `jobs/<job>.<n>`).
+    fn maker(root: &Path, n: u32) -> PathBuf {
+        root.join("jobs").join(format!("x{n}.1"))
+    }
+
+    // [D] tmpfs root (runner disk owners design, test 1; C17a) Two builds of one key each have their own part: the second
+    // `begin` leaves the first one's files whole, both commit, and the folder is the first one's.
+    #[test]
+    fn two_builds_of_one_key_keep_their_own_parts() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = key('1');
+            let a = store
+                .begin_at(b, &maker(t.path(), 1), "p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            eitri::fs::write(b, a.path().join("f"), "from a").unwrap();
+            let c = store
+                .begin_at(b, &maker(t.path(), 2), "p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            assert_ne!(a.path(), c.path(), "one part for two makers");
+            assert_eq!(
+                eitri::fs::read_to_string(b, a.path().join("f")).unwrap(),
+                "from a",
+                "the second begin left the first one's part whole"
+            );
+            eitri::fs::write(b, c.path().join("f"), "from c").unwrap();
+            let done = a.commit(b, &mut reg, 5).unwrap();
+            let again = c.commit(b, &mut reg, 6).unwrap();
+            assert_eq!(done, again, "one folder");
+            assert_eq!(
+                eitri::fs::read_to_string(b, done.join("f")).unwrap(),
+                "from a",
+                "the first commit's files"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (test 2; C17a across release and resume) A build's part is found again by its own maker after another
+    // maker began the same key.
+    #[test]
+    fn a_resume_finds_its_own_part_after_another_begin() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let k = key('2');
+            let a = store
+                .begin_at(b, &maker(t.path(), 1), "p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            eitri::fs::write(b, a.path().join("f"), "from a").unwrap();
+            drop(a.release());
+            let other = store
+                .begin_at(b, &maker(t.path(), 2), "p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            drop(other.release());
+            let back = store
+                .resume_at(b, &maker(t.path(), 1), "p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            assert_eq!(
+                eitri::fs::read_to_string(b, back.path().join("f")).unwrap(),
+                "from a",
+                "the resume found another maker's part"
+            );
+            back.abandon(b);
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (test 3; B3) A build that runs makes no item that nothing owns: the register's pass over the folders
+    // finds nothing under `artifacts/` (the part is a piece of its maker's folder).
+    #[test]
+    fn a_running_build_makes_no_unknown_item() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = key('3');
+            let part = store
+                .begin_at(b, &maker(t.path(), 1), "p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            let unknown = reg.reconcile(b);
+            assert!(
+                unknown.iter().all(|p| !p.starts_with("artifacts")),
+                "an unknown item under artifacts: {unknown:?}"
+            );
+            part.abandon(b);
+        })
+        .unwrap();
+    }
+
+    /// A build of key K in maker 1 whose commit crashed at POINT, leaving its entry and folders as they were.
+    fn crashed(
+        b: &saman::Blocking,
+        root: &Path,
+        reg: &mut Register,
+        k: &ArtifactKey,
+        point: CrashPoint,
+    ) -> String {
+        let store = Store::at(root);
+        let mut part = store
+            .begin_at(b, &maker(root, 1), "p", Variant::Gate, "command", k)
+            .unwrap()
+            .part()
+            .unwrap();
+        eitri::fs::write(b, part.path().join("f"), "x").unwrap();
+        let id = part.item_id();
+        part.crash_at(point);
+        assert!(
+            part.commit(b, reg, 5).is_err(),
+            "the commit stops at {point:?}"
+        );
+        id
+    }
+
+    // [D] tmpfs root (test 4; B3) A build that crashed after `share` leaves its part, linked to blobs, in its job folder.
+    // The guard's removal of that job folder sweeps the blobs: they are not left for a pass that never comes.
+    #[test]
+    fn a_crashed_part_goes_with_its_job_folder_and_its_blobs() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            crashed(b, t.path(), &mut reg, &key('4'), CrashPoint::AfterShare);
+            assert!(
+                blobs::stats(b, t.path()).unwrap().count > 0,
+                "the part's files are linked to blobs"
+            );
+            let jf = "job:x1.1";
+            let item = DiskItem {
+                id: jf.into(),
+                kind: ItemKind::JobFolder,
+                owner: "p".into(),
+                machine: String::new(),
+                bytes: 0,
+                last_used: 1,
+                created: 1,
+                name: None,
+                budget_bytes: None,
+                shared: 0,
+                family: None,
+                sizing: Default::default(),
+                trust: JobTrust::PrivateKeys,
+            };
+            reg.add(b, item, Path::new("jobs/x1.1")).unwrap();
+            let evict = forseti::disk::plan::Evict {
+                id: jf.into(),
+                step: 3,
+                why: forseti::disk::plan::Why::Step(3),
+                score: None,
+                rule: "disk.clean-below".into(),
+            };
+            crate::sync::guard::remove_one(b, &mut reg, jf, &evict, &|_| Ok(())).unwrap();
+            assert_eq!(
+                blobs::stats(b, t.path()).unwrap().count,
+                0,
+                "the blobs of a removed part stay"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (test 5; B8) A commit that stopped after it wrote its intent and before the rename left a `Making`
+    // entry and no folder: the next start finds no live maker, and nothing is left of the entry.
+    #[test]
+    fn a_commit_crash_before_the_rename_leaves_nothing() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let id = crashed(b, t.path(), &mut reg, &key('5'), CrashPoint::BeforeRename);
+            assert_eq!(
+                reg.state(&id),
+                Some(forseti::disk::state::ItemState::Making),
+                "the commit's intent is in the register before the rename"
+            );
+            crate::sync::guard::restart(b, &mut reg);
+            assert_eq!(reg.state(&id), None, "nothing is left of the entry");
+            assert!(
+                reg.reconcile(b).iter().all(|p| !p.starts_with("artifacts")),
+                "an unknown item under artifacts"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (test 6; B8) A commit that stopped after the rename and before `Made` left a `Making` entry and the
+    // committed folder: the next start (no live committer) removes the folder, and no `unknown` item is made of it.
+    #[test]
+    fn a_commit_crash_after_the_rename_leaves_no_unknown_folder() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = key('6');
+            let id = crashed(b, t.path(), &mut reg, &k, CrashPoint::AfterRename);
+            assert_eq!(
+                reg.state(&id),
+                Some(forseti::disk::state::ItemState::Making),
+                "the entry is there before the rename"
+            );
+            let done =
+                Store::at(t.path())
+                    .dir()
+                    .join(Store::name("p", Variant::Gate, "command", &k));
+            assert!(eitri::fs::present(b, &done), "the folder was renamed in");
+            crate::sync::guard::restart(b, &mut reg);
+            assert!(!eitri::fs::present(b, &done), "the folder is removed");
+            assert_eq!(reg.state(&id), None);
+            assert!(
+                reg.reconcile(b).iter().all(|p| !p.starts_with("artifacts")),
+                "an unknown item under artifacts"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root with a real `flock` (test 7; R3 for B8) A committer that lives (another serve's) holds the claim on
+    // the folder: this serve's restart leaves its `Making` entry and its folder.
+    #[test]
+    fn a_live_committer_survives_another_serves_restart() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = key('7');
+            let id = crashed(b, t.path(), &mut reg, &k, CrashPoint::AfterRename);
+            let done =
+                Store::at(t.path())
+                    .dir()
+                    .join(Store::name("p", Variant::Gate, "command", &k));
+            let _claim = eitri::claim::take(b, &done).unwrap();
+            crate::sync::guard::restart(b, &mut reg);
+            assert_eq!(
+                reg.state(&id),
+                Some(forseti::disk::state::ItemState::Making),
+                "a live committer's item was trashed by another serve's restart"
+            );
+            assert!(eitri::fs::present(b, &done), "its folder was removed");
         })
         .unwrap();
     }

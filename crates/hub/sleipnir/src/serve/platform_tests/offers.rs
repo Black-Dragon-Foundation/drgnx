@@ -127,3 +127,44 @@ fn a_long_burst_of_offers_is_answered_without_a_refusal_for_a_full_class() {
     })
     .unwrap();
 }
+
+/// [D] (runner disk owners design, test 24; B12, R1) The attempt's folder is registered before it is made: an offer whose
+/// register cannot be written is refused with the error, and no folder is made for it.
+#[test]
+fn a_job_folder_is_registered_before_it_is_made() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        let root = d.path().join("root");
+        // the register file is a folder now: it cannot be read or written
+        drop(eitri::fs::remove_file(
+            b,
+            root.join(crate::sync::register::FILE),
+        ));
+        eitri::fs::create_dir_all(b, root.join(crate::sync::register::FILE)).unwrap();
+        s.handle(
+            b,
+            Frame::Offer {
+                r: jr(),
+                spec: Box::new(crate::serve::tests_spec()),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                grant_hint: None,
+                sizing: None,
+            },
+        );
+        let sent = out.take();
+        assert!(
+            sent.iter().any(|f| matches!(f, Frame::Refuse { .. })),
+            "an offer was admitted with no register entry: {sent:?}"
+        );
+        assert!(
+            !eitri::fs::present(b, root.join("jobs").join("j1.1")),
+            "a folder was made before its entry"
+        );
+    })
+    .unwrap();
+}

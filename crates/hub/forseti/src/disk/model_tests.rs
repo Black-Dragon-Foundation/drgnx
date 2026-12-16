@@ -73,6 +73,8 @@ struct World {
     now: u64,
     seq: u32,
     active: BTreeSet<String>,
+    /// The items whose maker is another serve's process that lives (its claim is held): a restart leaves them `Making`.
+    makers: BTreeSet<String>,
     queued: BTreeSet<String>,
     user: BTreeSet<String>,
 }
@@ -129,6 +131,7 @@ impl World {
             now: 20 * DAY_S,
             seq: 0,
             active: BTreeSet::new(),
+            makers: BTreeSet::new(),
             queued: BTreeSet::new(),
             user: BTreeSet::new(),
         }
@@ -182,10 +185,16 @@ impl World {
                     entry,
                     state: ItemState::Making,
                 });
+                // a third of the makers are processes of another serve, alive at a restart of this one
+                if k % 3 == 0 {
+                    self.makers.insert(id);
+                }
             }
             Op::Finish(i) => {
                 if let Some(ix) = self.ix(*i) {
                     if self.slots[ix].state == ItemState::Making {
+                        let id = self.slots[ix].entry.item.id.clone();
+                        self.makers.remove(&id);
                         self.set(ix, &Event::Made);
                     } else {
                         assert!(transition(&self.slots[ix].state, &Event::Made).is_err());
@@ -197,6 +206,7 @@ impl World {
                     && self.slots[ix].state == ItemState::Making
                 {
                     let id = self.slots[ix].entry.item.id.clone();
+                    self.makers.remove(&id);
                     let e = Event::MakeFailed {
                         evict: lifecycle(&id),
                         trash: format!("trash/{id}"),
@@ -381,7 +391,11 @@ impl World {
             let at = self.now;
             match step {
                 RestartStep::Stay | RestartStep::Replan => {}
-                RestartStep::Trash => {
+                RestartStep::CheckMaker => {
+                    // the maker's claim decides: a live maker (another serve's) keeps its item `Making`
+                    if self.makers.contains(&id) {
+                        continue;
+                    }
                     let e = Event::MakeFailed {
                         evict: lifecycle(&id),
                         trash: format!("trash/{id}"),
@@ -401,11 +415,25 @@ impl World {
                 }
             }
         }
+        // a live maker's item is still `Making` (it survived the restart of another serve)
+        for id in &self.makers {
+            let state = self
+                .slots
+                .iter()
+                .find(|s| s.entry.item.id == *id)
+                .map(|s| &s.state);
+            assert_eq!(
+                state,
+                Some(&ItemState::Making),
+                "{id}: a live maker's item did not survive the restart"
+            );
+        }
         for s in &self.slots {
             let ok = match &s.state {
                 ItemState::Kept { .. } | ItemState::Gone { .. } => true,
                 ItemState::Held { .. } => self.active.contains(&s.entry.item.id),
-                ItemState::Making | ItemState::Doomed { .. } | ItemState::Trashed { .. } => false,
+                ItemState::Making => self.makers.contains(&s.entry.item.id),
+                ItemState::Doomed { .. } | ItemState::Trashed { .. } => false,
             };
             assert!(
                 ok,
@@ -454,7 +482,10 @@ impl World {
                     self.set(ix, &Event::Release);
                     self.active.remove(&id);
                 }
-                ItemState::Making => self.set(ix, &Event::Made),
+                ItemState::Making => {
+                    self.makers.remove(&id);
+                    self.set(ix, &Event::Made);
+                }
                 _ => {}
             }
         }

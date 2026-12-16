@@ -1065,6 +1065,8 @@ impl Queue {
                 | Frame::ExportChunk { .. }
                 | Frame::ImportPart { .. }
                 | Frame::Imported { .. }
+                | Frame::CopyBusy { .. }
+                | Frame::ItemFree { .. }
         );
         if !is_ours {
             return Some(f);
@@ -1101,6 +1103,16 @@ impl Queue {
                 // a copy on that runner changed: it hears what to keep at once (placement spec §7.2)
                 Self::send_pins(st, runner);
             }
+            // the runner's maker of ITEM ended: each copy that waits busy on it there asks again, once (a second
+            // `item-free` finds the copy `Wanted` or further, and is refused)
+            Frame::ItemFree { item } => {
+                for (k, c) in astore::live(&st.store) {
+                    if matches!(&c, CopyState::Busy { item: i, runner: r, .. } if *i == item && r.as_str() == runner)
+                    {
+                        self.copy_apply(b, st, &k, CEvent::ItemFree { item: item.clone() }, now);
+                    }
+                }
+            }
             Frame::Evicting { items } => {
                 for (id, why) in items {
                     if let Some(k) = copy_of_item(&id, runner) {
@@ -1108,11 +1120,15 @@ impl Queue {
                     }
                 }
             }
-            f @ (Frame::ExportChunk { .. } | Frame::ImportPart { .. } | Frame::Imported { .. }) => {
+            f @ (Frame::ExportChunk { .. }
+            | Frame::ImportPart { .. }
+            | Frame::Imported { .. }
+            | Frame::CopyBusy { .. }) => {
                 let copy = match &f {
                     Frame::ExportChunk { copy, .. }
                     | Frame::ImportPart { copy, .. }
-                    | Frame::Imported { copy, .. } => copy.clone(),
+                    | Frame::Imported { copy, .. }
+                    | Frame::CopyBusy { copy, .. } => copy.clone(),
                     _ => String::new(),
                 };
                 let outs = match st.relays.get_mut(&copy) {
@@ -1216,8 +1232,14 @@ impl Queue {
         Self::send_pins(st, runner);
     }
 
-    /// Runner RUNNER's link was lost: a copy from it ends; one to it waits for its next link.
+    /// Runner RUNNER's link was lost: a copy from it ends; one to it waits for its next link; a copy that waited busy on it
+    /// ends typed (no `item-free` will come over a lost link).
     pub(super) fn relays_lost(&self, b: &saman::Blocking, st: &mut Core, runner: &str, now: u64) {
+        for (k, c) in astore::live(&st.store) {
+            if matches!(&c, CopyState::Busy { runner: r, .. } if r.as_str() == runner) {
+                self.copy_apply(b, st, &k, CEvent::BusyLost, now);
+            }
+        }
         let ids: Vec<String> = st.relays.keys().cloned().collect();
         for id in ids {
             let outs = match st.relays.get_mut(&id) {
@@ -1265,8 +1287,14 @@ impl Queue {
     /// event comes, or came); one that waits on a copy relay, which a restart ends, ends with the link lost.
     pub(super) fn copies_restart(&self, b: &saman::Blocking, st: &mut Core, now: u64) {
         for (k, c) in astore::live(&st.store) {
-            let RestartStep::CheckJob(job) = art_mod::on_restart(&c) else {
-                continue;
+            let job = match art_mod::on_restart(&c) {
+                RestartStep::CheckJob(job) => job,
+                // a copy that waited busy on a runner's `item-free` that no store kept: it ends typed
+                RestartStep::EndBusy => {
+                    self.copy_apply(b, st, &k, CEvent::BusyLost, now);
+                    continue;
+                }
+                RestartStep::Keep => continue,
             };
             match st.store.get(&job) {
                 Some(j) if j.phase.ended().is_none() => {}

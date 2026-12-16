@@ -671,9 +671,29 @@ pub struct Serve<W: Write + 'static> {
     /// The pressures (each figure with its limit) that offers were refused for, each until a read finds that figure under
     /// its limit: while any is set, `ready` is read on the beat, because no event says that a pressure fell.
     pressure_over: wait::PressureHolds,
+    /// The items a copy was told busy on and whose one waiter thread has not sent `item-free` yet ([`copies`]).
+    item_waits: BTreeSet<String>,
+    /// The lock of the runner folder for this hub, held for this `serve`'s life ([`take_root`]).
+    _root_lock: std::fs::File,
 }
 
 pub use frame_loop::{run, run_on, start_log};
+
+/// The exclusive lock of the runner folder ROOT for hub HUB: `<root>/serve-<hub>.lock`. Another serve of the same hub that
+/// holds it is refused (`unavailable`, so a supervisor starts again when the first has gone).
+fn take_root(b: &saman::Blocking, root: &Path, hub: &str) -> villa::Result<std::fs::File> {
+    let path = root.join(format!("serve-{}.lock", crate::sync::cache::component(hub)));
+    let f = eitri::open_lock(b, &path, 0o600)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
+    match rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(f),
+        Err(rustix::io::Errno::WOULDBLOCK) => Err(villa::Error::unavailable(format!(
+            "another serve of hub {hub} holds the runner folder {}",
+            root.display()
+        ))),
+        Err(e) => Err(villa::Error::io(format!("{}: {e}", path.display()))),
+    }
+}
 
 /// A `serve` that ends lets the jobs it paused go on (here, in order: the loop is gone), and leaves a call that hangs
 /// on its thread.
@@ -718,6 +738,9 @@ impl<W: Write + 'static> Serve<W> {
         }
         eitri::fs::create_dir_all(b, attempts::jobs(&cfg.root))
             .map_err(|e| villa::Error::io(format!("{}: {e}", cfg.root.display())).with_source(e))?;
+        // one serve per hub and runner folder (design decision 5): a second serve of this hub would take the first's
+        // live work for dead work. The kernel ends the lock with the process, so a crash never leaves it held.
+        let root_lock = take_root(b, &cfg.root, &cfg.hub_id)?;
         let scheduler = cfg.scheduler();
         let mut limits = cfg.limits(platform.limits(b, cfg.profile))?;
         if cfg.light {
@@ -735,6 +758,7 @@ impl<W: Write + 'static> Serve<W> {
         let now = Instant::now();
         let root = cfg.root.clone();
         let mut s = Serve {
+            _root_lock: root_lock,
             cfg: cfg.into(),
             w: FrameWriter::new(output),
             calls: Default::default(),
@@ -801,6 +825,7 @@ impl<W: Write + 'static> Serve<W> {
             telemetry_rates: telemetry::Rates::default(),
             waited: BTreeSet::new(),
             pressure_over: Default::default(),
+            item_waits: BTreeSet::new(),
         };
         if let Some(i) = &s.cfg.island {
             s.platform.island_check(b, i)?;

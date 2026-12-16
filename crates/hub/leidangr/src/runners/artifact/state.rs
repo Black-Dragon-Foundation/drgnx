@@ -42,6 +42,15 @@ pub enum CopyState {
         digest: String,
         by: BTreeSet<JobId>,
     },
+    /// A copy job ended because `runner` found a live maker of `item` (the runner's `copy-busy`): the source is there. The
+    /// consumers wait for the runner's `item-free {item}`, the one event that asks again (`Wanted`); a lost link or a hub
+    /// restart ends it typed (`BusyLost`). `job` is the copy job that ended.
+    Busy {
+        job: JobId,
+        item: String,
+        runner: String,
+        by: BTreeSet<JobId>,
+    },
     /// Here, with its content digest. `suspect`: the digest a copy from here gave instead of `digest`; such a copy is
     /// never a source again while it holds this content (a restart keeps the row, and so the mark).
     Present {
@@ -99,6 +108,13 @@ pub enum GoneWhy {
 pub enum CopyFailure {
     SourceGone,
     LinkLost,
+    /// A runner found a live maker of the same stream or copy (`copy-busy`): the source is there; the copy waits in
+    /// [`CopyState::Busy`] for `item-free`. Never read as a gone source. `item` is what the runner waits on, `runner` its
+    /// machine.
+    Busy {
+        item: String,
+        runner: String,
+    },
     TargetDiskFull,
     LoadFailed(String),
     Stopped,
@@ -165,6 +181,12 @@ pub enum Event {
         got: String,
     },
     RunnerRemoved,
+    /// The runner that a `Busy` copy waits on has its item free (its `item-free` frame): made, ended or released.
+    ItemFree {
+        item: String,
+    },
+    /// The runner that a `Busy` copy waits on lost its link (or the hub restarted): no `item-free` will come.
+    BusyLost,
     Restart,
 }
 
@@ -189,6 +211,8 @@ pub enum RestartStep {
     Keep,
     /// The row waits on this job: the job store's restart story decides it, and its end event ends the row.
     CheckJob(JobId),
+    /// The row waits on a runner's `item-free`, which no store keeps: the host ends it with [`Event::BusyLost`].
+    EndBusy,
 }
 
 impl CopyState {
@@ -202,7 +226,8 @@ impl CopyState {
         match self {
             CopyState::Wanted { by }
             | CopyState::Building { by, .. }
-            | CopyState::Copying { by, .. } => by.clone(),
+            | CopyState::Copying { by, .. }
+            | CopyState::Busy { by, .. } => by.clone(),
             CopyState::Evicting { wanted, .. } | CopyState::Stopping { wanted, .. } => {
                 wanted.clone()
             }
@@ -248,6 +273,7 @@ impl CopyState {
             CopyState::Wanted { .. } => "wanted",
             CopyState::Building { .. } => "building",
             CopyState::Copying { .. } => "copying",
+            CopyState::Busy { .. } => "busy",
             CopyState::Present { .. } => "present",
             CopyState::Evicting { .. } => "evicting",
             CopyState::Stopping { .. } => "stopping",
@@ -502,6 +528,19 @@ pub fn transition(
             },
             Event::CopyEnded { job: j, result },
         ) if j == job => {
+            // a runner found a live maker of the same item: the consumers keep waiting, and the runner's `item-free` asks
+            // again (one event, no timer)
+            if let Err(CopyFailure::Busy { item, runner }) = result {
+                return Ok((
+                    S::Busy {
+                        job: job.clone(),
+                        item: item.clone(),
+                        runner: runner.clone(),
+                        by: by.clone(),
+                    },
+                    vec![],
+                ));
+            }
             let next = match result {
                 Ok(got) if got == digest => present(got),
                 Ok(got) => gone(GoneWhy::DigestMismatch {
@@ -541,6 +580,49 @@ pub fn transition(
             let mut fx = vec![Effect::StopJob(job.clone())];
             fx.extend(wake(by));
             (present(digest), fx)
+        }
+        // ---- busy: a runner found a live maker of ITEM; its `item-free` is the one event that asks again
+        (
+            S::Busy {
+                job,
+                item,
+                runner,
+                by,
+            },
+            Event::Want { consumer } | Event::Unwant { consumer },
+        ) => {
+            let add = matches!(e, Event::Want { .. });
+            let left = with(by, consumer, add);
+            if left.is_empty() {
+                (gone(GoneWhy::Unwanted), wake(by))
+            } else {
+                (
+                    S::Busy {
+                        job: job.clone(),
+                        item: item.clone(),
+                        runner: runner.clone(),
+                        by: left,
+                    },
+                    vec![],
+                )
+            }
+        }
+        (S::Busy { by, item, .. }, Event::ItemFree { item: free }) if free == item => {
+            (S::Wanted { by: by.clone() }, wake(by))
+        }
+        (S::Busy { job, by, .. }, Event::BusyLost) => (
+            gone(GoneWhy::CopyFailed {
+                job: job.clone(),
+                why: CopyFailure::LinkLost,
+            }),
+            wake(by),
+        ),
+        (S::Busy { .. }, Event::NotHeld) => (s.clone(), vec![]),
+        (S::Busy { by, .. }, Event::Held { digest }) => (present(digest), wake(by)),
+        (S::Busy { by, .. }, Event::Committed { built }) => {
+            let mut fx = wake(by);
+            fx.extend(anchor(built));
+            (present(&built.digest), fx)
         }
         // ---- present: the runner's word is the truth; a listing or a commit with another digest is its new content
         (S::Present { .. }, Event::Want { .. } | Event::Unwant { .. }) => {
@@ -819,6 +901,9 @@ pub fn transition(
 /// What a hub restart does to copy S (spec §12): a copy that waits on a job waits on the job store's restart story of
 /// that job (its end event ends the row); every other copy stays as it is.
 pub fn on_restart(s: &CopyState) -> RestartStep {
+    if matches!(s, CopyState::Busy { .. }) {
+        return RestartStep::EndBusy;
+    }
     match s.job() {
         Some(j) => RestartStep::CheckJob(j.to_string()),
         None => RestartStep::Keep,

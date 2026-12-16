@@ -30,6 +30,8 @@ use super::{JobId, Variant};
 const CONSUMERS: [&str; 4] = ["c0", "c1", "c2", "c3"];
 /// The digest a copy that went wrong reports: never present.
 const BAD: &str = "sha256:bad";
+/// The item that a model copy is told busy on.
+const BUSY_ITEM: &str = "import:gate:p:k";
 
 fn row() -> ArtifactRow {
     ArtifactRow {
@@ -68,8 +70,12 @@ enum Op {
     Progress(usize, u64),
     Commit(usize, u8),
     BuildEnd(usize, bool),
-    /// 0: the source's digest; 1: another (a mismatch); 2: the link lost; 3: the source gone.
+    /// 0: the source's digest; 1: another (a mismatch); 2: the link lost; 3: the source gone; 4: busy on an item.
     CopyEnd(usize, u8),
+    /// The runner's `item-free` of the item a busy copy waits on (or of another).
+    ItemFree(usize, bool),
+    /// The busy runner's link was lost.
+    BusyLost(usize),
     /// None: not listed; Some(0): the copy's own digest; Some(n): another.
     Hello(usize, Option<u8>),
     EvictPlanned(usize),
@@ -92,7 +98,9 @@ fn op() -> impl Strategy<Value = Op> {
         (m.clone(), 0u64..4).prop_map(|(m, o)| Op::Progress(m, o)),
         (m.clone(), 0u8..2).prop_map(|(m, d)| Op::Commit(m, d)),
         (m.clone(), any::<bool>()).prop_map(|(m, p)| Op::BuildEnd(m, p)),
-        (m.clone(), 0u8..4).prop_map(|(m, k)| Op::CopyEnd(m, k)),
+        (m.clone(), 0u8..5).prop_map(|(m, k)| Op::CopyEnd(m, k)),
+        (m.clone(), any::<bool>()).prop_map(|(m, own)| Op::ItemFree(m, own)),
+        m.clone().prop_map(Op::BusyLost),
         (m.clone(), proptest::option::of(0u8..3)).prop_map(|(m, h)| Op::Hello(m, h)),
         m.clone().prop_map(Op::EvictPlanned),
         m.clone().prop_map(Op::EvictRefused),
@@ -186,7 +194,8 @@ impl Fleet {
         match &after {
             CopyState::Wanted { by }
             | CopyState::Building { by, .. }
-            | CopyState::Copying { by, .. } => prop_assert!(!by.is_empty(), "{:?}", after),
+            | CopyState::Copying { by, .. }
+            | CopyState::Busy { by, .. } => prop_assert!(!by.is_empty(), "{:?}", after),
             _ => {}
         }
         if let Some(j) = after.job() {
@@ -309,6 +318,10 @@ impl Fleet {
                     (0, Some(d)) => Ok(d),
                     (0 | 1, _) => Ok(BAD.to_string()),
                     (2, _) => Err(CopyFailure::LinkLost),
+                    (4, _) => Err(CopyFailure::Busy {
+                        item: BUSY_ITEM.into(),
+                        runner: m.clone(),
+                    }),
                     _ => Err(CopyFailure::SourceGone),
                 };
                 self.apply(
@@ -318,7 +331,63 @@ impl Fleet {
                         result,
                     },
                 )?;
+                if k == 4 {
+                    prop_assert!(
+                        matches!(self.rows[&m], CopyState::Busy { .. }),
+                        "a busy end left {:?}",
+                        self.rows[&m]
+                    );
+                }
                 self.jobs.remove(&job);
+                Ok(())
+            }
+            // a busy copy is asked again exactly once, by its item's `item-free`: a free of another item changes
+            // nothing, a second free of the same one finds the copy `Wanted` and is refused
+            Op::ItemFree(m, own) => {
+                let m = self.name(m);
+                let item = if own { BUSY_ITEM } else { "other" }.to_string();
+                let before = self.rows[&m].clone();
+                self.apply(&m, Event::ItemFree { item: item.clone() })?;
+                if let CopyState::Busy { by, .. } = &before
+                    && own
+                {
+                    prop_assert_eq!(&self.rows[&m], &CopyState::Wanted { by: by.clone() });
+                    let again = transition(
+                        &self.rows[&m],
+                        &Event::ItemFree { item },
+                        &self.row(),
+                        &m,
+                        self.now,
+                    );
+                    prop_assert!(again.is_err(), "a second item-free asked again");
+                } else {
+                    prop_assert_eq!(&self.rows[&m], &before);
+                }
+                Ok(())
+            }
+            // a lost link ends a busy copy typed, with its consumers woken
+            Op::BusyLost(m) => {
+                let m = self.name(m);
+                let before = self.rows[&m].clone();
+                self.apply(&m, Event::BusyLost)?;
+                if matches!(before, CopyState::Busy { .. }) {
+                    prop_assert!(
+                        matches!(
+                            &self.rows[&m],
+                            CopyState::Gone {
+                                why: GoneWhy::CopyFailed {
+                                    why: CopyFailure::LinkLost,
+                                    ..
+                                },
+                                ..
+                            }
+                        ),
+                        "{:?}",
+                        self.rows[&m]
+                    );
+                } else {
+                    prop_assert_eq!(&self.rows[&m], &before);
+                }
                 Ok(())
             }
             Op::Hello(m, h) => {
@@ -369,6 +438,16 @@ impl Fleet {
                     }
                     self.apply(&m, Event::Restart)?;
                     self.apply(&m, Event::Restart)?;
+                    // a busy copy waits on a frame that no store kept: the host ends it typed
+                    prop_assert_eq!(
+                        step == RestartStep::EndBusy,
+                        matches!(s, CopyState::Busy { .. }),
+                        "only a busy copy ends at a restart"
+                    );
+                    if step == RestartStep::EndBusy {
+                        self.apply(&m, Event::BusyLost)?;
+                        prop_assert!(self.rows[&m].terminal(), "{:?}", self.rows[&m]);
+                    }
                 }
                 Ok(())
             }
@@ -517,6 +596,12 @@ fn states() -> Vec<CopyState> {
             digest: "d1".into(),
             by: set(&["c1"]),
         },
+        CopyState::Busy {
+            job: "j1".into(),
+            item: "i1".into(),
+            runner: "m1".into(),
+            by: set(&["c1"]),
+        },
         CopyState::Present {
             since: 1,
             verified: 1,
@@ -659,6 +744,18 @@ fn events() -> Vec<(&'static str, Event)> {
             Event::SourceMismatch { got: "d2".into() },
         ),
         ("runner-removed", Event::RunnerRemoved),
+        (
+            "copy-ended-busy",
+            Event::CopyEnded {
+                job: "j1".into(),
+                result: Err(CopyFailure::Busy {
+                    item: "i1".into(),
+                    runner: "m1".into(),
+                }),
+            },
+        ),
+        ("item-free", Event::ItemFree { item: "i1".into() }),
+        ("busy-lost", Event::BusyLost),
         ("restart", Event::Restart),
     ]
 }
@@ -670,6 +767,7 @@ fn table(state: &str, event: &str) -> Option<&'static str> {
             "wanted" => "wanted",
             "building" => "building",
             "copying" => "copying",
+            "busy" => "busy",
             "present" => "present",
             "evicting" => "evicting",
             "stopping" => "stopping",
@@ -718,6 +816,14 @@ fn table(state: &str, event: &str) -> Option<&'static str> {
         ("gone", "want") => "wanted",
         ("gone", "held" | "held-other" | "committed" | "committed-other") => "present",
         ("gone", "unwant-last" | "not-held") => "gone",
+        // a copy told busy waits on the runner's `item-free` of its item (one event, asks again once); a lost link or a
+        // restart ends it typed; the runner's own word (a listing, a commit) still settles it
+        ("copying", "copy-ended-busy") => "busy",
+        ("stopping", "copy-ended-busy") => "gone",
+        ("busy", "want" | "not-held") => "busy",
+        ("busy", "unwant-last" | "busy-lost") => "gone",
+        ("busy", "item-free") => "wanted",
+        ("busy", "held" | "held-other" | "committed" | "committed-other") => "present",
         _ => return None,
     })
 }

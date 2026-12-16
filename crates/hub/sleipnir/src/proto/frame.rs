@@ -842,6 +842,19 @@ pub enum Frame {
     CopyCancel {
         copy: String,
     },
+    /// runner → hub: copy COPY ended because another copy of the same artifact is being made on this runner now (an
+    /// import folder or an export staging file that another process holds): the copy is not failed and its source is not
+    /// gone; the hub's copy waits (`busy`) for the runner's `item-free` of ITEM (runner disk owners design, 3.4 and 3.5).
+    CopyBusy {
+        copy: String,
+        /// The register item that the live maker holds (`import:<..>` or `export:<..>`).
+        item: String,
+    },
+    /// runner → hub: ITEM, which a live maker of this runner held (a `copy-busy` named it), is free: made, ended or
+    /// released. The one event that asks a busy copy again. Sent by the runner when its own maker ends.
+    ItemFree {
+        item: String,
+    },
 
     // ---- resource telemetry (Task 38; `docs/develop/sleipnir.md`, "Resource telemetry")
     /// hub → runner: a viewer wants LEVEL's samples (IDS, none: all) every EVERY_MS at most; the runner clamps it to

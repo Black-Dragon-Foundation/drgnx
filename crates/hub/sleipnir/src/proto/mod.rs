@@ -564,6 +564,13 @@ mod tests {
                 error: None,
             },
             Frame::CopyCancel { copy: "cp1".into() },
+            Frame::CopyBusy {
+                copy: "cp1".into(),
+                item: "import:gate:p:k".into(),
+            },
+            Frame::ItemFree {
+                item: "import:gate:p:k".into(),
+            },
             Frame::TelemetryWatch {
                 id: 4,
                 level: telemetry::Level::Slot,

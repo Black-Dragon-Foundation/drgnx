@@ -170,11 +170,12 @@ fn a_crash_after_the_rename_finishes_the_removal() {
     );
 }
 
-/// [D] pure (spec §6.4): a pool folder that was being made at the crash goes to trash at restart, and the table
-/// of the other states holds.
+/// [D] pure (runner disk owners design, test 28; spec §6.4) An item that was being made at the restart goes to trash only
+/// when its maker's claim says the maker is dead: the table asks the claim (a live maker is another serve's process, and
+/// a dead serve is not a dead maker), and the table of the other states holds.
 #[test]
-fn a_making_pool_folder_goes_to_trash_at_restart() {
-    assert_eq!(on_restart(&ItemState::Making), RestartStep::Trash);
+fn on_restart_of_making_checks_the_maker() {
+    assert_eq!(on_restart(&ItemState::Making), RestartStep::CheckMaker);
     assert_eq!(
         on_restart(&ItemState::Held { by: "job 2".into() }),
         RestartStep::CheckHolder

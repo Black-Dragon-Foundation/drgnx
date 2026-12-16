@@ -190,6 +190,16 @@ impl Relay {
                 }
                 out
             }
+            // a runner found a live maker (a second copy of the key on its disk): not a gone source; the copy ends and
+            // the copy waits in `busy` for that runner's `item-free` of the item the frame names
+            Frame::CopyBusy { copy, item }
+                if *copy == self.copy && (machine == self.to || machine == self.from) =>
+            {
+                vec![Out::End(Err(CopyFailure::Busy {
+                    item: item.clone(),
+                    runner: machine.to_string(),
+                }))]
+            }
             Frame::Imported {
                 copy,
                 digest,
@@ -518,6 +528,27 @@ mod tests {
         assert_eq!(told, vec!["s".to_string(), "t".to_string()]);
         let (mut r, _) = Relay::start("cp", "s", "t", item(), TOTAL, "sha256:d", 0);
         assert_eq!(r.lost("s"), vec![Out::End(Err(CopyFailure::LinkLost))]);
+    }
+
+    // [D] pure (runner disk owners design, decision 3): a runner that finds a live maker of the same stream or copy ends
+    // the copy with `copy-busy`: a typed end the next plan asks again for, never a gone source
+    #[test]
+    fn a_copy_busy_from_either_end_is_a_busy_end_never_a_gone_source() {
+        for who in ["s", "t"] {
+            let (mut r, _) = Relay::start("cp", "s", "t", item(), TOTAL, "sha256:d", 0);
+            let busy = Frame::CopyBusy {
+                copy: "cp".into(),
+                item: "import:gate:p:k".into(),
+            };
+            let out = r.on_frame("x", &busy, 1);
+            assert!(out.is_empty(), "a stranger's frame ended the copy: {out:?}");
+            let out = r.on_frame(who, &busy, 1);
+            let want = CopyFailure::Busy {
+                item: "import:gate:p:k".into(),
+                runner: who.into(),
+            };
+            assert_eq!(out, vec![Out::End(Err(want))], "{who}");
+        }
     }
 
     // [D] pure (W3 row try 3: a stopped copy ended nowhere): the target's `imported` with an error, after the stop,

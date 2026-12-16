@@ -4,7 +4,9 @@
 //!   times or owners, so one folder always gives the same bytes: a lost link resumes at an offset of the same stream.
 //! - **`image`:** `podman save --format oci-archive` of the image into a staging file under `exports/`. The staging file
 //!   is its own register item, `export:<variant>:<project>:<key>`: it counts on the disk, and the guard may remove it
-//!   alone, never the artifact with it.
+//!   alone, never the artifact with it. Its folder is `exports/<name>/{claim,stream.tar}`: the item is `Making` before
+//!   the first byte, the maker and each copy that reads the stream hold `claim` shared, and a second maker that finds a
+//!   live one is told to try again (`unavailable`) and removes nothing.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -15,10 +17,14 @@ use forseti::disk::{DiskItem, ItemKind};
 use forseti::{ArtifactKey, JobTrust};
 
 use crate::artifact::store::{Entry, entries};
-use crate::sync::register::{Change, Register};
+use crate::sync::register::{Change, Register, Size};
 
-/// The folder of the staging files under the runner folder.
+/// The folder of the staging folders under the runner folder: `exports/<name>/{claim,stream.tar}`.
 pub const DIR: &str = "exports";
+/// The stream's file in a staging folder.
+pub const STREAM: &str = "stream.tar";
+/// The claim of a staging folder: its maker and each copy that reads the stream hold it shared.
+pub const CLAIM: &str = "claim";
 
 /// The register id of the staging file of artifact KEY of PROJECT and VARIANT.
 pub fn staging_id(variant: Variant, project: &str, key: &ArtifactKey) -> String {
@@ -141,37 +147,43 @@ pub fn stage(
     let io = |p: &Path, e: std::io::Error| {
         villa::Error::io(format!("{}: {e}", p.display())).with_source(e)
     };
-    let dir = reg.root().join(DIR);
-    eitri::fs::create_dir_all(b, &dir).map_err(|e| io(&dir, e))?;
-    let name = format!(
-        "{}.tar",
-        crate::artifact::store::Store::name(project, variant, kind, key)
-    );
-    let path = dir.join(&name);
+    let name = crate::artifact::store::Store::name(project, variant, kind, key);
+    let folder = reg.root().join(DIR).join(&name);
+    let path = folder.join(STREAM);
     let id = staging_id(variant, project, key);
-    // the key names the artifact's content and the stream is the same bytes each time, so the file of an earlier copy,
-    // when it is as long as its item says (it was whole when the item was added), is the stream again
-    if let Some((item, rel)) = reg.get(&id)
-        && reg.root().join(rel) == path
-        && item.bytes > 0
-        && eitri::fs::metadata(b, &path).is_ok_and(|m| m.len() == item.bytes)
-    {
+    // the key names the artifact's content and the stream is the same bytes each time, so the stream of an earlier
+    // copy, when it is as long as its item says (it was whole when the item was `Kept`), is the stream again
+    let whole = |reg: &Register| {
+        let (item, rel) = reg.get(&id)?;
+        (reg.state(&id) != Some(ItemState::Making)
+            && reg.root().join(&rel) == folder
+            && item.bytes > 0
+            && eitri::fs::metadata(b, &path).is_ok_and(|m| m.len() == item.bytes))
+        .then_some(item.bytes)
+    };
+    if let Some(total) = whole(reg) {
         reg.transition(b, &id, Change::Used, now)?;
-        return Ok(Staged {
-            path,
-            id,
-            total: item.bytes,
-        });
+        return Ok(Staged { path, id, total });
     }
-    if let Err(e) = eitri::fs::remove_file(b, &path)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(io(&path, e));
+    // the one decision of who makes is the maker's lock, taken alone: a maker that is alive (this serve's, another's) holds
+    // it, and a second maker is told to try again (`unavailable`), touching nothing of the first's (rule R3). Taken before
+    // the entry is read or written, so no moment has a `Making` entry and no live lock.
+    let _maker = crate::sync::guard::take_lock(b, reg.root(), &id, true)?;
+    // read again under the lock: the maker that held it may have made the stream whole
+    let fresh = Register::open(b, reg.root())?;
+    if let Some(total) = whole(&fresh) {
+        reg.transition(b, &id, Change::Used, now)?;
+        return Ok(Staged { path, id, total });
     }
-    save(&path)?;
-    let total = eitri::fs::metadata(b, &path)
-        .map_err(|e| io(&path, e))?
-        .len();
+    if fresh.get(&id).is_some() {
+        // a stream that is not whole (or the entry of a dead maker) goes with its entry; the folder is made again
+        reg.remove(b, &id)?;
+        match eitri::fs::remove_dir_all(b, &folder) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&folder, e)),
+            _ => {}
+        }
+    }
+    // R1: the entry is `Making` before the folder and before the first byte; the claim shows the live maker
     reg.transition(
         b,
         &id,
@@ -181,7 +193,7 @@ pub fn stage(
                 kind: ItemKind::Artifact,
                 owner: project.into(),
                 machine: String::new(),
-                bytes: total,
+                bytes: 0,
                 last_used: now,
                 created: now,
                 name: None,
@@ -192,10 +204,28 @@ pub fn stage(
                 trust: JobTrust::PrivateKeys,
             },
             rel: Path::new(DIR).join(&name),
-            making: false,
+            making: true,
         },
         now,
     )?;
+    eitri::fs::create_dir_all(b, &folder).map_err(|e| io(&folder, e))?;
+    let _making = eitri::claim::take(b, &folder.join(CLAIM))
+        .map_err(|e| villa::Error::unavailable(format!("the stream of {}: {e}", key.0)))?;
+    save(&path)?;
+    let total = eitri::fs::metadata(b, &path)
+        .map_err(|e| io(&path, e))?
+        .len();
+    reg.transition(
+        b,
+        &id,
+        Change::Sized(Size {
+            bytes: total,
+            shared: 0,
+            sizing: Default::default(),
+        }),
+        now,
+    )?;
+    reg.transition(b, &id, Change::State(Event::Made), now)?;
     Ok(Staged { path, id, total })
 }
 
@@ -290,6 +320,83 @@ mod tests {
             assert!(
                 reg.get(&art).is_some(),
                 "the artifact went with its archive"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (runner disk owners design, test 19; B9) A staging item is `Making` before `save` writes its first
+    // byte: a `save` that fails half way leaves a half stream under a `Making` entry, and the next start finds no live
+    // maker and removes both.
+    #[test]
+    fn export_staging_is_making_before_save() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = ArtifactKey("c".repeat(64));
+            let id = staging_id(Variant::Gate, "p", &k);
+            let seen = std::cell::RefCell::new(None);
+            let save = |at: &Path| {
+                eitri::replace_file(b, at, b"half").unwrap();
+                *seen.borrow_mut() = Some(Register::open(b, t.path()).unwrap().state(&id));
+                Err(villa::Error::io("the save failed half way"))
+            };
+            let of = Of {
+                project: "p",
+                variant: Variant::Gate,
+                kind: "image",
+                key: &k,
+            };
+            assert!(stage(b, &mut reg, &of, &save, 9).is_err());
+            assert_eq!(
+                *seen.borrow(),
+                Some(Some(ItemState::Making)),
+                "the item is `Making` before the first byte"
+            );
+            crate::sync::guard::restart(b, &mut reg);
+            assert_eq!(reg.state(&id), None, "the entry is gone");
+            let left: Vec<_> = eitri::fs::read_dir(b, t.path().join(DIR))
+                .map(|d| d.filter_map(Result::ok).collect())
+                .unwrap_or_default();
+            assert!(left.is_empty(), "a staging file stays: {left:?}");
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (test 20; B9, N copies) A second copy of one key that comes while the first one's `save` runs finds a
+    // live maker: it is told `busy` (unavailable, to be tried again) and never removes the file the first one writes.
+    #[test]
+    fn a_second_export_of_one_key_never_removes_the_first_ones_file() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = ArtifactKey("d".repeat(64));
+            let of = Of {
+                project: "p",
+                variant: Variant::Gate,
+                kind: "image",
+                key: &k,
+            };
+            let second = std::cell::RefCell::new(None);
+            let save = |at: &Path| {
+                eitri::replace_file(b, at, b"first copy's bytes").unwrap();
+                // another copy asks for the same key now
+                let mut reg2 = Register::open(b, t.path()).unwrap();
+                let other = |_: &Path| Ok(());
+                let r = stage(b, &mut reg2, &of, &other, 10);
+                *second.borrow_mut() = Some(r.err().map(|e| e.kind()));
+                Ok(())
+            };
+            let first = stage(b, &mut reg, &of, &save, 9).unwrap();
+            assert_eq!(
+                *second.borrow(),
+                Some(Some(villa::Kind::Unavailable)),
+                "the second copy is told busy"
+            );
+            assert_eq!(
+                eitri::fs::read_to_string(b, &first.path).unwrap(),
+                "first copy's bytes",
+                "the first one's file was removed or written over"
             );
         })
         .unwrap();

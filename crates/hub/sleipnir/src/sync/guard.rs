@@ -410,15 +410,39 @@ pub fn remove_one_sliced(
         ));
     };
     if item.kind != ItemKind::Image {
+        let Some((_, rel)) = reg.get(id) else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{id} is not in the disk register"),
+            ));
+        };
+        // a job folder that built an image holds its iidfile: the id goes on the item before the folder moves, so the
+        // image has an owner until it is dropped (an end that never ran `done`; design 3.6)
+        if item.kind == ItemKind::JobFolder
+            && let Ok(img) = crate::artifact::image::built_id(
+                b,
+                &reg.root().join(&rel).join(crate::artifact::image::IIDFILE),
+            )
+            && !img.is_empty()
+        {
+            reg.transition(b, id, Change::Image(img), epoch_s())
+                .map_err(io::Error::other)?;
+        }
+        // a part in the folder is linked to blobs: they go with it
+        let held_part =
+            eitri::fs::present(b, reg.root().join(&rel).join(crate::artifact::store::PART));
         let image = reg.image_of(id);
         trash(b, reg, id, evict)?;
-        // an image artifact's podman image is a part of its item: it goes with the folder (artifact placement §7.1)
-        if let Some(img) = image
-            && let Err(e) = rm_image(bare_id(&img))
-        {
-            tracing::warn!(id, image = %img, error = %e, "the guard: an artifact's image stays");
+        // an item's podman image goes with it unless another entry names it: the image has a next owner before this
+        // item goes (rule R4; artifact placement §7.1)
+        if let Some(img) = image {
+            drop_image(b, reg, &img, id, rm_image);
         }
-        return empty_sliced(b, reg, id, slicing);
+        let done = empty_sliced(b, reg, id, slicing);
+        if held_part {
+            sweep_blobs(b, reg.root());
+        }
+        return done;
     }
     doom(b, reg, id, evict)?;
     match rm_image(id.strip_prefix("image:").unwrap_or("")) {
@@ -431,6 +455,117 @@ pub fn remove_one_sliced(
             Err(e)
         }
     }
+}
+
+/// Podman image IMG, which item FROM named and no longer does, goes when no other entry names it (rule R4: the next owner
+/// first, then the removal). With no other owner the image gets an `image:<id>` item of its own before podman is asked, so
+/// a crash or a refusal leaves an owner: a refusal keeps that item `Kept` with its reason, and a later pass plans it.
+fn drop_image(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    img: &str,
+    from: &str,
+    rm_image: &dyn Fn(&str) -> io::Result<()>,
+) {
+    let img = bare_id(img);
+    if img.is_empty() || reg.image_owned_besides(img, from) {
+        return;
+    }
+    let image = format!("image:{img}");
+    let now = epoch_s();
+    let owner = reg.get(from).map(|(i, _)| i.owner).unwrap_or_default();
+    if let Err(e) = reg.add(b, image_item(img, "", &owner, now), Path::new("")) {
+        tracing::warn!(image = %img, error = %e, "the guard: an image has no item of its own");
+        return;
+    }
+    let evict = fplan::Evict {
+        id: image.clone(),
+        step: 0,
+        why: fplan::Why::Step(0),
+        score: None,
+        rule: "image.owner-gone".into(),
+    };
+    if let Err(e) = remove_one(b, reg, &image, &evict, rm_image) {
+        tracing::warn!(image = %img, error = %e, "the guard: an image stays, kept with its reason");
+    }
+}
+
+/// The path of ITEM's claim (kept at REL under the runner folder), where a live maker or reader holds a shared `flock`
+/// (rule R3); none for an item that has no claim. One function, so the restart pass, the removal and the makers agree.
+pub(crate) fn claim_path(item: &DiskItem, rel: &Path) -> Option<PathBuf> {
+    if item.id.starts_with(super::outputs::ID_PREFIX) {
+        Some(rel.join("hold"))
+    } else if item.id.starts_with("import:") || item.id.starts_with("export:") {
+        Some(rel.join("claim"))
+    } else if item.id.starts_with("artifact:") {
+        Some(rel.to_path_buf())
+    } else {
+        None
+    }
+}
+
+/// The maker's lock of item ID under the runner folder: `locks/<id as one path component>`. A maker takes it before it
+/// writes the item's entry and keeps it until the item's own claim (the folder's, [`claim_path`]) is held, so an entry
+/// that is `Making` never has a moment with no live claim: the restart probe reads both ([`claim_live`]).
+pub(crate) fn lock_rel(id: &str) -> PathBuf {
+    Path::new("locks").join(super::cache::component(id))
+}
+
+/// Takes the maker's lock of item ID under ROOT, alone (the one decision of who makes: a second maker finds it busy), or
+/// shared (ALONE false: makers that may meet, as the commits of one key do).
+pub(crate) fn take_lock(
+    b: &saman::Blocking,
+    root: &Path,
+    id: &str,
+    alone: bool,
+) -> villa::Result<eitri::claim::Claim> {
+    let dir = root.join("locks");
+    eitri::fs::create_dir_all(b, &dir)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
+    let path = root.join(lock_rel(id));
+    let got = if alone {
+        eitri::claim::take_alone(b, &path)
+    } else {
+        eitri::claim::take(b, &path)
+    };
+    got.map_err(|e| match e {
+        eitri::claim::ClaimError::Busy => {
+            villa::Error::unavailable(format!("{id} is being made by another process"))
+        }
+        other => villa::Error::io(format!("{}: {other}", path.display())),
+    })
+}
+
+/// Blocks until no process holds item ID's maker lock under ROOT (the kernel gives the lock when its holder ends or
+/// dies), then lets it go. Made for a thread that waits for an event the kernel is the source of: no timer, no probe loop.
+/// STARTED runs right before the thread blocks (a test hook: it says the wait began; the serve passes a no-op).
+pub(crate) fn wait_free(
+    b: &saman::Blocking,
+    root: &Path,
+    id: &str,
+    started: impl FnOnce(),
+) -> villa::Result<()> {
+    let path = root.join(lock_rel(id));
+    started();
+    eitri::claim::wait_free(b, &path)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))
+}
+
+/// Whether a process holds ITEM's claim, or its maker's lock ([`lock_rel`]). An item with no claim, or a claim path that
+/// is not there, has no live holder; a probe that fails is taken as live (nothing is done to an item that may be read).
+fn claim_live(b: &saman::Blocking, reg: &Register, id: &str) -> bool {
+    let Some((item, rel)) = reg.get(id) else {
+        return false;
+    };
+    let Some(path) = claim_path(&item, &rel) else {
+        return false;
+    };
+    [path, lock_rel(id)]
+        .iter()
+        .any(|p| match eitri::claim::probe(b, &reg.root().join(p)) {
+            Ok(p) => p == eitri::claim::Probe::Live,
+            Err(_) => true,
+        })
 }
 
 /// What a removal holds while it moves an item's paths: a slot's locks, or a pool folder's partition lock and its
@@ -457,6 +592,20 @@ fn hold_for_removal(
         let locks = Locks::of(&slot_paths(root, sid)?);
         locks_held.push(take(sid, "checkout", locks.try_update(b))?);
         locks_held.push(take(sid, "build dir", locks.try_target(b))?);
+    }
+    // a reader or maker that holds the item's claim keeps it where it is (a copy streams from an export, an import's
+    // maker writes its part, an artifact's reader mounts it)
+    let live = |p: PathBuf| {
+        eitri::claim::probe(b, &root.join(p)).map_or(true, |p| p == eitri::claim::Probe::Live)
+    };
+    if let Some(claim) = claim_path(item, rel)
+        && ((!item.id.starts_with(super::outputs::ID_PREFIX) && live(claim))
+            || live(lock_rel(&item.id)))
+    {
+        return Err(io::Error::other(format!(
+            "{} is in use (its claim is held)",
+            item.id
+        )));
     }
     if item.id.starts_with(super::outputs::ID_PREFIX) {
         let dir = root.join(rel);
@@ -683,6 +832,11 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
     for (id, state) in reg.states() {
         let r = match on_restart(&state) {
             RestartStep::Stay => continue,
+            // a holder or a maker of another serve (or another hub that shares the folder) is alive while it holds the
+            // item's claim: its item stays as it is (rule R3)
+            RestartStep::CheckHolder | RestartStep::CheckMaker if claim_live(b, reg, &id) => {
+                continue;
+            }
             RestartStep::Replan | RestartStep::CheckHolder => {
                 let ev = if matches!(state, ItemState::Held { .. }) {
                     Event::Release
@@ -693,7 +847,7 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
                     .map(|_| ())
                     .map_err(io::Error::other)
             }
-            RestartStep::Trash => reg
+            RestartStep::CheckMaker => reg
                 .next_trash(b)
                 .and_then(|trash| {
                     let evict = fplan::Evict {
@@ -833,7 +987,53 @@ fn podman(b: &saman::Blocking, args: &[&str], limit: Duration) -> io::Result<cra
     crate::tool::limited(b, Path::new("podman"), args, &[], limit).map_err(io::Error::other)
 }
 
-fn remove_image(b2: &saman::Blocking, id: &str) -> io::Result<()> {
+/// At the start of `serve` (design decision 4): each podman image with the label of an artifact (`artifact::LABEL`) that
+/// no register entry names, and no job folder's iidfile (a build that ended while `serve` was down is committed by its
+/// end), is removed. Returns how many went. A failure of podman is a warning; the next start tries again.
+pub fn sweep_unowned_images(b: &saman::Blocking, reg: &Register) -> usize {
+    let filter = format!("label={}", crate::artifact::LABEL);
+    let out = match podman(
+        b,
+        &["images", "--no-trunc", "-q", "--filter", &filter],
+        PODMAN_LIMIT,
+    ) {
+        Ok(o) if o.status.success() => o,
+        Ok(o) => {
+            tracing::warn!(stderr = %String::from_utf8_lossy(&o.stderr).trim(), "the guard: the labelled images were not listed");
+            return 0;
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "the guard: the labelled images were not listed");
+            return 0;
+        }
+    };
+    // the images a job folder's iidfile names are a build's, not yet committed
+    let mut built = BTreeSet::new();
+    if let Ok(rd) = eitri::fs::read_dir(b, reg.root().join("jobs")) {
+        for d in rd.flatten() {
+            if let Ok(id) =
+                crate::artifact::image::built_id(b, &d.path().join(crate::artifact::image::IIDFILE))
+            {
+                built.insert(id);
+            }
+        }
+    }
+    let mut n = 0;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let id = bare_id(line);
+        if id.is_empty() || built.contains(id) || reg.image_owned_besides(id, "") {
+            continue;
+        }
+        match remove_image(b, id) {
+            Ok(()) => n += 1,
+            Err(e) => tracing::warn!(image = %id, error = %e, "the guard: an unowned image stays"),
+        }
+    }
+    n
+}
+
+/// Podman's `image rm` of image ID (a bare hex id). An image podman does not know is removed already.
+pub fn remove_image(b2: &saman::Blocking, id: &str) -> io::Result<()> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -841,7 +1041,8 @@ fn remove_image(b2: &saman::Blocking, id: &str) -> io::Result<()> {
         ));
     }
     let out = podman(b2, &["image", "rm", id], PODMAN_LIMIT)?;
-    if out.status.success() {
+    let said = String::from_utf8_lossy(&out.stderr).to_lowercase();
+    if out.status.success() || said.contains("no such image") || said.contains("image not known") {
         Ok(())
     } else {
         Err(io::Error::other(format!(
@@ -1722,6 +1923,252 @@ mod tests {
                 done[1]
             );
             assert!(!eitri::fs::present(b, t.path().join(rel_of("jobs/a.1"))));
+        })
+        .unwrap();
+    }
+
+    /// An artifact item ID that names podman image HEX, with its folder.
+    fn artifact_with_image(b: &saman::Blocking, reg: &mut Register, id: &str, hex: &str) {
+        let rel = rel_of(id);
+        eitri::fs::create_dir_all(b, reg.root().join(&rel).join("x")).unwrap();
+        reg.add(b, item(id, ItemKind::Artifact, 4 * DAY), &rel)
+            .unwrap();
+        reg.transition(b, id, Change::Image(hex.into()), NOW)
+            .unwrap();
+    }
+
+    // [D] tmpfs root (runner disk owners design, test 15; B6; R4) An artifact whose podman image would not go leaves an
+    // `image:<id>` item of its own, made before the removal and `Kept` with the refusal; a later pass removes it.
+    #[test]
+    fn a_failed_image_removal_keeps_an_image_item() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let hex = "1f".repeat(32);
+            artifact_with_image(b, &mut reg, "artifact:gate:p:a1", &hex);
+            let id = "artifact:gate:p:a1";
+            remove_one(b, &mut reg, id, &evict(id, 3), &|_| {
+                Err(io::Error::other("image is in use by a container"))
+            })
+            .unwrap();
+            assert!(reg.get(id).is_none(), "the artifact is gone");
+            let image = format!("image:{hex}");
+            assert!(matches!(
+                reg.state(&image),
+                Some(forseti::disk::state::ItemState::Kept {
+                    why: forseti::disk::state::KeptWhy::Refused(_)
+                })
+            ));
+            // the next pass plans the image item and podman lets it go
+            remove_one(b, &mut reg, &image, &evict(&image, 3), &|_| Ok(())).unwrap();
+            assert!(reg.get(&image).is_none());
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (test 16; R4) An image that two entries name goes only when the last of them goes.
+    #[test]
+    fn an_image_two_entries_name_stays_until_the_last_goes() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let hex = "2f".repeat(32);
+            artifact_with_image(b, &mut reg, "artifact:gate:p:a1", &hex);
+            artifact_with_image(b, &mut reg, "artifact:gate:q:a1", &hex);
+            let asked = std::cell::RefCell::new(Vec::new());
+            let rm = |i: &str| {
+                asked.borrow_mut().push(i.to_string());
+                Ok(())
+            };
+            remove_one(
+                b,
+                &mut reg,
+                "artifact:gate:p:a1",
+                &evict("artifact:gate:p:a1", 3),
+                &rm,
+            )
+            .unwrap();
+            assert!(
+                asked.borrow().is_empty(),
+                "the image went while another entry names it: {:?}",
+                asked.borrow()
+            );
+            remove_one(
+                b,
+                &mut reg,
+                "artifact:gate:q:a1",
+                &evict("artifact:gate:q:a1", 3),
+                &rm,
+            )
+            .unwrap();
+            assert_eq!(*asked.borrow(), std::slice::from_ref(&hex));
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (test 18; B7) A job folder of an image build that crashed before `done` holds the iidfile: its
+    // removal reads the id first and drops the image, when no entry names it.
+    #[test]
+    fn a_job_folder_with_an_iidfile_drops_its_image() {
+        saman::entry(|b| {
+            let (t, mut reg) = folder(b, &[item("job:b.1", ItemKind::JobFolder, 4 * DAY)]);
+            let hex = "3f".repeat(32);
+            let dir = t.path().join(rel_of("job:b.1"));
+            eitri::replace_file(
+                b,
+                &dir.join(crate::artifact::image::IIDFILE),
+                format!("sha256:{hex}\n").as_bytes(),
+            )
+            .unwrap();
+            let asked = std::cell::RefCell::new(Vec::new());
+            remove_one(b, &mut reg, "job:b.1", &evict("job:b.1", 3), &|i| {
+                asked.borrow_mut().push(i.to_string());
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(*asked.borrow(), std::slice::from_ref(&hex));
+        })
+        .unwrap();
+    }
+
+    /// An export staging item for key K with its folder (`claim`, `stream.tar`).
+    fn staging(b: &saman::Blocking, reg: &mut Register, k: &str) -> (String, PathBuf) {
+        let key = forseti::ArtifactKey(k.repeat(64));
+        let id = crate::artifact::export::staging_id(forseti::artifact::Variant::Gate, "p", &key);
+        let rel = Path::new("exports").join(format!("gate@{k}"));
+        eitri::fs::create_dir_all(b, reg.root().join(&rel)).unwrap();
+        eitri::replace_file(b, &reg.root().join(&rel).join("stream.tar"), b"tar").unwrap();
+        reg.add(b, item(&id, ItemKind::Artifact, 4 * DAY), &rel)
+            .unwrap();
+        (id, rel)
+    }
+
+    // [D] tmpfs root, real flock (test 21; B9) A staging item that a copy still reads (its claim is held) is not removed,
+    // though the first copy's release made it `Kept`.
+    #[test]
+    fn the_guard_keeps_a_staging_file_a_copy_still_reads() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let (id, rel) = staging(b, &mut reg, "a");
+            let claim = eitri::claim::take(b, &t.path().join(&rel).join("claim")).unwrap();
+            let r = remove_one(b, &mut reg, &id, &evict(&id, 3), &|_| Ok(()));
+            assert!(r.is_err(), "removed while a copy reads it");
+            assert!(eitri::fs::present(
+                b,
+                t.path().join(&rel).join("stream.tar")
+            ));
+            drop(claim);
+            remove_one(b, &mut reg, &id, &evict(&id, 3), &|_| Ok(())).unwrap();
+            assert!(!eitri::fs::present(b, t.path().join(&rel)));
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root, real flock (test 22; 2.3) A restart of this serve leaves a pool clone that another serve makes
+    // (its folder's `hold` is held): the `Making` item stays.
+    #[test]
+    fn restart_keeps_a_pool_clone_another_serve_makes() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let rel = Path::new("pool/p/private/author/tc/target/o1");
+            eitri::fs::create_dir_all(b, t.path().join(rel).join("data")).unwrap();
+            let id = "output:p/private/author/tc/target/o1";
+            reg.transition(
+                b,
+                id,
+                Change::Add {
+                    item: item(id, ItemKind::Output, 0),
+                    rel: rel.to_path_buf(),
+                    making: true,
+                },
+                NOW,
+            )
+            .unwrap();
+            let claim = eitri::claim::take(b, &t.path().join(rel).join("hold")).unwrap();
+            restart(b, &mut reg);
+            assert_eq!(
+                reg.state(id),
+                Some(forseti::disk::state::ItemState::Making),
+                "a live maker's clone was trashed"
+            );
+            drop(claim);
+            restart(b, &mut reg);
+            assert_eq!(reg.state(id), None, "no live maker: the folder goes");
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root, real flock (gap 1) An entry that is `Making` has no moment with no live claim: while the maker holds
+    // its lock (taken before the entry) and the folder is not made yet, and again while the folder exists with no `hold`
+    // yet, a restart pass of another serve never trashes it.
+    #[test]
+    fn a_restart_between_the_steps_of_a_pool_folders_making_never_trashes_it() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let rel = Path::new("pool/p/private/author/tc/target/o1");
+            let id = "output:p/private/author/tc/target/o1";
+            // step 1: the maker's lock, nothing else
+            let lock = take_lock(b, t.path(), id, false).unwrap();
+            restart(b, &mut reg);
+            // step 2: the entry, no folder yet
+            reg.transition(
+                b,
+                id,
+                Change::Add {
+                    item: item(id, ItemKind::Output, 0),
+                    rel: rel.to_path_buf(),
+                    making: true,
+                },
+                NOW,
+            )
+            .unwrap();
+            restart(b, &mut reg);
+            assert_eq!(reg.state(id), Some(ItemState::Making), "no folder yet");
+            // step 3: the folder, no `hold` yet
+            eitri::fs::create_dir_all(b, t.path().join(rel).join("data")).unwrap();
+            restart(b, &mut reg);
+            assert_eq!(reg.state(id), Some(ItemState::Making), "no hold yet");
+            // step 4: the hold is taken, the lock let go
+            let hold = eitri::claim::take(b, &t.path().join(rel).join("hold")).unwrap();
+            drop(lock);
+            restart(b, &mut reg);
+            assert_eq!(reg.state(id), Some(ItemState::Making), "the hold stands");
+            drop(hold);
+            restart(b, &mut reg);
+            assert_eq!(reg.state(id), None, "no live maker: it goes");
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root, real flock (test 23; 2.3) A restart leaves a staging item that another serve's copy holds (its claim
+    // is held), and releases it when no claim is.
+    #[test]
+    fn restart_keeps_an_export_another_serve_holds() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let (id, rel) = staging(b, &mut reg, "b");
+            reg.transition(b, &id, Change::State(Event::Hold("copy c1".into())), NOW)
+                .unwrap();
+            let claim = eitri::claim::take(b, &t.path().join(&rel).join("claim")).unwrap();
+            restart(b, &mut reg);
+            assert!(
+                matches!(
+                    reg.state(&id),
+                    Some(forseti::disk::state::ItemState::Held { .. })
+                ),
+                "another serve's copy lost its hold: {:?}",
+                reg.state(&id)
+            );
+            drop(claim);
+            restart(b, &mut reg);
+            assert!(matches!(
+                reg.state(&id),
+                Some(forseti::disk::state::ItemState::Kept { .. })
+            ));
         })
         .unwrap();
     }

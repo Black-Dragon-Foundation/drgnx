@@ -88,9 +88,11 @@ const VERSION: u32 = 3;
 /// The folders under the runner folder whose children are items, with the depth of the items below each: a cache is
 /// `cache/<project>/<trust>/<role>/<name>`, a pool folder `pool/<project>/<trust>/<role>/<toolchain>/<path>/<n>`. A
 /// child that the register does not know is `unknown`.
-const ITEM_PARENTS: [(&str, usize); 11] = [
+const ITEM_PARENTS: [(&str, usize); 13] = [
     ("jobs", 1),
     ("artifacts", 1),
+    ("exports", 1),
+    ("imports", 1),
     ("outputs", 1),
     ("slots", 1),
     ("slots-git", 1),
@@ -548,6 +550,20 @@ impl Register {
     /// The podman image that is a part of artifact item ID (an `image` artifact's), none for any other item.
     pub fn image_of(&self, id: &str) -> Option<String> {
         self.entries.get(id).and_then(|e| e.image.clone())
+    }
+
+    /// Whether an entry other than EXCEPT owns the podman image IMG (a bare id or `sha256:<id>`): an artifact, an import
+    /// or a job folder that names it, or the `image:<id>` item that holds it alone (runner disk owners design, R4).
+    pub fn image_owned_besides(&self, img: &str, except: &str) -> bool {
+        let bare = |s: &str| {
+            let s = s.trim();
+            s.strip_prefix("sha256:").unwrap_or(s).to_string()
+        };
+        let want = bare(img);
+        let alone = format!("image:{want}");
+        self.entries.iter().any(|(id, e)| {
+            id != except && (*id == alone || e.image.as_deref().is_some_and(|i| bare(i) == want))
+        })
     }
 
     /// Artifact item ID's content digest as its commit recorded it; none when it was not recorded.

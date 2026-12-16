@@ -873,7 +873,12 @@ An artifact is a build output a later job uses; the runner builds it itself and 
 
 - **The store** (`artifact::store`): `<root>/artifacts/<project>@<variant>@<kind>@<key>` (the variant: `gate`,
   `author` for a `command`, or `any` for a `fetch` and an `image`; artifact placement spec §9.1). A build writes
-  `<name>.part`; `commit` makes the files read-only and renames it, so a part is never visible as an artifact and a
+  `<maker>/part`, in the folder of its maker (an attempt's job folder `jobs/<job>.<n>`, or a copy's folder
+  `imports/<name>`; runner disk owners design, rule R2): a part belongs to its maker, never to its key, so two makers of
+  one key have two parts and none removes another's, and a part left by a crash goes with its maker's folder (the
+  guard's removal of a folder that holds a part sweeps the blobs). `commit` makes the files read-only, takes a shared
+  claim on the part (`eitri::claim`), adds the artifact item as `Making` (rule R1: the entry before the rename), renames
+  the part, and then the item is `Kept`; so a part is never visible as an artifact and a
   committed key is never written again. A commit registers a `DiskItem` (`artifact:<variant>:<project>:<key>`, kind
   `Artifact`, private-keys trust) with the disk register, and its content digest (`content_digest`: `sha256:` over a
   manifest of every entry in path order, its mode, size and file hash); the hub pins the ids its queued jobs (pinned)
@@ -900,6 +905,13 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   attempt's `download-list` file and runs `sleipnir files-fetch --list-file F --store ROOT … -- COMMAND`, where COMMAND
   is the container's `podman run` of the fetch's `steps`. The download runs through a proxy of its own; when it has
   passed, the process becomes COMMAND (`draugr::exec`), which has no network. The resolving fetch has no list.
+- **An image has an owner at every moment** (rule R4): a job folder that built one records its id (the iidfile) on its
+  item before anything else, and the end of a build that does not commit (the key is present, the job failed, the label
+  does not fit) drops it; the guard's removal of a job folder reads the iidfile first. An image import's item names the
+  image (`image::archive_id`, read from the archive before `podman load`) before podman has it. The guard removes an
+  image only when no register entry names it (`guard::drop_image`: the `image:<id>` item first, then `podman image
+  rm`; "no such image" counts as removed), and at the start of `serve` it removes the images with the label
+  `org.drgnx.artifact` that no entry names.
 - **An image artifact is one item**: its folder holds `image.json`, and its podman image is a part of the item
   (`Register::image_of`), removed with it. Its digest is `sha256:<image id>`. Register version 3 made the change: a
   version 2 register is stepped forward at its first open (a `fetch`'s gate and author items fold into one `any` item,
@@ -916,7 +928,10 @@ An artifact is a build output a later job uses; the runner builds it itself and 
 - **Copies** (`artifact::export`, `artifact::import`, `serve::copies`; artifact placement spec §6.2): the hub relays an
   artifact from one runner to another. The source makes the artifact's stream a staging file under `exports/` (a
   folder's tar, entries in path order with their modes and no times or owners; an image's `podman save --format
-  oci-archive`), on a thread, as its own register item `export:<variant>:<project>:<key>`; the artifact and the file
+  oci-archive`), on a thread, as its own register item `export:<variant>:<project>:<key>` whose folder is
+  `exports/<name>/{claim,stream.tar}`: the item is `Making` before the first byte, the maker and each copy that reads
+  the stream hold `claim` shared (the guard never removes a stream a copy reads), and a second maker that finds a live
+  one is answered `copy-busy` (never an error of the source: the hub plans the copy again). The artifact and the file
   are held (`Held`) while the copy reads them. The staging file is named by the artifact's key, which names its content,
   so a file of an earlier copy that is as long as its register item says is used again: the same key is saved once (an
   image's `podman save` takes minutes). It stays at rest after the copy, and the disk guard may remove it alone. It
@@ -926,7 +941,10 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   The target answers `import-begin` with what it has (`import-part`), or with `imported` at once when it already holds
   the artifact whole with the digest the hub names (for an image, podman has its id too): the hub's relay ends the copy
   on that frame, the source is never asked and no byte moves. Otherwise it writes each chunk at that offset into
-  `artifacts/<name>.import` (a lost link keeps it), and at the stream's end unpacks or loads it and commits; the commit
+  `imports/<name>/stream` (a lost link keeps it). The copy is a register item `import:<variant>:<project>:<key>` before
+  its first byte, with its folder `imports/<name>/{claim,stream,part/}` and `claim` held shared by the copy; an
+  `import-begin` that finds a live claim of another process answers `copy-busy`, one that finds this serve's own stale
+  copy takes it over, and `copy-cancel` releases the item, so the guard may remove the folder. At the stream's end it unpacks or loads the stream and commits; the commit
   reads every file once (`store::hash_tree`: the content digest, which must be the source's, the blob store's names and
   the register's digest come from that one pass); `imported` carries the digest (read from the register), or why not
   ("no room" for a full disk). `copy-cancel` ends either
@@ -1141,6 +1159,16 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
   goes with its checkout, git dir and build dir. An image goes with `podman image rm`, never forced; one the register
   doesn't hold (one we didn't pull) is never removed; an image artifact's podman image goes with its folder. Every
   outcome (`Evicted`) goes to `log`.
+- **Claims** (runner disk owners design, rule R3; `eitri::claim`). A maker or reader of an item holds a shared `flock` on
+  the item's claim path (`guard::claim_path`: a pool folder's `hold`, an import's or export's `claim`, an artifact's own
+  folder), and a probe (a non-blocking exclusive lock, let go at once) says live, dead or gone: the kernel ends a lock
+  with its process, so "this serve started" never means "the maker is dead". `restart` reads each item by its state and
+  its claim: `Making` with no live claim goes to the trash (`MakeFailed`), with a live one it stays; `Held` with a live
+  claim stays, else it is released; `Doomed` is `Kept` again; `Trashed` is finished; then the blobs are swept. A
+  removal of an item whose claim is live is refused. A folder that holds a part also sweeps the blobs when it goes, and a
+  job folder that built an image names it (`Change::Image`, from the iidfile) before it moves, so `drop_image` (the
+  `image:<id>` item first, then `podman image rm`) never leaves an image with no owner. `serve` takes an exclusive lock
+  `<root>/serve-<hub>.lock` for its life: a second serve of one hub on one runner folder is refused (`unavailable`).
 - **Slices.** A tree removal and an empty of the trash go in slices of `DiskPolicy.slice_bytes` (256 MiB;
   `eitri::remove_tree_slice` returns `Slice {bytes, done}` and stops after the entry that passes the budget). Between
   two slices `carry_out` runs the IO pace (`pace(io_full10, policy)`), so a large tree does not hold the disk. The
@@ -1297,6 +1325,16 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 - **A copy is held as an attempt is.** A copy's frames (`export`, `import-begin`, `import-chunk`, `copy-cancel`)
   wait for the call that holds the copy (`copy:<id>`, attempt 0), so chunks are written in order. A resume's new
   offset drops the chunks read for the old one.
+- **`copy-busy`** (runner → hub, `{copy, item}`) and **`item-free`** (runner → hub, `{item}`): a runner found a live
+  maker of the same stream (an export staging item) or copy (an import item), held by a maker lock
+  (`locks/<item>`, `eitri::claim::take_alone`). `copy-busy` ends the copy without a failure of the source and names the
+  item: the hub's copy goes to `busy` and waits. The kernel is the event: when `serve` answers busy it starts one waiter
+  thread per item (not per copy) that blocks on the item's lock (`eitri::claim::wait_free`, an exclusive `flock`) and
+  sends `item-free`, the one event that asks again, when it gets it. The kernel gives the lock when every holder has
+  ended or died, whatever the holder is: this serve's own maker, another process, another hub's serve, or a crash; a
+  maker that ended before the waiter started gives it at once, so no wake-up is lost and no timer or probe loop runs.
+  A lost link or a hub restart ends a busy copy typed. Both frames are in the protocol round-trip list (`proto::tests`),
+  and the relay, the copy state and the waiter (a child process that ends, and one that is killed) have their own tests.
 - **The jobserver's pool** is made with the first job that takes part, or at the hello of a restarted `serve` that finds one running; the starts that come while it is made wait for
   it, in order, and start without it when it can't be made.
 

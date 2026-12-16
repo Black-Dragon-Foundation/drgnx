@@ -272,6 +272,11 @@ pub fn lease(
     let take =
         |n: u32, move_to: &mut dyn FnMut(&SlotPaths) -> Result<()>| -> Result<Option<Lease>> {
             let paths = paths(root, key, n);
+            // R1: the instance is in the register before its checkout is made (the entry of one that is there keeps its
+            // state; a use counts at the job's start)
+            Register::open(b, root)
+                .and_then(|mut r| register(b, &mut r, &paths, key, n, super::register::epoch_s()))
+                .map_err(|e| SyncError::Io(io::Error::other(e.to_string())))?;
             let Some(held) = hold(b, &paths, inputs, || move_to(&paths))? else {
                 return Ok(None);
             };
@@ -1517,6 +1522,33 @@ mod tests {
             let mut want = vec![key("w").id(), key("w2").id()];
             want.sort();
             assert_eq!(present(b2, d.path()), want);
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (runner disk owners design, test 26; B13, R1) A slot is registered before its checkout: a checkout
+    /// that fails leaves a `Kept` slot item, never a folder that the register does not know.
+    #[test]
+    fn a_slot_is_registered_before_its_checkout() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let k = key("p");
+            let r = lease(b, root, &k, "in", None, 4, |_| {
+                Err(SyncError::Io(io::Error::other("the checkout failed")))
+            });
+            assert!(r.is_err(), "the checkout error is the lease's");
+            let reg = Register::open(b, root).unwrap();
+            let slots: Vec<_> = reg
+                .items()
+                .into_iter()
+                .filter(|i| i.kind == ItemKind::Slot)
+                .collect();
+            assert_eq!(slots.len(), 1, "the slot has no entry: {slots:?}");
+            assert!(matches!(
+                reg.state(&slots[0].id),
+                Some(forseti::disk::state::ItemState::Kept { .. })
+            ));
         })
         .unwrap();
     }

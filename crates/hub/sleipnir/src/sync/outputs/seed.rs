@@ -32,13 +32,26 @@ impl Pool {
         p: &Picked,
         now: u64,
     ) -> villa::Result<Registered> {
-        let id = self.id_of(&p.dir);
-        let rel = p
-            .dir
+        let seed = p.seed.as_ref().map(|s| self.id_of(&s.dir));
+        self.register_dir(b, reg, k, &p.dir, seed, now)
+    }
+
+    /// [`Pool::register_new`] for folder DIR that need not be made yet (rule R1: the entry comes before the folder);
+    /// SEED is its seed's id.
+    pub(super) fn register_dir(
+        &self,
+        b: &saman::Blocking,
+        reg: &mut Register,
+        k: &PoolSlot,
+        dir: &std::path::Path,
+        seed: Option<String>,
+        now: u64,
+    ) -> villa::Result<Registered> {
+        let id = self.id_of(dir);
+        let rel = dir
             .strip_prefix(&self.root)
             .map_err(|_| villa::Error::refused("a pool folder outside the runner folder"))?
             .to_path_buf();
-        let seed = p.seed.as_ref().map(|s| self.id_of(&s.dir));
         let item = DiskItem {
             id: id.clone(),
             kind: ItemKind::Output,

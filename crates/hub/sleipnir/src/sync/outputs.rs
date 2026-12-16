@@ -463,17 +463,25 @@ impl Pool {
         };
         // a number whose item is still registered is not taken again: the folder moved to the trash keeps its item until
         // its removal ends, and the end would drop the register entry of a new folder of that number (the audit, C10)
-        let reg = Register::open(b, &self.root)?;
+        let mut reg = Register::open(b, &self.root)?;
         let n = (1..)
             .find(|n| {
                 !used.contains(n) && reg.get(&self.id_of(&part.join(format!("o{n}")))).is_none()
             })
             .unwrap_or(1);
         let dir = part.join(format!("o{n}"));
+        // R1: the entry comes before the folder (`Making` for a clone of a seed): a crash between leaves an entry, never
+        // a folder the register does not know
+        // the maker's lock comes before the entry, and goes only when the folder's `hold` is taken: the entry is never
+        // `Making` with no live claim (a restart pass of another process reads both)
+        let maker = super::guard::take_lock(b, &self.root, &self.id_of(&dir), false)?;
+        let seed_id = seed.as_ref().map(|s| self.id_of(&s.dir));
+        self.register_dir(b, &mut reg, k, &dir, seed_id, epoch_s())?;
         eitri::fs::create_dir_all(b, dir.join("data")).map_err(|e| io_err("a new folder", e))?;
         let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
             .map_err(|e| io_err("a folder's lock", e))?;
         flock(&hold, FlockOperation::LockShared).map_err(|e| io_err("a folder's lock", e))?;
+        drop(maker);
         Ok(Picked {
             n,
             dir,

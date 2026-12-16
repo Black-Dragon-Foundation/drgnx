@@ -158,6 +158,10 @@ fn run_with<R: Read + Send + 'static>(
                 }
             }
             Ok(Event::Telemetry(f)) => {
+                // an item's waiter is done when its `item-free` goes up
+                if let crate::proto::Frame::ItemFree { item } = &f {
+                    s.item_waits.remove(item);
+                }
                 if s.send(&f) == Next::Stop {
                     return 0;
                 }

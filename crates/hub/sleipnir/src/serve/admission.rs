@@ -244,6 +244,11 @@ impl Ctx {
             input_key: o.input_key,
             slot: None,
         };
+        // R1: the register entry first, then the folder; an entry that cannot be written refuses the offer
+        if let Err(e) = self.register_job(b, &dir, &meta.spec) {
+            self.unreserve(b, &o.r);
+            return refuse(o.r, format!("the disk register: {e}"), None);
+        }
         let made = ["src", platform::OUTPUTS_DIR]
             .iter()
             .try_for_each(|d| eitri::fs::create_dir_all(b, dir.join(d)))
@@ -252,7 +257,6 @@ impl Ctx {
             self.unreserve(b, &o.r);
             return refuse(o.r, format!("the attempt's folder: {e}"), None);
         }
-        self.register_job(b, &dir, &meta.spec);
         OfferOut::Admitted {
             dir,
             meta: Box::new(meta),

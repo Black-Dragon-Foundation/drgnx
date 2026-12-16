@@ -186,8 +186,10 @@ pub fn transition(s: &ItemState, e: &Event) -> villa::Result<ItemState> {
 pub enum RestartStep {
     /// Nothing: the state stays (a `Kept` item, a `Gone` record).
     Stay,
-    /// The unfinished folder goes into trash (`MakeFailed`); a pool folder is made again when a job asks.
-    Trash,
+    /// The maker's claim decides: none alive (or no claim at all), `MakeFailed` and the trash (the unfinished folder
+    /// goes; a pool folder is made again when a job asks); a live maker (another serve's, or a hub that shares the
+    /// folder) keeps its item `Making`.
+    CheckMaker,
     /// The holder's lock decides: none alive, `Release`.
     CheckHolder,
     /// The state went back to `Kept`; the next pass plans again (no file was touched).
@@ -199,7 +201,7 @@ pub enum RestartStep {
 /// The step the host takes for an item in state S at start.
 pub fn on_restart(s: &ItemState) -> RestartStep {
     match s {
-        ItemState::Making => RestartStep::Trash,
+        ItemState::Making => RestartStep::CheckMaker,
         ItemState::Held { .. } => RestartStep::CheckHolder,
         ItemState::Kept { .. } | ItemState::Gone { .. } => RestartStep::Stay,
         ItemState::Doomed { .. } => RestartStep::Replan,

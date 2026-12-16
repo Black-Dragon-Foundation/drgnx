@@ -3,15 +3,17 @@
 //! `serve-copy` class ([`super::calls::COPY`]), and a copy's frames wait their turn as an attempt's do
 //! ([`super::calls::copy_key`]): the loop never waits on the disk for a copy.
 //!
-//! - **Source.** `export` makes the artifact's stream a staging file under `exports/` (a folder's tar, an image's
-//!   `podman save`) as its own register item, named by the artifact's key; a file that is whole is used again, so the
+//! - **Source.** `export` makes the artifact's stream a staging file in its own folder `exports/<name>/` (a folder's tar,
+//!   an image's `podman save`) as its own register item, named by the artifact's key; the copy holds the folder's claim
+//!   while it reads, and a live maker of the same stream answers `copy-busy`; a file that is whole is used again, so the
 //!   same key is saved once. The artifact and the file are held while the copy reads them. The loop reads the next
 //!   chunks of an export from the asked offset in one call (`export-chunk`, with the stream's size and the artifact's
 //!   digest) when it has credit: at most [`outbox::EXPORT_WINDOW`] bytes of `export-chunk` frames wait in the link's
 //!   queue, and the link's writer tells the loop each time it takes one (no timer). At the last chunk the holds go;
 //!   the staging file stays, for the next copy of the key, until the disk guard removes it. A resume asks again from
 //!   its offset, and chunks read for the old offset are dropped.
-//! - **Target.** `import-begin` answers what the target has (`import-part`), or `imported` at once when the target holds
+//! - **Target.** `import-begin` makes the copy an item with its folder and claim (`imports/<name>/`; a live claim of
+//!   another process answers `copy-busy`) and answers what the target has (`import-part`), or `imported` at once when the target holds
 //!   the artifact whole with the digest the hub names (no byte moves, and the source is never asked); each
 //!   `import-chunk` at that offset is added; at the stream's end the artifact is unpacked or loaded, checked against
 //!   the digest (in the commit's one read of the files) and committed, and `imported` says how it ended. A lost link
@@ -42,6 +44,8 @@ pub(super) struct Export {
     staged: Staged,
     offset: u64,
     digest: String,
+    /// The copy's shared claim on the staging folder (rule R3): while it lives no guard removes the stream it reads.
+    _claim: Option<eitri::claim::Claim>,
 }
 
 /// The copies of this runner: the exports being sent and the imports coming in (an import is out of the map while a
@@ -75,6 +79,7 @@ impl Copies {
                 staged,
                 offset: 0,
                 digest: String::new(),
+                _claim: None,
             },
         );
     }
@@ -191,6 +196,7 @@ fn finish(b: &saman::Blocking, root: &Path, copy: String, imp: Import) -> Frame 
                 b,
                 &mut reg,
                 &|at| crate::artifact::image::load(b, at),
+                &|id| crate::sync::guard::remove_image(b, id),
                 epoch_s(),
             )
             .map(|id| crate::artifact::image::digest_of(&id))
@@ -301,6 +307,10 @@ impl<W: Write + 'static> Serve<W> {
                 let key = ArtifactKey(key);
                 let hold = copy_key(&copy);
                 let root = self.cfg.root.clone();
+                // a stale import of this serve's own for the key (the hub began again, a link was lost): it goes, so its
+                // claim is let go and the new copy takes the key over
+                let own = crate::artifact::import::import_id(variant, &project, &key);
+                self.disk.copies.imports.retain(|_, i| i.import_id() != own);
                 self.call(
                     &calls::COPY,
                     "import-begin",
@@ -309,12 +319,12 @@ impl<W: Write + 'static> Serve<W> {
                         if let Some(d) = held(b, &root, (&project, variant, &kind, &key), &digest) {
                             return Ok(Begun::Held(d));
                         }
-                        Import::begin(&store, &project, variant, &kind, &key, total, &digest).map(
-                            |i| {
-                                let have = i.have(b);
-                                Begun::Part(i, have)
-                            },
-                        )
+                        let mut i =
+                            Import::begin(&store, &project, variant, &kind, &key, total, &digest)?;
+                        // the entry, the folder and the claim before the first byte (a live maker of the key: busy)
+                        i.open(b, &mut Register::open(b, &root)?, epoch_s())?;
+                        let have = i.have(b);
+                        Ok(Begun::Part(i, have))
                     },
                     move |s, _b, done| match done.and_then(|r| r) {
                         Ok(Begun::Held(digest)) => s.send(&Frame::Imported {
@@ -326,6 +336,7 @@ impl<W: Write + 'static> Serve<W> {
                             s.disk.copies.imports.insert(copy.clone(), i);
                             s.send(&Frame::ImportPart { copy, have })
                         }
+                        Err(e) if e.kind() == villa::Kind::Unavailable => s.send_busy(copy, own),
                         Err(e) => s.send(&Frame::Imported {
                             copy,
                             digest: None,
@@ -344,7 +355,9 @@ impl<W: Write + 'static> Serve<W> {
                 // an import keeps its bytes for a resume; an export lets its artifact and its file go. The hub ends a
                 // stopped copy on its target's `imported`, so any end but an export answers it (a source's is not
                 // read: the hub takes `imported` from the target only)
-                self.disk.copies.imports.remove(&copy);
+                if let Some(i) = self.disk.copies.imports.remove(&copy) {
+                    self.import_end(i);
+                }
                 if let Some(x) = self.disk.copies.exports.remove(&copy) {
                     self.export_end(x);
                     return Next::Go;
@@ -383,6 +396,8 @@ impl<W: Write + 'static> Serve<W> {
             return self.export_failed(copy, format!("{kind:?} is no artifact kind"));
         }
         let item = item_id(variant, project, &key);
+        // the staging item a second maker of this stream is told busy on
+        let busy_item = export::staging_id(variant, project, &key);
         let root = self.cfg.root.clone();
         let (project, kind, c) = (project.to_string(), kind.to_string(), copy.clone());
         self.call(
@@ -397,6 +412,9 @@ impl<W: Write + 'static> Serve<W> {
                     key: &key,
                 };
                 let staged = stage(b, &root, &c, &item, &of)?;
+                // the copy's claim on the staging folder: held while the copy reads the stream
+                let claim = eitri::claim::take(b, &staged.path.with_file_name(export::CLAIM))
+                    .map_err(|e| villa::Error::unavailable(format!("the stream's claim: {e}")))?;
                 let digest = Register::open(b, &root)
                     .ok()
                     .and_then(|reg| reg.digest_of(&item))
@@ -406,6 +424,7 @@ impl<W: Write + 'static> Serve<W> {
                     staged,
                     offset,
                     digest,
+                    _claim: Some(claim),
                 })
             },
             move |s, _b, done| match done.and_then(|r| r) {
@@ -413,9 +432,78 @@ impl<W: Write + 'static> Serve<W> {
                     s.disk.copies.exports.insert(copy, x);
                     Next::Go
                 }
+                // a live maker of the stream: the hub waits for `item-free` (never read as a gone source)
+                Err(e) if e.kind() == villa::Kind::Unavailable => s.send_busy(copy, busy_item),
                 Err(e) => s.export_failed(copy, room_words(&e.to_string())),
             },
         )
+    }
+
+    /// Copy COPY ended `busy` on ITEM (a live maker holds it): `copy-busy` names the item the hub waits on, and one waiter
+    /// per item (not per copy) asks the kernel for the item's lock; the kernel gives it when the maker ends or dies (this
+    /// serve's, another process's, another hub's), and the waiter then sends `item-free`. No timer, no probe loop; a
+    /// maker that ended before the waiter started gives the lock at once.
+    fn send_busy(&mut self, copy: String, item: String) -> Next {
+        let sent = self.send(&Frame::CopyBusy {
+            copy,
+            item: item.clone(),
+        });
+        if sent == Next::Stop {
+            return sent;
+        }
+        self.wait_item(item);
+        Next::Go
+    }
+
+    /// The one waiter of ITEM, started if none is: its thread blocks on the item's lock and tells the loop to send
+    /// `item-free` ([`Event::Telemetry`]); the loop forgets the waiter when it sends. A `serve` driven by hand has no
+    /// loop, so no waiter.
+    fn wait_item(&mut self, item: String) {
+        let Some(events) = self.events.clone() else {
+            return;
+        };
+        if !self.item_waits.insert(item.clone()) {
+            return;
+        }
+        let root = self.cfg.root.clone();
+        let (waited, name) = (item.clone(), "item-wait");
+        let started = saman::spawn_thread(name, move |b| {
+            if let Err(e) = crate::sync::guard::wait_free(b, &root, &waited, || ()) {
+                tracing::warn!(item = %waited, error = %e, "the wait for an item's lock failed; it is told free");
+            }
+            drop(events.send(super::Event::Telemetry(Frame::ItemFree { item: waited })));
+        });
+        if let Err(e) = started {
+            self.item_waits.remove(&item);
+            annall::eline!("sleipnir serve: the waiter of {item}: {e}");
+        }
+    }
+
+    /// Import I was cancelled: its claim goes (the import is dropped), and its item is released, so the guard may remove
+    /// the folder with its bytes (on the copy class). The copy's bytes wait for a resume until the guard decides.
+    fn import_end(&mut self, i: Import) {
+        let root = self.cfg.root.clone();
+        self.call(
+            &calls::COPY,
+            "import-end",
+            None,
+            move |b| {
+                let id = i.import_id();
+                drop(i);
+                match Register::open(b, &root) {
+                    Ok(mut reg) => {
+                        super::note("the import", export::release(b, &mut reg, &id, epoch_s()))
+                    }
+                    Err(e) => annall::eline!("sleipnir serve: the import's end: {e}"),
+                }
+            },
+            |_, _b, done| {
+                if let Err(e) = done {
+                    annall::eline!("sleipnir serve: the import's end: {e}");
+                }
+                Next::Go
+            },
+        );
     }
 
     fn export_failed(&mut self, copy: String, error: String) -> Next {

@@ -32,7 +32,7 @@ fn build_dir(dir: &Path) -> PathBuf {
     dir.join(OUTPUTS_DIR).join("build")
 }
 use crate::sync::cache::{self, CacheJob, MountKind, SuiteCache};
-use crate::sync::register::{Register, epoch_s};
+use crate::sync::register::{Change, Register, epoch_s};
 
 /// What `launch` runs.
 pub(super) enum Plan {
@@ -218,8 +218,9 @@ pub(super) fn files_job(
     if b.kind != "fetch" || !b.steps.is_empty() {
         return Ok(None);
     }
-    let part = match Store::at(root).begin(
+    let part = match Store::at(root).begin_at(
         b2,
+        dir,
         spec.project.as_str(),
         variant(spec, &b.kind),
         &b.kind,
@@ -414,6 +415,11 @@ pub(super) fn prepare(
             inside: BUILD_INSIDE.into(),
         });
     }
+    // R1: each cache is in the register before its folder is made (a folder that is made and not registered is `unknown`)
+    if mounts.iter().any(|m| m.kind == MountKind::Cache) {
+        let mut reg = Register::open(b2, root)?;
+        cache::register(b2, &mut reg, &job, &specs, &mounts, epoch_s())?;
+    }
     let mut caches = vec![];
     for m in mounts.iter().filter(|m| m.kind == MountKind::Cache) {
         for d in std::iter::once(&m.host).chain(m.gate_ro.as_ref().map(|(h, _)| h)) {
@@ -426,10 +432,6 @@ pub(super) fn prepare(
             gate_ro: m.gate_ro.clone(),
         });
     }
-    if !caches.is_empty() {
-        let mut reg = Register::open(b2, root)?;
-        cache::register(b2, &mut reg, &job, &specs, &mounts, epoch_s())?;
-    }
     for c in &spec.derived.caches {
         ctx.caches.insert(c.name.clone(), c.inside.clone());
         if spec.role == Role::Author && c.sharing != forseti::Sharing::Private && !networked {
@@ -441,16 +443,17 @@ pub(super) fn prepare(
     let build = spec.derived.build.as_ref();
     let mut out = None;
     if let Some(b) = build {
-        let part = match store.begin(b2, project, variant(spec, &b.kind), &b.kind, &b.key)? {
-            Begun::Part(p) => p.release(),
-            // the key is here already: the build writes a folder of its attempt's, which [`done`] never commits
-            Begun::Present(_) => {
-                let spare = dir.join(OUTPUTS_DIR).join("present");
-                eitri::fs::create_dir_all(b2, &spare)
-                    .map_err(|e| villa::Error::io(format!("{}: {e}", spare.display())))?;
-                spare
-            }
-        };
+        let part =
+            match store.begin_at(b2, dir, project, variant(spec, &b.kind), &b.kind, &b.key)? {
+                Begun::Part(p) => p.release(),
+                // the key is here already: the build writes a folder of its attempt's, which [`done`] never commits
+                Begun::Present(_) => {
+                    let spare = dir.join(OUTPUTS_DIR).join("present");
+                    eitri::fs::create_dir_all(b2, &spare)
+                        .map_err(|e| villa::Error::io(format!("{}: {e}", spare.display())))?;
+                    spare
+                }
+            };
         ctx.out = Some(OUT_INSIDE.into());
         out = Some(part);
     }
@@ -529,6 +532,11 @@ fn host_stage(
     let specs: Vec<SuiteCache> = spec.derived.caches.iter().map(SuiteCache::from).collect();
     let mounts = cache::mounts_for(&job, &spec.derived.outputs, &specs);
     let outputs = output_mounts(&mounts, &spec.derived.outputs, at.pooled);
+    // R1: a host stage's caches are items before their folders are made, as a container job's are
+    if mounts.iter().any(|m| m.kind == MountKind::Cache) {
+        let mut reg = Register::open(b, root)?;
+        cache::register(b, &mut reg, &job, &specs, &mounts, epoch_s())?;
+    }
     let mut ctx = Ctx {
         src: src.display().to_string(),
         jobs: at.jobs.max(1),
@@ -731,8 +739,7 @@ fn image_job(
     let specs = [image_build_cache()];
     let mounts = cache::mounts_for(&job, &[], &specs);
     let host = &mounts[0].host;
-    eitri::fs::create_dir_all(b2, host)
-        .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
+    // the entry first (R1), then the folder
     cache::register(
         b2,
         &mut Register::open(b2, root)?,
@@ -741,6 +748,8 @@ fn image_job(
         &mounts,
         epoch_s(),
     )?;
+    eitri::fs::create_dir_all(b2, host)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
     // its first base input (the Containerfile's first `FROM` by digest), made present here by a pull or a copy: the
     // build's base by image ID, since a copied image has no repository digest for its `FROM` to find
     let store = Store::at(root);
@@ -797,6 +806,20 @@ pub(super) fn done(
     spec: &JobSpec,
     passed: bool,
 ) -> villa::Result<super::ArtifactEnd> {
+    done_with(b2, root, dir, spec, passed, &|id| {
+        crate::sync::guard::remove_image(b2, id)
+    })
+}
+
+/// [`done`] with RM_IMAGE as the way a podman image is removed (the guard's `image rm`), so a test needs no podman.
+pub(super) fn done_with(
+    b2: &saman::Blocking,
+    root: &Path,
+    dir: &Path,
+    spec: &JobSpec,
+    passed: bool,
+    rm_image: &dyn Fn(&str) -> std::io::Result<()>,
+) -> villa::Result<super::ArtifactEnd> {
     let Some(b) = &spec.derived.build else {
         return Ok(super::ArtifactEnd::Committed);
     };
@@ -806,8 +829,14 @@ pub(super) fn done(
     let now = epoch_s();
     match b.kind.as_str() {
         "command" => {
-            let Begun::Part(part) =
-                store.resume(b2, project, variant(spec, "command"), "command", &b.key)?
+            let Begun::Part(part) = store.resume_at(
+                b2,
+                dir,
+                project,
+                variant(spec, "command"),
+                "command",
+                &b.key,
+            )?
             else {
                 return Ok(super::ArtifactEnd::AlreadyPresent);
             };
@@ -823,7 +852,7 @@ pub(super) fn done(
         }
         "fetch" => {
             let Begun::Part(part) =
-                store.resume(b2, project, variant(spec, "fetch"), "fetch", &b.key)?
+                store.resume_at(b2, dir, project, variant(spec, "fetch"), "fetch", &b.key)?
             else {
                 return Ok(super::ArtifactEnd::AlreadyPresent);
             };
@@ -834,13 +863,41 @@ pub(super) fn done(
             crate::artifact::fetch::finish(b2, part, passed, &b.key.0, &reached, &mut reg, now)?;
         }
         "image" => {
+            // the image this job built (its iidfile) is named on the job folder's item before anything else happens, so
+            // it has an owner until an artifact takes it: whatever ends without a commit drops it (design 3.6, R4)
+            let job_item = dir
+                .strip_prefix(root)
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let built = if b.image.as_ref().is_some_and(|i| i.digest.is_none()) {
+                image::built_id(b2, &dir.join(image::IIDFILE))
+                    .ok()
+                    .filter(|id| !id.is_empty())
+            } else {
+                None
+            };
+            if let Some(id) = &built
+                && reg.get(&job_item).is_some()
+            {
+                reg.transition(b2, &job_item, Change::Image(id.clone()), now)?;
+            }
+            let drop_built = |reg: &Register| {
+                if let Some(id) = &built
+                    && !reg.image_owned_besides(id, &job_item)
+                    && let Err(e) = rm_image(id)
+                {
+                    tracing::warn!(image = %id, error = %e, "a built image that no artifact names stays");
+                }
+            };
             let Begun::Part(part) =
-                store.begin(b2, project, variant(spec, "image"), "image", &b.key)?
+                store.begin_at(b2, dir, project, variant(spec, "image"), "image", &b.key)?
             else {
+                drop_built(&reg);
                 return Ok(super::ArtifactEnd::AlreadyPresent);
             };
             if !passed {
                 part.abandon(b2);
+                drop_built(&reg);
                 return Ok(super::ArtifactEnd::Committed);
             }
             let recorded = (|| {
@@ -874,6 +931,7 @@ pub(super) fn done(
                 Ok(rec) => commit_image(b2, part, &rec, &mut reg, now)?,
                 Err(e) => {
                     part.abandon(b2);
+                    drop_built(&reg);
                     return Err(e);
                 }
             }
@@ -1448,6 +1506,146 @@ mod tests {
                     .any(|(k, v)| k == "SCCACHE_CACHE_SIZE" && v == "2048M"),
                 "{env:?}"
             );
+        })
+        .unwrap();
+    }
+
+    /// The cache items of the register at ROOT.
+    fn cache_items(b: &saman::Blocking, root: &Path) -> Vec<String> {
+        Register::open(b, root)
+            .unwrap()
+            .items()
+            .into_iter()
+            .filter(|i| i.kind == forseti::disk::ItemKind::Cache)
+            .map(|i| i.id)
+            .collect()
+    }
+
+    /// [D] tmpfs root (runner disk owners design, test 25; B11) A host stage makes its cache folders and registers them:
+    /// no cache folder is left as an `unknown` item on a runner that runs host stages.
+    #[test]
+    fn a_host_stage_registers_its_caches() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir, src) = folders(b, t.path());
+            let at = Attempt {
+                id: "t.1",
+                pooled: &[],
+                jobs: 1,
+            };
+            host_stage(b, &root, &dir, &src, &sized_cache_spec(), &at).unwrap();
+            assert!(
+                !cache_items(b, &root).is_empty(),
+                "the cache folder of a host stage is not in the register"
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (test 25; B10) A container job registers its caches before it makes their folders: a cache folder
+    /// that cannot be made leaves its entry, never a folder with no entry.
+    #[test]
+    fn a_cache_is_registered_before_its_folder() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir, src) = folders(b, t.path());
+            let spec = sized_cache_spec();
+            let outputs_dir = dir.join(OUTPUTS_DIR);
+            let job = CacheJob {
+                root: &root,
+                project: spec.project.as_str(),
+                trust: spec.trust,
+                role: spec.role,
+                id: "t.1",
+                outputs_dir: &outputs_dir,
+            };
+            let host = cache::mounts_for(&job, &[], &suite_caches(&spec))
+                .into_iter()
+                .find(|m| m.kind == MountKind::Cache)
+                .unwrap()
+                .host;
+            // a file where the cache folder goes: the folder can not be made
+            eitri::fs::create_dir_all(b, host.parent().unwrap()).unwrap();
+            eitri::replace_file(b, &host, b"in the way".as_slice()).unwrap();
+            let at = Attempt {
+                id: "t.1",
+                pooled: &[],
+                jobs: 1,
+            };
+            let r = prepare(
+                b,
+                &root,
+                &dir,
+                &src,
+                &spec,
+                &at,
+                &RunnerArgs::local("0000aaaa"),
+            );
+            assert!(r.is_err(), "the cache folder was made over a file");
+            assert!(
+                !cache_items(b, &root).is_empty(),
+                "the cache was not registered before its folder"
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (test 17; B7) An image build whose key is committed already (another job made it first) builds an
+    /// image no artifact names: the job folder item names it (the iidfile's id), and the end drops it.
+    #[test]
+    fn an_image_build_of_a_present_key_drops_its_image() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("runner");
+            let dir = root.join("jobs").join("t.1");
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            let spec = image_spec('a', Role::Gate);
+            let key = ArtifactKey("a".repeat(64));
+            let mut reg = Register::open(b, &root).unwrap();
+            Store::at(&root)
+                .begin(
+                    b,
+                    spec.project.as_str(),
+                    variant(&spec, "image"),
+                    "image",
+                    &key,
+                )
+                .unwrap()
+                .part()
+                .unwrap()
+                .commit(b, &mut reg, 3)
+                .unwrap();
+            let hex = "ab".repeat(32);
+            eitri::replace_file(
+                b,
+                &dir.join(image::IIDFILE),
+                format!("sha256:{hex}\n").as_bytes(),
+            )
+            .unwrap();
+            let item = forseti::disk::DiskItem {
+                id: "jobs/t.1".into(),
+                kind: forseti::disk::ItemKind::JobFolder,
+                owner: "p".into(),
+                machine: String::new(),
+                bytes: 0,
+                last_used: 1,
+                created: 1,
+                name: None,
+                budget_bytes: None,
+                shared: 0,
+                family: None,
+                sizing: Default::default(),
+                trust: forseti::JobTrust::PrivateKeys,
+            };
+            reg.add(b, item, Path::new("jobs/t.1")).unwrap();
+            let asked = std::cell::RefCell::new(vec![]);
+            let rm = |id: &str| {
+                asked.borrow_mut().push(id.to_string());
+                Ok(())
+            };
+            let end = done_with(b, &root, &dir, &spec, true, &rm).unwrap();
+            assert!(matches!(end, super::super::ArtifactEnd::AlreadyPresent));
+            assert_eq!(*asked.borrow(), vec![hex], "the built image stays");
         })
         .unwrap();
     }

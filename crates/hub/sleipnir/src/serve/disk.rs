@@ -165,6 +165,11 @@ impl DiskState {
         match Register::open(b, root) {
             Ok(mut reg) => {
                 let n = sg::restart(b, &mut reg);
+                // an image of an artifact build that no entry names (a crash between its build and its owner) goes
+                let dropped = sg::sweep_unowned_images(b, &reg);
+                if dropped > 0 {
+                    annall::eline!("sleipnir serve: {dropped} image(s) no entry names removed");
+                }
                 if n > 0 {
                     annall::eline!(
                         "sleipnir serve: the disk register: {n} item(s) finished after a restart"
@@ -693,10 +698,16 @@ impl Ctx {
         ))
     }
 
-    /// The attempt in DIR (job SPEC's) joins the register as a job folder, at admission.
-    pub(super) fn register_job(&self, b: &saman::Blocking, dir: &Path, spec: &forseti::JobSpec) {
+    /// The attempt in DIR (job SPEC's) joins the register as a job folder, at admission, before its folder is made (R1):
+    /// an error refuses the offer.
+    pub(super) fn register_job(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        spec: &forseti::JobSpec,
+    ) -> villa::Result<()> {
         let Ok(rel) = dir.strip_prefix(&self.cfg.root) else {
-            return;
+            return Ok(());
         };
         let key = SlotFamily::of(spec);
         let now = epoch_s();
@@ -715,17 +726,17 @@ impl Ctx {
             sizing: Default::default(),
             trust: key.trust,
         };
-        let added = Register::open(b, &self.cfg.root).and_then(|mut r| r.add(b, item, rel));
-        super::note("the disk register", added);
+        Register::open(b, &self.cfg.root).and_then(|mut r| r.add(b, item, rel))
     }
 
     /// Instance N of the slot family job SPEC runs on joins the register (or is used again), at its start.
     pub(super) fn register_slot(&self, b: &saman::Blocking, spec: &forseti::JobSpec, n: u32) {
         let key = SlotFamily::of(spec);
-        let p = slot::paths(&self.cfg.root, &key, n);
-        let added = Register::open(b, &self.cfg.root)
-            .and_then(|mut r| slot::register(b, &mut r, &p, &key, n, epoch_s()));
-        super::note("the disk register", added);
+        // the lease added the entry before the checkout; this is the use
+        let id = format!("slot:{}", key.instance_id(n));
+        let used = Register::open(b, &self.cfg.root)
+            .and_then(|mut r| r.transition(b, &id, Change::Used, epoch_s()).map(|_| ()));
+        super::note("the disk register", used);
     }
 
     /// How many instances a slot family may have here: what the free disk above `clean-below` holds at the p95 sizes

@@ -408,6 +408,57 @@ pub fn digest_of(id: &str) -> String {
     format!("sha256:{}", id.strip_prefix("sha256:").unwrap_or(id))
 }
 
+/// The id podman gives the image of the OCI archive at ARCHIVE once it is loaded: the digest of the config that the
+/// archive's first manifest names (`index.json`, then that manifest's blob). Read before the load, so a stream whose image
+/// is not the one the hub named loads nothing.
+pub fn archive_id(b: &saman::Blocking, archive: &std::path::Path) -> villa::Result<String> {
+    let bad = |what: &str| villa::Error::invalid(format!("the image archive: {what}"));
+    let io = |e: std::io::Error| villa::Error::io(format!("{}: {e}", archive.display()));
+    let f = eitri::fs::open(b, archive).map_err(io)?;
+    let mut tar = tar::Archive::new(f);
+    let mut index = None;
+    let mut blobs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for entry in tar.entries().map_err(io)? {
+        let mut entry = entry.map_err(io)?;
+        let name = entry
+            .path()
+            .map_err(|e| bad(&e.to_string()))?
+            .to_string_lossy()
+            .trim_start_matches("./")
+            .to_string();
+        // a JSON document of the archive is small; a layer is never read
+        let wanted = name == "index.json" || name.starts_with("blobs/sha256/");
+        if !wanted || entry.size() > 1 << 20 {
+            continue;
+        }
+        let mut bytes = vec![];
+        std::io::Read::read_to_end(&mut entry, &mut bytes).map_err(io)?;
+        if name == "index.json" {
+            index = Some(bytes);
+        } else {
+            blobs.insert(name, bytes);
+        }
+    }
+    let index: serde_json::Value =
+        serde_json::from_slice(&index.ok_or_else(|| bad("no index.json"))?)
+            .map_err(|e| bad(&e.to_string()))?;
+    let manifest = index["manifests"][0]["digest"]
+        .as_str()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .ok_or_else(|| bad("no manifest in index.json"))?;
+    let manifest: serde_json::Value = serde_json::from_slice(
+        blobs
+            .get(&format!("blobs/sha256/{manifest}"))
+            .ok_or_else(|| bad("the manifest is not in the archive"))?,
+    )
+    .map_err(|e| bad(&e.to_string()))?;
+    manifest["config"]["digest"]
+        .as_str()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .map(str::to_string)
+        .ok_or_else(|| bad("the manifest names no config"))
+}
+
 /// The record REC written into the part folder PART.
 fn write_record(b: &saman::Blocking, part: &std::path::Path, rec: &Recorded) -> villa::Result<()> {
     eitri::replace_file(

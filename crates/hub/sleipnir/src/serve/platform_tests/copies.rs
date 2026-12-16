@@ -172,6 +172,174 @@ fn a_target_that_holds_the_artifact_answers_imported_and_takes_no_bytes() {
     .unwrap();
 }
 
+/// The `import-begin` of copy COPY for key K of the `command` kind, TOTAL 4096 bytes, from the source of digest `sha256:s`.
+fn import_begin(copy: &str, k: &ArtifactKey) -> Frame {
+    Frame::ImportBegin {
+        copy: copy.into(),
+        project: "p".into(),
+        key: k.0.clone(),
+        variant: Variant::Gate,
+        kind: "command".into(),
+        total: 4096,
+        digest: "sha256:s".into(),
+    }
+}
+
+fn evict_of(id: &str) -> forseti::disk::plan::Evict {
+    forseti::disk::plan::Evict {
+        id: id.into(),
+        step: 3,
+        why: forseti::disk::plan::Why::Step(3),
+        score: None,
+        rule: "disk.clean-below".into(),
+    }
+}
+
+/// [D] (runner disk owners design, test 9; B4) A copy that the hub cancels leaves its import as an item at rest: its
+/// bytes wait for a resume, the guard may remove it, and nothing is left of the folder.
+#[test]
+fn a_cancelled_import_waits_and_the_guard_removes_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        let root = d.path().join("root");
+        let k = ArtifactKey("a".repeat(64));
+        let id = crate::artifact::import::import_id(Variant::Gate, "p", &k);
+        s.handle(b, import_begin("cp1", &k));
+        out.take();
+        let reg = Register::open(b, &root).unwrap();
+        assert!(
+            matches!(
+                reg.state(&id),
+                Some(forseti::disk::state::ItemState::Held { .. })
+            ),
+            "the import is an item held by its copy: {:?}",
+            reg.state(&id)
+        );
+        s.handle(b, Frame::CopyCancel { copy: "cp1".into() });
+        out.take();
+        let mut reg2 = Register::open(b, &root).unwrap();
+        assert!(
+            matches!(
+                reg2.state(&id),
+                Some(forseti::disk::state::ItemState::Kept { .. })
+            ),
+            "a cancelled import waits at rest: {:?}",
+            reg2.state(&id)
+        );
+        crate::sync::guard::remove_one(b, &mut reg2, &id, &evict_of(&id), &|_| Ok(())).unwrap();
+        assert!(reg2.get(&id).is_none());
+        assert!(!eitri::fs::present(
+            b,
+            root.join("imports")
+                .join(Store::name("p", Variant::Gate, "command", &k))
+        ));
+        drop(reg);
+    })
+    .unwrap();
+}
+
+/// [D] (test 10; B4) A serve that stopped in the middle of a copy leaves its import with a dead claim: the next serve
+/// releases it, and the copy taken up again starts at the bytes that are there.
+#[test]
+fn an_import_after_a_crash_resumes_from_its_bytes() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        let k = ArtifactKey("b".repeat(64));
+        let id = crate::artifact::import::import_id(Variant::Gate, "p", &k);
+        {
+            let (mut s, out, _, _) = serve(b, d.path());
+            hello(b, &mut s);
+            s.handle(b, import_begin("cp1", &k));
+            s.handle(
+                b,
+                Frame::ImportChunk {
+                    copy: "cp1".into(),
+                    offset: 0,
+                    total: 4096,
+                    bytes: vec![1; 100],
+                },
+            );
+            out.take();
+        }
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        let reg = Register::open(b, &root).unwrap();
+        assert!(
+            matches!(
+                reg.state(&id),
+                Some(forseti::disk::state::ItemState::Kept { .. })
+            ),
+            "the next serve found no live claim and released the import: {:?}",
+            reg.state(&id)
+        );
+        s.handle(b, import_begin("cp2", &k));
+        let sent = out.take();
+        assert!(
+            matches!(&sent[..], [Frame::ImportPart { copy, have: 100 }] if copy == "cp2"),
+            "{}",
+            sent.iter()
+                .filter_map(Frame::loggable)
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (test 11; N copies) A second copy of one key while a copy of another process holds the import's claim is told
+/// `busy` (a typed end, never a failure of the source); a stale entry of this serve's own map for the key is taken
+/// over by the new copy of the hub that forgot it.
+#[test]
+fn a_second_import_of_one_key_is_busy_while_the_first_lives() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        let k = ArtifactKey("c".repeat(64));
+        // this serve's own stale copy: the hub restarted and asks again under a new id
+        s.handle(b, import_begin("cp1", &k));
+        out.take();
+        s.handle(b, import_begin("cp2", &k));
+        let sent = out.take();
+        assert!(
+            matches!(&sent[..], [Frame::ImportPart { copy, have: 0 }] if copy == "cp2"),
+            "this serve's own stale copy is taken over: {}",
+            sent.iter()
+                .filter_map(Frame::loggable)
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+        // another process holds the claim of another key's import
+        let other = ArtifactKey("d".repeat(64));
+        // its maker lock, taken alone (the one decision of who makes), as another serve's copy holds it
+        let _theirs = crate::sync::guard::take_lock(
+            b,
+            &d.path().join("root"),
+            &crate::artifact::import::import_id(Variant::Gate, "p", &other),
+            true,
+        )
+        .unwrap();
+        s.handle(b, import_begin("cp3", &other));
+        let sent = out.take();
+        assert!(
+            matches!(&sent[..], [Frame::CopyBusy { copy, item }]
+                if copy == "cp3" && item.starts_with("import:")),
+            "another process's copy is busy, said as a typed end: {}",
+            sent.iter()
+                .filter_map(Frame::loggable)
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+    })
+    .unwrap();
+}
+
 /// [D] (the same run: the same image key was copied at 05:03 and at 13:43, each time saved again) The end of an export
 /// releases its artifact and keeps the staging file with its register item, for the next copy of the key (the disk guard
 /// may remove it alone).

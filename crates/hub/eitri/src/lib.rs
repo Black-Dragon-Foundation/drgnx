@@ -13,6 +13,9 @@
 //! - `write`: writes by a temporary file and a rename, never through a link (`write_regular` beneath a directory fd,
 //!   `replace_file` at an absolute path: the files standard's way to replace a file, docs/develop/standards/files.md);
 //!   a leaf removed or made a link at the parent's held fd.
+//! - `claim`: a shared `flock` on a path that shows a live maker or reader, and the probe that tells a live holder from a
+//!   dead one (`take`, `probe`; the runner disk owners design, rule R3). A claim holds the inode it locked: a path that
+//!   was removed or replaced meanwhile is refused.
 //! - `cow`: NOCOW (`chattr +C`) on btrfs, set on a file just made empty (`create_new_nocow`) and read back
 //!   (`nocow_of`); no other file system has the flag, and nothing is set there.
 //! - `tree`: the one walk that sizes a tree (`tree_blocks`, `st_blocks`, a stop for its time budget) and the one
@@ -31,6 +34,7 @@ use std::path::{Path, PathBuf};
 
 use saman::Blocking;
 
+pub mod claim;
 mod cow;
 mod extents;
 pub mod fs;

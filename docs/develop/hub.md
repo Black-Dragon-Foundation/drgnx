@@ -5769,8 +5769,12 @@ writes the rows in one transaction; nothing else writes them (the scanner's stor
   key is one content for every role); a `command` keeps its role. A gate uses only a gate's build of a command; an
   author either, the gate's first (`forseti::artifact::serving`).
 - **A copy's state** (`artifact::CopyState`): `wanted`, `building`, `copying`, `present {since, verified, digest}`,
-  `evicting`, `stopping`, `gone {why}`. The events are the runner's frames, the build job's end, the relay's end and the
-  queue's wants; a restart keeps a `present` copy and asks a build's job store for the rest (`on_restart`). The property
+  `busy {job, item, runner}`, `evicting`, `stopping`, `gone {why}`. The events are the runner's frames, the build job's
+  end, the relay's end and the queue's wants; a restart keeps a `present` copy and asks a build's job store for the rest
+  (`on_restart`). `busy` is a copy whose job a runner ended with `copy-busy {copy, item}` (a live maker of that item on
+  its disk): the consumers keep waiting, the runner's `item-free {item}` is the one event that asks again (`wanted`, once;
+  a second `item-free` is refused), a lost link of that runner or a hub restart ends it typed (`gone`, `link-lost`), and
+  no timer is involved. The property
   test `random_events_with_restarts_keep_the_invariants` holds the spec's invariants.
 - **Consumer first** (spec §5.3): placement picks a machine for the consumer by its own cost plus the cost to make its
   inputs present there (`forseti::place::inputs::make_all`: present costs nothing; else the cheapest of a copy from a

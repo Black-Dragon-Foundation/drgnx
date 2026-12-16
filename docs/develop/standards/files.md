@@ -28,6 +28,11 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
   `true` when made, `false` when the name was taken (not touched, a link not followed).
 - `eitri::open_lock(abs, mode)` opens (making it with `mode` when absent, never truncating) the regular file a lock is
   taken on (`File::try_lock`); a link at the name or in a parent is refused.
+- `eitri::claim` (`take`, `probe`): the one way a maker or reader shows that it lives. `take(path)` holds a shared
+  `flock` on a file or a folder (made with `0600` when a file is missing) and checks that the path still names the locked
+  inode (`ClaimError::Replaced`); `probe(path)` is a non-blocking exclusive lock let go at once: `Live`, `Dead` or `Gone`.
+  The kernel ends a lock with its process, so no pid, no heartbeat and no timer. The claim paths of the runner's items are
+  `sleipnir::sync::guard::claim_path`.
 - `eitri::replace_file_mode(abs, bytes, mode)` is `replace_file` for a private file (a token, a key): the new file has
   `mode`, whatever the old one had. `eitri::create_exclusive(abs, mode)` makes a new file and opens it for the caller
   to stream into (an existing name, a link included, is `AlreadyExists` and not touched).
