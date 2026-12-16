@@ -1105,6 +1105,11 @@ attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its r
   and the times are cleared at borrow and written at release (`finish`, on a pass or a red): a folder a crash left, or one
   whose job ended otherwise, is touched whole at the next borrow. A fresh empty folder touches nothing. A seeded copy takes
   the seed's manifest and times with its files, so a copy of a folder at the job's tree builds nothing again.
+  The times belong to one job, never to the slot: the slot is shared by the jobs of one tree, whose folders disagree about a
+  file (equal to the manifest of one, differing from the other's), so one source cannot have both times, and the job whose
+  sync ran first got the other's (F15: a check compiled one tree against another's output). A job whose pooled output has
+  `mtime = true` therefore reads its own clone of the slot (`outputs::needs_own_source`; a reflink where the file system has
+  them), and its sync sets the times there.
 - **Writable at borrow.** A folder that has files is made writable by its owner at borrow (`make_writable`: files and
   folders, no link followed). A tool that copies a read-only input (a vendored crate's file) keeps its mode, and the job's
   container has no right to write over such a file, so the next build in the folder would end `Permission denied`.

@@ -289,6 +289,19 @@ impl Ctx {
                 tree,
             });
         }
+        // a pooled output whose tool trusts mtimes sets the source's mtimes against its own folder: the slot is shared by
+        // the jobs of one tree, whose folders disagree, so such a job reads its own clone (a reflink where there are any)
+        if outputs::needs_own_source(&meta.spec.derived, meta.spec.trust) {
+            let copy = dir.join("tree");
+            slot::private_copy(b, &p, &copy).map_err(sync_err)?;
+            return Ok(CheckedOut {
+                src: copy,
+                slot: id,
+                held: None,
+                git_ro,
+                tree,
+            });
+        }
         slot::write_job_hold(b, dir, &p, &meta.input_key)
             .map_err(|e| format!("the checkout: {}: {e}", slot::JOB_HOLD))?;
         Ok(CheckedOut {
