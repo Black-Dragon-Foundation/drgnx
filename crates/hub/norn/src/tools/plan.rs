@@ -26,7 +26,7 @@ pub struct PlanRead;
 impl CoordTool for PlanRead {
     type Args = ByPlan;
     const NAME: &'static str = "plan_read";
-    const DESCRIPTION: &'static str = "A plan from the graph: its tasks with status, deps, interfaces, steps and what their reports produced.";
+    const DESCRIPTION: &'static str = "A plan from the graph: its tasks with status, deps, interfaces, steps and what their reports produced. A page of tasks at a time: when the answer has `next`, ask again with `cursor` set to it.";
 
     fn run<'a>(
         &'a self,
