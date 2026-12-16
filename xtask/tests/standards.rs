@@ -1588,6 +1588,32 @@ fn a_sqlite_file_is_opened_only_through_urdr() {
     .unwrap();
 }
 
+/// Test code is scanned for `no-sqlite-open` (a test opens a store through urdr, not through `rusqlite`), in a `#[cfg(test)]`
+/// module and in a file that is test code as a whole; the other store rules read SQL text and file names, so they stay off
+/// in test code.
+#[test]
+fn a_test_opens_a_sqlite_file_only_through_urdr() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        assert_eq!(
+            state_lines(&out, "test_open.rs", "no-sqlite-open"),
+            ["5"],
+            "{out}"
+        );
+        assert_eq!(
+            state_lines(&out, "tests_open.rs", "no-sqlite-open"),
+            ["3"],
+            "{out}"
+        );
+        for rule in ["one-writer", "one-door", "raw-graph-write"] {
+            assert!(state_lines(&out, "test_open.rs", rule).is_empty(), "{out}");
+            assert!(state_lines(&out, "tests_open.rs", rule).is_empty(), "{out}");
+        }
+    })
+    .unwrap();
+}
+
 /// The crate that owns the `store` row is scanned by `one-writer` as any other: a file of it that is not its store's
 /// writer, and writes a table, is a finding. Only `no-sqlite-open` skips it (it is the crate that opens).
 #[test]

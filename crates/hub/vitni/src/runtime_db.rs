@@ -325,12 +325,13 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    /// [D] pure (a file): a live store below its base (6) or newer than the binary (99) is backed up, dropped and made
-    /// again at the newest, with the session row's columns.
+    /// [D] pure (a file): a live store below its base (6, and 11: the base is 12 since the runners' tables left for
+    /// `jobs.db`) or newer than the binary (99) is backed up, dropped and made again at the newest, with the session
+    /// row's columns.
     #[test]
-    fn a_runtime_db_at_6_is_rebuilt_with_a_backup() {
+    fn a_runtime_db_below_its_base_or_newer_is_rebuilt_with_a_backup() {
         saman::entry(|b| {
-            for found in ["6", "99"] {
+            for found in ["6", "11", "99"] {
                 check_reset(b, found);
             }
         })

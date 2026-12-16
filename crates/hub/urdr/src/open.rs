@@ -23,6 +23,14 @@ pub enum Mode {
         expect_schema: u32,
         synchronous_full: bool,
     },
+    /// An existing file, read-write, for a tool that runs while the hub does not (the update's CLI): never created,
+    /// never migrated, journal mode untouched. The spec's schema is the file's kind: a file of an older build (any
+    /// number from 1 up to the chain's target, below its base too: a restore puts such a file back) is kept as it is,
+    /// and a file with no number, or of a newer build than the chain's target, is not opened. A missing file is
+    /// `Error::Missing`; the others are `Error::Schema`, with nothing written.
+    Offline {
+        synchronous_full: bool,
+    },
 }
 
 pub struct StoreSpec {
@@ -145,6 +153,8 @@ pub fn open_store_within(
             expect_schema,
             synchronous_full,
         } => return open_existing(b, &spec.path, expect_schema, synchronous_full),
+        // the stub of the batch's red: the code follows
+        Mode::Offline { .. } => return Err(Error::Missing),
         Mode::ReadWrite {
             file_mode,
             synchronous_full,
@@ -387,6 +397,96 @@ mod tests {
                 matches!(&err, Error::Busy { store, waited } if store == "r.db" && *waited == BUSY),
                 "{err:?}"
             );
+        })
+        .unwrap();
+    }
+
+    /// A chain with two known numbers: 5 (its base) and 6 (its target, by one step).
+    static TWO: Schema = Schema {
+        file: "two.db",
+        place: schema::Place::One(schema::Root::State, "two.db"),
+        class: schema::Class::Live,
+        number: schema::NumberIn::Meta,
+        base: 5,
+        create: || "create table t(x);".into(),
+        steps: &[schema::Step {
+            to: 6,
+            up: schema::Up::Sql("create table u(x);"),
+            foreign_keys_off: false,
+        }],
+        refill: schema::Refill::None,
+    };
+
+    fn offline(path: PathBuf) -> StoreSpec {
+        StoreSpec {
+            path,
+            mode: Mode::Offline {
+                synchronous_full: true,
+            },
+            schema: Some(&TWO),
+        }
+    }
+
+    fn file_at(file: &Path, number: u32) {
+        let c = Connection::open(file).unwrap();
+        c.execute_batch(&format!(
+            "create table meta(key text primary key, value text not null);
+             insert into meta values ('schema', '{number}');"
+        ))
+        .unwrap();
+    }
+
+    /// The update's CLI writes into a file of the number it has, which may be an older build's (put back by `update
+    /// --back`): a number up to the chain's target opens read-write and is never migrated (one below the chain's base
+    /// too); a file of a newer build, a file with no number and a missing file are typed refusals with nothing created
+    /// or written.
+    #[test]
+    fn offline_keeps_a_file_of_an_older_number_and_refuses_the_rest() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("two.db");
+            assert!(matches!(
+                open_store(b, &offline(file.clone())),
+                Err(Error::Missing)
+            ));
+            assert!(!eitri::fs::present(b, &file), "never created");
+            file_at(&file, 7);
+            let before = eitri::fs::read(b, &file).unwrap();
+            assert!(matches!(
+                open_store(b, &offline(file.clone())),
+                Err(Error::Schema { found: 7 })
+            ));
+            assert_eq!(eitri::fs::read(b, &file).unwrap(), before, "never written");
+            Connection::open(&file)
+                .unwrap()
+                .execute("delete from meta where key = 'schema'", [])
+                .unwrap();
+            assert!(matches!(
+                open_store(b, &offline(file.clone())),
+                Err(Error::Schema { found: 0 })
+            ));
+            // below the chain's base (5): kept as it is, and writable (no step ran: there is no table `u`)
+            Connection::open(&file)
+                .unwrap()
+                .execute("insert into meta values ('schema', '4')", [])
+                .unwrap();
+            let conn = open_store(b, &offline(file.clone())).unwrap();
+            conn.execute("insert into meta values ('x', 'y')", [])
+                .unwrap();
+            let n: i64 = conn
+                .query_row(
+                    "select count(*) from sqlite_schema where name = 'u'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 0, "never migrated");
+            let schema: String = conn
+                .query_row("select value from meta where key = 'schema'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(schema, "4");
         })
         .unwrap();
     }
