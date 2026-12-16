@@ -19,6 +19,8 @@ pub const RESERVATION_SLACK_S: u64 = 600;
 pub struct Refused {
     pub why: String,
     pub reason: Option<WaitReason>,
+    /// A raise of a pool job's cap that the room could not give (what it needed, what the room had).
+    pub raise: Option<resize::RaiseRefused>,
 }
 
 impl Refused {
@@ -26,6 +28,7 @@ impl Refused {
         Refused {
             why: format!("{reason:?}"),
             reason: Some(reason),
+            raise: None,
         }
     }
 
@@ -33,6 +36,15 @@ impl Refused {
         Refused {
             why: why.into(),
             reason: None,
+            raise: None,
+        }
+    }
+
+    fn raise(r: resize::RaiseRefused) -> Refused {
+        Refused {
+            why: format!("the raise {r}"),
+            reason: None,
+            raise: Some(r),
         }
     }
 }
@@ -220,7 +232,7 @@ pub fn grow(
         b2,
         here,
         g,
-        |budget, head| resize::grow(&g.job, budget, head),
+        |budget, head| Ok(resize::grow(&g.job, budget, head)),
         apply,
     )
 }
@@ -238,7 +250,8 @@ pub fn raise(
         b2,
         here,
         g,
-        |budget, head| resize::raise(&g.job, to_mib, budget, head),
+        // the room is [`forseti::alloc::room_mib`], the pool's own computation, read again under the lock
+        |budget, head| resize::raise(&g.job, to_mib, budget, head).map_err(Refused::raise),
         apply,
     )
 }
@@ -248,7 +261,7 @@ fn resized(
     b2: &saman::Blocking,
     here: &Here<'_>,
     g: &Grow,
-    decide: impl FnOnce(&forseti::Budget, Option<&Head>) -> Option<Resize>,
+    decide: impl FnOnce(&forseti::Budget, Option<&Head>) -> Result<Option<Resize>, Refused>,
     apply: impl FnOnce(&Resize) -> villa::Result<()>,
 ) -> Result<Option<Resize>, Refused> {
     let Here {
@@ -267,7 +280,7 @@ fn resized(
         m.running = ours.to_vec();
         let budget = forseti::budget(&m, limits);
         let head = g.head.map(|h| h.on(&m, &budget, ours));
-        let Some(r) = decide(&budget, head.as_ref()) else {
+        let Some(r) = decide(&budget, head.as_ref())? else {
             return Ok(None);
         };
         let mut held = rs

@@ -767,26 +767,38 @@ any folder of the source. Its mountpoint is made in the attempt's own layer (the
 A job's parallelism is sized twice: once at its start (`{jobs}` is the largest `n` whose need at `n` units fits the
 room, from the job's history: `forseti::grant::size_for`, run on the runner's own machine from the offer's `sizing`
 basis; `Attempt::jobs` expands `{jobs}`, and `result.json` carries it back as `jobs`), and while it runs by the machine's
-jobserver. The jobserver is one fifo (`<root>/jobserver/pool`) that a job whose preset says `jobserver = true` (the
-`cargo` preset does: `Derived::jobserver`, set in `leidangr::runners::check`) gets mounted at
-`/jobserver` (`rw,z`: jobs that run at once share the pool, and `Z` would take its SELinux label from the others), with
-`MAKEFLAGS` and `CARGO_MAKEFLAGS` naming it (`--jobserver-auth=fifo:/jobserver`). On every `ready`
-`serve` sizes the pool with `forseti::jobserver::tokens`: the smaller of the CPU and the memory that the machine can
-give the pool (its budget plus what the pool's jobs hold; each token counts the next biggest unit peak of the pool's
-jobs, `PoolInput::units`, else `unit_mib`), less the cores a refused P1-P2 offer needs, at least 1. A rise writes
-tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
-return them, so no work is killed. `tests/jobserver_cargo.rs` runs a real build against a pool that grows mid-build.
+jobserver. Each job whose preset says `jobserver = true` (the `cargo` preset does: `Derived::jobserver`, set in
+`leidangr::runners::check`) has its own fifo (`<root>/jobserver/<job>/pool`, `serve/pool.rs`), mounted at
+`/jobserver` (`rw,z`), with `MAKEFLAGS` and `CARGO_MAKEFLAGS` naming it (`--jobserver-auth=fifo:/jobserver`). One fifo
+per job, so `serve` knows which tokens each job holds and can steer them to the job that finishes the check soonest. What
+`serve` keeps of such a job is one entry of `Serve::pool_jobs` (its measured unit peaks, its first cap, its measured
+parallelism, its fifo, its tokens), made at its admission and dropped, with its folder, at its end. On every `ready`
+`serve` shares the pool with `forseti::alloc::share`: work-conserving, each job bounded by its measured parallelism,
+ordered by priority, then the jobs that wait for it (`Derived::dependents`, counted by `leidangr` from the `needs`
+graph), then the time one more token saves; every job keeps its first process; the cores a refused P1-P2 offer needs
+are left. A rise writes tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
+return them, so no work is killed.
+
+The cap and the tokens use one number. A job's cap is `forseti::alloc::pool_cap` of its tokens, and a rise of the tokens
+that needs a higher cap raises the CAP FIRST (`Serve::pool_raise`, on the admit class: `admit::raise` under the admission
+lock, as a grow), and the tokens follow only when the cap is there, so a burst of processes never passes the cap and a
+job given tokens in the middle of a build is not killed for memory while the machine has room. No cap goes down under a
+running job. The room for a raise is `forseti::alloc::room_mib` (the budget's free memory plus the job's own held memory):
+the same function the sharing uses, read again under the lock. A raise that cannot happen is a typed refusal
+(`resize::RaiseRefused`: what it needed, what the room had): `serve` says it once for each change and the job's result
+records it (`parallel.raise_refused`). `tests/jobserver_cargo.rs` runs a real build against a pool that grows mid-build.
 The pool's count lives in the `serve` that owns it; the fifo's content is what is free. There is no count file: the
 kernel drops a fifo's content when no process has it open, so a file could not say which tokens a job holds and which
 are lost. A `serve` started again (`Pool::open(dir)`) drains the fifo and counts none; at its hello, when a running job
-takes part in the jobserver, it takes the pool over at once (`Serve::jobserver_adopt`), without waiting for a new job,
+takes part in the jobserver, it takes each job's pool over at once (`Serve::pool_adopt`), without waiting for a new job,
 and writes its own tokens by the budget. A token that such a job returns later is in the fifo beyond the count; the next
 size takes it as the pool's and trims the pool to its target, so the pool is over its target only while those jobs
 hold tokens, never after they return them. A job that is killed, ends by its time limit or is killed for memory never
 returns its tokens: when a size finds no job that takes part alive (`Pool::set_target_shared`, `jobs_hold` false), the
 count is what the fifo holds (`Pool::recount`) and the size writes the rest, so each kill makes the pool no smaller.
 A job that takes part returns its parallelism in its result, `parallel`: `tokens` (`[seconds, tokens that exist]` at each
-look where they changed, at most 64), `peak_rustc` (the most `rustc` processes its cgroup ran at a look: the
+look where they changed, at most 64), `raise_refused` (`[seconds, MiB needed, MiB the room had]` at each change of the
+refusal of a cap raise), `peak_rustc` (the most `rustc` processes its cgroup ran at a look: the
 `cgroup.procs` of its slice and the cgroups under it, read by `comm`), `samples` (the looks) and `jobs` (the `{jobs}` it was
 sized with). A look is the jobserver's size on a `ready`. With these a proof shows whether cargo followed the pool, or a
 `-j` or a `{jobs}` overrode it. The count is in memory (`serve/parallel.rs`): a `serve` that restarts counts again. The
@@ -1337,8 +1349,8 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
   maker that ended before the waiter started gives it at once, so no wake-up is lost and no timer or probe loop runs.
   A lost link or a hub restart ends a busy copy typed. Both frames are in the protocol round-trip list (`proto::tests`),
   and the relay, the copy state and the waiter (a child process that ends, and one that is killed) have their own tests.
-- **The jobserver's pool** is made with the first job that takes part, or at the hello of a restarted `serve` that finds one running; the starts that come while it is made wait for
-  it, in order, and start without it when it can't be made.
+- **A job's jobserver pool** is made with its start (the first start of a job that takes part), or at the hello of a restarted `serve` that finds the job running; the start waits for it
+  and goes without it when it can't be made.
 
 - **One call at a time per attempt.** A call for an attempt holds it: a frame for that attempt waits in the attempt's
   own queue, in order, and the owner hands it on when the call ends. Frames for other attempts, and pings, go on.

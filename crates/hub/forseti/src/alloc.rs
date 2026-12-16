@@ -109,6 +109,16 @@ impl Key {
     }
 }
 
+/// The memory room for caps, MiB: what the budget has free (BUDGET_MIB, a negative one is none) and the HELD_MIB the jobs in
+/// question hold beyond their use already (their own reservation counts as their own). The ONE computation of this number:
+/// [`share`] gets its room from it with the whole pool's held memory, and a job's cap raise is checked against it with that
+/// job's own held memory, at the choice and again under the admission lock.
+pub fn room_mib(budget_mib: i64, held_mib: u64) -> u64 {
+    u64::try_from(budget_mib)
+        .unwrap_or(0)
+        .saturating_add(held_mib)
+}
+
 /// The memory cap of a pool job that may hold TOKENS tokens: its base grant, plus the biggest UNITS (`grant::top_sum`) for
 /// the tokens beyond its first, never over HARD (the machine's room) and never under the base. One number for the pool
 /// and the cap: the cap is raised before the tokens reach the job, so a burst of processes never passes it.

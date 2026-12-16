@@ -112,21 +112,54 @@ pub fn grow(job: &Sized, budget: &Budget, head: Option<&Head>) -> Option<Resize>
 /// hold N tokens needs): the same room as [`grow`] (the budget, and what the head still needs at its start), never past
 /// the job's maximum; a raise the room cannot give whole is no raise (the tokens then wait: a cap under the tokens' need
 /// is an `oom`). None: the cap is at TO_MIB already, or the room is short.
-pub fn raise(job: &Sized, to_mib: u64, budget: &Budget, head: Option<&Head>) -> Option<Resize> {
-    if to_mib <= job.cap_mib || to_mib > job.max_mib {
-        return None;
+pub fn raise(
+    job: &Sized,
+    to_mib: u64,
+    budget: &Budget,
+    head: Option<&Head>,
+) -> Result<Option<Resize>, RaiseRefused> {
+    if to_mib <= job.cap_mib {
+        return Ok(None);
     }
-    let mut room = budget.mem_mib;
+    let mut free = budget.mem_mib;
     if let Some(h) = head.filter(|h| h.machine == job.machine) {
-        room = room.min(h.at.mem_mib - h.need.mem_mib as i64);
+        free = free.min(h.at.mem_mib - h.need.mem_mib as i64);
     }
-    let step = to_mib - job.cap_mib;
-    (i64::try_from(step).is_ok_and(|s| s <= room)).then(|| Resize {
+    // the job's own reservation (its cap beyond its use) counts as its own: the same room as the pool's choice
+    let room_mib = forseti::alloc::room_mib(free, job.cap_mib.saturating_sub(job.current_mib));
+    let need_mib = to_mib.saturating_sub(job.current_mib);
+    if to_mib > job.max_mib || need_mib > room_mib {
+        return Err(RaiseRefused {
+            need_mib,
+            room_mib,
+            max_mib: job.max_mib,
+        });
+    }
+    Ok(Some(Resize {
         job: job.job.clone(),
         container: job.container.clone(),
         from_mib: job.cap_mib,
         to_mib,
-    })
+    }))
+}
+
+/// Why a raise could not happen: it needs NEED_MIB held (its new cap less its use), and the room has ROOM_MIB, or its
+/// new cap is over the job's maximum MAX_MIB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RaiseRefused {
+    pub need_mib: u64,
+    pub room_mib: u64,
+    pub max_mib: u64,
+}
+
+impl std::fmt::Display for RaiseRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "needs {} MiB held, the room has {} MiB (the job's maximum is {} MiB)",
+            self.need_mib, self.room_mib, self.max_mib
+        )
+    }
 }
 
 /// The shrink of JOB to TO_MIB: refused when the container uses more than that now, or when it is no shrink.
@@ -341,6 +374,11 @@ mod tests {
         r.map(|r| r.to_mib)
     }
 
+    /// The raise as the old tests read it: none when it is not done, whatever the reason.
+    fn raised(r: Result<Option<Resize>, RaiseRefused>) -> Option<u64> {
+        to(r.ok().flatten())
+    }
+
     /// [D] pure (F2 step B): a raise to the cap the pool's tokens need goes at once, not by a quarter, into the room the
     /// grow has; a raise that the room or the job's maximum cannot hold whole is none, and a cap already there needs none.
     #[test]
@@ -351,15 +389,23 @@ mod tests {
             1000,
             forseti::ceiling::hard(forseti::ceiling::AUTO, None),
         );
-        assert_eq!(to(raise(&j, 9000, &lots, None)), Some(9000));
-        assert_eq!(to(raise(&j, 5120, &lots, None)), None, "already there");
-        assert_eq!(to(raise(&j, 4000, &lots, None)), None, "never a shrink");
-        // 3,880 MiB more than the budget has: no raise
-        assert_eq!(to(raise(&j, 9000, &room(3000), None)), None);
+        assert_eq!(raised(raise(&j, 9000, &lots, None)), Some(9000));
+        assert_eq!(raised(raise(&j, 5120, &lots, None)), None, "already there");
+        assert_eq!(raised(raise(&j, 4000, &lots, None)), None, "never a shrink");
+        // 3,880 MiB more than the budget has: no raise, and the refusal says what it needed and what the room had (the
+        // job's own 4,120 MiB beyond its use count as its own)
+        assert_eq!(
+            raise(&j, 9000, &room(3000), None).unwrap_err(),
+            RaiseRefused {
+                need_mib: 8000,
+                room_mib: 7120,
+                max_mib: j.max_mib
+            }
+        );
         // the job's own maximum
         let capped = sized(5120, 1000, 8000);
-        assert_eq!(to(raise(&capped, 9000, &lots, None)), None);
-        assert_eq!(to(raise(&capped, 8000, &lots, None)), Some(8000));
+        assert!(raise(&capped, 9000, &lots, None).is_err());
+        assert_eq!(raised(raise(&capped, 8000, &lots, None)), Some(8000));
     }
 
     /// [D] pure (ipf11): a job with no stage maximum grows past the old written ceiling of 5,120 MiB, into the room
