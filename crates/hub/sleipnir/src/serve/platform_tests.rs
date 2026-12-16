@@ -2806,8 +2806,12 @@ fn a_restarted_serve_takes_over_the_jobserver_pool_its_running_job_holds() {
         let free = || rustix::io::ioctl_fionread(&job).unwrap();
         let size = free();
         assert!(size >= 1, "the first serve sized its pool");
-        // the job holds one token
+        // the job holds one token, and tokens beyond the pool's are in the fifo (returned by jobs of a `serve` before)
         assert_eq!(rustix::io::read(&job, &mut [0u8; 1]), Ok(1));
+        for _ in 0..16 {
+            assert_eq!(rustix::io::write(&job, b"+"), Ok(1));
+        }
+        let left = free();
         drop(s1);
         // the second `serve`, the job still running
         let (mut s, _out, _, _) = serve_up(
@@ -2820,15 +2824,17 @@ fn a_restarted_serve_takes_over_the_jobserver_pool_its_running_job_holds() {
             up,
         );
         hello(b, &mut s);
-        assert_eq!(
-            free(),
-            size,
-            "the hello made the pool again: drained, then sized by the budget"
+        let sized = free();
+        assert!(
+            sized >= 1 && sized < left,
+            "the hello made the pool again: {left} tokens left in the fifo, {sized} after it was drained and sized"
         );
+        s.ready(b);
+        assert_eq!(free(), sized, "the budget sizes it the same way again");
         // the job returns its token: the pool is over its target by it for one look, and at it after
         assert_eq!(rustix::io::write(&job, b"+"), Ok(1));
         s.ready(b);
-        assert_eq!(free(), size, "the pool never grows past its target");
+        assert_eq!(free(), sized, "the pool never grows past its target");
     })
     .unwrap();
 }
