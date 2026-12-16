@@ -694,14 +694,20 @@ impl<W: Write + 'static> Serve<W> {
         )
     }
 
-    /// The end's call of attempt K did not give an answer (E: its class was full, or it died). STUB (red run): the
-    /// lent pool folders are not given back to the attempt.
+    /// The end's call of attempt K gave no answer (E: its class was full, or it failed). The pool folders the call did
+    /// not take (LENT still holds them: its work never ran) go back to the attempt, so its next end releases them; ones
+    /// the call took are its own.
     pub(super) fn end_refused(
         &mut self,
-        _lent: &std::sync::Mutex<Option<PoolLent>>,
+        lent: &std::sync::Mutex<Option<PoolLent>>,
         k: &AttemptKey,
         e: &villa::Error,
     ) -> Next {
+        if let Some(p) = saman::lock(lent).take()
+            && let Some(l) = self.live.get_mut(k)
+        {
+            l.pool = Some(p);
+        }
         self.end_failed(k, e)
     }
 
