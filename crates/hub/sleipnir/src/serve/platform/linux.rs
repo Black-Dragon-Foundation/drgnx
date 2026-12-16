@@ -1033,6 +1033,40 @@ impl Platform for LinuxPlatform {
         let slice = self.slice_of(b, id).ok()?;
         Some(self.probe.slice_dir(&slice))
     }
+
+    fn job_procs(&self, b: &saman::Blocking, id: &str, comm: &str) -> u32 {
+        let Some(dir) = self.job_cgroup(b, id) else {
+            return 0;
+        };
+        count_procs(b, &dir, &self.probe.proc_root, comm, 3)
+    }
+}
+
+/// The processes in the cgroup DIR and the cgroups under it (DEPTH levels) whose program is named COMM (`PROC_ROOT/<pid>/comm`).
+fn count_procs(b: &saman::Blocking, dir: &Path, proc_root: &Path, comm: &str, depth: u8) -> u32 {
+    let mut n = 0;
+    if let Ok(pids) = eitri::read_string(b, &dir.join("cgroup.procs"), eitri::SMALL_FILE) {
+        for pid in pids.lines() {
+            let name = eitri::read_string(
+                b,
+                &proc_root.join(pid.trim()).join("comm"),
+                eitri::SMALL_FILE,
+            );
+            if name.is_ok_and(|c| c.trim() == comm) {
+                n += 1;
+            }
+        }
+    }
+    if depth > 0
+        && let Ok(entries) = eitri::fs::read_dir(b, dir)
+    {
+        for e in entries.flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                n += count_procs(b, &e.path(), proc_root, comm, depth - 1);
+            }
+        }
+    }
+    n
 }
 
 /// The file system type and source of the mount FOLDER is on, from MOUNTINFO (`/proc/self/mountinfo`): the longest

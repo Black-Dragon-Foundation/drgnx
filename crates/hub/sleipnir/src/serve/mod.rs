@@ -38,6 +38,7 @@ mod launch;
 mod loop_tests;
 mod net_link;
 pub mod outbox;
+mod parallel;
 pub mod platform;
 #[cfg(test)]
 mod platform_tests;
@@ -368,6 +369,8 @@ struct Live {
     /// A look at its unit failed and its log said so: said once, kept here, never as a file in its watched folder (a
     /// write there is a change that asks for one more pass); in memory only.
     look_failed: bool,
+    /// What it had of parallelism while it ran, for its result (a job in the jobserver); in memory only.
+    parallel: parallel::Parallel,
 }
 
 /// The output-pool folders an attempt holds, and what they are released with.
@@ -436,6 +439,7 @@ impl Live {
             tests: Default::default(),
             seen: (None, 0, false, 0),
             look_failed: false,
+            parallel: Default::default(),
         }
     }
 }
@@ -1655,14 +1659,40 @@ impl<W: Write + 'static> Serve<W> {
             unit_mib,
             waiting_p12_cores: cores,
         });
+        // the same look counts each job's compilers: the parallelism its result records (`parallel`)
+        let platform = self.platform.clone();
+        let ids: Vec<String> = mine.into_iter().collect();
         self.call(
             &calls::CONTROL,
             "jobserver",
             None,
-            move |b| crate::linux::jobserver::Pool::set_target_shared(b, &turn, &pool, n),
-            |_, _b, done| {
-                if let Err(e) = done.and_then(|set| set) {
-                    annall::eline!("sleipnir serve: {e}");
+            move |b| {
+                let total = crate::linux::jobserver::Pool::set_target_shared(b, &turn, &pool, n);
+                let rustc: Vec<(String, u32)> = ids
+                    .into_iter()
+                    .map(|id| {
+                        let n = platform.job_procs(b, &id, "rustc");
+                        (id, n)
+                    })
+                    .collect();
+                (total, rustc)
+            },
+            |s, _b, done| {
+                match done {
+                    Ok((total, rustc)) => {
+                        let total = total
+                            .inspect_err(|e| annall::eline!("sleipnir serve: {e}"))
+                            .ok();
+                        if let Some(total) = total {
+                            let at = now_s();
+                            for (id, n) in rustc {
+                                for (_, l) in s.live.iter_mut().filter(|(k, _)| k.0 == id) {
+                                    l.parallel.look(at, total, n);
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => annall::eline!("sleipnir serve: {e}"),
                 }
                 Next::Go
             },

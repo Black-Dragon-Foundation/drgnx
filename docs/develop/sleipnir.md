@@ -777,6 +777,11 @@ takes part in the jobserver, it takes the pool over at once (`Serve::jobserver_a
 and writes its own tokens by the budget. A token that such a job returns later is in the fifo beyond the count; the next
 size takes it as the pool's and trims the pool to its target, so the pool is over its target only while those jobs
 hold tokens, never after they return them.
+A job that takes part returns its parallelism in its result, `parallel`: `tokens` (`[seconds, tokens that exist]` at each
+look where they changed, at most 64), `peak_rustc` (the most `rustc` processes its cgroup ran at a look: the
+`cgroup.procs` of its slice and the cgroups under it, read by `comm`), `samples` (the looks) and `jobs` (the `{jobs}` it was
+sized with). A look is the jobserver's size on a `ready`. With these a proof shows whether cargo followed the pool, or a
+`-j` or a `{jobs}` overrode it. The count is in memory (`serve/parallel.rs`): a `serve` that restarts counts again.
 
 IO is a budget too. Each running job's `IOWeight` follows its priority (`forseti::io::weight_of`: 1000, 500, 200, 100,
 50), set through systemd like the CPU weight. Weights act only under `io.cost` or BFQ: `linux::io::probe` reads which
