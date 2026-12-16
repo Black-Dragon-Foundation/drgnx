@@ -287,7 +287,9 @@ pub fn size(est: &Estimate, ctx: &SizeCtx, s: &SizingSettings) -> Result<Sized, 
     let cap_at = |n: u32| up(need(est, n, unit) as f64 * s.cap_margin);
     let fits = |n: u32| cap_at(n) <= ceiling && (reserve_at(n) as i64) <= free;
     let jobs = if fits(1) { largest(&fits) } else { 1 };
-    let (need_mib, reserve) = (need(est, jobs, unit), reserve_at(jobs));
+    // a learned need above the job's own maximum (an old `oom` row of the key at a larger cap, `peak × oom-bump`) is no
+    // reservation: the job's range is what its spec can hold, so the wait is for the ceiling at most (proof ipf9)
+    let (need_mib, reserve) = (need(est, jobs, unit), reserve_at(jobs).min(ceiling));
     if (reserve as i64) > free {
         return Err(no_room(reserve));
     }
