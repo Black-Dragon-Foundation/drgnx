@@ -19,12 +19,26 @@ A root's index has one state the user sees, typed on the wire (`runstav::methods
 **Store pressure.** Each store thread judges its own disk (`urdr::pressure`): the time of its commits (smoothed), the
 age and the depth of the background requests it takes, and its WAL's size. It publishes one typed state, `normal`,
 `elevated` or `saturated`, with the reason and the time it last measured. The thread is the one writer; everyone else
-reads it (`Handle::pressure`) or waits for it to move (`Handle::pressure_watch`). Only events move the state: a commit,
-a background request taken, a write's WAL size. No timer and no probe writes it, so an idle store keeps its last reading
-and `search/status` says how old it is (`stores`: `store`, `state`, `why`, `seen_ago_s`). Eight commits in a row under the
-state's level step it down. Tier 2 holds while a store it writes to (the code store, a vector cache) is `elevated`
+reads its own state (`Handle::own_pressure`). Only events move the state: a commit, a background request taken, a
+write's WAL size. No timer and no probe writes it, so an idle store keeps its last reading and `search/status` says how
+old it is (`stores`: `store`, `state`, `why`, `seen_ago_s`). Eight commits in a row under the state's level step it down.
+
+**Disk pressure.** What producers wait on is the disk's state, not the store's (`urdr::disk`): a slow commit of one store
+is a slow disk for every store on it. Each store tells its disk its level at each event (`Member::report`); the disk keeps
+the highest level of its members, and a store that ends leaves. A `Disks` value maps a device id (`st_dev` of the store
+file's folder) to its disk. The hub's caches make one for the state (`Caches::disks`) and open the code stores, the vector
+caches and the histories on it; a store opened with no `Disks` is alone on a private one. A disk's state rises at once and
+falls only when it has held 10 s: a fall that comes sooner waits, and the reading's `settle_at` says when. One deadline for
+all disks, the thread `urdr-disks`, applies the fall at the hold's end; it belongs to no store and no runtime, and it ends
+when the last disk has dropped, so a waiting fall is never lost. `Handle::pressure` and `Handle::pressure_watch` give the
+disk's reading and watch (the watch sends when the pressure or the pending fall moves); when the last store of a disk ends,
+the watch closes, and `urdr::pressure::calm` returns. The state is never stored: a restart starts every disk `normal`. The
+limit: two btrfs subvolumes of one physical disk have two device ids, so they are two disks. `status.disk_pressure` lists a
+disk that left `normal`, with the store whose level holds it; the fact is `disk-pressure/<device>` on the bus.
+
+Tier 2 holds while a disk of a store it writes to (the code store, a vector cache, the history) is `elevated`
 (`store-slow`, with the reason); `index now` goes through `elevated` and stops at `saturated`, like the disk floor. The
-hold ends when a reading moves, or when the reading that holds is older than `urdr::pressure::STALE` (60 s): an old
+hold ends when the disk's reading moves, or when the reading that holds is older than `urdr::pressure::STALE` (60 s): an old
 reading is no evidence of the disk now, so tier 2 goes on and its next write measures again. The code store writes
 a pass's batches on the background lane (`hrafn::snapshot::lane_of`); a batch of metadata (the user's pause bit) is on the
 interactive lane.

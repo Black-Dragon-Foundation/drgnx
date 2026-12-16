@@ -324,9 +324,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         log: urdr::schema::Log::default(),
         by: urdr::schema::By::HubStart,
     });
+    // the hub's disks: every store of the hub joins them, so the pressure of a disk is one state for all (`urdr::disk`)
+    let disks = urdr::disk::Disks::default();
     let opened = {
-        let dir = hub_dir.clone();
-        step(move |b| runtime_db::open(b, &dir)).await
+        let (dir, disks) = (hub_dir.clone(), disks.clone());
+        step(move |b| runtime_db::open_on(b, &dir, &disks)).await
     };
     let (store, runtime) = match opened {
         Ok(x) => x,
@@ -352,8 +354,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // what the user decided in the hub (the settings overrides, the budgets, the plugin approvals): a source store beside
     // runtime.db, which an update that changes its schema makes again; each owner takes over the rows runtime.db held
     let opened = {
-        let dir = hub_dir.clone();
-        step(move |b| vitni::decisions_db::open(b, &dir)).await
+        let (dir, disks) = (hub_dir.clone(), disks.clone());
+        step(move |b| vitni::decisions_db::open_on(b, &dir, &disks)).await
     };
     let (decisions_store, decisions) = match opened {
         Ok(x) => x,
@@ -366,7 +368,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     };
     // Hrafn's kept decisions (the consents, the install rows, the server pins): a source store beside runtime.db, which
     // an update that changes its schema makes again; the first start takes the rows runtime.db's `kv` held
-    let (kept_store, kept) = match crate::search::kept::open(&hub_dir, &runtime).await {
+    let (kept_store, kept) = match crate::search::kept::open(&hub_dir, &runtime, &disks).await {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: {e}");
@@ -386,7 +388,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the graph writer: work.db made at schema 7, or a schema-6 file migrated, before anything is served
     // the hub's one change bus: work.db's writer publishes on it from its first commit, the front serves it
     let bus = straumr::Bus::new(straumr::Limits::default());
-    let (graph_writer, graph, coord_db, home) = match open_store(&env, bus.clone()).await {
+    let (graph_writer, graph, coord_db, home) = match open_store(&env, bus.clone(), &disks).await {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: no work.db writer: {e}");
@@ -569,6 +571,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             d.config.clone(),
             kept.clone(),
             Arc::new(hrafn::chunk::Parsers::new(parsers)),
+            disks.clone(),
         );
     }
     front.debug.bind(&front);
@@ -1390,6 +1393,7 @@ async fn accept(listener: UnixListener, front: Arc<Front>, socket: Socket) {
 async fn open_store(
     env: &Env,
     bus: straumr::Bus,
+    disks: &urdr::disk::Disks,
 ) -> Result<
     (
         urdr::graph::Writer,
@@ -1460,9 +1464,11 @@ async fn open_store(
         pool: urdr::graph::ReadPool::open(&path, 4),
         deny,
     };
-    let db = crate::clock::blocking(move |b| norn::store::CoordDb::with_graph(b, handle))
-        .await
-        .map_err(|e| e.to_string())?;
+    let disks = disks.clone();
+    let db =
+        crate::clock::blocking(move |b| norn::store::CoordDb::with_graph_on(b, handle, &disks))
+            .await
+            .map_err(|e| e.to_string())?;
     Ok((writer, graph, db, home))
 }
 

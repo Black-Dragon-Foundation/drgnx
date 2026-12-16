@@ -2,8 +2,9 @@
 //! pressure design", 4.5).
 //!
 //! - **One owner, one writer.** The store thread owns a [`Gauge`] and is the only code that feeds it ([`Event`]s of its own
-//!   work). Everyone else reads the [`Reading`] it publishes ([`crate::Handle::pressure`]) or waits for it to change
-//!   ([`crate::Handle::pressure_watch`]). No copy of the state lives in a producer.
+//!   work), with no hold. Everyone else reads the [`Reading`] of the store's disk ([`crate::Handle::pressure`]), which the
+//!   store's level feeds ([`crate::disk`]: the one state of every store on a disk, with the hold), or waits for it to
+//!   change ([`crate::Handle::pressure_watch`]). No copy of the state lives in a producer.
 //! - **Events move it, a clock never does.** A commit's time, the age of a background request the thread takes, the WAL's size
 //!   after a write and the depth of the background lane are the only inputs. An idle store keeps its last reading and says
 //!   how old it is ([`Reading::age`]); it does not decay, and nothing probes it.
@@ -81,7 +82,7 @@ impl Pressure {
     }
 
     /// The state of LEVEL (1 `elevated`, else `saturated`) for WHY, entered at SINCE.
-    fn at(level: u8, why: PressureWhy, since: Instant) -> Pressure {
+    pub(crate) fn at(level: u8, why: PressureWhy, since: Instant) -> Pressure {
         match level {
             1 => Pressure::Elevated { since, why },
             _ => Pressure::Saturated { since, why },
@@ -89,14 +90,14 @@ impl Pressure {
     }
 
     /// When the state was entered (none for `Normal`).
-    fn since(&self) -> Option<Instant> {
+    pub(crate) fn since(&self) -> Option<Instant> {
         match self {
             Pressure::Normal => None,
             Pressure::Elevated { since, .. } | Pressure::Saturated { since, .. } => Some(*since),
         }
     }
 
-    fn level(&self) -> u8 {
+    pub(crate) fn level(&self) -> u8 {
         match self {
             Pressure::Normal => 0,
             Pressure::Elevated { .. } => 1,
@@ -110,8 +111,9 @@ impl Pressure {
 pub struct Reading {
     pub pressure: Pressure,
     pub seen_at: Option<Instant>,
-    /// A fall that the state's hold ([`Limits::hold`]) keeps pending: when the state has held long enough to take it. The
-    /// handle's one deadline waits for it and tells the thread ([`Event::Settle`]); none when no fall waits.
+    /// A fall that the disk's hold keeps pending ([`crate::disk`]): when the state has held long enough to take it. The
+    /// disk's one deadline waits for it and applies the fall itself; none when no fall waits, and always none in a
+    /// store's own reading (a store's own state has no hold).
     pub settle_at: Option<Instant>,
 }
 
@@ -179,9 +181,9 @@ pub struct Limits {
     pub depth_full: usize,
     /// How many commits under the lower bound end a state (hysteresis: the state does not flap).
     pub calm: u32,
-    /// How long a state is held before it may fall (a rise is at once): a state that lasts one second is no state for a
-    /// producer to wait on. A fall that comes inside the hold is kept pending, and the one deadline at the hold's end
-    /// applies the newest reading ([`Event::Settle`]).
+    /// How long a disk's state is held before it may fall (a rise is at once): a state that lasts one second is no state
+    /// for a producer to wait on. It is the hold of the [`crate::disk::Disks`] that a store opens without one (a store's
+    /// own gauge has no hold); a `Disks` given to the open has its own.
     pub hold: Duration,
 }
 
@@ -229,8 +231,6 @@ pub enum Event {
     Checkpointed(u64),
     /// The background requests that wait, when the thread took one.
     Depth(usize),
-    /// The hold of the state has ended (the handle's one deadline): a fall that the hold kept pending is applied now.
-    Settle,
     /// A test's: the gauge judges by these limits from now on (a test that waits for a store's work must not meet the
     /// disk's speed: [`Limits::never_moved`]).
     #[cfg(feature = "test-hooks")]
@@ -249,9 +249,6 @@ pub struct Gauge {
     calm: u32,
     /// The highest level (and why) those commits showed: what the state steps down to.
     easing: Option<(u8, PressureWhy)>,
-    /// A fall that came inside the state's hold: the level it reaches (none: `normal`). The newest reading replaces it; a
-    /// rise or an event at the state's level drops it.
-    deferred: Option<Option<(u8, PressureWhy)>>,
 }
 
 impl Gauge {
@@ -263,41 +260,31 @@ impl Gauge {
             mean: None,
             calm: 0,
             easing: None,
-            deferred: None,
         }
     }
 
-    /// What the gauge says now.
+    /// What the gauge says now (its own state has no hold, so no fall waits).
     pub fn reading(&self) -> Reading {
         Reading {
             pressure: self.state,
             seen_at: self.seen_at,
-            settle_at: match (self.deferred, self.state.since()) {
-                (Some(_), Some(since)) => Some(since + self.limits.hold),
-                _ => None,
-            },
+            settle_at: None,
         }
     }
 
-    /// The state falls to TARGET (none: `normal`) at NOW when it has held [`Limits::hold`]; else the fall waits for the
-    /// hold's end ([`Event::Settle`]). Whether it fell.
-    fn fall(&mut self, now: Instant, target: Option<(u8, PressureWhy)>) -> bool {
-        let held = self
-            .state
-            .since()
-            .is_none_or(|s| now.saturating_duration_since(s) >= self.limits.hold);
-        if !held {
-            self.deferred = Some(target);
-            return false;
-        }
+    /// What this store says to its disk: its level (1 `elevated`, 2 `saturated`) and why, or none for `normal`.
+    pub fn own(&self) -> Option<(u8, PressureWhy)> {
+        self.state.why().map(|why| (self.state.level(), why))
+    }
+
+    /// The state falls to TARGET (none: `normal`) at NOW.
+    fn fall(&mut self, now: Instant, target: Option<(u8, PressureWhy)>) {
         self.state = match target {
             Some((level, why)) => Pressure::at(level, why, now),
             None => Pressure::Normal,
         };
         self.calm = 0;
         self.easing = None;
-        self.deferred = None;
-        true
     }
 
     /// What EVENT says of the disk: the level it reaches (1 `elevated`, 2 `saturated`) and why, or none. A commit first
@@ -336,7 +323,6 @@ impl Gauge {
                 }
             }
             Event::Depth(n) => (n >= l.depth_full).then_some((2, PressureWhy::BackgroundFull)),
-            Event::Settle => None,
             #[cfg(feature = "test-hooks")]
             Event::JudgeBy(_) => None,
         }
@@ -360,13 +346,6 @@ impl Gauge {
             return before != self.state;
         }
         let before = self.state;
-        // the hold's end: the fall that waited is applied (a state that rose again has dropped it)
-        if matches!(event, Event::Settle) {
-            if let Some(target) = self.deferred {
-                self.fall(now, target);
-            }
-            return before != self.state;
-        }
         self.seen_at = Some(now);
         let reached = self.judge(event);
         let current = self.state.level();
@@ -375,12 +354,10 @@ impl Gauge {
                 self.state = Pressure::at(level, why, now);
                 self.calm = 0;
                 self.easing = None;
-                self.deferred = None;
             }
             Some((level, _)) if level == current => {
                 self.calm = 0;
                 self.easing = None;
-                self.deferred = None;
             }
             // the checkpoint's report is an event of the cause that raised this state: the frames that wait fell, so the
             // state falls with them (no commit may follow it on an idle store, and the commits that ran while the
@@ -400,7 +377,6 @@ impl Gauge {
                         self.easing = Some((level, why));
                     }
                     if self.calm >= self.limits.calm {
-                        // inside the hold the fall waits, with the newest reading
                         self.fall(now, self.easing);
                     }
                 }
@@ -437,6 +413,67 @@ pub async fn changed_any(rx: &mut [Watch]) {
         Poll::Pending
     })
     .await;
+}
+
+/// What holds a producer now, given the readings of the disks it writes to: a fresh `Saturated` reading holds it always
+/// (`overriding`, the user's `index now`, too: the disk cannot take more), a fresh `Elevated` one unless OVERRIDING. A
+/// stale reading holds nothing ([`Reading::effective`]). The reason is the worst reading's.
+pub fn holds(readings: &[Reading], overriding: bool, now: Instant) -> Option<PressureWhy> {
+    let mut elevated = None;
+    for r in readings {
+        match r.effective(now) {
+            Pressure::Saturated { why, .. } => return Some(why),
+            Pressure::Elevated { why, .. } if !overriding => {
+                elevated.get_or_insert(why);
+            }
+            Pressure::Elevated { .. } | Pressure::Normal => {}
+        }
+    }
+    elevated
+}
+
+/// How long until the readings that hold go stale (the wait's own bound: a disk that is idle changes nothing, so the hold
+/// ends when its reading is no evidence any more). None: no reading holds.
+pub fn recheck_in(readings: &[Reading], overriding: bool, now: Instant) -> Option<Duration> {
+    readings
+        .iter()
+        .filter(|r| match r.effective(now) {
+            Pressure::Saturated { .. } => true,
+            Pressure::Elevated { .. } => !overriding,
+            Pressure::Normal => false,
+        })
+        .filter_map(|r| r.fresh_for(now))
+        .min()
+}
+
+/// Returns once the disk of WATCH does not say it is saturated (a stale reading is no evidence): the one wait of every
+/// producer of background work (merges, backfill, import, telemetry). The wait ends on the disk's next reading (an event:
+/// a report, a leave, or the fall at the hold's end), and by the clock only where the reading goes stale. A closed watch
+/// (the last store of the disk has ended) returns at once: nothing is left to be slow, and a second call returns at once
+/// too.
+pub async fn calm(watch: &mut Watch) {
+    loop {
+        let reading = *watch.borrow_and_update();
+        let now = Instant::now();
+        if holds(&[reading], true, now).is_none() {
+            return;
+        }
+        let stale = recheck_in(&[reading], true, now);
+        tokio::select! {
+            changed = watch.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            () = async {
+                match stale {
+                    // timer: peer-may-vanish — the reading goes stale when no store says more
+                    Some(d) => stund::sleep(d).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -751,70 +788,5 @@ mod tests {
         assert_eq!(Reading::UNSEEN.age(edge), None);
         assert_eq!(Reading::UNSEEN.fresh_for(edge), None);
         assert!(!Reading::UNSEEN.stale(edge));
-    }
-}
-
-#[cfg(test)]
-mod hold_tests {
-    //! test-pattern: pure (the gauge and instants of the test's own): the hold of a state, and the fall that waits for it.
-    use super::*;
-
-    fn at(s: u64) -> Instant {
-        Instant::ORIGIN + Duration::from_secs(s)
-    }
-
-    /// A state does not fall inside its hold, a rise is at once, and the state falls once the hold has passed.
-    #[test]
-    fn a_state_does_not_fall_before_its_hold() {
-        let mut g = Gauge::new(Limits::DEFAULT);
-        g.observe(at(100), Event::Wal(80 << 20));
-        assert!(matches!(g.reading().pressure, Pressure::Saturated { .. }));
-        // the checkpoint's report, two seconds on: calm, but the state has held 2 s of 10
-        assert!(!g.observe(at(102), Event::Checkpointed(0)));
-        assert!(matches!(g.reading().pressure, Pressure::Saturated { .. }));
-        assert_eq!(
-            g.reading().settle_at,
-            Some(at(110)),
-            "the fall waits for the hold's end"
-        );
-        // the hold's end applies the newest reading
-        assert!(g.observe(at(110), Event::Settle));
-        assert_eq!(g.reading().pressure, Pressure::Normal);
-        assert_eq!(g.reading().settle_at, None);
-    }
-
-    /// A rise inside the hold drops the pending fall: the Settle that follows changes nothing.
-    #[test]
-    fn a_rise_drops_the_pending_fall() {
-        let mut g = Gauge::new(Limits::DEFAULT);
-        g.observe(at(100), Event::Wal(80 << 20));
-        g.observe(at(102), Event::Checkpointed(0));
-        assert!(g.reading().settle_at.is_some());
-        // the WAL grows again: the same level, the fall is gone
-        g.observe(at(104), Event::Wal(80 << 20));
-        assert_eq!(g.reading().settle_at, None);
-        assert!(!g.observe(at(110), Event::Settle));
-        assert!(matches!(g.reading().pressure, Pressure::Saturated { .. }));
-    }
-
-    /// The newest reading wins: a report that leaves a warning falls to the lower level, not to `normal`.
-    #[test]
-    fn the_newest_reading_is_the_one_applied_at_the_hold() {
-        let mut g = Gauge::new(Limits::DEFAULT);
-        g.observe(at(100), Event::Wal(80 << 20));
-        g.observe(at(101), Event::Checkpointed(0));
-        g.observe(at(103), Event::Checkpointed(20 << 20));
-        g.observe(at(110), Event::Settle);
-        assert!(
-            matches!(
-                g.reading().pressure,
-                Pressure::Elevated {
-                    why: PressureWhy::CheckpointBehind { .. },
-                    ..
-                }
-            ),
-            "{:?}",
-            g.reading()
-        );
     }
 }

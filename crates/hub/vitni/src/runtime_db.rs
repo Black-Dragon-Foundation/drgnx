@@ -107,6 +107,15 @@ inventory::submit!(urdr::schema::Registered(&SCHEMA));
 
 /// Open (or make) `runtime.db` in HUB_DIR on its own store thread.
 pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
+    open_on(b, hub_dir, &urdr::disk::Disks::default())
+}
+
+/// [`open`] with the store on DISKS (the hub's: one pressure for each disk of its stores).
+pub fn open_on(
+    b: &saman::Blocking,
+    hub_dir: &Path,
+    disks: &urdr::disk::Disks,
+) -> villa::Result<(urdr::Store, urdr::Handle)> {
     let path = hub_dir.join("runtime.db");
     let spec = || urdr::StoreSpec {
         path: path.clone(),
@@ -127,7 +136,7 @@ pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, 
     // a file another connection holds past the open's own wait (`stund`'s clock) is `urdr::Error::Busy` (the store and the
     // wait): the hub lock lets one hub run and an ended process holds no lock, so it is a real fault and the start ends
     // with it
-    let (store, handle) = urdr::Store::spawn(b, spec()).map_err(fail)?;
+    let (store, handle) = urdr::Store::spawn_on(b, spec(), disks).map_err(fail)?;
     // a request of runtime.db that stands still stops the hub's work: the watchdog counts its stall
     store.beat().set_critical(true);
     Ok((store, handle))

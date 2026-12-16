@@ -314,6 +314,18 @@ struct Db {
 }
 
 impl Db {
+    /// Returns once the index's disk is not saturated ([`urdr::pressure::calm`]): a scan waits here before it reads and
+    /// writes, so the history of the CLIs never adds to a disk that cannot keep up. The wait ends on the disk's next
+    /// reading. Blocking: a scan, which runs on the blocking pool, is its one caller.
+    fn calm(&self, b: &saman::Blocking) {
+        let mut watch = self.handle.pressure_watch();
+        if let Err(e) = saman::apart(b, "fylgja-calm", async move {
+            urdr::pressure::calm(&mut watch).await;
+        }) {
+            tracing::warn!("past sessions: the wait for a calm disk did not run: {e}");
+        }
+    }
+
     /// The store thread stopped, and its connection closed: the index may be opened again, or deleted. (Blocking: a
     /// scan, which runs on the blocking pool, is its one caller.)
     fn end(self) {
@@ -344,7 +356,7 @@ impl Db {
 }
 
 /// The index at PATH, made with mode 0600 when missing (and set back to it when it is not), and its store thread.
-fn open_db(b: &saman::Blocking, path: &Path) -> villa::Result<Db> {
+fn open_db(b: &saman::Blocking, path: &Path, disks: &urdr::disk::Disks) -> villa::Result<Db> {
     if let Some(dir) = path.parent() {
         eitri::fs::create_dir_all(b, dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
@@ -353,13 +365,14 @@ fn open_db(b: &saman::Blocking, path: &Path) -> villa::Result<Db> {
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     f.set_permissions(std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
-    let (store, handle) = urdr::Store::spawn(
+    let (store, handle) = urdr::Store::spawn_on(
         b,
         urdr::StoreSpec {
             path: path.to_path_buf(),
             mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
             schema: Some(&SCHEMA_CHAIN),
         },
+        disks,
     )
     .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     Ok(Db {
@@ -434,11 +447,15 @@ struct Cfg {
     db_epoch: u64,
     /// Bumped when the roots (or the index) change: every folder is read again.
     walk_epoch: u64,
+    /// The disks of the hub that the index's store joins (none: a private one, alone on its disk).
+    disks: Option<urdr::disk::Disks>,
 }
 
 #[derive(Default)]
 struct ScanState {
     db: Option<Db>,
+    /// The disks the index's store joins when it is opened (`Cfg::disks`, as the scan took it).
+    disks: Option<urdr::disk::Disks>,
     /// The epochs of `Cfg` this state was made at.
     db_epoch: u64,
     walk_epoch: u64,
@@ -460,7 +477,14 @@ impl History {
 
     /// Read the CLIs' folders ROOTS into the index at DB_PATH from now on.
     pub fn configure(&self, db_path: PathBuf, roots: Roots) {
+        self.configure_on(db_path, roots, None);
+    }
+
+    /// [`History::configure`] with the index's store on DISKS (the hub's: its disk's one pressure is the state a scan waits
+    /// on).
+    pub fn configure_on(&self, db_path: PathBuf, roots: Roots, disks: Option<urdr::disk::Disks>) {
         let mut c = lock(&self.cfg);
+        c.disks = disks;
         if c.db_path.as_ref() != Some(&db_path) {
             c.db_epoch += 1;
             c.walk_epoch += 1;
@@ -544,12 +568,12 @@ impl History {
         b: &saman::Blocking,
         touched: Option<&[PathBuf]>,
     ) -> villa::Result<(u64, bool)> {
-        let (roots, db_path, db_epoch, walk_epoch) = {
+        let (roots, db_path, db_epoch, walk_epoch, disks) = {
             let c = lock(&self.cfg);
             let (Some(roots), Some(path)) = (c.roots.clone(), c.db_path.clone()) else {
                 return Ok((0, false));
             };
-            (roots, path, c.db_epoch, c.walk_epoch)
+            (roots, path, c.db_epoch, c.walk_epoch, c.disks.clone())
         };
         // The turn makes the whole scan atomic against the other scans (the only takers of the state). The state is taken
         // out of its lock for the scan and put back after, so no guard lives across the token steps. Nobody else reads
@@ -558,6 +582,7 @@ impl History {
         // default state that stands in the lock meanwhile.
         let _turn = self.scan_turn.enter(b);
         let mut st = std::mem::take(&mut *lock(&self.state));
+        st.disks = disks;
         let r = self.scan_locked(
             b,
             &mut st,
@@ -624,10 +649,15 @@ impl History {
         touched: Option<&[PathBuf]>,
     ) -> villa::Result<(u64, bool, Option<Vec<PastSession>>)> {
         if i.db.is_none() {
-            i.db = Some(open_db(b, db_path)?);
+            let disks = i.disks.clone().unwrap_or_default();
+            i.db = Some(open_db(b, db_path, &disks)?);
             i.known = None;
             i.walk = Walk::default();
             i.listed = false;
+        }
+        // the one wait of this producer: a saturated disk holds the scan (it reads and writes after the disk is calm)
+        if let Some(db) = &i.db {
+            db.calm(b);
         }
         match touched {
             Some(paths) if i.listed => {

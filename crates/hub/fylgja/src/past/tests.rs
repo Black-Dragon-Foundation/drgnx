@@ -669,3 +669,65 @@ fn a_reader_during_scans_sees_the_list_before_or_after() {
     })
     .unwrap();
 }
+
+/// A saturated disk holds the scan; the scan goes on once the disk is calm (`stund::Manual`: no disk speed, no real time).
+#[test]
+fn a_saturated_disk_holds_the_scan_until_the_disk_is_calm() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let state = tmp.path().join("state");
+        eitri::fs::create_dir_all(b, &state).unwrap();
+        let session = home.join(format!("{CLAUDE_PROJECTS}/-w-orchard/5f0c.jsonl"));
+        eitri::fs::create_dir_all(b, session.parent().unwrap()).unwrap();
+        eitri::fs::write(
+            b,
+            &session,
+            claude_lines("5f0c", "/w/orchard", "count the apples"),
+        )
+        .unwrap();
+        // the disk of the index's folder, with no hold: another store of the disk says it is saturated
+        let provider: std::sync::Arc<dyn stund::Provider> = std::sync::Arc::new(clock.clone());
+        let disks = urdr::disk::Disks::new(Some(provider), std::time::Duration::ZERO);
+        let other = disks.join(b, &state, "test/other.db").unwrap();
+        other.report(
+            stund::Instant::ORIGIN + clock.elapsed(),
+            Some((2, urdr::pressure::PressureWhy::BackgroundFull)),
+        );
+        let history = std::sync::Arc::new(History::default());
+        history.configure_on(
+            state.join(DB),
+            Roots::of(&home, |_| None),
+            Some(disks.clone()),
+        );
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let scan = {
+            let (history, done) = (history.clone(), done.clone());
+            saman::spawn_thread("past-scan-test", move |b| {
+                let n = history.scan(b).unwrap();
+                done.store(true, Ordering::Release);
+                n
+            })
+            .unwrap()
+        };
+        // the scan reached its wait: the one timer on the clock is the wait's own bound
+        skuld::wait_until("the scan waits on the saturated disk", 10, || {
+            (clock.sleepers() >= 1).then_some(())
+        });
+        assert!(
+            !done.load(Ordering::Acquire),
+            "a saturated disk holds the scan"
+        );
+        assert!(history.sessions().is_empty());
+        // the disk is calm: the wait ends on the disk's reading, and the scan goes on
+        other.report(stund::Instant::ORIGIN + clock.elapsed(), None);
+        skuld::wait_until("the scan ends", 10, || {
+            done.load(Ordering::Acquire).then_some(())
+        });
+        assert_eq!(saman::join(b, scan).unwrap(), 1);
+    })
+    .unwrap();
+}

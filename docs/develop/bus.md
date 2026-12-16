@@ -47,6 +47,12 @@ a pause, a resume, a stop or a change of the reason is one change with the delta
 `muninn::search::project::Inner::announce`; see [hrafn-index.md](hrafn-index.md)) and `settings` (what is in effect
 moved).
 
+`disk-pressure/<device>` is the pressure of one disk, the one state that every store on it shares (`urdr::disk`). The disk
+is the one owner (a `Volatile`, made when the hub gives a store of the disk a bus) and publishes one change, with the delta
+kind `disk_pressure` (`disk`, `state`, `held_by`, `why`, `at_ms`), for each move of the pressure, never a repeat (a fall
+that waits for the hold is not a move). Two changes of it join into the newer one. `hub/status` lists the disks that left
+`normal` (`disk_pressure`).
+
 `store-pressure/<folder>/<file>` is the pressure of one Hrafn store file (the code store and the vector cache of each
 project). The store's own thread is the one owner (a `Volatile`, made when the hub gives the store a bus: `Handle::publish_pressure`)
 and publishes one change, with the delta kind `pressure` (`store`, `state`, `why`, `at_ms`), for each move of its

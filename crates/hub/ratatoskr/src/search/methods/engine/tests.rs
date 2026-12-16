@@ -60,7 +60,9 @@ async fn rig(dir: &Path) -> (Arc<Front>, urdr::Store, urdr::Store) {
     front.start_owners();
     front.settings.open(dir.to_path_buf(), db.clone());
     front.settings.refresh().await;
-    let (kept_store, kept) = crate::search::kept::open(dir, &db).await.unwrap();
+    let (kept_store, kept) = crate::search::kept::open(dir, &db, &urdr::disk::Disks::default())
+        .await
+        .unwrap();
     let home = dir.join("home");
     let at = home.clone();
     crate::clock::blocking(move |b| eitri::fs::create_dir_all(b, &at).unwrap())
@@ -77,6 +79,7 @@ async fn rig(dir: &Path) -> (Arc<Front>, urdr::Store, urdr::Store) {
         paths::config_dir(&env),
         kept,
         Arc::new(hrafn::chunk::Parsers::text_only()),
+        urdr::disk::Disks::default(),
     );
     (front, runtime_store, kept_store)
 }

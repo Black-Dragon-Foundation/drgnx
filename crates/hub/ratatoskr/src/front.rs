@@ -519,6 +519,7 @@ impl Front {
             recording: crate::recording::status(),
             watch: Some(self.search.watch_status()),
             pressure: self.pressure_status(),
+            disk_pressure: self.disk_pressure_status(),
             held_readers: self.held_readers_status(),
             degraded: self.degraded_status(),
             embedder: None,
@@ -546,6 +547,20 @@ impl Front {
             .lasts_of(runstav::methods::hub::PRESSURE_FACTS)
             .iter()
             .filter_map(|c| runstav::methods::hub::StorePressure::from_change(c, now_ms))
+            .collect()
+    }
+
+    /// `status.disk_pressure`: the newest `disk-pressure/*` fact of each disk, as the bus holds it (each disk publishes its
+    /// own; nothing here asks a store or a disk).
+    fn disk_pressure_status(&self) -> Vec<runstav::methods::hub::DiskPressure> {
+        let now_ms = stund::wall()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        self.bus
+            .bus()
+            .lasts_of(runstav::methods::hub::DISK_FACTS)
+            .iter()
+            .filter_map(|c| runstav::methods::hub::DiskPressure::from_change(c, now_ms))
             .collect()
     }
 

@@ -8,6 +8,7 @@
 //! [`graph`] is the graph store of `work.db` schema 7 (docs/develop/store.md). The graph layer is generic: kinds, link
 //! names and policy are the caller's.
 
+pub mod disk;
 pub mod graph;
 mod migrate;
 mod open;

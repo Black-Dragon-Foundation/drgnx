@@ -5,69 +5,14 @@
 //! thread's reading moves or goes stale: it keeps no copy of the state and polls nothing.
 
 use runstav::methods::hub::StorePressure;
-use std::time::Duration;
 use stund::Instant;
-use urdr::pressure::{Pressure, PressureWhy, Reading};
+use urdr::pressure::{Pressure, Reading};
 
-/// What holds tier 2 now, given the readings of the stores it writes to: a fresh `Saturated` reading holds it always
-/// (`index now` too: the disk cannot take more), a fresh `Elevated` one unless the user asked for `index now`. A stale
-/// reading holds nothing ([`Reading::effective`]). The reason is the worst reading's.
-pub(super) fn holds(readings: &[Reading], overriding: bool, now: Instant) -> Option<PressureWhy> {
-    let mut elevated = None;
-    for r in readings {
-        match r.effective(now) {
-            Pressure::Saturated { why, .. } => return Some(why),
-            Pressure::Elevated { why, .. } if !overriding => {
-                elevated.get_or_insert(why);
-            }
-            Pressure::Elevated { .. } | Pressure::Normal => {}
-        }
-    }
-    elevated
-}
+pub(super) use urdr::pressure::{holds, recheck_in};
 
-/// How long until the readings that hold tier 2 go stale (the wait's own bound: a store that is idle changes nothing, so
-/// the hold ends when its reading is no evidence any more). None: no reading holds.
-pub(super) fn recheck_in(readings: &[Reading], overriding: bool, now: Instant) -> Option<Duration> {
-    readings
-        .iter()
-        .filter(|r| match r.effective(now) {
-            Pressure::Saturated { .. } => true,
-            Pressure::Elevated { .. } => !overriding,
-            Pressure::Normal => false,
-        })
-        .filter_map(|r| r.fresh_for(now))
-        .min()
-}
-
-/// Returns once STORE's thread does not say its disk is saturated (a stale reading is no evidence, as for tier 2): the
-/// index's merges wait here between steps. The wait ends on the thread's next reading (an event: after a checkpoint
-/// reports the frames fell), and by the clock only where the reading goes stale.
+/// Returns once STORE's disk is not saturated ([`urdr::pressure::calm`]): the index's merges wait here between steps.
 pub(super) async fn calm(store: &hrafn::CodeStore) {
-    loop {
-        let mut watch = store.pressure_watch();
-        let reading = *watch.borrow_and_update();
-        let now = crate::clock::now();
-        if holds(&[reading], true, now).is_none() {
-            return;
-        }
-        let stale = recheck_in(&[reading], true, now);
-        tokio::select! {
-            changed = watch.changed() => {
-                // a store whose thread ended says nothing more: its merges have nothing to wait for
-                if changed.is_err() {
-                    return;
-                }
-            }
-            () = async {
-                match stale {
-                    // timer: peer-may-vanish — the reading goes stale when its thread says nothing more
-                    Some(d) => crate::clock::sleep(d).await,
-                    None => std::future::pending().await,
-                }
-            } => {}
-        }
-    }
+    urdr::pressure::calm(&mut store.pressure_watch()).await;
 }
 
 /// Whether an answer says `store-busy`: tier 1 is BEHIND and the code store's thread says its disk is saturated (a fresh
@@ -91,6 +36,8 @@ pub fn wire(store: &str, reading: &Reading, now: Instant) -> StorePressure {
 mod tests {
     //! test-pattern: pure (no store, no process): readings at instants on a clock the test moves.
     use super::*;
+    use std::time::Duration;
+    use urdr::pressure::PressureWhy;
 
     fn reading(p: Pressure, at: Instant) -> Reading {
         Reading {

@@ -1446,6 +1446,10 @@ impl Inner {
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             take(format!("vectors/{file}"), c.pressure_watch());
         }
+        // the history's own store (`history/<id>.db`) is one tier 2 writes to, once opened
+        if let Some(h) = self.history_opened() {
+            take(format!("history/{}.db", self.id), h.pressure_watch());
+        }
         out
     }
 
@@ -1470,9 +1474,11 @@ impl Inner {
                 let path = super::history::history_path(&self.state_dir, &self.id);
                 let root = self.root.clone();
                 let parsers = self.store.parsers().clone();
-                let h = clock::blocking(move |b| History::open(b, &path, &root, parsers))
-                    .await
-                    .map_err(io::Error::other)??;
+                let disks = self.caches.disks().clone();
+                let h =
+                    clock::blocking(move |b| History::open_in(b, &path, &root, parsers, &disks))
+                        .await
+                        .map_err(io::Error::other)??;
                 Ok::<_, ProjectError>(Arc::new(h))
             })
             .await?;

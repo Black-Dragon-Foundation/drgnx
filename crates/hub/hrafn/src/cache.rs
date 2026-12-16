@@ -284,6 +284,17 @@ impl VectorCache {
         fp_hex: &str,
         record_json: &str,
     ) -> Result<VectorCache, StoreError> {
+        VectorCache::open_writer_in(b, dir, fp_hex, record_json, &urdr::disk::Disks::default())
+    }
+
+    /// [`VectorCache::open_writer`] on DISKS: the cache shares its disk's one pressure with the other stores on DISKS.
+    pub fn open_writer_in(
+        b: &saman::Blocking,
+        dir: &Path,
+        fp_hex: &str,
+        record_json: &str,
+        disks: &urdr::disk::Disks,
+    ) -> Result<VectorCache, StoreError> {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -298,7 +309,7 @@ impl VectorCache {
             mode: Mode::ReadWrite { file_mode: 0o600 },
             schema: Some(&CACHE_SCHEMA),
         };
-        let (store, handle) = Store::spawn(b, spec())?;
+        let (store, handle) = Store::spawn_on(b, spec(), disks)?;
         // a new file's identity is the store thread's first request (the caller needs no runtime): the file has one
         // writer from its first statement
         let (fp, record) = (fp_hex.to_string(), record_json.to_string());

@@ -44,9 +44,11 @@ inventory::submit!(urdr::schema::Registered(&SCHEMA));
 pub async fn open(
     hub_dir: &Path,
     runtime: &urdr::Handle,
+    disks: &urdr::disk::Disks,
 ) -> villa::Result<(urdr::Store, urdr::Handle)> {
     let dir = hub_dir.to_owned();
-    let (store, kept) = crate::clock::blocking(move |b| spawn(b, &dir)).await??;
+    let disks = disks.clone();
+    let (store, kept) = crate::clock::blocking(move |b| spawn_on(b, &dir, &disks)).await??;
     carry_over(runtime, &kept).await?;
     Ok((store, kept))
 }
@@ -54,13 +56,22 @@ pub async fn open(
 /// `search.db` in HUB_DIR on its own store thread (0600, WAL, every commit synced: a user's decision), made or moved
 /// forward by its schema; nothing moved in from `runtime.db` ([`open`] does that).
 pub fn spawn(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
+    spawn_on(b, hub_dir, &urdr::disk::Disks::default())
+}
+
+/// [`spawn`] with the store on DISKS (the hub's: one pressure for each disk of its stores).
+pub fn spawn_on(
+    b: &saman::Blocking,
+    hub_dir: &Path,
+    disks: &urdr::disk::Disks,
+) -> villa::Result<(urdr::Store, urdr::Handle)> {
     let path = hub_dir.join("search.db");
     let spec = urdr::StoreSpec {
         path: path.clone(),
         mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
         schema: Some(&SCHEMA),
     };
-    urdr::Store::spawn(b, spec).map_err(|e| match e {
+    urdr::Store::spawn_on(b, spec, disks).map_err(|e| match e {
         urdr::Error::Busy { .. } => {
             villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
         }
@@ -76,7 +87,9 @@ pub(crate) async fn open_test(dir: &Path) -> (urdr::Store, urdr::Handle) {
         .await
         .unwrap()
         .unwrap();
-    open(dir, &handle).await.unwrap()
+    open(dir, &handle, &urdr::disk::Disks::default())
+        .await
+        .unwrap()
 }
 
 /// A test's end for STORE: its thread stopped and joined, on a blocking thread (never a blocking stop on the runtime), so
@@ -315,7 +328,9 @@ mod tests {
     /// The hub's start of the stores, as `server.rs` does it: runtime.db, then the kept facts' file.
     async fn start(hub: &Path) -> ((urdr::Store, urdr::Handle), (urdr::Store, urdr::Handle)) {
         let runtime = runtime_at(hub).await;
-        let kept = open(hub, &runtime.1).await.unwrap();
+        let kept = open(hub, &runtime.1, &urdr::disk::Disks::default())
+            .await
+            .unwrap();
         (runtime, kept)
     }
 
@@ -489,12 +504,16 @@ mod tests {
                 }
             };
             {
-                let (_store, kept) = open(hub, &runtime.1).await.unwrap();
+                let (_store, kept) = open(hub, &runtime.1, &urdr::disk::Disks::default())
+                    .await
+                    .unwrap();
                 check(kept).await;
             }
             // a row that comes to `kv` after the move is not taken: the store holds rows
             kv_set(&runtime.1, "search.install.z", row).await;
-            let (_store, kept) = open(hub, &runtime.1).await.unwrap();
+            let (_store, kept) = open(hub, &runtime.1, &urdr::disk::Disks::default())
+                .await
+                .unwrap();
             check(kept.clone()).await;
             assert_eq!(install(&kept, "z").await, None, "taken once");
             assert_eq!(

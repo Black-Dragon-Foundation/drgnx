@@ -101,14 +101,20 @@ struct Open {
     handle: Option<Handle>,
 }
 
+#[cfg(test)]
 fn open(b: &saman::Blocking, path: &Path) -> Open {
+    open_on(b, path, &urdr::disk::Disks::default())
+}
+
+/// [`open`] with the read connection's store on DISKS (the hub's).
+fn open_on(b: &saman::Blocking, path: &Path, disks: &urdr::disk::Disks) -> Open {
     let id = file_id(b, path);
     let ro = StoreSpec {
         path: path.to_path_buf(),
         mode: Mode::ReadOnly,
         schema: None,
     };
-    match Store::spawn(b, ro) {
+    match Store::spawn_on(b, ro, disks) {
         Ok((store, handle)) => Open {
             id,
             _store: Some(store),
@@ -131,6 +137,8 @@ pub struct CoordDb {
     graph: WriterHandle,
     /// The writer [`CoordDb::spawn`] started (its thread stops with the last clone).
     _owner: Option<Arc<Writer>>,
+    /// The disks the read connection's store joins each time it is opened (the hub's; a private one for a test's).
+    disks: urdr::disk::Disks,
 }
 
 impl CoordDb {
@@ -164,13 +172,23 @@ impl CoordDb {
     /// The hub's store on the graph writer's file: writes go through WRITER; reads through a connection of this
     /// store.  Opens the read connection once now (blocking).
     pub fn with_graph(b: &saman::Blocking, writer: WriterHandle) -> CoordDb {
+        CoordDb::with_graph_on(b, writer, &urdr::disk::Disks::default())
+    }
+
+    /// [`CoordDb::with_graph`] with the read connection's store on DISKS (the hub's).
+    pub fn with_graph_on(
+        b: &saman::Blocking,
+        writer: WriterHandle,
+        disks: &urdr::disk::Disks,
+    ) -> CoordDb {
         let path = writer.path().to_path_buf();
-        let state = open(b, &path);
+        let state = open_on(b, &path, disks);
         CoordDb {
             path: Arc::new(path),
             state: Arc::new(Mutex::new(state)),
             graph: writer,
             _owner: None,
+            disks: disks.clone(),
         }
     }
 
@@ -183,7 +201,7 @@ impl CoordDb {
     /// changed (dev, inode).  Blocking for the length of an open: call it from a blocking context (the graph writer's
     /// own tick first).
     pub fn tick(&self, b: &saman::Blocking) {
-        self.tick_with(b, |path| open(b, path));
+        self.tick_with(b, |path| open_on(b, path, &self.disks));
     }
 
     /// [`tick`](Self::tick) with OPEN as the open of the read connection (a test holds it).

@@ -44,11 +44,22 @@ impl crate::CodeStore {
         id: &str,
         parsers: std::sync::Arc<crate::chunk::Parsers>,
     ) -> Result<crate::CodeStore, crate::StoreError> {
+        crate::CodeStore::open_project_in(b, state, id, parsers, &urdr::disk::Disks::default())
+    }
+
+    /// [`CodeStore::open_project`] on DISKS ([`CodeStore::open_in`]).
+    pub fn open_project_in(
+        b: &saman::Blocking,
+        state: &std::path::Path,
+        id: &str,
+        parsers: std::sync::Arc<crate::chunk::Parsers>,
+        disks: &urdr::disk::Disks,
+    ) -> Result<crate::CodeStore, crate::StoreError> {
         let path = crate::CodeStore::path_of(state, id);
         if let Some(dir) = path.parent() {
             eitri::fs::create_dir_all(b, dir).map_err(crate::StoreError::Io)?;
         }
-        crate::CodeStore::open_with(b, &path, parsers)
+        crate::CodeStore::open_in(b, &path, parsers, disks)
     }
 
     /// The ids (file stems) of the projects' stores under STATE, sorted.
