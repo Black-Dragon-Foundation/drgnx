@@ -1585,7 +1585,9 @@ What crosses the socket is JSON shaped by the record schemas of `core/drgnx-reco
 
 - A `Snapshot` is `drgnx-records-session` (`status`, `via`, `mode` are strings of closed lists), an `Entry` is
   `drgnx-records-entry` (its `text` joined by the hub, `drgnx-agents-join-text`).
-- `agents/list` answers `{sessions: [Snapshot]}`, `agents/get` `{session, entries, seq}`; the events `agent`
+- `agents/list` answers `{sessions: [Snapshot]}`, `agents/get` `{session, entries, seq}` (the cell answers it: a session whose process is gone, by an exit, a close, or a
+  stop or kill before its cell leaves the table, answers its snapshot with `exit`, `closed` or `ended` and no entries;
+  `no session` only for a session the hub does not hold); the events `agent`
   `{id, seq, session}` (a session's last one carries `ended: {reason, why?}`: `user-stop`, `user-kill`, `lock-broken`,
   `agent-exit`, `resume-failed`, `profile-gone` or `unreadable`) and `agent-entries` `{id, seq, entries: [[index, Entry]]}`.
 - `events` and `events/since` rows carry `data` as an object (the store's column, parsed), or no `data`.
