@@ -244,7 +244,7 @@ proptest! {
         hard in 512u64..60_000,
     ) {
         let mut named: Vec<(String, u64)> = units.iter().map(|u| (String::new(), *u)).collect();
-        named.sort_by(|a, b| b.1.cmp(&a.1));
+        named.sort_by_key(|u| std::cmp::Reverse(u.1));
         let cap = pool_cap(base, tokens, &named, unit, hard);
         prop_assert!(cap >= base);
         prop_assert!(cap <= hard.max(base));
