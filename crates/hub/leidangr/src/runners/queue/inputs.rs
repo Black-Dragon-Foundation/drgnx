@@ -434,6 +434,19 @@ impl Queue {
         })
     }
 
+    /// Job ID is placed on M: the artifacts that the jobs waiting for it need get their way on M now (a build there, or a copy), so
+    /// they are made while ID runs and not when those jobs are placed after it (F13: the conformance shards waited for
+    /// `conformance-bin` after `build`, which `build` filled the compiler cache for). Nothing is stubbed here yet.
+    fn prefetch_for_dependents(
+        &self,
+        _b: &saman::Blocking,
+        _st: &mut Core,
+        _id: &str,
+        _m: &str,
+        _now: u64,
+    ) {
+    }
+
     /// Job ID, which the pick chose M for, is held there while its inputs not there are made (each gets its way), and
     /// true; false when every one is there (it is placed, and each is used now).
     pub(super) fn hold_inputs(
@@ -445,6 +458,7 @@ impl Queue {
         now: u64,
         out: &mut Vec<Outcome>,
     ) -> bool {
+        self.prefetch_for_dependents(b, st, id, m, now);
         let Some(q) = st.job(id) else { return false };
         if q.spec.artifacts.is_empty() {
             return false;

@@ -578,6 +578,33 @@ fn a_fetch_with_one_grant_builds_once_and_is_copied() {
     .unwrap();
 }
 
+// [D] pure (F13): the artifact that a later stage of a check needs is asked when the stage it waits for is placed, on that
+// machine: its build starts then, not when the later stage is placed after the first one ended; the later stage stays held
+// for its job
+#[test]
+fn a_later_stages_artifact_starts_with_the_stage_it_waits_for() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            let mut later = consumer("x2", 'c', "command", Machine::Auto);
+            later.spec.needs = vec![forseti::JobId("x1".into())];
+            let v = variant_of(&later, "command");
+            let mut first = stage_job("x1", Priority::P3, 64);
+            first.place.machine = Machine::Runner("r1".into());
+            first.spec.project = ProjectId::from(P);
+            q.submit_on_owner(first, 100);
+            q.submit_on_owner(later, 100);
+            q.tick(100);
+            let copy = copy_on(&q, 'c', v, "r1");
+            assert!(matches!(copy, Some(CopyState::Building { .. })), "{copy:?}");
+            assert!(matches!(phase(&q, "x2"), Phase::Held(Held::Needs(_))));
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (spec §5.3 step 4): two stages that want one input on one machine share its way: one build, both held
 // for it, both run when it is there
 #[test]
