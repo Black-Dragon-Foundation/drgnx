@@ -755,15 +755,30 @@ impl Queue {
             .collect()
     }
 
-    /// What a restart of the hub would cut short, one `job:ID` for each job of the job store that has not ended (queued, held
-    /// or running): the hub's `status` says it, and `ratatoskr update` waits until it is empty. Read from the store at the
-    /// call, never kept.
+    /// What a restart of the hub would cut short, one `job:ID` for each job whose attempt cannot outlive the hub: a job of
+    /// the hub's own job layer that runs here (an in-place job: a session's, a sealed or keyed one, a server), and a job
+    /// that runs on a runner whose user does not linger (its jobs end with the link). The hub's `status` says it, and
+    /// `ratatoskr update` waits until it is empty. A queued or held job, an offer, and an attempt on a runner that lingers
+    /// are not named: the job store keeps them, the runner's `serve` keeps the attempt in its unit, and the new hub takes
+    /// it back at the runner's `hello` (`Phase::Detached`). Read from the store at the call, never kept.
     pub async fn unended_jobs(&self) -> villa::Result<Vec<String>> {
         self.ask_owner(move |_, q, st| {
-            // a runner's own health canary is no work of anyone's: a restart of the hub loses nothing by it
-            q.jobs_in(st, true)
-                .into_iter()
+            let live = q.jobs_in(st, true);
+            // a runner the queue does not know has no linger known: its jobs count
+            let lingers = |name: &str| st.runners.get(name).is_some_and(|r| r.linger);
+            live.into_iter()
+                // a runner's own health canary is no work of anyone's: a restart of the hub loses nothing by it
                 .filter(|j| !is_canary(&j.id))
+                .filter(|j| match &j.phase {
+                    jb::Phase::Starting { site, .. }
+                    | jb::Phase::Running { site, .. }
+                    | jb::Phase::Frozen { site, .. }
+                    | jb::Phase::Stopping { site, .. } => match site {
+                        jb::Site::Local => true,
+                        jb::Site::Runner(name) => !lingers(name),
+                    },
+                    _ => false,
+                })
                 .map(|j| format!("job:{}", j.id))
                 .collect()
         })

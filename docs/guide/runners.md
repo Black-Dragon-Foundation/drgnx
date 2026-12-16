@@ -66,9 +66,13 @@ queued at the upgrade are lost (start them again), and the hub learns what each 
 hello, so an artifact a runner holds is not built again (`already-present`) and nothing is rebuilt to find out. Run history starts empty too (each project keeps its own): the first runs of a stage get its
 project file's time box, and later ones the box their own history gives.
 
-`drgnx runner upgrade NAME` lets the runner's jobs finish first: no new job goes there, and the upgrade waits for the
-ones running, up to 30 minutes. If any still run after that, the upgrade is refused and names them, and the runner
-keeps its old bundle and takes jobs again. Stopping the command (Ctrl-C) puts the runner back the same way.
+`drgnx runner upgrade NAME` never kills a running job. No new job goes to the runner while it swaps. On a runner whose
+user lingers (the usual case), the running jobs stay in their units: the old `serve` ends, the new one starts from the
+new bundle, takes the running attempts back from their folders (one `serve` at a time holds the runner's lock), and the
+hub sees them again at its `hello`. Nothing waits for them. The new bundle's copy must end before an attempt's grace (10
+minutes) runs out. On a runner without linger the jobs end with the link, so the upgrade waits for the ones running, up
+to 30 minutes. If any still run after that, the upgrade is refused and names them, and the runner keeps its old bundle
+and takes jobs again. Stopping the command (Ctrl-C) puts the runner back the same way.
 
 A runner you just added, or one with a new bundle, takes no job until its health check passes: the check runs at
 once, and the list shows `unproven: its health check runs` meanwhile. When the check fails, the list says why

@@ -66,9 +66,14 @@ The steps, in order:
    The files are checked against the manifest. A relative `DIR` is read from the folder you run the command in.
 4. Plan the stores, as `store plan` does. The plan shows a loss of data as a warning. Without `--accept-loss` (or a
    yes at the terminal) the update stops with 2 and changes nothing.
-5. Wait until the hub is idle, up to `--wait` (30 minutes): no session is in a turn, and no job of the job store is
-   queued, held or running (a gate or a build that you started with `jobs check` is such a job; a runner's own health
-   canary is not). The update waits on the hub's events (the change bus of the job store, and the hub's session
+5. Wait until the hub is idle, up to `--wait` (30 minutes): no session is in a turn, and no job runs that a restart
+   would cut short. That is a job of the hub's own job layer on this machine (a session's, a sealed or keyed one, a
+   server), and a job on a runner whose user does not linger (its jobs end with the link). **A job that waits in the
+   queue, and a job that runs on a runner that lingers, are not waited for.** A gate or a build that you started with
+   `jobs check` keeps running on its runner while the hub restarts: the new hub links to the runner again, takes the
+   attempt back, and a build that ended while the hub was down is committed once. A job that waited in the queue is
+   still queued, and `jobs why` says "the hub restarted" until the next placement reads the machines again. A runner's
+   own health canary is no work of anyone's. The update waits on the hub's events (the change bus of the job store, and the hub's session
    events): it reads `status` once, and again after each event, and never on a tick. `--wait` is its one deadline. If
    something is still busy at the deadline, the update exits with 4 and names it (`job:ID` for a job). Until here the
    install is as it was.

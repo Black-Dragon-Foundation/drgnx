@@ -1013,6 +1013,21 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         } else {
             requeue(Requeue::NotStarted)
         }),
+        // a queued job stays queued, its wait as it was; its why line says the hub restarted until the next place pass
+        // reads the machines again
+        (
+            Phase::Ready {
+                since, deadline, ..
+            },
+            Event::HubRestarted { .. },
+        ) => Ok((
+            Phase::Ready {
+                why: Why::New(Some(Requeue::HubRestarted)),
+                since: *since,
+                deadline: *deadline,
+            },
+            vec![],
+        )),
         (_, Event::HubRestarted { .. }) => same(),
 
         (p, ev) => Err(refused(format!(

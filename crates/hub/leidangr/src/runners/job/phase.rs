@@ -97,6 +97,9 @@ pub enum Requeue {
     /// The machine the job ran on started again (its freezer and its unit are gone) while the attempt was frozen: it runs
     /// again as a new attempt, no strike ([`super::transition`]).
     Rebooted,
+    /// The hub restarted (an update) while the job waited in the queue: it stays queued, and says so until the next place
+    /// pass reads the machines again.
+    HubRestarted,
     /// Its attempt ended `infra: setup` (the attempt could not start on a runner that is otherwise healthy: a slow podman
     /// under load): it goes back to the queue, no strike for the runner, up to `jobs.sizing.infra-setup-max`
     /// times ([`super::transition::infra_retry`]).

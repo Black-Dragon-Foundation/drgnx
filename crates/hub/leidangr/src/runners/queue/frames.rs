@@ -210,10 +210,16 @@ impl Queue {
     /// aside) have ended, or, past [`forseti::drain::DRAIN_ABANDON_S`] from the drain's first tick, which still run (the
     /// drain then ends). An upgrade that stopped waiting ends the drain.
     fn drain_for_upgrade(st: &mut Core, name: &str, now: u64) {
+        // a runner whose user lingers keeps its attempts in their units through the swap, and the new `serve` takes them
+        // back at its `hello` (one owner: the serve's lock): there is nothing to wait for. Without linger the attempts
+        // end with the link, so the swap waits for them.
+        let lingers = st.runners.get(name).is_some_and(|r| r.linger);
         let open: Vec<String> = st
             .attempts
             .attempts()
-            .filter(|((job, _), a)| a.runner == name && a.state.open() && !is_canary(job))
+            .filter(|((job, _), a)| {
+                !lingers && a.runner == name && a.state.open() && !is_canary(job)
+            })
             .map(|((job, n), _)| format!("{job}.{n}"))
             .collect();
         let Some(r) = st.runners.get_mut(name) else {

@@ -52,6 +52,7 @@ fn requeue(r: &Requeue) -> std::borrow::Cow<'static, str> {
         }
         Requeue::Setup => "its attempt could not start on its runner (infra: setup); it runs again",
         Requeue::NotStarted => "the hub restarted before its start here, which never ran",
+        Requeue::HubRestarted => "the hub restarted; it is still queued",
         Requeue::Rebooted => "its machine started again while it was frozen: it runs again",
     };
     text.into()
