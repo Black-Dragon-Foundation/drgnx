@@ -304,8 +304,47 @@ fn remove_index(b: &saman::Blocking, db_path: &Path) {
     );
 }
 
-/// The index at PATH, made with mode 0600 when missing (and set back to it when it is not).
-pub fn open_db(b: &saman::Blocking, path: &Path) -> villa::Result<Connection> {
+/// The index's store: the thread that owns the file's one writer connection, and the handle that asks it, on the
+/// background lane (the index is derived and nobody waits for it: a scan's writes give way to every interactive request
+/// of a store on the same disk). A request runs on the store thread; a scan, which runs on a blocking thread, waits for
+/// its answer through `saman::apart`.
+struct Db {
+    store: urdr::Store,
+    handle: urdr::Handle,
+}
+
+impl Db {
+    /// The store thread stopped, and its connection closed: the index may be opened again, or deleted. (Blocking: a
+    /// scan, which runs on the blocking pool, is its one caller.)
+    fn end(self) {
+        let Db { store, handle } = self;
+        drop(handle);
+        store.shutdown();
+    }
+
+    /// F on the store thread, outside a transaction.
+    fn read<R: Send + 'static>(
+        &self,
+        b: &saman::Blocking,
+        f: impl FnOnce(&Connection) -> urdr::Result<R> + Send + 'static,
+    ) -> villa::Result<R> {
+        saman::apart(b, "fylgja-history", self.handle.read(f))?
+            .map_err(|e| villa::Error::invalid(e.to_string()))
+    }
+
+    /// F on the store thread in one transaction: committed on `Ok`, rolled back on `Err`.
+    fn write<R: Send + 'static>(
+        &self,
+        b: &saman::Blocking,
+        f: impl FnOnce(&Connection) -> urdr::Result<R> + Send + 'static,
+    ) -> villa::Result<R> {
+        saman::apart(b, "fylgja-history", self.handle.write(f))?
+            .map_err(|e| villa::Error::invalid(e.to_string()))
+    }
+}
+
+/// The index at PATH, made with mode 0600 when missing (and set back to it when it is not), and its store thread.
+fn open_db(b: &saman::Blocking, path: &Path) -> villa::Result<Db> {
     if let Some(dir) = path.parent() {
         eitri::fs::create_dir_all(b, dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
@@ -314,9 +353,9 @@ pub fn open_db(b: &saman::Blocking, path: &Path) -> villa::Result<Connection> {
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     f.set_permissions(std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
-    let c = urdr::open_store(
+    let (store, handle) = urdr::Store::spawn(
         b,
-        &urdr::StoreSpec {
+        urdr::StoreSpec {
             path: path.to_path_buf(),
             mode: urdr::Mode::ReadWrite {
                 file_mode: 0o600,
@@ -326,7 +365,10 @@ pub fn open_db(b: &saman::Blocking, path: &Path) -> villa::Result<Connection> {
         },
     )
     .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
-    Ok(c)
+    Ok(Db {
+        store,
+        handle: handle.background(),
+    })
 }
 
 /// One indexed session's row.
@@ -339,6 +381,19 @@ struct Indexed {
     off: u64,
     entries: u64,
 }
+
+/// A file read for one batch of a scan: what the store thread needs to index it.
+struct Item {
+    found: Found,
+    rd: Reader,
+    /// The file's row in the index before this scan.
+    row: Option<Indexed>,
+    old_entries: u64,
+}
+
+/// How many files one transaction of the store thread indexes: a first scan of a large history is many short
+/// transactions, so that a request of another store, or a search of this index, is never held for the whole backfill.
+const BATCH: usize = 64;
 
 /// What a transcript turn adds to the index: an entry's words (a tool call's title only), redacted.
 fn index_text(e: &Value) -> Option<String> {
@@ -386,7 +441,7 @@ struct Cfg {
 
 #[derive(Default)]
 struct ScanState {
-    db: Option<Connection>,
+    db: Option<Db>,
     /// The epochs of `Cfg` this state was made at.
     db_epoch: u64,
     walk_epoch: u64,
@@ -545,7 +600,9 @@ impl History {
         touched: Option<&[PathBuf]>,
     ) -> villa::Result<(u64, bool, Option<Vec<PastSession>>)> {
         if st.db_epoch != db_epoch {
-            st.db = None;
+            if let Some(db) = st.db.take() {
+                db.end();
+            }
             st.known = None;
             st.listed = false;
             st.readers.clear();
@@ -592,9 +649,9 @@ impl History {
             walk,
             ..
         } = i;
-        let db = db.as_mut().expect("opened above");
+        let db = db.as_ref().expect("opened above");
         if known.is_none() {
-            let k = indexed(db).map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let k = db.read(b, indexed)?;
             per_dir.clear();
             for r in k.values() {
                 *per_dir.entry(parent_of(&r.path)).or_default() += 1;
@@ -645,67 +702,84 @@ impl History {
             })
             .cloned()
             .collect();
-        let tx = db
-            .transaction()
-            .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        for k in &gone {
-            drop_session(&tx, &k.key).map_err(|e| villa::Error::invalid(e.to_string()))?;
-        }
-        let mut put: Vec<Indexed> = Vec::new();
-        for f in todo {
-            let path = f.path.to_string_lossy().into_owned();
-            let row = known_map.get(&path);
-            // a file read before and grown since reads on from its offset with the reader kept, else whole
-            let mut reader = None;
-            if let Some(r) = row
-                && f.size >= r.size
-                && let Some(n) = readers
-                    .iter()
-                    .position(|(p, rd)| *p == f.path && rd.offset() == r.off)
-            {
-                reader = Some(readers.remove(n).1);
-            }
-            let fresh = reader.is_none();
-            let mut rd = reader.unwrap_or_else(|| Reader::new(f.provider));
-            self.reads
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if let Err(e) = read_into(b, &mut rd, f) {
-                tracing::debug!("past sessions: {}: {e}", f.path.display());
-                continue;
-            }
-            let old_entries = if fresh {
-                0
-            } else {
-                row.map_or(0, |r| r.entries)
-            };
-            put.push(
-                index_one(&tx, f, &rd, row, old_entries)
-                    .map_err(|e| villa::Error::invalid(e.to_string()))?,
-            );
-            readers.push((f.path.clone(), rd));
-            if readers.len() > READERS {
-                readers.remove(0);
-            }
-        }
-        tx.commit()
-            .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        for k in &gone {
-            known_map.remove(&k.path);
-            let d = parent_of(&k.path);
-            if let Some(n) = per_dir.get_mut(&d) {
-                *n -= 1;
-                if *n == 0 {
-                    per_dir.remove(&d);
+        // the gone sessions leave the index in one transaction of the store thread
+        if !gone.is_empty() {
+            let keys: Vec<String> = gone.iter().map(|k| k.key.clone()).collect();
+            db.write(b, move |c| {
+                for k in &keys {
+                    drop_session(c, k)?;
+                }
+                Ok(())
+            })?;
+            for k in &gone {
+                known_map.remove(&k.path);
+                let d = parent_of(&k.path);
+                if let Some(n) = per_dir.get_mut(&d) {
+                    *n -= 1;
+                    if *n == 0 {
+                        per_dir.remove(&d);
+                    }
                 }
             }
         }
-        for r in put {
-            let d = parent_of(&r.path);
-            if known_map.insert(r.path.clone(), r).is_none() {
-                *per_dir.entry(d).or_default() += 1;
+        // the files are read here (the transcripts are the scan's), BATCH of them at a time; the batch is indexed in one
+        // transaction of the store thread, and what the scan knows follows the commit, so a batch that fails leaves the
+        // known rows as the index has them
+        for chunk in todo.chunks(BATCH) {
+            let mut items: Vec<Item> = Vec::new();
+            for f in chunk {
+                let path = f.path.to_string_lossy().into_owned();
+                let row = known_map.get(&path).cloned();
+                // a file read before and grown since reads on from its offset with the reader kept, else whole
+                let mut reader = None;
+                if let Some(r) = &row
+                    && f.size >= r.size
+                    && let Some(n) = readers
+                        .iter()
+                        .position(|(p, rd)| *p == f.path && rd.offset() == r.off)
+                {
+                    reader = Some(readers.remove(n).1);
+                }
+                let fresh = reader.is_none();
+                let mut rd = reader.unwrap_or_else(|| Reader::new(f.provider));
+                self.reads
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if let Err(e) = read_into(b, &mut rd, f) {
+                    tracing::debug!("past sessions: {}: {e}", f.path.display());
+                    continue;
+                }
+                let old_entries = if fresh {
+                    0
+                } else {
+                    row.as_ref().map_or(0, |r| r.entries)
+                };
+                items.push(Item {
+                    found: (*f).clone(),
+                    rd,
+                    row,
+                    old_entries,
+                });
+            }
+            let done = db.write(b, move |c| {
+                let mut out = Vec::with_capacity(items.len());
+                for it in items {
+                    let put = index_one(c, &it.found, &it.rd, it.row.as_ref(), it.old_entries)?;
+                    out.push((it.found.path, it.rd, put));
+                }
+                Ok(out)
+            })?;
+            for (path, rd, put) in done {
+                readers.push((path, rd));
+                if readers.len() > READERS {
+                    readers.remove(0);
+                }
+                let d = parent_of(&put.path);
+                if known_map.insert(put.path.clone(), put).is_none() {
+                    *per_dir.entry(d).or_default() += 1;
+                }
             }
         }
-        let list = list_of(db).map_err(|e| villa::Error::invalid(e.to_string()))?;
+        let list = db.read(b, list_of)?;
         let n = known_map.len() as u64;
         *listed = true;
         Ok((n, true, Some(list)))
@@ -790,35 +864,29 @@ impl History {
     }
 }
 
-fn indexed(db: &Connection) -> villa::Result<HashMap<String, Indexed>> {
-    let mut st = db
-        .prepare("select key, path, size, mtime, off, entries from session")
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let rows = st
-        .query_map([], |r| {
-            Ok(Indexed {
-                key: r.get(0)?,
-                path: r.get(1)?,
-                size: r.get::<_, i64>(2)? as u64,
-                mtime: r.get(3)?,
-                off: r.get::<_, i64>(4)? as u64,
-                entries: r.get::<_, i64>(5)? as u64,
-            })
+fn indexed(db: &Connection) -> urdr::Result<HashMap<String, Indexed>> {
+    let mut st = db.prepare("select key, path, size, mtime, off, entries from session")?;
+    let rows = st.query_map([], |r| {
+        Ok(Indexed {
+            key: r.get(0)?,
+            path: r.get(1)?,
+            size: r.get::<_, i64>(2)? as u64,
+            mtime: r.get(3)?,
+            off: r.get::<_, i64>(4)? as u64,
+            entries: r.get::<_, i64>(5)? as u64,
         })
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
+    })?;
     let mut out = HashMap::new();
     for r in rows {
-        let r = r.map_err(|e| villa::Error::invalid(e.to_string()))?;
+        let r = r?;
         out.insert(r.path.clone(), r);
     }
     Ok(out)
 }
 
-fn drop_session(tx: &Connection, key: &str) -> villa::Result<()> {
-    tx.execute("delete from session where key = ?1", [key])
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    tx.execute("delete from turn where key = ?1", [key])
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
+fn drop_session(tx: &Connection, key: &str) -> urdr::Result<()> {
+    tx.execute("delete from session where key = ?1", [key])?;
+    tx.execute("delete from turn where key = ?1", [key])?;
     Ok(())
 }
 
@@ -843,7 +911,7 @@ fn index_one(
     rd: &Reader,
     row: Option<&Indexed>,
     old_entries: u64,
-) -> villa::Result<Indexed> {
+) -> urdr::Result<Indexed> {
     let meta = rd.meta();
     let sid = meta.id.clone().unwrap_or_else(|| {
         f.path
@@ -870,8 +938,7 @@ fn index_one(
             tx.execute(
                 "insert into turn (key, idx, text) values (?1, ?2, ?3)",
                 (&key, idx as i64, &t),
-            )
-            .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            )?;
         }
     }
     let title = meta
@@ -903,8 +970,7 @@ fn index_one(
             rd.lines() as i64,
             rd.unknown() as i64,
         ),
-    )
-    .map_err(|e| villa::Error::invalid(e.to_string()))?;
+    )?;
     Ok(Indexed {
         key,
         path: f.path.to_string_lossy().into_owned(),
@@ -932,17 +998,12 @@ fn session_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<PastSession> {
     })
 }
 
-fn list_of(db: &Connection) -> villa::Result<Vec<PastSession>> {
-    let mut st = db
-        .prepare(&format!(
-            "select {COLUMNS} from session order by coalesce(updated, '') desc limit {LIST}"
-        ))
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let rows = st
-        .query_map([], session_of)
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|e| villa::Error::invalid(e.to_string()))
+fn list_of(db: &Connection) -> urdr::Result<Vec<PastSession>> {
+    let mut st = db.prepare(&format!(
+        "select {COLUMNS} from session order by coalesce(updated, '') desc limit {LIST}"
+    ))?;
+    let rows = st.query_map([], session_of)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 /// QUERY as an FTS5 match: every word as a phrase (quotes doubled), the last one a prefix.  None when it has no word.
