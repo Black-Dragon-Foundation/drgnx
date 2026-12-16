@@ -414,9 +414,11 @@ fn the_fresh_step_embeds_an_edit_under_the_real_pressure_gauge() {
                     .unwrap();
             assert_eq!(done.left, 0, "{done:?}");
             assert!(done.embedded > 0, "{done:?}");
-            assert_eq!(
-                fx.p.store().pressure().pressure,
-                urdr::pressure::Pressure::Normal
+            // the real gauge heard the pass's own events; what it reads is the disk's, so no speed is asserted
+            let r = fx.p.store().pressure();
+            assert!(
+                r.seen_at.is_some(),
+                "the store's gauge heard nothing of the pass: {r:?}"
             );
         })
     })

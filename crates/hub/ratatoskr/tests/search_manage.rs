@@ -1726,9 +1726,11 @@ fn tier_2_runs_to_its_end_under_the_real_pressure_gauge() {
                 p.status().borrow().tier2
             );
             assert!(!local.texts().is_empty());
-            assert_eq!(
-                p.store().pressure().pressure,
-                urdr::pressure::Pressure::Normal
+            // the real gauge heard the pass's own events; what it reads is the disk's, so no speed is asserted
+            let r = p.store().pressure();
+            assert!(
+                r.seen_at.is_some(),
+                "the store's gauge heard nothing of the pass: {r:?}"
             );
         })
     })

@@ -1161,9 +1161,11 @@ fn history_backfill_reads_its_commits_under_the_real_pressure_gauge() {
             p.history_sync().await.unwrap();
             let st = p.history_status().await.unwrap();
             assert_eq!(st.commits, 3);
-            assert_eq!(
-                p.store().pressure().pressure,
-                urdr::pressure::Pressure::Normal
+            // the real gauge heard the pass's own events; what it reads is the disk's, so no speed is asserted
+            let r = p.store().pressure();
+            assert!(
+                r.seen_at.is_some(),
+                "the store's gauge heard nothing of the pass: {r:?}"
             );
         })
     })

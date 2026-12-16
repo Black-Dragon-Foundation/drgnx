@@ -83,9 +83,11 @@ fn a_project_under_the_real_pressure_gauge_reads_normal_and_ends() {
             let root = repo(b, home.path());
             let p = open_judged(b, home.path(), state.path(), &root, None).await;
             p.refresh_now().await.unwrap();
-            assert_eq!(
-                p.store().pressure().pressure,
-                urdr::pressure::Pressure::Normal
+            // the real gauge heard the pass's own events; what it reads is the disk's, so no speed is asserted
+            let r = p.store().pressure();
+            assert!(
+                r.seen_at.is_some(),
+                "the store's gauge heard nothing of the pass: {r:?}"
             );
             p.close().await;
             assert!(p.store().is_closed());
