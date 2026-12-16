@@ -20,10 +20,10 @@ pub type CommitId = Bounded<String, 64>;
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct ByPlan {
     pub plan: ParsedId,
-    /// How many tasks at most: 1 to [`PLAN_MAX_LIMIT`]; [`PLAN_DEFAULT_LIMIT`] when not given.
+    /// Tasks per page (default 50, at most 200).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// The `next` of the page before; the same `plan` must come with it.
+    /// The answer's `next`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<Cursor>,
 }

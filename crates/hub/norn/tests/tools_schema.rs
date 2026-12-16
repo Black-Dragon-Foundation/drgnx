@@ -115,7 +115,7 @@ const BUDGET_JOBS: usize = 6_000;
 /// status `reason` (user doors, Task 3b: 20 bytes, no description); 7,085 since `plan_write` names its spec (Wave 5);
 /// 7,573 since `plan_write` carries each task's `model_tier` and the plan's `mutations` table (parity P1, gap 5: 488
 /// bytes, the row type with no description).
-const BUDGET_PART1: usize = 7_700; // 7,573 measured in run par-p1-fix
+const BUDGET_PART1: usize = 8_500; // 7,573 measured in run par-p1-fix; 8,419 in rc-rc11, with plan_read's `limit` and `cursor` (a page at a time)
 /// `extensions_suggest`, which every agent has (the Extensions view: an agent suggests, the user installs).
 const BUDGET_EXTENSIONS: usize = 800;
 /// `huddle_reply`, which every agent has (a huddle's position).
