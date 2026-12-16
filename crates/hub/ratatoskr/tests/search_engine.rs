@@ -793,7 +793,7 @@ fn the_reranking_lane_refuses_a_machine_without_a_gpu() {
 /// B4: the real gauge. A project that is indexed beside the engine's pool, with the store's pressure as a hub has it (no
 /// test limits), has its store's gauge hear its first pass (the reading is the disk's, never asserted).
 #[test]
-fn a_project_beside_the_engine_pool_reads_a_normal_store_under_the_real_pressure_gauge() {
+fn a_project_beside_the_engine_pool_hears_its_first_pass_under_the_real_pressure_gauge() {
     use ratatoskr::search::project::{Project, ProjectSpec};
     saman::entry(|b| {
         on_hub_runtime(async {

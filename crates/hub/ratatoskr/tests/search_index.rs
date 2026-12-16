@@ -599,7 +599,7 @@ async fn status_until(p: &Project, what: &str, f: impl Fn(&Status) -> bool) -> S
 /// B4: the real gauge. The first pass of a project whose store has no test limits writes its files, and the store's
 /// gauge has heard it (its reading is the disk's, never asserted).
 #[test]
-fn tier1_reads_a_normal_store_under_the_real_pressure_gauge() {
+fn tier1_pass_is_heard_by_the_store_under_the_real_pressure_gauge() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
             let f = fixture(b, &lisp_files(3));

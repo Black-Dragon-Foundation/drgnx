@@ -76,7 +76,7 @@ async fn open_judged(
 /// B4: the real gauge. A project of a store with no test limits has its gauge hear its first pass (the reading is the
 /// disk's, never asserted), and its end closes the store.
 #[test]
-fn a_project_under_the_real_pressure_gauge_reads_normal_and_ends() {
+fn a_project_under_the_real_pressure_gauge_hears_its_first_pass_and_ends() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
