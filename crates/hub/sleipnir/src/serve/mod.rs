@@ -906,7 +906,9 @@ impl<W: Write + 'static> Serve<W> {
                 let by = by
                     .then(|| eitri::fs::read_to_string(b, f.dir.join(jobexec::FROZEN_BY_USER)).ok())
                     .flatten();
-                if let Some(by) = by {
+                // (a scan at the start and the hello's list name it both: once)
+                if let Some(by) = by.filter(|_| !self.refrozen.iter().any(|(r, _)| *r == f.meta.r))
+                {
                     let id = f.meta.r.job.clone();
                     self.paused.push(id.clone());
                     self.load_frozen.push(id);
