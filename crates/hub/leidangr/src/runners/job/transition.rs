@@ -670,7 +670,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             }
             | Phase::Detached { .. },
             Event::Requeued(r),
-        ) => Ok(requeue(*r)),
+        ) => Ok(requeue(r.clone())),
         // an `oom` goes back larger when the rule gives a strictly larger attempt; else it ends for the rule's reason. A
         // server or a canary is never queued again, so its `oom` is its end.
         (Phase::Stopping { stop, .. }, Event::Oom(_)) => {

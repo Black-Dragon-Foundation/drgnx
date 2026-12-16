@@ -121,3 +121,36 @@ fn a_refused_offer_is_sent_again_on_a_new_link() {
         .unwrap();
     }
 }
+
+// [D] pure: the why line of a job a runner sent back names the runner's reason (the proof run ipf12 could not tell which
+// reason its loop of refusals had)
+#[test]
+fn the_why_line_of_a_refused_offer_names_the_runners_reason() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 100);
+            assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+            let r = current(&q, "x1");
+            frame(
+                &q,
+                "r1",
+                Frame::Refuse {
+                    r,
+                    why: "the disk is read-only".into(),
+                    reason: Some(forseti::WaitReason::DiskReadOnly),
+                },
+                101,
+            );
+            assert_eq!(
+                q.row_on_owner("x1").unwrap().waiting.as_deref(),
+                Some("back in the queue: its runner could not take it now: disk-read-only: it waits there")
+            );
+        })
+    })
+    .unwrap();
+}

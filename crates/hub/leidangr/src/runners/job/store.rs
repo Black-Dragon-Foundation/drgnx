@@ -1270,8 +1270,10 @@ impl Store {
                 j.attempt = n;
             }
             // an offer its runner refused with a wait was no start: the next placing takes the same number again
-            if matches!(ev, Event::Requeued(super::Requeue::Waited))
-                && let Some(n) = attempt_of(&j.phase)
+            if matches!(
+                ev,
+                Event::Requeued(super::Requeue::Waited | super::Requeue::WaitedFor(_))
+            ) && let Some(n) = attempt_of(&j.phase)
             {
                 j.attempt = j.attempt.min(n.saturating_sub(1));
             }

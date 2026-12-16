@@ -68,14 +68,18 @@ impl Refusal {
 }
 
 /// Why a job that waited goes back to the queue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Requeue {
     RunnerLost,
     Preempted,
     Refused,
     /// Its runner refused the offer with a wait (no room, a full probe slot, a disk pass): before any admission, so the
-    /// offer was no start and the job keeps its attempt number ([`super::store::Store::apply`]).
+    /// offer was no start and the job keeps its attempt number ([`super::store::Store::apply`]). Rows an older hub wrote
+    /// say it so, with no reason; [`Requeue::WaitedFor`] names it.
     Waited,
+    /// [`Requeue::Waited`], with the runner's reason named (`disk-read-only`, `no-room`): what `jobs why` and the hub's log
+    /// show of the refusal.
+    WaitedFor(String),
     Moved,
     Evicted,
     /// The hub restarted while its launch here was starting, and no process of it lived: it never ran.

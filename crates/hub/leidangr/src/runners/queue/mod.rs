@@ -65,7 +65,7 @@ mod wake;
 mod watch;
 
 use self::core::{Core, Msg};
-use self::refusals::{class_of, refusal, state_refusal};
+use self::refusals::{class_of, refusal, requeue_of, state_refusal, wait_name};
 use self::routes::{QRoute, Routes};
 use self::stored::StoredRun;
 use allowed::not_allowed;
@@ -612,18 +612,6 @@ fn new_job(b2: &saman::Blocking, s: &Submit, now: u64) -> QJob {
         lends: vec![],
         attempt: 0,
         phase: Phase::Held(Held::Needs(vec![])),
-    }
-}
-
-/// The requeue a reason of the attempt protocol's ([`attempts::RUNNER_LOST`], …) is.
-fn requeue_of(reason: &str) -> jb::Requeue {
-    match reason {
-        attempts::PREEMPTED => jb::Requeue::Preempted,
-        attempts::REFUSED => jb::Requeue::Refused,
-        attempts::WAITED => jb::Requeue::Waited,
-        attempts::MOVED => jb::Requeue::Moved,
-        attempts::EVICTED => jb::Requeue::Evicted,
-        _ => jb::Requeue::RunnerLost,
     }
 }
 

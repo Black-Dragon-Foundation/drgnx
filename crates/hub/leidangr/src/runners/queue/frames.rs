@@ -807,17 +807,21 @@ impl Queue {
                 }
                 // a refusal that names a wait (room, a probe slot, a disk pass, a gap) came before any admission: the offer
                 // was no start, and takes no attempt number
-                let waited = reason.is_some();
+                let waited = reason.as_ref().map(wait_name);
                 let effects = st.attempts.step(
                     now,
                     AEvent::Refused {
                         runner: runner.into(),
                         r,
-                        waited,
+                        waited: waited.clone(),
                     },
                 );
                 if current && !is_canary(&job) {
-                    tracing::info!("runners: {runner} refused job {job}: {why}");
+                    // the reason's name is in the line, so a loop of refusals shows which one it is
+                    tracing::info!(
+                        "runners: {runner} refused job {job} ({}): {why}",
+                        waited.as_deref().unwrap_or("no wait")
+                    );
                 }
                 self.apply(b, st, effects, now, out);
                 Self::put_attempts(st, &job);

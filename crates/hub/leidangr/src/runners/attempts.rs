@@ -137,7 +137,8 @@ pub enum Event {
     Refused {
         runner: String,
         r: JobRef,
-        waited: bool,
+        /// The runner's reason by name when the refusal names a wait.
+        waited: Option<String>,
     },
     /// RUNNER's control link is down: no frame for 45 s, its master failed its check, or an EOF without `bye`.
     LinkLost { runner: String },
@@ -348,7 +349,10 @@ impl Core {
                         if !late {
                             out.push(Effect::Requeue {
                                 job: r.job,
-                                reason: if waited { WAITED } else { REFUSED }.into(),
+                                reason: match waited {
+                                    Some(name) => format!("{WAITED}: {name}"),
+                                    None => REFUSED.into(),
+                                },
                             });
                         }
                     }
