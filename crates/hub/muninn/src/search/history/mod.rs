@@ -297,10 +297,7 @@ impl History {
             b,
             StoreSpec {
                 path: db_path.to_path_buf(),
-                mode: Mode::ReadWrite {
-                    file_mode: 0o600,
-                    synchronous_full: false,
-                },
+                mode: Mode::ReadWrite { file_mode: 0o600 },
                 schema: Some(&store::SCHEMA_CHAIN),
             },
         )

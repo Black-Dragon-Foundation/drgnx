@@ -47,7 +47,6 @@ fn an_older_work_db_is_refused_at_hub_start_and_left_as_it_was() {
             &install(d.path(), By::HubStart),
             urdr::schema::Cfg {
                 file_mode: 0o600,
-                synchronous_full: false,
                 ..urdr::schema::Cfg::default()
             },
         )
@@ -81,7 +80,6 @@ fn an_accepted_loss_backs_the_work_db_up_and_makes_it_again() {
             &install(d.path(), By::Update { accept_loss: true }),
             urdr::schema::Cfg {
                 file_mode: 0o600,
-                synchronous_full: false,
                 ..urdr::schema::Cfg::default()
             },
         )
@@ -176,7 +174,6 @@ fn a_work_db_of_schema_22_moves_its_kv_rows_into_meta_and_drops_kv() {
             &install(d.path(), By::HubStart),
             urdr::schema::Cfg {
                 file_mode: 0o600,
-                synchronous_full: false,
                 ..urdr::schema::Cfg::default()
             },
         )

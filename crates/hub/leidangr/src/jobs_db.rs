@@ -126,6 +126,7 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
         },
     ],
     refill: urdr::schema::Refill::None,
+    commit: Some(urdr::schema::Commit::Durable),
 };
 
 inventory::submit!(urdr::schema::Registered(&SCHEMA));
@@ -135,10 +136,7 @@ inventory::submit!(urdr::schema::Registered(&SCHEMA));
 pub fn spec(hub_dir: &Path) -> urdr::StoreSpec {
     urdr::StoreSpec {
         path: hub_dir.join("jobs.db"),
-        mode: urdr::Mode::ReadWrite {
-            file_mode: 0o600,
-            synchronous_full: false,
-        },
+        mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
         schema: Some(&SCHEMA),
     }
 }

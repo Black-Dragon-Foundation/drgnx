@@ -290,6 +290,7 @@ pub(crate) static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
     create,
     steps: &[],
     refill: urdr::schema::Refill::OwnerPass,
+    commit: None,
 };
 
 inventory::submit!(urdr::schema::Registered(&SCHEMA_CHAIN));
@@ -356,10 +357,7 @@ fn open_db(b: &saman::Blocking, path: &Path) -> villa::Result<Db> {
         b,
         urdr::StoreSpec {
             path: path.to_path_buf(),
-            mode: urdr::Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: false,
-            },
+            mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
             schema: Some(&SCHEMA_CHAIN),
         },
     )

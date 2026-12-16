@@ -155,6 +155,7 @@ fn foreign_key_violations_fail_the_step() {
             create: orphan_create,
             steps: ORPHAN,
             refill: Refill::OwnerPass,
+            commit: None,
         };
         let dir = tempfile::tempdir().unwrap();
         let path = path_in(dir.path());
@@ -178,9 +179,7 @@ fn foreign_key_violations_fail_the_step() {
 fn offline(path: std::path::PathBuf, s: &'static Schema) -> urdr::StoreSpec {
     urdr::StoreSpec {
         path,
-        mode: urdr::Mode::Offline {
-            synchronous_full: true,
-        },
+        mode: urdr::Mode::Offline,
         schema: Some(s),
     }
 }

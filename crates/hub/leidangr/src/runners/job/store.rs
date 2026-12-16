@@ -306,10 +306,7 @@ fn open_connection(b: &saman::Blocking, path: &Path) -> villa::Result<Opened> {
         b,
         &urdr::StoreSpec {
             path: path.to_path_buf(),
-            mode: urdr::Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: true,
-            },
+            mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
             schema: Some(&crate::jobs_db::SCHEMA),
         },
     )

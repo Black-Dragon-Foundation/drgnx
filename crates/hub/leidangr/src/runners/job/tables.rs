@@ -58,9 +58,7 @@ impl Store {
             b,
             &urdr::StoreSpec {
                 path: path.to_path_buf(),
-                mode: urdr::Mode::Offline {
-                    synchronous_full: true,
-                },
+                mode: urdr::Mode::Offline,
                 schema: Some(schema),
             },
         )

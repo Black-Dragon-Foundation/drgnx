@@ -111,10 +111,10 @@ fn a_kept_derived_store_keeps_its_file_and_its_side_files_get_the_flag() {
         let (conn, opened) = open(b, &s, &path, &install(dir.path(), By::HubStart)).unwrap();
         let conn = conn.unwrap_or_else(|| panic!("{opened:?}"));
         conn.execute("insert into a(x) values (1)", []).unwrap();
-        // the store that exists keeps its state until it is made again; its side files are new
+        // a file of a build before the flag is made again once, with its rows, and now has the flag
         assert_eq!(
             eitri::nocow_of(b, &path).unwrap(),
-            must_say(b, false, &probe),
+            must_say(b, true, &probe),
             "the kept file"
         );
         for ext in ["-wal", "-shm"] {
@@ -125,6 +125,67 @@ fn a_kept_derived_store_keeps_its_file_and_its_side_files_get_the_flag() {
                 "{}",
                 file.display()
             );
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_derived_file_without_nocow_is_remade_once_and_keeps_every_row() {
+    saman::entry(|b| {
+        let dir = dir();
+        let probe = dir.path().join("probe");
+        eitri::create_new(b, &probe, 0o600).unwrap();
+        let s = t(Class::Derived);
+        let path = path_in(dir.path());
+        file_at(&path, 3);
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute("insert into a(x) values (7), (8)", []).unwrap();
+        }
+        let (conn, opened) = open(b, &s, &path, &install(dir.path(), By::HubStart)).unwrap();
+        let conn = conn.unwrap_or_else(|| panic!("{opened:?}"));
+        let rows: i64 = conn
+            .query_row("select sum(x) from a", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            rows, 22,
+            "every row is there: the 7 of the file, and 7 and 8"
+        );
+        assert_eq!(
+            eitri::nocow_of(b, &path).unwrap(),
+            must_say(b, true, &probe)
+        );
+        drop(conn);
+        // the second open finds the flag: nothing is made again
+        let before = eitri::fs::metadata(b, &path).unwrap();
+        let (again, _) = open(b, &s, &path, &install(dir.path(), By::HubStart)).unwrap();
+        drop(again.unwrap());
+        let after = eitri::fs::metadata(b, &path).unwrap();
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(before.ino(), after.ino(), "the file is the same one");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_store_of_record_never_gets_nocow() {
+    saman::entry(|b| {
+        let dir = dir();
+        let probe = dir.path().join("probe");
+        eitri::create_new(b, &probe, 0o600).unwrap();
+        for class in [Class::Source, Class::Live] {
+            let path = path_in(dir.path());
+            file_at(&path, 3);
+            let (conn, opened) =
+                open(b, &t(class), &path, &install(dir.path(), By::HubStart)).unwrap();
+            drop(conn.unwrap_or_else(|| panic!("{opened:?}")));
+            assert_eq!(
+                eitri::nocow_of(b, &path).unwrap(),
+                must_say(b, false, &probe),
+                "{class:?}"
+            );
+            eitri::fs::remove_file(b, &path).unwrap();
         }
     })
     .unwrap();

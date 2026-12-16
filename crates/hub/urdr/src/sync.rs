@@ -1,0 +1,115 @@
+//! The store's sync thread, and the one place of `wal_checkpoint` (the scanner rule `no-checkpoint-outside-sync`).
+//!
+//! A store in WAL mode has its log copied back into the database file by a checkpoint, and that copy waits for the disk.
+//! The thread here owns a connection of its own and runs it, so no request, read or commit of the store's owner thread
+//! waits for the flush. It reports each checkpoint (the frames the log held, the frames it copied back) to the store's
+//! thread, whose pressure measure is that report ([`crate::pressure::Event::Checkpointed`]).
+
+use crate::{Connection, Error, Result};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// What a test holds the sync thread with: it runs before each checkpoint.
+pub(crate) type Before = Arc<dyn Fn() + Send + Sync>;
+
+/// Which checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// What a reader holds is not waited for: whatever it could not copy stays for the next one.
+    Passive,
+    /// Copies everything back, waits for readers and writers, and cuts the log to nothing: for the scrub that makes an
+    /// excised cell leave the log file.
+    Truncate,
+}
+
+/// What a checkpoint did: the row `wal_checkpoint` answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Report {
+    /// A reader or a writer kept it from finishing.
+    pub busy: bool,
+    /// The frames in the log (`-1` outside WAL mode).
+    pub log: i64,
+    /// The frames copied back to the database file (`-1` outside WAL mode).
+    pub done: i64,
+}
+
+/// The checkpoint of KIND on CONN. The one place that names it: every other file asks the store's sync thread.
+pub(crate) fn checkpoint(conn: &Connection, kind: Kind) -> rusqlite::Result<Report> {
+    let sql = match kind {
+        Kind::Passive => "pragma wal_checkpoint(passive)",
+        Kind::Truncate => "pragma wal_checkpoint(truncate)",
+    };
+    conn.query_row(sql, [], |r| {
+        Ok(Report {
+            busy: r.get::<_, i64>(0)? != 0,
+            log: r.get(1)?,
+            done: r.get(2)?,
+        })
+    })
+}
+
+/// The store's sync thread: it owns a connection of its own and runs the WAL's checkpoint, the one flush of a store in
+/// WAL mode with `synchronous=NORMAL`.
+pub(crate) struct Syncer {
+    tx: std::sync::mpsc::Sender<()>,
+    /// A checkpoint is asked and not run yet: a second ask changes nothing.
+    pending: Arc<AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Syncer {
+    /// The thread on PATH; COUNTED is how many checkpoints it has run; BEFORE runs ahead of each one. REPORT is told, after
+    /// each checkpoint and before it is counted, how many frames the log held and how many the checkpoint copied back.
+    pub(crate) fn start(
+        path: &std::path::Path,
+        counted: Arc<AtomicU64>,
+        before: Option<Before>,
+        report: Box<dyn Fn(u64, u64) + Send>,
+    ) -> Result<Syncer> {
+        let conn = crate::open::open_maintenance(path)?;
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let pending = Arc::new(AtomicBool::new(false));
+        let asked = pending.clone();
+        let thread = saman::spawn_thread("urdr-sync", move |b| {
+            while saman::recv(b, &rx).is_ok() {
+                if let Some(before) = &before {
+                    before();
+                }
+                // PASSIVE: a reader that holds the WAL never makes it wait; what it could not copy stays for the next one.
+                // The log's frames are -1 outside WAL mode.
+                match checkpoint(&conn, Kind::Passive) {
+                    Ok(Report { log, done, .. }) => {
+                        if let (Ok(log), Ok(done)) = (u64::try_from(log), u64::try_from(done)) {
+                            report(log, done);
+                        }
+                    }
+                    Err(e) => tracing::debug!(error = %e, "urdr: a checkpoint did not run"),
+                }
+                counted.fetch_add(1, Ordering::Relaxed);
+                asked.store(false, Ordering::Release);
+            }
+            drop(conn);
+        })
+        .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+        Ok(Syncer {
+            tx,
+            pending,
+            thread,
+        })
+    }
+
+    /// A checkpoint is due: asked of the sync thread, never waited for.
+    pub(crate) fn ask(&self) {
+        if !self.pending.swap(true, Ordering::AcqRel) {
+            saman::delivered(self.tx.send(()), "urdr sync ask");
+        }
+    }
+
+    /// The thread ends after the checkpoint it runs, and its connection closes.
+    pub(crate) fn end(self, b: &saman::Blocking) {
+        drop(self.tx);
+        if saman::join(b, self.thread).is_err() {
+            tracing::warn!("a urdr sync thread panicked");
+        }
+    }
+}

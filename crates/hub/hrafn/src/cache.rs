@@ -72,6 +72,7 @@ pub static CACHE_SCHEMA: urdr::Schema = urdr::Schema {
     create: cache_create,
     steps: &[],
     refill: urdr::schema::Refill::OwnerPass,
+    commit: None,
 };
 
 inventory::submit!(urdr::schema::Registered(&CACHE_SCHEMA));
@@ -294,10 +295,7 @@ impl VectorCache {
         }
         let spec = || StoreSpec {
             path: path.clone(),
-            mode: Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: false,
-            },
+            mode: Mode::ReadWrite { file_mode: 0o600 },
             schema: Some(&CACHE_SCHEMA),
         };
         let (store, handle) = Store::spawn(b, spec())?;

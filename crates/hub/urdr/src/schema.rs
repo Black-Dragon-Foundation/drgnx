@@ -39,6 +39,18 @@ pub enum Class {
     Derived,
 }
 
+/// What a commit waits for (`PRAGMA synchronous`). The class gives the default; the schema names the exception, and no
+/// call site sets `synchronous` itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Commit {
+    /// `NORMAL` in WAL mode: a commit does not wait for the disk; the sync thread's checkpoint flushes. A crash can lose the
+    /// last commits, never the file's consistency.
+    Fast,
+    /// `FULL`: a commit is on the disk when it returns (the job store, whose commits have outward effects, and the kept
+    /// search records).
+    Durable,
+}
+
 /// The folder a store's files are under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Root {
@@ -98,9 +110,21 @@ pub struct Schema {
     /// The steps from `base` to the target, in order.
     pub steps: &'static [Step],
     pub refill: Refill,
+    /// `None`: the class's default ([`Schema::commit`]). `Some(Commit::Durable)` for a store whose commit has an effect
+    /// outside the file.
+    pub commit: Option<Commit>,
 }
 
 impl Schema {
+    /// What a commit of this file waits for: the schema's own choice, else [`Commit::Fast`] (every class: a source store's
+    /// durability is the backup and the sync thread's checkpoint, not a flush per commit).
+    pub const fn commit(&self) -> Commit {
+        match self.commit {
+            Some(c) => c,
+            None => Commit::Fast,
+        }
+    }
+
     /// A one-number, derived schema of no owner module, for a test's or a fixture's database: made at number 1.
     pub const fn once(file: &'static str, create: fn() -> String) -> Schema {
         Schema {
@@ -111,6 +135,7 @@ impl Schema {
             create,
             steps: &[],
             refill: Refill::None,
+            commit: None,
         }
     }
 
@@ -197,7 +222,6 @@ impl Opened {
 #[derive(Clone, Copy, Debug)]
 pub struct Cfg {
     pub file_mode: u32,
-    pub synchronous_full: bool,
     /// How long an open waits for a file another connection holds ([`crate::Error::Busy`] after it).
     pub busy: std::time::Duration,
 }
@@ -209,7 +233,6 @@ impl Default for Cfg {
     fn default() -> Self {
         Cfg {
             file_mode: 0o600,
-            synchronous_full: true,
             busy: BUSY,
         }
     }

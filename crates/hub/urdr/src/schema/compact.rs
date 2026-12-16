@@ -29,7 +29,8 @@ pub fn compact(b: &saman::Blocking, path: &Path) -> Result<Compacted> {
         conn.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
         conn.execute_batch("begin exclusive; commit;")
             .map_err(refused)?;
-        conn.execute_batch("vacuum; pragma wal_checkpoint(TRUNCATE);")?;
+        conn.execute_batch("vacuum;")?;
+        crate::sync::checkpoint(&conn, crate::sync::Kind::Truncate)?;
     }
     Ok(Compacted {
         before,

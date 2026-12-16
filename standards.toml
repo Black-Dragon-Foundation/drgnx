@@ -233,7 +233,7 @@ clippy = [
     "std::path::Path::read_dir",
     "std::path::Path::read_link",
 ]
-scan = ["no-tree-walk"]
+scan = ["no-tree-walk", "no-fsync-outside-owner"]
 conformance = "crates/hub/eitri/tests/conformance.rs"
 
 [[standard]]
@@ -435,6 +435,7 @@ scan = [
     "one-door",
     "raw-graph-write",
     "no-sqlite-open",
+    "no-checkpoint-outside-sync",
 ]
 conformance = "crates/hub/urdr/tests/conformance.rs"
 

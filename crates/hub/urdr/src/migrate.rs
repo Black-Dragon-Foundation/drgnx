@@ -31,10 +31,7 @@ mod tests {
     fn spec(path: &std::path::Path) -> StoreSpec {
         StoreSpec {
             path: path.to_path_buf(),
-            mode: Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: true,
-            },
+            mode: Mode::ReadWrite { file_mode: 0o600 },
             schema: Some(&S),
         }
     }

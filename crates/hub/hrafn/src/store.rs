@@ -325,10 +325,7 @@ impl CodeStore {
     ) -> Result<CodeStore, StoreError> {
         let spec = || StoreSpec {
             path: path.to_path_buf(),
-            mode: Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: false,
-            },
+            mode: Mode::ReadWrite { file_mode: 0o600 },
             schema: Some(&crate::schema::SCHEMA_CHAIN),
         };
         let (store, handle) = Store::spawn(b, spec())?;

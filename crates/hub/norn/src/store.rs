@@ -151,7 +151,6 @@ impl CoordDb {
             &path,
             WriterOpts {
                 guard: Arc::new(guard),
-                synchronous_full: false,
                 ..opts
             },
             crate::schema::open_rule(b, &path),

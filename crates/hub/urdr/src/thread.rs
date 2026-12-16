@@ -1,6 +1,7 @@
 //! The store thread: it owns the connection and runs closures sent over a bounded channel (design 5.2).
 
 use crate::pressure::{Event, Gauge, Limits, Reading};
+use crate::sync::{Before, Syncer};
 use crate::wal::Frames;
 use crate::{Connection, Error, Mode, Result, Stopper, StoreSpec, open_store};
 use saman::owner::ThreadEnd;
@@ -185,84 +186,6 @@ impl Readers {
     }
 }
 
-/// What a test holds the sync thread with: it runs before each checkpoint.
-type Before = Arc<dyn Fn() + Send + Sync>;
-
-/// The store's sync thread: it owns a connection of its own and runs the WAL's checkpoint, the one flush of a store in
-/// WAL mode with `synchronous=NORMAL`, so that no request, read or commit of the owner thread waits for the disk's flush.
-struct Syncer {
-    tx: std::sync::mpsc::Sender<()>,
-    /// A checkpoint is asked and not run yet: a second ask changes nothing.
-    pending: Arc<std::sync::atomic::AtomicBool>,
-    thread: std::thread::JoinHandle<()>,
-}
-
-impl Syncer {
-    /// The thread on PATH; COUNTED is how many checkpoints it has run; BEFORE runs ahead of each one. REPORT is the store
-    /// thread's channel (weak: it does not keep the thread's queue open): each checkpoint tells the store thread how
-    /// many frames the log held and how many it copied back, before it is counted.
-    fn start(
-        path: &std::path::Path,
-        counted: Arc<std::sync::atomic::AtomicU64>,
-        before: Option<Before>,
-        report: mpsc::WeakSender<Job>,
-    ) -> Result<Syncer> {
-        let conn = crate::open::open_maintenance(path)?;
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
-        let pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let asked = pending.clone();
-        let thread = saman::spawn_thread("urdr-sync", move |b| {
-            while saman::recv(b, &rx).is_ok() {
-                if let Some(before) = &before {
-                    before();
-                }
-                // PASSIVE: a reader that holds the WAL never makes it wait; what it could not copy stays for the next one
-                // the row is (busy, frames in the log, frames copied back); the log's frames are -1 outside WAL mode
-                match conn.query_row("pragma wal_checkpoint(passive)", [], |r| {
-                    Ok((r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
-                }) {
-                    Ok((log, done)) => {
-                        if let (Ok(log), Ok(done)) = (u64::try_from(log), u64::try_from(done))
-                            && let Some(tx) = report.upgrade()
-                            && tx.try_send(Job::Checkpointed(log, done)).is_err()
-                        {
-                            // the report is lost: the pending count stays high until the next checkpoint's report
-                            tracing::debug!(
-                                "urdr: a checkpoint's report found the store's queue full"
-                            );
-                        }
-                    }
-                    Err(e) => tracing::debug!(error = %e, "urdr: a checkpoint did not run"),
-                }
-                counted.fetch_add(1, Ordering::Relaxed);
-                asked.store(false, Ordering::Release);
-            }
-            drop(conn);
-        })
-        .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
-        Ok(Syncer {
-            tx,
-            pending,
-            thread,
-        })
-    }
-
-    /// A checkpoint is due: asked of the sync thread, never waited for.
-    fn ask(&self) {
-        if !self.pending.swap(true, Ordering::AcqRel) {
-            saman::delivered(self.tx.send(()), "urdr sync ask");
-        }
-    }
-
-    /// The thread ends after the checkpoint it runs, and its connection closes.
-    fn end(self, b: &saman::Blocking) {
-        drop(self.tx);
-        if saman::join(b, self.thread).is_err() {
-            tracing::warn!("a urdr sync thread panicked");
-        }
-    }
-}
-
 /// What the store thread runs now: where its request came from and since when.
 type Running = Arc<Mutex<Option<(&'static std::panic::Location<'static>, Instant)>>>;
 
@@ -319,6 +242,8 @@ pub struct Handle {
     pooled: bool,
     /// How many checkpoints the thread has run (a fact for `doctor`).
     checkpoints: Arc<std::sync::atomic::AtomicU64>,
+    /// The reads of the read lane that run now ([`Handle::held_readers`]).
+    held: Arc<crate::readers::Log>,
     /// What the thread says of its disk ([`Handle::pressure`]): the thread is its one writer.
     pressure: watch::Receiver<Reading>,
     /// The thread's owner of its pressure fact on the bus, once the hub gives a bus ([`Handle::publish_pressure`]).
@@ -380,7 +305,20 @@ impl Store {
         let syncer = if writable {
             let counted = Arc::new(std::sync::atomic::AtomicU64::new(0));
             Some((
-                Syncer::start(&spec.path, counted.clone(), before, tx.downgrade())?,
+                Syncer::start(&spec.path, counted.clone(), before, {
+                    // weak: the report does not keep the thread's queue open
+                    let weak = tx.downgrade();
+                    Box::new(move |log, done| {
+                        if let Some(tx) = weak.upgrade()
+                            && tx.try_send(Job::Checkpointed(log, done)).is_err()
+                        {
+                            // the report is lost: the pending count stays high until the next checkpoint's report
+                            tracing::debug!(
+                                "urdr: a checkpoint's report found the store's queue full"
+                            );
+                        }
+                    })
+                })?,
                 counted,
             ))
         } else {
@@ -531,6 +469,7 @@ impl Store {
             reads,
             pooled: true,
             checkpoints,
+            held: Arc::default(),
             pressure,
             sink,
             name: name.into(),
@@ -568,6 +507,17 @@ impl Handle {
             lane: Lane::Background,
             ..self.clone()
         }
+    }
+
+    /// The reads of the read lane that have run for [`READER_LIMIT`](crate::readers::READER_LIMIT) or more, the oldest
+    /// first: each holds its snapshot, so the checkpoint cannot copy the log back past it.
+    pub fn held_readers(&self) -> Vec<crate::readers::HeldReader> {
+        self.held.held(crate::readers::READER_LIMIT)
+    }
+
+    /// [`held_readers`](Self::held_readers) for reads of LIMIT or more (a test's limit, on its own clock).
+    pub fn held_readers_over(&self, limit: std::time::Duration) -> Vec<crate::readers::HeldReader> {
+        self.held.held(limit)
     }
 
     /// How many checkpoints the thread has run between two requests.
@@ -644,7 +594,7 @@ impl Handle {
         let at = std::panic::Location::caller();
         async move {
             match (&self.reads, self.pooled) {
-                (Some(reads), true) => self.submit_read(reads, f).await,
+                (Some(reads), true) => self.submit_read(reads, at, f).await,
                 _ => self.submit(at, f, false, None, None).await,
             }
         }
@@ -654,6 +604,7 @@ impl Handle {
     async fn submit_read<R: Send + 'static>(
         &self,
         reads: &std::sync::mpsc::Sender<ReadMsg>,
+        at: &'static std::panic::Location<'static>,
         f: impl FnOnce(&Connection) -> Result<R> + Send + 'static,
     ) -> Result<R> {
         #[cfg(feature = "test-hooks")]
@@ -669,8 +620,11 @@ impl Handle {
             ),
         };
         let (reply, answer) = oneshot::channel();
+        let held = Arc::clone(&self.held);
+        let label = format!("{}:{}", at.file(), at.line());
         let run = Box::new(move |conn: &Connection| {
             let _room = room;
+            let _held = held.begin(label);
             let out = catch_unwind(AssertUnwindSafe(|| f(conn)));
             saman::delivered(
                 reply.send(out.unwrap_or(Err(Error::Panicked))),
@@ -816,10 +770,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let spec = StoreSpec {
                 path: dir.path().join("t.db"),
-                mode: Mode::ReadWrite {
-                    file_mode: 0o600,
-                    synchronous_full: false,
-                },
+                mode: Mode::ReadWrite { file_mode: 0o600 },
                 schema: Some(&TABLE_T),
             };
             let (store, h) = Store::spawn(b, spec).unwrap();
@@ -878,10 +829,7 @@ mod tests {
                 b,
                 StoreSpec {
                     path: dir.path().join("t.db"),
-                    mode: Mode::ReadWrite {
-                        file_mode: 0o600,
-                        synchronous_full: false,
-                    },
+                    mode: Mode::ReadWrite { file_mode: 0o600 },
                     schema: Some(&TABLE_T),
                 },
             )
@@ -930,10 +878,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let spec = |path: std::path::PathBuf| StoreSpec {
                 path,
-                mode: Mode::ReadWrite {
-                    file_mode: 0o600,
-                    synchronous_full: false,
-                },
+                mode: Mode::ReadWrite { file_mode: 0o600 },
                 schema: Some(&TABLE_T),
             };
             let file = dir.path().join("t.db");
@@ -975,10 +920,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let spec = StoreSpec {
                 path: dir.path().join("a.db"),
-                mode: Mode::ReadWrite {
-                    file_mode: 0o600,
-                    synchronous_full: false,
-                },
+                mode: Mode::ReadWrite { file_mode: 0o600 },
                 schema: Some(&TABLE_T),
             };
             let (store, handle) = Store::spawn(b, spec).unwrap();
@@ -1040,10 +982,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let spec = StoreSpec {
                 path: dir.path().join("a.db"),
-                mode: Mode::ReadWrite {
-                    file_mode: 0o600,
-                    synchronous_full: false,
-                },
+                mode: Mode::ReadWrite { file_mode: 0o600 },
                 schema: Some(&DEFERRED),
             };
             let (store, handle) = Store::spawn(b, spec).unwrap();
@@ -1145,10 +1084,7 @@ mod lane_tests {
         let dir = tempfile::tempdir().unwrap();
         let spec = StoreSpec {
             path: dir.path().join("l.db"),
-            mode: Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: false,
-            },
+            mode: Mode::ReadWrite { file_mode: 0o600 },
             schema: Some(&LANES),
         };
         let (store, h) = Store::spawn(b, spec).unwrap();
@@ -1381,6 +1317,43 @@ mod lane_tests {
         .unwrap();
     }
 
+    /// A read of the read lane that has not ended is named with its code line and its age; one that ended is gone. A read
+    /// of the owner thread is not a lane read, and is not listed.
+    #[test]
+    fn a_read_that_holds_its_snapshot_is_named_with_its_line() {
+        saman::entry(|b| {
+            let (_dir, _store, h) = open(b);
+            saman::block_on_current(async {
+                assert!(h.held_readers_over(std::time::Duration::ZERO).is_empty());
+                let (started, running) = std::sync::mpsc::channel::<()>();
+                let (release, released) = std::sync::mpsc::channel::<()>();
+                let h2 = h.clone();
+                let job = saman::spawn("urdr-test", async move {
+                    h2.read(move |_| {
+                        saman::delivered(started.send(()), "test: the read started");
+                        saman::entry(|b| saman::recv(b, &released))
+                            .unwrap()
+                            .expect("the test releases the read");
+                        Ok(())
+                    })
+                    .await
+                });
+                saman::spawn_blocking("urdr-test", move |b| saman::recv(b, &running).unwrap())
+                    .await
+                    .unwrap();
+                let held = h.held_readers_over(std::time::Duration::ZERO);
+                assert_eq!(held.len(), 1, "{held:?}");
+                assert!(held[0].label.contains("thread.rs:"), "{held:?}");
+                // the limit of the status: this read has not run for it yet
+                assert!(h.held_readers().is_empty());
+                saman::delivered(release.send(()), "test: release the read");
+                job.await.unwrap().unwrap();
+                assert!(h.held_readers_over(std::time::Duration::ZERO).is_empty());
+            });
+        })
+        .unwrap();
+    }
+
     /// The sync thread is held (the disk's flush does not end): the owner thread goes on with writes, and a read answers.
     #[test]
     fn a_held_flush_stops_no_write_and_no_read() {
@@ -1388,10 +1361,7 @@ mod lane_tests {
             let dir = tempfile::tempdir().unwrap();
             let spec = StoreSpec {
                 path: dir.path().join("l.db"),
-                mode: Mode::ReadWrite {
-                    file_mode: 0o600,
-                    synchronous_full: false,
-                },
+                mode: Mode::ReadWrite { file_mode: 0o600 },
                 schema: Some(&LANES),
             };
             let (release, gate) = std::sync::mpsc::channel::<()>();
@@ -1463,10 +1433,7 @@ mod pressure_tests {
     fn spec(dir: &std::path::Path) -> StoreSpec {
         StoreSpec {
             path: dir.join("p.db"),
-            mode: Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: false,
-            },
+            mode: Mode::ReadWrite { file_mode: 0o600 },
             schema: Some(&PRESSURE),
         }
     }

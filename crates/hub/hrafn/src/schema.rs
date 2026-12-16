@@ -292,6 +292,7 @@ pub static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
     create,
     steps: &[],
     refill: urdr::schema::Refill::OwnerPass,
+    commit: None,
 };
 
 inventory::submit!(urdr::schema::Registered(&SCHEMA_CHAIN));

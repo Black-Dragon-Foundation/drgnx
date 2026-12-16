@@ -1,6 +1,6 @@
 //! Opening connections: read-only (never writes, never checkpoints) and read-write (created, WAL, migrated).
 
-use crate::schema::{self, Cfg, Schema};
+use crate::schema::{self, Cfg, Commit, Schema};
 use crate::{Error, Result, migrate};
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
@@ -15,16 +15,13 @@ pub enum Mode {
     ReadOnly,
     ReadWrite {
         file_mode: u32,
-        synchronous_full: bool,
     },
     /// An existing file, read-write, for a tool that runs while the hub does not (the update's CLI): never created,
     /// never migrated, journal mode untouched. The spec's schema is the file's kind: a file of an older build (any
     /// number from 1 up to the chain's target, below its base too: a restore puts such a file back) is kept as it is,
     /// and a file with no number, or of a newer build than the chain's target, is not opened. A missing file is
     /// `Error::Missing`; the others are `Error::Schema`, with nothing written.
-    Offline {
-        synchronous_full: bool,
-    },
+    Offline,
 }
 
 pub struct StoreSpec {
@@ -148,20 +145,17 @@ pub fn open_store_within(
     spec: &StoreSpec,
     busy: Duration,
 ) -> Result<Connection> {
-    let (file_mode, synchronous_full) = match spec.mode {
+    let file_mode = match spec.mode {
         Mode::ReadOnly => return open_readonly(&spec.path),
-        Mode::Offline { synchronous_full } => {
+        Mode::Offline => {
             let Some(chain) = spec.schema else {
                 return Err(Error::Io(std::io::Error::other(
                     "an offline open needs the file's schema",
                 )));
             };
-            return open_offline(b, &spec.path, chain.target(), synchronous_full);
+            return open_offline(b, &spec.path, chain);
         }
-        Mode::ReadWrite {
-            file_mode,
-            synchronous_full,
-        } => (file_mode, synchronous_full),
+        Mode::ReadWrite { file_mode } => file_mode,
     };
     let Some(chain) = spec.schema else {
         return Err(Error::Io(std::io::Error::other(
@@ -173,7 +167,6 @@ pub fn open_store_within(
     // test moves a `stund::Manual` past the bound and sees the typed exit with no real wait)
     let cfg = Cfg {
         file_mode,
-        synchronous_full,
         busy: Duration::ZERO,
     };
     let began = stund::now();
@@ -205,12 +198,8 @@ pub fn open_store_within(
 
 /// An existing file, read-write, of a number from 1 up to TARGET ([`Mode::Offline`]). Nothing is created, migrated or
 /// written: the number is read first, and one outside the range closes the connection untouched.
-fn open_offline(
-    b: &saman::Blocking,
-    path: &Path,
-    target: u32,
-    synchronous_full: bool,
-) -> Result<Connection> {
+fn open_offline(b: &saman::Blocking, path: &Path, chain: &Schema) -> Result<Connection> {
+    let target = chain.target();
     // No SQLITE_OPEN_CREATE: a file that vanishes between the check and the open is `Missing` too.
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let missing = |e: rusqlite::Error| match e {
@@ -235,7 +224,10 @@ fn open_offline(
     conn.pragma_update(
         None,
         "synchronous",
-        if synchronous_full { "FULL" } else { "NORMAL" },
+        match chain.commit() {
+            Commit::Durable => "FULL",
+            Commit::Fast => "NORMAL",
+        },
     )?;
     Ok(conn)
 }
@@ -245,6 +237,10 @@ mod tests {
     use super::*;
 
     static R: Schema = Schema::once("r.db", || "create table t(x);".into());
+    static DURABLE: Schema = Schema {
+        commit: Some(crate::schema::Commit::Durable),
+        ..Schema::once("d.db", || "create table t(x);".into())
+    };
 
     /// `pragma synchronous` of CONN: 1 NORMAL, 2 FULL.
     fn sync_of(conn: &Connection) -> i64 {
@@ -259,15 +255,12 @@ mod tests {
     fn a_kept_file_gets_the_owners_sync_level_at_every_open() {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
-            for (name, full) in [("derived.db", false), ("source.db", true)] {
+            for (name, full, schema) in [("fast.db", false, &R), ("durable.db", true, &DURABLE)] {
                 let file = dir.path().join(name);
                 let spec = || StoreSpec {
                     path: file.clone(),
-                    mode: Mode::ReadWrite {
-                        file_mode: 0o600,
-                        synchronous_full: full,
-                    },
-                    schema: Some(&R),
+                    mode: Mode::ReadWrite { file_mode: 0o600 },
+                    schema: Some(schema),
                 };
                 let want = if full { 2 } else { 1 };
                 let made = open_store(b, &spec()).unwrap();
@@ -293,10 +286,7 @@ mod tests {
             let file = dir.path().join("r.db");
             let spec = || StoreSpec {
                 path: file.clone(),
-                mode: Mode::ReadWrite {
-                    file_mode: 0o600,
-                    synchronous_full: true,
-                },
+                mode: Mode::ReadWrite { file_mode: 0o600 },
                 schema: Some(&R),
             };
             for round in 0..200 {
@@ -330,10 +320,7 @@ mod tests {
                 .unwrap();
             let spec = StoreSpec {
                 path: file.clone(),
-                mode: Mode::ReadWrite {
-                    file_mode: 0o600,
-                    synchronous_full: true,
-                },
+                mode: Mode::ReadWrite { file_mode: 0o600 },
                 schema: Some(&R),
             };
             let wait = Duration::from_millis(100);
@@ -364,10 +351,7 @@ mod tests {
                 .unwrap();
             let spec = StoreSpec {
                 path: file,
-                mode: Mode::ReadWrite {
-                    file_mode: 0o600,
-                    synchronous_full: true,
-                },
+                mode: Mode::ReadWrite { file_mode: 0o600 },
                 schema: Some(&R),
             };
             let clock = stund::Manual::default();

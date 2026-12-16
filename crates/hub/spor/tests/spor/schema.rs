@@ -9,7 +9,7 @@ urdr::schema_tests!(spor::SCHEMA_CHAIN);
 fn the_store_file_opens_only_through_its_schema() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
-        drop(Store::open_with(b, d.path(), key(), bus(), false).expect("a new store"));
+        drop(Store::open(b, d.path(), key(), bus()).expect("a new store"));
         let file = d.path().join("streams.db");
         {
             let c = urdr::open_fixture(&file).expect("the file");
@@ -18,7 +18,7 @@ fn the_store_file_opens_only_through_its_schema() {
         }
         let before = eitri::fs::read(b, &file).expect("bytes");
         assert!(
-            Store::open_with(b, d.path(), key(), bus(), false).is_err(),
+            Store::open(b, d.path(), key(), bus()).is_err(),
             "a newer streams file must not open"
         );
         assert_eq!(

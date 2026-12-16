@@ -13,8 +13,10 @@ mod migrate;
 mod open;
 pub mod outbox;
 pub mod pressure;
+pub mod readers;
 pub mod req;
 pub mod schema;
+mod sync;
 mod thread;
 pub mod version;
 #[cfg(feature = "test-hooks")]

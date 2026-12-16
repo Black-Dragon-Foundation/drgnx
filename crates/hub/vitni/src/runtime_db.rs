@@ -100,6 +100,7 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
         },
     ],
     refill: urdr::schema::Refill::None,
+    commit: None,
 };
 
 inventory::submit!(urdr::schema::Registered(&SCHEMA));
@@ -113,7 +114,6 @@ pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, 
             file_mode: 0o600,
             // WAL with NORMAL: a commit makes no flush; the store's sync thread flushes (`urdr::thread`). A power cut may
             // end the last commits of a state that the hub rebuilds; an application crash loses nothing.
-            synchronous_full: false,
         },
         schema: Some(&SCHEMA),
     };

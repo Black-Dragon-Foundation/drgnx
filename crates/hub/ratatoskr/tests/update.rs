@@ -71,6 +71,7 @@ const fn schema(
         create,
         steps,
         refill: Refill::None,
+        commit: None,
     }
 }
 
@@ -1207,6 +1208,7 @@ static RT_1: Schema = Schema {
     create: allow_table,
     steps: &[],
     refill: Refill::None,
+    commit: None,
 };
 
 /// `runtime.db` at 2: one step forward from 1.
@@ -1218,6 +1220,7 @@ static RT_2: Schema = Schema {
     create: allow_table_and_extra,
     steps: &RT_TO_2,
     refill: Refill::None,
+    commit: None,
 };
 
 fn put_allow_row(path: &Path, project: &str, class: &str, values: &[&str]) {
@@ -1329,6 +1332,7 @@ static RT_MOVED: Schema = Schema {
     create: no_table,
     steps: &RT_DROPS_TABLE,
     refill: Refill::None,
+    commit: None,
 };
 
 static RT_DROPS_TABLE: [SchemaStep; 1] = [SchemaStep {
@@ -1346,6 +1350,7 @@ static JOBS_1: Schema = Schema {
     create: allow_table,
     steps: &[],
     refill: Refill::None,
+    commit: None,
 };
 
 // [D] `jobs.db` is a registered store file of the hub's build: the store command and the update read the registry, so

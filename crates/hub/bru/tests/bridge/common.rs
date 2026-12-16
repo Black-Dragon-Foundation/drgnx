@@ -10,7 +10,7 @@ use spor::{Cause, Store, TakeFrom, WriterKind, WriterSpec};
 
 pub fn store(b: &saman::Blocking, dir: &Path) -> Store {
     let bus = straumr::Bus::new(straumr::Limits::default());
-    Store::open_with(b, dir, Secret::new([7; 32]), bus, false).expect("the store opens")
+    Store::open(b, dir, Secret::new([7; 32]), bus).expect("the store opens")
 }
 
 pub fn writer(st: &mut Store, kind: WriterKind, name: &str) -> WriterId {

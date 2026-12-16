@@ -234,17 +234,6 @@ fn now_ms() -> u64 {
 }
 
 impl Store {
-    /// Opens the store in `root` (made when missing). A restart cuts what no commit holds, and ends the at-most-once
-    /// effects that were never acknowledged.
-    pub fn open(
-        b: &saman::Blocking,
-        root: &Path,
-        key: Secret<[u8; 32]>,
-        bus: Bus,
-    ) -> villa::Result<Store> {
-        Store::open_with(b, root, key, bus, true)
-    }
-
     /// Makes the next compaction, redaction or write stop at `at`, as a crash would: the call returns an error and the
     /// disk is left as it is at that point, and the store is then dropped and opened again. It works once. `None` clears it.
     /// For tests of the crash model (spec 4.7.1).
@@ -267,23 +256,20 @@ impl Store {
         villa::Error::io(format!("injected crash at {at:?}"))
     }
 
-    /// [`Store::open`], with `synchronous_full` for the SQL file chosen (a test's store skips the sync at each commit).
-    pub fn open_with(
+    /// Opens the store in `root` (made when missing). A restart cuts what no commit holds, and ends the at-most-once
+    /// effects that were never acknowledged.
+    pub fn open(
         b: &saman::Blocking,
         root: &Path,
         key: Secret<[u8; 32]>,
         bus: Bus,
-        synchronous_full: bool,
     ) -> villa::Result<Store> {
         eitri::fs::create_dir_all(b, root)?;
         let conn = urdr::open_store(
             b,
             &StoreSpec {
                 path: root.join("streams.db"),
-                mode: Mode::ReadWrite {
-                    file_mode: 0o600,
-                    synchronous_full,
-                },
+                mode: Mode::ReadWrite { file_mode: 0o600 },
                 schema: Some(&crate::SCHEMA_CHAIN),
             },
         )

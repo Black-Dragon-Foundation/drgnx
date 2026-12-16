@@ -15,7 +15,7 @@ pub fn key() -> Secret<[u8; 32]> {
 
 /// A store in `dir` with no sync at each commit (the tests make many).
 pub fn open(b: &saman::Blocking, dir: &Path, bus: &Bus) -> Store {
-    Store::open_with(b, dir, key(), bus.clone(), false).expect("the store opens")
+    Store::open(b, dir, key(), bus.clone()).expect("the store opens")
 }
 
 pub fn bus() -> Bus {

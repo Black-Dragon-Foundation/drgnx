@@ -12,10 +12,7 @@ static CONFORMANT: Schema = Schema::once("conformance.db", || "create table t(x)
 fn spec(path: std::path::PathBuf) -> StoreSpec {
     StoreSpec {
         path,
-        mode: Mode::ReadWrite {
-            file_mode: 0o600,
-            synchronous_full: false,
-        },
+        mode: Mode::ReadWrite { file_mode: 0o600 },
         schema: Some(&CONFORMANT),
     }
 }

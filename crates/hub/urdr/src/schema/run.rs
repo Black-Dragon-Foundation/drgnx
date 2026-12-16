@@ -4,7 +4,8 @@
 use super::backup::{self, Backup};
 use super::policy::{self, Decision, Probe};
 use super::{
-    APPLICATION_ID, Cfg, Class, Install, Opened, RebuildWhy, RefuseWhy, Schema, Up, check, make_on,
+    APPLICATION_ID, Cfg, Class, Commit, Install, Opened, RebuildWhy, RefuseWhy, Schema, Up, check,
+    make_on,
 };
 use crate::{Connection, Error, Result, open_readonly};
 use rusqlite::{OpenFlags, TransactionBehavior};
@@ -26,15 +27,14 @@ fn rw_conn(path: &Path, busy: Duration) -> Result<Connection> {
 }
 
 /// WAL and the sync level, on a file that is the right one.
-fn settle(conn: &Connection, cfg: Cfg) -> Result<()> {
+fn settle(conn: &Connection, s: &Schema) -> Result<()> {
     conn.pragma_update(None, "journal_mode", "wal")?;
     conn.pragma_update(
         None,
         "synchronous",
-        if cfg.synchronous_full {
-            "FULL"
-        } else {
-            "NORMAL"
+        match s.commit() {
+            Commit::Durable => "FULL",
+            Commit::Fast => "NORMAL",
         },
     )?;
     Ok(())
@@ -81,6 +81,47 @@ fn nocow_side_files(b: &saman::Blocking, s: &Schema, path: &Path, mode: u32) {
     }
 }
 
+/// PATH removed when it is there; a failure is told, not raised (a left file is the next open's to remove).
+fn gone(b: &saman::Blocking, path: &Path) {
+    if eitri::fs::present(b, path)
+        && let Err(e) = eitri::fs::remove_file(b, path)
+    {
+        tracing::warn!(path = %path.display(), "a file was not removed: {e}");
+    }
+}
+
+/// A kept or migrated derived file that lacks NOCOW (made by a build before the flag) is made again once: its pages are
+/// copied (`VACUUM INTO`, one consistent snapshot) into a new empty file that has the flag from its first byte, which is
+/// renamed over the old one; the old log and shared-memory file go with it. A file that already has the flag, a file system
+/// with no such flag, and every source or live store are left as they are. A failure leaves the old file in place and is told.
+fn remake_nocow(b: &saman::Blocking, s: &Schema, path: &Path, mode: u32) {
+    if s.class != Class::Derived || !matches!(eitri::nocow_of(b, path), Ok(Some(false))) {
+        return;
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(".nocow-new");
+    let tmp = std::path::PathBuf::from(name);
+    gone(b, &tmp);
+    let made = (|| -> Result<()> {
+        eitri::create_new_nocow(b, &tmp, mode)
+            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+        let conn = rw_conn(path, Duration::from_secs(5))?;
+        conn.execute("vacuum into ?1", [tmp.to_string_lossy().as_ref()])?;
+        drop(conn);
+        eitri::fs::rename(b, &tmp, path)?;
+        for ext in ["-wal", "-shm"] {
+            let mut side = path.as_os_str().to_owned();
+            side.push(ext);
+            gone(b, std::path::Path::new(&side));
+        }
+        Ok(())
+    })();
+    if let Err(e) = made {
+        gone(b, &tmp);
+        tracing::warn!(file = s.file, path = %path.display(), "a derived store's file was not made NOCOW: {e}");
+    }
+}
+
 /// The file at PATH made whole at the target. A file another opener made first is opened as it is (`Error::Refused` from
 /// the manager means "not empty").
 fn make_file(b: &saman::Blocking, s: &Schema, path: &Path, cfg: Cfg) -> Result<Connection> {
@@ -90,7 +131,7 @@ fn make_file(b: &saman::Blocking, s: &Schema, path: &Path, cfg: Cfg) -> Result<C
     }
     nocow_side_files(b, s, path, cfg.file_mode);
     let mut conn = rw_conn(path, cfg.busy)?;
-    settle(&conn, cfg)?;
+    settle(&conn, s)?;
     make_on(&mut conn, s)?;
     Ok(conn)
 }
@@ -123,14 +164,16 @@ pub(super) fn open_with(
                 Err(e) => return Err(e),
             },
             Decision::Keep => {
+                remake_nocow(b, s, path, cfg.file_mode);
                 nocow_side_files(b, s, path, cfg.file_mode);
                 // `synchronous` is a setting of the connection, not of the file: a kept file gets the owner's too
                 let conn = rw_conn(path, cfg.busy)?;
-                settle(&conn, cfg)?;
+                settle(&conn, s)?;
                 (Some(conn), Opened::Current)
             }
             Decision::Refuse { found, why } => (None, Opened::Refused { found, why }),
             Decision::Migrate { from } => {
+                remake_nocow(b, s, path, cfg.file_mode);
                 nocow_side_files(b, s, path, cfg.file_mode);
                 migrate(b, &c, from)?
             }
@@ -283,7 +326,7 @@ fn migrate(b: &saman::Blocking, c: &Ctx, from: u32) -> Result<Done> {
     let mut conn = rw_conn(path, cfg.busy)?;
     match run_steps(b, &mut conn, s, install, from)? {
         None => {
-            settle(&conn, cfg)?;
+            settle(&conn, s)?;
             Ok((
                 Some(conn),
                 Opened::Migrated {

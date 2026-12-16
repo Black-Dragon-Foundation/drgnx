@@ -64,6 +64,7 @@ pub fn with(class: Class, steps: &'static [Step], base: u32, create: fn() -> Str
         } else {
             Refill::Records
         },
+        commit: None,
     }
 }
 

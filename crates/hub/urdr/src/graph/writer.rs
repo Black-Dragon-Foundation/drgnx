@@ -1,6 +1,6 @@
 //! The store's one writer (Task 1; storage §7): one thread owns the only write connection (WAL, `busy_timeout` 5 s,
-//! `secure_delete=ON`; `synchronous` is the opener's choice, `WriterOpts::synchronous_full`: `FULL` by default, and the
-//! hub opens `work.db` with `NORMAL`, `ratatoskr/src/server.rs`). Requests arrive over a bounded channel (256) and are
+//! `secure_delete=ON`; `synchronous=NORMAL`: a commit makes no flush, only a checkpoint does; work.db's class
+//! is `Source` and its schema names no `Commit::Durable`). Requests arrive over a bounded channel (256) and are
 //! group-committed: up to `max_batch` requests, or what arrives within `max_wait` of the first, in one
 //! `BEGIN IMMEDIATE … COMMIT`, each in its own savepoint. No answer leaves before `COMMIT` returns. Maintenance runs
 //! between batches, outside any transaction.
@@ -33,8 +33,6 @@ pub struct WriterOpts {
     pub max_batch: usize,
     /// A batch waits at most this long after its first request (10 ms).
     pub max_wait: Duration,
-    /// `synchronous=FULL` (else `NORMAL`).
-    pub synchronous_full: bool,
     /// The caller's class rules, handed to every [`Tx`] ([`super::guard`]; norn registers drgnx's).
     pub guard: Arc<Guard>,
     /// The hub's change bus: the writer is the owner of the store `records` on it, registers it when the file is open and
@@ -47,7 +45,6 @@ impl Default for WriterOpts {
         WriterOpts {
             max_batch: 256,
             max_wait: Duration::from_millis(10),
-            synchronous_full: true,
             guard: Arc::new(Guard::default()),
             bus: None,
         }
@@ -609,11 +606,7 @@ fn file_id(b: &saman::Blocking, path: &Path) -> Option<(u64, u64)> {
 }
 
 /// The write connection: a missing file is made 0600 first; WAL, `synchronous`, `secure_delete=ON`, busy timeout.
-fn open_conn(
-    b: &saman::Blocking,
-    path: &Path,
-    synchronous_full: bool,
-) -> Result<Connection, String> {
+fn open_conn(b: &saman::Blocking, path: &Path) -> Result<Connection, String> {
     // a taken name is fine: the file exists already
     eitri::create_new(b, path, 0o600).map_err(|e| e.to_string())?;
     let s = |e: rusqlite::Error| e.to_string();
@@ -621,12 +614,8 @@ fn open_conn(
     let conn = Connection::open_with_flags(path, flags).map_err(s)?;
     conn.busy_timeout(BUSY).map_err(s)?;
     conn.pragma_update(None, "journal_mode", "wal").map_err(s)?;
-    conn.pragma_update(
-        None,
-        "synchronous",
-        if synchronous_full { "FULL" } else { "NORMAL" },
-    )
-    .map_err(s)?;
+    conn.pragma_update(None, "synchronous", "NORMAL")
+        .map_err(s)?;
     conn.pragma_update(None, "secure_delete", "ON").map_err(s)?;
     Ok(conn)
 }
@@ -782,7 +771,7 @@ impl State {
     fn open(&mut self, b: &saman::Blocking) {
         self.conn = None;
         self.hooked = false;
-        let outcome = match open_conn(b, &self.path, self.opts.synchronous_full) {
+        let outcome = match open_conn(b, &self.path) {
             Err(e) => {
                 self.id = None;
                 OpenOutcome::NotReady(format!("{}: cannot open: {e}", self.path.display()))
@@ -1077,8 +1066,9 @@ impl State {
         let Some(conn) = self.conn.as_ref() else {
             return Err(WriteError::NotReady("the store is not open".into()));
         };
-        let busy: i64 = conn.query_row("pragma wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-        let wal_truncated = busy == 0;
+        // the one place of the checkpoint is `urdr::sync`; this writer has no sync thread of its own yet (it moves onto
+        // `urdr::Store` with store batch 6), so it asks on its own connection
+        let wal_truncated = !crate::sync::checkpoint(conn, crate::sync::Kind::Truncate)?.busy;
         Ok(ScrubReport {
             wal_truncated,
             blocked_by: (!wal_truncated).then_some(Blocker::Readers),
@@ -1163,7 +1153,6 @@ pub(crate) mod tests {
         WriterOpts {
             max_batch,
             max_wait: Duration::from_millis(max_wait_ms),
-            synchronous_full: false,
             guard: Arc::default(),
             bus: None,
         }
@@ -1996,8 +1985,8 @@ pub(crate) mod tests {
                     .await
                     .unwrap()
                     .value;
-                // secure_delete on; WAL; synchronous FULL (2) by default.
-                assert_eq!(pragmas, ("1".into(), "wal".into(), "2".into()));
+                // secure_delete on; WAL; synchronous NORMAL (1): a commit makes no flush, the sync thread does.
+                assert_eq!(pragmas, ("1".into(), "wal".into(), "1".into()));
                 let mode = eitri::fs::metadata_async(&path)
                     .await
                     .unwrap()

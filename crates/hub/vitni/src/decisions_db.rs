@@ -37,6 +37,7 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
     create,
     steps: &[],
     refill: urdr::schema::Refill::None,
+    commit: None,
 };
 
 inventory::submit!(urdr::schema::Registered(&SCHEMA));
@@ -47,10 +48,7 @@ pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, 
     let path = hub_dir.join("decisions.db");
     let spec = urdr::StoreSpec {
         path: path.clone(),
-        mode: urdr::Mode::ReadWrite {
-            file_mode: 0o600,
-            synchronous_full: false,
-        },
+        mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
         schema: Some(&SCHEMA),
     };
     urdr::Store::spawn(b, spec).map_err(|e| match e {

@@ -96,6 +96,8 @@ pub static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
         },
     ],
     refill: urdr::schema::Refill::None,
+    // the stream's effects are acknowledged outward: a commit is on the disk when it returns
+    commit: Some(urdr::schema::Commit::Durable),
 };
 
 inventory::submit!(urdr::schema::Registered(&SCHEMA_CHAIN));

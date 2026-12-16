@@ -599,10 +599,7 @@ fn a_store_threads_answer_is_a_real_wait() {
                 b,
                 urdr::StoreSpec {
                     path: dir.path().join("a.db"),
-                    mode: urdr::Mode::ReadWrite {
-                        file_mode: 0o600,
-                        synchronous_full: false,
-                    },
+                    mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
                     schema: Some(&TABLE_T),
                 },
             )
@@ -685,10 +682,7 @@ fn a_barrier_waits_for_a_store_answer_that_takes_longer_than_busy_after() {
             b,
             urdr::StoreSpec {
                 path: dir.path().join("a.db"),
-                mode: urdr::Mode::ReadWrite {
-                    file_mode: 0o600,
-                    synchronous_full: false,
-                },
+                mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
                 schema: Some(&TABLE_T),
             },
         )

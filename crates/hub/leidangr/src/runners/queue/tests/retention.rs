@@ -34,10 +34,7 @@ fn put_eviction(b2: &saman::Blocking, dir: &std::path::Path, id: &str, at: u64) 
             b,
             &urdr::StoreSpec {
                 path,
-                mode: urdr::Mode::ReadWrite {
-                    file_mode: 0o600,
-                    synchronous_full: false,
-                },
+                mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
                 schema: Some(&crate::jobs_db::SCHEMA),
             },
         )

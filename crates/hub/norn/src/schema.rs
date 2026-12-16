@@ -295,6 +295,7 @@ pub static CHAIN: urdr::Schema = urdr::Schema {
         },
     ],
     refill: urdr::schema::Refill::Records,
+    commit: None,
 };
 
 inventory::submit!(urdr::schema::Registered(&CHAIN));
@@ -366,7 +367,6 @@ fn manage(
 ) -> Result<urdr::schema::Opened, String> {
     let cfg = urdr::schema::Cfg {
         file_mode: 0o600,
-        synchronous_full: false,
         ..urdr::schema::Cfg::default()
     };
     urdr::schema::open_with(b, &CHAIN, path, install, cfg)
