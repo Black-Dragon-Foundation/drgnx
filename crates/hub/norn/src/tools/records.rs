@@ -7,7 +7,10 @@
 use mimir::BoxFuture;
 use mimir::Tool;
 use runstav::methods::exec::ById;
-use runstav::methods::records::{Keep, RecordRead, RecordWrite, ResolveParams};
+use runstav::methods::graph::ParsedId;
+use runstav::methods::records::{Keep, RecordWrite, ResolveParams};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use super::guard::{CoordTool, guarded};
 use super::plan::actor;
@@ -15,15 +18,24 @@ use super::{Coord, Ctx, Identity};
 
 pub struct RecordsRead;
 
+/// `records_read`'s arguments: the record, and the answer's `next` for the page after the first (no `limit` and no
+/// typed cursor, as `plan_read`: the tool list is budgeted).
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct RecordsReadArgs {
+    record: ParsedId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
+}
+
 impl CoordTool for RecordsRead {
-    type Args = RecordRead;
+    type Args = RecordsReadArgs;
     const NAME: &'static str = "records_read";
-    const DESCRIPTION: &'static str = "A spec or decision record by section: each section's key and text, and the record's version. Paged: `limit` (50, max 200); `next` goes in `cursor`.";
+    const DESCRIPTION: &'static str = "A spec or decision record by section: each section's key and text, and the record's version. Paged: `next` goes in `cursor`.";
     fn run<'a>(
         &'a self,
         coord: &'a Coord,
         who: &'a Identity,
-        args: RecordRead,
+        args: RecordsReadArgs,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             let sid = actor(who, Self::NAME)?;

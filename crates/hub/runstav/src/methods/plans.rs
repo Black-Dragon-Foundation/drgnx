@@ -20,10 +20,10 @@ pub type CommitId = Bounded<String, 64>;
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct ByPlan {
     pub plan: ParsedId,
-    // No doc comments on the two page fields: the tool list carries them once per tool, and the tool's description
-    // says it (default 50 tasks, at most 200; `cursor` is the answer's `next`).
+    /// Tasks per page (default 50, at most 200).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// The answer's `next`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<Cursor>,
 }

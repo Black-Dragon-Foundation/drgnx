@@ -4,7 +4,10 @@
 //! as a bound outside agent (MP-3: the hub reads its binding again and applies the outside caps).
 
 use mimir::{BoxFuture, Tool};
-use runstav::methods::plans::{ByPlan, WriteParams};
+use runstav::methods::graph::ParsedId;
+use runstav::methods::plans::WriteParams;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use super::guard::{CoordTool, guarded};
 use super::identity::outside_refusal;
@@ -21,18 +24,27 @@ pub(super) fn actor<'a>(who: &'a Identity, tool: &str) -> Result<&'a str, String
     }
 }
 
+/// `plan_read`'s arguments: the plan, and the answer's `next` for the page after the first.  The tool takes no `limit`
+/// (the hub's default page is the page) and no typed cursor: the tool list is budgeted, and the hub checks the cursor.
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct PlanReadArgs {
+    plan: ParsedId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
+}
+
 pub struct PlanRead;
 
 impl CoordTool for PlanRead {
-    type Args = ByPlan;
+    type Args = PlanReadArgs;
     const NAME: &'static str = "plan_read";
-    const DESCRIPTION: &'static str = "A plan from the graph: its tasks with status, deps, interfaces, steps and what their reports produced. Paged: `limit` (50, max 200); `next` goes in `cursor`.";
+    const DESCRIPTION: &'static str = "A plan from the graph: its tasks with status, deps, interfaces, steps and what their reports produced. Paged: `next` goes in `cursor`.";
 
     fn run<'a>(
         &'a self,
         coord: &'a Coord,
         who: &'a Identity,
-        args: ByPlan,
+        args: PlanReadArgs,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             let sid = actor(who, Self::NAME)?;
