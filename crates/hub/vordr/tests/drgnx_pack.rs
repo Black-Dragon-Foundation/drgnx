@@ -52,15 +52,14 @@ fn drgnx_build_is_one_cargo_step_over_every_target() {
     assert_eq!(p.entry("nextest").unwrap().outputs_share, "compiled");
 }
 
-/// [D] pure (runners batch 2, the manager 2026-11-28; the proof run 10e, 2026-12-13): the heavy stages' ceilings are
-/// their highest measured peaks times 1.25 rounded up to 512 MiB (D2, 2026-12-16; never the whole 22 GiB: a probe
-/// reserves its ceiling until its peak is told), and nextest runs 16 test threads.
+/// [D] pure (runners batch 2, the manager 2026-11-28; the proof run 10e, 2026-12-13; F2, 2026-12-16): the heavy stages
+/// write no memory ceiling (it is automatic: the machine's room, and the key's measured history), and nextest runs 16
+/// test threads.
 #[test]
 fn drgnx_heavy_stages_take_the_desktops_limits() {
     let p = pack();
-    for (name, ceiling) in [("clippy", "5120"), ("build", "14336"), ("nextest", "17408")] {
-        let mem = format!("{:?}", p.resolve(name).unwrap().get("mem"));
-        assert!(mem.contains(ceiling), "{name}: mem {mem}");
+    for name in ["clippy", "build", "nextest"] {
+        assert!(p.resolve(name).unwrap().get("mem").is_none(), "{name}");
     }
     let run = format!("{:?}", p.resolve("nextest").unwrap().get("run"));
     let at = run
