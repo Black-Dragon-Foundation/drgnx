@@ -32,10 +32,6 @@ impl Tick {
 
     /// The disks whose pending fall is due at NOW settle.
     fn settle_due(&self, now: Instant) {
-        // RED STUB
-        if now == now {
-            return;
-        }
         let live: Vec<Arc<Disk>> = lock(&self.disks)
             .iter()
             .filter_map(Known::upgrade)
@@ -92,7 +88,7 @@ impl Ticker {
 
 impl Drop for Ticker {
     fn drop(&mut self) {
-        // RED STUB: no stop
+        self.tick.stop.store(true, Ordering::Release);
         self.tick.wake.notify_one();
     }
 }

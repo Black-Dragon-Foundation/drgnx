@@ -138,11 +138,6 @@ impl DiskState {
     /// The state for what the members show at NOW. A rise is at once; a fall waits for the hold; a member's level at the
     /// state's own keeps the state (and drops a fall that waited).
     fn recompute(&mut self, now: Instant) {
-        // RED STUB
-        if now == now {
-            self.pending = false;
-            return;
-        }
         // the highest level; the lowest member id on a tie
         let mut best: Option<(u64, u8, PressureWhy)> = None;
         for (id, own) in &self.members {

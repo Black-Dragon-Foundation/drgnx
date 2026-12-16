@@ -118,8 +118,7 @@ fn feed(gauge: &mut Gauge, out: &Out, event: Event) {
         moved
     });
     // every event is a measurement of the disk: the disk's reading is as new as the newest event
-    // RED STUB: no report to the disk
-    let _own = gauge.own();
+    out.member.report(now, gauge.own());
     // the read lane names every read in flight while the log is behind (see `readers`)
     out.held.behind(matches!(
         gauge.reading().pressure,
