@@ -86,6 +86,104 @@ pub struct Calls {
     pub dirs: Vec<PathBuf>,
     /// Whether the fake machine runs on battery (its `on_ac` is then false).
     pub on_battery: bool,
+    /// The debug adapters whose stream a test opened, in order ([`Platform::stream_listen`]).
+    pub adapters: Vec<Arc<Adapter>>,
+}
+
+/// The adapter's side of a fake stream: the test says bytes as the adapter, hears what the runner wrote to it, and can make
+/// the adapter vanish (its end closes with no `stream-close`).
+pub struct Adapter {
+    say: Mutex<mpsc::Sender<Vec<u8>>>,
+    heard: Mutex<mpsc::Receiver<Vec<u8>>>,
+    /// How many bytes the runner has read from the adapter.
+    taken: Arc<std::sync::atomic::AtomicU64>,
+    /// Whether the runner's read has seen the end of the stream.
+    ended: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Adapter {
+    /// The adapter writes BYTES.
+    pub fn say(&self, bytes: &[u8]) {
+        saman::delivered(
+            saman::lock(&self.say).send(bytes.to_vec()),
+            "the fake stream",
+        );
+    }
+
+    /// The adapter closes its end (an empty write is the end of the stream).
+    pub fn vanish(&self) {
+        saman::delivered(saman::lock(&self.say).send(Vec::new()), "the fake stream");
+    }
+
+    /// What the runner has written to the adapter since the last call, if anything (a test waits on this with its own
+    /// bound).
+    pub fn heard(&self) -> Option<Vec<u8>> {
+        saman::lock(&self.heard).try_recv().ok()
+    }
+
+    /// How many bytes the runner has read from the adapter so far.
+    pub fn taken(&self) -> u64 {
+        self.taken.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether the runner's read has seen the end of the stream (the link was shut, or the adapter vanished).
+    pub fn ended(&self) -> bool {
+        self.ended.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// The runner's end of a fake stream.
+struct FakeLink {
+    from_adapter: Mutex<mpsc::Receiver<Vec<u8>>>,
+    /// What an adapter's write held beyond the last read's buffer.
+    rest: Mutex<Vec<u8>>,
+    /// The adapter's own sender, so that a shutdown can end a read that waits (an empty write).
+    wake: mpsc::Sender<Vec<u8>>,
+    to_adapter: Mutex<mpsc::Sender<Vec<u8>>>,
+    taken: Arc<std::sync::atomic::AtomicU64>,
+    ended: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl crate::serve::stream::Link for FakeLink {
+    fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut rest = saman::lock(&self.rest);
+        if rest.is_empty() {
+            match saman::lock(&self.from_adapter).recv() {
+                Ok(v) => *rest = v,
+                Err(_) => {
+                    self.ended.store(true, SeqCst);
+                    return Ok(0);
+                }
+            }
+        }
+        let n = rest.len().min(buf.len());
+        buf[..n].copy_from_slice(&rest[..n]);
+        rest.drain(..n);
+        if n == 0 {
+            self.ended.store(true, SeqCst);
+        }
+        self.taken.fetch_add(n as u64, SeqCst);
+        Ok(n)
+    }
+    fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
+        saman::lock(&self.to_adapter)
+            .send(bytes.to_vec())
+            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))
+    }
+    fn shutdown(&self) {
+        saman::delivered(self.wake.send(Vec::new()), "the fake stream");
+    }
+}
+
+/// The fake's listener: the adapter is connected already.
+struct FakeListener(Arc<FakeLink>);
+
+impl crate::serve::stream::Listener for FakeListener {
+    fn accept(&self, _b: &saman::Blocking) -> io::Result<Arc<dyn crate::serve::stream::Link>> {
+        Ok(self.0.clone())
+    }
+    fn cancel(&self, _b: &saman::Blocking) {}
 }
 
 /// The units the fake says are up, shared with the test.
@@ -386,6 +484,32 @@ impl Platform for Fake {
             Some(root) => super::artifacts::done(b, &root, dir, spec, passed),
             None => Ok(super::ArtifactEnd::Committed),
         }
+    }
+    fn stream_listen(
+        &self,
+        _b: &saman::Blocking,
+        _dir: &Path,
+        _name: &str,
+    ) -> villa::Result<Arc<dyn crate::serve::stream::Listener>> {
+        let (say, from_adapter) = mpsc::channel();
+        let (to_adapter, heard) = mpsc::channel();
+        let taken = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let link = Arc::new(FakeLink {
+            from_adapter: Mutex::new(from_adapter),
+            rest: Mutex::new(Vec::new()),
+            wake: say.clone(),
+            to_adapter: Mutex::new(to_adapter),
+            taken: taken.clone(),
+            ended: ended.clone(),
+        });
+        saman::lock(&self.calls).adapters.push(Arc::new(Adapter {
+            say: Mutex::new(say),
+            heard: Mutex::new(heard),
+            taken,
+            ended,
+        }));
+        Ok(Arc::new(FakeListener(link)))
     }
     fn job_procs(&self, _b: &saman::Blocking, _id: &str, comm: &str) -> u32 {
         if comm == "rustc" {

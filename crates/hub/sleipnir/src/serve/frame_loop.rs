@@ -174,6 +174,11 @@ fn run_with<R: Read + Send + 'static>(
             }
             // no state to take: the tick that follows every event runs the pump, and the attempts it left stay in `dirty`
             Ok(Event::Drained) => {}
+            Ok(ev @ (Event::StreamUp { .. } | Event::Stream(_))) => {
+                if s.on_stream_event(b2, ev) == Next::Stop {
+                    return 0;
+                }
+            }
             Ok(Event::Pressure) => s.pressure_event(),
             Ok(Event::Cleaned) => s.cleaned(b2),
             Ok(Event::Freeing { step, bytes }) => s.freeing(step, bytes),

@@ -444,4 +444,14 @@ pub trait Platform: Send + Sync {
     fn job_procs(&self, _b: &saman::Blocking, _id: &str, _comm: &str) -> u32 {
         0
     }
+    /// The stream NAME of the attempt whose folder is DIR, waiting for its adapter to connect ([`super::stream`]).
+    fn stream_listen(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        name: &str,
+    ) -> villa::Result<std::sync::Arc<dyn super::stream::Listener>> {
+        // Linux and macOS alike: a unix socket in the attempt's folder
+        super::stream_unix::listen(b, dir, name)
+    }
 }

@@ -224,6 +224,7 @@ mod psi;
 mod ready;
 mod record;
 mod returned;
+mod stream;
 mod wire;
 
 /// A link the hub does not read: each write waits until the test lets the link go (drops its end of GATE), and says

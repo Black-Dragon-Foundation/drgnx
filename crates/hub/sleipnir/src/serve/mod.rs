@@ -45,6 +45,8 @@ mod platform_tests;
 mod pool;
 mod pump;
 mod room;
+pub mod stream;
+mod stream_unix;
 mod sync_in;
 pub mod telemetry;
 mod telemetry_link;
@@ -384,6 +386,8 @@ struct Live {
     look_failed: bool,
     /// What it had of parallelism while it ran, for its result (a job in the jobserver); in memory only.
     parallel: parallel::Parallel,
+    /// A debug job's stream to the hub ([`stream`]); in memory only, ended with the attempt's entry here.
+    stream: Option<stream::Streaming>,
 }
 
 /// Says `Cleaned` to the loop when a cleanup thread ends, by return or by unwind (the audit, C20).
@@ -462,6 +466,7 @@ impl Live {
             seen: (None, 0, false, 0),
             look_failed: false,
             parallel: Default::default(),
+            stream: None,
         }
     }
 }
@@ -534,6 +539,14 @@ enum Event {
     Drained,
     /// The platform's memory-pressure trigger fired: `ready` is read ([`Serve::pressure_event`]).
     Pressure,
+    /// A debug job's adapter connected to its stream NAME (its end), or the wait ended with an error ([`stream`]).
+    StreamUp {
+        r: JobRef,
+        name: String,
+        end: Result<std::sync::Arc<dyn stream::Link>, String>,
+    },
+    /// A stream thread made a frame for the hub (`stream-data`, `stream-credit` or `stream-close`).
+    Stream(Frame),
 }
 
 /// What the loop does after a frame.
@@ -1073,6 +1086,10 @@ impl<W: Write + 'static> Serve<W> {
             }
             Frame::UnitsPlan { r, argv, skip } => self.units_plan(&r, argv, skip),
             Frame::Attach { r, log_offset } => self.attach(&r, log_offset),
+            Frame::StreamOpen { .. }
+            | Frame::StreamData { .. }
+            | Frame::StreamCredit { .. }
+            | Frame::StreamClose { .. } => self.stream_frame(b2, f),
             Frame::Cancel { r } => self.cancel(&r),
             // the job store's decision that a job this runner froze for other programs' load goes on (a thaw for an attempt
             // that is not the live one, or not frozen, changes nothing)
