@@ -569,6 +569,22 @@ impl SessionCell {
             .unwrap_or_default();
         let status = life::status_of(&row, &lock(&self.core), !jobs.is_empty());
         let exit = life::exit_of(&row.life);
+        // the holds as the row keeps them (what a restart brings back is in the row before the process is): the user's
+        // wheel and the queue's hold read as the process's snapshot reads them (`TurnCore::paused`), so a restarted held
+        // session is held in its first answer
+        let wheel = row
+            .holds
+            .iter()
+            .any(|h| matches!(h, life::Hold::Wheel { .. }));
+        let paused = if row.turn == life::TurnMark::Idle {
+            !row.holds.is_empty()
+        } else {
+            row.holds.iter().any(|h| match h {
+                life::Hold::Held { .. } | life::Hold::Error { .. } => true,
+                life::Hold::Pausing { .. } => row.turn == life::TurnMark::Cancelling,
+                life::Hold::Wheel { .. } => false,
+            })
+        };
         serde_json::from_value(json!({
             "id": self.id,
             "name": rec.1,
@@ -581,6 +597,8 @@ impl SessionCell {
             "status": status,
             "waiting-on": (status == SessionStatus::Waiting).then(|| jobs.join(",")),
             "queue": row.queue.texts(),
+            "paused": (paused || wheel).then_some(true),
+            "held_by": wheel.then_some("user"),
             "exit": exit.map(life::AgentExit::status),
             // a resume that failed for good says why where an exit says its stderr
             "stderr": match &row.life {
