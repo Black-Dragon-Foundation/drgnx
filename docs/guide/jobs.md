@@ -239,6 +239,9 @@ reserve-mib = 2048
 reserve-threads = 2
 ```
 
+The machine the hub runs on is the runner `local`: its reserve is the same two keys under `[jobs.sizing.machine.local]`,
+read when its process starts (a changed value reaches it at its next start).
+
 The signals are `mem-available`, `mem-fall`, `psi-full`, `psi-some` and `app-psi`. A trigger that may evict (`up-to`
 pressure or danger) needs `for` above 0. A key the hub does not know, or a value it cannot read, is named in the
 hub's log and the defaults hold.

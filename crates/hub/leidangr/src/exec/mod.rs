@@ -1142,6 +1142,7 @@ impl Runner {
                     #[cfg(any(test, feature = "test-support"))]
                     platform: hooks.platform.clone(),
                 },
+                hooks.sizing.clone(),
             ) {
                 tracing::warn!("runners: this machine is not a runner: {e}");
             }

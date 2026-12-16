@@ -2094,6 +2094,16 @@ fn check_io_pct(io_pct: Option<u64>) -> Result<(), Error> {
     }
 }
 
+/// The reserve for the user: memory is 0 or at least 1024 MiB, threads at most 4096 (the registry checks the rest, with
+/// the machine's size).
+fn check_reserve(mib: Option<u64>, threads: Option<u32>) -> Result<(), Error> {
+    match (mib, threads) {
+        (Some(n), _) if n != 0 && n < 1024 => Err(invalid("reserve_mib", "0, or at least 1024")),
+        (_, Some(n)) if n > 4096 => Err(invalid("reserve_threads", "at most 4096")),
+        _ => Ok(()),
+    }
+}
+
 /// Each pin is a fingerprint as `ssh-keygen -l` prints a SHA-256 one: `SHA256:` and 43 base64 characters, at most 16.
 fn check_pin(pin: &[Bounded<String, 64>]) -> Result<(), Error> {
     if pin.len() > 16 {
@@ -2117,6 +2127,7 @@ fn check_pin(pin: &[Bounded<String, 64>]) -> Result<(), Error> {
 
 fn check_add(p: &AddParams) -> Result<(), Error> {
     check_io_pct(p.io_pct)?;
+    check_reserve(p.reserve_mib, p.reserve_threads)?;
     check_pin(&p.pin)
 }
 
@@ -2125,7 +2136,8 @@ fn check_probe_host(p: &ProbeParams) -> Result<(), Error> {
 }
 
 fn check_set(p: &SetParams) -> Result<(), Error> {
-    check_io_pct(p.io_pct)
+    check_io_pct(p.io_pct)?;
+    check_reserve(p.reserve_mib, p.reserve_threads)
 }
 
 fn check_remove(p: &RemoveParams) -> Result<(), Error> {
