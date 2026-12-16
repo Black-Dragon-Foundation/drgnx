@@ -93,8 +93,10 @@ fn allow_inside_owner_passes() {
         let ws = fixture(b);
         let (_, out) = run(b, ws.path(), &[]);
         assert!(out.contains("enforced finding(s)"), "{out}");
+        // the fixture `outside_writer.rs` is a deliberate store-rule finding in the owner's crate
         assert!(
-            !out.lines().any(|l| l.starts_with("crates/owner/")),
+            !out.lines().any(|l| l.starts_with("crates/owner/")
+                && !l.starts_with("crates/owner/src/outside_writer.rs:")),
             "{out}"
         );
         assert!(
@@ -1759,7 +1761,15 @@ fn a_state_later_entry_without_a_finding_is_stale() {
             ),
             "{out}"
         );
-        assert_eq!(enforced(&out), enforced(&base) + 1, "{out}");
+        // two more: the stale entry, and the fixture's write outside the owner's writers (a `store` finding, listed only
+        // for a crate not marked `state`, enforced once `owner` is one)
+        assert!(
+            out.lines()
+                .any(|l| l.starts_with("crates/owner/src/outside_writer.rs:")
+                    && l.contains("[store/")),
+            "{out}"
+        );
+        assert_eq!(enforced(&out), enforced(&base) + 2, "{out}");
     })
     .unwrap();
 }
