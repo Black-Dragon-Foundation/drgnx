@@ -261,8 +261,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<BrowserC
     Ok(BrowserCommand { sub, json })
 }
 
-/// Run the command; the exit code.
-pub fn run(b: &saman::Blocking, env: &Env, cmd: BrowserCommand) -> i32 {
+/// Run the command; the exit code. `hub` asks the running hub which browser sessions get (`browser/found`): `list` says
+/// that answer, and looks in this shell's `PATH` only when no hub runs, and says so.
+pub fn run(
+    b: &saman::Blocking,
+    env: &Env,
+    cmd: BrowserCommand,
+    hub: impl FnOnce() -> resolve::Hub,
+) -> i32 {
     let data = data_dir(env);
     match cmd.sub {
         Sub::Install { version } => {
@@ -311,8 +317,18 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: BrowserCommand) -> i32 {
             }
         }
         Sub::List => {
-            let values = Settings::load(b, &config_dir(env), &Kv::default()).values;
-            let found = resolve::resolve(b, &values, env, &stofn::shell_env::ShellEnv::default());
+            let asked = hub();
+            let found = match &asked {
+                resolve::Hub::Answered(found) => found.clone(),
+                resolve::Hub::Silent(why) => Err(resolve::NotFound {
+                    fix: format!("the hub gave no answer to which browser sessions get: {why}"),
+                }),
+                resolve::Hub::None => {
+                    let values = Settings::load(b, &config_dir(env), &Kv::default()).values;
+                    resolve::resolve(b, &values, env, &stofn::shell_env::ShellEnv::default())
+                }
+            };
+            let from = asked.said();
             let downloads = resolve::installed(b, &data);
             let pins = install::pins(b);
             let platform = install::platform_key();
@@ -334,8 +350,9 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: BrowserCommand) -> i32 {
                     Ok(f) => (json!(f), json!(null)),
                     Err(n) => (json!(null), json!(n.fix)),
                 };
-                annall::out_line(&(json!({"browser": browser, "fix": fix, "installed": installed, "pinned": pinned})).to_string());
+                annall::out_line(&(json!({"browser": browser, "fix": fix, "from": from, "installed": installed, "pinned": pinned})).to_string());
             } else {
+                annall::out_line(&format!("answered by: {from}"));
                 match &found {
                     Ok(f) => annall::out_line(&format!(
                         "sessions get: {} ({:?}, {})",

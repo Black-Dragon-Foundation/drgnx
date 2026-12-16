@@ -4,6 +4,6 @@
 {"do": "file", "path": "$DATA/browsers/100.0.0.1/installed.json", "exists": true}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "$DATA/browsers/100.0.0.1/chrome-headless-shell-*/chrome-headless-shell"], "expect_code": 0, "expect_stdout": "HeadlessChrome 100.0.0.1"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "test -z \"$(ls $DATA/browsers | grep partial)\" && test ! -e $DATA/browsers/100.0.0.1/download.zip"], "expect_code": 0}
-{"do": "run", "args": ["browser", "list", "--json"], "env": {"DRGNX_TEST_PINS": "$SCENARIOS/../fixtures/browser/pins.json"}, "expect_code": 0, "expect_stdout": {"installed": [{"version": "100.0.0.1", "released": "2026-01-02"}], "pinned": [{"version": "100.0.0.1"}, {"version": "100.0.0.2"}]}}
+{"do": "run", "args": ["browser", "list", "--json"], "env": {"DRGNX_TEST_PINS": "$SCENARIOS/../fixtures/browser/pins.json"}, "expect_code": 0, "expect_stdout": {"from": "no hub: from this shell's PATH", "installed": [{"version": "100.0.0.1", "released": "2026-01-02"}], "pinned": [{"version": "100.0.0.1"}, {"version": "100.0.0.2"}]}}
 {"do": "run", "args": ["browser", "install", "--version", "100.0.0.1", "--json"], "env": {"DRGNX_TEST_CFT_BASE": "file://$SCENARIOS/../fixtures/nowhere", "DRGNX_TEST_PINS": "$SCENARIOS/../fixtures/browser/pins.json"}, "expect_code": 0, "expect_stdout": {"ok": true, "installed": {"already": true}}}
 {"do": "run", "args": ["browser", "install", "--version", "7.7.7.7"], "env": {"DRGNX_TEST_PINS": "$SCENARIOS/../fixtures/browser/pins.json"}, "expect_code": 1, "expect_stderr": "not one drgnx knows a digest for"}

@@ -66,6 +66,8 @@ pub struct Running {
     pub pressure: Option<Value>,
     /// Its `degraded`: the parts that are reduced and still answer (`part`, `kind`, `why`).
     pub degraded: Option<Value>,
+    /// Its answer to which browser sessions get (`browser/found`): the hub is the one owner, with the login shell's `PATH`.
+    pub browser: crate::browser::resolve::Hub,
 }
 
 /// The socket directory's state.
@@ -253,6 +255,9 @@ pub fn report(
             &crate::update::links::layout_of(env).stable(),
         ),
     });
+    let hub_browser = running
+        .as_ref()
+        .map_or(crate::browser::resolve::Hub::None, |r| r.browser.clone());
     if let Some(r) = running {
         v["running"] = json!({"pid": r.pid, "commit": r.commit});
         if let Some(g) = r.gateway {
@@ -316,8 +321,21 @@ pub fn report(
         &crate::settings::Kv::default(),
     )
     .values;
+    // the hub's answer when a hub runs (only it has the login shell's PATH); this shell's PATH only with no hub
+    let found = match &hub_browser {
+        crate::browser::resolve::Hub::Answered(found) => found.clone(),
+        crate::browser::resolve::Hub::Silent(why) => Err(crate::browser::resolve::NotFound {
+            fix: format!("the hub gave no answer to which browser sessions get: {why}"),
+        }),
+        crate::browser::resolve::Hub::None => crate::browser::resolve::resolve(
+            b,
+            &values,
+            env,
+            &crate::shell_env::ShellEnv::default(),
+        ),
+    };
     v["browser"] = browser_section(
-        &crate::browser::resolve::resolve(b, &values, env, &crate::shell_env::ShellEnv::default()),
+        &found,
         sandbox,
         v["gateway"]["port"]
             .as_u64()
@@ -326,6 +344,7 @@ pub fn report(
         crate::exec::unit::systemd_user(b),
         now_secs(),
     );
+    v["browser"]["from"] = json!(hub_browser.said());
     v
 }
 
@@ -874,9 +893,14 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
         sandbox::check_blocking(own, Tier::Full, None, DOCTOR_CHECK)
     });
     let running = Client::user(b, env, left())
-        .and_then(|mut c| c.call("status", json!({}), left()))
+        .and_then(|mut c| {
+            let status = c.call("status", json!({}), left())?;
+            // the same connection: the hub's own answer to which browser sessions get (it alone has the login shell's PATH)
+            Ok((status, c.browser_found(left())))
+        })
         .ok()
-        .map(|s| Running {
+        .map(|(s, browser)| Running {
+            browser,
             pid: s["pid"]
                 .as_u64()
                 .and_then(|p| u32::try_from(p).ok())
@@ -903,6 +927,7 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
                 watch: None,
                 pressure: None,
                 degraded: None,
+                browser: crate::browser::resolve::Hub::Silent("it took no question in time".into()),
             })
         });
     let sandbox = check.wait(b);
@@ -1075,7 +1100,11 @@ fn text(v: &Value, sandbox: &Check) -> String {
         exe_mode_line(&v["exe_mode"])
     ));
     out.push_str(&format!("\n{}", sandbox_line(sandbox)));
-    out.push_str(&format!("\nagent browser: {}", t(&v["browser"]["verdict"])));
+    out.push_str(&format!(
+        "\nagent browser: {} (answered by: {})",
+        t(&v["browser"]["verdict"]),
+        t(&v["browser"]["from"])
+    ));
     out.push_str(&format!(
         "\nnetworked container jobs: {}",
         t(&v["container_net"])
@@ -1295,6 +1324,7 @@ mod tests {
                     "why": "commits take 400 ms", "since_s": 40}])),
                 degraded: Some(json!([{"part": "runners/local", "kind": "probe-down",
                     "why": "the probe failed: jobs are admitted by count"}])),
+                browser: crate::browser::resolve::Hub::None,
             }),
             &working(),
         );
@@ -1688,6 +1718,55 @@ mod tests {
     }
 
     #[test]
+    fn the_report_names_the_browser_the_hub_answered_and_not_its_own_lookup() {
+        use crate::browser::resolve::{Hub, NotFound, Source};
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let p = |s: &str| dir.path().join(s).to_string_lossy().into_owned();
+            let env = Env::new(
+                &[
+                    (stig::SYSTEM_RUNTIME_VAR, &p("r")),
+                    ("DRGNX_DATA_DIR", &p("d")),
+                    (stig::Xdg::State.var(), &p("s")),
+                    (stig::HOME_VAR, &p("h")),
+                ],
+                rustix::process::geteuid().as_raw(),
+            );
+            let up = |browser| Running {
+                pid: 7,
+                commit: None,
+                gateway: None,
+                store: None,
+                watch: None,
+                pressure: None,
+                degraded: None,
+                browser,
+            };
+            let said = |hub: Option<Hub>| {
+                report(b, &env, Path::new("/b"), hub.map(up), &working())["browser"].clone()
+            };
+            // the hub found one on its login shell's PATH: that is the answer, whatever this process's PATH holds
+            let hub = said(Some(Hub::Answered(Ok(found(Source::System)))));
+            assert_eq!(hub["found"]["path"], "/usr/bin/chrome-headless-shell");
+            assert_eq!(hub["from"], "the hub");
+            // the hub found none: the fix is its, and no local lookup fills the gap
+            let none = said(Some(Hub::Answered(Err(NotFound {
+                fix: "install one".into(),
+            }))));
+            assert!(none["found"].is_null());
+            assert_eq!(none["fix"], "install one");
+            assert_eq!(none["from"], "the hub");
+            // a hub that did not answer is said so, never replaced by a guess
+            let silent = said(Some(Hub::Silent("too slow".into())));
+            assert!(silent["found"].is_null());
+            assert!(silent["fix"].as_str().unwrap().contains("too slow"));
+            // no hub: the local lookup, and the report says so
+            assert_eq!(said(None)["from"], "no hub: from this shell's PATH");
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn browser_section_shape() {
         use crate::browser::resolve::{NotFound, Source};
         let now = parse_rfc3339("2026-11-04T00:00:00Z").unwrap();
@@ -1900,6 +1979,7 @@ mod tests {
                 watch: None,
                 pressure: None,
                 degraded: None,
+                browser: crate::browser::resolve::Hub::None,
             }),
             &working(),
         );
@@ -1923,6 +2003,7 @@ mod tests {
                 watch: None,
                 pressure: None,
                 degraded: None,
+                browser: crate::browser::resolve::Hub::None,
             }),
             &working(),
         );

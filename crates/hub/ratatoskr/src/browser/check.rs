@@ -120,6 +120,30 @@ pub async fn run(front: &Front) -> CheckResult {
     result
 }
 
+/// The browser an agent session gets now: the one lookup (`kanna::resolve`) over this hub's shell environment.
+async fn lookup(
+    front: &Front,
+) -> Result<Result<crate::browser::resolve::Found, crate::browser::resolve::NotFound>, String> {
+    let cur = front.settings.current();
+    let (env, shell) = (front.shell_env.paths_env(), front.shell_env.clone());
+    crate::clock::blocking(move |b| {
+        crate::browser::resolve::resolve(b, &cur.loaded.values, &env, &shell)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// `browser/found`: [`lookup`] as the wire's answer. The one answer to "which browser does this machine have": the
+/// doctor and `drgnx browser list` ask it, since only the hub has the login shell's `PATH`.
+pub async fn found(front: &Front) -> runstav::methods::hub::BrowserFoundResult {
+    let (found, fix) = match lookup(front).await {
+        Ok(Ok(f)) => (Some(json!(f)), None),
+        Ok(Err(n)) => (None, Some(n.fix)),
+        Err(e) => (None, Some(format!("the browser lookup failed: {e}"))),
+    };
+    runstav::methods::hub::BrowserFoundResult { found, fix }
+}
+
 /// The steps; PID is the sandbox's process group once it runs, and BROWSER the program found, both for [`run`] to
 /// report and to clean up after.
 async fn attempt(
@@ -127,14 +151,10 @@ async fn attempt(
     pid: &mut Option<i32>,
     browser: &mut Option<Value>,
 ) -> Result<CheckResult, String> {
-    let cur = front.settings.current();
-    let v = cur.loaded.values.clone();
-    let (env, shell) = (front.shell_env.paths_env(), front.shell_env.clone());
-    let found = crate::clock::blocking(move |b| {
-        crate::browser::resolve::resolve(b, &cur.loaded.values, &env, &shell)
-    })
-    .await
-    .map_err(|e| format!("the browser lookup failed: {e}"))?;
+    let v = front.settings.current().loaded.values.clone();
+    let found = lookup(front)
+        .await
+        .map_err(|e| format!("the browser lookup failed: {e}"))?;
     *browser = found.as_ref().ok().map(|f| json!(f));
     let backend = launch::detect().await.ok().map(|s| s.kind());
     let secret = crate::clock::blocking(crate::browser::Secret::new)

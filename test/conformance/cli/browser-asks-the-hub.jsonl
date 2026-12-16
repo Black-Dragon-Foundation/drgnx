@@ -1,0 +1,12 @@
+{"scenario": "cli/browser-asks-the-hub", "requires": ["v1"], "doc": "Which browser sessions get has one owner, the hub, which alone has the login shell's PATH. A browser is on the PATH that an editor gave the hub (env/set) and not on the PATH of the commands: browser/found answers it, and `browser list` and `doctor --json` print that answer and say the hub gave it. With no hub they look in their own PATH and say so."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/hubbin && printf '#!/bin/sh\\necho HeadlessChrome 1\\n' > $ROOT/hubbin/chrome-headless-shell && chmod +x $ROOT/hubbin/chrome-headless-shell"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "env/set", "params": {"env": [{"name": "PATH", "value": "$ROOT/hubbin:/usr/bin:/bin"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"applied": ["PATH"]}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "browser/found", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"found": {"path": {"$text": "/hubbin/chrome-headless-shell"}, "kind": "headless-shell", "source": "system"}, "fix": null}}}
+{"do": "run", "args": ["browser", "list", "--json"], "expect_code": 0, "expect_stdout": {"from": "the hub", "browser": {"path": {"$text": "/hubbin/chrome-headless-shell"}}}}
+{"do": "run", "args": ["browser", "list"], "expect_code": 0, "expect_stdout": "answered by: the hub"}
+{"do": "run", "args": ["doctor", "--json"], "expect_code": 0, "expect_stdout": {"browser": {"from": "the hub", "found": {"path": {"$text": "/hubbin/chrome-headless-shell"}}}}}
