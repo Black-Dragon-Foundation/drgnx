@@ -1015,9 +1015,17 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         }),
         // a queued job stays queued, its wait as it was; its why line says the hub restarted until the next place pass
         // reads the machines again
+        // (a job already back in the queue for a reason keeps it: a second restart changes nothing)
         (
             Phase::Ready {
-                since, deadline, ..
+                why:
+                    Why::New(None)
+                    | Why::Behind(_)
+                    | Why::Drain(_)
+                    | Why::DrainGaveUp(_)
+                    | Why::Machines(_),
+                since,
+                deadline,
             },
             Event::HubRestarted { .. },
         ) => Ok((
