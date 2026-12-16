@@ -532,6 +532,10 @@ pub struct RoomOut {
     step_mib: u64,
     /// What the last room says is no longer so (a refused job was admitted): the next read says a room.
     dirty: bool,
+    /// The jobs refused for room that are not admitted yet, with their need: from the refusal to the admission or the hub's
+    /// withdrawal, so unlike `last.waits` (the hub's gate, dropped when the need fits) it holds the room that a running
+    /// job gave back for them until they take it.
+    wanted: Vec<WaitRow>,
 }
 
 impl RoomOut {
@@ -544,6 +548,7 @@ impl RoomOut {
             },
             step_mib,
             dirty: false,
+            wanted: Vec::new(),
         }
     }
 
@@ -622,6 +627,11 @@ impl RoomOut {
             job: job.to_string(),
             need_mib,
         });
+        self.wanted.retain(|w| w.job != job);
+        self.wanted.push(WaitRow {
+            job: job.to_string(),
+            need_mib,
+        });
         self.last = RoomView {
             version: self.last.version.next(),
             free_mib,
@@ -659,6 +669,7 @@ impl RoomOut {
     /// says a room).
     pub fn admitted(&mut self, job: &str) -> bool {
         let before = (self.last.waits.len(), self.last.disk_waits.len());
+        self.wanted.retain(|w| w.job != job);
         self.last.waits.retain(|w| w.job != job);
         self.last.disk_waits.retain(|w| w.job != job);
         let went = (self.last.waits.len(), self.last.disk_waits.len()) != before;
@@ -674,7 +685,7 @@ impl RoomOut {
     /// What the jobs refused for room need, MiB each: the running jobs of the jobserver give memory back for them
     /// ([`crate::alloc::after_waiting`]).
     pub fn waiting_needs_mib(&self) -> Vec<u64> {
-        self.last.waits.iter().map(|w| w.need_mib).collect()
+        self.wanted.iter().map(|w| w.need_mib).collect()
     }
 
     /// Whether a job refused for disk still waits: no room has said that its disk covers its need.
