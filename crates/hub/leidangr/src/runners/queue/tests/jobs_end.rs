@@ -16,8 +16,13 @@ fn fetch_id() -> String {
 /// The download job of a fetch artifact (its network reaching `github.com:443`), made for a consumer `use`, offered to
 /// `r1`, admitted and started.
 fn fetch_on_r1(q: &Arc<Queue>) -> JobRef {
+    fetch_on_r1_with(q, true)
+}
+
+/// [`fetch_on_r1`] on a runner whose `hello` says LINGER.
+fn fetch_on_r1_with(q: &Arc<Queue>, linger: bool) -> JobRef {
     add(q, "r1", 600);
-    hello(q, "r1", true, 100);
+    hello(q, "r1", linger, 100);
     ready(q, "r1", 8000, &[], &[], 100);
     let k = forseti::ArtifactKey("f".repeat(64));
     let mut b = blank_spec("build");
@@ -111,11 +116,12 @@ fn a_failed_fetch_artifact_job_answers_why_with_its_reason_and_log_tail() {
     .unwrap();
 }
 
-// [D] pure (the user, 2026-12-14: `update --wait` did not wait for a running gate): a job that has not ended, queued or
-// running, is what a restart of the hub would cut short; one that has ended is not. Read from the job store, so the hub's
-// `status` says it with no list of its own.
+// [D] pure (the user, 2026-12-14: `update --wait` did not wait for a running gate; 2026-12-16: a runner's jobs run on
+// through the hub's restart): the hub is busy for the attempts a restart would cut short, and for no others. A runner
+// whose jobs end with its link (no linger) is such a runner: its running job is busy until it ends. Read from the job
+// store, so the hub's `status` says it with no list of its own.
 #[test]
-fn a_live_job_is_busy_and_an_ended_one_is_not() {
+fn a_running_job_on_a_runner_without_linger_is_busy_until_it_ends() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -126,7 +132,7 @@ fn a_live_job_is_busy_and_an_ended_one_is_not() {
                 !before.contains(&format!("job:{}", fetch_id())),
                 "the fetch is not started yet: {before:?}"
             );
-            let r = fetch_on_r1(&q);
+            let r = fetch_on_r1_with(&q, false);
             let live = q.unended_jobs().await.unwrap();
             assert!(
                 live.contains(&format!("job:{}", fetch_id())),
@@ -138,6 +144,30 @@ fn a_live_job_is_busy_and_an_ended_one_is_not() {
             assert!(
                 !after.contains(&format!("job:{}", fetch_id())),
                 "the ended job is not: {after:?}"
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (the user, 2026-12-16): a job running on a runner that lingers outlives the hub (the runner's `serve` keeps
+// its attempt in its unit; the new hub takes it back at the `hello`): the update does not wait for it. A job of the
+// hub's own job layer here (`xbusy`) is the hub's work, and is named.
+#[test]
+fn a_running_job_on_a_lingering_runner_is_not_busy_and_one_here_is() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            fetch_on_r1(&q);
+            let live = q.unended_jobs().await.unwrap();
+            assert!(
+                !live.contains(&format!("job:{}", fetch_id())),
+                "a job that outlives the hub is not named: {live:?}"
+            );
+            assert!(
+                live.contains(&"job:xbusy".to_string()),
+                "the hub's own job here is: {live:?}"
             );
         })
     })

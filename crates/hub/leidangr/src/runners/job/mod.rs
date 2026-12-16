@@ -39,6 +39,8 @@ mod frozen_tests;
 #[cfg(test)]
 mod props;
 #[cfg(test)]
+mod restart_tests;
+#[cfg(test)]
 pub(crate) mod testkit;
 #[cfg(test)]
 mod tests;

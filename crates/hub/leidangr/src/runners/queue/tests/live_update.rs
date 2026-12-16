@@ -1,0 +1,157 @@
+//! A hub's update and a runner's upgrade while jobs run (the user, 2026-12-16: jobs on a runner run on through them).
+//!
+//! test-pattern: [D] pure: a queue fed by hand (`test_queue`), frames as a runner would send them.
+
+use super::*;
+
+/// Runner RUNNER's `hello-ok` on a new link at NOW, saying that attempt R still runs there (its unit lives: the new
+/// `serve` found it in its folder).
+fn hello_running(q: &Queue, runner: &str, r: &JobRef, now: u64) {
+    let f = Frame::HelloOk {
+        version: PROTO_VERSION,
+        bundle: String::new(),
+        hub_id: "h".into(),
+        runner_id: String::new(),
+        boot_id: String::new(),
+        linger: true,
+        attempts: vec![sleipnir::proto::AttemptInfo {
+            r: r.clone(),
+            state: sleipnir::proto::AttemptState::Running,
+            log_offset: 0,
+        }],
+        missing: vec![],
+    };
+    frame(q, runner, f, now);
+    settle_room(q, runner, 8000, now);
+}
+
+// [D] pure (the user, 2026-12-16: an upgrade never kills a running job): a runner that lingers keeps its attempt in its
+// unit through the swap, and the new `serve` takes it back at its `hello` (one owner: the serve lock). So its drain is
+// told at once, with the attempt still running, no new job goes there until the swap ends, and the attempt is no
+// strike: it comes back `running` from the new link's `hello-ok`, and its `finished` is taken once.
+#[test]
+fn an_upgrade_drain_of_a_lingering_runner_does_not_wait_and_the_attempt_survives_the_swap() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 100);
+            assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+            let a = current(&q, "x1");
+            admitted(&q, "r1", &a, 256, 101);
+            started(&q, "r1", &a, 101);
+            let mut told = q.upgrade_drain_on_owner("r1");
+            q.tick(102);
+            assert_eq!(
+                told.try_recv(),
+                Ok(Ok(())),
+                "no wait: its attempt outlives the swap"
+            );
+            q.submit_on_owner(job("x2", Priority::P3, 64), 102);
+            q.tick(102);
+            assert_eq!(
+                q.row_on_owner("x2").unwrap().machine,
+                None,
+                "no new job until the swap ends"
+            );
+            // the swap: the old link ends, the new `serve` says at its hello that the attempt runs
+            lost(&q, "r1", 103);
+            assert!(
+                q.job_on_owner("x1")
+                    .is_some_and(|j| matches!(j.phase, jb::Phase::Detached { .. })),
+                "the attempt is detached, not ended or requeued"
+            );
+            hello_running(&q, "r1", &a, 105);
+            q.upgrade_done_on_owner("r1");
+            assert!(
+                q.job_on_owner("x1")
+                    .is_some_and(|j| matches!(j.phase, jb::Phase::Running { .. })),
+                "the attempt runs again, as the one attempt: {:?}",
+                q.job_on_owner("x1").map(|j| j.phase)
+            );
+            frame(
+                &q,
+                "r1",
+                Frame::Finished {
+                    r: a,
+                    result: json!({"verdict": "Pass"}),
+                },
+                106,
+            );
+            assert!(
+                q.job_on_owner("x1")
+                    .is_some_and(|j| j.phase.ended().is_some())
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (the user, 2026-12-16: `ratatoskr update` during a build): the hub restarts while a build runs on a lingering
+// runner; the job store's restart story detaches the attempt, the new link's `hello-ok` takes it back, and the build's
+// `finished` ends the job once, with its verdict, never requeued. A job still queued stays queued, with a why line that
+// says the hub restarted.
+#[test]
+fn a_build_that_ends_while_the_hub_restarts_is_ended_once_and_a_queued_job_stays_queued() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 100);
+            assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+            let a = current(&q, "x1");
+            admitted(&q, "r1", &a, 256, 101);
+            started(&q, "r1", &a, 101);
+            // a second job is queued, not yet looked at by a place pass
+            q.submit_on_owner(job("x2", Priority::P3, 64), 101);
+            q.core(|st| {
+                for id in ["x1", "x2"] {
+                    drop(st.apply(id, jb::Event::HubRestarted { alive: false }, 110));
+                }
+            });
+            assert!(
+                q.job_on_owner("x1")
+                    .is_some_and(|j| matches!(j.phase, jb::Phase::Detached { .. })),
+                "the build is detached: {:?}",
+                q.job_on_owner("x1").map(|j| j.phase)
+            );
+            let why = q
+                .row_on_owner("x2")
+                .and_then(|r| r.waiting)
+                .unwrap_or_default();
+            assert!(
+                why.contains("the hub restarted"),
+                "the queued job says so: {why:?}"
+            );
+            // the new hub's link: the build ended while the hub was down
+            lost(&q, "r1", 111);
+            hello_running(&q, "r1", &a, 120);
+            frame(
+                &q,
+                "r1",
+                Frame::Finished {
+                    r: a.clone(),
+                    result: json!({"verdict": "Pass"}),
+                },
+                121,
+            );
+            let j = q.job_on_owner("x1").unwrap();
+            assert!(
+                matches!(
+                    j.phase.ended().map(|e| &e.verdict),
+                    Some(forseti::Verdict::Pass)
+                ),
+                "the build's end is taken: {:?}",
+                j.phase
+            );
+            assert_eq!(j.attempt, a.attempt, "no second attempt ran");
+        })
+    })
+    .unwrap();
+}

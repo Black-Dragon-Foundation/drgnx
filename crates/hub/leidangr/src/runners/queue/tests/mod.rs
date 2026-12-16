@@ -19,6 +19,7 @@ mod jobs_end;
 mod jobs_off;
 mod link_health;
 mod live_facts;
+mod live_update;
 mod local_child;
 mod local_freeze;
 mod local_runner;
@@ -571,8 +572,8 @@ fn an_unproven_runner_that_fails_its_check_stays_out_across_a_restart() {
     .unwrap();
 }
 
-// [D] pure (w5f commit 8): `runner upgrade` drains its runner: no new job goes there, the upgrade hears nothing while
-// an attempt runs, and is told once that attempt ends
+// [D] pure (w5f commit 8): `runner upgrade` drains a runner whose jobs end with its link (no linger): no new job goes
+// there, the upgrade hears nothing while an attempt runs, and is told once that attempt ends
 #[test]
 fn an_upgrade_drain_waits_for_the_running_attempt() {
     saman::entry(|b| {
@@ -580,7 +581,7 @@ fn an_upgrade_drain_waits_for_the_running_attempt() {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             add(&q, "r1", 600);
-            hello(&q, "r1", true, 100);
+            hello(&q, "r1", false, 100);
             ready(&q, "r1", 8000, &[], &[], 100);
             q.submit_on_owner(job("x1", Priority::P3, 64), 100);
             assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
@@ -624,7 +625,7 @@ fn an_upgrade_drain_past_its_limit_names_the_attempts_and_ends() {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             add(&q, "r1", 600);
-            hello(&q, "r1", true, 100);
+            hello(&q, "r1", false, 100);
             ready(&q, "r1", 8000, &[], &[], 100);
             q.submit_on_owner(job("x1", Priority::P3, 64), 100);
             assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
