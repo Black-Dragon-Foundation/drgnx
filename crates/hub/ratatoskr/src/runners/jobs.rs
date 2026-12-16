@@ -13,7 +13,7 @@ use runstav::methods::runners::{
     PEAKS_MAX_LIMIT, PeakLine, Peaks, PeaksParams, Pins, RetireParams, Retired, TestsAnswer,
     TestsParams, TestsSubscribe, TestsSubscribed, TestsUnsubscribed, Why,
 };
-use runstav::page::{Multi, Page, PageInfo, page_of};
+use runstav::page::{Multi, Page, PageInfo, page_offset};
 use runstav::wire::{Error, ErrorCode};
 
 pub(super) fn error(code: ErrorCode, message: impl ToString) -> Error {
@@ -273,7 +273,8 @@ pub fn pick_peaks(
         )
     };
     lines.sort_by_key(key);
-    page_of(lines, &page, &scope, key)
+    // a line is named by its place in that order: its own key holds a unit name, which can be longer than a cursor holds
+    page_offset(lines, &page, &scope)
 }
 
 /// `jobs/pin`: the user's pin on an artifact key (or a disk item) added or let go; with no id, the pins listed.
