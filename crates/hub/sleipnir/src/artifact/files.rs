@@ -575,9 +575,9 @@ mod tests {
         .unwrap();
     }
 
-    /// [D] tmpfs root (C1 b of the concurrency audit) A step of a job writes a fetched file in place (`chmod u+w f; echo x
-    /// > f`). The write changes that job's file only: the blob of the store, and with it every artifact that links it,
-    /// keeps its bytes.
+    /// [D] tmpfs root (C1 b of the concurrency audit) A step of a job writes a fetched file in place (a `chmod`, then a
+    /// redirect into it). The write changes that job's file only: the blob of the store, and with it every artifact that
+    /// links it, keeps its bytes.
     #[test]
     fn a_write_in_a_fetched_file_leaves_the_blob_as_it_was() {
         saman::entry(|b| {
