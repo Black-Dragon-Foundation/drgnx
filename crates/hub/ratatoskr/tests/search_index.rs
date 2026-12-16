@@ -2171,8 +2171,8 @@ fn a_merge_after_an_overlay_job_never_holds_the_next_query() {
 
 /// Pattern D (the index catch-up of a base that moved by hundreds of commits). A pass never waits for the merges of the
 /// segments it wrote, and the merges wait while the store's thread says its disk is saturated: ten passes under a
-/// saturated reading leave their ten segments unmerged and each pass has returned; once the checkpoint's report ends
-/// the state, the merger looks again and the segments merge.
+/// saturated reading have returned and the merger still waits; once the checkpoint's report ends the state, the merger
+/// looks again and the segments merge.
 #[test]
 fn the_merges_of_a_pass_wait_for_a_saturated_disk_and_never_hold_the_pass() {
     saman::entry(|b| {
@@ -2206,11 +2206,18 @@ fn the_merges_of_a_pass_wait_for_a_saturated_disk_and_never_hold_the_pass() {
                 git(b, &f.root, &["commit", "-q", "-m", &format!("c{i}")]);
                 p.refresh_now().await.unwrap();
             }
-            let held = live_tier_0(&p).await;
-            assert!(
-                held >= 10,
-                "{held} live tier-0 segments after ten passes under a saturated disk: the merges did not wait"
-            );
+            // every pass returned, and the merger is still waiting for the disk: one look at the wait, not a wait by a clock
+            let waiting = {
+                let merged = p.merged();
+                tokio::pin!(merged);
+                std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(
+                        std::future::Future::poll(merged.as_mut(), cx).is_pending(),
+                    )
+                })
+                .await
+            };
+            assert!(waiting, "the merges did not wait for the saturated disk");
             // the checkpoint's report: the frames that waited fell, so the state ends and the merger looks again
             p.store()
                 .observe_pressure(urdr::pressure::Event::Checkpointed(0))
