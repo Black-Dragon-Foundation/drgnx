@@ -172,6 +172,7 @@ tar.workspace = true
 # `test-hooks`: `urdr::graph::Tx::for_test` for the manager's unit tests (a `-p ratatoskr` test build alone has no
 # other crate turning it on)
 urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks"] }
+norn = { path = "../norn", version = "0.1.0", features = ["test-hooks"] }  # `schema::make_file`: a test puts a work.db in place
 # `fixture`: the 30-agent fixture, for the map model's chain golden (work::map::tests)
 vegvisir = { path = "../vegvisir", version = "0.1.0", features = ["fixture"] }
 tokio = { workspace = true, features = ["test-util"] }  # paused time: the pacer's tests take their instants from it

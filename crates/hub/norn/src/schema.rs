@@ -432,7 +432,9 @@ fn make(conn: &mut Connection) -> Result<(), Stop> {
 }
 
 /// A file at PATH made whole as the opening of a missing file makes it (no writer started): for tests that put a
-/// `work.db` in place before the hub or a store opens it.
+/// `work.db` in place before the hub or a store opens it. A test build of this crate, or a `test-hooks` build, has it:
+/// the product opens the file through the schema manager.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn make_file(b: &saman::Blocking, path: &Path) -> villa::Result<()> {
     // a name already taken is fine: the file is made whole below either way
     eitri::create_new(b, path, 0o600).map_err(|e| villa::Error::io(e.to_string()))?;

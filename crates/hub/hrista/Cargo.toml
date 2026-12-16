@@ -25,7 +25,7 @@ mimir = { path = "../mimir", features = ["fuzzing"] }
 # no platform verifier: the targets make no TLS connection, and it is the one optional piece with a system dependency
 bifrost = { path = "../bifrost", default-features = false }
 http = "1"
-norn = { path = "../norn" }
+norn = { path = "../norn", features = ["test-hooks"] }  # `schema::make_file`: the world a target builds has a work.db
 brokkr = { path = "../brokkr" }
 urdr = { path = "../urdr", features = ["test-hooks"] }
 ferja = { path = "../ferja" }
