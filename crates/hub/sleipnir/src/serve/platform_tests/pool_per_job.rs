@@ -208,6 +208,7 @@ fn a_restarted_serve_takes_over_the_jobserver_pool_its_running_job_holds() {
             hello(b, &mut s);
             out.take();
             offer_and_start(b, &mut s, &out, &spec);
+            s.ready(b);
             // a running attempt has no result yet
             eitri::fs::remove_file(b, attempts::dir(&root, "j1", 1).join(RESULT)).unwrap();
             out.take();

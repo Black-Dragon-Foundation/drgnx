@@ -416,6 +416,22 @@ impl Platform for Fake {
     ) -> Option<resize::Sized> {
         None
     }
+    fn sized(
+        &self,
+        _b: &saman::Blocking,
+        id: &str,
+        cap_mib: u64,
+        max_mib: u64,
+    ) -> Option<resize::Sized> {
+        Some(resize::Sized {
+            job: forseti::JobId(id.to_string()),
+            container: format!("drgnx-run-{id}"),
+            machine: "fake".into(),
+            cap_mib,
+            current_mib: saman::lock(&self.calls).used_mib.unwrap_or(10),
+            max_mib,
+        })
+    }
     fn resize(&self, _b: &saman::Blocking, r: &resize::Resize) -> villa::Result<()> {
         let mut calls = saman::lock(&self.calls);
         // the tokens the job's fifo holds when its cap changes: the order of the cap and the tokens is read from it

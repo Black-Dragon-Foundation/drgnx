@@ -216,6 +216,41 @@ pub fn grow(
     g: &Grow,
     apply: impl FnOnce(&Resize) -> villa::Result<()>,
 ) -> Result<Option<Resize>, Refused> {
+    resized(
+        b2,
+        here,
+        g,
+        |budget, head| resize::grow(&g.job, budget, head),
+        apply,
+    )
+}
+
+/// Raises G's job to TO_MIB ([`resize::raise`]: the cap the pool's tokens need, ahead of their use) under the same lock,
+/// the same budget and the same reservation as a grow.
+pub fn raise(
+    b2: &saman::Blocking,
+    here: &Here<'_>,
+    g: &Grow,
+    to_mib: u64,
+    apply: impl FnOnce(&Resize) -> villa::Result<()>,
+) -> Result<Option<Resize>, Refused> {
+    resized(
+        b2,
+        here,
+        g,
+        |budget, head| resize::raise(&g.job, to_mib, budget, head),
+        apply,
+    )
+}
+
+/// The one body of a grow and a raise: DECIDE says the resize from the machine's budget and the head; APPLY carries it out.
+fn resized(
+    b2: &saman::Blocking,
+    here: &Here<'_>,
+    g: &Grow,
+    decide: impl FnOnce(&forseti::Budget, Option<&Head>) -> Option<Resize>,
+    apply: impl FnOnce(&Resize) -> villa::Result<()>,
+) -> Result<Option<Resize>, Refused> {
     let Here {
         b,
         probe,
@@ -232,7 +267,7 @@ pub fn grow(
         m.running = ours.to_vec();
         let budget = forseti::budget(&m, limits);
         let head = g.head.map(|h| h.on(&m, &budget, ours));
-        let Some(r) = resize::grow(&g.job, &budget, head.as_ref()) else {
+        let Some(r) = decide(&budget, head.as_ref()) else {
             return Ok(None);
         };
         let mut held = rs

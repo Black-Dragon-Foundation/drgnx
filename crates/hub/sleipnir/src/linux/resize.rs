@@ -113,8 +113,20 @@ pub fn grow(job: &Sized, budget: &Budget, head: Option<&Head>) -> Option<Resize>
 /// the job's maximum; a raise the room cannot give whole is no raise (the tokens then wait: a cap under the tokens' need
 /// is an `oom`). None: the cap is at TO_MIB already, or the room is short.
 pub fn raise(job: &Sized, to_mib: u64, budget: &Budget, head: Option<&Head>) -> Option<Resize> {
-    std::hint::black_box((job, to_mib, budget, head));
-    None
+    if to_mib <= job.cap_mib || to_mib > job.max_mib {
+        return None;
+    }
+    let mut room = budget.mem_mib;
+    if let Some(h) = head.filter(|h| h.machine == job.machine) {
+        room = room.min(h.at.mem_mib - h.need.mem_mib as i64);
+    }
+    let step = to_mib - job.cap_mib;
+    (i64::try_from(step).is_ok_and(|s| s <= room)).then(|| Resize {
+        job: job.job.clone(),
+        container: job.container.clone(),
+        from_mib: job.cap_mib,
+        to_mib,
+    })
 }
 
 /// The shrink of JOB to TO_MIB: refused when the container uses more than that now, or when it is no shrink.
