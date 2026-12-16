@@ -155,6 +155,10 @@ fn a_job_given_more_tokens_mid_build_always_has_the_cap_for_them() {
         let (mut s, out, calls, _) = serve(b, d.path());
         hello(b, &mut s);
         out.take();
+        // the fake reads the fifo's tokens at each resize
+        saman::lock(&calls)
+            .fifos
+            .insert("j1".into(), fifo_of(d.path(), "j1"));
         start_job(b, &mut s, &out, "j1", forseti::Priority::P4);
         for n in [2, 6] {
             saman::lock(&calls).rustc = n;
