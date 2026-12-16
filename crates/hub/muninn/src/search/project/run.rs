@@ -154,15 +154,51 @@ impl Inner {
 
     /// Waits for what ends the hold of the local sources in D (the battery, the load): an event wakes tier 2, and a
     /// clock only where the hold has no event ([`tier2::Core::wake_at`]).
-    pub(super) async fn wait_hold(&self, d: &tier2::Decision) {
-        let at = saman::lock(&self.core).wake_at(
-            clock::now(),
+    ///
+    /// SLOTS: a down source's own backoff is a deadline too while an edit waits fresh (the hold lets a fresh edit past,
+    /// and a pass that found its source down filled nothing): the wait ends when that source is asked again.
+    pub(super) async fn wait_hold(&self, d: &tier2::Decision, slots: &[Slot]) {
+        let now = clock::now();
+        let mut at = saman::lock(&self.core).wake_at(
+            now,
             d,
             self.host_watched.load(std::sync::atomic::Ordering::Relaxed),
         );
+        if self.has_fresh().await
+            // timer: the source's own backoff (`SourceChain::next_due`): a server that starts sends no event
+            && let Some(due) = slots.iter().filter_map(|s| s.chain.next_due(now)).min()
+        {
+            let due = now + due;
+            at = Some(at.map_or(due, |a| a.min(due)));
+        }
         tokio::select! {
             () = self.wake.notified() => {}
             () = sleep_to(at) => {}
+        }
+    }
+
+    /// A cache FILE has a writer that is not this project (the hub that is leaving, this process's earlier project): a
+    /// thread waits for the holder's release, the event that wakes tier 2 to try the cache again. One thread at a time;
+    /// it holds no project (a weak reference), so a dropped project is not kept alive by it.
+    fn watch_writer(self: &Arc<Self>, file: PathBuf) {
+        use std::sync::atomic::Ordering;
+        if self.writer_watch.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let spawned = saman::spawn_thread("hrafn-cache-writer-wait", move |b| {
+            let released = hrafn::VectorCache::writer_released(b, &file);
+            if let Some(inner) = weak.upgrade() {
+                inner.writer_watch.store(false, Ordering::Release);
+                match released {
+                    Ok(()) => inner.wake.notify_one(),
+                    Err(e) => tracing::warn!("a cache writer's release could not be awaited: {e}"),
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            self.writer_watch.store(false, Ordering::Release);
+            tracing::warn!("a cache writer's release could not be awaited: {e}");
         }
     }
 
@@ -217,7 +253,12 @@ impl Inner {
     /// One chain per fingerprint the sources state now (a source that does not answer its probe is no failure: it is
     /// asked again at the next change). A swapped server states another fingerprint and gets another chain; the rows
     /// under the old one stay. A fingerprint's chain keeps its backoff from pass to pass.
-    pub(super) async fn slots(&self, old: Vec<Slot>, battery: bool, overriding: bool) -> Vec<Slot> {
+    pub(super) async fn slots(
+        self: &Arc<Self>,
+        old: Vec<Slot>,
+        battery: bool,
+        overriding: bool,
+    ) -> Vec<Slot> {
         let mut groups: Vec<(Identity, Vec<Arc<dyn Source>>)> = Vec::new();
         for s in self.sources() {
             // a remote source whose probe failed is asked again at its deadline, not at every wake
@@ -240,7 +281,13 @@ impl Inner {
             let cache = match self.cache_held(&id).await {
                 Ok(c) => c,
                 Err(err) => {
-                    self.publish(Tier2::failed(Fault::Cache(err.to_string())));
+                    match &err {
+                        ProjectError::Store(StoreError::Busy { file, .. }) => {
+                            self.publish(Tier2::failed(Fault::CacheHeld(err.to_string())));
+                            self.watch_writer(file.clone());
+                        }
+                        _ => self.publish(Tier2::failed(Fault::Cache(err.to_string()))),
+                    }
                     continue;
                 }
             };
@@ -327,7 +374,7 @@ impl Inner {
                         // only the battery or the load keeps a local source from the work: wait for it to clear,
                         // `index now` or a change
                         self.publish(hold.unwrap_or(Tier2::Waiting(Wait::Battery)));
-                        self.wait_hold(&decision).await;
+                        self.wait_hold(&decision, &slots).await;
                         continue;
                     }
                     Ok(out) => {
@@ -346,7 +393,7 @@ impl Inner {
                             }
                             Ok(b) if b.held => {
                                 self.publish(hold.unwrap_or(Tier2::Waiting(Wait::Battery)));
-                                self.wait_hold(&decision).await;
+                                self.wait_hold(&decision, &slots).await;
                                 continue;
                             }
                             Ok(b) => {

@@ -21,8 +21,12 @@ pub enum StoreError {
     Sqlite(rusqlite::Error),
     /// A read of a checkout or its git, for the overlay.
     Io(std::io::Error),
-    /// The vector cache has a writer already (`cache::VectorCache::open_writer`): who.
-    Busy(String),
+    /// The vector cache has a writer already (`cache::VectorCache::open_writer`): the holder's PID (as its lock file
+    /// says it) and the cache file; [`crate::VectorCache::writer_released`] ends when the holder lets go.
+    Busy {
+        holder: String,
+        file: PathBuf,
+    },
     /// The vector cache's file is of another fingerprint than the one asked for.
     Mismatch(String),
     /// A blocking class did not run the work (`saman::blocking`: its queue was full, or the task ended): the villa
@@ -36,7 +40,11 @@ impl fmt::Display for StoreError {
             StoreError::Store(e) => write!(f, "code store: {e}"),
             StoreError::Sqlite(e) => write!(f, "code store: {e}"),
             StoreError::Io(e) => write!(f, "code store: {e}"),
-            StoreError::Busy(why) => write!(f, "vector cache: {why}"),
+            StoreError::Busy { holder, file } => write!(
+                f,
+                "vector cache: the cache is written by hub PID {holder} ({})",
+                file.display()
+            ),
             StoreError::Mismatch(why) => write!(f, "vector cache: {why}"),
             StoreError::Blocking(e) => write!(f, "code store: {e}"),
         }

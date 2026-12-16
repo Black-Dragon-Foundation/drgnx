@@ -205,6 +205,8 @@ impl Core {
             let due = match reason {
                 // every source is down: a remote one has its own backoff, a local one is woken by its events
                 Fault::Down(_) => input.chain_due,
+                // the holder's release wakes tier 2 (`Inner::watch_writer`): no clock
+                Fault::CacheHeld(_) => None,
                 // timer: a transient IO error of a store or a cache sends no event that says it has passed
                 Fault::Store(_) | Fault::Cache(_) => Some(RETRY_BACKOFF.after(self.failures)),
             };

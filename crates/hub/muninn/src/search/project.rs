@@ -334,6 +334,9 @@ pub enum Fault {
     Store(String),
     /// A vector cache failed.
     Cache(String),
+    /// A vector cache has a writer already (another hub that is leaving, or this process's earlier project): the
+    /// holder's release is the event that tries again ([`hrafn::VectorCache::writer_released`]), no clock.
+    CacheHeld(String),
     /// Every source of a chain with work is down: the last one's reason.
     Down(String),
 }
@@ -342,7 +345,7 @@ impl Fault {
     /// What the failure says, in words.
     pub fn detail(&self) -> &str {
         match self {
-            Fault::Store(s) | Fault::Cache(s) | Fault::Down(s) => s,
+            Fault::Store(s) | Fault::Cache(s) | Fault::CacheHeld(s) | Fault::Down(s) => s,
         }
     }
 }
@@ -443,6 +446,8 @@ struct Inner {
     /// What the user set (`search/pause`, `resume`, `stop`, `index now`), as the store's `index_state` keeps it.
     user: Mutex<UserSet>,
     wake: Notify,
+    /// A thread waits for a cache writer's release ([`Inner::watch_writer`]): one at a time.
+    writer_watch: std::sync::atomic::AtomicBool,
     /// What tier 2's loop did last (its one writer): one input of [`Inner::tier2_state`].
     pass: Mutex<Tier2>,
     /// [`Inner::tier2_state`] as of its inputs' last change, sent to every reader.
@@ -658,6 +663,7 @@ impl Project {
                 host_watched: false.into(),
                 user: Mutex::new(user),
                 wake: Notify::new(),
+                writer_watch: false.into(),
                 pass: Mutex::new(Tier2::Waiting(Wait::User)),
                 status,
                 state_bus: std::sync::OnceLock::new(),

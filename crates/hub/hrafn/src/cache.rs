@@ -787,13 +787,26 @@ fn writer_lock(b: &saman::Blocking, path: &Path) -> Result<File, StoreError> {
             let mut pid = String::new();
             // the holder's PID only names who it is; an unreadable lock file names nobody
             f.read_to_string(&mut pid).unwrap_or_default();
-            Err(StoreError::Busy(format!(
-                "the cache is written by hub PID {} ({})",
-                pid.trim(),
-                path.display()
-            )))
+            Err(StoreError::Busy {
+                holder: pid.trim().to_string(),
+                file: path.to_path_buf(),
+            })
         }
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+impl VectorCache {
+    /// Ends when no writer holds FILE's cache any more (`<file>.writer`): the holder's exit, or its close of the cache,
+    /// is the event, so a refused writer ([`StoreError::Busy`]) waits for it and tries again, with no clock. Blocking:
+    /// run it on a thread of its own, never on a worker. The lock is not kept: the caller opens the writer itself.
+    pub fn writer_released(b: &saman::Blocking, file: &Path) -> Result<(), StoreError> {
+        let mut name = file.as_os_str().to_owned();
+        name.push(".writer");
+        let f = eitri::open_lock(b, &PathBuf::from(name), 0o600)
+            .map_err(|e| StoreError::Io(std::io::Error::other(e)))?;
+        f.lock()?;
+        Ok(())
     }
 }
 
