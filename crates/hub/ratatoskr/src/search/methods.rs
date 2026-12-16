@@ -18,11 +18,13 @@
 //!   import, is refused.
 
 mod embedder;
+mod engine;
 mod models;
 mod serve;
 mod slots;
 mod transfer;
 
+use super::engine_owner::{Purpose, Reason};
 use super::engine_pool::EnginePool;
 use super::install::{Event, Refused};
 use super::manage::{PauseWhy, RootState};
@@ -40,7 +42,6 @@ use hrafn::{Config, Lag, Query, Scope, VectorCache};
 use hrafn_embed::default_model;
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
 use runstav::methods::Params;
-use runstav::methods::gateway::ProviderKind;
 use runstav::methods::search as w;
 use runstav::paths::{self, Env};
 use runstav::wire::{Error, ErrorCode};
@@ -162,12 +163,11 @@ pub struct Hub {
     probes: Probes,
     /// The vector server (`embed/serve-start`), while it runs.
     serve: Mutex<Option<crate::embed_serve::Running>>,
-    /// Why the local engine is no source now, while the `embed` chain names it ([`Hub::engine`] sets it): a project's
-    /// pause and a query's notice say it.
-    engine_wait: Mutex<Option<String>>,
     /// The owner of the one-shot tasks of search in the hub's stop tree (a recent search's file, the install rows): given
     /// at construction, so a search without a tree cannot be built.
     shots: clock::Shots,
+    /// The task that follows the engine owner's snapshots was started ([`Hub::follow_engine`]).
+    following: OnceLock<()>,
     /// The hub's stop tree: the search's owners of turns start in it ([`Hub::configure`]).
     owners: saman::tree::Tree,
 }
@@ -181,7 +181,8 @@ struct OpenWith {
     tokens: Option<Arc<dyn hrafn::TokenCount>>,
     embedders: Vec<Arc<dyn DocEmbedder>>,
     remotes: Vec<(String, String, Option<String>, bool)>,
-    wait: Option<String>,
+    /// The `embed` chain names the local engine.
+    names_engine: bool,
 }
 
 /// The end of MODEL's install: done at SHA with ASSETS, or failed with FAILED's words.
@@ -477,8 +478,8 @@ impl Hub {
             embed: Arc::default(),
             probes: Probes::default(),
             serve: Mutex::new(None),
-            engine_wait: Mutex::new(None),
             shots: clock::Shots::new(tree, "search:shots"),
+            following: OnceLock::new(),
             owners: tree.clone(),
         }
     }
@@ -486,6 +487,7 @@ impl Hub {
     /// The front, once it is in its `Arc` (the MCP tool reaches the hub through it).
     pub fn bind(&self, front: &Arc<Front>) {
         annall::done(self.front.set(Arc::downgrade(front)), "methods");
+        self.follow_engine();
     }
 
     /// The hub is stopping: every open project ends and its store is closed and awaited, so no code store's write is
@@ -535,9 +537,10 @@ impl Hub {
             // the machine's GPUs read once, at the hub's start: `status.embedder` plans from them
             let machine = search.clone();
             self.shots.spawn("search:machine", async move {
-                machine.machine().await;
+                machine.read_machine().await;
             });
         }
+        self.follow_engine();
         annall::done(
             self.saved.set(Arc::new(Saved::new(
                 paths::state_dir(env).join("hub").join("search"),
@@ -574,73 +577,6 @@ impl Hub {
     /// The built-in model's worker, once its install row says it is installed.
     pub async fn builtin(&self) -> Option<Arc<WorkerEmbedder>> {
         self.search.get()?.builtin().await
-    }
-
-    /// The local engine and the provider id its step goes by, when the `embed` role names a provider of kind `llama`
-    /// and the engine may run: its download was consented and its files are in the cache. None otherwise, so a chain
-    /// that names it falls through.
-    pub async fn engine(&self, front: &Front) -> Option<(String, Arc<EnginePool>)> {
-        *saman::lock(&self.engine_wait) = None;
-        let id = {
-            let current = front.settings.current();
-            let values = &current.loaded.values;
-            let defaults = crate::settings::defaults();
-            let steps =
-                crate::settings::providers::role_chain(&values.ai_roles, &defaults.roles, "embed");
-            let providers =
-                crate::settings::providers::effective(&defaults.presets, &values.ai_providers);
-            steps.into_iter().find_map(|s| {
-                providers
-                    .iter()
-                    .any(|p| p.id == s.provider && p.kind == Some(ProviderKind::Llama))
-                    .then_some(s.provider)
-            })?
-        };
-        let dirs = self.dirs().ok()?;
-        let gguf = hrafn_embed::default_gguf();
-        let consented = super::stored_engine_consent(&dirs.kept)
-            .await
-            .is_some_and(|c| c.model == gguf.id);
-        let settings = super::engine_setup::EngineSettings::from_values(
-            &front.settings.current().loaded.values,
-        );
-        let on_battery =
-            crate::clock::blocking(|b| super::power::on_battery(b, &super::power::root()))
-                .await
-                .unwrap_or(false);
-        match self
-            .search
-            .get()?
-            .engine(consented, &settings, on_battery)
-            .await
-        {
-            Ok(e) => {
-                self.offer_extra_gpus(front);
-                Some((id, e))
-            }
-            Err(why) => {
-                tracing::debug!("search: no local engine: {}", why.0);
-                *saman::lock(&self.engine_wait) = Some(why.0);
-                None
-            }
-        }
-    }
-
-    /// The one-time notice for GPUs beyond the chosen one: sent once per set, never when it was answered.
-    fn offer_extra_gpus(&self, front: &Front) {
-        let Some(search) = self.search.get() else {
-            return;
-        };
-        let answered = front
-            .settings
-            .effective(super::engine_notice::NOTICED, None)
-            .and_then(|(v, _)| v.as_str().map(str::to_owned));
-        if let Some(n) = search
-            .offer()
-            .notice(&search.extra_gpus(), answered.as_deref())
-        {
-            front.broadcast("notice", n);
-        }
     }
 
     /// `search/extra-gpus`: the answer to that notice. It is stored in the settings (the global overrides, as the editor's
@@ -981,10 +917,18 @@ impl Hub {
         // the local engine first, when the role names it and it may run (it knows its fingerprint without a start)
         // and its tokenizer, which Hrafn fits the chunks to (none without the engine)
         let mut tokens: Option<Arc<dyn hrafn::TokenCount>> = None;
-        if let Some((_, e)) = self.engine(front).await {
-            fingerprints.push(e.identity().fp.hex());
-            tokens = Some(Arc::new(super::engine_pool::PoolTokens(e.clone())));
-            embedders.push(e);
+        // the chain names the engine, and the access it has now (its kind and cause, typed, are part of the sources'
+        // sig); why it is no source is read by the project from the owner's view, never kept here
+        let mut names_engine = false;
+        let mut engine_sig = String::new();
+        if let Some((_, access)) = self.engine_access(front, Purpose::Bulk).await {
+            names_engine = true;
+            engine_sig = access.sig();
+            if let Some(e) = access.pool() {
+                fingerprints.push(e.identity().fp.hex());
+                tokens = Some(Arc::new(super::engine_pool::PoolTokens(e.clone())));
+                embedders.push(e.clone());
+            }
         }
         for (i, s) in self.servers(front).into_iter().enumerate() {
             fingerprints.push(
@@ -1017,12 +961,7 @@ impl Hub {
             .map(|b| format!("base={}", b.display()))
             .collect::<Vec<_>>()
             .join(",");
-        let wait = saman::lock(&self.engine_wait).clone();
-        let sources_sig = format!(
-            "{}|{}",
-            fingerprints.join(","),
-            wait.as_deref().unwrap_or_default()
-        );
+        let sources_sig = format!("{}|{engine_sig}", fingerprints.join(","));
         // this project's own turn, for its whole open: no other project waits for it
         let slot = self.projects.slot(&id);
         let Some(bound) = self.front() else {
@@ -1039,7 +978,7 @@ impl Hub {
                 tokens,
                 embedders,
                 remotes,
-                wait,
+                names_engine,
             },
         );
         slot.turn(move |mut open| async move {
@@ -1066,7 +1005,7 @@ impl Hub {
             tokens,
             embedders,
             remotes,
-            wait,
+            names_engine,
         } = given;
         let dirs = self.dirs()?;
         let unread = |e: String| internal(format!("search: {e}"));
@@ -1079,7 +1018,7 @@ impl Hub {
             o.project.set_token_count(tokens);
             if o.sources != sources_sig {
                 o.project
-                    .set_sources(self.sources_of(front, embedders, remotes), wait);
+                    .set_sources(self.sources_of(front, embedders, remotes), names_engine);
                 o.sources = sources_sig;
             }
             return Ok(o.project.clone());
@@ -1122,7 +1061,13 @@ impl Hub {
             );
         }
         project.set_token_count(tokens);
-        project.set_sources(self.sources_of(front, embedders, remotes), wait);
+        // tier 2's state follows the engine owner's snapshots from now on
+        if let Some(search) = self.search.get() {
+            project.set_engine_view(search.engine_owner().view());
+            let (moved, watched) = search.host_view();
+            project.watch_host(moved, watched);
+        }
+        project.set_sources(self.sources_of(front, embedders, remotes), names_engine);
         let common = real.join(".git");
         let watch = Arc::new(hrafn::ProjectWatch::new(move || {
             hrafn::HostWatch::new(&common).map(|w| Arc::new(w) as Arc<dyn hrafn::Watch>)
@@ -1178,7 +1123,7 @@ impl Hub {
             // of a save or a git change that was taken is over (a deadline each new event moves), never by looking again
             loop {
                 let Some(p) = weak.upgrade() else { return };
-                if let Err(e) = p.tick().await {
+                if let Err(e) = p.run_due().await {
                     tracing::warn!("search: tier 1 of {}: {e}", p.root().display());
                 }
                 let wait = p.tick_in().await.ok().flatten();
@@ -1414,7 +1359,12 @@ impl Hub {
         // each part asked that did not answer, with its reason: they reach the answer whether another part answered or not
         let mut notices: Vec<hrafn::Notice> = Vec::new();
         // the local engine is asked as a server is: first, when it covers enough or is the only way to vectors
-        if let Some((_, e)) = self.engine(front).await {
+        // this query's own access: its reason and its pool (the reranker's too) come from the one snapshot it was made from
+        let engine_access = self.engine_access(front, Purpose::Question).await;
+        let engine_why: Option<Reason> = engine_access.as_ref().and_then(|(_, a)| a.reason());
+        let engine_pool: Option<Arc<EnginePool>> =
+            engine_access.as_ref().and_then(|(_, a)| a.pool().cloned());
+        if let Some(e) = engine_pool.clone() {
             let id = e.identity();
             let lag = p.lag(Some(&id)).await.map_err(project_error)?;
             ids.insert(id.fp, id.clone());
@@ -1522,9 +1472,8 @@ impl Hub {
                 None => None,
             },
             None => {
-                let engine_wait = saman::lock(&self.engine_wait).clone();
                 let builtin_why = self.builtin_reason(front).await;
-                no_model = Some(no_vectors_reason(engine_wait.as_deref(), || builtin_why));
+                no_model = Some(no_vectors_reason(engine_why.as_ref(), || builtin_why));
                 None
             }
         };
@@ -1569,11 +1518,7 @@ impl Hub {
         // `search.rerank`: the local reranker (the engine's GPU lane) reorders the top 30; without it installed or its
         // GPU the answer is the fused one, with a notice
         let reranker = if front.settings.current().loaded.values.search_rerank {
-            match self
-                .engine(front)
-                .await
-                .and_then(|(_, pool)| pool.reranker())
-            {
+            match engine_pool.as_ref().and_then(|pool| pool.reranker()) {
                 Some(r) => Some(r),
                 None => {
                     notices.push(hrafn::Notice::new(
@@ -2631,9 +2576,9 @@ pub fn cpu_fallback_notice(facts: &muninn::search::worker::WorkerFacts) -> Optio
 
 /// What a query's `vectors: not used` notice says: the engine's own wait when the chain names it (it is the source
 /// that would have answered), else the built-in model's state. A server that did not answer is a notice of its own.
-pub fn no_vectors_reason(engine_wait: Option<&str>, builtin: impl FnOnce() -> String) -> String {
-    match engine_wait {
-        Some(w) => format!("the engine waits: {w}"),
+pub fn no_vectors_reason(engine: Option<&Reason>, builtin: impl FnOnce() -> String) -> String {
+    match engine {
+        Some(why) => format!("the engine waits: {}", why.text()),
         None => builtin(),
     }
 }

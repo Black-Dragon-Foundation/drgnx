@@ -596,6 +596,27 @@ async fn status_until(p: &Project, what: &str, f: impl Fn(&Status) -> bool) -> S
     got.unwrap().clone()
 }
 
+/// B4: the real gauge. The first pass of a project whose store has no test limits writes its files, and the store reads
+/// `normal` after it.
+#[test]
+fn tier1_reads_a_normal_store_under_the_real_pressure_gauge() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let f = fixture(b, &lisp_files(3));
+            let mut spec = project_spec(b, &f, vec![], Path::new("/nonexistent"));
+            spec.test_pressure = None;
+            let p = Project::open(spec).await.unwrap();
+            let r = p.refresh_now().await.unwrap();
+            assert_eq!(r.files_changed, 3);
+            assert_eq!(
+                p.store().pressure().pressure,
+                urdr::pressure::Pressure::Normal
+            );
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern D.
 #[test]
 fn tier1_without_embedder() {
@@ -1664,6 +1685,50 @@ impl hrafn::Watch for OneTree {
     }
 }
 
+/// How many threads of this process are named NAME (Linux: `/proc/self/task/*/comm`).
+#[cfg(target_os = "linux")]
+fn threads_named(b: &saman::Blocking, name: &str) -> usize {
+    eitri::fs::read_dir(b, "/proc/self/task")
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|t| {
+            eitri::fs::read_to_string(b, t.path().join("comm")).is_ok_and(|c| c.trim_end() == name)
+        })
+        .count()
+}
+
+/// Pattern D. Stop works from every state: the reader thread of a real watcher's stream ends when the project closes.
+/// Close ends the watcher (`Watch::end` drops the stream's sender), the reader wakes on the disconnect and exits; no
+/// thread is left, and nothing joins it. A watcher that keeps its own sender (a test's double) is not the production
+/// path: its reader ends at its next event, which finds the project ended, and holds the project only for the length of
+/// one event, so it keeps nothing alive.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_reader_thread_of_a_real_watcher_ends_after_close() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_f, p, _trees) = with_trees(b, 0).await;
+            let before = threads_named(b, "search:watch");
+            let w = Arc::new(hrafn::ProjectWatch::new({
+                let common = p.root().join(".git");
+                move || hrafn::HostWatch::new(&common).map(|w| Arc::new(w) as Arc<dyn hrafn::Watch>)
+            }));
+            w.add_tree(b, hrafn::TreeSpec::main(p.root())).unwrap();
+            p.watch(b, w);
+            assert_eq!(
+                threads_named(b, "search:watch"),
+                before + 1,
+                "the project reads the stream on one thread"
+            );
+            p.close().await;
+            skuld::wait_until("the reader thread ends", 10, || {
+                (threads_named(b, "search:watch") == before).then_some(())
+            });
+        })
+    })
+    .unwrap();
+}
+
 /// Pattern D. On `ENOSPC` the least recently used tree is unwatched (the new one is watched), and the unwatched tree
 /// still answers right after its check.
 #[test]
@@ -2015,7 +2080,7 @@ fn a_grammar_built_later_makes_the_tick_parse_again_without_an_edit() {
             p.refresh_now().await.unwrap();
             assert_eq!(symbol_count(&p, "make_widget").await, 0);
             assert!(
-                p.tick().await.unwrap().is_none(),
+                p.run_due().await.unwrap().is_none(),
                 "no file and no grammar changed"
             );
 
@@ -2026,12 +2091,12 @@ fn a_grammar_built_later_makes_the_tick_parse_again_without_an_edit() {
                     .moved()
             );
             assert!(
-                p.tick().await.unwrap().is_some(),
+                p.run_due().await.unwrap().is_some(),
                 "the moved stamp runs tier 1"
             );
             assert_eq!(symbol_count(&p, "make_widget").await, 1);
             assert!(
-                p.tick().await.unwrap().is_none(),
+                p.run_due().await.unwrap().is_none(),
                 "and then nothing is stale"
             );
         })

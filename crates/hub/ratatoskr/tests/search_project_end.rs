@@ -36,6 +36,24 @@ fn repo(b: &saman::Blocking, home: &Path) -> PathBuf {
 }
 
 async fn open(b: &saman::Blocking, home: &Path, state: &Path, root: &Path) -> Project {
+    open_judged(
+        b,
+        home,
+        state,
+        root,
+        Some(urdr::pressure::Limits::never_moved()),
+    )
+    .await
+}
+
+/// [`open`] with the store's pressure judged by LIMITS (none: the real gauge, as a hub has it).
+async fn open_judged(
+    b: &saman::Blocking,
+    home: &Path,
+    state: &Path,
+    root: &Path,
+    limits: Option<urdr::pressure::Limits>,
+) -> Project {
     Project::open(ProjectSpec {
         door: norn::project::Door::in_dir(b, state),
         root: root.to_path_buf(),
@@ -49,9 +67,30 @@ async fn open(b: &saman::Blocking, home: &Path, state: &Path, root: &Path) -> Pr
         power_root: home.join("power"),
         base: None,
         test_permits: Some(Arc::new(tokio::sync::Semaphore::new(1))),
-        test_pressure: Some(urdr::pressure::Limits::never_moved()),
+        test_pressure: limits,
     })
     .await
+    .unwrap()
+}
+
+/// B4: the real gauge. A project of a store with no test limits reads `normal` once its first pass is done, and its end
+/// closes the store.
+#[test]
+fn a_project_under_the_real_pressure_gauge_reads_normal_and_ends() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path());
+            let p = open_judged(b, home.path(), state.path(), &root, None).await;
+            p.refresh_now().await.unwrap();
+            assert_eq!(
+                p.store().pressure().pressure,
+                urdr::pressure::Pressure::Normal
+            );
+            p.close().await;
+            assert!(p.store().is_closed());
+        })
+    })
     .unwrap()
 }
 

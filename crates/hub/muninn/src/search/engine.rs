@@ -27,7 +27,7 @@
 //!   question on a held device is not sent. Either way it is an error that says why, and the search answers with its
 //!   other lists.
 //! - **The hold** ([`super::engine_hold`]): before each document batch the owner looks at the device; while it is held
-//!   it says why and looks again every [`HOLD_POLL`](super::engine_hold::HOLD_POLL), in its own loop. The device's free
+//!   it says why and looks again after [`hold_wait`](super::engine_hold::hold_wait) (5 s, growing to 30 s while it stays held), in its own loop. The device's free
 //!   memory is read by one probe at a time across the hub (concurrent readers share its answer, nothing is kept after
 //!   it), without a GPU context where the machine allows it, and the hub's own engines never count as another program.
 //! - It never truncates. A text's tokens are bounded by its bytes (a token is at least one byte) plus the special
@@ -44,7 +44,7 @@
 //!   own default (the dedicated GPUs, else the first integrated one); a `GGML_VK_VISIBLE_DEVICES` of the user's is
 //!   passed on.
 
-use super::engine_hold::{self, HOLD_POLL};
+use super::engine_hold;
 use super::engine_limits::{self, Limits};
 use super::sources::SourceKind;
 use hrafn_embed::fingerprint::{FingerprintRecord, Identity};
@@ -448,8 +448,10 @@ struct Job {
     out: Vec<Vec<f32>>,
     /// The device was looked at for the batch at `at` and is free.
     looked: bool,
-    /// The device is held: the next step waits a poll interval.
+    /// The device is held: the next step waits ([`engine_hold::hold_wait`]).
     waits: bool,
+    /// The looks in a row that found the device held: the wait grows with them.
+    hold_looks: u32,
     /// The batch at `at` was sent again after its process died.
     restarted: bool,
 }
@@ -470,6 +472,7 @@ impl Job {
             at: 0,
             looked: false,
             waits: false,
+            hold_looks: 0,
             restarted: false,
         }
     }
@@ -845,6 +848,9 @@ async fn start(
         let mut tick = crate::clock::real_interval(START_POLL);
         let mut port = None;
         loop {
+            // timer: peer-may-vanish — whether a server that is starting accepts `/health` has no event: llama-server
+            // sends none, and its stderr tail has no change notice. Its exit is an event (the exit task sets `dead`),
+            // read at the same look; the wait is bound by START_WAIT
             tick.tick().await;
             if r.dead.load(Ordering::SeqCst) {
                 return Err(format!(
@@ -1532,8 +1538,11 @@ impl Owner {
             && let Some(device) = s.device.clone().filter(|d| d != "none")
         {
             if job.waits {
-                return Next::Step(Box::pin(async {
-                    crate::clock::sleep(HOLD_POLL).await;
+                let wait = engine_hold::hold_wait(job.hold_looks);
+                return Next::Step(Box::pin(async move {
+                    // timer: peer-may-vanish — another program's use of the GPU or its memory sends no event; one
+                    // look after a wait that grows while the device stays held, and only while a request waits
+                    crate::clock::sleep(wait).await;
                     Step::Waited
                 }));
             }
@@ -1616,11 +1625,13 @@ impl Owner {
             Step::Counted(_, Err(e)) => return self.finish(job, Err(e)),
             Step::Looked(None) => {
                 job.looked = true;
+                job.hold_looks = 0;
                 self.set_held(None);
             }
             Step::Looked(Some(why)) => {
                 tracing::info!("search: {} waits: {why}", self.spec.label);
                 job.waits = true;
+                job.hold_looks = job.hold_looks.saturating_add(1);
                 self.set_held(Some(why));
             }
             Step::Waited => job.waits = false,

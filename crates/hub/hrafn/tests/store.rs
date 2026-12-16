@@ -297,3 +297,49 @@ fn vacuum_keeps_chunk_ids() {
         assert_eq!(hit, ids[2]);
     })
 }
+
+/// The real producers of a store's pressure (the thread's commit and WAL events), with the limits of a real hub: one
+/// write that leaves the WAL file past `journal_size_limit` (64 MiB). SQLite never cuts that file to nothing, so after
+/// the checkpoint the file is still 64 MiB or more while no frame is pending. The store must read `normal` again after
+/// fast commits (B4 of the Hrafn repair; B0 fixes it).
+#[test]
+fn a_wal_file_left_large_by_a_checkpoint_does_not_hold_the_store_saturated() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("p.db");
+        let s = crate::open_store_on(&p).await.unwrap();
+        // 72 chunks of 1 MiB in one transaction: more than 64 MiB of frames
+        let chunks: Vec<ChunkIn> = (0..72)
+            .map(|i| {
+                let text = format!("{i:04}{}", "x".repeat(1 << 20));
+                chunk(&text, "", "alpha")
+            })
+            .collect();
+        s.replace_chunks("big.el", "b", chunks, vec![])
+            .await
+            .unwrap();
+        let wal = dir.path().join("p.db-wal");
+        let len =
+            crate::on_class(move |b| eitri::fs::metadata(b, &wal).map(|m| m.len()).unwrap_or(0))
+                .await;
+        assert!(
+            len >= 64 << 20,
+            "the test's precondition: the WAL file is past journal_size_limit, it is {len} bytes"
+        );
+        // small, fast commits, as the producers of a hub send them (each one a commit event and a WAL reading)
+        for i in 0..24 {
+            s.meta_set("k", &i.to_string()).await.unwrap();
+        }
+        let mut rx = s.pressure_watch();
+        let seen = stund::real::timeout(
+            std::time::Duration::from_secs(10),
+            rx.wait_for(|r| r.pressure == urdr::pressure::Pressure::Normal),
+        )
+        .await;
+        assert!(
+            seen.is_ok(),
+            "the store stays {:?} with no frame pending and 24 fast commits",
+            s.pressure().pressure
+        );
+    })
+}

@@ -273,7 +273,9 @@ Either answer is remembered (`search.gpus-noticed`), so it is not shown again; a
 
 A machine with no usable GPU waits for your choice (`search.no-gpu`): `"pack"` (vectors from a pack or a remote
 GPU), `"cpu"` (indexing on the CPU within your CPU limit) or `"cpu-idle"` (on the CPU only while the machine is idle).
-On battery, `search.battery-gpu` is `"pause"` (the default), `"igpu"` or `"dgpu"`.
+On battery, `search.battery-gpu` is `"pause"` (the default), `"igpu"` or `"dgpu"`. With `"pause"`, a question still
+uses the engine as on AC, and only bulk indexing waits for AC. With `"igpu"` or `"dgpu"`, the engine runs on that GPU for
+both.
 
 ## Fresh vectors
 

@@ -1909,15 +1909,34 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   list, the driver and the engine tag: another key measures again.
 - **Never the CPU, silently.** No usable GPU (a software rasteriser is none) gives `Plan::Wait`: the engine does not
   start, bulk indexing waits and `doctor` offers a pack or remote GPU, the CPU within a limit, or the CPU when idle
-  (`drgnx-search-no-gpu`). On battery `drgnx-search-battery-gpu` decides.
+  (`drgnx-search-no-gpu`). On battery `drgnx-search-battery-gpu` decides: in `pause` the power moves no plan (the
+  resolve plans as on AC) and only `Access` for `Purpose::Bulk` waits (`Snapshot.bulk_hold`, cause `OnBattery`; the
+  charger moves the snapshot's version, no resolve); `igpu` and `dgpu` re-resolve on a power move. Background embeds ask
+  `Hub::engine_bulk`, queries `Hub::engine`.
 - **Pool.** `engine_pool::EnginePool` holds one `LocalEngine` per member, hands each a share of a batch by its rate
   (`split_weighted`, a moving average of vectors per second), and moves a failed member's share to the others. A
   member is `Live` or `Down{reason, until}` (`MemberState`; `Member::fail` and `live_now` its one writer): a failed one
   gets no batch for `DOWN_FOR`, then gets batches again. One member failing alone is an error, and a text over the
   model's tokens is no member's failure (the pool answers with it, every member live). Its `max_batch` is one engine's
-  batch per member. `Search::engine` resolves under one lock to its end, so concurrent first requests share one
-  resolve and one pool; the pool, or why there is none, is kept per settings, power state and installed assets, and a
-  resolve that picks the same devices keeps the pool and its engines (the power state is not the pool's key).
+  batch per member. The engine's state has one owner, `engine_owner::EngineOwner`, with one writer, the pure
+  `Core::transition`; it publishes a versioned `Snapshot` on a `watch`. States: `Off{why}`, `Resolving`, `Ready`,
+  `Waiting{why, ends}`, `Refused`, `Stopped`; a wait carries a typed `WaitCause` (`Plan::Wait::cause`) and `WaitEnd`,
+  the events that end it. Events: the inputs (consent, settings, power, install row; equal inputs are no event), a
+  device change, the machine read, a resolve's end (by generation: an old result never changes the state, and a pool
+  it made is stopped), `Ask`, the recheck, the pool's end, stop. Every event is one job of one `Ordered` owner, so
+  one resolve runs at a time and concurrent first requests share one resolve and one pool. A resolve that picks the
+  same devices keeps the pool and its engines (the power state is not the pool's key). `Search::access(…, purpose)`
+  gives a reader its own `Access` (`Use`, `Wait`, `Refused`, `Off`, `Starting`, `Stopped`) made from the snapshot at
+  its start, so two queries at the same time hold their own reasons and no shared field says why the engine is down.
+  A failed device listing is the one wait with no event that ends it: it arms one one-shot recheck (30 s, then 5 min,
+  then none), and an `Ask` after 5 s looks again (a check at ask time, not a timer). The machine is read again on a
+  device event, never once for the hub's life. The host watch (`host_watch`, Linux) is one thread on the kernel's uevent
+  netlink socket (group 1, the kernel's own messages) that waits in `poll` with a stop eventfd: a GPU driver module
+  (`nvidia`, `amdgpu`, `i915`, `xe`, `nouveau`, …) that loads or unloads, a `drm_minor` card that comes, goes or resets
+  (not a monitor's `HOTPLUG`, `CONNECTOR`, `PROPERTY` or `LEASE` change) is `Event::Devices`; a `power_supply` change is
+  `Event::Power`, which re-resolves only when the power moved. The message is only a trigger: the owner reads the
+  machine and the power again itself. macOS has no uevents; its watch (Metal's device observer, IOKit's power notice)
+  is not built yet.
 - **Limits.** `engine_limits`: CPU is `-t` and `cpu.max`, memory is `memory.max`, both through `systemd-run --user
   --scope` where the user manager runs (else the thread count alone, noted in `doctor`); VRAM is checked against the
   device's free memory and the ceiling before a start (`vram_check`) and after it (`vram_over`); the GPU busy cap rests
@@ -2088,8 +2107,10 @@ hub's clock) without one, and started again, once, when it dies inside a request
   refuses is refused before anything is listed; inside an allowed root every file is checked again. Tier 2 is a chain of
   sources per fingerprint (`search/sources.rs`, below): a server whose own address accepts no connection (the default TEI
   at 127.0.0.1:8080 when it is not running) has no fingerprint in that pass, gets no request and does not make tier 2
-  `Failed`, so tier 2 ends `Idle` once the others are done, and the server is asked again at the next change, or every 30 s (`PROBE_POLL`) while no source answers at all (an engine or a
-  model whose install has just finished is found that way). Between
+  `Failed`, so tier 2 ends `Idle` once the others are done, and the server is asked again at the next change. While no source
+  answers at all, tier 2 waits for the events that can change that (the engine owner's snapshot, an install's end,
+  `set_sources`); only a remote server has a clock, one probe backoff for each failed source (`project/probes.rs`: 30 s,
+  doubling to 10 min), because a server that starts sends no event. Between
   requests it waits while typing holds (3 s from the last `note_typing`). Its state (`Stopped`, `Idle`, `Running`,
   `Typing`, `Battery`, `Paused`, `Failed`) and the vectors written are published for `search/status`. Its embedders are
   `DocEmbedder`s (the built-in model's worker and each server that answers), each wrapped in a `DocSource`; the
@@ -2106,8 +2127,11 @@ hub's clock) without one, and started again, once, when it dies inside a request
      the next batch, and tier 2 wakes when one is due. While every source is down and none is due,
      `SourceChain::step` reads no store rows.
   A `Guarded` wrapper refuses `embed` for a source that may not be sent text, so a lookup-only source never sees one
-  whatever the chain does. `Project::set_sources(sources, engine_wait)` is tier 2's sources from then on (the
-  models' embedders, the engine, the remotes) and why the engine is not among them, written together and one
+  whatever the chain does. `Project::set_sources(sources, names_engine)` is tier 2's sources from then on (the
+  models' embedders, the engine, the remotes) and whether the `embed` chain names the engine; why the engine is not among
+  them is read from the engine owner's snapshots (`Project::set_engine_view`; a task of the project restates on each
+  one), never stored. The hub's task `search:engine-follow` gives each open project its sources again when the engine's
+  access changes kind, cause or device set (`Access::sig`), with no new open; written together and one
   transition: a change of embedders or of the engine never reopens the project (its sig is its base alone), and tier 2
   with no source waits for one. `Project::add_sources` adds sources in tests.
   **Remote sources (`search/remote.rs`, MP-18).** A `vectors` provider (another machine's `ratatoskr embed serve`,

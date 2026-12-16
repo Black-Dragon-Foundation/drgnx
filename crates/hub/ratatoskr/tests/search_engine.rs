@@ -790,6 +790,61 @@ fn the_reranking_lane_refuses_a_machine_without_a_gpu() {
     .unwrap();
 }
 
+/// B4: the real gauge. A project that is indexed beside the engine's pool, with the store's pressure as a hub has it (no
+/// test limits), reads `normal` once its first pass is done.
+#[test]
+fn a_project_beside_the_engine_pool_reads_a_normal_store_under_the_real_pressure_gauge() {
+    use ratatoskr::search::project::{Project, ProjectSpec};
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = home.path().join("src/p");
+            eitri::fs::create_dir_all_async(&root).await.unwrap();
+            let git = |args: &[&str]| {
+                let st = ratatoskr::proc::Command::new("git")
+                    .arg("-C")
+                    .arg(&root)
+                    .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                    .args(args)
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .status(b)
+                    .unwrap();
+                assert!(st.success(), "git {args:?}");
+            };
+            git(&["init", "-q", "-b", "main"]);
+            eitri::fs::write_async(root.join("small.el"), "(defun small () 1)\n")
+                .await
+                .unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", "a small file"]);
+            let p = Project::open(ProjectSpec {
+                door: norn::project::Door::in_dir(b, state.path()),
+                root: root.clone(),
+                caches: ratatoskr::search::caches::Caches::new(state.path()),
+                state: state.path().to_path_buf(),
+                home: home.path().to_path_buf(),
+                config_dir: home.path().join(".config/drgnx"),
+                parsers: ratatoskr::parse_worker::test_parsers(b),
+                config: hrafn::Config::default(),
+                embedders: Vec::new(),
+                power_root: PathBuf::from("/nonexistent"),
+                base: None,
+                test_permits: Some(std::sync::Arc::new(tokio::sync::Semaphore::new(0))),
+                test_pressure: None,
+            })
+            .await
+            .unwrap();
+            let r = p.refresh_now().await.unwrap();
+            assert_eq!(r.files_changed, 1);
+            assert_eq!(
+                p.store().pressure().pressure,
+                urdr::pressure::Pressure::Normal
+            );
+        })
+    })
+    .unwrap();
+}
+
 /// The wiring `Project::set_token_count` is given by the hub (`PoolTokens` over the engine pool): a project indexed with
 /// it fits every embedded chunk to the model's limit as the engine counts (the mock counts a token a byte, and the two
 /// the embedding request adds), asking the engine only for the chunks its bytes do not prove fit.

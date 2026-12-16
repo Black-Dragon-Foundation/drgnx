@@ -28,6 +28,18 @@ use std::time::Duration;
 pub const BUSY_PCT: f64 = 10.0;
 /// How often the engine looks again while it is held (and at most between two looks while it works).
 pub const HOLD_POLL: Duration = Duration::from_secs(5);
+/// The longest wait between two looks while it stays held.
+pub const HOLD_POLL_CAP: Duration = Duration::from_secs(30);
+
+/// How long a held engine waits before it looks again, after the LOOKS-th look in a row that found the device held (1 is
+/// the first): [`HOLD_POLL`], doubling, up to [`HOLD_POLL_CAP`]. A look that finds the device free starts the count
+/// again.
+pub fn hold_wait(looks: u32) -> Duration {
+    let doublings = looks.saturating_sub(1).min(31);
+    HOLD_POLL
+        .checked_mul(1 << doublings)
+        .map_or(HOLD_POLL_CAP, |d| d.min(HOLD_POLL_CAP))
+}
 
 /// One process's DRM client: what `fdinfo` says of one open GPU file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -410,6 +422,14 @@ fn read_clients(b: &saman::Blocking) -> Vec<Client> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_engine_looks_again_after_5_s_doubling_to_30_s() {
+        let waits: Vec<u64> = (1..=6).map(|n| hold_wait(n).as_secs()).collect();
+        assert_eq!(waits, [5, 10, 20, 30, 30, 30]);
+        assert_eq!(hold_wait(0), HOLD_POLL, "no look yet: the first wait");
+        assert_eq!(hold_wait(u32::MAX), HOLD_POLL_CAP, "no overflow");
+    }
 
     fn fdinfo(id: u64, ns: u64) -> String {
         format!(
