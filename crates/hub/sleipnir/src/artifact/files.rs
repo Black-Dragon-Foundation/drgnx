@@ -464,10 +464,10 @@ mod tests {
     }
 
     /// [D] tmpfs root (runner content store): a listed file whose sum the store holds makes no request and is a hard link of
-    /// the blob (one inode, so its bytes are on the disk once); a file the store lacks is downloaded; a blob whose bytes
+    /// the blob's copy (its own inode); a file the store lacks is downloaded; a blob whose bytes
     /// are not its name's sum is not used (the file is downloaded, the blob stays as it was).
     #[test]
-    fn a_listed_file_in_the_store_makes_no_request_and_is_one_inode() {
+    fn a_listed_file_in_the_store_makes_no_request_and_is_a_copy() {
         use std::os::unix::fs::MetadataExt;
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
@@ -512,14 +512,63 @@ mod tests {
                 eitri::fs::symlink_metadata(b, out.join("held.crate")).unwrap(),
                 eitri::fs::symlink_metadata(b, &blob).unwrap(),
             );
-            assert_eq!((a.dev(), a.ino()), (c.dev(), c.ino()), "one inode");
-            assert_eq!(c.nlink(), 2);
+            assert_ne!(
+                (a.dev(), a.ino()),
+                (c.dev(), c.ino()),
+                "a copy: a folder that a container relabels holds no inode of the store"
+            );
+            assert_eq!(c.nlink(), 1);
             let d = eitri::fs::symlink_metadata(b, out.join("damaged.crate")).unwrap();
             assert_eq!(
                 d.nlink(),
                 1,
                 "a downloaded file is not linked to the bad blob"
             );
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (the install proof ipf10: two `deps-cargo` makes at once, with crates in common, and one failed at its
+    /// first `tar`: "crates/accesskit-0.25.2.crate: Cannot open: Permission denied") A folder the job's container mounts
+    /// with a private SELinux label (`rw,Z`) is relabelled whole at the mount, and a file of it that is another inode's
+    /// name too (a hard link of the store's blob, which a second job's folder links as well) takes the label from the
+    /// last container that mounts it, so the first loses its right to read it. Two downloads at once from one store share
+    /// no inode: with each other, with the store, or with anything else.
+    #[test]
+    fn two_downloads_at_once_from_one_store_share_no_inode() {
+        use std::os::unix::fs::MetadataExt;
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("runner");
+            let blobs = root.join("blobs");
+            eitri::fs::create_dir_all(b, &blobs).unwrap();
+            let held = [b"crate one".as_slice(), b"crate two".as_slice()];
+            for body in held {
+                eitri::replace_file(b, &blobs.join(format!("{}-444", sha(body))), body).unwrap();
+            }
+            let list = format!(
+                "https://dl.example.org/one.crate {} one.crate\nhttps://dl.example.org/two.crate {} two.crate\n",
+                sha(held[0]),
+                sha(held[1])
+            );
+            let get = Fake::with("https://dl.example.org/none", b"");
+            let outs = [t.path().join("out-a"), t.path().join("out-b")];
+            for out in &outs {
+                eitri::fs::create_dir_all(b, out).unwrap();
+                fetch_with_store(b, &list, out, &hosts(), &get, Some(&root)).unwrap();
+            }
+            let mut inodes = std::collections::BTreeSet::new();
+            let mut files = 0;
+            for dir in [&outs[0], &outs[1], &blobs] {
+                for e in eitri::fs::read_dir(b, dir).unwrap() {
+                    let m = eitri::fs::symlink_metadata(b, e.unwrap().path()).unwrap();
+                    inodes.insert((m.dev(), m.ino()));
+                    files += 1;
+                }
+            }
+            assert_eq!(files, 6);
+            assert_eq!(inodes.len(), files, "a file of one folder is another folder's inode too");
+            assert_eq!(get.asked.get(), 0, "the store's files are not asked for");
         })
         .unwrap();
     }
