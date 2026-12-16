@@ -38,7 +38,7 @@ pub struct PlanRead;
 impl CoordTool for PlanRead {
     type Args = PlanReadArgs;
     const NAME: &'static str = "plan_read";
-    const DESCRIPTION: &'static str = "A plan from the graph: its tasks with status, deps, interfaces, steps and what their reports produced. Paged: `next` goes in `cursor`.";
+    const DESCRIPTION: &'static str = "A plan: its tasks with status, deps, interfaces, steps and what their reports produced. Paged: `next` goes in `cursor`.";
 
     fn run<'a>(
         &'a self,
