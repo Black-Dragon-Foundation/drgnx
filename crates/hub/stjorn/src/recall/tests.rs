@@ -192,6 +192,37 @@ fn a_tasks_dead_end_is_its_first_recall_hit() {
 }
 
 #[test]
+fn the_brief_costs_the_same_for_one_hundred_and_fifty_memories_and_points_to_recall() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        for i in 0..150 {
+            write_mem(
+                &f,
+                &format!("rule-number-{i}"),
+                &format!("Always do the thing number {i} the way the user said, and tell the user when it fails."),
+                Authority::Rule,
+            )
+            .await;
+        }
+        let text = brief(
+            &f.db,
+            &none(),
+            BriefQuery {
+                root: f.root.clone(),
+                ..BriefQuery::default()
+            },
+        )
+        .await
+        .unwrap();
+        let cap = 600 + BRIEF_RULES_BYTES + BRIEF_USER_BYTES + BRIEF_FACTS_BYTES;
+        assert!(text.len() <= cap, "{} bytes over {cap}: {text}", text.len());
+        assert!(text.contains("memory op=recall"), "{text}");
+        assert!(text.contains(" more: `memory op=recall`"), "{text}");
+        assert!(!text.contains("memory_recall"), "{text}");
+    })
+}
+
+#[test]
 fn an_episodic_hit_has_no_authority_and_is_not_in_the_brief() {
     saman::block_on_current(async move {
         let f = fixed().await;

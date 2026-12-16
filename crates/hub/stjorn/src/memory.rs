@@ -56,13 +56,7 @@ pub async fn mirror_kind(
 ) -> Result<MirrorKind, Error> {
     let path = PathBuf::from(&p.path);
     let kind = match org_root(f).await? {
-        Some(root) => {
-            if path == root.join("kb/memory/MEMORY.md") {
-                Some(memories::MEMORY_INDEX)
-            } else {
-                memories::mirror_kind_of(&root, &path)
-            }
-        }
+        Some(root) => memories::mirror_kind_of(&root, &path),
         None => None,
     };
     Ok(MirrorKind {

@@ -64,7 +64,8 @@ What each CLI gets:
   `drgnx-debug`, `drgnx-review`, `drgnx-finish` and `drgnx-remember`. Each is a folder in the open skill format
   (`SKILL.md`, and for `drgnx-build` and `drgnx-review` the briefs for the agents they dispatch). The block lists every
   skill by name and description; it never pastes a body. The session-start hook puts a short bootstrap (call
-  `work op=next`, read the skill it names) and the memory index into the agent's context.
+  `work op=next`, read the skill it names) and a short memory brief (a pointer, and a few of your rules in short form,
+under a byte budget) into the agent's context. There is no full memory index.
 - opencode and Zed both read `AGENTS.md` and `.agents/skills`, so they share one block and one set of skill files
   (`<!-- drgnx:begin agents, for opencode and Zed … -->`) with the same text from either setup. Setting up the second
   changes nothing in them, and `--remove` for one leaves them while the other is still set up.
@@ -77,8 +78,14 @@ ratatoskr setups apply drgnx-process --outside [--project DIR | --user] [--kind 
 for each, asks once, and writes the process skills, the block and the hook entries. A second run plans nothing.
 
 The session-start bootstrap (the line about `work op=next`) goes in only for an agent whose files hold drgnx's MCP
-server, in your user files or in the project's. Turning the tools back on after a pause is this command, never a copy
+server, in your user files or in the project's. Turning the tools back on after a pause is these steps, never a copy
 of a saved settings file (a saved file may lack an entry that a newer setup writes, such as the `Grep|Glob` hook):
+
+1. Move the memory files into the records, once: `ratatoskr records adopt` with the files of `kb/memory/` (the report
+   names every refused file). The records replace Claude's auto-memory (see [Memory and research](memory.md)).
+2. Turn off Claude's own auto-memory: remove the `autoMemoryDirectory` setting from your Claude settings. It is your
+   file; drgnx does not change it.
+3. Set up the agent:
 
 ```sh
 ratatoskr agents setup --kind claude --user --tier full

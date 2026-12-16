@@ -109,6 +109,45 @@ fn line_of(m: &Memory) -> String {
     format!("{} — {}", m.fields.name, m.fields.description)
 }
 
+/// What a session start may spend on the user's rules, on what is known of the user, and on the facts of the work (bytes).
+/// The records are the store: a session gets a pointer and the few memories it needs, and asks `memory op=recall` for the
+/// rest, so the start costs the same however many memories there are.
+pub const BRIEF_RULES_BYTES: usize = 1_400;
+pub const BRIEF_USER_BYTES: usize = 500;
+pub const BRIEF_FACTS_BYTES: usize = 800;
+
+/// The short form of a memory line: its name and the first part of its description.
+fn short_line(line: &str) -> String {
+    const WORDS: usize = 90;
+    if line.chars().count() <= WORDS {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(WORDS).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// LINES in short form, as many as fit BUDGET bytes (the first ones win); the last line says how many are left.
+fn within(lines: Vec<String>, budget: usize) -> Vec<String> {
+    let total = lines.len();
+    let mut used = 0;
+    let mut out = Vec::new();
+    for l in lines {
+        let l = short_line(&l);
+        if used + l.len() + 3 > budget {
+            break;
+        }
+        used += l.len() + 3;
+        out.push(l);
+    }
+    if out.len() < total {
+        out.push(format!(
+            "{} more: `memory op=recall` finds them",
+            total - out.len()
+        ));
+    }
+    out
+}
+
 /// Whether the caller's scope may read M.
 fn in_scope(m: &Memory, scope: &Option<String>) -> bool {
     match &m.fields.scope {
@@ -398,8 +437,10 @@ pub async fn brief(db: &CoordDb, search: &dyn Search, b: BriefQuery) -> villa::R
     .into_iter()
     .filter(|h| h.kind == "memory" && h.authority == Some(Authority::Fact))
     .collect();
-    let mut out =
-        String::from("Memory (recall more with memory_recall; read one with memory_read).\n");
+    let mut out = String::from(
+        "Memory is kept in the hub, not in files. Find more: `memory op=recall` (a question); read one: `memory op=read`; \
+         save one fact: `memory op=write` (it updates a memory of the same name).\n",
+    );
     let mut section = |title: &str, lines: Vec<String>| {
         if !lines.is_empty() {
             out.push_str(&format!("\n## {title}\n"));
@@ -408,11 +449,14 @@ pub async fn brief(db: &CoordDb, search: &dyn Search, b: BriefQuery) -> villa::R
             }
         }
     };
-    section("Rules", rules);
-    section("About the user", users);
+    section("Rules", within(rules, BRIEF_RULES_BYTES));
+    section("About the user", within(users, BRIEF_USER_BYTES));
     section(
         "Facts for this work",
-        facts.into_iter().map(|h| h.line).collect(),
+        within(
+            facts.into_iter().map(|h| h.line).collect(),
+            BRIEF_FACTS_BYTES,
+        ),
     );
     if let Some(task) = b.task.clone() {
         let (recap, ends) = db

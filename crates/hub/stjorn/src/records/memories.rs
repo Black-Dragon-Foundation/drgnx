@@ -12,7 +12,7 @@ use norn::write::memory::{self as mem, Authority, MemType, Memory, MemoryFields,
 use norn::write::research::{
     self as res, Evidence, FindingFields, Grade, ReadHow, Research, ResearchFields, SourceLine,
 };
-use saga::memory::{Front, IndexCap, IndexLine, Rank};
+use saga::memory::Front;
 use saga::record::ParseProblem;
 use serde_json::{Value, json};
 
@@ -24,10 +24,6 @@ use crate::coord::fail;
 pub const MEMORY: &str = "memory";
 /// The row kind of a research's mirror.
 pub const RESEARCH: &str = "research";
-/// The row kind of `MEMORY.md`, rendered from every active memory.
-pub const MEMORY_INDEX: &str = "memory-index";
-/// The head of the index mirror (there is no record behind it, only the memories).
-const INDEX_HEAD: &str = "memory-index";
 
 fn co(r: Refused) -> CoordError {
     CoordError::from(urdr::graph::WriteError::from(r))
@@ -126,6 +122,27 @@ fn modified_in(front: &[Front]) -> Option<f64> {
     })
 }
 
+/// The time of the memory in the file at PATH: its own `modified:` line, else the time of the file's last git commit,
+/// else the file's own time on disk. Never the time of the import.
+pub(crate) async fn file_time(path: &Path, front: &[Front]) -> f64 {
+    if let Some(t) = modified_in(front) {
+        return t;
+    }
+    let p = path.to_path_buf();
+    crate::clock::blocking(move |b| {
+        if let Ok(Some(t)) = norn::project::commit_time(b, &p) {
+            return t;
+        }
+        eitri::fs::metadata(b, &p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0.0, |d| d.as_secs_f64())
+    })
+    .await
+    .unwrap_or(0.0)
+}
+
 /// A parsed memory file as the writer's fields: a feedback memory is a rule (the file's description is the words that
 /// make it one), any other a fact.
 pub(crate) fn memory_fields(f: &saga::memory::MemoryFields) -> Result<MemoryFields, String> {
@@ -197,43 +214,6 @@ pub(super) fn research_text(r: &Research) -> String {
     })
 }
 
-/// `MEMORY.md`: every active memory that may be recalled, rules first.
-pub(super) fn index_text(conn: &urdr::Connection) -> Result<String, CoordError> {
-    let mut lines = Vec::new();
-    for m in mem::list(conn, None, Some("active")).map_err(co)? {
-        if m.fields.do_not_recall {
-            continue;
-        }
-        let at = m
-            .fields
-            .mirror
-            .as_ref()
-            .and_then(|v| modified_in(&front_of(v)))
-            .unwrap_or(m.modified);
-        let section = match m.fields.mem_type {
-            MemType::User => "User",
-            MemType::Feedback => "Feedback",
-            MemType::Project => "Project",
-            MemType::Reference => "Reference",
-        };
-        lines.push(IndexLine {
-            name: m.fields.name.clone(),
-            description: m.fields.description.clone(),
-            rank: if m.fields.authority == Authority::Rule {
-                Rank::Rule
-            } else {
-                Rank::Fact
-            },
-            section: section.to_owned(),
-            at,
-        });
-    }
-    Ok(saga::memory::render_memory_index(
-        &lines,
-        IndexCap::default(),
-    ))
-}
-
 /// The text of the mirror of row kind KIND whose head is HEAD, read from the records.
 pub(super) fn text_of(
     conn: &urdr::Connection,
@@ -249,7 +229,9 @@ pub(super) fn text_of(
             .map_err(co)?
             .map(|r| research_text(&r))
             .ok_or_else(|| CoordError::Refused(format!("no research {head}"))),
-        _ => index_text(conn),
+        other => Err(CoordError::Refused(format!(
+            "no file of the kind {other:?} is rendered from the records"
+        ))),
     }
 }
 
@@ -280,14 +262,18 @@ pub(super) async fn adopt_file(
         let parsed = saga::memory::parse_memory(text, &shown).map_err(|p| {
             villa::Error::invalid(p.first().map(ToString::to_string).unwrap_or_default())
         })?;
-        let fields = memory_fields(&parsed).map_err(villa::Error::invalid)?;
-        let confirmed = modified_in(&parsed.front);
-        let (_, id) = super::mirror::create(lane, db, path, kind, Some(root), meta, move |tx| {
-            let caller = norn::lifecycle::caller_of(tx);
-            let w = mem::adopt(tx, fields, &caller, confirmed).map_err(co)?;
-            Ok((w.id.clone(), w.id))
-        })
-        .await?;
+        let mut fields = memory_fields(&parsed).map_err(villa::Error::invalid)?;
+        // the record is the memory: no file mirror (the records are the one store; a file is only an export)
+        fields.mirror = None;
+        let confirmed = file_time(path, &parsed.front).await;
+        let id = db
+            .write(meta, move |tx| {
+                let caller = norn::lifecycle::caller_of(tx);
+                let w = mem::adopt(tx, fields, &caller, Some(confirmed)).map_err(co)?;
+                Ok(w.id)
+            })
+            .await
+            .map_err(|e| villa_of(fail(e)))?;
         return Ok(Made {
             entity: id,
             pieces: 1,
@@ -411,37 +397,27 @@ fn research_path(root: &Path, r: &Research) -> PathBuf {
     }
 }
 
-/// The follower's pass for memories and research: every active memory and every research a mirror at its file (made
-/// when it is new, rendered again when its record changed), and `MEMORY.md` as the index. With no adopted mirror there
-/// is no org folder, and nothing is rendered. How many mirrors were attached.
+/// The follower's pass for research: every research a mirror at its file (made when it is new, rendered again when its
+/// record changed). A memory is a record only: it has no file mirror and there is no `MEMORY.md` render (the user,
+/// 2026-12-16: the records replace Claude's auto-memory). A mirror an older hub made of a memory file or of `MEMORY.md`
+/// is ended here (`detached`, `forgot`); its file stays as it is, and the hub never deletes it. With no adopted mirror
+/// there is no org folder, and nothing is rendered. How many mirrors were attached.
 pub async fn render_all(lane: &MirrorLane, db: &CoordDb) -> villa::Result<usize> {
     let live = super::mirror::live(db).await?;
     let Some(root) = root_of_mirrors(&live) else {
         return Ok(0);
     };
-    let (memories, researches) = db
-        .read(|c| {
-            let m = mem::list(c, None, None).map_err(co)?;
-            let r = res::research_list(c).map_err(co)?;
-            Ok((m, r))
-        })
+    for path in &live {
+        if mirror_kind_of(&root, path) == Some(MEMORY) || *path == root.join("kb/memory/MEMORY.md")
+        {
+            super::mirror::forget(lane, db, path, super::mirror::DetachWhy::Forgot).await?;
+        }
+    }
+    let researches = db
+        .read(|c| res::research_list(c).map_err(co))
         .await
         .map_err(|e| villa_of(fail(e)))?;
     let mut attached = 0;
-    for m in &memories {
-        let path = root.join("kb/memory").join(format!("{}.md", m.fields.name));
-        // a memory not yet confirmed (a candidate) is never a file: Hrafn would index it
-        if live.contains(&path) || m.state.is_active() {
-            let one = mirror_one(lane, db, &live, &root, path, &m.id, MEMORY).await?;
-            attached += usize::from(one);
-        }
-    }
-    let index = root.join("kb/memory/MEMORY.md");
-    // with no active memory there is nothing to index: no file is made (one already made stays rendered)
-    if live.contains(&index) || memories.iter().any(|m| m.state.is_active()) {
-        let one = mirror_one(lane, db, &live, &root, index, INDEX_HEAD, MEMORY_INDEX).await?;
-        attached += usize::from(one);
-    }
     for r in &researches {
         let path = research_path(&root, r);
         let one = mirror_one(lane, db, &live, &root, path, &r.id, RESEARCH).await?;

@@ -49,6 +49,8 @@ pub struct MemoryWriteArgs {
     candidate: Option<bool>,
     /// Keep it out of recall
     do_not_recall: Option<bool>,
+    /// Another fact, not an update: keep it though a memory like it exists
+    new: Option<bool>,
 }
 
 pub struct MemoryWrite;
@@ -73,6 +75,7 @@ impl CoordTool for MemoryWrite {
                 })?,
             };
             let candidate = a.candidate.unwrap_or(false);
+            let another = a.new.unwrap_or(false);
             let has_words = a.words.as_deref().is_some_and(|w| !w.trim().is_empty());
             let authority = if candidate {
                 Authority::Observation
@@ -110,6 +113,17 @@ impl CoordTool for MemoryWrite {
                         derived_from: Vec::new(),
                         mirror: None,
                     };
+                    // one fact, one record: a write under a new name that says what an active memory says is refused
+                    // with that memory's name (write that name to update it, or `new` to keep both)
+                    if !another
+                        && mem::find(tx.sql(), &f.scope, &f.name)?.is_none()
+                        && let Some(like) = mem::near(tx.sql(), &f)?
+                    {
+                        return Err(crate::store::CoordError::Refused(format!(
+                            "a memory like this one exists: {} ({}). Write under that name to update it, or set new=true to keep both",
+                            like.fields.name, like.fields.description
+                        )));
+                    }
                     Ok(mem::write(
                         tx,
                         f,

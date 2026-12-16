@@ -520,9 +520,12 @@ imports a decision's mirror.
 
 ## Memories and research
 
-A memory (`kb/memory/<name>.md`) and a research (`docs/research/<repo>/<file>.md`) are records
-(`norn::write::memory`, `norn::write::research`) whose files are mirrors (`stjorn::records::memories`, rendered through
-`saga::memory` and `saga::research`, so a render of an unchanged record is byte-equal to its file).
+A memory and a research (`docs/research/<repo>/<file>.md`) are records (`norn::write::memory`,
+`norn::write::research`). A research file is a mirror (`stjorn::records::memories`, rendered through `saga::research`,
+so a render of an unchanged record is byte-equal to its file). **A memory has no file** (the user, 2026-12-16: the
+records replace Claude's auto-memory; they are the one store, and a file in context costs tokens): no mirror, no
+`MEMORY.md`, no hub write into `kb/memory/`. A mirror an older hub made of a memory file ends at the next pass
+(`detached`, `forgot`); the file stays as it is, and the hub deletes none.
 
 - **Kinds.** Entities `memory`, `recap`, `dead_end`, `entity`, `source`, `research`, `finding`; links `anchors`,
   `rests_on`, `cites`, `supports`, `contradicts`, `derived_from`, `mentions`, `found_in`, `recap_of`, `dead_end_of`.
@@ -533,19 +536,29 @@ A memory (`kb/memory/<name>.md`) and a research (`docs/research/<repo>/<file>.md
   observations, as candidates. A rule is rewritten, forgotten or replaced by the user or the hub only.
 - **Writes.** `write::memory::write` checks the name, the secrets (`runstav::secrets::looks_like_secret`) and the
   self-contained rule (`write::selfcontained`: no outside-context phrase, no bare pronoun first, 4 words at least).
-  Adoption (`adopt`) skips the last: a file written before the rule stays as it was.
-- **The index.** `kb/memory/MEMORY.md` is rendered from the active memories, rules first, then facts by section and
-  recency, at most 200 lines and 25,600 bytes; the oldest facts are cut first, never a rule, with a footer line.
-  A memory that is forgotten or replaced (`invalid`, `superseded`) ends its mirror (`detached`, `forgot`) at the next
-  pass: its file stays as it is (the hub deletes no file), it is no longer rendered, and the index no longer lists it.
+  Adoption (`adopt`) skips the last: a file written before the rule stays as it was. One fact is one record: a write
+  under the same name updates it; a write under a new name that is at least 60 % the same words (name and description)
+  as an active memory is refused with that memory's name, unless the writer sets `new=true`
+  (`write::memory::near`).
+- **The import.** `ratatoskr records adopt FILE…` (the memory files under `kb/memory/`) makes one record for each file
+  (name, type, description, body, `[[links]]`) with no mirror. The record's time is the file's own `modified:` line,
+  else the time of the file's last git commit, else the file's time on disk: never the time of the import. A file that
+  does not parse is refused by name with its reason. A second run changes nothing (same text, no new row). The report
+  lists the adopted files and the refused ones, so files in equal records out plus refusals.
+- **The brief.** A session starts with a pointer (`memory op=recall`, `read`, `write`) and a few memories in short form
+  (one line each): the user's rules, what is known of the user, and the facts for the work, under a byte budget
+  (`stjorn::recall::BRIEF_*_BYTES`; the rest says how many more there are). Everything else is `memory op=recall`.
+- **The export.** `ratatoskr memory export` prints every active memory as the text of a file; the user redirects it. The
+  hub writes no file of its own.
 - **Research.** `head`, numbered sources (`- S<n> …`), `tail`. A source is a record keyed by its locator, so two
   researches share one. A claim is a numbered item with an `[S1]` citation; adoption makes each cited claim a finding
   (`first-hand`, or `secondhand` when its source was read by snippets).
 - **Hook.** `agents hook pre-edit` asks `records/mirror-kind` and sends a write of a memory or research file to
   `memory/write hook-write`. The hub parses the text the write would have made and writes the record as the agent
   (`stjorn::memory`); an agent's file write is never a rule.
-- **Recall** (`stjorn::recall`): Hrafn finds files under the memory and research folders, the mirror rows map them back
-  to records, and keywords and the entities' aliases add two routes; the three are fused by rank. Only `active`,
+- **Recall** (`stjorn::recall`): keywords over the records and the entities' aliases are two routes, and Hrafn's
+  answer over the research files (a mirror row maps a file back to its record) is a third; the routes are fused by
+  rank. A memory has no file, so the meaning route (vectors) covers research only until the records are indexed. Only `active`,
   in scope, not `do_not_recall`. A hit pulls in the memories that share an entity or an anchor file. A task's dead ends
   come first. The episodic tier (old sessions) answers only when no record does and carries no authority. Nothing is
   cached.

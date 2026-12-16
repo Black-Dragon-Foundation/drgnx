@@ -102,6 +102,58 @@ fn an_agents_memory_is_a_fact_and_a_rule_needs_words() {
 }
 
 #[test]
+fn a_second_copy_under_a_new_name_is_refused_and_a_write_of_the_same_name_updates() {
+    saman::block_on_current(async {
+        let (_d, ctx) = world().await;
+        let first = json!({"description": "the desktop builds and tests"});
+        let made = call(
+            &ctx,
+            "memory_write",
+            memory("desktop-builder", first.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(made["created"], true);
+        // the same name is the same fact: an update, not a second record
+        let again = call(
+            &ctx,
+            "memory_write",
+            memory("desktop-builder", first.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (again["id"].clone(), again["created"].clone()),
+            (made["id"].clone(), json!(false))
+        );
+        // another name for the same fact is refused, naming the memory to update
+        let refused = call(
+            &ctx,
+            "memory_write",
+            memory("desktop-builds", first.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            refused.contains("desktop-builder") && refused.contains("new=true"),
+            "{refused}"
+        );
+        // a different fact is no copy
+        call(
+            &ctx,
+            "memory_write",
+            memory("never-force", json!({"description": "never force push"})),
+        )
+        .await
+        .unwrap();
+        // the writer says it is another fact
+        let mut other = memory("desktop-builds", first);
+        other["new"] = json!(true);
+        call(&ctx, "memory_write", other).await.unwrap();
+    })
+}
+
+#[test]
 fn a_lean_body_and_an_identity_argument_are_refused() {
     saman::block_on_current(async {
         let (_d, ctx) = world().await;

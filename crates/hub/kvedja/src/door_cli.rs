@@ -78,6 +78,7 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr memory show ID [--json]\n\
     \x20      ratatoskr memory forget ID REASON [--json]\n\
     \x20      ratatoskr memory confirm ID [--json]\n\
+    \x20      ratatoskr memory export > FILE\n\
     \x20      ratatoskr memory check [--recall FILE] [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -240,6 +241,9 @@ pub enum Sub {
     MemoryConfirm {
         id: String,
     },
+    /// Every active memory as text for a person to read (`memory/read list` and `show`): written to the output only; the
+    /// hub writes no file.
+    MemoryExport,
     /// The weekly check now, with the recall set at FILE when given (`memory/read check`).
     MemoryCheck {
         recall: Option<String>,
@@ -486,6 +490,7 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             reason: (*reason).into(),
         },
         ("memory", ["confirm", id]) => Sub::MemoryConfirm { id: (*id).into() },
+        ("memory", ["export"]) => Sub::MemoryExport,
         ("memory", ["check"]) => Sub::MemoryCheck {
             recall: take_opt(&mut opts, "recall")
                 .map(|f| absolute(&f))
@@ -1130,6 +1135,27 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
                 true,
             ))
         }
+        Sub::MemoryExport => {
+            let a = all_pages(
+                hub,
+                "memory/read",
+                json!({"op": "list", "candidates": false}),
+                &["rows"],
+            )?;
+            let mut out = String::new();
+            for m in a["rows"].as_array().into_iter().flatten() {
+                if m["state"].as_str() != Some("active") {
+                    continue;
+                }
+                let id = m["id"].as_str().unwrap_or_default();
+                let shown = hub("memory/read", json!({"op": "show", "id": id}))?;
+                out.push_str(&export_text(&shown["rows"][0]));
+            }
+            if out.is_empty() {
+                out.push_str("no memories\n");
+            }
+            Ok((out, a, true))
+        }
         Sub::MemoryCheck { recall } => {
             let mut p = json!({"op": "check"});
             if let Some(f) = recall {
@@ -1153,6 +1179,18 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             Ok((out, a, true))
         }
     }
+}
+
+/// One memory as the text of a file (front matter, then the body), for `memory export`.
+fn export_text(row: &Value) -> String {
+    let word = |k: &str| row[k].as_str().unwrap_or("");
+    format!(
+        "<!-- file: {name}.md -->\n---\nname: {name}\ndescription: {desc}\nmetadata:\n  type: {kind}\n---\n{body}\n\n",
+        name = word("name"),
+        desc = json!(word("description")),
+        kind = word("type"),
+        body = word("body").trim_end(),
+    )
 }
 
 fn sent(a: &Value) -> (String, Value, bool) {
@@ -1294,6 +1332,35 @@ mod tests {
             execute(sub, &mut hub)
         };
         (r, seen)
+    }
+
+    #[test]
+    fn memory_export_prints_every_active_memory_and_writes_nothing() {
+        let c = p("memory", &["export"]);
+        assert_eq!(c.sub, Sub::MemoryExport);
+        let (r, seen) = run_fake(
+            &c.sub,
+            vec![
+                Ok(json!({"rows": [
+                    {"id": "memory:a", "state": "active", "name": "a"},
+                    {"id": "memory:b", "state": "invalid", "name": "b"},
+                ]})),
+                Ok(
+                    json!({"rows": [{"name": "a", "type": "feedback", "description": "say \"hi\"", "body": "Body.\n"}]}),
+                ),
+            ],
+        );
+        let (text, _, ok) = r.unwrap();
+        assert!(ok);
+        assert!(
+            text.contains(
+                "name: a\ndescription: \"say \\\"hi\\\"\"\nmetadata:\n  type: feedback\n---\nBody."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("name: b"), "{text}");
+        let methods: Vec<&str> = seen.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(methods, ["memory/read", "memory/read"], "reads only");
     }
 
     #[test]

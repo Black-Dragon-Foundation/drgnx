@@ -38,7 +38,7 @@ async fn count(f: &Fix, kind: &str) -> String {
 }
 
 #[test]
-fn adopting_the_memory_fixture_gives_one_record_per_file_and_rerenders_each() {
+fn adopting_the_memory_fixture_gives_one_record_per_file_and_no_mirror() {
     saman::block_on_current(async move {
         let f = fixed().await;
         for (rel, text) in [
@@ -48,10 +48,18 @@ fn adopting_the_memory_fixture_gives_one_record_per_file_and_rerenders_each() {
             let (p, r) = adopt_one(&f, rel, text).await;
             assert!(r.problems.is_empty(), "{:?}", r.problems);
             assert_eq!(r.adopted.len(), 1);
+            // the file is left as it is, and it is no mirror of its record: the records are the one store
             assert_eq!(
                 eitri::fs::read_to_string_async(&p).await.unwrap(),
                 text,
                 "{rel}"
+            );
+            assert!(
+                !super::super::mirror::live(&f.db)
+                    .await
+                    .unwrap()
+                    .contains(&p),
+                "{rel} is a mirror"
             );
         }
         assert_eq!(count(&f, "memory").await, "2");
@@ -174,81 +182,104 @@ fn an_adopted_memory_file_is_not_imported_again_by_the_walker() {
 }
 
 #[test]
-fn an_adopted_memory_renders_the_index_with_rules_first() {
+fn no_pass_makes_a_memory_mirror_or_a_memory_index_file() {
     saman::block_on_current(async move {
         let f = fixed().await;
         adopt_one(&f, "kb/memory/desktop-builder.md", FACT).await;
         adopt_one(&f, "kb/memory/merge-after-green.md", RULE).await;
-        let n = render_all(f.mirrors.lane(), &f.db).await.unwrap();
-        assert_eq!(n, 1, "the index is the one new mirror");
-        let text = eitri::fs::read_to_string_async(f.root.join("kb/memory/MEMORY.md"))
+        // a research mirror gives the pass an org folder to work in
+        adopt_one(&f, "docs/research/drgnx/2026-11-28-a.md", RESEARCH_A).await;
+        render_all(f.mirrors.lane(), &f.db).await.unwrap();
+        assert!(
+            eitri::fs::read_to_string_async(f.root.join("kb/memory/MEMORY.md"))
+                .await
+                .is_err(),
+            "a MEMORY.md was written"
+        );
+        let live = super::super::mirror::live(&f.db).await.unwrap();
+        assert!(
+            live.iter()
+                .all(|p| !p.starts_with(f.root.join("kb/memory"))),
+            "{live:?}"
+        );
+        let (_, r) = adopt_one(&f, "kb/memory/desktop-builder.md", FACT).await;
+        assert!(r.problems.is_empty());
+        assert!(
+            mirror_refusal(&f.db, &f.root.join("kb/memory/desktop-builder.md"))
+                .await
+                .unwrap()
+                .is_none(),
+            "a memory file is no mirror"
+        );
+    })
+}
+
+#[test]
+fn a_second_adoption_of_the_same_files_changes_nothing() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let read = |f: &Fix| {
+            let id = norn::write::memory::memory_id(&Scope::Org, "merge-after-green");
+            let db = f.db.clone();
+            async move {
+                db.read(move |c| Ok(mem::read(c, &id).unwrap().unwrap()))
+                    .await
+                    .unwrap()
+            }
+        };
+        adopt_one(&f, "kb/memory/merge-after-green.md", RULE).await;
+        let before = read(&f).await;
+        let tx_before = one(&f, "select cast(max(tx_from) as text) from entity", vec![]).await;
+        adopt_one(&f, "kb/memory/merge-after-green.md", RULE).await;
+        let after = read(&f).await;
+        assert_eq!(before.modified, after.modified);
+        assert_eq!(before.state, after.state);
+        assert_eq!(
+            tx_before,
+            one(&f, "select cast(max(tx_from) as text) from entity", vec![]).await,
+            "the second run wrote a row"
+        );
+        assert_eq!(count(&f, "memory").await, "1");
+    })
+}
+
+#[test]
+fn an_adopted_memory_has_the_time_of_its_file_never_the_time_of_the_import() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        adopt_one(&f, "kb/memory/merge-after-green.md", RULE).await;
+        let id = norn::write::memory::memory_id(&Scope::Org, "merge-after-green");
+        let m =
+            f.db.read(move |c| Ok(mem::read(c, &id).unwrap().unwrap()))
+                .await
+                .unwrap();
+        assert_eq!(Some(m.modified), parse_iso("2026-11-23T14:02:48.826Z"));
+    })
+}
+
+#[test]
+fn a_memory_mirror_an_older_hub_made_is_ended_and_its_file_kept() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let (p, _) = adopt_one(&f, "kb/memory/desktop-builder.md", FACT).await;
+        // the row an older hub left for the memory's file
+        let id = norn::write::memory::memory_id(&Scope::Org, "desktop-builder");
+        super::super::mirror::attach(f.mirrors.lane(), &f.db, &p, &id, MEMORY, Some(&f.root))
             .await
             .unwrap();
-        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} in {text}"));
-        assert!(
-            at("[merge-after-green]") < at("[desktop-builder]"),
-            "{text}"
-        );
-        assert!(text.contains("## Rules"), "{text}");
-        assert_eq!(
-            render_all(f.mirrors.lane(), &f.db).await.unwrap(),
-            0,
-            "unchanged"
-        );
-    })
-}
-
-#[test]
-fn adopting_a_memory_makes_its_file_read_only_for_an_agent_and_names_the_tool() {
-    saman::block_on_current(async move {
-        let f = fixed().await;
-        let (p, _) = adopt_one(&f, "kb/memory/desktop-builder.md", FACT).await;
-        let why = mirror_refusal(&f.db, &p).await.unwrap().expect("a mirror");
-        assert!(why.contains("memory_write"), "{why}");
-    })
-}
-
-#[test]
-fn a_forgotten_memory_loses_its_mirror_and_the_next_pass_does_not_bring_it_back() {
-    saman::block_on_current(async move {
-        let f = fixed().await;
-        let (p, _) = adopt_one(&f, "kb/memory/desktop-builder.md", FACT).await;
-        render_all(f.mirrors.lane(), &f.db).await.unwrap();
         assert!(
             super::super::mirror::live(&f.db)
                 .await
                 .unwrap()
                 .contains(&p)
         );
-        let id = norn::write::memory::memory_id(&Scope::Org, "desktop-builder");
-        f.db.write(
-            urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "memory/write"),
-            move |tx| {
-                let caller = norn::lifecycle::caller_of(tx);
-                mem::forget(tx, &id, "it is wrong", &caller).map_err(co)?;
-                Ok(())
-            },
-        )
-        .await
-        .unwrap();
         render_all(f.mirrors.lane(), &f.db).await.unwrap();
         let live = super::super::mirror::live(&f.db).await.unwrap();
+        assert!(!live.contains(&p), "{live:?}");
         assert!(
-            !live.contains(&p),
-            "a forgotten memory keeps its mirror: {live:?}"
+            eitri::fs::read_to_string_async(&p).await.is_ok(),
+            "the file stays"
         );
-        // the index no longer lists it, and a second pass attaches nothing
-        let index = eitri::fs::read_to_string_async(f.root.join("kb/memory/MEMORY.md"))
-            .await
-            .unwrap();
-        assert!(!index.contains("desktop-builder"), "{index}");
-        assert!(
-            !super::super::mirror::live(&f.db)
-                .await
-                .unwrap()
-                .contains(&p)
-        );
-        assert_eq!(render_all(f.mirrors.lane(), &f.db).await.unwrap(), 0);
     })
 }
 

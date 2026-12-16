@@ -882,13 +882,7 @@ fn render_in(
         return Ok((super::render::decision_text(&e, &title), BTreeMap::new()));
     }
     // a memory, a research and `MEMORY.md` are rendered from their records (`super::memories`), read-only like a decision
-    if [
-        super::memories::MEMORY,
-        super::memories::RESEARCH,
-        super::memories::MEMORY_INDEX,
-    ]
-    .contains(&row.kind.as_str())
-    {
+    if [super::memories::MEMORY, super::memories::RESEARCH].contains(&row.kind.as_str()) {
         let text = super::memories::text_of(tx.sql(), &row.kind, &row.head)?;
         return Ok((text, BTreeMap::new()));
     }
