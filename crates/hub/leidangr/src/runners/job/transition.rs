@@ -580,6 +580,8 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         // `jobs pause` / `jobs resume` (one writer): a queued job is held until it is resumed; a running attempt here is
         // frozen at once, one on a runner is asked to freeze and becomes `Frozen` with the runner's `froze` fact
         (Phase::Held(Held::Paused { .. }) | Phase::Frozen { .. }, Event::Paused { .. }) => same(),
+        // a runner that starts again tells its frozen attempts again: a job already frozen stays so
+        (Phase::Frozen { .. }, Event::Froze { .. }) => same(),
         (Phase::Ready { .. }, Event::Paused { by }) => Ok((
             Phase::Held(Held::Paused {
                 by: by.clone(),

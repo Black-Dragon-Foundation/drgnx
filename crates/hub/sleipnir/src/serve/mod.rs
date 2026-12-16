@@ -582,6 +582,8 @@ pub struct Serve<W: Write + 'static> {
     /// The ones of `paused` frozen for other programs' load: only the hub's `thaw` lets such a job go (the job store is the
     /// one writer of that state), never the calm ticks below.
     load_frozen: Vec<String>,
+    /// The attempts found frozen by the user at a hello, to be told to the hub again: its job store keeps them `frozen`.
+    refrozen: Vec<(JobRef, String)>,
     /// The calm ticks counted toward the next resume.
     resume: forseti::Resume,
     /// The hub's head reserved here (its last `head` frame), which a grow leaves its room.
@@ -784,6 +786,7 @@ impl<W: Write + 'static> Serve<W> {
             offers_wait: std::collections::VecDeque::new(),
             paused: Vec::new(),
             load_frozen: Vec::new(),
+            refrozen: Vec::new(),
             resume: forseti::Resume::default(),
             head: None,
             weights: BTreeMap::new(),
@@ -860,7 +863,7 @@ impl<W: Write + 'static> Serve<W> {
     /// Its last start too: the gap between starts holds across `serve` processes.
     fn load_running(&mut self, b: &saman::Blocking) {
         let found = self.ctx().ours(b, &self.held());
-        self.take_running(found);
+        self.take_running(b, found);
     }
 
     /// The reservation files of other schedulers' view ([`crate::linux::reserve`]) are a projection of the attempts' records:
@@ -881,7 +884,7 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// [`Serve::load_running`] of FOUND, this hub's attempts in the folder as a scan found them.
-    fn take_running(&mut self, found: Vec<attempts::Found>) {
+    fn take_running(&mut self, b: &saman::Blocking, found: Vec<attempts::Found>) {
         for f in found {
             if f.meta.started() > self.last_start.at {
                 self.last_start = forseti::LastStart {
@@ -896,6 +899,19 @@ impl<W: Write + 'static> Serve<W> {
             if f.state == AttemptState::Running || owes_commit {
                 let key = (f.meta.r.job.clone(), f.meta.r.attempt);
                 // a hold stands across this restart with its deadline: it is in the record the scan settled
+                // an attempt the user's `jobs pause` froze is frozen still: only the hub's `thaw` lets it go, and the hub is told
+                // again after this hello ([`Serve::helloed`])
+                let by = f.state == AttemptState::Running
+                    && eitri::fs::present(b, f.dir.join(jobexec::FROZEN_BY_USER));
+                let by = by
+                    .then(|| eitri::fs::read_to_string(b, f.dir.join(jobexec::FROZEN_BY_USER)).ok())
+                    .flatten();
+                if let Some(by) = by {
+                    let id = f.meta.r.job.clone();
+                    self.paused.push(id.clone());
+                    self.load_frozen.push(id);
+                    self.refrozen.push((f.meta.r.clone(), by));
+                }
                 self.live.entry(key).or_insert(Live::new(f.dir, f.meta));
             }
         }
@@ -1164,7 +1180,7 @@ impl<W: Write + 'static> Serve<W> {
             .filter(|f| !f.settled_with_hub())
             .map(attempts::Found::info)
             .collect();
-        self.take_running(h.found);
+        self.take_running(b, h.found);
         let ok = Frame::HelloOk {
             version: PROTO_VERSION,
             bundle: self.bundle.clone(),
@@ -1180,6 +1196,27 @@ impl<W: Write + 'static> Serve<W> {
         }
         if self.inventory() == Next::Stop {
             return Next::Stop;
+        }
+        for (r, by) in std::mem::take(&mut self.refrozen) {
+            let box_left_s = self.live.get(&(r.job.clone(), r.attempt)).map_or(1, |l| {
+                l.meta
+                    .spec
+                    .timeout_s
+                    .saturating_sub(now_s().saturating_sub(l.meta.started().unwrap_or_else(now_s)))
+                    .max(1)
+            });
+            let told = Frame::Froze {
+                r,
+                available_mib: 0,
+                floor_mib: 0,
+                ours_mib: 0,
+                others_mib: 0,
+                box_left_s,
+                by: Some(by),
+            };
+            if self.send(&told) == Next::Stop {
+                return Next::Stop;
+            }
         }
         // the pool its running jobs hold tokens of is this `serve`'s again
         if self.pool_adopt() == Next::Stop {
@@ -1434,9 +1471,11 @@ impl<W: Write + 'static> Serve<W> {
     /// later end of its time box is a `timeout` again.
     fn unfreeze_mark(&self, b: &saman::Blocking, id: &str) {
         if let Some(l) = self.live.values().find(|l| l.meta.r.job == id) {
-            let mark = l.dir.join(jobexec::FROZEN_FOR_LOAD);
-            if eitri::fs::present(b, &mark) {
-                note("frozen mark", eitri::fs::remove_file(b, &mark));
+            for name in [jobexec::FROZEN_FOR_LOAD, jobexec::FROZEN_BY_USER] {
+                let mark = l.dir.join(name);
+                if eitri::fs::present(b, &mark) {
+                    note("frozen mark", eitri::fs::remove_file(b, &mark));
+                }
             }
         }
     }
@@ -1488,6 +1527,7 @@ impl<W: Write + 'static> Serve<W> {
                 .saturating_sub(now_s().saturating_sub(l.meta.started().unwrap_or_else(now_s)))
                 .max(1),
         );
+        let by_mark = by.clone();
         self.paused.push(id.to_string());
         if load.is_some() || by.is_some() {
             self.load_frozen.push(id.to_string());
@@ -1499,6 +1539,9 @@ impl<W: Write + 'static> Serve<W> {
             None,
             move |b| {
                 note("paused mark", jobexec::disturbed(b, &dir, "paused"));
+                if let Some(by) = &by_mark {
+                    note("frozen by the user", jobexec::frozen_by_user(b, &dir, by));
+                }
                 platform.pause(b, &job)
             },
             move |s, _b, done| {
