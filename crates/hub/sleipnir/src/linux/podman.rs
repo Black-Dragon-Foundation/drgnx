@@ -1207,7 +1207,7 @@ pub fn pull_argv(reference: &str) -> Result<Vec<OsString>, Refusal> {
         .collect())
 }
 
-/// Runs `podman ARGS` with exactly ENV; kills it and says so when it outlives LIMIT.
+/// Runs `podman ARGS` with exactly ENV; kills it and says so when it makes no progress for LIMIT.
 pub fn run_limited(
     b: &saman::Blocking,
     podman: &Path,
@@ -1224,10 +1224,11 @@ pub fn run_limited(
         pass_fds: vec![],
         new_session: false,
     };
-    match draugr::run(b, spec, limit) {
+    // LIMIT is how long podman may make no progress (no CPU, no bytes read or written), not how long it may take
+    match draugr::run::run_supervised(b, spec, limit) {
         Ok(o) => Ok(o),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(villa::Error::timeout(format!(
-            "podman {} took longer than {}s; the job is refused",
+            "podman {} made no progress for {}s; the job is refused",
             args.first().copied().unwrap_or(""),
             limit.as_secs()
         ))
@@ -1305,6 +1306,7 @@ pub fn check_limits(
 mod tests {
     use super::*;
 
+    mod run_limit;
     mod store_mounts;
 
     const REF: &str = "registry.example/tools@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";

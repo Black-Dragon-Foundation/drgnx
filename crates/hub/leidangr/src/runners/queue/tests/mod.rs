@@ -13,6 +13,7 @@ mod frozen_move;
 mod head_room;
 mod health_relink;
 mod health_unknown;
+mod infra_requeue;
 mod job_controls;
 mod jobs_end;
 mod jobs_off;

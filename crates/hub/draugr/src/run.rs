@@ -33,6 +33,60 @@ pub fn run(b: &saman::Blocking, spec: Spec, deadline: Duration) -> io::Result<Ou
     run_with_input(b, spec, Vec::new(), deadline)
 }
 
+/// [`run`] with a bound that only catches a hang: WINDOW is how long the child's process group may make no progress (no
+/// CPU time and no bytes read or written, [`crate::progress::group_work`]). A window that ends with the group having
+/// worked is not an end: the one deadline is armed again for another window, so a slow child that works is never
+/// killed, however long it takes (the caller's own time box is the absolute bound). A window with no work kills the
+/// group: [`io::ErrorKind::TimedOut`]. Where progress cannot be read the first window's end kills, as [`run`] does.
+pub fn run_supervised(b: &saman::Blocking, spec: Spec, window: Duration) -> io::Result<Output> {
+    saman::apart(b, "draugr-run", run_supervised_async(spec, window)).map_err(io::Error::other)?
+}
+
+async fn run_supervised_async(spec: Spec, window: Duration) -> io::Result<Output> {
+    let mut child = spawn(spec).await?;
+    let pgid = child.id();
+    let mut stdout = child.take_stdout();
+    let mut read = Box::pin(async {
+        let mut bytes = Vec::new();
+        if let Some(out) = stdout.as_mut() {
+            out.read_to_end(&mut bytes).await?;
+        }
+        Ok::<_, io::Error>(bytes)
+    });
+    let mut seen = saman::block_in_place(|b| crate::progress::group_work(b, pgid));
+    let bytes = loop {
+        match stund::within(window, &mut read).await {
+            Ok(done) => break done,
+            Err(over) => {
+                // timer: a hung process gives no event, so this one deadline is a look at its group's work, armed again
+                // while the group works (never a repeating tick)
+                let now = saman::block_in_place(|b| crate::progress::group_work(b, pgid));
+                if now.is_some() && now != seen {
+                    seen = now;
+                    continue;
+                }
+                child.wait_deadline(Duration::ZERO).await?;
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "the child made no progress for {} s: {over}",
+                        window.as_secs()
+                    ),
+                ));
+            }
+        }
+    };
+    let status = child
+        .wait_deadline(window)
+        .await?
+        .ok_or_else(|| io::Error::other("the child was already waited for"))?;
+    Ok(Output {
+        status,
+        stdout: bytes?,
+        stderr: child.stderr_tail().into_bytes(),
+    })
+}
+
 /// [`run`] for an async caller: the child is awaited on the caller's runtime, and no thread waits.
 pub async fn run_async(spec: Spec, deadline: Duration) -> io::Result<Output> {
     run_with_input_async(spec, Vec::new(), deadline).await
@@ -213,6 +267,24 @@ mod tests {
             (out.stdout.as_slice(), out.status.code()),
             (&b"under\n"[..], Some(0))
         );
+    }
+
+    /// A shell that works (CPU) for much longer than the window of the supervised runs below.
+    const WORKS: &str = "i=0; while [ $i -lt 3000000 ]; do i=$((i+1)); done; echo done";
+
+    /// A child that is slow but works is not killed at the end of a window: the window is armed again while its group
+    /// makes progress; one that stops is killed in one window.
+    #[test]
+    fn a_supervised_child_that_works_outlives_its_window_and_one_that_hangs_does_not() {
+        saman::entry(|b| {
+            let out = run_supervised(b, sh(WORKS), Duration::from_millis(100)).unwrap();
+            assert_eq!(out.stdout, b"done\n");
+            assert_eq!(out.status.code(), Some(0));
+            let e = run_supervised(b, sh("sleep 600"), Duration::from_millis(300)).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+            assert!(e.to_string().contains("no progress"), "{e}");
+        })
+        .unwrap();
     }
 
     #[test]

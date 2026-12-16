@@ -789,7 +789,9 @@ A job that takes part returns its parallelism in its result, `parallel`: `tokens
 look where they changed, at most 64), `peak_rustc` (the most `rustc` processes its cgroup ran at a look: the
 `cgroup.procs` of its slice and the cgroups under it, read by `comm`), `samples` (the looks) and `jobs` (the `{jobs}` it was
 sized with). A look is the jobserver's size on a `ready`. With these a proof shows whether cargo followed the pool, or a
-`-j` or a `{jobs}` overrode it. The count is in memory (`serve/parallel.rs`): a `serve` that restarts counts again.
+`-j` or a `{jobs}` overrode it. The count is in memory (`serve/parallel.rs`): a `serve` that restarts counts again. The
+record is in the `finished` frame's result and in the attempt's `result.json` on the runner (`serve/pump.rs`, `finished`),
+the file a proof reads.
 
 IO is a budget too. Each running job's `IOWeight` follows its priority (`forseti::io::weight_of`: 1000, 500, 200, 100,
 50), set through systemd like the CPU weight. Weights act only under `io.cost` or BFQ: `linux::io::probe` reads which
@@ -1515,7 +1517,12 @@ project quota), `zfs`, `bcachefs`, `f2fs`, `apfs`, `tmpfs` (memory), `network`, 
 cloud runner fills). A missing file reads as unknown, never an error. A user quota (`quotactl`) is not read yet.
 The levels, the btrfs notice and its 24 h memory (`NoticeMemory`), the hosted floors and `merged_ids` are pure
 `forseti::disk`. `tool::limited` refuses `sudo`, `doas`, `pkexec` and `balance`: a note carries its command for the
-user. In `serve::disk`, btrfs under 16 GiB plans with `Extra::force_floor` (the floor evictions are then ordered, as
+user. Its limit, and `podman::run_limited`'s, is a **no-progress bound** (the proof run ipf11: a healthy podman took
+longer than a fixed 60 s on a loaded machine and the attempt could not start): `draugr::run::run_supervised` arms its one
+deadline for the window, and at its end reads the process group's work (`draugr::progress::group_work`: CPU ticks of
+`/proc/PID/stat` and `rchar` + `wchar` of `/proc/PID/io`); a group that worked gets the deadline armed again, one that did
+not is killed ("made no progress for N s"). A slow tool that works is never failed; the job's own time box is the only
+absolute bound. Where `/proc` is not there (macOS) the window's end kills, as before. In `serve::disk`, btrfs under 16 GiB plans with `Extra::force_floor` (the floor evictions are then ordered, as
 `df` doesn't show the shortage), `apply` records `Evicted::freed` as the `df` change around each removal, and the
 `Ratios` kept per kind scale what the quota counts a removal to give back. `plan_with` takes the merged set
 (`Pins::merged`) first, then build output idle over two hours. A read-only tree is made writable by its owner to be

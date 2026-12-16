@@ -18,6 +18,7 @@ pub mod exit;
 pub mod git;
 pub mod groups;
 pub mod places;
+pub mod progress;
 pub mod reap;
 pub mod run;
 pub mod spawn;
