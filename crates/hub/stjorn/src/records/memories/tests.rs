@@ -229,14 +229,23 @@ fn a_second_adoption_of_the_same_files_changes_nothing() {
         };
         adopt_one(&f, "kb/memory/merge-after-green.md", RULE).await;
         let before = read(&f).await;
-        let tx_before = one(&f, "select cast(max(tx_from) as text) from entity", vec![]).await;
+        let id = norn::write::memory::memory_id(&Scope::Org, "merge-after-green");
+        async fn version(f: &Fix, id: &str) -> String {
+            one(
+                f,
+                "select cast(ver as text) from entity where id = ?1",
+                vec![id.to_owned()],
+            )
+            .await
+        }
+        let tx_before = version(&f, &id).await;
         adopt_one(&f, "kb/memory/merge-after-green.md", RULE).await;
         let after = read(&f).await;
         assert_eq!(before.modified, after.modified);
         assert_eq!(before.state, after.state);
         assert_eq!(
             tx_before,
-            one(&f, "select cast(max(tx_from) as text) from entity", vec![]).await,
+            version(&f, &id).await,
             "the second run wrote a row"
         );
         assert_eq!(count(&f, "memory").await, "1");
