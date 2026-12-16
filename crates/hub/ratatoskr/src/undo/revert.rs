@@ -158,6 +158,7 @@ async fn keep(f: &Front, plan: &Plan, card: &w::RevertCard) -> Result<i64, Error
         card: card.clone(),
     };
     let json = serde_json::to_string(&kept).map_err(|e| internal(e.to_string()))?;
+    crate::streams::revert::end_cards(&svc, &plan.sid, REPLACED).await;
     crate::streams::revert::plan(&svc, &branch, &plan.sid, plan.seq, &json)
         .await
         .map_err(|e| internal(e.to_string()))
@@ -574,7 +575,6 @@ pub async fn preview(
         return page_of_card(
             w::RevertCard {
                 preview_id: id,
-                files: Vec::new(),
                 ..k.card
             },
             &p,

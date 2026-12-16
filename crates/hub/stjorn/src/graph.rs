@@ -815,8 +815,8 @@ fn revert_answer(out: hist::Revert, listed: bool) -> api::RevertAnswer {
     match out {
         hist::Revert::Done { entities, links } => {
             a.reverted = Some(api::Reverted {
-                entities_total: 0,
-                links_total: 0,
+                entities_total: entities.len() as u64,
+                links_total: links.len() as u64,
                 entities,
                 links,
             })
