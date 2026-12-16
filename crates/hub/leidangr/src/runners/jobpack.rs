@@ -152,6 +152,16 @@ pub fn blobs_matching(
         .collect()
 }
 
+/// The lock files (globs) that fix the content of the locked fetch NAME: its preset's `[fetch.list]` files. None: NAME is
+/// the resolving fetch (it reads the manifests), or its preset has no list, so its pins are its key as they are.
+fn locked_list_files(found: &Found, name: &str) -> Option<Vec<String>> {
+    let preset = found.pack.entry(name)?.preset.as_deref()?;
+    if vordr::is_resolving_fetch(name, preset) {
+        return None;
+    }
+    vordr::preset::builtin(preset)?.fetch?.list.map(|l| l.files)
+}
+
 /// The key inputs of the entry NAME of FOUND: its tree files from LISTING, its resolved form, TOOLCHAIN's digest, the
 /// keys of the artifacts it USED, and the pack overlay files it reads (OVERLAY: the frozen manifest of the folder). A
 /// fetch's tree files are its `pins` and `config` (a gate's, BASE given: the base's listing) and the paths of its `tree`
@@ -190,6 +200,12 @@ pub fn key_inputs(
         // a fetch's tree is its pins and its config, and the paths of its `tree` (never their contents); a gate's config
         // is the base's
         let mut v = blobs_matching(listing, &entry.pins, &[]);
+        // a locked fetch's content is its lock files' (a `--locked` fetch with a stale lock fails): its key holds those and
+        // not the manifests, which only the resolving fetch reads (proof ipf9: a feature line in one crate's `Cargo.toml`
+        // fetched the same 40,934 files again)
+        if let Some(files) = locked_list_files(found, name) {
+            v.retain(|(p, _)| files.iter().any(|g| forseti::artifact::glob_match(g, p)));
+        }
         v.extend(blobs_matching(base.unwrap_or(listing), &entry.config, &[]));
         v.extend(
             blobs_matching(listing, &entry.tree, &[])
