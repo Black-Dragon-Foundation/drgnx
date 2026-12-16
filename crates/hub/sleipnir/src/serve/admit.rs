@@ -256,7 +256,30 @@ pub fn raise(
     )
 }
 
-/// The one body of a grow and a raise: DECIDE says the resize from the machine's budget and the head; APPLY carries it out.
+/// Lowers G's job to TO_MIB ([`resize::shrink`]: the cap its tokens need now, after they were taken back), under the same
+/// lock; the job's reservation falls by what it gives back, so the room is the machine's again ([`forseti::alloc::room_mib`]).
+/// A cap under the job's use is refused.
+pub fn lower(
+    b2: &saman::Blocking,
+    here: &Here<'_>,
+    g: &Grow,
+    to_mib: u64,
+    apply: impl FnOnce(&Resize) -> villa::Result<()>,
+) -> Result<Option<Resize>, Refused> {
+    resized(
+        b2,
+        here,
+        g,
+        |_, _| {
+            resize::shrink(&g.job, to_mib)
+                .map(Some)
+                .map_err(|e| Refused::because(e.to_string()))
+        },
+        apply,
+    )
+}
+
+/// The one body of a grow, a raise and a lowering: DECIDE says the resize from the machine's budget and the head; APPLY carries it out.
 fn resized(
     b2: &saman::Blocking,
     here: &Here<'_>,
@@ -287,7 +310,7 @@ fn resized(
             .read(b2, scheduler, &g.reservation)
             .map_err(|e| Refused::because(format!("the job's reservation: {e}")))?;
         apply(&r).map_err(|e| Refused::because(e.to_string()))?;
-        held.reserve_mib += r.delta_mib();
+        held.reserve_mib = (held.reserve_mib + r.delta_mib()).saturating_sub(r.released_mib());
         rs.put(b2, &held)
             .map_err(|e| Refused::because(format!("the reservation can't be written: {e}")))?;
         Ok(Some(r))

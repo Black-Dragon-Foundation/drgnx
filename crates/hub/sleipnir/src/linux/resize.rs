@@ -56,6 +56,11 @@ impl Resize {
     pub fn delta_mib(&self) -> u64 {
         self.to_mib.saturating_sub(self.from_mib)
     }
+
+    /// What a shrink gives back to the machine's room (0 for a grow): the reservation of the job falls by it.
+    pub fn released_mib(&self) -> u64 {
+        self.from_mib.saturating_sub(self.to_mib)
+    }
 }
 
 /// The head's reserved start ([`forseti::backfill`]) as a grow on its machine must leave it: the head's need, and

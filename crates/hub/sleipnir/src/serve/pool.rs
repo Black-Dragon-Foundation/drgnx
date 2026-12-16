@@ -58,6 +58,8 @@ pub(super) struct Entry {
     tokens: u32,
     /// The last refusal of a raise for this job, said once until it changes.
     refused: Option<resize::RaiseRefused>,
+    /// The last reason a lowering of its cap was refused, said once until it changes.
+    lower_said: Option<String>,
 }
 
 impl Entry {
@@ -70,6 +72,7 @@ impl Entry {
             fifo: None,
             tokens: 1,
             refused: None,
+            lower_said: None,
         }
     }
 
@@ -295,7 +298,7 @@ impl<W: Write + 'static> Serve<W> {
         };
         let shares = forseti::alloc::share(&jobs, &room);
         let machine_mib = self.limits.max_job_mib.unwrap_or(m.mem_total_mib);
-        let (mut now, mut raises) = (vec![], vec![]);
+        let (mut now, mut raises, mut lowers) = (vec![], vec![], vec![]);
         for (job, tokens) in jobs.iter().zip(&shares.tokens) {
             let (Some(e), Some(l)) = (
                 self.pool_jobs.get(&job.id),
@@ -325,6 +328,19 @@ impl<W: Write + 'static> Serve<W> {
             let need = cap_for(tokens).min(hard.max(e.base_mib));
             if tokens <= e.parallelism() || cap_now >= need {
                 now.push((job.id.clone(), tokens));
+                // The cap follows the tokens that EXIST down (a token a running `rustc` holds comes back to the fifo when
+                // it ends, and the next sizing counts it): to what they need, never under the job's use and its margin,
+                // and never for less than a step (no lowering that the next sizing must undo). Its room is the machine's
+                // again for a job that waits for a raise.
+                let keep = cap_for(tokens.max(e.parallelism())).min(hard.max(e.base_mib));
+                let floor = e.base_mib.max(used.saturating_add(used / 4));
+                let to = keep.max(floor);
+                if run.is_some()
+                    && l.meta.started().is_some()
+                    && cap_now >= to.saturating_add(resize::GROW_MIN_STEP_MIB)
+                {
+                    lowers.push((job.id.clone(), to));
+                }
             } else if l.meta.started().is_some() {
                 raises.push((job.id.clone(), need, tokens));
             }
@@ -332,9 +348,113 @@ impl<W: Write + 'static> Serve<W> {
         }
         // the same look counts each job's compilers: the parallelism its result records (`parallel`)
         self.pool_set(now, mine);
-        for (id, to, tokens) in raises {
-            self.pool_raise(&id, to, tokens, &m.running);
+        // a lowering gives room: the raises wait for the `ready` that its end asks (the room changed), not for a timer
+        if lowers.is_empty() {
+            for (id, to, tokens) in raises {
+                self.pool_raise(&id, to, tokens, &m.running);
+            }
         }
+        for (id, to) in lowers {
+            self.pool_lower(&id, to, &m.running);
+        }
+    }
+
+    /// Job ID's cap lowered to TO_MIB, after the tokens it carried were taken back ([`Serve::pool_set`]): under the
+    /// admission lock, with the reservation falling by what is given back ([`admit::lower`]). The end asks a `ready`: the
+    /// room that it freed is the next sizing's. A lowering the platform or the job's use refuses is said once for each
+    /// change of its reason; the cap stays.
+    fn pool_lower(&mut self, id: &str, to_mib: u64, ours: &[forseti::RunningJob]) {
+        let Some((key, l)) = self.live.iter().find(|(k, l)| k.0 == id && !l.ended()) else {
+            return;
+        };
+        let key = key.clone();
+        if self.busy(&key) || self.paused.iter().any(|p| p.as_str() == id) {
+            return;
+        }
+        let g = admit::Grow {
+            job: resize::Sized {
+                job: forseti::JobId(id.to_string()),
+                container: String::new(),
+                machine: String::new(),
+                cap_mib: l.meta.grant.mem_cap_mib,
+                current_mib: 0,
+                max_mib: forseti::ceiling::hard(l.meta.spec.mem_mib.max, None),
+            },
+            reservation: admit::reservation_job(id, l.meta.r.attempt),
+            head: self.head,
+        };
+        let (ctx, ours) = (self.ctx(), ours.to_vec());
+        let (dir, mut meta) = (l.dir.clone(), l.meta.clone());
+        let (job, k) = (id.to_string(), key.clone());
+        let work = move |b: &saman::Blocking| {
+            let p = &ctx.platform;
+            let g = admit::Grow {
+                job: p
+                    .sized(b, &job, g.job.cap_mib, g.job.max_mib)
+                    .ok_or_else(|| NotRaised::because("the platform names no container for it"))?,
+                ..g
+            };
+            let here = admit::Here {
+                b,
+                probe: &**p,
+                limits: &ctx.limits,
+                scheduler: &ctx.scheduler,
+                ours: &ours,
+                now: now_s(),
+            };
+            match admit::lower(b, &here, &g, to_mib, |r| p.resize(b, r)) {
+                Ok(Some(r)) => {
+                    annall::eline!(
+                        "sleipnir serve: {job} is lowered from {} to {} MiB, its tokens are back",
+                        r.from_mib,
+                        r.to_mib
+                    );
+                    meta.grant.mem_cap_mib = r.to_mib;
+                    meta.grant.reserve_mib =
+                        meta.grant.reserve_mib.saturating_sub(r.released_mib());
+                    if let Err(e) = attempts::write_meta(b, &dir, &meta) {
+                        annall::eline!("sleipnir serve: {job}'s lowered grant: {e}");
+                    }
+                    Ok((r.to_mib, r.released_mib()))
+                }
+                Ok(None) => Err(NotRaised::because("its cap is there already")),
+                Err(e) => Err(NotRaised {
+                    why: e.why,
+                    refused: None,
+                }),
+            }
+        };
+        let id = id.to_string();
+        let then = move |s: &mut Serve<W>,
+                         b: &saman::Blocking,
+                         done: villa::Result<Result<(u64, u64), NotRaised>>| {
+            match done {
+                Ok(Ok((to, released))) => {
+                    if let Some(l) = s.live.get_mut(&k) {
+                        l.meta.grant.mem_cap_mib = to;
+                        l.meta.grant.reserve_mib =
+                            l.meta.grant.reserve_mib.saturating_sub(released);
+                    }
+                    if let Some(e) = s.pool_jobs.get_mut(&id) {
+                        e.lower_said = None;
+                    }
+                    // the room is the machine's again: the sizing that waited for it is owed now (an event)
+                    s.last_ready = Instant::now();
+                    return s.ready(b);
+                }
+                Ok(Err(no)) => {
+                    let new = s.pool_jobs.get_mut(&id).is_some_and(|e| {
+                        e.lower_said.replace(no.why.clone()).as_deref() != Some(&no.why)
+                    });
+                    if new {
+                        annall::eline!("sleipnir serve: {id}'s cap is not lowered: {}", no.why);
+                    }
+                }
+                Err(e) => annall::eline!("sleipnir serve: {}'s lowering: {e}", k.0),
+            }
+            Next::Go
+        };
+        self.call(&calls::ADMIT, "pool-lower", Some(key), work, then);
     }
 
     /// The memory one more token of a job costs: its unit figure, or the machine's.

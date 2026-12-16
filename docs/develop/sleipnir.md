@@ -782,8 +782,13 @@ return them, so no work is killed.
 The cap and the tokens use one number. A job's cap is `forseti::alloc::pool_cap` of its tokens, and a rise of the tokens
 that needs a higher cap raises the CAP FIRST (`Serve::pool_raise`, on the admit class: `admit::raise` under the admission
 lock, as a grow), and the tokens follow only when the cap is there, so a burst of processes never passes the cap and a
-job given tokens in the middle of a build is not killed for memory while the machine has room. No cap goes down under a
-running job. The room for a raise is `forseti::alloc::room_mib` (the budget's free memory plus the job's own held memory):
+job given tokens in the middle of a build is not killed for memory while the machine has room. The cap comes back down
+the other way round: when the sharing gives a job fewer tokens, `serve` takes the free ones back from the fifo (a token
+a running `rustc` holds returns when it ends, and the next sizing counts it), and only when the tokens that EXIST have
+fallen does `Serve::pool_lower` lower the cap to what they need (`resize::shrink` under the admission lock,
+`admit::lower`), never under the job's use and a quarter more, never for less than a step, and never under the cap it was
+admitted with. The job's reservation falls by what it gives back, so that room is the machine's again, and the end of the
+lowering asks a `ready` (an event): a job that waits for a raise gets it from that room, in the order of the sharing. The room for a raise is `forseti::alloc::room_mib` (the budget's free memory plus the job's own held memory):
 the same function the sharing uses, read again under the lock. A raise that cannot happen is a typed refusal
 (`resize::RaiseRefused`: what it needed, what the room had): `serve` says it once for each change and the job's result
 records it (`parallel.raise_refused`). `tests/jobserver_cargo.rs` runs a real build against a pool that grows mid-build.
