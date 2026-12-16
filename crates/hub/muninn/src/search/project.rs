@@ -536,8 +536,12 @@ pub struct Project {
 
 impl Drop for Project {
     fn drop(&mut self) {
+        // every task of the project holds the project (`follow` waits on a view whose sender the project's own caches
+        // keep): a task left running keeps the caches, and their writer locks, for good
         let held = saman::lock(&self.tier2).take();
-        if let Some(h) = held {
+        let jobs: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.jobs));
+        let owned: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.owned));
+        for h in held.iter().chain(jobs.iter()).chain(owned.iter()) {
             h.abort();
         }
     }
