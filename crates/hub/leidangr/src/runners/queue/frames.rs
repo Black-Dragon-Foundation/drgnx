@@ -490,6 +490,40 @@ impl Queue {
         }
     }
 
+    /// Runner NAME said a room that lets more in (more free memory or disk, the stop over, less held): only the refusals
+    /// that depend on the room end: no room for the memory, the ladder's stop, the disk need and the disk's stop floor.
+    /// Every other refusal ends with its own event (a finish there, a core more free, a new link, and a disk report for
+    /// the disk's state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
+    fn room_may_end(st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
+            r.busy_held.retain(|_, why| {
+                !matches!(
+                    why,
+                    WaitReason::NoRoom { .. }
+                        | WaitReason::LadderStop
+                        | WaitReason::DiskNeed { .. }
+                        | WaitReason::DiskFloorStop { .. }
+                )
+            });
+        }
+    }
+
+    /// Runner NAME's disk report REP: the refusals for its disk's state end when the report says it is over: a read-only
+    /// filesystem that is writable now, a btrfs with 4 GiB or more unallocated (or no btrfs).
+    fn disk_may_end(st: &mut Core, name: &str, rep: &forseti::disk::DiskReport) {
+        let writable = !rep.fs.iter().any(|f| f.read_only);
+        let allocated = rep
+            .btrfs_unallocated
+            .is_none_or(|u| u >= 4 * forseti::disk::GIB);
+        if let Some(r) = st.runners.get_mut(name) {
+            r.busy_held.retain(|_, why| match why {
+                WaitReason::DiskReadOnly => !writable,
+                WaitReason::DiskAlloc => !allocated,
+                _ => true,
+            });
+        }
+    }
+
     /// Runner NAME's `ready` read FREE_CPU cores free: a core more than at its last busy refusal may be the one that the
     /// refused jobs wait for (a program that is not ours ended; no job of ours finished). A runner admits whole cores.
     fn busy_cpu_rose(st: &mut Core, name: &str, free_cpu: f64) {
@@ -871,7 +905,7 @@ impl Queue {
                 };
                 if Self::take_room(st, runner, view) {
                     if more {
-                        Self::busy_may_end(st, runner);
+                        Self::room_may_end(st, runner);
                     }
                     // the memory this runner says it has may let a job frozen on it go on, and another runner that has
                     // room takes a job another froze for other programs' load
@@ -1208,6 +1242,7 @@ impl Queue {
                     .map(|id| (id, None, "the runner's guard removed it".to_string()))
                     .collect();
                 self.evicted_copies(b, st, runner, &gone, now);
+                Self::disk_may_end(st, runner, &rep);
                 st.disk.report(runner, &rep, now);
                 self.tell_disk_notices(st);
                 // the runner plans its own disk: the hub keeps the view and sends the pins, never an order
