@@ -568,7 +568,7 @@ impl<W: Write + 'static> Serve<W> {
                     // what the pool knows of the job from its admission to its end: its units, its first cap, its bound
                     self.pool_jobs.insert(
                         r.job.clone(),
-                        pool::Entry::admitted(unit_peaks, grant.mem_cap_mib, parallel),
+                        super::pool::Entry::admitted(unit_peaks, grant.mem_cap_mib, parallel),
                     );
                 }
                 self.mark(&r.job, "admitted", "");
