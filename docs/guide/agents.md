@@ -76,6 +76,14 @@ ratatoskr setups apply drgnx-process --outside [--project DIR | --user] [--kind 
 `setups apply` is the same setup for the kinds already set up in the scope (or the kinds you name): it prints the plan
 for each, asks once, and writes the process skills, the block and the hook entries. A second run plans nothing.
 
+The session-start bootstrap (the line about `work op=next`) goes in only for an agent whose files hold drgnx's MCP
+server, in your user files or in the project's. Turning the tools back on after a pause is this command, never a copy
+of a saved settings file (a saved file may lack an entry that a newer setup writes, such as the `Grep|Glob` hook):
+
+```sh
+ratatoskr agents setup --kind claude --user --tier full
+```
+
 `ratatoskr doctor` says, for each CLI set up in your user files or in the folder you run it in, whether its kit is
 current, and names `ratatoskr agents setup` when none is.
 

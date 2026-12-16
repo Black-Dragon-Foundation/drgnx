@@ -279,11 +279,44 @@ fn the_pre_grep_event_has_its_word_and_is_in_the_list() {
     assert!(HookEvent::ALL.contains(&HookEvent::PreGrep));
 }
 
+/// The user's Claude file holds drgnx's MCP server, as the setup writes it.
+fn configure_drgnx(b: &saman::Blocking, s: &Sandbox) {
+    let p = s.dir.path().join("home/.claude.json");
+    eitri::fs::write(
+        b,
+        p,
+        r#"{"mcpServers": {"drgnx": {"command": "ratatoskr", "args": ["mcp-bridge"]}}}"#,
+    )
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn the_session_start_hook_names_the_work_tool_only_for_an_agent_that_has_the_server() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let input = json!({"session_id": "s1", "cwd": s.dir.path()});
+        let mut hub = FakeHub::default().answering("memory/read", json!({"text": "INDEX"}));
+        let d = run(b, &s, &mut hub, HookEvent::SessionStart, input.clone()).unwrap();
+        let out: Value = serde_json::from_str(&d.out.unwrap()).unwrap();
+        let text = out["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        assert!(!text.contains("work op=next"), "{text}");
+        // no server and no brief: nothing is injected
+        let mut none = FakeHub::default();
+        let d = run(b, &s, &mut none, HookEvent::SessionStart, input).unwrap();
+        assert_eq!(d.out, None);
+    })
+    .unwrap();
+}
+
 // [D] a fake hub
 #[test]
 fn the_session_start_hook_injects_the_bootstrap_and_the_index() {
     saman::entry(|b| {
         let s = sandbox(b);
+        configure_drgnx(b, &s);
         let mut hub =
             FakeHub::default().answering("memory/read", json!({"text": "INDEX: slot-queue"}));
         let input = json!({"session_id": "s1", "cwd": s.dir.path()});

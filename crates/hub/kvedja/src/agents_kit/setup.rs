@@ -402,6 +402,26 @@ pub fn kinds_set_up(
     Ok(out)
 }
 
+/// Whether the agent of KIND (the hook's `--kind` word) has drgnx's server for the session in PROJECT: in the user's files
+/// or in the project's own. A kind the setup does not know has none.
+pub fn serves_kind(b: &saman::Blocking, home: &Path, project: &Path, kind: &str) -> bool {
+    let Ok(kind) = Kind::parse(kind) else {
+        return false;
+    };
+    [Scope::User, Scope::Project(project.to_path_buf())]
+        .into_iter()
+        .any(|scope| {
+            let s = Setup {
+                kind,
+                scope,
+                home: home.to_path_buf(),
+                bin: PathBuf::new(),
+                code: Vec::new(),
+            };
+            serves(b, &s).unwrap_or(false)
+        })
+}
+
 /// Whether S's kind is set up in its scope: drgnx's server is in the kind's servers file.
 fn serves(b: &saman::Blocking, s: &Setup) -> villa::Result<bool> {
     let w = s.wanted();

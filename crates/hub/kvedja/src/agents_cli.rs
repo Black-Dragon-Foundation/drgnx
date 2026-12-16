@@ -687,11 +687,23 @@ fn handle_with(
                 json!({"op": "brief", "home": cwd}),
                 HOOK_SLICE,
             )?;
-            // the process bootstrap first, then the memory index (the brief)
-            let text = match v["text"].as_str().filter(|t| !t.is_empty()) {
-                Some(index) => format!("{}\n\n{index}", events::BOOTSTRAP),
-                None => events::BOOTSTRAP.to_owned(),
+            // the process bootstrap first, then the memory index (the brief). The bootstrap names the `work` tool, so it
+            // goes in only for an agent that has drgnx's server (the setup's own record of what it wrote).
+            let bootstrap = setup::serves_kind(b, &home_of(env), project, kind);
+            let index = v["text"].as_str().filter(|t| !t.is_empty());
+            let text = match (bootstrap, index) {
+                (true, Some(index)) => format!("{}\n\n{index}", events::BOOTSTRAP),
+                (true, None) => events::BOOTSTRAP.to_owned(),
+                (false, Some(index)) => index.to_owned(),
+                (false, None) => String::new(),
             };
+            if text.is_empty() {
+                return Ok(Done {
+                    rule: "session-brief".into(),
+                    fired: vec!["session-brief".into(), joined.into()],
+                    out: None,
+                });
+            }
             Ok(Done {
                 rule: "session-brief".into(),
                 fired: vec!["session-brief".into(), joined.into()],
