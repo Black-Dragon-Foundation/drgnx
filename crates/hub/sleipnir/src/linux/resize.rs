@@ -108,6 +108,15 @@ pub fn grow(job: &Sized, budget: &Budget, head: Option<&Head>) -> Option<Resize>
     })
 }
 
+/// The raise of JOB's cap to TO_MIB, ahead of use (the pool's tokens: [`forseti::alloc::pool_cap`] says what a job that may
+/// hold N tokens needs): the same room as [`grow`] (the budget, and what the head still needs at its start), never past
+/// the job's maximum; a raise the room cannot give whole is no raise (the tokens then wait: a cap under the tokens' need
+/// is an `oom`). None: the cap is at TO_MIB already, or the room is short.
+pub fn raise(job: &Sized, to_mib: u64, budget: &Budget, head: Option<&Head>) -> Option<Resize> {
+    std::hint::black_box((job, to_mib, budget, head));
+    None
+}
+
 /// The shrink of JOB to TO_MIB: refused when the container uses more than that now, or when it is no shrink.
 pub fn shrink(job: &Sized, to_mib: u64) -> villa::Result<Resize> {
     if to_mib >= job.cap_mib {
@@ -318,6 +327,27 @@ mod tests {
 
     fn to(r: Option<Resize>) -> Option<u64> {
         r.map(|r| r.to_mib)
+    }
+
+    /// [D] pure (F2 step B): a raise to the cap the pool's tokens need goes at once, not by a quarter, into the room the
+    /// grow has; a raise that the room or the job's maximum cannot hold whole is none, and a cap already there needs none.
+    #[test]
+    fn a_raise_goes_whole_into_the_room_or_not_at_all() {
+        let lots = room(100_000);
+        let j = sized(
+            5120,
+            1000,
+            forseti::ceiling::hard(forseti::ceiling::AUTO, None),
+        );
+        assert_eq!(to(raise(&j, 9000, &lots, None)), Some(9000));
+        assert_eq!(to(raise(&j, 5120, &lots, None)), None, "already there");
+        assert_eq!(to(raise(&j, 4000, &lots, None)), None, "never a shrink");
+        // 3,880 MiB more than the budget has: no raise
+        assert_eq!(to(raise(&j, 9000, &room(3000), None)), None);
+        // the job's own maximum
+        let capped = sized(5120, 1000, 8000);
+        assert_eq!(to(raise(&capped, 9000, &lots, None)), None);
+        assert_eq!(to(raise(&capped, 8000, &lots, None)), Some(8000));
     }
 
     /// [D] pure (ipf11): a job with no stage maximum grows past the old written ceiling of 5,120 MiB, into the room

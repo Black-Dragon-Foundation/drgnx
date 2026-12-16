@@ -42,6 +42,7 @@ mod parallel;
 pub mod platform;
 #[cfg(test)]
 mod platform_tests;
+mod pool;
 mod pump;
 mod room;
 mod sync_in;
@@ -575,8 +576,8 @@ pub struct Serve<W: Write + 'static> {
     sizing: forseti::SizingSettings,
     /// The last `MemAvailable` read and when: the fall of memory is read from two reads.
     last_avail: Option<(Instant, u64)>,
-    /// The measured unit peaks each jobserver job was admitted with, MiB, by job (the pool's tokens follow the biggest).
-    pool_units: BTreeMap<String, Vec<u64>>,
+    /// What the jobserver keeps of each job that takes part, by job, from its admission to its end ([`pool::Entry`]).
+    pool_jobs: BTreeMap<String, pool::Entry>,
     /// The offers that wait for the one being admitted, oldest first: each is weighed against what runs here when its turn
     /// comes ([`Serve::offers_go`]), so a burst never counts one old copy of the running jobs.
     offers_wait: std::collections::VecDeque<admission::OfferAsk>,
@@ -780,7 +781,7 @@ impl<W: Write + 'static> Serve<W> {
             ),
             sizing: forseti::SizingSettings::default(),
             last_avail: None,
-            pool_units: BTreeMap::new(),
+            pool_jobs: BTreeMap::new(),
             offers_wait: std::collections::VecDeque::new(),
             paused: Vec::new(),
             load_frozen: Vec::new(),
@@ -1705,8 +1706,13 @@ impl<W: Write + 'static> Serve<W> {
             .filter(|l| l.meta.spec.derived.jobserver && !l.ended())
             .map(|l| l.meta.r.job.as_str())
             .collect();
-        self.pool_units.retain(|id, _| alive.contains(id.as_str()));
-        let mut units: Vec<u64> = self.pool_units.values().flatten().copied().collect();
+        self.pool_jobs.retain(|id, _| alive.contains(id.as_str()));
+        let mut units: Vec<u64> = self
+            .pool_jobs
+            .values()
+            .flat_map(|e| e.units.iter())
+            .copied()
+            .collect();
         units.sort_unstable_by(|a, b| b.cmp(a));
         units.truncate(256);
         let (mut pool_cpu, mut pool_mib) = (0.0, 0);

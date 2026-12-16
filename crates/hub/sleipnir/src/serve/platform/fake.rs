@@ -33,6 +33,11 @@ pub struct Calls {
     pub used_mib: Option<u64>,
     /// The processes named `rustc` the fake counts in every job's cgroup.
     pub rustc: u32,
+    /// The jobserver fifo of each job, as the test knows it: a resize reads how many tokens it holds at that moment.
+    pub fifos: std::collections::BTreeMap<String, PathBuf>,
+    /// The resizes asked, in order: the container, the cap it had and the cap it got, MiB, and the tokens that the job's
+    /// fifo held at that moment (none: the test named no fifo for it).
+    pub resizes: Vec<(String, u64, u64, Option<usize>)>,
     /// The jobs the ladder paused and let go on, in order.
     pub paused: Vec<String>,
     /// The jobs the ladder let go on.
@@ -411,7 +416,23 @@ impl Platform for Fake {
     ) -> Option<resize::Sized> {
         None
     }
-    fn resize(&self, _b: &saman::Blocking, _r: &resize::Resize) -> villa::Result<()> {
+    fn resize(&self, _b: &saman::Blocking, r: &resize::Resize) -> villa::Result<()> {
+        let mut calls = saman::lock(&self.calls);
+        // the tokens the job's fifo holds when its cap changes: the order of the cap and the tokens is read from it
+        let held = calls.fifos.get(&r.job.0).and_then(|p| {
+            let fd = rustix::fs::open(
+                p,
+                rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NONBLOCK,
+                rustix::fs::Mode::empty(),
+            )
+            .ok()?;
+            rustix::io::ioctl_fionread(&fd)
+                .ok()
+                .and_then(|n| usize::try_from(n).ok())
+        });
+        calls
+            .resizes
+            .push((r.container.clone(), r.from_mib, r.to_mib, held));
         Ok(())
     }
     fn weight_unit(&self, _b: &saman::Blocking, _id: &str) -> Option<String> {

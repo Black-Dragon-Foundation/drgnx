@@ -2240,6 +2240,25 @@ run = ["true"]
         assert_eq!(exit_code(Verdict::Stopped), 75);
     }
 
+    /// [D] pure (the runners repair's F2, the pool's order): a job that others of its check wait for, transitively, says
+    /// how many: `lint` is waited for by `after`, and `after` by nothing.
+    #[test]
+    fn a_stage_that_others_wait_for_counts_its_dependents() {
+        saman::entry(|b| {
+            let p = plan(b, &["after"]);
+            let by = |s: &str| p.iter().find(|x| x.stage == s).unwrap();
+            assert_eq!(by("lint").job.derived.dependents, 1);
+            assert_eq!(by("after").job.derived.dependents, 0);
+            let mut spec = crate::runners::queue::blank_spec("lint");
+            apply(&by("lint").job, &mut spec);
+            assert_eq!(
+                spec.derived.dependents, 1,
+                "the spec carries it to the runner"
+            );
+        })
+        .unwrap();
+    }
+
     /// [D] pure (the runners repair's F2): a stage writes no memory number. A `mem` line is refused by name, with the
     /// words of what replaced it; a stage without one has no maximum of its own (`AUTO`: the machine's room).
     #[test]
