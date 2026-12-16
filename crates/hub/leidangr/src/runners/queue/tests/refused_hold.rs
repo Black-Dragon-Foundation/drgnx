@@ -154,3 +154,50 @@ fn the_why_line_of_a_refused_offer_names_the_runners_reason() {
     })
     .unwrap();
 }
+
+/// A disk report of r1 whose filesystem is READ_ONLY or not (ROUND is the report's number).
+fn disk_report(round: u64, read_only: bool) -> Frame {
+    Frame::Disk(Box::new(forseti::disk::DiskReport {
+        round,
+        fs: vec![forseti::disk::FsReading {
+            mount: "/".into(),
+            read_only,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }))
+}
+
+// [D] pure: a refusal for a read-only disk ends with its own event, a disk report that says writable, and not with a
+// memory rise of the room (nothing there says anything of the disk)
+#[test]
+fn a_disk_read_only_refusal_ends_when_the_disk_is_writable_and_not_on_a_memory_rise() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 50_000, &[], &[], 100);
+            read_room(&q, "r1", 50_000, false, 100);
+            refused(&q, &forseti::WaitReason::DiskReadOnly);
+            // more memory free there: the room lets more in, and that is no word on the disk
+            read_room(&q, "r1", 60_000, false, 106);
+            assert_eq!(placed(&q, 106), None, "offered again on a memory rise");
+            // a report that still says read-only changes nothing
+            frame(&q, "r1", disk_report(1, true), 107);
+            assert_eq!(
+                placed(&q, 107),
+                None,
+                "offered again with the disk read-only"
+            );
+            frame(&q, "r1", disk_report(2, false), 108);
+            assert_eq!(
+                placed(&q, 108).as_deref(),
+                Some("r1"),
+                "offered again once the disk is writable"
+            );
+        })
+    })
+    .unwrap();
+}
