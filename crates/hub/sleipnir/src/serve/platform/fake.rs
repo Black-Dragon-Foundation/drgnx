@@ -264,7 +264,12 @@ impl Platform for Fake {
             disk_free_gb,
             disk_total_gb: 1000,
             disk_unused_gib: 0,
-            disk_health: Default::default(),
+            // as the Linux platform reads it: what the work disk's filesystem says of itself
+            disk_health: saman::lock(&self.calls)
+                .fs
+                .first()
+                .map(|r| r.health())
+                .unwrap_or_default(),
             on_ac: !saman::lock(&self.calls).on_battery,
             last_start: None,
             last_start_small: false,
