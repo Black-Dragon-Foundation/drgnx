@@ -146,6 +146,45 @@ fn ctx() -> SizeCtx {
 // ---- a probe's reservation follows its peak (proof 10e: nextest held 22528 MiB while it used a few GiB, and the other
 // stages waited on it one by one)
 
+/// [D] (proof ipf13: two running jobs held 24146 MiB and used 3640) A job that is not a probe holds its grant while it is
+/// young, and from half of its expected time (at least two minutes) on, what its peak needs: the rest goes back to the
+/// budget. Never over the grant, never under the peak, and no peak told holds the grant.
+#[test]
+fn a_running_job_holds_what_its_peak_needs_once_it_has_run_half_its_time() {
+    use forseti::grant::follow_reserve;
+    let s = SizingSettings::default().follow();
+    // expected 20 minutes: young under 10 minutes
+    assert_eq!(follow_reserve(20_000, 4000, 300, 1200, &s), 20_000, "young");
+    assert_eq!(
+        follow_reserve(20_000, 4000, 600, 1200, &s),
+        5000,
+        "peak 4000 at 1.25"
+    );
+    assert_eq!(
+        follow_reserve(20_000, 100, 900, 1200, &s),
+        s.floor_mib,
+        "the floor"
+    );
+    assert_eq!(
+        follow_reserve(20_000, 0, 900, 1200, &s),
+        20_000,
+        "no peak told"
+    );
+    assert_eq!(
+        follow_reserve(3000, 2900, 900, 1200, &s),
+        3000,
+        "never over the grant"
+    );
+    assert_eq!(
+        follow_reserve(3000, 3500, 900, 1200, &s),
+        3500,
+        "never under the peak"
+    );
+    // no expected time: two minutes
+    assert_eq!(follow_reserve(20_000, 4000, 119, 0, &s), 20_000);
+    assert_eq!(follow_reserve(20_000, 4000, 120, 0, &s), 5000);
+}
+
 /// [D] A probe starts at its ceiling, and its reservation then is `peak × probe-margin`: never under `probe-floor`, never
 /// under its peak, never over its ceiling while the peak is under it.
 #[test]
@@ -949,6 +988,55 @@ proptest! {
                 None => prop_assert!(out.cause != Some(Signal::PsiSome)),
                 Some(_) => {}
             }
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    /// [P] (proof ipf13: free for jobs fell to -5551 MiB) The grant at a start is the one bound on the budget: whatever the
+    /// history, the maximum and the budget (negative too), a job that is granted reserves no more than the budget has, so
+    /// the budget after the start is never below zero. A job that is refused says the budget it saw.
+    #[test]
+    fn a_start_never_takes_the_budget_below_zero(
+        ops in prop::collection::vec((0u8..6, 100u64..30_000, 0u32..16, 1u64..(90 * DAY)), 0..12),
+        mem_min in 256u64..4096,
+        extra in 0u64..24_000,
+        budget in -8000i64..40_000,
+        heavy in any::<bool>(),
+        has_jobs in any::<bool>(),
+        probes_running in 0u32..3,
+    ) {
+        let s = SizingSettings::default();
+        let mut rows: Vec<HistRow> = vec![];
+        let mut at = 1000u64;
+        for (kind, peak, jobs, dt) in ops {
+            at += dt;
+            rows.push(match kind {
+                0 | 1 => warm(at, peak % 1500 + 100),
+                2 => cold(at, peak, jobs, &[("a", peak / 2), ("b", peak / 4)]),
+                3 => oom(at, peak, jobs.max(1)),
+                4 => { let mut r = cold(at, peak, jobs, &[]); r.disturbed = true; r }
+                _ => predicted(at, peak % 1500 + 100, 2000, 400, peak % 7 == 0),
+            });
+        }
+        let e = est(&rows, &s);
+        let c = SizeCtx {
+            mem: Range { min: mem_min, max: mem_min + extra },
+            heavy,
+            has_jobs,
+            budget_mem_mib: budget,
+            probes_running,
+            ..ctx()
+        };
+        match size(&e, &c, &s) {
+            Ok(g) => prop_assert!(
+                g.grant.reserve_mib as i64 <= budget,
+                "reserves {} MiB of a budget of {budget}: {:?}", g.grant.reserve_mib, g
+            ),
+            Err(WaitReason::NoRoom { free_mib, .. }) => prop_assert_eq!(free_mib, budget),
+            Err(_) => {}
         }
     }
 }

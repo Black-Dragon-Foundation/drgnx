@@ -211,6 +211,31 @@ pub fn probe_reserve(ceiling_mib: u64, peak_mib: u64, s: &crate::sizing::ProbeFo
     followed.min(ceiling_mib).max(peak_mib)
 }
 
+/// How far into its expected time a running job is before its peak stands for what it needs, percent.
+pub const FOLLOW_AFTER_PCT: u64 = 50;
+/// The least run time, seconds, before a peak is followed (a job with no expected time, or a short one).
+pub const FOLLOW_MIN_S: u64 = 120;
+
+/// What a running job holds, MiB: its GRANT_MIB while it is young, and from half of its expected time (EXPECTED_S; at
+/// least [`FOLLOW_MIN_S`] seconds) on, what its peak so far needs ([`probe_reserve`]: the peak at the margin, never under
+/// the floor or the peak, never over the grant). The memory a job was sized for and does not use then goes back to the
+/// budget at every look, so a machine with two big grants and little use takes the next job (proof ipf13: 24 GB held by
+/// two jobs that used 3.6 GB). A view, never a store: the grant itself is unchanged, and a peak that rises raises what is
+/// held at the next look. No peak told yet (0) holds the grant.
+pub fn follow_reserve(
+    grant_mib: u64,
+    peak_mib: u64,
+    elapsed_s: u64,
+    expected_s: u64,
+    s: &crate::sizing::ProbeFollow,
+) -> u64 {
+    let after = (expected_s * FOLLOW_AFTER_PCT / 100).max(FOLLOW_MIN_S);
+    if peak_mib == 0 || elapsed_s < after {
+        return grant_mib;
+    }
+    probe_reserve(grant_mib, peak_mib, s).min(grant_mib.max(peak_mib))
+}
+
 /// The decision for a job with ESTIMATE under CTX and S: its grant, or why it waits.
 pub fn size(est: &Estimate, ctx: &SizeCtx, s: &SizingSettings) -> Result<Sized, WaitReason> {
     let mem = ctx.mem;
