@@ -1143,7 +1143,7 @@ fn history_backfill_waits_with_the_file_index() {
 }
 
 /// B4: the real gauge. With no test limits on the store, the history backfill of a quiet machine counts its commits and
-/// the store reads `normal`.
+/// the store's gauge has heard the pass (its reading is the disk's, never asserted).
 #[test]
 fn history_backfill_reads_its_commits_under_the_real_pressure_gauge() {
     saman::entry(|b| {

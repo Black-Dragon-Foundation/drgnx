@@ -1692,7 +1692,7 @@ fn a_pause_publishes_one_change_and_a_resume_another() {
 const SHORT: Duration = Duration::from_secs(10);
 
 /// Pattern C (B4: the real gauge). With no test limits on the store (the gauge of a hub), tier 2 of a quiet machine runs
-/// to its end: the store reads `normal` and nothing is held by it.
+/// to its end: the store's gauge has heard the pass (its reading is the disk's, never asserted) and nothing is held by it.
 #[test]
 fn tier_2_runs_to_its_end_under_the_real_pressure_gauge() {
     saman::entry(|b| {

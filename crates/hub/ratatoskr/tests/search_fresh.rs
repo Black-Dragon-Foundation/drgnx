@@ -398,7 +398,7 @@ async fn status_until(p: &Project, what: &str, f: impl Fn(&Status) -> bool) -> S
 // ---- Task 34: the dirty set embedded at query time ----
 
 /// B4: the real gauge. The fresh step of a query embeds an edit while the store's pressure is the real gauge's, and the
-/// store reads `normal`.
+/// store's gauge has heard the pass (its reading is the disk's, never asserted).
 #[test]
 fn the_fresh_step_embeds_an_edit_under_the_real_pressure_gauge() {
     saman::entry(|b| {

@@ -73,8 +73,8 @@ async fn open_judged(
     .unwrap()
 }
 
-/// B4: the real gauge. A project of a store with no test limits reads `normal` once its first pass is done, and its end
-/// closes the store.
+/// B4: the real gauge. A project of a store with no test limits has its gauge hear its first pass (the reading is the
+/// disk's, never asserted), and its end closes the store.
 #[test]
 fn a_project_under_the_real_pressure_gauge_reads_normal_and_ends() {
     saman::entry(|b| {

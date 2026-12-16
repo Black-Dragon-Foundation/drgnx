@@ -596,8 +596,8 @@ async fn status_until(p: &Project, what: &str, f: impl Fn(&Status) -> bool) -> S
     got.unwrap().clone()
 }
 
-/// B4: the real gauge. The first pass of a project whose store has no test limits writes its files, and the store reads
-/// `normal` after it.
+/// B4: the real gauge. The first pass of a project whose store has no test limits writes its files, and the store's
+/// gauge has heard it (its reading is the disk's, never asserted).
 #[test]
 fn tier1_reads_a_normal_store_under_the_real_pressure_gauge() {
     saman::entry(|b| {
