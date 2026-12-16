@@ -1698,12 +1698,16 @@ mod tests {
     use runstav::registry::Class;
 
     fn front(b: &saman::Blocking, dir: &std::path::Path) -> Front {
-        Front::new(
+        let mut f = Front::new(
             Cap::generate().unwrap(),
             dir.join("hub-x.sock"),
             WorkDb::spawn(dir.join("work.db")).unwrap(),
             norn::store::CoordDb::spawn(b, dir.join("work.db")),
-        )
+        );
+        // the front's paths, state and programs are the test folder's: nothing of the machine's (the browser check
+        // looks for a browser and keeps its result in the state folder)
+        f.shell_env = stofn::shell_env::ShellEnv::isolated(dir);
+        f
     }
 
     /// [`front`] for an async test: made on a blocking thread.

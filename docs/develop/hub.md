@@ -53,13 +53,19 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
   A name that looks like a secret (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSPHRASE`, `CREDENTIAL`), is a
   provider's key variable, or is one the hub's own path rules read (`PATH_RULE_NAMES`: `HOME`, `TMPDIR`, `TMP`,
   `TEMP`, `XDG_RUNTIME_DIR`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `DRGNX_DATA_DIR`,
-  `DRGNX_CONFIG_DIR`, `DRGNX_DIR`, `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS`; the sockets, scratch folders and
+  `DRGNX_CONFIG_DIR`, `DRGNX_DIR`, `DRGNX_SYSTEM_ROOT` (the folder the browser lookup finds system programs under;
+  only a test sets it, through `ShellEnv::isolated`), `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS`; the sockets, scratch folders and
   sandbox context are computed from them, so a shell's value must not move them) is left out of the answer's `applied`
   list; it is not an error. The editor does not send them either (`drgnx-shell-env-refused-p`). The overlay is in memory only,
   so the editor sends it again at every connect (`drgnx-hub-connected-functions`, run once the subscription has
   proved itself), also to a hub that restarted. The hub is never restarted for that: a restart would end its durable
   sessions. Rust ignores SIGPIPE in its own processes, so a write to a connection an agent closed is an error and never
   the hub's end.
+  **Which browser the machine has** has one owner, `kanna::resolve::resolve(values, env, shell)`: it searches the `PATH`
+  of the `ShellEnv` it is given. The hub's session start and its `browser/check` give the hub's `ShellEnv` (the login
+  shell's directories first). `doctor` and `browser list` run in a command-line process, which has no overlay, so they
+  give `ShellEnv::default()` (the process's own `PATH`); the hub's own answer is the `browser` of the check's result,
+  which `doctor` shows as `last_check`.
 - **Ratatoskr** (`crates/hub/ratatoskr`, binary `ratatoskr`; [runtime.md](runtime.md)), the hub: the only
   server, the only writer of `work.db` and the owner of every agent session and job.
   `ratatoskr serve [--foreground] [--parent-pid PID] [--supervisor none|self|launchd]`,

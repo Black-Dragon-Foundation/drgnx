@@ -1390,6 +1390,15 @@ impl Conn {
 
 impl Drop for Conn {
     fn drop(&mut self) {
+        // the reader thread holds a copy of the socket and ends only at the hub's next line to it: without this, a
+        // connection that a step replaced (`connect` with a name in use) stays open at the hub until then, and a
+        // scenario that means "this client went away" runs before the hub knows it
+        if let Some(s) = &self.socket {
+            annall::done(
+                s.shutdown(std::net::Shutdown::Both),
+                "close a connection that a step ended",
+            );
+        }
         if let Some(mut c) = self.helper.take() {
             // the helper may have exited already
             annall::done(c.kill(), "end a connection's helper");
@@ -1417,6 +1426,23 @@ mod tests {
     fn near(got: Duration, want: Duration) {
         let off = got.abs_diff(want);
         assert!(off < Duration::from_millis(1), "{got:?} is not {want:?}");
+    }
+
+    /// A connection that a step ends is closed at once for the hub, though its reader thread still holds the socket.
+    #[test]
+    fn a_dropped_connection_is_closed_for_its_peer_at_once() {
+        use std::io::Read;
+        let (ours, mut hub) = std::os::unix::net::UnixStream::pair().unwrap();
+        // the failure of this test is the read that finds no end
+        hub.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let conn = Conn::from_stream(ours).unwrap();
+        drop(conn);
+        let mut rest = Vec::new();
+        let got = hub.read_to_end(&mut rest);
+        assert!(
+            got.is_ok(),
+            "the peer sees no end of the connection: {got:?}"
+        );
     }
 
     #[test]

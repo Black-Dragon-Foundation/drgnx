@@ -9,11 +9,16 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::sync::{Arc, RwLock};
 
+/// The folder the system's programs are looked for under (the browser's lookup): unset means `/`.  Only a test's
+/// [`ShellEnv::isolated`] sets it.
+pub const SYSTEM_ROOT_VAR: &str = "DRGNX_SYSTEM_ROOT";
+
 /// The names the hub's own path rules read (`runstav::paths`, `sandbox::context`: its state, data and config
 /// folders, socket, scratch and session folders, what is closed to a sandbox and what is the user's): `env/set` never
 /// takes them, so the login shell's overlay only reaches what children inherit (their `PATH` and the like), never where
 /// the hub keeps its sockets and scratch folders.  `PATH` is not here: the sandbox's program folders read it, on purpose.
-pub const PATH_RULE_NAMES: [&str; 13] = [
+pub const PATH_RULE_NAMES: [&str; 14] = [
+    SYSTEM_ROOT_VAR,
     stig::HOME_VAR,
     "TMPDIR",
     "TMP",
@@ -36,6 +41,33 @@ pub struct ShellEnv {
 }
 
 impl ShellEnv {
+    /// An environment whose folders (the paths rules' names, [`PATH_RULE_NAMES`]) are all under ROOT and whose `PATH`
+    /// is ROOT's empty `bin`: what a test gives a hub part that computes its paths from the shell environment, so it
+    /// never reaches the user's folders or a program of the machine.  The names stay refused for [`ShellEnv::set`]; only
+    /// this constructor puts them in.
+    pub fn isolated(root: &std::path::Path) -> ShellEnv {
+        let under = |name: &str| root.join(name).to_string_lossy().into_owned();
+        let overlay: BTreeMap<String, String> = [
+            (stig::HOME_VAR, under("home")),
+            (stig::Xdg::Data.var(), under("data")),
+            (stig::Xdg::Config.var(), under("config")),
+            (stig::Xdg::State.var(), under("state")),
+            (stig::Xdg::Cache.var(), under("cache")),
+            (stig::Xdg::Runtime.var(), under("run")),
+            ("DRGNX_DATA_DIR", under("data/drgnx")),
+            ("DRGNX_CONFIG_DIR", under("config/drgnx")),
+            ("TMPDIR", under("tmp")),
+            (SYSTEM_ROOT_VAR, under("system")),
+            ("PATH", under("bin")),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        ShellEnv {
+            overlay: Arc::new(RwLock::new(overlay)),
+        }
+    }
+
     /// Apply VARS and answer the names applied.  A name that looks like a secret, that one of the hub's path rules
     /// reads ([`PATH_RULE_NAMES`]), or that is a provider's key variable (KEY_ENVS), is left out; it is never an error.  A directory list (`PATH`, …) is the shell's directories, then the
     /// hub's own that the shell's do not name.
@@ -87,6 +119,15 @@ impl ShellEnv {
             Some(v) => Some(v.into()),
             None => std::env::var_os(name),
         }
+    }
+
+    /// The folder the system's programs are under: `/`, unless [`ShellEnv::isolated`] put them elsewhere.
+    pub fn system_root(&self) -> std::path::PathBuf {
+        self.overlay
+            .read()
+            .expect("shell env")
+            .get(SYSTEM_ROOT_VAR)
+            .map_or_else(|| std::path::PathBuf::from("/"), std::path::PathBuf::from)
     }
 
     /// The same as the hub's `Env` (the paths rule and the sandbox's context read it), with the overlay applied.
@@ -204,6 +245,42 @@ mod tests {
             assert_ne!(get(&env, n), Some(OsString::from("/elsewhere")), "{n}");
         }
         assert!(paths.vars.get("PATH").unwrap().starts_with("/opt/x/bin"));
+    }
+
+    #[test]
+    fn an_isolated_environment_has_every_folder_and_program_path_under_its_root() {
+        let root = std::path::Path::new("/iso");
+        let env = ShellEnv::isolated(root);
+        let paths = env.paths_env();
+        for n in PATH_RULE_NAMES {
+            if [
+                "SSH_AUTH_SOCK",
+                "DBUS_SESSION_BUS_ADDRESS",
+                "DRGNX_DIR",
+                "TEMP",
+                "TMP",
+            ]
+            .contains(&n)
+            {
+                continue;
+            }
+            assert!(
+                paths.vars.get(n).is_some_and(|v| v.starts_with("/iso/")),
+                "{n}: {:?}",
+                paths.vars.get(n)
+            );
+        }
+        for dir in [
+            runstav::paths::data_dir(&paths),
+            runstav::paths::state_dir(&paths),
+            runstav::paths::config_dir(&paths),
+        ] {
+            assert!(dir.starts_with(root), "{dir:?}");
+        }
+        assert_eq!(env.system_root(), root.join("system"));
+        assert_eq!(env.var_os("PATH").unwrap(), "/iso/bin");
+        // the default one looks under `/`
+        assert_eq!(ShellEnv::default().system_root(), std::path::Path::new("/"));
     }
 
     #[test]

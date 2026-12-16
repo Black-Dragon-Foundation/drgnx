@@ -317,7 +317,7 @@ pub fn report(
     )
     .values;
     v["browser"] = browser_section(
-        &crate::browser::resolve::resolve(b, &values, &paths::data_dir(env)),
+        &crate::browser::resolve::resolve(b, &values, env, &crate::shell_env::ShellEnv::default()),
         sandbox,
         v["gateway"]["port"]
             .as_u64()

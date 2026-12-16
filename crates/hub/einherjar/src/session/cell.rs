@@ -191,6 +191,14 @@ impl SessionCell {
         lock(&self.process).clone()
     }
 
+    /// The process serving the session: now, or once the launch under way installs it (a restart's resume).  An error
+    /// when the session has no launch under way (closed, exited, ended).
+    pub async fn serving(self: &Arc<Self>) -> Result<Arc<Session>, Error> {
+        // watched before the look, so the install is never missed
+        let watch = self.watch();
+        super::resume::join(self, 0, watch).await
+    }
+
     /// S serves the session from now on, unless a newer launch of it does (a launch of an older epoch that lands late
     /// is not the session's): false then.
     pub fn install(&self, s: Arc<Session>) -> bool {
