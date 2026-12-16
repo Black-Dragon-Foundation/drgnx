@@ -276,7 +276,10 @@ a timer or a count of runs.
   `mem_mib.max` is `ceiling::AUTO`, and `ceiling::hard(spec_max, machine_mib)` is the one ceiling, the machine's room (the
   runner's per-job figure, else its usable memory). The grant, the live grow and the `oom` re-run go up to it and not past
   it; the figure of a key is its rows (the need, times `cap-margin`). A key with no cold row and not heavy starts at
-  `light-cap` (`jobs.sizing.light-cap`, 1024 MiB); a heavy one is a probe at the machine's room. A disturbed run (paused,
+  `light-cap` (`jobs.sizing.light-cap`, 1024 MiB); a heavy one is a probe at the machine's room. The room is never more
+  than `SizeCtx::reachable_mib`: what is free if all our running jobs ended (the memory the OS and the user's programs
+  leave, less the floor and the user's reserve). A demand above it would wait for a room that no end of any job can make
+  (proof ipf12: the machine's total less floor and reserve was 2,786 MiB above it), and every job behind it. A disturbed run (paused,
   squeezed, evicted) never enters the cold window; a censored one stays, as the lower bound it is.
 - **The warm mode** (`warm::mode`, `predict`): a key earns the warm figure when its last `warm-hits` warm predictions were
   all hits; the mode is a function of the rows. `warm-reserve` is `cold`, `typical` or `auto`.
@@ -311,7 +314,9 @@ a timer or a count of runs.
   (`Derived::dependents`), then the time one more token saves, with the memory of one token the job's unit peak; every
   job keeps its first process. `room_mib` is the one computation of the memory room (the budget plus what the jobs hold
   beyond their use), for the sharing and for the check of a cap raise. `pool_cap(base, tokens, units, unit_mib, hard)`
-  is the cap those tokens need; `sleipnir` raises the cap before it writes the tokens.
+  is the cap those tokens need; `sleipnir` raises the cap before it writes the tokens. `after_waiting(room, needs)` takes
+  the needs of the jobs that wait for room (the room's refusals) out of the pool's room, smallest first, as many as it
+  covers: the running jobs give tokens and memory back for a job that would otherwise start only after them.
 
 ## The jobserver and IO (`jobserver`, `io`)
 - `io::weight_of` (P1 1000, P2 500, P3 200, P4 100, P5 50), `io::fits(limits, running, exp)` (admission's IO check) and

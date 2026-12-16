@@ -185,7 +185,12 @@ pub fn size_for(
             .mem_total_mib
             .saturating_sub(limits.floor_mib + limits.reserve_user_mib),
         max_job_mib: limits.max_job_mib,
-        reachable_mib: u64::MAX,
+        // what is free if all our running jobs ended: the memory the OS and the user's programs leave, less the floor and
+        // the user's reserve
+        reachable_mib: m
+            .mem_available_mib
+            .saturating_add(m.running.iter().map(|r| r.current_mib).sum::<u64>())
+            .saturating_sub(limits.floor_mib + limits.reserve_user_mib),
         predicted: basis.map_or(Predicted::Cold, |b| b.predicted),
         mode: basis.map_or(WarmMode::Warm, |b| b.mode),
         oom_jobs: basis.and_then(|b| b.oom_jobs),
@@ -213,7 +218,12 @@ pub fn size(est: &Estimate, ctx: &SizeCtx, s: &SizingSettings) -> Result<Sized, 
     // the machine's room is the ceiling of a job with no maximum of its own (the runner's per-job figure, else its usable
     // memory); an explicit maximum (a user's own `mem_mib`) is the smaller of it and the runner's figure
     let room = ctx.max_job_mib.or(auto.then_some(ctx.usable_mem_mib));
-    let ceiling = crate::ceiling::hard(mem.max, room).max(mem.min);
+    // never more than the machine can ever free for jobs (`reachable_mib`): a demand above it would wait for a room that
+    // no end of any job can make, and every job behind it (proof ipf12: a probe of the machine's total less floor and
+    // reserve, 2,786 MiB above what the OS leaves free)
+    let ceiling = crate::ceiling::hard(mem.max, room)
+        .min(ctx.reachable_mib)
+        .max(mem.min);
     let unit = ctx.unit_mib.unwrap_or(s.unit_mib);
     let cores = cores_of(est, ctx);
     let n_max = if ctx.has_jobs { cores.max(1) } else { 1 };

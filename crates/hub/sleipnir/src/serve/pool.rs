@@ -293,7 +293,12 @@ impl<W: Write + 'static> Serve<W> {
         }
         let room = forseti::alloc::Room {
             cores: (budget.cpu + pool_cpu).max(0.0).floor() as u32,
-            mem_mib: forseti::alloc::room_mib(budget.mem_mib, pool_mib),
+            // the jobs that wait for room count in the sharing: the running jobs give memory back for them (the room's own
+            // list of refusals, dropped when their need fits)
+            mem_mib: forseti::alloc::after_waiting(
+                forseti::alloc::room_mib(budget.mem_mib, pool_mib),
+                &self.room.waiting_needs_mib(),
+            ),
             waiting_p12_cores,
         };
         let shares = forseti::alloc::share(&jobs, &room);

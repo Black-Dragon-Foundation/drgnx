@@ -671,6 +671,12 @@ impl RoomOut {
         !self.last.waits.is_empty()
     }
 
+    /// What the jobs refused for room need, MiB each: the running jobs of the jobserver give memory back for them
+    /// ([`crate::alloc::after_waiting`]).
+    pub fn waiting_needs_mib(&self) -> Vec<u64> {
+        self.last.waits.iter().map(|w| w.need_mib).collect()
+    }
+
     /// Whether a job refused for disk still waits: no room has said that its disk covers its need.
     pub fn disk_waiting(&self) -> bool {
         !self.last.disk_waits.is_empty()

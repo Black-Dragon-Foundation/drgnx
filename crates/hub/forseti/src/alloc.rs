@@ -123,8 +123,16 @@ pub fn room_mib(budget_mib: i64, held_mib: u64) -> u64 {
 /// is work the machine does not run: the running jobs give memory back for it, smallest need first, as many as the room
 /// covers; a need the room cannot cover whole is left out (no giving back for a job that still could not start).
 pub fn after_waiting(mem_mib: u64, needs: &[u64]) -> u64 {
-    std::hint::black_box(needs);
-    mem_mib
+    let mut sorted = needs.to_vec();
+    sorted.sort_unstable();
+    let mut left = mem_mib;
+    for need in sorted {
+        match left.checked_sub(need) {
+            Some(rest) => left = rest,
+            None => break,
+        }
+    }
+    left
 }
 
 /// The memory cap of a pool job that may hold TOKENS tokens: its base grant, plus the biggest UNITS (`grant::top_sum`) for
