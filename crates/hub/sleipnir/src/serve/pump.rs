@@ -866,6 +866,15 @@ impl<W: Write + 'static> Serve<W> {
         let mut result = f.result;
         if let (Some(p), Some(o)) = (parallel, result.as_object_mut()) {
             o.insert("parallel".into(), p);
+            // the file a proof reads on the runner has it too: the frame is the hub's, `result.json` the attempt's
+            let path = l.dir.join(RESULT);
+            let text = result.to_string();
+            if let Err(e) = eitri::replace_file(b, std::path::Path::new(&path), text.as_bytes()) {
+                annall::eline!(
+                    "sleipnir serve: {}: parallel not written: {e}",
+                    path.display()
+                );
+            }
         }
         let rows = result["rows"].as_array().cloned().unwrap_or_default();
         queue.extend(rows.into_iter().map(|row| Frame::Row {

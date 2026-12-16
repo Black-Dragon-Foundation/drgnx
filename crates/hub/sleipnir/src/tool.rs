@@ -58,7 +58,8 @@ pub fn spec<S: AsRef<OsStr>>(
     }
 }
 
-/// Runs PROGRAM ARGS with ENV added; kills it and says so when it outlives LIMIT. The error names the program.
+/// Runs PROGRAM ARGS with ENV added; kills it and says so when it makes no progress for LIMIT. The error names the
+/// program.
 pub fn limited<S: AsRef<OsStr>>(
     b: &saman::Blocking,
     program: &Path,
@@ -79,10 +80,12 @@ pub fn limited<S: AsRef<OsStr>>(
             format!("{name}: `{w}` is never run by the runner"),
         ));
     }
-    match draugr::run(b, spec(b, program, args, env), limit) {
+    // LIMIT is how long the tool may make no progress (no CPU, no bytes read or written): a tool that works on a loaded
+    // machine is never failed for being slow, one that hangs is killed in one window
+    match draugr::run::run_supervised(b, spec(b, program, args, env), limit) {
         Ok(o) => Ok(o),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(villa::Error::timeout(format!(
-            "{name} took longer than {}s",
+            "{name} made no progress for {}s",
             limit.as_secs()
         ))
         .with_source(e)),
@@ -145,6 +148,36 @@ mod tests {
                 assert_eq!(e.kind(), villa::Kind::Refused, "{program} {args:?}: {e:?}");
             }
             assert!(run("/usr/bin/true", &[]).unwrap().status.success());
+        })
+        .unwrap();
+    }
+
+    /// [D] (the proof run ipf11: a healthy podman took longer than the fixed 60 s under load and the attempt could not
+    /// start) The limit of a tool is how long it may make no progress: a tool that works for many times its limit is not
+    /// killed, one that stops is, in one window, and the error says it made no progress.
+    #[test]
+    fn a_slow_tool_that_works_outlives_its_limit_and_one_that_hangs_does_not() {
+        saman::entry(|b| {
+            let works = "i=0; while [ $i -lt 3000000 ]; do i=$((i+1)); done; echo done";
+            let out = limited(
+                b,
+                Path::new("/bin/sh"),
+                &["-c", works],
+                &[],
+                Duration::from_millis(100),
+            )
+            .unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "done");
+            let e = limited(
+                b,
+                Path::new("/bin/sh"),
+                &["-c", "sleep 600"],
+                &[],
+                Duration::from_millis(300),
+            )
+            .unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Timeout, "{e:?}");
+            assert!(e.to_string().contains("no progress"), "{e}");
         })
         .unwrap();
     }

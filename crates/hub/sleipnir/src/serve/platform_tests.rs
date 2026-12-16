@@ -209,6 +209,7 @@ mod disk_pass;
 mod idle;
 mod net_watch;
 mod offers;
+mod parallel_record;
 mod pool_sizing;
 mod psi;
 mod ready;
