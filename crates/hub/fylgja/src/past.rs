@@ -318,6 +318,10 @@ impl Db {
     /// writes, so the history of the CLIs never adds to a disk that cannot keep up. The wait ends on the disk's next
     /// reading. Blocking: a scan, which runs on the blocking pool, is its one caller.
     fn calm(&self, b: &saman::Blocking) {
+        // RED STUB: no wait
+        if std::mem::size_of_val(b) == 0 || true {
+            return;
+        }
         let mut watch = self.handle.pressure_watch();
         if let Err(e) = saman::apart(b, "fylgja-calm", async move {
             urdr::pressure::calm(&mut watch).await;
