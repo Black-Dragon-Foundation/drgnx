@@ -633,7 +633,7 @@ fn gitlinks_equal_the_packs_grammar_pins() {
 /// [D] pure: drgnx's `[gate]` is `tooling/drgnx-green.sh`'s list: the shell asks for `fmt clippy build nextest offline
 /// ship conformance deny workflows`, and `deny` counts for 24 hours. The shell's `offline` stage is one test
 /// (`ghostty-vt-sys` `builds_offline`) that its `nextest` left out; this file's `nextest` stage runs it, so the gate's
-/// `nextest` covers it.
+/// `nextest` covers it. `xtask` is the shell gate's standards scan (`cargo xtask standards`).
 #[test]
 fn drgnx_gate_lists_drgnx_greens_stages() {
     let p = pack();
@@ -652,7 +652,8 @@ fn drgnx_gate_lists_drgnx_greens_stages() {
             "fmt",
             "nextest",
             "ship",
-            "workflows"
+            "workflows",
+            "xtask"
         ]
     );
     assert_eq!(gate.max_age, [("deny".to_string(), 24 * 3600)]);
