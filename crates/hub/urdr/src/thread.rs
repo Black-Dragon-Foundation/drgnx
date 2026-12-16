@@ -447,7 +447,11 @@ impl Store {
                     // a checkpoint ran: what it copied back is no longer pending, and the gauge hears it
                     if let Some((in_log, copied)) = waiting.checkpointed.take() {
                         frames.checkpointed(in_log, copied);
-                        feed(&mut gauge, &out, Event::Wal(frames.pending() * page));
+                        feed(
+                            &mut gauge,
+                            &out,
+                            Event::Checkpointed(frames.pending() * page),
+                        );
                     }
                     let next = waiting.interactive.pop_front();
                     let next = match next {
