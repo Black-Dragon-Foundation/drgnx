@@ -350,6 +350,33 @@ mod tests {
         .unwrap();
     }
 
+    // [D] tmpfs root (proof ipf9: the commit of a fetch of 40,934 files took 10 minutes, two directory syncs a file): the
+    // share of a tree makes no directory sync for its files, whether each file is a new blob or a link of one the store holds
+    #[test]
+    fn the_share_of_a_tree_syncs_no_directory_per_file() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let (one, two) = (root.join("one"), root.join("two"));
+            for i in 0..20 {
+                let text = format!("file {i}");
+                file(b, &one.join(format!("d/f{i}")), text.as_bytes(), 0o444);
+                file(b, &two.join(format!("d/f{i}")), text.as_bytes(), 0o444);
+            }
+            let before = eitri::dir_syncs();
+            let first = share(b, root, &one).unwrap();
+            assert_eq!((first.stored, first.linked), (20, 0));
+            let second = share(b, root, &two).unwrap();
+            assert_eq!((second.stored, second.linked), (0, 20));
+            assert_eq!(
+                eitri::dir_syncs(),
+                before,
+                "a directory was synced for a file of the tree"
+            );
+        })
+        .unwrap();
+    }
+
     // [D] tmpfs root: the sweep removes a blob that no artifact holds and a part that nothing holds; a blob that an
     // artifact holds stays; a second sweep changes nothing (the restart is idempotent).
     #[test]

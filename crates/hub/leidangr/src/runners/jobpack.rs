@@ -889,6 +889,52 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
         .unwrap();
     }
 
+    // [D] pure (proof ipf9, the Hrafn gate: a feature line in one crate's `Cargo.toml` made a second `deps-cargo` of the same
+    // 40,934 files): the locked fetch's key holds the lock files, not the manifests; the resolving fetch, which reads the
+    // manifests, keeps them; a lock that changes changes both
+    #[test]
+    fn a_manifest_edit_keeps_the_locked_fetch_key_and_changes_the_resolving_one() {
+        saman::entry(|b| {
+            let fetch = |name: &str| {
+                format!(
+                    "[[artifact]]\nname = \"{name}\"\nkind = \"fetch\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\n\
+                     hosts = [\"static.crates.io:443\"]\npins = [\"**/Cargo.lock\", \"**/Cargo.toml\"]\nsteps = [[\"true\"]]\n\n"
+                )
+            };
+            let text = format!(
+                "jobs = 1\nproject = \"p\"\n\n[toolchains.gcc]\nimage = \"registry.example/fedora:45@sha256:{D}\"\n\n{}{}",
+                fetch("deps-cargo"),
+                fetch("deps-cargo-resolve")
+            );
+            let src = Fixed {
+                tree: Some(text),
+                base: None,
+                overlay: None,
+            };
+            let found = discover(b, Role::Author, &src).unwrap().unwrap();
+            let key = |name: &str, lock: &str, manifest: &str| {
+                let listing: Vec<(String, String)> = [
+                    ("Cargo.lock", lock),
+                    ("crates/a/Cargo.toml", manifest),
+                    ("crates/a/src/lib.rs", "src"),
+                ]
+                .iter()
+                .map(|(p, h)| (p.to_string(), h.to_string()))
+                .collect();
+                forseti::artifact_key(
+                    &key_inputs(&found, name, &listing, None, "d", vec![], &[]).unwrap(),
+                )
+            };
+            let locked = key("deps-cargo", "l1", "m1");
+            assert_eq!(locked, key("deps-cargo", "l1", "m2"), "a manifest edit");
+            assert_ne!(locked, key("deps-cargo", "l2", "m1"), "a lock edit");
+            let resolving = key("deps-cargo-resolve", "l1", "m1");
+            assert_ne!(resolving, key("deps-cargo-resolve", "l1", "m2"));
+            assert_ne!(resolving, key("deps-cargo-resolve", "l2", "m1"));
+        })
+        .unwrap();
+    }
+
     // [D] pure: a use with `key = false` is left out of the keys the entry's key holds; any other use stays
     #[test]
     fn a_use_with_key_false_is_not_a_key_input() {

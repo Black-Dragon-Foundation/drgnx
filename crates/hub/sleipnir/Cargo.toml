@@ -116,6 +116,7 @@ stund = { workspace = true, features = ["test-hooks"] }   # the loop's timers mo
 hlaup = { path = "../hlaup", version = "0.1.0" }  # stand-in scripts written and run, never busy (ETXTBSY)
 skuld = { path = "../skuld", version = "0.1.0" }
 tempfile.workspace = true
+eitri = { workspace = true, features = ["test-support"] }  # the directory-sync counter of a test
 proptest.workspace = true
 
 [lints]

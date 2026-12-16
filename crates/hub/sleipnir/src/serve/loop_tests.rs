@@ -698,6 +698,71 @@ fn a_committed_artifact_is_heard_while_the_books_of_its_end_are_held() {
     .unwrap();
 }
 
+/// [D] (proof ipf9: two artifact commits of 10 minutes each held both threads of the end's class; four passed jobs kept
+/// their reservations and the queue placed nothing) While every artifact commit is held, the end of a job that builds
+/// no artifact still goes through: its `finished` frame frees its reservation.
+#[test]
+fn a_job_ends_while_two_artifact_commits_are_held() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, open, said) = gated(b, d.path(), "artifact-commit");
+        let hub = start(d.path(), fake);
+        hub.hello();
+        hub.next(b, "the hello-ok", |f| {
+            matches!(f, Frame::HelloOk { .. }).then_some(())
+        });
+        let run = |job: &str, artifact: bool| {
+            let mut spec = super::tests_spec();
+            if artifact {
+                spec.derived.build = Some(forseti::ArtifactBuild {
+                    kind: "command".into(),
+                    key: forseti::ArtifactKey(job.repeat(64)[..64].to_string()),
+                    name: job.into(),
+                    steps: vec![vec!["make".into()]],
+                    keep: None,
+                    image: None,
+                });
+            }
+            hub.send(&Frame::Offer {
+                r: r(job),
+                spec: Box::new(spec),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                grant_hint: None,
+                sizing: None,
+            });
+            hub.next(b, "the admit", |f| {
+                matches!(f, Frame::Admit { r, .. } if r.job == job).then_some(())
+            });
+            hub.send(&Frame::Start {
+                r: r(job),
+                image: Some("img".into()),
+                env: vec![],
+                net_hosts: vec![],
+                net: vec![],
+                pins: vec![],
+                parser: String::new(),
+            });
+        };
+        run("a", true);
+        run("b", true);
+        heard(b, &said, "artifact-commit");
+        heard(b, &said, "artifact-commit");
+        run("c", false);
+        let finished = hub.next_within(b, Duration::from_secs(5), |f| {
+            matches!(f, Frame::Finished { r, .. } if r.job == "c").then_some(())
+        });
+        assert!(
+            finished.is_some(),
+            "a job that builds no artifact did not end behind two held artifact commits"
+        );
+        drop(open);
+        hub.close(b);
+    })
+    .unwrap();
+}
+
 /// [D] (install proof of 2026-12-15: a conformance job ended `infra: killed`, "the attempt's unit ended without a
 /// result") A look at an attempt's unit that fails is no word that the unit ended: the attempt stays running with no
 /// result; the next look that says the unit is down ends it as killed.
