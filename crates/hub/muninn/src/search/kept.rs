@@ -87,7 +87,9 @@ pub(crate) async fn open_test(dir: &Path) -> (urdr::Store, urdr::Handle) {
         .await
         .unwrap()
         .unwrap();
-    open(dir, &handle).await.unwrap()
+    open(dir, &handle, &urdr::disk::Disks::default())
+        .await
+        .unwrap()
 }
 
 /// A test's end for STORE: its thread stopped and joined, on a blocking thread (never a blocking stop on the runtime), so
@@ -326,7 +328,9 @@ mod tests {
     /// The hub's start of the stores, as `server.rs` does it: runtime.db, then the kept facts' file.
     async fn start(hub: &Path) -> ((urdr::Store, urdr::Handle), (urdr::Store, urdr::Handle)) {
         let runtime = runtime_at(hub).await;
-        let kept = open(hub, &runtime.1).await.unwrap();
+        let kept = open(hub, &runtime.1, &urdr::disk::Disks::default())
+            .await
+            .unwrap();
         (runtime, kept)
     }
 
@@ -500,12 +504,16 @@ mod tests {
                 }
             };
             {
-                let (_store, kept) = open(hub, &runtime.1).await.unwrap();
+                let (_store, kept) = open(hub, &runtime.1, &urdr::disk::Disks::default())
+                    .await
+                    .unwrap();
                 check(kept).await;
             }
             // a row that comes to `kv` after the move is not taken: the store holds rows
             kv_set(&runtime.1, "search.install.z", row).await;
-            let (_store, kept) = open(hub, &runtime.1).await.unwrap();
+            let (_store, kept) = open(hub, &runtime.1, &urdr::disk::Disks::default())
+                .await
+                .unwrap();
             check(kept.clone()).await;
             assert_eq!(install(&kept, "z").await, None, "taken once");
             assert_eq!(

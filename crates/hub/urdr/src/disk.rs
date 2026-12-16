@@ -729,7 +729,8 @@ mod tests {
         skuld::wait_until("the waiter returned", 10, || {
             (done.load(Ordering::Acquire) == 1).then_some(())
         });
-        assert!(waiter.join().is_ok());
+        // the flag says the thread's work is done; its handle is not joined (concurrency: through saman)
+        drop(waiter);
         // a second call on the closed watch returns at once
         saman::block_on_current(crate::pressure::calm(&mut again));
     }

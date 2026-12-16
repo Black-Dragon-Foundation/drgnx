@@ -47,7 +47,7 @@ impl Disks {
     /// A store NAME whose file is in FOLDER joins its disk (the folder's device id).
     pub fn join(&self, b: &saman::Blocking, folder: &Path, name: &str) -> Result<Member> {
         use std::os::unix::fs::MetadataExt;
-        let dev = eitri::metadata(b, folder).map_err(Error::Io)?.dev();
+        let dev = eitri::fs::metadata(b, folder).map_err(Error::Io)?.dev();
         self.join_device(dev, name)
     }
 
