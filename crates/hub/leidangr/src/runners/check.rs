@@ -1063,7 +1063,39 @@ pub fn graph(
         memo: BTreeMap::new(),
         stack: vec![],
     };
-    words.iter().map(|w| plan_stage(b, &mut cx, w)).collect()
+    let mut planned = words
+        .iter()
+        .map(|w| plan_stage(b, &mut cx, w))
+        .collect::<villa::Result<Vec<Planned>>>()?;
+    count_dependents(&mut planned);
+    Ok(planned)
+}
+
+/// Each planned job learns how many jobs of its check wait for it, through every level of `needs` (a build before
+/// nextest and conformance): the runner's jobserver gives its spare tokens to the job on the critical path first.
+fn count_dependents(planned: &mut [Planned]) {
+    let needs: BTreeMap<&str, &[String]> = planned
+        .iter()
+        .map(|p| (p.stage.as_str(), p.needs.as_slice()))
+        .collect();
+    let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+    for p in planned.iter() {
+        let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        let mut todo: Vec<&str> = p.needs.iter().map(String::as_str).collect();
+        while let Some(n) = todo.pop() {
+            if seen.insert(n)
+                && let Some(more) = needs.get(n)
+            {
+                todo.extend(more.iter().map(String::as_str));
+            }
+        }
+        for n in seen {
+            *counts.entry(n.to_string()).or_default() += 1;
+        }
+    }
+    for p in planned {
+        p.job.derived.dependents = counts.get(&p.stage).copied().unwrap_or(0);
+    }
 }
 
 /// The check's verdict: the worst of its stages (infra over fail over stopped over pass); a check without stages passes.
@@ -2238,6 +2270,25 @@ run = ["true"]
         assert_eq!(exit_code(Verdict::Fail), 1);
         assert_eq!(exit_code(Verdict::Infra), 75);
         assert_eq!(exit_code(Verdict::Stopped), 75);
+    }
+
+    /// [D] pure (the runners repair's F2, the pool's order): a job that others of its check wait for, transitively, says
+    /// how many: `lint` is waited for by `after`, and `after` by nothing.
+    #[test]
+    fn a_stage_that_others_wait_for_counts_its_dependents() {
+        saman::entry(|b| {
+            let p = plan(b, &["after"]);
+            let by = |s: &str| p.iter().find(|x| x.stage == s).unwrap();
+            assert_eq!(by("lint").job.derived.dependents, 1);
+            assert_eq!(by("after").job.derived.dependents, 0);
+            let mut spec = crate::runners::queue::blank_spec("lint");
+            apply(&by("lint").job, &mut spec);
+            assert_eq!(
+                spec.derived.dependents, 1,
+                "the spec carries it to the runner"
+            );
+        })
+        .unwrap();
     }
 
     /// [D] pure (the runners repair's F2): a stage writes no memory number. A `mem` line is refused by name, with the

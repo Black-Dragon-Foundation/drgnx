@@ -40,10 +40,13 @@ fn the_peaks_of_an_admitted_job_stay_until_it_ends() {
                 .any(|f| matches!(f, Frame::Admit { r, .. } if r.job == "j2")),
             "j2 is admitted"
         );
-        s.pool_units.insert("j2".into(), vec![4096]);
+        s.pool_jobs.insert(
+            "j2".into(),
+            super::super::pool::Entry::admitted(vec![4096], 2048, None),
+        );
         assert!(s.ready(b) == Next::Go);
         assert!(
-            s.pool_units.contains_key("j2"),
+            s.pool_jobs.contains_key("j2"),
             "a read before its start dropped the peaks of an admitted job"
         );
     })

@@ -42,6 +42,7 @@ mod parallel;
 pub mod platform;
 #[cfg(test)]
 mod platform_tests;
+mod pool;
 mod pump;
 mod room;
 mod sync_in;
@@ -510,22 +511,6 @@ const KEY_USE_SENT: &str = "key-use.sent";
 #[cfg(target_os = "linux")]
 const NET_ALLOW: &str = "net-allow";
 
-/// The machine's jobserver pool ([`crate::linux::jobserver::Pool`]): made with the first job that takes part, then sized
-/// on every `ready`; both on the control class (its fifo and its count file are written there).
-enum JobPool {
-    /// None made yet.
-    Closed,
-    /// Being made; the starts that wait for its fifo, in order.
-    Opening(Vec<(JobRef, launch::StartAsk)>),
-    /// Made: its fifo, the pool, and the pool's turn. Each size takes the turn, takes the pool out of its lock, sizes
-    /// it with no lock held and puts it back ([`crate::linux::jobserver::Pool::set_target_shared`]).
-    Open(
-        PathBuf,
-        std::sync::Arc<std::sync::Mutex<Option<crate::linux::jobserver::Pool>>>,
-        std::sync::Arc<saman::Serial>,
-    ),
-}
-
 enum Event {
     Frame(Frame),
     End,
@@ -587,8 +572,8 @@ pub struct Serve<W: Write + 'static> {
     sizing: forseti::SizingSettings,
     /// The last `MemAvailable` read and when: the fall of memory is read from two reads.
     last_avail: Option<(Instant, u64)>,
-    /// The measured unit peaks each jobserver job was admitted with, MiB, by job (the pool's tokens follow the biggest).
-    pool_units: BTreeMap<String, Vec<u64>>,
+    /// What the jobserver keeps of each job that takes part, by job, from its admission to its end ([`pool::Entry`]).
+    pool_jobs: BTreeMap<String, pool::Entry>,
     /// The offers that wait for the one being admitted, oldest first: each is weighed against what runs here when its turn
     /// comes ([`Serve::offers_go`]), so a burst never counts one old copy of the running jobs.
     offers_wait: std::collections::VecDeque<admission::OfferAsk>,
@@ -609,8 +594,6 @@ pub struct Serve<W: Write + 'static> {
     p12_waiting: bool,
     /// The most cores such a refused offer needs (the jobserver leaves them tokens first).
     p12_cores: u32,
-    /// The machine's jobserver, made when the first job that takes part starts ([`launch`]).
-    jobserver: JobPool,
     /// The jobs whose IO the runner capped under pressure, and the cap's device (`io.max`).
     io_capped: Vec<JobId>,
     /// The last failure of a cap, as said: the same one is not said again until a cap succeeds.
@@ -792,7 +775,7 @@ impl<W: Write + 'static> Serve<W> {
             ),
             sizing: forseti::SizingSettings::default(),
             last_avail: None,
-            pool_units: BTreeMap::new(),
+            pool_jobs: BTreeMap::new(),
             offers_wait: std::collections::VecDeque::new(),
             paused: Vec::new(),
             load_frozen: Vec::new(),
@@ -802,7 +785,6 @@ impl<W: Write + 'static> Serve<W> {
             io_weights: BTreeMap::new(),
             p12_waiting: false,
             p12_cores: 0,
-            jobserver: JobPool::Closed,
             io_capped: Vec::new(),
             io_cap_said: None,
             last_ready: now,
@@ -1185,7 +1167,7 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Stop;
         }
         // the pool its running jobs hold tokens of is this `serve`'s again
-        if self.jobserver_adopt() == Next::Stop {
+        if self.pool_adopt() == Next::Stop {
             return Next::Stop;
         }
         self.sweep_projection();
@@ -1345,7 +1327,7 @@ impl<W: Write + 'static> Serve<W> {
         self.ladder(b2, &m, s.pressure);
         let (ours_mib, others_mib) = forseti::ladder::split_load(&m);
         self.grow(s.candidates, &m.running);
-        self.jobserver_tick(&m, &b);
+        self.pool_tick(&m, &b);
         self.weigh(&m.running, &s.units);
         self.io_tick(b2, &m, &s.units);
         // what a job may take here and what we hold: told when it changed, by the read that carries the same facts, and
@@ -1597,182 +1579,6 @@ impl<W: Write + 'static> Serve<W> {
                 match done {
                     Ok(()) => s.mark(&id, "killed", &reason),
                     Err(e) => annall::eline!("sleipnir serve: the kill of {id}: {e}"),
-                }
-                Next::Go
-            },
-        );
-    }
-
-    /// The machine's jobserver pool made on the control class for the start of R (ASK), the first job that takes part
-    /// in it (its pack says `jobserver`); the starts that come meanwhile wait for it too. Then sized by a `ready` read at
-    /// once, then on every `ready` ([`Serve::jobserver_tick`]). A pool that can't be made is said, and its starts go
-    /// without it.
-    fn jobserver_open(&mut self, _b: &saman::Blocking, r: JobRef, ask: launch::StartAsk) -> Next {
-        if let JobPool::Opening(waiting) = &mut self.jobserver {
-            waiting.push((r, ask));
-            return Next::Go;
-        }
-        self.jobserver_make(vec![(r, ask)])
-    }
-
-    /// A `serve` started again beside running jobs that take part in the jobserver takes the pool over at its hello (the
-    /// event), not when a new such job starts: the jobs hold tokens of the pool a `serve` before made, and until this
-    /// `serve` owns the pool again nothing sizes it by the budget or counts what those jobs return. Nothing waits for it
-    /// (no start is pending), so the pool is made, sized by a `ready`, and left open.
-    fn jobserver_adopt(&mut self) -> Next {
-        let takes_part = self
-            .live
-            .values()
-            .any(|l| l.meta.started().is_some() && l.meta.spec.derived.jobserver);
-        if !takes_part || !matches!(self.jobserver, JobPool::Closed) {
-            return Next::Go;
-        }
-        self.jobserver_make(vec![])
-    }
-
-    /// The pool made on the control class, the starts WAITING for it (none when it is taken over) started when it is
-    /// made. The one place that opens the pool: a first job that takes part, or the hello of a restarted `serve`.
-    fn jobserver_make(&mut self, waiting: Vec<(JobRef, launch::StartAsk)>) -> Next {
-        let dir = self.cfg.root.join("jobserver");
-        self.jobserver = JobPool::Opening(waiting);
-        self.call(
-            &calls::CONTROL,
-            "jobserver-open",
-            None,
-            move |b| crate::linux::jobserver::Pool::open(b, &dir),
-            |s, b, done| {
-                let waiting = match std::mem::replace(&mut s.jobserver, JobPool::Closed) {
-                    JobPool::Opening(w) => w,
-                    _ => vec![],
-                };
-                let fifo = match done.and_then(|made| made) {
-                    Ok(pool) => {
-                        let fifo = pool.path().to_path_buf();
-                        s.jobserver = JobPool::Open(
-                            fifo.clone(),
-                            std::sync::Arc::new(std::sync::Mutex::new(Some(pool))),
-                            std::sync::Arc::new(saman::Serial::new()),
-                        );
-                        // sized by the machine as read now (a `ready`), never by a read on the loop
-                        s.last_ready = Instant::now();
-                        if s.ready(b) == Next::Stop {
-                            return Next::Stop;
-                        }
-                        Some(fifo)
-                    }
-                    Err(e) => {
-                        annall::eline!("sleipnir serve: {e}");
-                        None
-                    }
-                };
-                for (r, ask) in waiting {
-                    if s.start_with(&r, ask, fifo.clone()) == Next::Stop {
-                        return Next::Stop;
-                    }
-                }
-                Next::Go
-            },
-        )
-    }
-
-    /// Sizes the jobserver's pool to the budget now ([`forseti::jobserver::tokens`]): the CPU and memory the machine can
-    /// still give it plus what its own jobs hold, less the cores a refused P1–P2 offer needs. A rise is tokens at once;
-    /// a fall takes tokens back only as the jobs return them. The fifo's tokens and the count file are written on the
-    /// control class, one size at a time (the next `ready` sizes it again).
-    fn jobserver_tick(&mut self, m: &forseti::MachineState, b: &forseti::Budget) {
-        let JobPool::Open(_, pool, turn) = &self.jobserver else {
-            return;
-        };
-        let (pool, turn) = (pool.clone(), turn.clone());
-        if self.running("jobserver") {
-            return;
-        }
-        // the cores a refused P1-P2 offer needs are kept for the sizing that uses them: a read that finds no pool, or a
-        // sizing under way, leaves them for the next one (the concurrency audit, C13 b)
-        let cores = std::mem::take(&mut self.p12_cores);
-        // a job that takes part may hold tokens until it has ended: when none is alive, the tokens that are not in the
-        // fifo are lost with the jobs that were killed, and the pool counts them again (the concurrency audit, C2)
-        let jobs_hold = self
-            .live
-            .values()
-            .any(|l| l.meta.spec.derived.jobserver && !l.ended());
-        let mine: BTreeSet<String> = self
-            .live
-            .values()
-            .filter(|l| l.meta.started().is_some() && l.meta.spec.derived.jobserver)
-            .map(|l| l.meta.r.job.clone())
-            .collect();
-        let unit_mib = self
-            .live
-            .values()
-            .filter(|l| l.meta.spec.derived.jobserver)
-            .filter_map(|l| l.meta.spec.derived.unit_mib)
-            .min()
-            .unwrap_or(self.sizing.unit_mib);
-        // the measured peaks of the pool's units, biggest first, from the estimates its jobs were admitted with: kept from
-        // the admission until the job's end, also while it waits for its inputs and its start (C13 a)
-        let alive: BTreeSet<&str> = self
-            .live
-            .values()
-            .filter(|l| l.meta.spec.derived.jobserver && !l.ended())
-            .map(|l| l.meta.r.job.as_str())
-            .collect();
-        self.pool_units.retain(|id, _| alive.contains(id.as_str()));
-        let mut units: Vec<u64> = self.pool_units.values().flatten().copied().collect();
-        units.sort_unstable_by(|a, b| b.cmp(a));
-        units.truncate(256);
-        let (mut pool_cpu, mut pool_mib) = (0.0, 0);
-        for r in m.running.iter().filter(|r| mine.contains(&r.id.0)) {
-            pool_cpu += if r.expected.known() {
-                r.expected.cpu
-            } else {
-                f64::from(r.cores)
-            };
-            pool_mib += r.reserve_mib.saturating_sub(r.current_mib);
-        }
-        let n = forseti::jobserver::tokens(&forseti::jobserver::PoolInput {
-            units,
-            budget: *b,
-            pool_cpu,
-            pool_mib,
-            unit_mib,
-            waiting_p12_cores: cores,
-        });
-        // the same look counts each job's compilers: the parallelism its result records (`parallel`)
-        let platform = self.platform.clone();
-        let ids: Vec<String> = mine.into_iter().collect();
-        self.call(
-            &calls::CONTROL,
-            "jobserver",
-            None,
-            move |b| {
-                let total =
-                    crate::linux::jobserver::Pool::set_target_shared(b, &turn, &pool, n, jobs_hold);
-                let rustc: Vec<(String, u32)> = ids
-                    .into_iter()
-                    .map(|id| {
-                        let n = platform.job_procs(b, &id, "rustc");
-                        (id, n)
-                    })
-                    .collect();
-                (total, rustc)
-            },
-            |s, _b, done| {
-                match done {
-                    Ok((total, rustc)) => {
-                        let total = total
-                            .inspect_err(|e| annall::eline!("sleipnir serve: {e}"))
-                            .ok();
-                        if let Some(total) = total {
-                            let at = now_s();
-                            for (id, n) in rustc {
-                                for (_, l) in s.live.iter_mut().filter(|(k, _)| k.0 == id) {
-                                    l.parallel.look(at, total, n);
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => annall::eline!("sleipnir serve: {e}"),
                 }
                 Next::Go
             },

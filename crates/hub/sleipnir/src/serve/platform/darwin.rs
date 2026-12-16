@@ -442,6 +442,16 @@ impl Platform for DarwinPlatform {
         None
     }
 
+    fn sized(
+        &self,
+        _b: &saman::Blocking,
+        _id: &str,
+        _cap_mib: u64,
+        _max_mib: u64,
+    ) -> Option<Sized> {
+        None
+    }
+
     fn resize(&self, _b: &saman::Blocking, _r: &Resize) -> villa::Result<()> {
         Err(villa::Error::unavailable(
             "a Mac runner doesn't resize jobs",

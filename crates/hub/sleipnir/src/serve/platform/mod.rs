@@ -284,6 +284,9 @@ pub trait Platform: Send + Sync {
         cap_mib: u64,
         max_mib: u64,
     ) -> Option<Sized>;
+    /// Job ID as a resize sees it, near its cap or not (a cap raised for the jobserver's tokens, ahead of use), with its
+    /// cap CAP_MIB and its most MAX_MIB; none: no resize on this platform, or the job's container is not there.
+    fn sized(&self, b: &saman::Blocking, id: &str, cap_mib: u64, max_mib: u64) -> Option<Sized>;
     /// Carries a grow out.
     fn resize(&self, b: &saman::Blocking, r: &Resize) -> villa::Result<()>;
     /// What job ID's CPU weight is set on; none: no weights on this platform.

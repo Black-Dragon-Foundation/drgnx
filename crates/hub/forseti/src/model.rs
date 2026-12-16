@@ -353,6 +353,10 @@ pub struct Derived {
     /// The memory one unit of the job's work takes, MiB ([`crate::admit::jobs_for`]); none: the default.
     #[serde(default)]
     pub unit_mib: Option<u64>,
+    /// The jobs of its check that wait for this one, transitively (a build before nextest and conformance): the
+    /// jobserver's order of spare tokens ([`crate::alloc`]) puts the job on the critical path first.
+    #[serde(default)]
+    pub dependents: u32,
     /// The identity of the job's toolchain: its image's platform digest ([`crate::artifact::toolchain_identity`]). It
     /// is in the keys that name the toolchain, the env stamp and the slot family; none: the job names no toolchain.
     #[serde(default)]

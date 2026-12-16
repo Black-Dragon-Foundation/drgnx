@@ -799,6 +799,10 @@ impl Platform for LinuxPlatform {
         if !near {
             return None;
         }
+        self.sized(b, id, cap_mib, max_mib)
+    }
+
+    fn sized(&self, b: &saman::Blocking, id: &str, cap_mib: u64, max_mib: u64) -> Option<Sized> {
         let container = self.container(id);
         let current_mib = resize::container_cgroup(b, &container)
             .and_then(|cg| resize::current_mib(b, &cg))

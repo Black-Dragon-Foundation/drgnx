@@ -305,7 +305,13 @@ a timer or a count of runs.
   miss), the ladder's trigger and last step (in the machine block), and each `oom` attempt with its end.
 - **The jobserver** (`jobserver::tokens(&PoolInput)`): the smaller of the CPU and the memory the machine can give the
   pool, where the memory counts the biggest unit peaks (`PoolInput::units`), less the cores a waiting P1-P2 job needs, at
-  least 1. `sleipnir` keeps the fifo (`Derived::jobserver` jobs take part).
+  least 1. `sleipnir` keeps the fifos (`Derived::jobserver` jobs take part), one for each job.
+- **The allocation** (`alloc`, pure): `share(&[PoolJob], &Room)` says how many parallel processes each pool job holds:
+  work-conserving, each job bounded by `ceil(parallel)` (else the room's cores), by priority, then dependents
+  (`Derived::dependents`), then the time one more token saves, with the memory of one token the job's unit peak; every
+  job keeps its first process. `room_mib` is the one computation of the memory room (the budget plus what the jobs hold
+  beyond their use), for the sharing and for the check of a cap raise. `pool_cap(base, tokens, units, unit_mib, hard)`
+  is the cap those tokens need; `sleipnir` raises the cap before it writes the tokens.
 
 ## The jobserver and IO (`jobserver`, `io`)
 - `io::weight_of` (P1 1000, P2 500, P3 200, P4 100, P5 50), `io::fits(limits, running, exp)` (admission's IO check) and

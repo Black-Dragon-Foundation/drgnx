@@ -19,6 +19,8 @@ pub const RESERVATION_SLACK_S: u64 = 600;
 pub struct Refused {
     pub why: String,
     pub reason: Option<WaitReason>,
+    /// A raise of a pool job's cap that the room could not give (what it needed, what the room had).
+    pub raise: Option<resize::RaiseRefused>,
 }
 
 impl Refused {
@@ -26,6 +28,7 @@ impl Refused {
         Refused {
             why: format!("{reason:?}"),
             reason: Some(reason),
+            raise: None,
         }
     }
 
@@ -33,6 +36,15 @@ impl Refused {
         Refused {
             why: why.into(),
             reason: None,
+            raise: None,
+        }
+    }
+
+    fn raise(r: resize::RaiseRefused) -> Refused {
+        Refused {
+            why: format!("the raise {r}"),
+            reason: None,
+            raise: Some(r),
         }
     }
 }
@@ -216,6 +228,65 @@ pub fn grow(
     g: &Grow,
     apply: impl FnOnce(&Resize) -> villa::Result<()>,
 ) -> Result<Option<Resize>, Refused> {
+    resized(
+        b2,
+        here,
+        g,
+        |budget, head| Ok(resize::grow(&g.job, budget, head)),
+        apply,
+    )
+}
+
+/// Raises G's job to TO_MIB ([`resize::raise`]: the cap the pool's tokens need, ahead of their use) under the same lock,
+/// the same budget and the same reservation as a grow.
+pub fn raise(
+    b2: &saman::Blocking,
+    here: &Here<'_>,
+    g: &Grow,
+    to_mib: u64,
+    apply: impl FnOnce(&Resize) -> villa::Result<()>,
+) -> Result<Option<Resize>, Refused> {
+    resized(
+        b2,
+        here,
+        g,
+        // the room is [`forseti::alloc::room_mib`], the pool's own computation, read again under the lock
+        |budget, head| resize::raise(&g.job, to_mib, budget, head).map_err(Refused::raise),
+        apply,
+    )
+}
+
+/// Lowers G's job to TO_MIB ([`resize::shrink`]: the cap its tokens need now, after they were taken back), under the same
+/// lock; the job's reservation falls by what it gives back, so the room is the machine's again ([`forseti::alloc::room_mib`]).
+/// A cap under the job's use is refused.
+pub fn lower(
+    b2: &saman::Blocking,
+    here: &Here<'_>,
+    g: &Grow,
+    to_mib: u64,
+    apply: impl FnOnce(&Resize) -> villa::Result<()>,
+) -> Result<Option<Resize>, Refused> {
+    resized(
+        b2,
+        here,
+        g,
+        |_, _| {
+            resize::shrink(&g.job, to_mib)
+                .map(Some)
+                .map_err(|e| Refused::because(e.to_string()))
+        },
+        apply,
+    )
+}
+
+/// The one body of a grow, a raise and a lowering: DECIDE says the resize from the machine's budget and the head; APPLY carries it out.
+fn resized(
+    b2: &saman::Blocking,
+    here: &Here<'_>,
+    g: &Grow,
+    decide: impl FnOnce(&forseti::Budget, Option<&Head>) -> Result<Option<Resize>, Refused>,
+    apply: impl FnOnce(&Resize) -> villa::Result<()>,
+) -> Result<Option<Resize>, Refused> {
     let Here {
         b,
         probe,
@@ -232,14 +303,14 @@ pub fn grow(
         m.running = ours.to_vec();
         let budget = forseti::budget(&m, limits);
         let head = g.head.map(|h| h.on(&m, &budget, ours));
-        let Some(r) = resize::grow(&g.job, &budget, head.as_ref()) else {
+        let Some(r) = decide(&budget, head.as_ref())? else {
             return Ok(None);
         };
         let mut held = rs
             .read(b2, scheduler, &g.reservation)
             .map_err(|e| Refused::because(format!("the job's reservation: {e}")))?;
         apply(&r).map_err(|e| Refused::because(e.to_string()))?;
-        held.reserve_mib += r.delta_mib();
+        held.reserve_mib = (held.reserve_mib + r.delta_mib()).saturating_sub(r.released_mib());
         rs.put(b2, &held)
             .map_err(|e| Refused::because(format!("the reservation can't be written: {e}")))?;
         Ok(Some(r))

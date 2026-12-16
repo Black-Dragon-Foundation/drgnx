@@ -247,14 +247,10 @@ impl<W: Write + 'static> Serve<W> {
         if !l.meta.spec.derived.jobserver {
             return self.start_with(r, ask, None);
         }
-        match &self.jobserver {
-            super::JobPool::Open(fifo, ..) => {
-                let fifo = fifo.clone();
-                self.start_with(r, ask, Some(fifo))
-            }
-            super::JobPool::Closed | super::JobPool::Opening(_) => {
-                self.jobserver_open(b, r.clone(), ask)
-            }
+        // its own fifo: made with the job's first start, kept with the job until its end
+        match self.pool_jobs.get(&r.job).and_then(|e| e.fifo_path()) {
+            Some(fifo) => self.start_with(r, ask, Some(fifo)),
+            None => self.pool_open(b, r.clone(), ask),
         }
     }
 

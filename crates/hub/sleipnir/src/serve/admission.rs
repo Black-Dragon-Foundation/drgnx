@@ -70,6 +70,8 @@ enum OfferOut {
         dir: PathBuf,
         meta: Box<Meta>,
         unit_peaks: Vec<u64>,
+        /// The key's measured parallelism (`Estimate::Known::parallel`): the most tokens its job can use.
+        parallel: Option<f64>,
     },
 }
 
@@ -196,6 +198,13 @@ impl Ctx {
             }) => units.iter().map(|u| u.1).collect(),
             _ => vec![],
         };
+        let parallel = match &offer.basis {
+            Some(forseti::Basis {
+                estimate: forseti::Estimate::Known { parallel, .. },
+                ..
+            }) => *parallel,
+            _ => None,
+        };
         let here = admit::Here {
             b,
             probe: &*self.platform,
@@ -222,6 +231,7 @@ impl Ctx {
             .as_ref()
             .map_or_else(Default::default, |b| b.settings.follow());
         let need_mib = o.spec.mem_mib.min;
+        let takes_part = o.spec.derived.jobserver;
         let meta = Meta {
             hub_id: self.cfg.hub_id.clone(),
             r: o.r.clone(),
@@ -243,6 +253,7 @@ impl Ctx {
             ),
             input_key: o.input_key,
             slot: None,
+            pool_base_mib: takes_part.then_some(admitted.grant.mem_cap_mib),
         };
         // R1: the register entry first, then the folder; an entry that cannot be written refuses the offer
         if let Err(e) = self.register_job(b, &dir, &meta.spec) {
@@ -261,6 +272,7 @@ impl Ctx {
             dir,
             meta: Box::new(meta),
             unit_peaks,
+            parallel,
         }
     }
 }
@@ -546,14 +558,20 @@ impl<W: Write + 'static> Serve<W> {
                 dir,
                 meta,
                 unit_peaks,
+                parallel,
             } => {
                 let r = meta.r.clone();
                 let grant = meta.grant;
+                let takes_part = meta.spec.derived.jobserver;
                 self.live
                     .insert((r.job.clone(), r.attempt), Live::new(dir, *meta));
                 self.waited.remove(&r.job);
-                if !unit_peaks.is_empty() {
-                    self.pool_units.insert(r.job.clone(), unit_peaks);
+                if takes_part {
+                    // what the pool knows of the job from its admission to its end: its units, its first cap, its bound
+                    self.pool_jobs.insert(
+                        r.job.clone(),
+                        super::pool::Entry::admitted(unit_peaks, grant.mem_cap_mib, parallel),
+                    );
                 }
                 self.mark(&r.job, "admitted", "");
                 self.room.admitted(&r.job);
@@ -600,6 +618,7 @@ mod tests {
                 record: forseti::attempt::Attempt::restored("j", 1, 0, 0, started.then_some(0)),
                 input_key: key.into(),
                 slot: started.then_some(slot),
+                pool_base_mib: None,
             },
         )
     }
