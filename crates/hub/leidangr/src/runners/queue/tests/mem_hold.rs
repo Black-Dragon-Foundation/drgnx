@@ -388,6 +388,46 @@ fn a_pressure_refusal_holds_the_job_off_the_runner_until_a_ready_reads_it_under_
     .unwrap();
 }
 
+// [D] pure (C15 of the concurrency audit) A refusal for a figure that the runner's `ready` does not give (the app-memory
+// pressure of a machine that reads none) ends at that `ready`: the runner stopped reading for it on the same rule, so the
+// hub does not hold the job off for a reading that never comes.
+#[test]
+fn a_pressure_refusal_for_a_figure_the_runner_does_not_give_ends_at_its_ready() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 100);
+            assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+            let r = current(&q, "x1");
+            frame(
+                &q,
+                "r1",
+                Frame::Refuse {
+                    r,
+                    why: "pressure".into(),
+                    reason: Some(forseti::WaitReason::Pressure {
+                        what: "app memory",
+                        value: 55.0,
+                        limit: 40.0,
+                    }),
+                },
+                101,
+            );
+            ready_cpu(&q, 0.0, 102);
+            assert_eq!(
+                placed(&q, 102).as_deref(),
+                Some("r1"),
+                "no reading of the figure: the hold ends"
+            );
+        })
+    })
+    .unwrap();
+}
+
 /// What r1's last room says it refused (the hub's view of the runner's wait rows), by job.
 fn waits_of(q: &Queue, runner: &str) -> Vec<String> {
     let runner = runner.to_string();

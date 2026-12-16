@@ -32,6 +32,10 @@ pub(super) static SAMPLE: Class = Class::new("serve-sample", 1, 2);
 pub(super) static ADMIT: Class = Class::new("serve-admit", 1, 16);
 /// An attempt's checkout, preparation, launch and end.
 pub(super) static ATTEMPT: Class = Class::new("serve-attempt", 2, 32);
+/// The end of an attempt that builds no artifact (its result made whole, its pool folders released) and the books that
+/// close every end (a walk of the slot's build tree, the folders it gives back): the end of a job never waits behind a
+/// start, and a burst of starts never refuses an end. The queue holds an end for each job that runs, so it is wide.
+pub(super) static END: Class = Class::new("serve-end", 4, 256);
 /// The end of an attempt that builds an artifact: its commit hashes, links and syncs every file of a folder, minutes for a
 /// large fetch. A class of its own, so that such a commit never holds a thread of [`ATTEMPT`]: the end of every other
 /// job (its result, its reservation given back) goes through whatever commits are slow (proof ipf9).

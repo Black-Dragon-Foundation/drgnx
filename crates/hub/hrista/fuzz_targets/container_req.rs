@@ -89,7 +89,7 @@ fuzz_target!(|data: &[u8]| {
     } else {
         assert_eq!(a[25], "--network=none");
     }
-    assert!(a[27].ends_with(":/work:Z") && !a[27].contains(','));
+    assert!(a[27].ends_with(":/work:z") && !a[27].contains(','));
     assert_eq!(a[29], "/work");
     assert_eq!(a[30 + extra], image);
     assert!(image.contains("@sha256:") && !image.starts_with('-'));

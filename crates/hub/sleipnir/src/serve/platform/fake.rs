@@ -41,6 +41,8 @@ pub struct Calls {
     pub cleanups: usize,
     /// The thread each cleanup pass ran on, by name.
     pub cleanup_threads: Shared<Vec<String>>,
+    /// Whether the cleanup passes started from now on panic when they run (a test of a pass that dies).
+    pub cleanup_panics: bool,
     /// The island set on (its CPUs) or off, in order.
     pub islands: Vec<Option<String>>,
     /// Each launched attempt's environment.
@@ -440,6 +442,7 @@ impl Platform for Fake {
         let mut c = saman::lock(&self.calls);
         c.cleanups += 1;
         let threads = c.cleanup_threads.clone();
+        let panics = c.cleanup_panics;
         // the one removal of a reservation file is the plan's (what the real host does with `Remove::Reservation`)
         let (root, own, up) = (
             root.to_path_buf(),
@@ -451,6 +454,7 @@ impl Platform for Fake {
         Box::new(move |b| {
             let name = std::thread::current().name().unwrap_or("").to_string();
             saman::lock(&threads).push(name);
+            assert!(!panics, "a test's cleanup pass dies");
             let seen = cleanup::Seen {
                 folders: crate::serve::attempts::scan(b, &root, &|u| saman::lock(&up).contains(u)),
                 reservations: reservations

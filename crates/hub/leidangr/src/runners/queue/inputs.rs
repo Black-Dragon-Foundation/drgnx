@@ -510,6 +510,13 @@ impl Queue {
             .collect()
     }
 
+    /// The effective priority of each of JOBS: a job lifts what it needs, what makes the inputs it is held for, and the job
+    /// that holds a state path it waits for ([`forseti::effective_priorities`]). Read from the store each time.
+    pub(super) fn effective_in(st: &Core, jobs: &[Job]) -> HashMap<JobId, Priority> {
+        // STUB (red run): no lock edges
+        forseti::effective_priorities(jobs, &[], &[], &Self::input_makes(st))
+    }
+
     /// What job Q waits for, in words: its phase's, and for a job held for inputs, the wait of each maker that waits too,
     /// from the maker's own phase (so a maker held for a missing `jobs allow` names the command in its consumer's text).
     pub(super) fn wait_words(st: &Core, q: &QJob) -> String {

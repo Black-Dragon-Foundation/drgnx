@@ -209,10 +209,6 @@ pub fn without_jobs_flag(argv: &[String]) -> Vec<String> {
 fn script_without_jobs(s: &str) -> String {
     const JOBS: &str = "{jobs}";
     const FLAGS: [&str; 3] = ["-j", "--jobs", "--build-jobs"];
-    // STUB (red run): returns the script unchanged
-    if s.len() > 0 {
-        return s.to_string();
-    }
     let mut words: Vec<(&str, &str)> = vec![];
     let mut rest = s;
     while !rest.is_empty() {
@@ -227,9 +223,8 @@ fn script_without_jobs(s: &str) -> String {
     let mut i = 0;
     while i < words.len() {
         let (w, gap) = words[i];
-        if matches!(w, "&&" | "||" | ";" | "|") || w.ends_with(';') || gap.contains('\n') {
-            own = true;
-        }
+        // a new command starts after this word
+        let ends = matches!(w, "&&" | "||" | ";" | "|") || w.ends_with(';') || gap.contains('\n');
         if w == "--" {
             own = false;
         }
@@ -237,17 +232,32 @@ fn script_without_jobs(s: &str) -> String {
             w.strip_prefix(f)
                 .is_some_and(|rest| rest == JOBS || rest.strip_prefix('=') == Some(JOBS))
         });
-        if w == "CARGO_BUILD_JOBS={jobs}" || (own && glued) {
-            i += 1;
-            continue;
+        // the words dropped, and the white space after the last of them
+        let dropped = if w == "CARGO_BUILD_JOBS={jobs}" || (own && glued) {
+            Some((1, gap))
+        } else if own && FLAGS.contains(&w) && words.get(i + 1).is_some_and(|n| n.0 == JOBS) {
+            Some((2, words[i + 1].1))
+        } else {
+            None
+        };
+        let (n, ends) = match dropped {
+            Some((n, last)) => {
+                // a dropped word keeps the line break that follows it
+                if last.contains('\n') {
+                    out.push('\n');
+                }
+                (n, ends || last.contains('\n'))
+            }
+            None => {
+                out.push_str(w);
+                out.push_str(gap);
+                (1, ends)
+            }
+        };
+        if ends {
+            own = true;
         }
-        if own && FLAGS.contains(&w) && words.get(i + 1).is_some_and(|n| n.0 == JOBS) {
-            i += 2;
-            continue;
-        }
-        out.push_str(w);
-        out.push_str(gap);
-        i += 1;
+        i += n;
     }
     out.trim_end().to_string()
 }

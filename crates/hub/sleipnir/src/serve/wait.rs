@@ -21,6 +21,32 @@ pub(super) enum NoTrigger {
     Platform,
 }
 
+/// The pressures that offers were refused for, each with its limit: the runner reads `ready` on the beat while any is
+/// still over its limit, and the hub offers a refused job again when its own figure has fallen (a refusal for CPU and one
+/// for IO are two holds, each ended by its own figure: the concurrency audit, C15).
+#[derive(Debug, Default)]
+pub(super) struct PressureHolds(std::collections::BTreeMap<&'static str, f64>);
+
+impl PressureHolds {
+    /// An offer was refused because figure WHAT was over LIMIT.
+    pub(super) fn refused(&mut self, what: &'static str, limit: f64) {
+        // STUB (red run): the last refusal replaces the others
+        self.0.clear();
+        self.0.insert(what, limit);
+    }
+
+    /// The machine was read as PSI: each figure that is under its limit now, or that is not given, is let go
+    /// ([`forseti::Psi::holds`]).
+    pub(super) fn read(&mut self, psi: &forseti::Psi) {
+        self.0.retain(|what, limit| psi.holds(what, *limit));
+    }
+
+    /// Whether a figure is still over its limit: `ready` is read on the beat.
+    pub(super) fn any(&self) -> bool {
+        !self.0.is_empty()
+    }
+}
+
 /// How many times an attempt's end may fail before the runner gives it up (`Closed{Swept}`).
 pub(super) const END_TRIES: u32 = 5;
 
@@ -96,7 +122,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
         // timer: no-event-source: a job refused for a pressure over its limit waits for that figure to fall, and no event says
         // that it fell (a pressure trigger fires when pressure rises, never when it falls); the read that finds it under the
         // limit ends the wait, with no job running or room waiting (the install proof of 2026-12-16)
-        if self.pressure_over.is_some() {
+        if self.pressure_over.any() {
             wait = wait.min(left(READY_EVERY, self.last_ready));
         }
         // the measured use of a started attempt: a timer only where no pressure trigger exists

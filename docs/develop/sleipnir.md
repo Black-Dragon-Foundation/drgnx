@@ -777,7 +777,9 @@ are lost. A `serve` started again (`Pool::open(dir)`) drains the fifo and counts
 takes part in the jobserver, it takes the pool over at once (`Serve::jobserver_adopt`), without waiting for a new job,
 and writes its own tokens by the budget. A token that such a job returns later is in the fifo beyond the count; the next
 size takes it as the pool's and trims the pool to its target, so the pool is over its target only while those jobs
-hold tokens, never after they return them.
+hold tokens, never after they return them. A job that is killed, ends by its time limit or is killed for memory never
+returns its tokens: when a size finds no job that takes part alive (`Pool::set_target_shared`, `jobs_hold` false), the
+count is what the fifo holds (`Pool::recount`) and the size writes the rest, so each kill makes the pool no smaller.
 A job that takes part returns its parallelism in its result, `parallel`: `tokens` (`[seconds, tokens that exist]` at each
 look where they changed, at most 64), `peak_rustc` (the most `rustc` processes its cgroup ran at a look: the
 `cgroup.procs` of its slice and the cgroups under it, read by `comm`), `samples` (the looks) and `jobs` (the `{jobs}` it was
@@ -1273,7 +1275,7 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 |---|---|---|---|
 | `serve-probe` | 1 | 4 | `hello`'s attempt scan, the contract probe, the inventory, the disk report and disk event |
 | `serve-sample` | 1 | 2 | `ready`'s machine read, the telemetry targets, the watchdog's files |
-| `serve-admit` | 1 | 16 | an offer's admission, a grow |
+| `serve-admit` | 1 | 16 | an offer's admission, a grow. The owner holds the offers that arrive meanwhile (`Serve::offers_wait`) and sends one at a time, reading what runs here when its turn comes, so a burst of offers is each weighed against the ones admitted before it; a refusal for a full class says `Busy` |
 | `serve-attempt` | 2 | 32 | a start (checkout, slot, launch), a units-plan launch, an end (`finish`; the commit of a job that builds no artifact), a setup failure |
 | `serve-commit` | 2 | 32 | the commit of an attempt that builds an artifact (hash, share, one `syncfs`, the folder's rename): minutes for a large fetch, so it never holds a `serve-attempt` thread, and every other job's end goes through |
 | `serve-control` | 2 | 64 | kills, pauses, weights, IO caps, the island, keys to a helper, marks, `attach`, `done`, pins, the heartbeat, the jobserver's pool (made, sized) |

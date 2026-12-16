@@ -509,6 +509,14 @@ impl Psi {
             _ => None,
         }
     }
+
+    /// Whether a refusal for the figure WHAT over LIMIT still stands on this reading: the figure is read and not under the
+    /// limit. A figure the machine does not give holds nothing: the one rule of the runner (which stops reading for it) and
+    /// the hub (which holds the job off the runner for it), so neither waits for a reading that never comes.
+    pub fn holds(&self, what: &str, limit: f64) -> bool {
+        // STUB (red run): a missing figure still holds
+        self.figure(what).is_none_or(|v| v >= limit)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1156,5 +1164,21 @@ mod tests {
         assert_eq!(serde_json::from_str::<WaitReason>(&s).unwrap(), r);
         let bad = s.replace("memory", "swap");
         assert!(serde_json::from_str::<WaitReason>(&bad).is_err());
+    }
+
+    // [D] pure (C15 of the concurrency audit) A refusal for a pressure stands while its figure is read at or over the limit;
+    // a figure that is under it, or that the machine does not give, ends it: one rule for the runner and the hub.
+    #[test]
+    fn a_pressure_refusal_stands_only_on_a_figure_that_is_read_and_not_under_its_limit() {
+        let psi = Psi {
+            cpu_some10: 54.0,
+            io_full10: 2.0,
+            ..Default::default()
+        };
+        assert!(psi.holds("cpu", 40.0));
+        assert!(psi.holds("cpu", 54.0), "at the limit stands");
+        assert!(!psi.holds("io", 5.0), "under the limit");
+        assert!(!psi.holds("app memory", 1.0), "not given: ends the hold");
+        assert!(!psi.holds("swap", 1.0), "no such figure");
     }
 }

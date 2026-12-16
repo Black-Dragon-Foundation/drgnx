@@ -166,14 +166,9 @@ fn in_layer(
         .collect()
 }
 
-/// The caches SPEC's job uses, as the mounts read them: every one private when the job has a network.
+/// The caches SPEC's job uses, as the mounts read them ([`cache::spec_caches`]).
 fn suite_caches(spec: &JobSpec) -> Vec<SuiteCache> {
-    let all: Vec<SuiteCache> = spec.derived.caches.iter().map(SuiteCache::from).collect();
-    if spec.derived.hosts.is_empty() {
-        all
-    } else {
-        cache::for_network(all)
-    }
+    cache::spec_caches(spec)
 }
 
 /// An attempt of SPEC (id ATTEMPT, `<job>.<attempt>`) in DIR ended: its private caches go with it (a private cache's
@@ -778,9 +773,6 @@ fn image_job(
     Ok(argv)
 }
 
-/// The name of an image build's package cache (a folder of the runner's cache tree).
-const IMAGE_BUILD_CACHE: &str = "image-build";
-
 /// The image build's package cache's budget, GiB: what dnf and mise keep between builds.
 const IMAGE_BUILD_BUDGET_GIB: u64 = 8;
 
@@ -788,7 +780,7 @@ const IMAGE_BUILD_BUDGET_GIB: u64 = 8;
 /// disk guard takes after every cheaper kind of item (`forseti::disk::plan`): the guard knows no cache by name.
 fn image_build_cache() -> SuiteCache {
     SuiteCache {
-        name: IMAGE_BUILD_CACHE.into(),
+        name: cache::IMAGE_BUILD_CACHE.into(),
         inside: BUILD_CACHE_INSIDE.into(),
         sharing: forseti::Sharing::Shared,
         budget_bytes: Some(IMAGE_BUILD_BUDGET_GIB << 30),
@@ -1364,11 +1356,40 @@ mod tests {
     #[test]
     fn the_image_build_cache_is_registered_with_a_budget() {
         let c = image_build_cache();
-        assert_eq!(c.name, IMAGE_BUILD_CACHE);
+        assert_eq!(c.name, cache::IMAGE_BUILD_CACHE);
         assert!(
             c.budget_bytes.is_some_and(|b| b > 0),
             "no budget: the guard would treat it as any cache: {c:?}"
         );
+    }
+
+    /// [D] pure (C6 and C9 of the concurrency audit) What a job mounts is in its live set, so the guard below the stop floor
+    /// never removes a cache a running job uses: a networked job's caches are its own per attempt (`<name>@<attempt>`),
+    /// an author's job also reads the gate's partition of each shared cache, and an image build mounts the runner's
+    /// package cache.
+    #[test]
+    fn every_cache_a_job_mounts_is_in_its_live_set() {
+        let has = |ids: &[String], part: &str| ids.iter().any(|i| i.contains(part));
+        // a networked job: the one cache is private to the attempt
+        let mut net = sized_cache_spec();
+        net.derived.hosts = vec!["static.crates.io:443".into()];
+        let ids = cache::mounted_item_ids(&net, "t.1");
+        assert!(has(&ids, "objects@t.1"), "{ids:?}");
+        assert!(!ids.iter().any(|i| i.ends_with("/objects")), "{ids:?}");
+        // an author's job reads the gate's partition too
+        let mut author = sized_cache_spec();
+        author.role = Role::Author;
+        let ids = cache::mounted_item_ids(&author, "t.1");
+        assert!(has(&ids, "/author/objects"), "{ids:?}");
+        assert!(has(&ids, "/gate/objects"), "{ids:?}");
+        // a gate's job reads only its own
+        let mut gate = sized_cache_spec();
+        gate.role = Role::Gate;
+        let ids = cache::mounted_item_ids(&gate, "t.1");
+        assert!(!has(&ids, "/author/"), "{ids:?}");
+        // an image build mounts the package cache of its project, trust and role
+        let ids = cache::mounted_item_ids(&image_spec('a', Role::Gate), "t.1");
+        assert!(has(&ids, "/gate/image-build"), "{ids:?}");
     }
 
     /// [D] tmpfs root (runner disk spec §5.3): a container job's env sets each cache's `size-env` to its budget in MiB.
@@ -1459,7 +1480,7 @@ mod tests {
         };
         let v = argv
             .iter()
-            .find_map(|a| a.strip_suffix(":/var/cache/drgnx-build:Z"))
+            .find_map(|a| a.strip_suffix(":/var/cache/drgnx-build:z"))
             .unwrap_or_else(|| panic!("no package cache in {argv:?}"));
         PathBuf::from(v)
     }

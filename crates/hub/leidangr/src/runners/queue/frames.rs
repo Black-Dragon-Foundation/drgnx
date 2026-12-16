@@ -529,8 +529,8 @@ impl Queue {
             let WaitReason::Pressure { what, limit, .. } = why else {
                 return true;
             };
-            // a reading the runner did not give: no word that it fell
-            psi.figure(what).is_none_or(|v| v >= *limit)
+            // a figure that is not read ends the hold, as it does on the runner ([`forseti::Psi::holds`])
+            psi.holds(what, *limit)
         });
     }
 
@@ -765,7 +765,6 @@ impl Queue {
                     )
                     && current
                     && !is_canary(&job)
-                    && job.is_empty() // STUB (red run): no hold
                     && let Some(rr) = st.runners.get_mut(runner)
                 {
                     rr.busy_cpu = rr.ready.as_ref().map_or(0.0, |rd| rd.budget.cpu);
@@ -1259,19 +1258,9 @@ impl Queue {
                     running.extend(arts);
                     running.extend(toolchain);
                     // the caches it mounts are kept while it runs, whatever their budget says
-                    let spec = &j.spec;
-                    let caches: Vec<sleipnir::sync::cache::SuiteCache> = spec
-                        .derived
-                        .caches
-                        .iter()
-                        .map(sleipnir::sync::cache::SuiteCache::from)
-                        .collect();
-                    running.extend(sleipnir::sync::cache::item_ids(
-                        spec.project.as_str(),
-                        spec.trust,
-                        spec.role,
+                    running.extend(sleipnir::sync::cache::mounted_item_ids(
+                        &j.spec,
                         &format!("{id}.{n}"),
-                        &caches,
                     ));
                     running.insert(format!("jobs/{id}.{n}"));
                     if let Some(sid) = sid {

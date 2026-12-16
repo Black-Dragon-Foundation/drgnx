@@ -646,6 +646,45 @@ mod tests {
         .unwrap();
     }
 
+    // [D] tmpfs root (C17 of the concurrency audit) Two builds of one key on one runner (after a hub restart, while an old
+    // container still ran): the commit that lost the rename of the folder is the key's other build. It leaves the
+    // winner's folder and the winner's digest in the register as they are, and writes no digest of its own part.
+    #[test]
+    fn a_commit_that_lost_the_key_leaves_the_winners_digest() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let mut reg = crate::sync::register::Register::open(b, t.path()).unwrap();
+            let k = key('d');
+            let winner = store
+                .begin(b, "p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            let loser = store
+                .resume(b, "p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            let part = winner.path().to_path_buf();
+            eitri::fs::write(b, part.join("f"), "one").unwrap();
+            let id = winner.item_id();
+            let done = winner.commit(b, &mut reg, 5).unwrap();
+            let first = reg.digest_of(&id).expect("the winner's digest");
+            // the other build's part: another container wrote it at the same name
+            eitri::fs::create_dir(b, &part).unwrap();
+            eitri::fs::write(b, part.join("f"), "two").unwrap();
+            loser.commit(b, &mut reg, 6).unwrap();
+            assert_eq!(reg.digest_of(&id), Some(first), "the winner's digest stays");
+            assert_eq!(
+                eitri::fs::read_to_string(b, done.join("f")).unwrap(),
+                "one",
+                "the winner's folder stays"
+            );
+        })
+        .unwrap();
+    }
+
     // [D] tmpfs root: a fetch is a kind of its own; a committed fetch is not found as a command (or an image) of its key
     #[test]
     fn a_fetch_is_a_store_kind_a_command_lookup_does_not_find() {

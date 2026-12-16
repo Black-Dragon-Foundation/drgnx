@@ -203,14 +203,17 @@ fn a_ready_says_when_its_values_were_read() {
 }
 
 mod backlog;
+mod cleanup_pass;
 mod copies;
 mod disk_pass;
 mod idle;
 mod net_watch;
 mod offers;
+mod pool_sizing;
 mod psi;
 mod ready;
 mod record;
+mod returned;
 mod wire;
 
 /// A link the hub does not read: each write waits until the test lets the link go (drops its end of GATE), and says

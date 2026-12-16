@@ -16,7 +16,7 @@ impl Queue {
         self.count_local_use(b, st);
         let live = st.store.live_arcs();
         let all: Vec<Job> = live.iter().map(|j| Self::forseti_job(j)).collect();
-        let eff = forseti::effective_priorities(&all, &[], &[], &Self::input_makes(st));
+        let eff = Self::effective_in(st, &all);
         // this machine's ladder: in danger our newest job here stops and is requeued (the user's own load)
         // and a job within its reservation is frozen, never stopped, for other programs' load (the user's ruling,
         // 2026-12-14: our jobs give way); the job store decides it, and a job it holds frozen is not weighed again
@@ -188,7 +188,7 @@ impl Queue {
             .iter()
             .map(|j| Self::forseti_job(j))
             .collect();
-        let eff = forseti::effective_priorities(&all, &[], &[], &Self::input_makes(st));
+        let eff = Self::effective_in(st, &all);
         Self::drains(st, &eff, now);
         t.evict = self.drain_evict(b, st, &eff, now, &mut t.outcomes);
         if queued.is_empty() {

@@ -395,6 +395,17 @@ impl Ctx {
     }
 }
 
+/// The class of the first half of an attempt's end: the commit of an artifact build ([`calls::COMMIT`]), or the end of any
+/// other job ([`calls::END`]), which never waits behind a start.
+pub(super) fn end_class(builds: bool) -> &'static saman::blocking::Class {
+    if builds {
+        &calls::COMMIT
+    } else {
+        // STUB (red run): the class of the starts
+        &calls::ATTEMPT
+    }
+}
+
 /// How long a step of an attempt's end may take before it names itself in `serve`'s log.
 const SLOW_STEP: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -668,11 +679,7 @@ impl<W: Write + 'static> Serve<W> {
         let ctx = self.ctx();
         let k = key.clone();
         // an artifact's commit may take minutes: it waits on its own class, never in front of another job's end
-        let class = if meta.spec.derived.build.is_some() {
-            &calls::COMMIT
-        } else {
-            &calls::ATTEMPT
-        };
+        let class = end_class(meta.spec.derived.build.is_some());
         self.call(
             class,
             "commit",
@@ -765,6 +772,26 @@ impl<W: Write + 'static> Serve<W> {
         let f = Finished {
             result: serde_json::json!({ "rows": rows }),
             returned: vec![],
+        };
+        self.finished(b, key, f)
+    }
+
+    /// An end that gives back CHUNKS chunks of returned outputs, for a test of the link's queue.
+    #[cfg(test)]
+    pub(super) fn end_returning_for_test(
+        &mut self,
+        b: &saman::Blocking,
+        key: &AttemptKey,
+        chunks: usize,
+    ) -> Next {
+        let f = Finished {
+            result: serde_json::json!({}),
+            returned: vec![Returned {
+                what: "outputs",
+                bytes: vec![7u8; chunks * MAX_CHUNK],
+                left: vec![],
+                kept: false,
+            }],
         };
         self.finished(b, key, f)
     }

@@ -1603,7 +1603,7 @@ mod tests {
             "-e",
             "DRGNX_JOB_DEADLINE",
             "-v",
-            "/work/tree:/work:Z",
+            "/work/tree:/work:z",
             "-w",
             "/work",
             REF,
@@ -2164,7 +2164,7 @@ mod tests {
             "-e",
             "DRGNX_JOB_DEADLINE",
             "-v",
-            "/work/tree:/work:Z",
+            "/work/tree:/work:z",
             "-w",
             "/work",
             "-e",
@@ -2757,7 +2757,7 @@ mod tests {
         let a = strs(build_argv(&b, &RunnerArgs::runner("drgnx-run", "hub1", "s.slice")).unwrap());
         assert!(
             a.iter()
-                .any(|s| s == "/r/cache/p/private/gate/image-build:/var/cache/drgnx-build:Z"),
+                .any(|s| s == "/r/cache/p/private/gate/image-build:/var/cache/drgnx-build:z"),
             "{a:?}"
         );
     }

@@ -116,7 +116,7 @@ impl Pool {
         turn: &saman::Serial,
         pool: &std::sync::Mutex<Option<Pool>>,
         n: u32,
-        _jobs_hold: bool,
+        jobs_hold: bool,
     ) -> villa::Result<u32> {
         let _turn = turn.enter(b);
         let taken = saman::lock(pool).take();
@@ -125,9 +125,22 @@ impl Pool {
                 "the jobserver: its pool was not in its place: a user sized it without the pool's turn",
             ));
         };
-        let out = p.set_target(b, n);
+        // no job that takes part is alive: a token that is not in the fifo is lost (a killed, timed-out or OOM-killed job
+        // never returns its tokens), so the count is what the fifo holds, and the size writes the rest
+        let out = if jobs_hold {
+            p.set_target(b, n)
+        } else {
+            p.recount().and_then(|()| p.set_target(b, n))
+        };
         *saman::lock(pool) = Some(p);
         out
+    }
+
+    /// The count is what the fifo holds now: for the moment when no job that takes part runs, so none holds a token.
+    fn recount(&mut self) -> villa::Result<()> {
+        let free = rustix::io::ioctl_fionread(&self.fd).map_err(|e| io("count its tokens", e))?;
+        self.total = u32::try_from(free).unwrap_or(u32::MAX);
+        Ok(())
     }
 
     fn take_one(&mut self) -> villa::Result<bool> {

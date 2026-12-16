@@ -183,6 +183,28 @@ pub fn for_network(caches: Vec<SuiteCache>) -> Vec<SuiteCache> {
         .collect()
 }
 
+/// The name of an image build's package cache (a folder of the runner's cache tree).
+pub const IMAGE_BUILD_CACHE: &str = "image-build";
+
+/// The caches SPEC's job mounts as the launch reads them: every one private when the job has a network.
+pub fn spec_caches(spec: &forseti::JobSpec) -> Vec<SuiteCache> {
+    let all: Vec<SuiteCache> = spec.derived.caches.iter().map(SuiteCache::from).collect();
+    if spec.derived.hosts.is_empty() {
+        all
+    } else {
+        for_network(all)
+    }
+}
+
+/// The disk register's ids of every cache folder the attempt ID of SPEC mounts: its own caches as the launch mounts them
+/// ([`spec_caches`]), the gate's read-only partition of each shared one that an author's job also sees, and an image
+/// build's package cache. The one list that the runner's pass and the hub's pins keep while the job runs.
+pub fn mounted_item_ids(spec: &forseti::JobSpec, id: &str) -> Vec<String> {
+    // STUB (red run): the shared caches of the spec alone
+    let caches: Vec<SuiteCache> = spec.derived.caches.iter().map(SuiteCache::from).collect();
+    item_ids(spec.project.as_str(), spec.trust, spec.role, id, &caches)
+}
+
 /// Removes the private caches of JOB's attempt (those of SUITE_CACHES that are `private`; every one for a networked job)
 /// with their items in REG: a private cache's `keep` is `0s`, so it is gone with its job, never kept for another.
 pub fn remove_private(

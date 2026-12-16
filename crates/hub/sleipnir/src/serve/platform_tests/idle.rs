@@ -329,7 +329,7 @@ fn an_end_that_keeps_failing_is_given_up_after_its_tries() {
         let d = tempfile::tempdir().unwrap();
         let mut s = running_j1(b, d.path()).0;
         let k = ("j1".to_string(), 1);
-        let e = villa::Error::unavailable("the end fails".to_string());
+        let e = villa::Error::internal("the end fails".to_string());
         for n in 1..END_TRIES {
             s.end_failed(&k, &e);
             assert!(s.retest.contains_key(&k), "try {n} is retried");
@@ -353,6 +353,43 @@ fn an_end_that_keeps_failing_is_given_up_after_its_tries() {
     .unwrap();
 }
 
+/// [D] (C8 of the concurrency audit) An end that a full class refused (`Unavailable`: no thread of its class was free for
+/// it) is not a failure of the end: it waits for the class and is never given up, however many ends crowd the class. Only
+/// a call that ran and failed, or died, counts toward the tries.
+#[test]
+fn an_end_a_full_class_refused_is_retried_and_never_given_up() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = running_j1(b, d.path()).0;
+        let k = ("j1".to_string(), 1);
+        let full =
+            villa::Error::unavailable("the `serve-attempt` blocking class is full".to_string());
+        for _ in 0..(3 * END_TRIES) {
+            s.end_failed(&k, &full);
+            assert!(s.retest.contains_key(&k), "retried");
+            s.retest.remove(&k);
+        }
+        assert!(s.live.contains_key(&k), "the attempt is still ours");
+        assert!(!s.end_tries.contains_key(&k), "none counted");
+    })
+    .unwrap();
+}
+
+/// [D] (C8 of the concurrency audit) The end of an attempt that builds no artifact runs on the class of the ends
+/// ([`calls::END`]), not on the one of the starts, so ends that walk big trees never hold a start, and a burst of starts
+/// never refuses an end; the commit of an artifact has its class too.
+#[test]
+fn an_end_has_a_class_of_its_own() {
+    assert!(std::ptr::eq(
+        super::super::pump::end_class(false),
+        &super::super::calls::END
+    ));
+    assert!(std::ptr::eq(
+        super::super::pump::end_class(true),
+        &super::super::calls::COMMIT
+    ));
+}
+
 /// [D] A good end clears the failure count of its attempt: the tries of an end that failed and then went well are not
 /// held against the next end (here, the attempt is made live again by a new run of the same key).
 #[test]
@@ -361,7 +398,7 @@ fn a_good_end_clears_the_failure_count() {
         let d = tempfile::tempdir().unwrap();
         let mut s = running_j1(b, d.path()).0;
         let k = key();
-        let e = villa::Error::unavailable("the end fails".to_string());
+        let e = villa::Error::internal("the end fails".to_string());
         for _ in 1..END_TRIES {
             s.end_failed(&k, &e);
         }

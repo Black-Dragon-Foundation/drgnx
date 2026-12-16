@@ -994,7 +994,7 @@ impl Queue {
     ) -> Vec<runstav::methods::runners::WaiterLine> {
         let live = st.store.live();
         let all: Vec<Job> = live.iter().map(Self::forseti_job).collect();
-        let eff = forseti::effective_priorities(&all, &[], &[], &Self::input_makes(st));
+        let eff = Self::effective_in(st, &all);
         let queued: Vec<Job> = live
             .iter()
             .filter(|j| j.phase.queued())

@@ -16,6 +16,25 @@ use forseti::{JobId, RunningJob};
 use std::io::Write;
 use std::path::PathBuf;
 
+/// An offer the owner holds until the one before it is answered: the hub's frame. What admission reads of the owner's own
+/// state is taken when the offer's turn comes ([`Serve::offers_go`]), never when the frame arrives (the concurrency audit,
+/// C4: a burst of offers is each weighed against the ones admitted before it).
+pub(super) struct OfferAsk {
+    r: JobRef,
+    spec: forseti::JobSpec,
+    priority: forseti::Priority,
+    expected: Option<forseti::Expected>,
+    input_key: String,
+    sizing: Option<forseti::Basis>,
+}
+
+impl OfferAsk {
+    /// Whether it is the offer of attempt R.
+    pub(super) fn is(&self, r: &JobRef) -> bool {
+        self.r == *r
+    }
+}
+
 /// An offer as the owner hands it to its call: the hub's frame, and what the owner keeps that admission reads.
 struct OfferIn {
     r: JobRef,
@@ -255,6 +274,34 @@ impl<W: Write + 'static> Serve<W> {
         if r.job.is_empty() || !r.job.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return self.refuse(r, "a job id is letters and digits");
         }
+        self.offers_wait.push_back(OfferAsk {
+            r,
+            spec,
+            priority,
+            expected,
+            input_key,
+            sizing,
+        });
+        self.offers_go()
+    }
+
+    /// The next waiting offer, when none is being admitted: its slot holders, started attempts and probes are read now,
+    /// so it counts every offer admitted before it. The end of its call asks for the next one (an event, no timer).
+    pub(super) fn offers_go(&mut self) -> Next {
+        if self.running("offer") {
+            return Next::Go;
+        }
+        let Some(OfferAsk {
+            r,
+            spec,
+            priority,
+            expected,
+            input_key,
+            sizing,
+        }) = self.offers_wait.pop_front()
+        else {
+            return Next::Go;
+        };
         // a slot instance moves to new inputs only once no running job reads it at others (a writer reads its own
         // copy); with the family at its limit and every instance read at other inputs, the job waits and holds nothing
         let family = SlotFamily::of(&spec).id();
@@ -374,10 +421,21 @@ impl<W: Write + 'static> Serve<W> {
             "offer",
             Some(key),
             move |b| ctx.offer(b, o),
-            move |s, _b, done| match done {
-                Ok(out) => s.offered(out),
-                // the class is full: the hub hears so and offers it again
-                Err(e) => s.refuse(r, e.to_string()),
+            move |s, _b, done| {
+                let answered = match done {
+                    Ok(out) => s.offered(out),
+                    // the class is full (a grow holds its places): the hub hears so, and offers it again when this runner
+                    // answers another offer or finishes an attempt
+                    Err(e) => s.send(&Frame::Refuse {
+                        r,
+                        why: e.to_string(),
+                        reason: Some(forseti::WaitReason::Busy),
+                    }),
+                };
+                if answered == Next::Stop {
+                    return Next::Stop;
+                }
+                s.offers_go()
             },
         )
     }
@@ -414,7 +472,7 @@ impl<W: Write + 'static> Serve<W> {
                 }
                 // a refusal for a pressure over its limit: `ready` is read on the beat until that figure is under it
                 if let Some(forseti::WaitReason::Pressure { what, limit, .. }) = &no.reason {
-                    self.pressure_over = Some((*what, *limit));
+                    self.pressure_over.refused(*what, *limit);
                 }
                 // once per wait: the offer comes again until it is admitted
                 if self.waited.insert(r.job.clone()) {

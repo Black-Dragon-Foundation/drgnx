@@ -568,6 +568,9 @@ pub struct Serve<W: Write + 'static> {
     last_avail: Option<(Instant, u64)>,
     /// The measured unit peaks each jobserver job was admitted with, MiB, by job (the pool's tokens follow the biggest).
     pool_units: BTreeMap<String, Vec<u64>>,
+    /// The offers that wait for the one being admitted, oldest first: each is weighed against what runs here when its turn
+    /// comes ([`Serve::offers_go`]), so a burst never counts one old copy of the running jobs.
+    offers_wait: std::collections::VecDeque<admission::OfferAsk>,
     /// The jobs the ladder paused, the oldest first, until the pressure is gone.
     paused: Vec<String>,
     /// The ones of `paused` frozen for other programs' load: only the hub's `thaw` lets such a job go (the job store is the
@@ -656,9 +659,9 @@ pub struct Serve<W: Write + 'static> {
     telemetry_rates: telemetry::Rates,
     /// The jobs a `waited` marker was left for since they were last admitted.
     waited: BTreeSet<String>,
-    /// The pressure (its figure and limit) that the last offer refused for a pressure named, until a read finds that figure
-    /// under that limit: while it is set, `ready` is read on the beat, because no event says that a pressure fell.
-    pressure_over: Option<(&'static str, f64)>,
+    /// The pressures (each figure with its limit) that offers were refused for, each until a read finds that figure under
+    /// its limit: while any is set, `ready` is read on the beat, because no event says that a pressure fell.
+    pressure_over: wait::PressureHolds,
 }
 
 pub use frame_loop::{run, run_on, start_log};
@@ -745,6 +748,7 @@ impl<W: Write + 'static> Serve<W> {
             sizing: forseti::SizingSettings::default(),
             last_avail: None,
             pool_units: BTreeMap::new(),
+            offers_wait: std::collections::VecDeque::new(),
             paused: Vec::new(),
             load_frozen: Vec::new(),
             resume: forseti::Resume::default(),
@@ -787,7 +791,7 @@ impl<W: Write + 'static> Serve<W> {
             net_watch: None,
             telemetry_rates: telemetry::Rates::default(),
             waited: BTreeSet::new(),
-            pressure_over: None,
+            pressure_over: Default::default(),
         };
         if let Some(i) = &s.cfg.island {
             s.platform.island_check(b, i)?;
@@ -1268,11 +1272,7 @@ impl<W: Write + 'static> Serve<W> {
         m.running = s.running;
         // the pressure an offer was refused for is under its limit now (or no longer read): the read that says so is the
         // last one owed, and the hub offers the job again on this `ready`
-        if let Some((what, limit)) = self.pressure_over
-            && m.psi.figure(what).is_none_or(|v| v < limit)
-        {
-            self.pressure_over = None;
-        }
+        self.pressure_over.read(&m.psi);
         // an admitted attempt that has not launched holds its reserve from its admission: the budget the hub hears
         // counts it, but the ladder and the grows (they work on `m`) never see it, so none is paused or evicted before
         // it starts
@@ -1638,6 +1638,12 @@ impl<W: Write + 'static> Serve<W> {
         if self.running("jobserver") {
             return;
         }
+        // a job that takes part may hold tokens until it has ended: when none is alive, the tokens that are not in the
+        // fifo are lost with the jobs that were killed, and the pool counts them again (the concurrency audit, C2)
+        let jobs_hold = self
+            .live
+            .values()
+            .any(|l| l.meta.spec.derived.jobserver && !l.ended());
         let mine: BTreeSet<String> = self
             .live
             .values()
@@ -1682,7 +1688,7 @@ impl<W: Write + 'static> Serve<W> {
             None,
             move |b| {
                 let total =
-                    crate::linux::jobserver::Pool::set_target_shared(b, &turn, &pool, n, true);
+                    crate::linux::jobserver::Pool::set_target_shared(b, &turn, &pool, n, jobs_hold);
                 let rustc: Vec<(String, u32)> = ids
                     .into_iter()
                     .map(|id| {
@@ -2013,6 +2019,8 @@ impl<W: Write + 'static> Serve<W> {
     /// not started ended `cancelled` here; on the control class, holding the attempt. An attempt that ended has nothing
     /// to cancel.
     fn cancel(&mut self, r: &JobRef) -> Next {
+        // an offer that still waits for its turn is withdrawn: the hub is not waiting for an answer
+        self.offers_wait.retain(|o| !o.is(r));
         let Some(l) = self.find(r) else {
             // no attempt here: the hub withdraws a job this runner refused (it was stopped, ended or placed elsewhere), so
             // its wait row goes with the hub's word, and the room that says so is read at once; the wait's timer ends
@@ -2377,7 +2385,7 @@ impl<W: Write + 'static> Serve<W> {
         // interval in batch 8
         // (and a job refused for room: memory freed outside drgnx says nothing, see `next_wait`)
         let timer_due = (self.room.room_waiting()
-            || self.pressure_over.is_some()
+            || self.pressure_over.any()
             || (self.ready_wake() != wait::ReadyWake::Event && !self.started().is_empty()))
             && self.last_ready.elapsed() >= READY_EVERY;
         if self.ready_due || timer_due {
