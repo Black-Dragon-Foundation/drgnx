@@ -79,6 +79,9 @@ pub struct SizingSettings {
     pub heavy_share_pct: u64,
     /// One unit's memory before any peak is measured, MiB.
     pub unit_mib: u64,
+    /// The cap of a light job whose key has no cold row, MiB. A heavy one is a probe at the machine's room. One value for
+    /// every stage: no stage writes a memory number.
+    pub light_cap_mib: u64,
     /// The wait after a pause or an eviction, seconds.
     pub settle_s: u64,
     /// The wait after a memory-fact trigger, seconds (a workstation: 5).
@@ -110,6 +113,7 @@ impl Default for SizingSettings {
             probe_floor_mib: 2048,
             heavy_share_pct: 25,
             unit_mib: 2048,
+            light_cap_mib: 1024,
             settle_s: 15,
             danger_settle_s: 2,
             free_share_pct: 25,
@@ -165,6 +169,10 @@ impl SizingSettings {
         });
         take("probe-floor", floor >= self.probe_floor_mib, &mut |o| {
             o.probe_floor_mib = floor
+        });
+        let light = repo.light_cap_mib;
+        take("light-cap", light >= self.light_cap_mib, &mut |o| {
+            o.light_cap_mib = light
         });
         (out, refused)
     }

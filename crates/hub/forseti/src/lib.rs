@@ -11,6 +11,7 @@ pub mod backfill;
 pub mod bisect;
 pub mod cachekey;
 pub mod caches;
+pub mod ceiling;
 pub mod classify;
 pub mod cost;
 pub mod dialect;

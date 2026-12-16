@@ -2231,6 +2231,31 @@ run = ["true"]
         assert_eq!(exit_code(Verdict::Stopped), 75);
     }
 
+    /// [D] pure (the runners repair's F2): a stage writes no memory number. A `mem` line is refused by name, with the
+    /// words of what replaced it; a stage without one has no maximum of its own (`AUTO`: the machine's room).
+    #[test]
+    fn a_mem_line_is_refused_by_name_and_a_stage_has_no_maximum_of_its_own() {
+        saman::entry(|b| {
+            let text = pack_text(D).replace(
+                "[pipelines]",
+                "[[stage]]\nname = \"big\"\ntoolchain = \"gcc\"\nrun = [\"true\"]\nmem = [256, 8192]\n\n[pipelines]",
+            );
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            let e = plan_with(b, &f, Role::Author, false, "stamp-a", &["big"])
+                .err()
+                .expect("a mem line is refused")
+                .to_string();
+            assert!(e.contains("`mem`") && e.contains("automatic"), "{e}");
+            let p = plan(b, &["lint"]);
+            let mut spec = crate::runners::queue::blank_spec("lint");
+            apply(&p[0].job, &mut spec);
+            assert_eq!(spec.mem_mib.max, forseti::ceiling::AUTO);
+        })
+        .unwrap();
+    }
+
     /// [D] pure
     #[test]
     fn apply_puts_the_packs_fields_into_the_scheduler_spec() {

@@ -125,6 +125,7 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "probe-floor" => s.probe_floor_mib = whole(v).map_err(at)?,
             "heavy-share" => s.heavy_share_pct = percent(v).map_err(at)? as u64,
             "unit-mib" => s.unit_mib = whole(v).map_err(at)?.max(1),
+            "light-cap" => s.light_cap_mib = whole(v).map_err(at)?.max(1),
             "settle" => s.settle_s = span_s(v).map_err(at)?,
             "danger-settle" => s.danger_settle_s = span_s(v).map_err(at)?,
             "free-share" => s.free_share_pct = percent(v).map_err(at)? as u64,
