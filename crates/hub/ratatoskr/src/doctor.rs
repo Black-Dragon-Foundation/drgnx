@@ -1764,7 +1764,8 @@ mod tests {
             assert!(silent["fix"].as_str().unwrap().contains("too slow"));
             // no hub: the local lookup, and the report says so
             assert_eq!(said(None)["from"], "no hub: from this shell's PATH");
-        });
+        })
+        .unwrap();
     }
 
     #[test]
