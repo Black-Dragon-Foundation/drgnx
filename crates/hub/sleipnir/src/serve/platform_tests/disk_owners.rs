@@ -170,6 +170,8 @@ fn maker_child(
         program: "flock".into(),
         args: vec![
             std::ffi::OsString::from("-s"),
+            // no fork: the child is the one process that holds the lock, so a kill ends the lock
+            std::ffi::OsString::from("-F"),
             lock.into_os_string(),
             std::ffi::OsString::from("sh"),
             std::ffi::OsString::from("-c"),
