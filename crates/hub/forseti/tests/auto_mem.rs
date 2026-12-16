@@ -216,15 +216,12 @@ proptest! {
             .collect();
         let again = est(&rows, &s);
         prop_assert_eq!(&again, &est(&rows, &s));
-        match size(&again, &ctx(true), &s) {
-            Ok(sized) => {
-                prop_assert!(sized.grant.mem_cap_mib <= 30_000);
-                if let Some(top) = window.iter().max() {
-                    let want = ((*top as f64) * s.cap_margin).ceil() as u64;
-                    prop_assert!(sized.grant.mem_cap_mib >= want.min(30_000), "{sized:?} {top}");
-                }
+        if let Ok(sized) = size(&again, &ctx(true), &s) {
+            prop_assert!(sized.grant.mem_cap_mib <= 30_000);
+            if let Some(top) = window.iter().max() {
+                let want = ((*top as f64) * s.cap_margin).ceil() as u64;
+                prop_assert!(sized.grant.mem_cap_mib >= want.min(30_000), "{sized:?} {top}");
             }
-            Err(_) => {}
         }
     }
 }
