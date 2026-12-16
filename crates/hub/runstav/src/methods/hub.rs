@@ -267,6 +267,11 @@ pub struct HubStatus {
     /// is not listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pressure: Vec<StorePressure>,
+    /// The stores whose read lane has reads that hold their snapshot past `urdr::readers::READER_LIMIT` (30 s): the
+    /// newest `store-readers/*` fact of each, read from the change bus (each lane is the one publisher of its own). A store
+    /// with no such read is not listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_readers: Vec<StoreReaders>,
     /// The parts that are down or reduced and still answer (`runners/local`, `search/embed`); empty when every part
     /// works as it should. Read from each part's own state when asked, never kept here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -346,6 +351,49 @@ pub struct StorePressure {
 
 /// The hub's pressure facts: the newest `store-pressure/*` change of each store, from the bus.
 pub const PRESSURE_FACTS: &str = "store-pressure/";
+
+/// One store's reads that hold their snapshot too long (`urdr::readers`): a checkpoint cannot copy the log back past them.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreReaders {
+    /// The store's file, with its folder (`code/ab12.db`).
+    pub store: String,
+    /// The reads, the oldest first.
+    pub readers: Vec<HeldReader>,
+}
+
+/// One read that holds its snapshot.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HeldReader {
+    /// The code line that asked for the read (`file.rs:12`).
+    pub label: String,
+    /// Seconds the read has run, at the time asked.
+    pub held_s: u64,
+}
+
+/// The hub's held-reader facts: the newest `store-readers/*` change of each store, from the bus.
+pub const READERS_FACTS: &str = "store-readers/";
+
+impl StoreReaders {
+    /// The entry the fact CHANGE says, at the time of day NOW_MS (milliseconds since the epoch); none for another change,
+    /// and none for a list that is empty (the last read ended).
+    pub fn from_change(change: &straumr::Change, now_ms: u64) -> Option<StoreReaders> {
+        match &change.delta {
+            straumr::Delta::Readers { store, held } if !held.is_empty() => Some(StoreReaders {
+                store: store.clone(),
+                readers: held
+                    .iter()
+                    .map(|r| HeldReader {
+                        label: r.label.clone(),
+                        held_s: now_ms.saturating_sub(r.since_ms) / 1000,
+                    })
+                    .collect(),
+            }),
+            _ => None,
+        }
+    }
+}
 
 impl StorePressure {
     /// The entry the fact CHANGE says, at the time of day NOW_MS (milliseconds since the epoch); none for another change.
@@ -663,5 +711,44 @@ mod pressure_tests {
         );
         assert!(StorePressure::from_change(&other, 0).is_none());
         assert!(fact.store.as_str().starts_with(PRESSURE_FACTS));
+    }
+}
+
+#[cfg(test)]
+mod readers_tests {
+    //! test-pattern: pure (no store, no clock, no process): the hub status entry a held-readers fact on the bus makes.
+    use super::*;
+
+    fn fact(held: Vec<straumr::HeldRead>) -> straumr::Change {
+        straumr::Change::new(
+            straumr::StoreId::from("store-readers/code/ab.db"),
+            "i1".into(),
+            2,
+            None,
+            straumr::Delta::Readers {
+                store: "code/ab.db".into(),
+                held,
+            },
+        )
+    }
+
+    /// A fact makes one entry with the age of each read at the time asked; an empty list (the last read ended) makes none.
+    #[test]
+    fn a_readers_fact_is_one_entry_and_an_empty_list_is_none() {
+        let named = fact(vec![straumr::HeldRead {
+            label: "a.rs:7".into(),
+            since_ms: 10_000,
+        }]);
+        let got = StoreReaders::from_change(&named, 52_500).unwrap();
+        assert_eq!(got.store, "code/ab.db");
+        assert_eq!(
+            got.readers,
+            vec![HeldReader {
+                label: "a.rs:7".into(),
+                held_s: 42
+            }]
+        );
+        assert!(StoreReaders::from_change(&fact(vec![]), 52_500).is_none());
+        assert!(named.store.as_str().starts_with(READERS_FACTS));
     }
 }

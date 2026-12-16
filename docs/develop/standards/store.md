@@ -57,10 +57,28 @@ file. The test code of the owner crate is not scanned.
 | `one-door` | a store's database file name (`db`), or the folder of its files (`dir`: `.join("code")`, `.join("vectors")`), outside its owner's modules |
 | `raw-graph-write` | `entity::create`, `update`, `retire`, `link::add`, `retire` or an `EntityNew` outside `[raw_graph]` |
 | `no-sqlite-open` | `Connection::open`, `open_with_flags` or `open_in_memory` (from `rusqlite` or `urdr`) outside the owner's crate (the `store` row's `owner`): a store is opened through urdr's `open_store` and `open_readonly` (`open_store` is the schema manager's door, below) |
+| `no-checkpoint-outside-sync` | a SQL text with `pragma wal_checkpoint` outside `urdr/src/sync.rs` (non-test code): a store's log is copied back only by its sync thread, through `urdr::sync::checkpoint` |
+
+## One checkpoint policy
+
+A store opened with `Store::spawn` has a sync thread of its own (`urdr/src/sync.rs`): the owner thread sets
+`wal_autocheckpoint=0` and never checkpoints, so no request waits for the disk's flush. The thread runs a `PASSIVE`
+checkpoint when the log holds `WAL_SOFT` frames and reports the frames it held and copied back; that report is the
+pressure measure (`urdr::pressure`, `Event::Checkpointed`). Two stores of the map still run their own writer thread with
+SQLite's autocheckpoint (work.db's graph writer, jobs.db's job store, and spor's streams.db): they move onto `urdr::Store`
+in the batches 5 and 6 of the store plan, and only the checkpoint SQL (`urdr::sync::checkpoint`) is shared until then.
+
+What a commit waits for is the schema's `commit` (`Commit::Fast`: `synchronous=NORMAL`; `Commit::Durable`: `FULL`, for a
+store whose commit has an outward effect: jobs.db, search.db, streams.db). No call site sets `synchronous`. A derived file
+that a build before the NOCOW flag made is made again once, with its rows, so it has the flag (source and live stores
+never get it).
+
+A read of the read lane that holds its snapshot for 30 s keeps the log from being copied back: the lane names it (the
+code line that asked) in `status.held_readers` and in the stack dump (`debug stacks`, part "held readers"), from the fact
+`store-readers/<store>` on the change bus. The lane keeps one deadline for all its reads, never one timer for each.
 
 What the rules do not cover yet, and the batches that close it: who owns the connection after the open
-(`Store::spawn` is the target for every writer), the sync level, the checkpoint policy and the pressure measure
-(one policy from the schema's class), the hold of background writes for each disk, and the backup paths other than the
+(`Store::spawn` is the target for every writer), the hold of background writes for each disk, and the backup paths other than the
 two below. A store opened with `Store::spawn` has the thread, the lanes and the pressure gauge of `urdr::Store`.
 
 ## Schemas

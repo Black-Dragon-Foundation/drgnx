@@ -64,6 +64,8 @@ enum Job {
     Run(Lane, Req),
     /// A checkpoint ran: the frames in the log, and the frames it copied back (the sync thread's report).
     Checkpointed(u64, u64),
+    /// The hold of the state has ended (the handle's one deadline): a fall that waited is applied.
+    Settle,
     Stop,
 }
 
@@ -76,12 +78,15 @@ struct Waiting {
     stopping: bool,
     /// The newest report of a checkpoint, until the thread has counted it.
     checkpointed: Option<(u64, u64)>,
+    /// The hold's end was taken, until the thread has told its gauge.
+    settle: bool,
 }
 
 impl Waiting {
     fn take(&mut self, job: Job) {
         match job {
             Job::Checkpointed(log, done) => self.checkpointed = Some((log, done)),
+            Job::Settle => self.settle = true,
             Job::Run(Lane::Interactive, req) => self.interactive.push_back(req),
             Job::Run(Lane::Background, req) => self.background.push_back(req),
             Job::Stop => self.stopping = true,
@@ -93,6 +98,62 @@ impl Waiting {
     }
 }
 
+/// Clears the armed flag when the deadline task ends, however it ends (its runtime may go before the store does).
+struct Disarm(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for Disarm {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// The one deadline of a store's state hold: waits for the reading's `settle_at` (a fall that came inside the hold), then
+/// tells the thread ([`Job::Settle`]), which applies the newest reading. It holds no strong sender between its waits and
+/// ends with the store's watch.
+async fn settle_loop(mut rx: watch::Receiver<Reading>, weak: mpsc::WeakSender<Job>) {
+    loop {
+        let due = rx.borrow().settle_at;
+        match due {
+            None => {
+                if rx.changed().await.is_err() {
+                    return;
+                }
+            }
+            Some(at) => {
+                let left = at.saturating_duration_since(Instant::now());
+                tokio::select! {
+                    changed = rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                    // timer: deadline: the state's hold is a bound the design sets; no event says it has passed
+                    () = stund::sleep(left) => {
+                        // a full queue is waited for (no spin); a store that ended has no queue
+                        let Some(tx) = weak.upgrade() else {
+                            return;
+                        };
+                        if tx.send(Job::Settle).await.is_err() {
+                            return;
+                        }
+                        // the thread's answer moves the reading
+                        if rx.changed().await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether a checkpoint's report asks the next checkpoint at once: it copied frames back and more than [`WAL_SOFT`] bytes
+/// of frames still wait. A report that copied nothing means a reader holds the log: asking again would only spin, and the
+/// next write asks as it always did.
+fn asks_again(copied: u64, pending_bytes: u64) -> bool {
+    copied > 0 && pending_bytes > WAL_SOFT
+}
+
 /// The store thread's one writer of its pressure: EVENT goes to the GAUGE, and the reading is published when the pressure
 /// moved (a reading that only got newer wakes nobody). A change is one log line.
 fn feed(gauge: &mut Gauge, out: &Out, event: Event) {
@@ -100,9 +161,19 @@ fn feed(gauge: &mut Gauge, out: &Out, event: Event) {
     let mut moved = false;
     out.watch.send_if_modified(|r| {
         moved = gauge.observe(now, event);
+        let before = r.settle_at;
         *r = gauge.reading();
-        moved
+        // a fall that waits for the hold's end is news for the handle's deadline, though the state has not moved
+        moved || before != r.settle_at
     });
+    // the read lane names every read in flight while the log is behind (see `readers`)
+    out.held.behind(matches!(
+        gauge.reading().pressure,
+        crate::pressure::Pressure::Saturated {
+            why: crate::pressure::PressureWhy::CheckpointBehind { .. },
+            ..
+        }
+    ));
     if moved {
         let reading = gauge.reading();
         tracing::info!(store = out.name.as_str(), state = %reading.text(now),"the store's pressure changed");
@@ -127,6 +198,8 @@ struct Out {
     /// The store's folder and file (`code/ab12.db`): its name in the fact.
     name: String,
     bus: Arc<std::sync::OnceLock<straumr::Volatile>>,
+    /// The read lane's record of the reads in flight (the handles' too).
+    held: Arc<crate::readers::Log>,
 }
 
 /// How many reader threads a store has (each owns a read-only connection of its file).
@@ -244,6 +317,9 @@ pub struct Handle {
     checkpoints: Arc<std::sync::atomic::AtomicU64>,
     /// The reads of the read lane that run now ([`Handle::held_readers`]).
     held: Arc<crate::readers::Log>,
+    /// The handles' one deadline task for the state's hold runs (a call from a runtime arms it; a task whose runtime ended,
+    /// as a test's short one does, leaves it unarmed for the next call).
+    settler: Arc<std::sync::atomic::AtomicBool>,
     /// What the thread says of its disk ([`Handle::pressure`]): the thread is its one writer.
     pressure: watch::Receiver<Reading>,
     /// The thread's owner of its pressure fact on the bus, once the hub gives a bus ([`Handle::publish_pressure`]).
@@ -347,10 +423,12 @@ impl Store {
         };
         let (pressure_tx, pressure) = watch::channel(Reading::UNSEEN);
         let sink = Arc::new(std::sync::OnceLock::new());
+        let held = crate::readers::Log::new(name.as_str().into());
         let out = Out {
             watch: pressure_tx,
             name: name.clone(),
             bus: sink.clone(),
+            held: held.clone(),
         };
         let asker = tx.clone();
         let thread = ThreadEnd::start(
@@ -382,14 +460,22 @@ impl Store {
                             }
                         }
                     }
+                    // the state's hold ended: a fall that waited is applied now
+                    if std::mem::take(&mut waiting.settle) {
+                        feed(&mut gauge, &out, Event::Settle);
+                    }
                     // a checkpoint ran: what it copied back is no longer pending, and the gauge hears it
                     if let Some((in_log, copied)) = waiting.checkpointed.take() {
                         frames.checkpointed(in_log, copied);
-                        feed(
-                            &mut gauge,
-                            &out,
-                            Event::Checkpointed(frames.pending() * page),
-                        );
+                        let pending = frames.pending() * page;
+                        feed(&mut gauge, &out, Event::Checkpointed(pending));
+                        // the report is an event: it asks the next checkpoint while frames wait over the soft limit and
+                        // this one made progress (no progress is a reader holding the log: a write asks again)
+                        if asks_again(copied, pending)
+                            && let Some(s) = &syncer
+                        {
+                            s.ask();
+                        }
                     }
                     let next = waiting.interactive.pop_front();
                     let next = match next {
@@ -469,7 +555,8 @@ impl Store {
             reads,
             pooled: true,
             checkpoints,
-            held: Arc::default(),
+            held,
+            settler: Arc::default(),
             pressure,
             sink,
             name: name.into(),
@@ -543,6 +630,8 @@ impl Handle {
     /// A store whose pressure never leaves `normal` publishes nothing: the fact is absent. Once only; a second call
     /// changes nothing.
     pub fn publish_pressure(&self, bus: &straumr::Bus) {
+        // the read lane's fact (`store-readers/<name>`, see `urdr::readers`) goes on the same bus
+        self.held.publish_to(bus);
         // two handles of one store race here: the first sets the owner, the other's is dropped before it publishes
         if self.sink.get().is_none() {
             let fact = format!("store-pressure/{}", self.name);
@@ -609,6 +698,7 @@ impl Handle {
     ) -> Result<R> {
         #[cfg(feature = "test-hooks")]
         let _waiting = crate::wait::begin();
+        self.arm_settler();
         // a background read holds its room until it has run, as a background request does
         let room = match self.lane {
             Lane::Interactive => None,
@@ -633,6 +723,27 @@ impl Handle {
         });
         reads.send(ReadMsg::Run(run)).map_err(|_| Error::Closed)?;
         answer.await.map_err(|_| Error::Closed)?
+    }
+
+    /// The one deadline task of the state's hold, on the runtime of the first call that has one: it waits for the reading's
+    /// `settle_at` (a fall that came inside the hold) and then tells the thread, which applies the newest reading. It
+    /// holds no strong sender, so it never keeps the store open, and it ends with the store's watch.
+    fn arm_settler(&self) {
+        if self.settler.load(Ordering::Acquire) {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self.settler.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let armed = Disarm(Arc::clone(&self.settler));
+        let (rx, weak) = (self.pressure.clone(), self.tx.downgrade());
+        rt.spawn(async move {
+            let _armed = armed;
+            settle_loop(rx, weak).await;
+        });
     }
 
     /// Run `f` on the store thread inside `BEGIN IMMEDIATE`; committed on `Ok`, rolled back on `Err` or panic.
@@ -682,6 +793,7 @@ impl Handle {
     ) -> Result<R> {
         #[cfg(feature = "test-hooks")]
         let _waiting = crate::wait::begin();
+        self.arm_settler();
         // a background request holds its room until it has run (or was dropped unrun)
         let room = match self.lane {
             Lane::Interactive => None,
@@ -1749,5 +1861,76 @@ mod pressure_tests {
             })
         })
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod hold_tests {
+    //! test-pattern: pure (a gauge, a watch, a queue and a clock the test moves; no store thread, no disk): the state's hold
+    //! and the one deadline that ends it.
+    use super::*;
+    use crate::pressure::Pressure;
+
+    /// The lost wakeup of a hold: a store saturates, its checkpoint report (calm) comes two seconds later inside the hold,
+    /// and nothing else happens. The deadline at the hold's end tells the thread, and the state falls to `normal`.
+    #[test]
+    fn a_calm_report_inside_the_hold_ends_the_state_at_the_holds_end_with_no_other_event() {
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        saman::block_on_current(async {
+            let limits = Limits::DEFAULT;
+            let mut gauge = Gauge::new(limits);
+            let (tx_reading, rx_reading) = watch::channel(Reading::UNSEEN);
+            let (tx, mut rx) = mpsc::channel::<Job>(8);
+            let publish = |gauge: &Gauge| {
+                tx_reading.send_replace(gauge.reading());
+            };
+            let settler = saman::spawn("urdr-test", settle_loop(rx_reading, tx.downgrade()));
+            let settle = async || {
+                for _ in 0..8 {
+                    tokio::task::yield_now().await;
+                }
+            };
+            // t = 0: the WAL is behind
+            gauge.observe(Instant::now(), Event::Wal(80 << 20));
+            publish(&gauge);
+            settle().await;
+            assert_eq!(clock.sleepers(), 0, "no fall waits yet");
+            // t = 2 s: the checkpoint's report, calm
+            clock.advance(Duration::from_secs(2));
+            assert!(!gauge.observe(Instant::now(), Event::Checkpointed(0)));
+            publish(&gauge);
+            settle().await;
+            assert_eq!(clock.sleepers(), 1, "the one deadline is armed");
+            assert!(matches!(
+                gauge.reading().pressure,
+                Pressure::Saturated { .. }
+            ));
+            assert!(rx.try_recv().is_err(), "nothing yet");
+            // t = 10 s: the hold ends, and no other event came
+            clock.advance(Duration::from_secs(8));
+            settle().await;
+            let Ok(Job::Settle) = rx.try_recv() else {
+                panic!("the deadline did not tell the thread");
+            };
+            assert!(gauge.observe(Instant::now(), Event::Settle));
+            publish(&gauge);
+            assert_eq!(gauge.reading().pressure, Pressure::Normal);
+            drop(tx);
+            drop(settler);
+        });
+    }
+
+    /// A report that made progress and leaves more than the soft limit pending asks the next checkpoint at once; one that
+    /// copied nothing (a reader holds the log) does not, or the thread would spin.
+    #[test]
+    fn a_report_asks_the_next_checkpoint_only_when_it_made_progress_and_frames_still_wait() {
+        assert!(asks_again(100, WAL_SOFT + 1));
+        assert!(!asks_again(100, WAL_SOFT), "at the limit nothing is due");
+        assert!(
+            !asks_again(0, WAL_SOFT * 10),
+            "no progress: a reader holds the log"
+        );
+        assert!(!asks_again(100, 0));
     }
 }

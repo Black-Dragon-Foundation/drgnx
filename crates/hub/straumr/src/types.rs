@@ -80,6 +80,24 @@ pub enum Delta {
         /// The time of day (milliseconds since the epoch) the state was entered.
         at_ms: u64,
     },
+    /// A store's read lane has reads that hold their snapshot past the limit (`urdr::readers`): a fact of this run, not a
+    /// record. The lane is the only publisher; the fact is the whole list (empty when the last one ended), so the ring's
+    /// newest change is the state. Two of them join into the newer.
+    Readers {
+        /// The store's file, with its folder (`code/ab12.db`).
+        store: String,
+        /// The reads past the limit, the oldest first.
+        held: Vec<HeldRead>,
+    },
+}
+
+/// One read that holds its snapshot (a [`Delta::Readers`] row).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct HeldRead {
+    /// The code line that asked for the read (`file.rs:12`).
+    pub label: String,
+    /// The time of day (milliseconds since the epoch) the read began.
+    pub since_ms: u64,
 }
 
 impl Delta {
@@ -101,7 +119,7 @@ impl Delta {
                 Some(names)
             }
             Delta::State { roots } => Some(roots),
-            Delta::Snapshot | Delta::Pressure { .. } => None,
+            Delta::Snapshot | Delta::Pressure { .. } | Delta::Readers { .. } => None,
         };
         set.into_iter().chain(extra).flatten().map(String::as_str)
     }
@@ -159,7 +177,8 @@ impl Delta {
             }
             (Delta::Snapshot, Delta::Snapshot) => true,
             // a pressure fact is the whole state of its store: the newer replaces the older
-            (this @ Delta::Pressure { .. }, other @ Delta::Pressure { .. }) => {
+            (this @ Delta::Pressure { .. }, other @ Delta::Pressure { .. })
+            | (this @ Delta::Readers { .. }, other @ Delta::Readers { .. }) => {
                 *this = other.clone();
                 true
             }

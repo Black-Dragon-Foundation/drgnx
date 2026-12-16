@@ -331,8 +331,10 @@ fn a_wal_file_left_large_by_a_checkpoint_does_not_hold_the_store_saturated() {
             s.meta_set("k", &i.to_string()).await.unwrap();
         }
         let mut rx = s.pressure_watch();
+        // the state falls once the calm report has come AND it has held its hold (`Limits::hold`, with the deadline that ends
+        // it): the bound is the hold and 10 s more, not a guess
         let seen = stund::real::timeout(
-            std::time::Duration::from_secs(10),
+            urdr::pressure::Limits::DEFAULT.hold + std::time::Duration::from_secs(10),
             rx.wait_for(|r| r.pressure == urdr::pressure::Pressure::Normal),
         )
         .await;

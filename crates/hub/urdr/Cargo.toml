@@ -24,7 +24,7 @@ tracing.workspace = true
 inventory.workspace = true   # the schema registry (schema::Registered): every file kind's `Schema`
 straumr = { path = "../straumr", version = "0.1.0" }   # work.db's change on the bus (graph::publish)
 # `rt`: `spawn_blocking`, so the read pool and graph/sql never run SQLite on an async worker
-tokio = { workspace = true, features = ["sync", "rt"] }
+tokio = { workspace = true, features = ["sync", "rt", "macros"] }
 
 [dev-dependencies]
 tempfile.workspace = true

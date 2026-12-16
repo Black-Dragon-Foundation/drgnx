@@ -519,6 +519,7 @@ impl Front {
             recording: crate::recording::status(),
             watch: Some(self.search.watch_status()),
             pressure: self.pressure_status(),
+            held_readers: self.held_readers_status(),
             degraded: self.degraded_status(),
             embedder: None,
         }
@@ -545,6 +546,20 @@ impl Front {
             .lasts_of(runstav::methods::hub::PRESSURE_FACTS)
             .iter()
             .filter_map(|c| runstav::methods::hub::StorePressure::from_change(c, now_ms))
+            .collect()
+    }
+
+    /// `status.held_readers`: the newest `store-readers/*` fact of each store, as the bus holds it (each store's read lane
+    /// publishes its own; nothing here asks a store). A store whose last fact is an empty list is not listed.
+    pub fn held_readers_status(&self) -> Vec<runstav::methods::hub::StoreReaders> {
+        let now_ms = stund::wall()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        self.bus
+            .bus()
+            .lasts_of(runstav::methods::hub::READERS_FACTS)
+            .iter()
+            .filter_map(|c| runstav::methods::hub::StoreReaders::from_change(c, now_ms))
             .collect()
     }
 

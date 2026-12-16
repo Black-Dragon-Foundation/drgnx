@@ -1,0 +1,5 @@
+{"scenario": "basics/status-held-readers-omitted", "requires": ["v1"], "doc": "status.held_readers lists the stores whose read lane has a read that holds its snapshot past 30 s (the code line that asked it, and the seconds it has run); a hub with no such read leaves the key out. A checkpoint cannot copy the log back past such a read."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"pid": "$PID(h)", "held_readers": "$absent"}}}

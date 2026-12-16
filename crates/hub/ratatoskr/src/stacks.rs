@@ -142,8 +142,37 @@ impl Part {
     }
 }
 
+/// The held readers of the stores (`status.held_readers`), once the hub has its front.
+type ReadersSource = Arc<dyn Fn() -> Vec<runstav::methods::hub::StoreReaders> + Send + Sync>;
+
+static READERS: OnceLock<ReadersSource> = OnceLock::new();
+
+/// Where the held readers are found from now on (the hub's front).
+pub fn set_readers(source: ReadersSource) {
+    // set once, at start: a second call leaves the first
+    if READERS.set(source).is_err() {
+        tracing::debug!("stacks: the readers source was already set");
+    }
+}
+
+/// The reads that hold their snapshot past the limit, by store: the code line that asked and how long each has run.
+fn readers_text() -> String {
+    let rows = READERS.get().map(|f| f()).unwrap_or_default();
+    if rows.is_empty() {
+        return "no read holds its snapshot past the limit".to_string();
+    }
+    rows.iter()
+        .flat_map(|s| {
+            s.readers
+                .iter()
+                .map(move |r| format!("{}: {} for {} s", s.store, r.label, r.held_s))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The flags of the hub's parts, in the order of [`parts`].
-static BUSY: [AtomicBool; 7] = [const { AtomicBool::new(false) }; 7];
+static BUSY: [AtomicBool; 8] = [const { AtomicBool::new(false) }; 8];
 
 /// The hub's parts, in the order they are written.
 pub fn parts() -> Vec<Part> {
@@ -165,6 +194,7 @@ pub fn parts() -> Vec<Part> {
         }),
         Part::flagged("runtime tasks", &BUSY[5], |_b| tasks_text()),
         Part::flagged("own work", &BUSY[6], |_b| own_work_text()),
+        Part::flagged("held readers", &BUSY[7], |_b| readers_text()),
     ]
 }
 

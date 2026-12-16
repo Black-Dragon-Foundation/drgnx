@@ -267,6 +267,7 @@ mod tests {
         Reading {
             pressure: p,
             seen_at: Some(seen),
+            settle_at: None,
         }
     }
 

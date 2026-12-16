@@ -523,6 +523,15 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             weak.upgrade().and_then(|f| f.core.exec.queue())
         }));
     }
+    // `debug stacks` names the reads that hold their snapshot too long, from the front's facts
+    {
+        let weak = Arc::downgrade(&front);
+        crate::stacks::set_readers(Arc::new(move || {
+            weak.upgrade()
+                .map(|f| f.held_readers_status())
+                .unwrap_or_default()
+        }));
+    }
     // what the browser sessions' web proxies never reach: the host's addresses and the hub's loopback ports, kept
     // live from now on (the gateway's port is added once it listens)
     {
