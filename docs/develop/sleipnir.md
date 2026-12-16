@@ -1263,7 +1263,8 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 | `serve-probe` | 1 | 4 | `hello`'s attempt scan, the contract probe, the inventory, the disk report and disk event |
 | `serve-sample` | 1 | 2 | `ready`'s machine read, the telemetry targets, the watchdog's files |
 | `serve-admit` | 1 | 16 | an offer's admission, a grow |
-| `serve-attempt` | 2 | 32 | a start (checkout, slot, launch), a units-plan launch, an end (`finish`), a setup failure |
+| `serve-attempt` | 2 | 32 | a start (checkout, slot, launch), a units-plan launch, an end (`finish`; the commit of a job that builds no artifact), a setup failure |
+| `serve-commit` | 2 | 32 | the commit of an attempt that builds an artifact (hash, share, one `syncfs`, the folder's rename): minutes for a large fetch, so it never holds a `serve-attempt` thread, and every other job's end goes through |
 | `serve-control` | 2 | 64 | kills, pauses, weights, IO caps, the island, keys to a helper, marks, `attach`, `done`, pins, the heartbeat, the jobserver's pool (made, sized) |
 | `serve-sync` | 2 | 32 | blobs, bundle chunks and their unpack, the sync need, the origin fetch |
 | `serve-pump` | 1 | 1 | one pass over every attempt's log |

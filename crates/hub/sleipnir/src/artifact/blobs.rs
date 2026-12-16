@@ -62,7 +62,9 @@ fn io_err(what: &str, p: &Path, e: std::io::Error) -> villa::Error {
 
 /// Every regular file under TREE linked to its blob under ROOT: a file whose content and mode have a blob becomes a
 /// link of it (a new name beside the file, renamed over it, so the file is never missing); one that has none becomes
-/// the blob (a link of it named `<blob>.part`, renamed into place). The tree's bytes and modes do not change.
+/// the blob (a link of it named `<blob>.part`, renamed into place). The tree's bytes and modes do not change. No rename
+/// syncs a directory (two `fsync`s a file made a fetch's commit take ten minutes): the caller syncs the file system once
+/// ([`eitri::sync_fs`]) before the tree appears.
 pub(crate) fn share(
     b: &saman::Blocking,
     root: &Path,
@@ -91,14 +93,16 @@ pub(crate) fn share(
                 let side = with_suffix(&path, ".drgnx-link");
                 remove_if_there(b, &side)?;
                 eitri::fs::hard_link(b, &blob, &side).map_err(|e| io_err("linking", &side, e))?;
-                eitri::fs::rename(b, &side, &path).map_err(|e| io_err("renaming", &side, e))?;
+                eitri::rename_file_unsynced(b, &side, &path)
+                    .map_err(|e| io_err("renaming", &side, e.into()))?;
                 done.linked += 1;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let part = with_suffix(&blob, ".part");
                 remove_if_there(b, &part)?;
                 eitri::fs::hard_link(b, &path, &part).map_err(|e| io_err("linking", &part, e))?;
-                eitri::fs::rename(b, &part, &blob).map_err(|e| io_err("renaming", &part, e))?;
+                eitri::rename_file_unsynced(b, &part, &blob)
+                    .map_err(|e| io_err("renaming", &part, e.into()))?;
                 done.stored += 1;
             }
             Err(e) => return Err(io_err("reading", &blob, e)),
@@ -346,6 +350,33 @@ mod tests {
             assert_eq!(share(b, root, &one).unwrap(), Shared::default());
             let s = stats(b, root).unwrap();
             assert_eq!((s.count, s.bytes, s.shared_bytes), (2, 10, 10));
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (proof ipf9: the commit of a fetch of 40,934 files took 10 minutes, two directory syncs a file): the
+    // share of a tree makes no directory sync for its files, whether each file is a new blob or a link of one the store holds
+    #[test]
+    fn the_share_of_a_tree_syncs_no_directory_per_file() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let (one, two) = (root.join("one"), root.join("two"));
+            for i in 0..20 {
+                let text = format!("file {i}");
+                file(b, &one.join(format!("d/f{i}")), text.as_bytes(), 0o444);
+                file(b, &two.join(format!("d/f{i}")), text.as_bytes(), 0o444);
+            }
+            let before = eitri::dir_syncs();
+            let first = share(b, root, &one).unwrap();
+            assert_eq!((first.stored, first.linked), (20, 0));
+            let second = share(b, root, &two).unwrap();
+            assert_eq!((second.stored, second.linked), (0, 20));
+            assert_eq!(
+                eitri::dir_syncs(),
+                before,
+                "a directory was synced for a file of the tree"
+            );
         })
         .unwrap();
     }

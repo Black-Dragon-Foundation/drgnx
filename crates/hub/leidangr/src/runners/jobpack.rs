@@ -152,6 +152,16 @@ pub fn blobs_matching(
         .collect()
 }
 
+/// The lock files (globs) that fix the content of the locked fetch NAME: its preset's `[fetch.list]` files. None: NAME is
+/// the resolving fetch (it reads the manifests), or its preset has no list, so its pins are its key as they are.
+fn locked_list_files(found: &Found, name: &str) -> Option<Vec<String>> {
+    let preset = found.pack.entry(name)?.preset.as_deref()?;
+    if vordr::is_resolving_fetch(name, preset) {
+        return None;
+    }
+    vordr::preset::builtin(preset)?.fetch?.list.map(|l| l.files)
+}
+
 /// The key inputs of the entry NAME of FOUND: its tree files from LISTING, its resolved form, TOOLCHAIN's digest, the
 /// keys of the artifacts it USED, and the pack overlay files it reads (OVERLAY: the frozen manifest of the folder). A
 /// fetch's tree files are its `pins` and `config` (a gate's, BASE given: the base's listing) and the paths of its `tree`
@@ -190,6 +200,12 @@ pub fn key_inputs(
         // a fetch's tree is its pins and its config, and the paths of its `tree` (never their contents); a gate's config
         // is the base's
         let mut v = blobs_matching(listing, &entry.pins, &[]);
+        // a locked fetch's content is its lock files' (a `--locked` fetch with a stale lock fails): its key holds those and
+        // not the manifests, which only the resolving fetch reads (proof ipf9: a feature line in one crate's `Cargo.toml`
+        // fetched the same 40,934 files again)
+        if let Some(files) = locked_list_files(found, name) {
+            v.retain(|(p, _)| files.iter().any(|g| forseti::artifact::glob_match(g, p)));
+        }
         v.extend(blobs_matching(base.unwrap_or(listing), &entry.config, &[]));
         v.extend(
             blobs_matching(listing, &entry.tree, &[])
@@ -885,6 +901,52 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
             );
             assert_eq!(list_for(&found, "nope", &listing, &text_of).unwrap(), None);
             assert!(list_for(&found, "deps-cargo", &[], &text_of).is_err());
+        })
+        .unwrap();
+    }
+
+    // [D] pure (proof ipf9, the Hrafn gate: a feature line in one crate's `Cargo.toml` made a second `deps-cargo` of the same
+    // 40,934 files): the locked fetch's key holds the lock files, not the manifests; the resolving fetch, which reads the
+    // manifests, keeps them; a lock that changes changes both
+    #[test]
+    fn a_manifest_edit_keeps_the_locked_fetch_key_and_changes_the_resolving_one() {
+        saman::entry(|b| {
+            let fetch = |name: &str| {
+                format!(
+                    "[[artifact]]\nname = \"{name}\"\nkind = \"fetch\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\n\
+                     hosts = [\"static.crates.io:443\"]\npins = [\"**/Cargo.lock\", \"**/Cargo.toml\"]\nsteps = [[\"true\"]]\n\n"
+                )
+            };
+            let text = format!(
+                "jobs = 1\nproject = \"p\"\n\n[toolchains.gcc]\nimage = \"registry.example/fedora:45@sha256:{D}\"\n\n{}{}",
+                fetch("deps-cargo"),
+                fetch("deps-cargo-resolve")
+            );
+            let src = Fixed {
+                tree: Some(text),
+                base: None,
+                overlay: None,
+            };
+            let found = discover(b, Role::Author, &src).unwrap().unwrap();
+            let key = |name: &str, lock: &str, manifest: &str| {
+                let listing: Vec<(String, String)> = [
+                    ("Cargo.lock", lock),
+                    ("crates/a/Cargo.toml", manifest),
+                    ("crates/a/src/lib.rs", "src"),
+                ]
+                .iter()
+                .map(|(p, h)| (p.to_string(), h.to_string()))
+                .collect();
+                forseti::artifact_key(
+                    &key_inputs(&found, name, &listing, None, "d", vec![], &[]).unwrap(),
+                )
+            };
+            let locked = key("deps-cargo", "l1", "m1");
+            assert_eq!(locked, key("deps-cargo", "l1", "m2"), "a manifest edit");
+            assert_ne!(locked, key("deps-cargo", "l2", "m1"), "a lock edit");
+            let resolving = key("deps-cargo-resolve", "l1", "m1");
+            assert_ne!(resolving, key("deps-cargo-resolve", "l1", "m2"));
+            assert_ne!(resolving, key("deps-cargo-resolve", "l2", "m1"));
         })
         .unwrap();
     }

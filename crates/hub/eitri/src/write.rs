@@ -60,12 +60,24 @@ pub fn write_regular(
     sync_dir(parent)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// How many times this thread synced a directory after a rename or a write.
+    static DIR_SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many directory syncs this thread has made (a test counts the difference over a step).
+#[cfg(any(test, feature = "test-support"))]
+pub fn dir_syncs() -> u32 {
+    DIR_SYNCS.with(std::cell::Cell::get)
+}
+
 /// `fsync` of the directory itself, so a crash cannot lose the rename (GL-T1-3). The held parent may be an `O_PATH`
 /// fd, which cannot `fsync`: the directory is opened again through it. A filesystem with no directory sync
 /// (`EINVAL`, `ENOTSUP`) is fine.
 fn sync_dir(parent: BorrowedFd<'_>) -> Result<(), FsError> {
-    #[cfg(test)]
-    tests::DIR_SYNCS.with(|c| c.set(c.get() + 1));
+    #[cfg(any(test, feature = "test-support"))]
+    DIR_SYNCS.with(|c| c.set(c.get() + 1));
     let dir = openat(
         parent,
         ".",
@@ -560,8 +572,45 @@ pub fn open_existing(abs: &Path) -> Result<std::fs::File, FsError> {
     Ok(std::fs::File::from(fd))
 }
 
+/// Renames the regular file `from` to `to` as [`rename_file`] does, with NO directory sync: the caller makes a whole tree
+/// durable in one step ([`sync_fs`]) instead of two `fsync`s a file (proof ipf9: a fetch's 40,934 files took 10 minutes).
+pub fn rename_file_unsynced(from: &Path, to: &Path) -> Result<(), FsError> {
+    rename_entry_with(from, to, FileType::RegularFile, FsError::NotRegular, false)
+}
+
+/// Everything written so far on the file system that holds DIR is on disk when this returns: one `syncfs` (Linux), or an
+/// `fsync` of DIR itself where there is none. A filesystem with no sync (`EINVAL`, `ENOTSUP`) is fine.
+pub fn sync_fs(dir: &Path) -> Result<(), FsError> {
+    let dir = open_path(dir, Kind::Dir)?;
+    let fd = openat(
+        dir.fd.as_fd(),
+        ".",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    #[cfg(target_os = "linux")]
+    let done = rustix::fs::syncfs(&fd);
+    #[cfg(not(target_os = "linux"))]
+    let done = fsync(&fd);
+    match done {
+        Ok(()) | Err(Errno::INVAL | Errno::NOTSUP) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// `from` renamed to `to` when `from` is itself of type WANT (else a link is `Link` and any other type REFUSED).
 fn rename_entry(from: &Path, to: &Path, want: FileType, refused: FsError) -> Result<(), FsError> {
+    rename_entry_with(from, to, want, refused, true)
+}
+
+/// [`rename_entry`], with both parents synced after the rename when SYNC.
+fn rename_entry_with(
+    from: &Path,
+    to: &Path,
+    want: FileType,
+    refused: FsError,
+    sync: bool,
+) -> Result<(), FsError> {
     let (Some(from_parent), Some(from_name), Some(to_parent), Some(to_name)) =
         (from.parent(), from.file_name(), to.parent(), to.file_name())
     else {
@@ -581,6 +630,9 @@ fn rename_entry(from: &Path, to: &Path, want: FileType, refused: FsError) -> Res
         _ => return Err(refused),
     }
     renameat(from_fd, from_name, to_fd, to_name)?;
+    if !sync {
+        return Ok(());
+    }
     sync_dir(to_fd)?;
     sync_dir(from_fd)
 }
@@ -647,11 +699,6 @@ mod tests {
     use std::os::fd::{AsFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
-
-    thread_local! {
-        /// How many times this thread synced a directory after a rename.
-        pub(super) static DIR_SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    }
 
     fn root() -> (tempfile::TempDir, OwnedFd) {
         let root = tempfile::tempdir().unwrap();
