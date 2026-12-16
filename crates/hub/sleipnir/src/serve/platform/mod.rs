@@ -208,16 +208,9 @@ pub enum ArtifactEnd {
     AlreadyPresent,
 }
 
-/// What a look at an attempt's unit found ([`Platform::unit_state`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UnitState {
-    /// The unit runs (or starts).
-    Up,
-    /// The machine said the unit is not up.
-    Down,
-    /// The look failed (the tool did not start or did not answer in time): no word of the unit. Never "not up".
-    Unknown,
-}
+/// What a look at an attempt's unit found ([`Platform::unit_state`]); the type is the `linux` module's, which builds
+/// without `serve`.
+pub use crate::linux::unit::UnitState;
 
 /// The machine under `serve`. A call may block (a busy machine makes a short call long); none prompts. A platform is
 /// `Send + Sync`: its shared state is behind a lock and each call owns its inputs, so a call can run on a worker thread
