@@ -61,7 +61,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20          (the outside agents you bind to a role in a project)\n\
     \x20      ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]\n\
     \x20          (the MCP servers, the hook, the skills and the rules an agent CLI needs to use drgnx's tools)\n\
-    \x20      ratatoskr agents hook EVENT [--kind K] [--project DIR] | stats [--since D] [--json]   (the agent hooks: pre-bash, post-bash, pre-edit, post-edit, pre-monitor, stop, session-end)\n\
+    \x20      ratatoskr agents hook EVENT [--kind K] [--project DIR] | stats [--since D] [--json]   (the agent hooks: pre-bash, post-bash, pre-edit, post-edit, pre-monitor, pre-grep, stop, session-end)\n\
     \x20      ratatoskr settings get KEY [--project DIR] [--json]   (a setting's value, where it comes from, every level that sets it)\n\
     \x20      ratatoskr settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]\n\
     \x20      ratatoskr card list [--open] | settle CARD CHOICE   (answer what agents ask: ask_user, escalate, access, changes)\n\

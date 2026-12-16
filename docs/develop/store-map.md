@@ -46,7 +46,7 @@ Every piece of hub state has one store, and one module that writes it (the data-
 | `code-index` | `hrafn` | derived | `code.db` | 15 | `file`, `tree`, `chunk`, `chunk_fts`, `symbol`, `symbol_fts`, `ref`, `path_key`, `key_state`, `dirty`, `gone`, `ngram_seg`, `ngram_blob`, `ngram_post`, `meta` | `crates/hub/hrafn/src/snapshot.rs`, `crates/hub/hrafn/src/snapshot/ngram.rs`, `crates/hub/hrafn/src/snapshot/tier1.rs` | the snapshot id | rebuilt from the files and git; dirty rows are indexed again |
 | `vector-cache` | `hrafn` | derived | `vectors/<fingerprint>.db` | 1 | `chunk_vec`, `path_vec`, `held`, `holder`, `meta` | `crates/hub/hrafn/src/cache.rs` | the model's fingerprint and the chunk's content hash | read from the file; size eviction is allowed |
 | `vector-pack` | `hrafn` | derived | `vector pack` |  | `vec`, `history`, `meta` | `crates/hub/hrafn/src/vector_pack.rs` | the model's fingerprint | read from the file |
-| `commit-history` | `muninn` | derived | `history/<id>.db` | 3 | `commits`, `files`, `fts`, `hunks`, `syms`, `tip` | `crates/hub/muninn/src/search/history/store.rs` | the branch tip's commit | rebuilt from git when the tip moved |
+| `commit-history` | `muninn` | derived | `history/<id>.db` | 4 | `commits`, `files`, `fts`, `hunks`, `syms`, `tip` | `crates/hub/muninn/src/search/history/store.rs` | the branch tip's commit | rebuilt from git when the tip moved |
 | `search-kept` | `muninn` | source | `search.db` | 1 | `kept` | `crates/hub/muninn/src/search/kept.rs` | the row's own body | read from the file; an install row of an earlier run that was cut off ends as failed at start |
 | `decisions` | `vitni` | source | `decisions.db` | 1 | `decision` | `crates/hub/vitni/src/decisions_db.rs` | the row's own body | read from the file |
 

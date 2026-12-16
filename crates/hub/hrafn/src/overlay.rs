@@ -345,7 +345,7 @@ fn settle(b: &saman::Blocking, s: Settle) -> Result<Settled, StoreError> {
         }
         out.read += 1;
         match (parse, probe(b, &root_fd, &p)) {
-            (_, Probe::Unreadable) => want.push((p.clone(), absent(in_base))),
+            (_, Probe::Unreadable | Probe::Secret) => want.push((p.clone(), absent(in_base))),
             (Some(embed), Probe::Text(bytes)) => {
                 embeds.insert(p.clone(), embed);
                 to_hash.push((p, bytes));

@@ -3,9 +3,9 @@
 # /w/org (a folder the hub serves, its repository /w/org/drgnx and that repository's worktrees). Personal paths are
 # scrubbed (/w/org, ~), and lines naming machines or quoting private notes are left out.
 # Verdicts changed from that hook's, on purpose:
-# - three markdown-heading greps were allowed until `outline` covered headings; now `deny-headings` points at it;
-# - one line refused for a regex grep also greps a plan's headings; `deny-headings` outranks `deny-regex`, so it names
-#   `outline`;
+# - a grep that lists a markdown file's headings (`^#`, `^## `) was allowed until `outline` covered headings; now
+#   `deny-headings` points at it. A grep for one heading by its words (`### Task 33`) is an exact string: `allow-literal`
+#   (B1); a regex over several headings is `deny-regex`;
 # - one awk over `$1`, a path the hook cannot know, was refused as a read of a project file; now `allow-unknown`;
 # - 59 lines grepped a name or an exact string over code (some also read a file with sed): `deny-name` now answers them
 #   (`find_usages`, `search`), and it outranks `deny-read`; a count or a file list (`-c`, `-l`) stays allowed.
@@ -94,7 +94,7 @@ deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/r
 deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub && grep -rn 'impl Hub for\\|impl norn::tools::Hub for\\|tools::Hub for' norn ratatoskr stjorn --include='*.rs' | cut -c1-150
 deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -rn 'graph::Request {' crates | cut -c1-140; grep -rn 'check::Request {' crates | cut -c1-140; grep -rn ' Request {$' crates/hub/ratatoskr/src crates/hub/leidangr | cut -c1-140
 allow-literal	cd /w/org && grep -n 'output pool' docs/plans/drgnx/2026-11-23-runners-cutover.md | cut -c1-400; grep -n 'output pool' docs/plans/drgnx/2026-11-23-runners-cutover.ledger.md | cut -c1-500
-deny-headings	cd /w/org && grep -n '### Task 33' docs/plans/drgnx/2026-11-23-runners-cutover.md
+allow-literal	cd /w/org && grep -n '### Task 33' docs/plans/drgnx/2026-11-23-runners-cutover.md
 deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -rn 'pub const GB' crates/hub/forseti/src
 deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'pub struct Facts' -B3 -A25 crates/hub/leidangr/src/runners/health.rs | head -60
 deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'pub arch' registry.rs queue.rs; grep -n 'RemoteRunner {' ../../../ratatoskr/src/runners/*.rs ../../../ratatoskr/src/*.rs registry.rs | head
@@ -106,13 +106,13 @@ deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'pub fn on_bat
 deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'pub fn uses' -B3 -A40 graph.rs; grep -n 'pub fn node' -A12 graph.rs; sed -n 1,58p graph.rs
 deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'fn claimed' -B2 -A140 unitcache.rs | sed -n 1,200p
 deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/ratatoskr/src && wc -l jobs_cli.rs && grep -n 'VALUED\\|fn parse\\|Sub::Check\\|Sub::Run\\|wall_min\\|image' jobs_cli.rs | head -80
-deny-headings	cd /w/org/docs/plans/drgnx && grep -n '^### Task 3[4-9]\\|^### Task 40\\|^### Task 26' 2026-11-23-runners-cutover.md
+deny-regex	cd /w/org/docs/plans/drgnx && grep -n '^### Task 3[4-9]\\|^### Task 40\\|^### Task 26' 2026-11-23-runners-cutover.md
 allow-literal	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -rln 'fleet_fixture_project_end_to_end\\|fleet_a_scenario_edit_reruns_one_conformance_group\\|green_asks_for_the_whole_record' crates test | head; git log --oneline -4
 deny-body	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n -B1 -A3 'runners:` is the runners' crates/hub/norn/src/tools/graph.rs
 allow-literal	cd /w/org && grep -n -i 'methods\\|copyback\\|copy back\\|xtask' tooling/drgnx-check.sh | head -30
 deny-read	cd /w/org && sed -n 120,160p tooling/drgnx-check.sh; ls tooling | head -40
 allow-literal	cd /w/org/docs/plans/drgnx && grep -n -E 'H1|H3|H7|cache-trust|cache trust' 2026-11-23-runners-cutover.ledger.md | head -30; grep -n -E 'Task 22' 2026-11-23-runners-cutover.md | head
-deny-headings	cd /w/org/docs/plans/drgnx && wc -l 2026-11-23-runners-cutover.ledger.md; grep -n '^\\*\\*Status:\\*\\*' 2026-11-23-runners-cutover.md | grep -E ' (31|33|34|37|39|40)|review|blocked' | head -20; grep -n '^### Task \\(31\\|34\\|37\\|40\\)' 2026-11-23-runners-cutover.md
+deny-regex	cd /w/org/docs/plans/drgnx && wc -l 2026-11-23-runners-cutover.ledger.md; grep -n '^\\*\\*Status:\\*\\*' 2026-11-23-runners-cutover.md | grep -E ' (31|33|34|37|39|40)|review|blocked' | head -20; grep -n '^### Task \\(31\\|34\\|37\\|40\\)' 2026-11-23-runners-cutover.md
 deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'pguard' crates/hub/leidangr/src/exec/mod.rs | head -12; grep -n 'fn wait_lines\\|fn machine_block\\|fn notes_of' crates/hub/leidangr/src/runners/queue.rs
 deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'pguard' crates/hub/leidangr/src/exec/mod.rs | head -5; grep -n 'jobs/status\\|pub struct MachineLine' -A12 crates/hub/runstav/src/methods/runners.rs | grep -n 'MachineLine' | head
 deny-body	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'stops: Vec<super::checks::Notice>' -B3 -A2 crates/hub/leidangr/src/runners/queue.rs

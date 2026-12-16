@@ -300,6 +300,65 @@ fn mcp_search_answers_with_lag_line() {
     .unwrap()
 }
 
+/// B1. A text question asks for no vectors: its answer has no vectors line (it was never "not used"), and `path` narrows
+/// it to a folder. A question that did ask says why it has no vectors, never a guess.
+#[test]
+fn mcp_text_search_prints_no_vectors_line_and_takes_a_path() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let proj = project(b, &root, "proj");
+            let (hub, mut c) = ready(b, &root, 1);
+            let (_sid, sock) = session(&mut c, 1, &proj);
+            base_built(&mut c, &proj, "drgnx-hub-call");
+            let search_sock = sock.with_file_name("search.sock");
+            let client = mcp!(&search_sock);
+            let ask = |a: Value| CallToolRequestParams::new("search").with_arguments(args(a));
+            let r = client
+                .call_tool(ask(json!({"query": "drgnx-hub-call", "mode": "text"})))
+                .await
+                .unwrap();
+            assert_ne!(r.is_error, Some(true), "{}", text_of(&r));
+            let text = text_of(&r);
+            assert!(text.starts_with("core/hub.el:"), "{text}");
+            assert!(!text.contains("vectors:"), "{text}");
+            assert!(!text.contains("no embedding model answered"), "{text}");
+            // a folder with no match: no results; the folder that holds it: found
+            let r = client
+                .call_tool(ask(
+                    json!({"query": "drgnx-hub-call", "mode": "text", "path": "tests"}),
+                ))
+                .await
+                .unwrap();
+            assert_ne!(r.is_error, Some(true), "{}", text_of(&r));
+            assert!(text_of(&r).starts_with("no results"), "{}", text_of(&r));
+            let r = client
+                .call_tool(ask(
+                    json!({"query": "drgnx-hub-call", "mode": "text", "path": "core"}),
+                ))
+                .await
+                .unwrap();
+            assert_ne!(r.is_error, Some(true), "{}", text_of(&r));
+            assert!(text_of(&r).starts_with("core/hub.el:"), "{}", text_of(&r));
+            // the auto mode names its reason, whichever it is
+            let r = client
+                .call_tool(ask(json!({"query": "drgnx-hub-call"})))
+                .await
+                .unwrap();
+            let text = text_of(&r);
+            let last = text.trim_end().lines().last().unwrap();
+            assert!(
+                last.starts_with("vectors:") && !last.contains("no embedding model answered"),
+                "{last}"
+            );
+            client.cancel().await.unwrap();
+            hub.end(b);
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern C. The tool is pinned to the session's working folder: a name that only another project has finds nothing, and
 /// the tool takes no root of its own.
 #[test]
@@ -330,10 +389,10 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
         .map(String::as_str)
         .collect();
     // query, scope, k, worktree, the exact modes' mode, case, word, include_ignored and lang, and since Task 36 base,
-    // include, exclude, git_scope and git_base
-    assert_eq!(keys.len(), 14, "{schema}");
+    // include, exclude, git_scope and git_base, and since B1 path
+    assert_eq!(keys.len(), 15, "{schema}");
     assert!(
-        !keys.contains(&"root") && !keys.contains(&"path"),
+        !keys.contains(&"root") && keys.contains(&"path"),
         "{schema}"
     );
     let r = client

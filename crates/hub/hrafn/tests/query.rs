@@ -328,6 +328,9 @@ fn no_model_answers_keyword_with_lag() {
         assert_eq!(a.lag.model, None);
         let line = a.lag_line();
         assert!(line.starts_with("vectors: not used"), "{line}");
+        // the search guesses no reason: the caller that knows why (asked or not) says it
+        assert!(a.notices.is_empty(), "{:?}", a.notices);
+        assert!(!line.contains("no embedding model answered"), "{line}");
         // the answer's own line says nothing of the view: that is the gate's (`Freshness`), read at query time
         assert!(!line.contains("results are current"), "{line}");
         assert!(!line.contains("worktree:"), "{line}");

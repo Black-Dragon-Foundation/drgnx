@@ -88,20 +88,15 @@ fn lists_el_and_shebang_script() {
         );
         let l = run(b, d.path(), &Config::default()).unwrap();
         // (LICENSE is a licence text: ignored by the built-in rules)
+        // (`app/secrets.txt` is notes: a name with the word "secret" hides nothing, only the content or a key's name does)
         assert_eq!(
             parsed_paths(&l, true),
-            ["bin/tool", "core/a.el", "src/lib.rs"]
+            ["app/secrets.txt", "bin/tool", "core/a.el", "src/lib.rs"]
         );
-        // dot paths, secret-looking names and binary files: listed by their blob alone, for the exact modes
+        // dot paths, the names of secret files and binary files: listed by their blob alone, for the exact modes
         assert_eq!(
             parsed_paths(&l, false),
-            [
-                ".env",
-                ".hidden/x.el",
-                "app/secrets.txt",
-                "blob.bin",
-                "keys/server.pem"
-            ]
+            [".env", ".hidden/x.el", "blob.bin", "keys/server.pem"]
         );
         assert!(
             l.iter()
@@ -112,6 +107,162 @@ fn lists_el_and_shebang_script() {
         assert_eq!(by("core/a.el").lang, Lang::Elisp);
         assert_eq!(by("src/lib.rs").lang, Lang::Rust);
         assert_eq!(by("core/a.el").blob.len(), 40);
+    })
+    .unwrap();
+}
+
+/// B1, decision 2. The tool dot folders (`.drgnx`, `.githooks`, `.cargo`) are listed and parsed, at any depth; every other
+/// dot path stays listed unparsed.
+#[test]
+fn the_tool_dot_folders_are_parsed_and_other_dot_paths_are_not() {
+    saman::entry(|b| {
+        let d = repo(
+            b,
+            &[
+                ("a.rs", "fn a() {}\n"),
+                (".drgnx/search.toml", "ignore = [\"zzz.rs\"]\n"),
+                (".githooks/pre-commit", "#!/bin/sh\necho hi\n"),
+                (".cargo/config.toml", "[build]\njobs = 2\n"),
+                ("crates/x/.cargo/config.toml", "[net]\nretry = 1\n"),
+                (".github/ci.yml", "on: push\n"),
+                (".hidden/x.rs", "fn x() {}\n"),
+            ],
+        );
+        let l = run(b, d.path(), &Config::default()).unwrap();
+        assert_eq!(
+            parsed_paths(&l, true),
+            [
+                ".cargo/config.toml",
+                ".drgnx/search.toml",
+                ".githooks/pre-commit",
+                "a.rs",
+                "crates/x/.cargo/config.toml"
+            ]
+        );
+        assert_eq!(parsed_paths(&l, false), [".github/ci.yml", ".hidden/x.rs"]);
+        // an agent's admission shows the tool folders without `include_ignored`, and not the others
+        use hrafn::files::{Caller, visible_name};
+        for p in [
+            ".drgnx/search.toml",
+            ".githooks/pre-commit",
+            ".cargo/config.toml",
+        ] {
+            assert!(visible_name(p, false, Caller::Agent), "{p}");
+        }
+        for p in [".github/ci.yml", ".hidden/x.rs", ".git/config"] {
+            assert!(!visible_name(p, false, Caller::Agent), "{p}");
+        }
+    })
+    .unwrap();
+}
+
+/// B1, decision 3 (with the manager's correction). Names that hide a file whatever its content: the user's own deny list
+/// (`.env` forms, `*.env`, `*.pem`, `*.key`, private key names without `.pub`, `.ssh/`, `.aws/credentials`) and the key-store
+/// types. A name with the word "secret" or "credential" in it (code, notes) hides nothing.
+#[test]
+fn a_secret_name_hides_a_file_with_harmless_content_and_a_word_in_a_name_does_not() {
+    use hrafn::files::{Caller, visible_name};
+    let hidden = [
+        ".env",
+        ".env.local",
+        "app/.env.prod.local",
+        "secrets.env",
+        ".local.env",
+        "ci/x.secrets.env",
+        "k.pem",
+        "keys/k.key",
+        "id_rsa",
+        "home/id_ed25519",
+        "id_ecdsa",
+        ".ssh/config",
+        ".aws/credentials",
+        "store/s.p12",
+        "store/s.pfx",
+        "store/s.kdbx",
+        "store/s.keystore",
+        "store/s.jks",
+        "store/s.gpg",
+    ];
+    for p in hidden {
+        assert!(!visible_name(p, true, Caller::Agent), "{p} is hidden");
+        assert!(!visible_name(p, false, Caller::Agent), "{p} is hidden");
+    }
+    let shown = [
+        "id_rsa.pub",
+        "crates/runstav/src/secrets.rs",
+        "src/secret_key.rs",
+        "notes/credentials.md",
+        "app/secrets.txt",
+        "docs/environment.md",
+        "src/env.rs",
+    ];
+    for p in shown {
+        assert!(visible_name(p, false, Caller::Agent), "{p} is shown");
+    }
+    saman::entry(|b| {
+        let d = repo(
+            b,
+            &[
+                ("src/secret_key.rs", "pub fn k() {}\n"),
+                ("app/secrets.txt", "notes\n"),
+                ("id_rsa.pub", "ssh-ed25519 AAAA host\n"),
+                ("secrets.env", "x=1\n"),
+                ("keys/k.key", "x=1\n"),
+            ],
+        );
+        let l = run(b, d.path(), &Config::default()).unwrap();
+        assert_eq!(
+            parsed_paths(&l, true),
+            ["app/secrets.txt", "id_rsa.pub", "src/secret_key.rs"]
+        );
+        assert_eq!(parsed_paths(&l, false), ["keys/k.key", "secrets.env"]);
+    })
+    .unwrap();
+}
+
+/// The text of a private key block with a body, a GitHub token and an AWS key id, built here so that no scanner finds a
+/// secret-shaped text in the tree. All are fake.
+fn fake_secrets() -> [(&'static str, String); 3] {
+    let pem = format!(
+        "-----BEGIN {k} KEY-----\n{body}\n-----END {k} KEY-----\n",
+        k = "RSA PRIVATE",
+        body = "QUJD".repeat(16)
+    );
+    let token = format!("TOKEN=gh{}_{}\n", "p", "a1".repeat(18));
+    let aws = format!("key = {}{}\n", "AKI", "AIOSFODNN7EXAMPLE");
+    [("pem", pem), ("token", token), ("aws", aws)]
+}
+
+/// B1, decision 3. A file whose content holds a private key block, a token or a cloud key id is not listed at all, under
+/// any name; text that only talks about such a key is listed.
+#[test]
+fn a_file_with_secret_content_is_not_listed_under_any_name() {
+    for (what, text) in fake_secrets() {
+        assert!(
+            hrafn::files::secret_content(text.as_bytes()),
+            "{what} is secret content"
+        );
+    }
+    let talk = format!(
+        "the header -----{} PRIVATE KEY----- starts a key block\n",
+        "BEGIN"
+    );
+    assert!(!hrafn::files::secret_content(talk.as_bytes()));
+    assert!(!hrafn::files::secret_content(b"fn main() {}\n"));
+    saman::entry(|b| {
+        let mut manifest: Vec<(String, String)> = fake_secrets()
+            .into_iter()
+            .map(|(what, text)| (format!("notes/{what}.txt"), text))
+            .collect();
+        manifest.push(("src/lib.rs".into(), "fn f() {}\n".into()));
+        manifest.push(("docs/keys.md".into(), talk));
+        let m: Vec<(&str, &str)> = manifest
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        let d = repo(b, &m);
+        let l = run(b, d.path(), &Config::default()).unwrap();
+        assert_eq!(paths(&l), ["docs/keys.md", "src/lib.rs"], "{l:?}");
     })
     .unwrap();
 }

@@ -10,7 +10,8 @@ An agent's search ops (the tool `code` with `op` `search`, `files`, `symbols`, `
 started in. An agent that works in a git worktree of that project passes `worktree` (the worktree's absolute path)
 to get answers from the worktree: its uncommitted and branch changes over the base. Only a worktree that `git worktree list` names for the project is accepted; any other path
 is refused, so an agent cannot search another project. With `base: true` the answer comes from the base (the main
-checkout's files) even in a worktree; `search`, `symbols`, `outline`, `map` and `usages` take it.
+checkout's files) even in a worktree; `search`, `symbols`, `outline`, `map` and `usages` take it. `status` and `why`
+take `worktree` too: they answer for that worktree's project.
 
 ### Every answer is exact, or says that it lags
 
@@ -41,6 +42,13 @@ with a trailing `/` is everything below that folder (`src/`), `*` stays in one f
 one string may hold several globs, comma-separated. A file stays when it matches an `include` (any file, when there is
 none) and no `exclude`. `code op=usages` takes the same two lists for the files that use a name.
 
+For one place, give `path` instead of `include`: a file, a folder (everything below it) or a glob, relative to the
+project (`path: "crates/hub"`, `path: "src/main.rs"`, `path: "**/*.toml"`). `symbols` takes `path` the same way: a plain
+folder name means the folder, not only a file of that name. `path` and `include` together are refused.
+
+`code op=status` and `code op=why` take `worktree` like the other ops: the answer is for that worktree's project, and
+`why` reads the file as that worktree has it.
+
 `git_scope` keeps only the files git sees as `changed` (modified, added or untracked), `staged`, or changed on the
 `branch` since its merge base with `git_base` (the upstream, else `main`, else `master`). The `code op=bases` tool lists the
 current branch, its upstream and the recent branches. The globs and the git scope cut the exact modes (`text`, `regex`,
@@ -49,12 +57,31 @@ current branch, its upstream and the recent branches. The globs and the git scop
 that is no branch, are refused on `git_base`.
 
 More read-only tools: `files` finds a file by its name (the paths that hold every word of `query`, a name that starts
-with the first word first, at most 100; the same files and ignore rules as the Explorer, with no dot path and no
-secret-looking name); `why` says which layer (built-in, repo, user) and which rule decide whether a file is indexed;
+with the first word first, at most 100; the same files and ignore rules as the index: the dot folders of the project's tools
+(`.drgnx/`, `.githooks/`, `.cargo/`) but no other dot path, no secret file by its name or content, and no file that git
+ignores; see "What the index holds"); `why` says which layer (built-in, repo, user), which rule, or that git or the file's
+content decides whether a file is indexed;
 `code op=at` names the definition around a line of a file (read from disk, up to 2 MB); `code op=bases`, above; `searches`
 lists the searches you ran (`recent`) or saved (`kind: saved`, with the project's own) in the Search view;
 `code op=index` and `code op=status` show the state of the indexes. No tool saves, deletes or runs a replacement, and none
 pauses, stops or deletes an index: those stay yours.
+
+## What the index holds
+
+The index holds the files that git lists (tracked files, and untracked files that git does not ignore), less what the
+rules leave out. Three things matter for an agent that asks `code op=why` (or the hook, which asks it before it refuses
+a grep):
+
+- **Dot folders.** A path with a folder that starts with a dot is left out (`.github/`, `.vscode/`), except the folders
+  of the project's own tools: `.drgnx/`, `.githooks/` and `.cargo/` are indexed, at any depth.
+- **Secrets are hidden by what they are.** A file is hidden when its name is a secret file's name (`.env` in every form,
+  `*.env`, `*.pem`, `*.key`, a private key's name such as `id_rsa` without `.pub`, anything under `.ssh/`,
+  `.aws/credentials`), when its type is a key store (`.p12`, `.pfx`, `.kdbx`, `.keystore`, `.jks`, `.gpg`, `.asc`), or when
+  its content is a secret under any name: a private key block with its body, a cloud key id or a GitHub or Slack
+  token. A name with the word "secret" or "credential" in it hides nothing: `secrets.rs` is code and `secrets.txt` is
+  notes. A file with secret content is not listed at all.
+- **Local files that git ignores** (`.gitignore`, `.git/info/exclude`; for example a local `AGENTS.md`) are not indexed.
+  `code op=why` says "ignored: git does not list it", and the agent hook lets a grep of such a file through.
 
 ## Symbols need the language grammars
 
@@ -70,6 +97,13 @@ A markdown file's headings need no grammar: `outline` of a `.md` file lists them
 to the next heading of the same or a higher level. Both forms count: `#` to `######`, and a line underlined with `===`
 or `---` (a `---` after a blank line is a rule, and a `#` line inside a fenced block is code). `symbols` finds them as
 kind `heading` by their text, so `symbols name="Task 23" match=prefix scope=docs` gives a plan's task and its lines.
+
+## TOML tables and keys are definitions
+
+A `.toml` file needs no grammar either: `outline` lists its tables (`[a.b]` and `[[a]]`, kind `table`) and its keys (kind
+`key`), each key nested under its table. A table runs to the line before the next table; a key runs to the end of its
+value, also when the value is a multi-line string or an array over several lines. `symbols name=edition` finds a key by
+its name. The scan is by line, so a file that is not valid TOML still has the tables and keys it shows.
 
 ## Several names in one call
 
@@ -104,8 +138,8 @@ a generated file that large (the wire's `methods.json`) is found through its sou
 
 `case` is `smart` by default (any case unless the text has an upper-case letter), or `sensitive`, or `insensitive`;
 `word: true` matches whole words only. `include_ignored: true` searches dot paths (`.github/`) and gitignored files too;
-a file whose name looks like a key or a secret (`*.pem`, `.env`, `id_rsa`) is never in an agent's answer, and a file
-on your deny-list (`personal-notes-deny.json`) is never in any answer.
+a file that is a secret is never in an agent's answer (see "What the index holds" below), and a file on your
+deny-list (`personal-notes-deny.json`) is never in any answer.
 
 The text and regex modes read only the files that can hold a match: an index of short byte sequences (sparse n-grams)
 names them, and a file the index does not hold yet (one you just saved) is always read. The index only narrows, so the
@@ -145,8 +179,10 @@ The `commit` tool shows one commit: its message, its files and its changed lines
 one of its words). From a terminal: `ratatoskr search commits ROOT why is TEI off`, or `--path`, `--symbol`, `--author`.
 
 What is kept follows the file index's rules. A file your `.drgnx/search.toml` or `search.rules` ignores, or marks
-`no-embed`, is found by its words but gets no vectors; a lock, vendored, generated or secret-named file is listed by name
-only. A merge keeps its file list and how it resolved conflicts, not what it brought in. A commit of more than 200 files
+`no-embed`, is found by its words but gets no vectors; a lock, vendored, generated or secret-named file (`.env`, `*.pem`, `id_rsa`, …) is
+listed by name only. The history applies the file index's content rule too: a file with a secret inside (a private key
+block, a token) under any name is listed by name only, in the commit that adds the secret, in the one that removes it
+and in one that changes another line of it. A history built before this rule is read again from git. A merge keeps its file list and how it resolved conflicts, not what it brought in. A commit of more than 200 files
 keeps its whole list and the changed lines of its first 50 files.
 
 The local branches and tags are read; each new commit is read once. A commit that no branch or tag reaches any more (a
@@ -257,7 +293,10 @@ and the lag line says
 A part that is down or reduced is named, never skipped quietly. An answer lists each one as a notice, with its kind and
 reason, at the end of its vectors line: `no-model` (no embedding model answered), `embed-down` (an embedder that was
 asked did not answer, with its error, also when another one gave the vectors), `rerank` (the reranker is missing or
-failed, and the fused order stands) and `cpu-fallback` (the built-in model lost its GPU and runs on the CPU). The same
+failed, and the fused order stands) and `cpu-fallback` (the built-in model lost its GPU and runs on the CPU). A
+question that asks for no vectors (`mode: text`, `regex` or `pattern`) carries no notice and prints no vectors line:
+nothing is missing from it, and you chose the mode. Any other answer with no vectors gives the reason as `no-model` or
+`embed-down`; the text of a reason is never a default. The same
 rows are in `ratatoskr doctor --json` as `degraded`, with the machine's job admission (`probe-down`, `probe-missing`:
 jobs are admitted by count) and in `jobs --once` under the machine.
 

@@ -242,6 +242,23 @@ fn kind_glob_and_scope_filter() {
             pairs(&[("src/b.c", "widget_count")])
         );
 
+        // several globs in one string, as a query's `include` takes them (a folder as `src,src/`)
+        let mut q = f("widget", Match::Contains);
+        q.glob = Some("src,src/".into());
+        let mut got = names(&s, View::Base, &q).await.1;
+        got.sort();
+        assert!(
+            got.iter().all(|(p, _)| p.starts_with("src/")) && got.len() >= 2,
+            "{got:?}"
+        );
+        q.glob = Some("lisp/c.el, src/*.c".into());
+        let mut got = names(&s, View::Base, &q).await.1;
+        got.sort();
+        assert_eq!(
+            got,
+            pairs(&[("lisp/c.el", "widget-mode-on"), ("src/b.c", "widget_count")])
+        );
+
         let mut q = f("make_widget", Match::Prefix);
         q.scope = Scope::Tests;
         assert_eq!(
@@ -485,6 +502,62 @@ fn a_markdown_files_outline_is_its_headings() {
     })
 }
 
+/// A TOML file: root keys, a table with a multi-line string (its `[` line is no table), an array table, a dotted table and a
+/// key whose array runs over lines.
+const TOML: &str = "\
+name = \"x\"
+version = \"1\"
+
+[package]
+edition = \"2021\"
+desc = \"\"\"
+multi # [not a table]
+\"\"\"
+
+[[bin]]
+path = \"a.rs\"
+
+[dependencies.serde]
+features = [
+  \"derive\",
+]
+";
+
+/// B1. A TOML file's outline is its tables and keys: a table runs to the line before the next table, a key to the end of
+/// its value, and keys nest under their table.
+#[test]
+fn a_toml_files_outline_is_its_tables_and_keys() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
+        index(&s, &[("Cargo.toml", TOML)]).await;
+        let o = outline(&s, View::Base, "Cargo.toml").await.unwrap();
+        assert_eq!(
+            shape(&o.entries),
+            vec![
+                ("name", "key", 1, 1, 0),
+                ("version", "key", 2, 2, 0),
+                ("package", "table", 4, 8, 0),
+                ("edition", "key", 5, 5, 1),
+                ("desc", "key", 6, 8, 1),
+                ("bin", "table", 10, 11, 0),
+                ("path", "key", 11, 11, 1),
+                ("dependencies.serde", "table", 13, 16, 0),
+                ("features", "key", 14, 16, 1),
+            ]
+        );
+        assert_eq!(o.entries[2].sig, "[package]");
+        assert_eq!(o.entries[5].sig, "[[bin]]");
+        // an editor's buffer outlines the same
+        let (_, text) = crate::on_class(|b| outline_text(b, crate::set(b), "Cargo.toml", TOML))
+            .await
+            .expect("a TOML file has tables and keys");
+        assert_eq!(text, o.entries);
+    })
+}
+
 /// `symbols` finds a heading by its text: kind `heading`, in the docs scope.
 #[test]
 fn symbols_finds_a_heading_by_its_text() {
@@ -569,9 +642,15 @@ mod listed {
                 eitri::fs::create_dir_async(dir.path().join("src"))
                     .await
                     .unwrap();
+                // a name with "secret" in it hides nothing since B1 (decision 3): a file is hidden by a secret's name
+                // or by a secret inside it. This one holds a (fake, built here) private key block in a string.
+                let leak = format!(
+                    "const K: &str = \"-----{} RSA PRIVATE KEY-----\nQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5\n\";\nfn hidden_fn() {{}}\n",
+                    "BEGIN"
+                );
                 for (p, c) in [
                     ("src/x.rs", "fn shown_fn() {}\n"),
-                    ("src/secret_key.rs", "fn hidden_fn() {}\n"),
+                    ("src/leak.rs", leak.as_str()),
                     ("src/skip.rs", "fn skipped_fn() {}\n"),
                 ] {
                     eitri::replace_file_async(&dir.path().join(p), c.as_bytes())
@@ -610,7 +689,7 @@ mod listed {
                         "{n}"
                     );
                 }
-                for p in ["src/secret_key.rs", "src/skip.rs"] {
+                for p in ["src/leak.rs", "src/skip.rs"] {
                     assert!(matches!(
                         outline(&s, View::Base, p).await,
                         Err(SymbolsError::NotIndexed)

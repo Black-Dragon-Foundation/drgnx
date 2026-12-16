@@ -308,9 +308,13 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
         lag: wire_lag(&a.lag),
         model: a.model.clone(),
         label: None,
+        // a `not-asked` note is the answer's own (no line about vectors is printed for it): the caller chose a mode that
+        // asks for none, so the wire says nothing about a part that did not answer (conformance
+        // `search/answer-names-the-part-that-did-not-answer`: "the exact modes carry no notice")
         notices: a
             .notices
             .iter()
+            .filter(|n| n.kind != hrafn::NoticeKind::NotAsked)
             .map(|n| w::QueryNotice {
                 kind: n.kind.as_str().to_owned(),
                 detail: n.detail.clone(),
@@ -1244,7 +1248,11 @@ impl Hub {
                 hits: Vec::new(),
                 lag,
                 model: None,
-                notices: Vec::new(),
+                // a text, regex or pattern question never asks for vectors: nothing is missing, and no vectors line
+                notices: vec![hrafn::Notice::new(
+                    hrafn::NoticeKind::NotAsked,
+                    "this mode asks for no vectors",
+                )],
             };
             let mut out = wire_answer(&a, wire_view(&of, &a));
             put_exact(&mut out, ex, &of);
@@ -1591,13 +1599,24 @@ impl Hub {
         )
         .await
         .map_err(internal)?;
-        // the specific reason for no vectors takes the place of the search's generic one
-        if let Some(why) = no_model
-            && a.model.is_none()
-        {
-            a.notices.retain(|n| n.kind != hrafn::NoticeKind::NoModel);
-            a.notices
-                .insert(0, hrafn::Notice::new(hrafn::NoticeKind::NoModel, why));
+        // an answer with no vectors says why, always: the reason the engine's wait or the built-in model gave, else the
+        // reason of a part that was asked and did not answer (its notice), else the built-in model's own state
+        if a.model.is_none() {
+            let explained = a.notices.iter().chain(&notices).any(|n| {
+                matches!(
+                    n.kind,
+                    hrafn::NoticeKind::NoModel | hrafn::NoticeKind::EmbedDown
+                )
+            });
+            let why = match no_model {
+                Some(why) => Some(why),
+                None if !explained => Some(self.builtin_reason(front).await),
+                None => None,
+            };
+            if let Some(why) = why {
+                a.notices
+                    .insert(0, hrafn::Notice::new(hrafn::NoticeKind::NoModel, why));
+            }
         }
         for n in notices {
             a.say(n);

@@ -1490,6 +1490,7 @@ mod tests {
                     "protocolVersion": "2025-06-18",
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "drgnx", "version": crate::server::CRATE_VERSION},
+                    "instructions": crate::server::INSTRUCTIONS,
                 }}),
                 "the handshake waited for the hub"
             );

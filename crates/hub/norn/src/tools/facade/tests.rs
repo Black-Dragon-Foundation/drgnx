@@ -97,7 +97,8 @@ fn the_start_list_is_small_and_every_description_fits() {
         .sum();
     assert!(after < 10_240, "{after} bytes");
     assert!(after * 5 < before, "{after} of {before}");
-    for t in list.iter() {
+    // `code` is no facade: its description is the one an agent reads first (the list of its ops and the rules of use)
+    for t in list.iter().filter(|t| t.name() != "code") {
         assert!(
             t.description().len() <= 160,
             "{}: {}",

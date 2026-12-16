@@ -337,6 +337,70 @@ fn ignored_files_have_no_hunk_vectors() {
     .unwrap()
 }
 
+/// B1, decision 3. The history applies the files index's content rule: a file whose text holds a secret (a private key
+/// block, a token) under an ordinary name has its name listed and no hunk, in the commit that adds it, in the one that
+/// removes the secret, and in one that changes another line of it; a harmless file stays kept. The secrets are fake and
+/// built here, so no literal is in the source.
+#[test]
+fn a_secret_inside_a_file_keeps_the_history_to_its_name() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::shared(state.path());
+            let r = Repo::new(b);
+            let pem = format!(
+                "-----{} RSA PRIVATE KEY-----\n{}\n-----END RSA PRIVATE KEY-----\n",
+                "BEGIN", "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5"
+            );
+            let token = format!("gh{}_{}", "p", "a1".repeat(18));
+            r.write(b, "notes.txt", &format!("pemword\n{pem}"));
+            r.write(
+                b,
+                "log.txt",
+                &format!("tokenword\nkey = {token}\nfillerline\n"),
+            );
+            r.write(b, "plain.txt", "plainword here\n");
+            let first = r.commit(b, "add three files");
+            r.ok(b, &["rm", "-q", "notes.txt"]);
+            let second = r.commit(b, "drop the notes");
+            r.write(
+                b,
+                "log.txt",
+                &format!("tokenword\nkey = {token}\nchangedword\n"),
+            );
+            let third = r.commit(b, "change one line");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let texts = lacking(&h, &caches).await.join("\n");
+            assert!(texts.contains("plainword"), "{texts}");
+            for word in ["pemword", "tokenword", "changedword", "fillerline"] {
+                assert!(!texts.contains(word), "{word} was to be embedded: {texts}");
+                let got = h.commits(&query(word), None).await.unwrap();
+                assert!(got.is_empty(), "{word} is searchable: {got:?}");
+            }
+            assert_eq!(h.commits(&query("plainword"), None).await.unwrap().len(), 1);
+            for (sha, path) in [
+                (&first, "notes.txt"),
+                (&first, "log.txt"),
+                (&second, "notes.txt"),
+                (&third, "log.txt"),
+            ] {
+                let view = h.commit(sha, None).await.unwrap().unwrap();
+                let file = view.files.iter().find(|x| x.path == path).unwrap();
+                assert_eq!(file.treat, Treat::Names, "{path} in {sha}");
+                assert!(
+                    view.hunks.iter().all(|x| x.path != path),
+                    "{path}: {view:?}"
+                );
+            }
+            let view = h.commit(&first, None).await.unwrap().unwrap();
+            let plain = view.files.iter().find(|x| x.path == "plain.txt").unwrap();
+            assert_eq!(plain.treat, Treat::Embed);
+        })
+    })
+    .unwrap()
+}
+
 /// 27a. A commit of 300 files keeps its whole file list, the hunks of the first 50, and says it cut.
 #[test]
 fn a_wide_commit_keeps_its_file_list_and_says_it_cut() {

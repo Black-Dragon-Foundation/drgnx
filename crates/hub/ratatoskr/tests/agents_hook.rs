@@ -13,8 +13,8 @@ use ratatoskr::agents_kit::events::{
     stop, stop_asked, user_messages,
 };
 use ratatoskr::agents_kit::hook::{
-    Context, Exempt, Served, decide, decide_monitor, judge, judge_run, message, served,
-    worktrees_of,
+    Context, Exempt, Served, command_files, decide, decide_grep, decide_monitor, grep_files, judge,
+    judge_run, message, served, worktrees_of,
 };
 use ratatoskr::agents_kit::log::{self, Entry};
 use serde_json::{Value, json};
@@ -195,7 +195,7 @@ fn the_org_hooks_cases_judge_as_before() {
             "grep -n '^#' docs/plans/drgnx/2026-11-23-runners-cutover.md".into(),
         ),
         (
-            "deny-headings",
+            "allow-literal",
             "grep -n '^### Task' docs/plans/drgnx/2026-11-23-runners-cutover.md".into(),
         ),
         // paths: exempt, relative after cd, unknown, outside
@@ -353,7 +353,7 @@ fn a_refusal_names_the_exact_call() {
     let docs = message(&judge("grep -rn 'why.*TEI' kb", Path::new(ORG), &cx), &cx);
     assert!(docs.contains("mcp__drgnx__code op=search"), "{docs}");
     let heads = message(
-        &judge("grep -n '^### Task' docs/plans/x.md", Path::new(ORG), &cx),
+        &judge("grep -n '^### ' docs/plans/x.md", Path::new(ORG), &cx),
         &cx,
     );
     assert!(
@@ -1321,6 +1321,204 @@ fn the_stop_asks_once_after_the_users_words_and_only_the_agents_the_setting_name
     assert!(stop_asked(&json!({"agent_type": "builder"}), &listed));
     assert!(!stop_asked(&json!({"agent_type": "scout"}), &listed));
     assert!(!stop_asked(&json!({}), &[]), "off by default");
+}
+
+/// A native Grep call (Claude Code's own tool) as the hook gets it.
+fn grep_call(tool_input: Value) -> Value {
+    json!({"tool_name": "Grep", "cwd": ORG, "tool_input": tool_input})
+}
+
+/// B1, decision 5. The native Grep tool is judged by the rules of the shell's grep: a content search over code is refused
+/// with the call to make, a file list or a count is allowed, a docs search for an exact string is allowed, and a Glob is
+/// always allowed (and named in the log).
+#[test]
+fn the_native_grep_is_judged_as_the_shells_grep_and_a_glob_is_allowed() {
+    let cx = org(&["runners-a3b"]);
+    let crates = format!("{W}/crates");
+    let judged = |ti: Value| decide_grep(&grep_call(ti), &cx);
+    // a name over code, in content mode (and in the default `files_with_matches`: a list, allowed)
+    let (v, out) =
+        judged(json!({"pattern": "create_dir_all", "path": crates, "output_mode": "content"}));
+    assert_eq!(v.rule, "deny-name", "{v:?}");
+    let out = out.expect("a refusal prints a deny");
+    assert!(out.contains("\"permissionDecision\":\"deny\""), "{out}");
+    assert!(
+        out.contains("mcp__drgnx__code op=usages") && out.contains(W),
+        "{out}"
+    );
+    for mode in [json!("files_with_matches"), json!("count"), Value::Null] {
+        let (v, out) =
+            judged(json!({"pattern": "create_dir_all", "path": crates, "output_mode": mode}));
+        assert_eq!((v.rule.as_str(), out), ("allow-literal", None), "{mode}");
+    }
+    // a definition, a body through context lines, a regex
+    let (v, _) = judged(json!({"pattern": "fn dial", "path": crates, "output_mode": "content"}));
+    assert_eq!(v.rule, "deny-def");
+    let (v, _) = judged(
+        json!({"pattern": "Frame::Finished", "path": crates, "output_mode": "content", "-A": 25}),
+    );
+    assert_eq!(v.rule, "deny-body");
+    let (v, _) =
+        judged(json!({"pattern": "spawn.*timeout", "path": crates, "output_mode": "content"}));
+    assert_eq!(v.rule, "deny-regex");
+    // docs, kb and plans: an exact string stays grep's
+    let (v, out) = judged(
+        json!({"pattern": "plain words", "path": format!("{ORG}/kb"), "output_mode": "content"}),
+    );
+    assert_eq!((v.rule.as_str(), out), ("allow-literal", None));
+    // a path the project does not serve
+    let (v, _) =
+        judged(json!({"pattern": "create_dir_all", "path": "/etc", "output_mode": "content"}));
+    assert_eq!(v.rule, "allow");
+    // no path: the folder the call runs in
+    let (v, _) = decide_grep(
+        &json!({"tool_name": "Grep", "cwd": W, "tool_input": {"pattern": "create_dir_all", "output_mode": "content"}}),
+        &cx,
+    );
+    assert_eq!(v.rule, "deny-name");
+    // a Glob lists names: allowed, and the log names it
+    let (v, out) = decide_grep(
+        &json!({"tool_name": "Glob", "cwd": W, "tool_input": {"pattern": "**/*.rs", "path": crates}}),
+        &cx,
+    );
+    assert_eq!((v.rule.as_str(), out), ("allow-glob", None));
+    // the relax setting lets the native tool through, named, as it does the shell
+    let relaxed = Context {
+        search_relaxed: true,
+        ..org(&["runners-a3b"])
+    };
+    let (v, out) = decide_grep(
+        &grep_call(json!({"pattern": "create_dir_all", "path": crates, "output_mode": "content"})),
+        &relaxed,
+    );
+    assert_eq!((v.rule.as_str(), out), ("relaxed-deny-name", None));
+}
+
+/// B1, decisions 4 and 5. Before a refusal the hook asks Hrafn whether it holds the file: a file it does not hold (git
+/// ignores it, a secret, a binary) is allowed, as a native Grep call and as a shell command. `command_files` and
+/// `grep_files` name the files to ask about.
+#[test]
+fn a_file_hrafn_does_not_hold_is_not_refused_and_the_files_to_ask_are_named() {
+    let file = format!("{W}/crates/x/src/local.rs");
+    let other = format!("{W}/crates/x/src/other.rs");
+    let cx = org(&["runners-a3b"]);
+    let cmd = format!("grep -n 'needle' {file} {other}");
+    assert_eq!(rule(&cmd, &cx), "deny-name");
+    assert_eq!(command_files(&cmd, ORG, &cx), [file.clone(), other.clone()]);
+    // one file held: the refusal stands; none held: allowed
+    let one = Context {
+        unheld: vec![file.clone()],
+        ..org(&["runners-a3b"])
+    };
+    assert_eq!(rule(&cmd, &one), "deny-name");
+    let both = Context {
+        unheld: vec![file.clone(), other.clone()],
+        ..org(&["runners-a3b"])
+    };
+    assert_eq!(
+        rule(&cmd, &both),
+        "allow",
+        "{:?}",
+        judge(&cmd, Path::new(ORG), &both)
+    );
+    // the other rules still judge the command
+    let waits = format!("{cmd}; until false; do sleep 1; done");
+    assert_eq!(rule(&waits, &both), "deny-wait");
+    // the native tool: the same
+    let call = grep_call(json!({"pattern": "needle", "path": file, "output_mode": "content"}));
+    assert_eq!(grep_files(&call, &cx), std::slice::from_ref(&file));
+    assert_eq!(decide_grep(&call, &cx).0.rule, "deny-name");
+    assert_eq!(decide_grep(&call, &both).0.rule, "allow");
+    // a Glob, a listing and a path outside every root name nothing to ask
+    let listing = grep_call(json!({"pattern": "needle", "path": file, "output_mode": "count"}));
+    assert!(grep_files(&listing, &cx).is_empty());
+    assert!(command_files("grep -rn needle /etc", ORG, &cx).is_empty());
+}
+
+/// B1. `deny-headings` refuses the listing of a document's headings (`grep '^#' f.md`), and no more: a search for one
+/// heading by its words is an exact string, which stays grep's over docs.
+#[test]
+fn a_grep_for_one_heading_is_allowed_and_a_listing_of_headings_is_refused() {
+    let cx = org(&["runners-a3b"]);
+    for listing in [
+        "grep -n '^#' docs/plans/x.md",
+        "grep -n '^## ' docs/plans/x.md",
+        "grep -nE '^#{1,3} ' docs/plans/x.md",
+        "grep -n '^#\\+ ' docs/plans/x.md",
+    ] {
+        assert_eq!(rule(listing, &cx), "deny-headings", "{listing}");
+    }
+    for exact in [
+        "grep -n '^## Lane 2' docs/plans/x.md",
+        "grep -n '^### Task 4' docs/plans/x.md",
+        "grep -n '# Lane' docs/plans/x.md",
+    ] {
+        assert_eq!(rule(exact, &cx), "allow-literal", "{exact}");
+    }
+}
+
+/// B1. The search skill says what the hook does: an exact string over code is `code op=search` (the hook refuses the shell
+/// grep and the native Grep for it), grep stays for docs, kb, plans, files Hrafn does not hold, counts and file lists.
+#[test]
+fn the_search_skill_and_the_hook_say_the_same() {
+    use ratatoskr::agents_kit::texts::TEXTS;
+    let kit = TEXTS
+        .iter()
+        .find(|t| t.name == "drgnx-search-and-read")
+        .unwrap()
+        .source;
+    let row = kit
+        .lines()
+        .find(|l| l.starts_with("| an exact string"))
+        .unwrap_or_else(|| panic!("no row for an exact string: {kit}"));
+    assert!(row.contains("code op=search"), "{row}");
+    assert!(!kit.contains("shell grep is fine: `-F`"), "{kit}");
+    for word in [
+        "Grep",
+        "Glob",
+        "git-ignored",
+        "does not hold",
+        "grep -c",
+        "grep -l",
+    ] {
+        assert!(kit.contains(word), "{word}: {kit}");
+    }
+    // and the hook does what the skill says
+    let cx = org(&["runners-a3b"]);
+    assert_eq!(
+        rule(
+            &format!("cd {W} && grep -rn -F 'an exact string' crates"),
+            &cx
+        ),
+        "deny-name"
+    );
+    assert_eq!(
+        rule("grep -rn -F 'an exact string' kb", &cx),
+        "allow-literal"
+    );
+    assert_eq!(
+        rule(&format!("cd {W} && grep -rc needle crates"), &cx),
+        "allow-literal"
+    );
+}
+
+/// B1. The reply to an Edit or Write of a memory or research file says what the hub did, by the kind of record: a
+/// research file is not a memory, and the write is done.
+#[test]
+fn the_routed_write_names_its_kind_and_says_it_is_done() {
+    let memory = events::routed_output("saved as memory a", "memory");
+    assert!(
+        memory.contains("memories are records; use `memory op=write` next time"),
+        "{memory}"
+    );
+    let research = events::routed_output("saved as research docs/research/x/a.md", "research");
+    assert!(!research.contains("memories are records"), "{research}");
+    assert!(
+        research.contains("saved as research docs/research/x/a.md")
+            && research.contains("memory op=research_write")
+            && research.contains("is written"),
+        "{research}"
+    );
 }
 
 /// The settings the hooks read ship their defaults (`settings/defaults.toml`): search enforced, builds allowed, no
