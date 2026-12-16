@@ -4,6 +4,65 @@
 use super::*;
 
 impl Inner {
+    /// What a pass, a save or a tree's job wrote made one more n-gram segment: the index's merger looks for merges. A
+    /// merge changes no answer, so no pass, gate or job waits for it; the merger takes its steps one at a time, each its
+    /// own small transaction, and waits between them while the store's thread says its disk is saturated
+    /// ([`pressure::calm`]). One task, started by the first ask; `Notify` keeps an ask that came while it worked.
+    pub(super) fn merge_soon(self: &Arc<Self>) {
+        self.merge_asked
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.merge_kick.notify_one();
+        if self
+            .merger_started
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
+        let me = self.clone();
+        let h = clock::spawn("search:merge", async move {
+            loop {
+                me.merge_kick.notified().await;
+                let asked = me.merge_asked.load(std::sync::atomic::Ordering::SeqCst);
+                let begun = clock::now();
+                let steps = me.merged_steps().await;
+                match steps {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(
+                        "search: the index of {} merged in {n} steps, {} ms",
+                        me.root.display(),
+                        clock::now().saturating_duration_since(begun).as_millis()
+                    ),
+                    Err(e) => {
+                        tracing::warn!("search: the index merge of {}: {e}", me.root.display())
+                    }
+                }
+                me.merge_done.send_modify(|d| *d = (*d).max(asked));
+            }
+        });
+        saman::lock(&self.owned).push(h);
+    }
+
+    /// What [`hrafn::maintain`] does (the base view's delta folded when it is due, then the merge a step at a time until
+    /// nothing is due), with the wait of [`pressure::calm`] before the fold and each step. How many steps it took.
+    async fn merged_steps(&self) -> Result<usize, hrafn::StoreError> {
+        /// The most steps one look takes (as `hrafn::maintain`).
+        const MAX_STEPS: usize = 4096;
+        pressure::calm(&self.store).await;
+        if let Some(fold) = self.store.fold_begin(hrafn::View::Base).await? {
+            self.store.fold_swap(fold).await?;
+        }
+        let mut steps = 0;
+        for _ in 0..MAX_STEPS {
+            pressure::calm(&self.store).await;
+            if hrafn::ngram::merge::step(&self.store).await? == hrafn::ngram::merge::MergeStep::Idle
+            {
+                break;
+            }
+            steps += 1;
+        }
+        Ok(steps)
+    }
+
     /// How long until a save or a git change taken has settled, or a failed pass retries (what the store says is due
     /// by time alone).
     pub(super) async fn quiet_in(&self) -> Result<Option<Duration>, ProjectError> {
@@ -97,7 +156,7 @@ impl Inner {
             if out.full_pass {
                 hrafn::state::mark_due(&self.store, Cause::Git, now).await?;
             }
-            hrafn::maintain(&self.store).await?;
+            self.merge_soon();
         }
         if overflow {
             hrafn::state::mark_due(&self.store, Cause::Overflow, now).await?;
@@ -169,9 +228,20 @@ impl Inner {
         let job = self.clone();
         let rt = tokio::runtime::Handle::current();
         let seen = Seen { mark, head, listed };
+        let begun = clock::now();
         let r = crate::clock::blocking(move |_b| rt.block_on(job.refresh(cause, seen)))
             .await
             .map_err(io::Error::other)??;
+        // what the pass wrote made n-gram segments: the merger looks for merges after the pass has ended, never in it
+        self.merge_soon();
+        tracing::info!(
+            "search: tier 1 of {}: {} files, {} chunks in {} batches, {} ms",
+            self.root.display(),
+            r.files_changed,
+            r.chunks_written,
+            r.batches,
+            clock::now().saturating_duration_since(begun).as_millis()
+        );
         if r.keys_missing > 0 || r.files_changed > 0 {
             self.wake.notify_one();
         }
@@ -303,7 +373,6 @@ impl Inner {
             mark,
         };
         let r = hrafn::state::apply(&self.store, listed, &read, &refs, &pass).await?;
-        hrafn::maintain(&self.store).await?;
         // the rows the pass wrote are stamped with their files' status once the racy window has passed (git's racy-clean
         // rule), so a scan trusts their bytes without a hash
         let now_ns = (clock::wall_secs() * 1e9) as i128;

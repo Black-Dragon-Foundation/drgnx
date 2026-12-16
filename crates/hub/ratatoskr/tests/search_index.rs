@@ -2168,3 +2168,67 @@ fn a_merge_after_an_overlay_job_never_holds_the_next_query() {
     })
     .unwrap()
 }
+
+/// Pattern D (the index catch-up of a base that moved by hundreds of commits). A pass never waits for the merges of the
+/// segments it wrote, and the merges wait while the store's thread says its disk is saturated: ten passes under a
+/// saturated reading have returned and the merger still waits; once the checkpoint's report ends the state, the merger
+/// looks again and the segments merge.
+#[test]
+fn the_merges_of_a_pass_wait_for_a_saturated_disk_and_never_hold_the_pass() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, _trees) = with_trees(b, 0).await;
+            let _tx = quiet_watch(b, &p);
+            // this test puts the store under pressure by an event: the store judges by its own limits again
+            p.store()
+                .observe_pressure(urdr::pressure::Event::JudgeBy(
+                    urdr::pressure::Limits::DEFAULT,
+                ))
+                .await
+                .unwrap();
+            p.store()
+                .observe_pressure(urdr::pressure::Event::Wal(80 << 20))
+                .await
+                .unwrap();
+            let mut watch = p.store().pressure_watch();
+            stund::real::timeout(std::time::Duration::from_secs(60), async {
+                while watch.borrow_and_update().pressure == urdr::pressure::Pressure::Normal {
+                    if watch.changed().await.is_err() {
+                        return;
+                    }
+                }
+            })
+            .await
+            .expect("the store thread took the measurement");
+            for i in 0..10 {
+                edit(b, &f.root, "core/f0.el", &format!("catch-up-fn-{i}"));
+                git(b, &f.root, &["add", "-A"]);
+                git(b, &f.root, &["commit", "-q", "-m", &format!("c{i}")]);
+                p.refresh_now().await.unwrap();
+            }
+            // every pass returned, and the merger is still waiting for the disk: one look at the wait, not a wait by a clock
+            let waiting = {
+                let merged = p.merged();
+                tokio::pin!(merged);
+                std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(
+                        std::future::Future::poll(merged.as_mut(), cx).is_pending(),
+                    )
+                })
+                .await
+            };
+            assert!(waiting, "the merges did not wait for the saturated disk");
+            // the checkpoint's report: the frames that waited fell, so the state ends and the merger looks again
+            p.store()
+                .observe_pressure(urdr::pressure::Event::Checkpointed(0))
+                .await
+                .unwrap();
+            stund::real::timeout(std::time::Duration::from_secs(60), p.merged())
+                .await
+                .expect("the merges ran once the disk could take them");
+            let n = live_tier_0(&p).await;
+            assert!(n < 8, "{n} live tier-0 segments once the merges ended");
+        })
+    })
+    .unwrap()
+}

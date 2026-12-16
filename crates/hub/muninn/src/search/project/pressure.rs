@@ -40,6 +40,36 @@ pub(super) fn recheck_in(readings: &[Reading], overriding: bool, now: Instant) -
         .min()
 }
 
+/// Returns once STORE's thread does not say its disk is saturated (a stale reading is no evidence, as for tier 2): the
+/// index's merges wait here between steps. The wait ends on the thread's next reading (an event: after a checkpoint
+/// reports the frames fell), and by the clock only where the reading goes stale.
+pub(super) async fn calm(store: &hrafn::CodeStore) {
+    loop {
+        let mut watch = store.pressure_watch();
+        let reading = *watch.borrow_and_update();
+        let now = crate::clock::now();
+        if holds(&[reading], true, now).is_none() {
+            return;
+        }
+        let stale = recheck_in(&[reading], true, now);
+        tokio::select! {
+            changed = watch.changed() => {
+                // a store whose thread ended says nothing more: its merges have nothing to wait for
+                if changed.is_err() {
+                    return;
+                }
+            }
+            () = async {
+                match stale {
+                    // timer: peer-may-vanish — the reading goes stale when its thread says nothing more
+                    Some(d) => crate::clock::sleep(d).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
+        }
+    }
+}
+
 /// Whether an answer says `store-busy`: tier 1 is BEHIND and the code store's thread says its disk is saturated (a fresh
 /// reading: a stale one is no evidence of the disk now).
 pub(super) fn store_busy(reading: &Reading, behind: bool, now: Instant) -> bool {
