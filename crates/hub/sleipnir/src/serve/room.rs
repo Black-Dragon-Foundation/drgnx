@@ -64,6 +64,11 @@ impl Out {
         self.core.room_waiting()
     }
 
+    /// What the jobs refused for room need, MiB each: the jobserver's jobs give memory back for them.
+    pub(super) fn waiting_needs_mib(&self) -> Vec<u64> {
+        self.core.waiting_needs_mib()
+    }
+
     /// A job waits for disk: the disk check has a reason to read the free space again.
     pub(super) fn disk_waiting(&self) -> bool {
         self.core.disk_waiting()
