@@ -285,7 +285,7 @@ impl Answer {
                     .filter(|n| !explains(n.kind()))
                     .map(|n| format!("; {}: {}", n.kind().as_str(), n.detail()))
                     .collect();
-                let not_asked = self.notices.iter().any(|n| *n == VectorsWhy::NotAsked);
+                let not_asked = self.notices.contains(&VectorsWhy::NotAsked);
                 if not_asked && why.is_empty() {
                     // a question that asked for no vectors lacks nothing: no vectors line
                     return rest.trim_start_matches("; ").to_string();
