@@ -23,7 +23,8 @@ let status = child.wait_deadline(Duration::from_secs(30)).await?;
   Linux draugr calls `posix_spawn` itself (glibc runs it with `clone(CLONE_VM | CLONE_VFORK)`: no copy of the map), and
   no code of ours runs in the child: the session is `POSIX_SPAWN_SETSID` (or the group `SETPGROUP`), the signals
   `SETSIGDEF` (SIGPIPE, SIGINT, SIGQUIT) and `SETSIGMASK` (empty), the descriptors `adddup2` from close-on-exec copies
-  and then `addclosefrom_np`, the directory `addchdir_np`. A controlling terminal is the session leader's open of the
+  and then `addclosefrom_np` above the highest target and an `addclose` for each descriptor below it that is open without
+  close-on-exec and is no target (so no descriptor of the parent reaches the program), the directory `addchdir_np`. A controlling terminal is the session leader's open of the
   terminal with no `O_NOCTTY`, so no `TIOCSCTTY`. The parent never holds a descriptor without close-on-exec, so no other
   start can inherit one. A niceness is the start thread's: on Linux it is a per-thread value that a child inherits from
   the creating thread, so one spawner thread is kept for each value in use, and the child never runs at the hub's

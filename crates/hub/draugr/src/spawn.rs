@@ -1825,6 +1825,50 @@ mod tests {
         })
     }
 
+    /// (audit D1) A descriptor of the parent below the highest target, with no close-on-exec and no target, does not
+    /// reach the child: the start closes every descriptor that is not a target, not only those above the highest one.
+    #[test]
+    fn a_descriptor_below_the_highest_target_does_not_reach_the_child() {
+        saman::block_on_current(async {
+            let mut fds = [0 as libc::c_int; 2];
+            // SAFETY: pipe(2) fills two descriptors, which this test owns and does not mark close-on-exec
+            let (leaked, _other) = unsafe {
+                assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+                (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))
+            };
+            let n = leaked.as_raw_fd();
+            let (r, w) = pipe();
+            let mut spec = sh(
+                &format!(
+                    "if [ -e /proc/self/fd/{n} ]; then echo leaked; else echo closed; fi; \
+                     if [ -e /proc/self/fd/{} ]; then echo target; else echo no-target; fi",
+                    n + 5
+                ),
+                true,
+            );
+            spec.pass_fds.push(PassFd {
+                fd: Arc::new(w),
+                target: n + 5,
+            });
+            let mut child = spawn_with(spec, &Opts::default()).await.unwrap();
+            let mut out = String::new();
+            child
+                .take_stdout()
+                .unwrap()
+                .read_to_string(&mut out)
+                .await
+                .unwrap();
+            child.wait().await.unwrap();
+            assert_eq!(
+                out.lines().collect::<Vec<_>>(),
+                ["closed", "target"],
+                "fd {n} is below the target {}",
+                n + 5
+            );
+            drop((leaked, r));
+        })
+    }
+
     /// The descriptors from 3 up that lack close-on-exec.
     fn inheritable() -> Vec<RawFd> {
         (3..1024)
