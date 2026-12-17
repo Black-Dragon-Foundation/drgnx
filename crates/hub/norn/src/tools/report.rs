@@ -207,7 +207,7 @@ fn truename(b: &saman::Blocking, path: &Path) -> PathBuf {
 
 /// `$HOME` as a truename, when set.
 fn home_dir(b: &saman::Blocking) -> Option<PathBuf> {
-    std::env::var_os(stig::HOME_VAR)
+    stig::var_os(stig::HOME_VAR)
         .filter(|h| !h.is_empty())
         .map(|h| truename(b, Path::new(&h)))
 }

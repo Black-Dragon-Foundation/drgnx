@@ -30,7 +30,7 @@ const INDEX_LIMIT: Duration = Duration::from_secs(1800);
 const FILL_LIMIT: Duration = Duration::from_secs(300);
 
 fn var(name: &str) -> String {
-    std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set (the module's doc)"))
+    stig::var(name).unwrap_or_else(|| panic!("{name} is not set (the module's doc)"))
 }
 
 fn out(line: &str) {
@@ -52,7 +52,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 /// A git repository at DIR of this checkout's `crates/hub/hrafn/src` (its `.rs` files, as `src/…`), or of
 /// `DRGNX_TEST_CORPUS` when set (a binary built in a container runs elsewhere, where its build path does not exist).
 fn corpus(b: &saman::Blocking, dir: &Path) -> Vec<String> {
-    let from = std::env::var_os("DRGNX_TEST_CORPUS").map_or_else(
+    let from = stig::var_os("DRGNX_TEST_CORPUS").map_or_else(
         || Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrafn/src"),
         PathBuf::from,
     );
@@ -88,7 +88,7 @@ fn engine() -> Arc<LocalEngine> {
         record: (gguf.record)(EMBED_TEXT_VERSION),
         label: format!("the engine ({} on the row's device)", gguf.id),
         ctx: hrafn_embed::models::QWEN3_MAX_TOKENS,
-        ubatch: std::env::var("DRGNX_TEST_REQUEST_TOKENS")
+        ubatch: stig::var("DRGNX_TEST_REQUEST_TOKENS")
             .map_or(hrafn_embed::models::QWEN3_MAX_TOKENS, |v| {
                 v.parse().unwrap()
             }),

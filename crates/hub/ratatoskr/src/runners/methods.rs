@@ -131,7 +131,7 @@ pub async fn project_remove(f: &Front, _: &Caller, p: ProjectRemoveParams) -> Re
 /// Where the built bundles are: `DRGNX_RUNNER_BUNDLES`, else `bundle/` beside the hub's own build folder
 /// (`runtime/target/bundle`, where `drgnx build runner-bundle` puts them).
 pub(crate) fn bundles(b: &saman::Blocking) -> std::path::PathBuf {
-    if let Some(p) = std::env::var_os("DRGNX_RUNNER_BUNDLES") {
+    if let Some(p) = stig::var_os("DRGNX_RUNNER_BUNDLES") {
         return p.into();
     }
     // the link is followed: the install's stable path leads into `versions/<id>/bin/`, so the bundle is the version's
@@ -155,7 +155,7 @@ mod on {
     /// so they share its boot id, and the real-path row's hub stands for another machine.
     pub(crate) fn hub_boot_id(b: &saman::Blocking) -> String {
         #[cfg(feature = "test-hooks")]
-        if let Ok(id) = std::env::var("DRGNX_TEST_HUB_BOOT_ID") {
+        if let Some(id) = stig::var("DRGNX_TEST_HUB_BOOT_ID") {
             return id;
         }
         #[cfg(target_os = "macos")]
@@ -202,7 +202,7 @@ mod on {
     /// them by Unix sockets there, not by ssh.
     #[cfg(feature = "test-hooks")]
     fn played_dir() -> Option<PathBuf> {
-        std::env::var_os(crate::runners::played::LINK_VAR).map(PathBuf::from)
+        stig::var_os(crate::runners::played::LINK_VAR).map(PathBuf::from)
     }
 
     #[cfg(not(feature = "test-hooks"))]
@@ -232,10 +232,8 @@ mod on {
                 return Ok(r.clone());
             }
             let queue = crate::exec::queue(f)?;
-            let runtime_dir = link_dir(
-                b,
-                std::env::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from),
-            )?;
+            let runtime_dir =
+                link_dir(b, stig::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from))?;
             let boot_id = hub_boot_id(b);
             let settings = f.settings.clone();
             let pins = f.settings.clone();

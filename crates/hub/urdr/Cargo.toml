@@ -12,6 +12,7 @@ publish = false
 test-hooks = []
 
 [dependencies]
+stig.workspace = true
 # `hooks`: the progress handler (walk and graph/sql deadlines) and the authorizer (graph/sql); `limits`: graph/sql's
 # lowered `sqlite3_limit`s
 rusqlite = { workspace = true, features = ["hooks", "limits"] }   # `hooks` also: the writer's update hook (graph::publish)

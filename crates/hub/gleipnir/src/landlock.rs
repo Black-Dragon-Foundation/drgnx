@@ -1445,7 +1445,7 @@ mod tests {
         env: &[(&str, String)],
         body: impl FnOnce(),
     ) {
-        if std::env::var_os(CHILD).is_some() {
+        if stig::var_os(CHILD).is_some() {
             body();
             return;
         }
@@ -1907,13 +1907,13 @@ mod tests {
     #[test]
     fn reduced_proc_other_environ_denied() {
         saman::entry(|b| {
-            let s = (std::env::var_os(CHILD).is_none()).then(Sleeper::start);
+            let s = (stig::var_os(CHILD).is_none()).then(Sleeper::start);
             let env = s
                 .as_ref()
                 .map(|s| vec![("GLP_SLEEP_PID", s.pid())])
                 .unwrap_or_default();
             in_child(b, "reduced_proc_other_environ_denied", 9, &env, || {
-                let pid = std::env::var("GLP_SLEEP_PID").unwrap();
+                let pid = stig::var("GLP_SLEEP_PID").unwrap();
                 let environ = format!("/proc/{pid}/environ");
                 let before = eitri::fs::read(b, &environ).expect("control: readable before");
                 assert!(String::from_utf8_lossy(&before).contains("c4n4ry"));
@@ -1932,13 +1932,13 @@ mod tests {
     #[test]
     fn reduced_proc_other_cmdline_is_the_gap() {
         saman::entry(|b| {
-            let s = (std::env::var_os(CHILD).is_none()).then(Sleeper::start);
+            let s = (stig::var_os(CHILD).is_none()).then(Sleeper::start);
             let env = s
                 .as_ref()
                 .map(|s| vec![("GLP_SLEEP_PID", s.pid())])
                 .unwrap_or_default();
             in_child(b, "reduced_proc_other_cmdline_is_the_gap", 9, &env, || {
-                let pid = std::env::var("GLP_SLEEP_PID").unwrap();
+                let pid = stig::var("GLP_SLEEP_PID").unwrap();
                 let dir = fixture_dir();
                 restrict(b, &reduced_plan_in(b, dir.path()), None).unwrap();
                 let cmdline = eitri::fs::read(b, format!("/proc/{pid}/cmdline"))

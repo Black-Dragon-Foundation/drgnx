@@ -1407,7 +1407,22 @@ mod tests {
     // freeze takes the worktree it is given, and never the one the environment names
     #[test]
     fn a_freeze_from_a_hook_environment_takes_the_named_worktree() {
+        const TEST: &str =
+            "runners::sync::tests::a_freeze_from_a_hook_environment_takes_the_named_worktree";
         saman::entry(|b| {
+            // the child: the process's own environment is the hook's (the parent gave it), and the freeze runs in it
+            if let (Some(work), Some(a), Some(blobs)) = (
+                stig::var_os("DRGNX_TEST_FREEZE_WORK"),
+                stig::var("DRGNX_TEST_FREEZE_COMMIT"),
+                stig::var_os("DRGNX_TEST_FREEZE_BLOBS"),
+            ) {
+                let work = PathBuf::from(work);
+                let f =
+                    freeze(b, &work, &[], Visibility::Private, false, Path::new(&blobs)).unwrap();
+                assert_eq!(f.commit, a, "the named worktree's, not the environment's");
+                assert_eq!(f.worktree, work);
+                return;
+            }
             let t = tempfile::tempdir().unwrap();
             let (work, a) = cloned(b, t.path());
             let other = t.path().join("other");
@@ -1424,42 +1439,19 @@ mod tests {
                 ("GIT_COMMON_DIR", dot.clone()),
                 ("GIT_OBJECT_DIRECTORY", dot.join("objects")),
             ];
-            // the variables are put back when the freeze is done, a panic included
-            struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
-            impl Drop for Restore {
-                fn drop(&mut self) {
-                    for (k, v) in &self.0 {
-                        unsafe {
-                            match v {
-                                Some(v) => std::env::set_var(k, v),
-                                None => std::env::remove_var(k),
-                            }
-                        }
-                    }
-                }
-            }
-            let frozen = {
-                let _restore = Restore(
-                    leaks
-                        .iter()
-                        .map(|(k, _)| (*k, std::env::var_os(k)))
-                        .collect(),
-                );
-                for (k, v) in &leaks {
-                    unsafe { std::env::set_var(k, v) };
-                }
-                freeze(
-                    b,
-                    &work,
-                    &[],
-                    Visibility::Private,
-                    false,
-                    &t.path().join("blobs"),
-                )
-            };
-            let f = frozen.unwrap();
-            assert_eq!(f.commit, a, "the named worktree's, not the environment's");
-            assert_eq!(f.worktree, work);
+            // the freeze runs in a child of this binary whose environment is a hook's: a process never changes its own
+            let blobs = t.path().join("blobs");
+            let mut env: Vec<(&str, &std::ffi::OsStr)> =
+                leaks.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
+            env.push(("DRGNX_TEST_FREEZE_WORK", work.as_os_str()));
+            env.push(("DRGNX_TEST_FREEZE_COMMIT", std::ffi::OsStr::new(&a)));
+            env.push(("DRGNX_TEST_FREEZE_BLOBS", blobs.as_os_str()));
+            let run = raun::proc::rerun_test(TEST, false, &env).unwrap();
+            assert!(
+                run.status.success(),
+                "the freeze in a hook environment failed:\n{}",
+                run.output
+            );
         })
         .unwrap();
     }

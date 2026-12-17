@@ -44,15 +44,12 @@ fn model_id() -> hrafn_embed::fingerprint::Identity {
 }
 
 fn model_dir() -> PathBuf {
-    PathBuf::from(
-        std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"),
-    )
-    .join(MODEL)
+    PathBuf::from(stig::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"))
+        .join(MODEL)
 }
 
 fn adapter() -> String {
-    std::env::var("DRGNX_TEST_ADAPTER")
-        .expect("DRGNX_TEST_ADAPTER names the GPU adapter of this run")
+    stig::var("DRGNX_TEST_ADAPTER").expect("DRGNX_TEST_ADAPTER names the GPU adapter of this run")
 }
 
 fn cosine(a: &[f32], b: &[f32]) -> f32 {

@@ -39,7 +39,7 @@ pub fn workspace_bin(name: &str, built: Option<&str>, var: Option<&str>) -> Path
     if let Some(p) = built {
         return p.into();
     }
-    if let Some(p) = var.and_then(std::env::var_os) {
+    if let Some(p) = var.and_then(stig::var_os) {
         return p.into();
     }
     profile_dir().join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
@@ -60,7 +60,7 @@ pub fn workspace_bin_built(
     let dir = profile_dir();
     let profile = dir.file_name().and_then(|n| n.to_str()).unwrap_or("debug");
     let profile = if profile == "debug" { "dev" } else { profile };
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let cargo = stig::var("CARGO").unwrap_or_else(|| "cargo".into());
     let exec = saman::Executor::new(1).expect("a runtime to build with");
     let spec = draugr::Spec {
         program: cargo.into(),

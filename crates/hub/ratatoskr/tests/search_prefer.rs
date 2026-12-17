@@ -369,10 +369,8 @@ fn localhost_resolves_to_127() {
 }
 
 fn model_dir() -> PathBuf {
-    PathBuf::from(
-        std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"),
-    )
-    .join(BUILTIN)
+    PathBuf::from(stig::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"))
+        .join(BUILTIN)
 }
 
 /// The built-in model's worker, on the CPU path.

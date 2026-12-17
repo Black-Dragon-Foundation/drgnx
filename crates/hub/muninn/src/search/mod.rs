@@ -818,14 +818,11 @@ async fn engine_systemd() -> Option<PathBuf> {
     eitri::fs::is_dir_async(runtime.join("systemd"))
         .await
         .then_some(())?;
-    let path = std::env::var_os("PATH")?;
-    for d in path.to_string_lossy().split(':') {
-        let program = PathBuf::from(d).join("systemd-run");
-        if eitri::fs::is_file_async(&program).await {
-            return Some(program);
-        }
-    }
-    None
+    saman::spawn_blocking("engine-systemd", |b| {
+        stig::Env::process().find_program(b, "systemd-run")
+    })
+    .await
+    .ok()?
 }
 
 #[cfg(test)]

@@ -14,7 +14,8 @@ const RUN_LIMIT: Duration = Duration::from_secs(600);
 
 /// The row's own environment with EXTRA set over it (a name in EXTRA replaces the row's).
 pub fn env_with(extra: &[(&str, &OsStr)]) -> Vec<(OsString, OsString)> {
-    let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
+    let mut env: Vec<(OsString, OsString)> = stig::vars()
+        .into_iter()
         .filter(|(k, _)| !extra.iter().any(|(n, _)| k == n))
         .collect();
     env.extend(

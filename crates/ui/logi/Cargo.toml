@@ -18,6 +18,7 @@ glitnir = { path = "../glitnir", version = "0.1.0" }
 tidindi = { path = "../../std/tidindi", version = "0.1.0" }  # the one notice that the GPU is off for the session
 
 [dev-dependencies]
+stig.workspace = true
 mot = { path = "../../std/mot", version = "0.1.0" }
 kvardi = { path = "../../std/kvardi", version = "0.1.0" }
 stund = { workspace = true, features = ["test-hooks"] }

@@ -106,7 +106,7 @@ mod window {
 
     impl Recorder {
         fn start(profile: &str) -> Recorder {
-            let bin = std::env::var_os("NH_RECORDER")
+            let bin = stig::var_os("NH_RECORDER")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| {
                     Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/nh-recorder")

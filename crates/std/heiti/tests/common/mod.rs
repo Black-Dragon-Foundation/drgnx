@@ -197,7 +197,7 @@ done
 pub fn run(b: &saman::Blocking, program: &str, args: &[&str], dir: &Path) -> (String, String) {
     let mut path = vec![install_fake_prog(b, dir)];
     path.extend(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
+        &stig::var_os("PATH").unwrap_or_default(),
     ));
     let joined = std::env::join_paths(path).unwrap();
     let home = dir.join("home");

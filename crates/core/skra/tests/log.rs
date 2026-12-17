@@ -96,7 +96,7 @@ fn torn_tail_is_dropped_on_reopen() {
 #[test]
 fn child_writer() {
     saman::entry(|b| {
-        let Some(d) = std::env::var_os("SKRA_LOG_DIR") else {
+        let Some(d) = stig::var_os("SKRA_LOG_DIR") else {
             return;
         };
         let seg = Segment::open(b, Path::new(&d), "a.seg").expect("the child opens the log");

@@ -573,7 +573,7 @@ fn golden(b: &saman::Blocking, name: &str, events: Vec<Event>, width: u32) {
     let old: Option<Layout> = eitri::read_string(b, &path, 1 << 26)
         .ok()
         .map(|t| serde_json::from_str(&t).expect("a golden layout"));
-    let update = std::env::var("UPDATE_VEGVISIR_GOLDEN").ok();
+    let update = stig::var("UPDATE_VEGVISIR_GOLDEN");
     if update.is_some() {
         // `metrics`: a layout metric (a card or chip width) moved on purpose, so the crossing count may rise
         if let (Some(old), false) = (&old, update.as_deref() == Some("metrics")) {

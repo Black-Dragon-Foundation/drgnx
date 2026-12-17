@@ -520,7 +520,7 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
             Provider::Kimi => return hub_home(kimi_home_name(p)),
             Provider::DeepSeek => return hub_home(DSH_HOME),
         };
-        std::env::var_os(stig::HOME_VAR)
+        stig::var_os(stig::HOME_VAR)
             .filter(|h| !h.is_empty())
             .map(|h| PathBuf::from(h).join(name))
     });
@@ -767,7 +767,7 @@ impl LaunchPlan {
                 if let Some(home) = self.login_dir.clone() {
                     let mut config = kimi_config(&kinds, at.record.as_deref());
                     if kimi_user_login(p)
-                        && let Some(h) = std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())
+                        && let Some(h) = stig::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())
                         && let Ok(user) = eitri::fs::read_to_string(
                             b,
                             kimi_user_home(Path::new(&h)).join("config.toml"),
@@ -1003,16 +1003,14 @@ impl LaunchPlan {
                     None => first_prompt(),
                 }
             }
-            Some(Provider::Agy) => {
-                match std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty()) {
-                    Some(home) => {
-                        let rule = format!("---\ntrigger: always_on\n---\n\n{text}\n");
-                        self.put_file(PathBuf::from(home).join(AGY_STYLE_RULE), rule.into_bytes());
-                        done(StyleVia::File, None, false)
-                    }
-                    None => first_prompt(),
+            Some(Provider::Agy) => match stig::var_os(stig::HOME_VAR).filter(|h| !h.is_empty()) {
+                Some(home) => {
+                    let rule = format!("---\ntrigger: always_on\n---\n\n{text}\n");
+                    self.put_file(PathBuf::from(home).join(AGY_STYLE_RULE), rule.into_bytes());
+                    done(StyleVia::File, None, false)
                 }
-            }
+                None => first_prompt(),
+            },
             None => first_prompt(),
         };
         (self, applied)

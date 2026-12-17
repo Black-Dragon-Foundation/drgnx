@@ -291,7 +291,7 @@ impl Platform for DarwinPlatform {
         });
         let env = spec.env.clone();
         let ctx = gleipnir::Context {
-            home: std::env::var_os(stig::HOME_VAR)
+            home: stig::var_os(stig::HOME_VAR)
                 .map(PathBuf::from)
                 .unwrap_or_default(),
             closed: vec![],

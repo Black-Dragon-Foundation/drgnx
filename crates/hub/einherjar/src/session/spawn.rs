@@ -51,7 +51,7 @@ pub(super) fn trace_mode(
         .clone();
     #[cfg(feature = "test-hooks")]
     let macos = cfg!(target_os = "macos")
-        || std::env::var("DRGNX_TEST_TRACE_PLATFORM").is_ok_and(|v| v == "macos");
+        || stig::var("DRGNX_TEST_TRACE_PLATFORM").is_some_and(|v| v == "macos");
     #[cfg(not(feature = "test-hooks"))]
     let macos = cfg!(target_os = "macos");
     crate::work::trace::TraceMode::of(provider.as_deref(), &traced, macos)
@@ -206,7 +206,7 @@ pub(super) async fn spawn_spec(
         new_session: false,
     };
     let mut browser = BrowserLaunch::default();
-    if cell != norn::matrix::Verdict::Never && std::env::var_os("DRGNX_TEST_BROWSER").is_some() {
+    if cell != norn::matrix::Verdict::Never && stig::var_os("DRGNX_TEST_BROWSER").is_some() {
         let (hub, far) = std::os::unix::net::UnixStream::pair()
             .map_err(|e| internal(format!("the browser's socketpair: {e}")))?;
         let secret = crate::clock::blocking(crate::browser::Secret::new)
@@ -501,7 +501,7 @@ pub(crate) async fn prepare(
         .map_err(|e| internal(format!("the matrix: {e:?}")))?;
     let mut plan = plock::plan(profile, role, &eff);
     if profile.provider() == Some(crate::settings::profiles::Provider::Claude)
-        && let Some(home) = std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())
+        && let Some(home) = stig::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())
     {
         let (config, at) = (PathBuf::from(home).join(".claude"), cwd.to_path_buf());
         let (deny, ask) = crate::clock::blocking(move |b| plock::claude_deny_ask(b, &config, &at))

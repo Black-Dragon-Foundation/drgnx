@@ -876,7 +876,7 @@ fn too_many_handles_trap() {
 #[test]
 fn a_fault_outside_wasm_still_reaches_the_hubs_handler() {
     saman::entry(|b| {
-        if std::env::var_os("BROKKR_FAULT_CHILD").is_some() {
+        if stig::var_os("BROKKR_FAULT_CHILD").is_some() {
             fault_child();
         }
         let out = run_self(
@@ -897,7 +897,7 @@ fn a_fault_outside_wasm_still_reaches_the_hubs_handler() {
 
 /// This test binary run again for the one test NAME with `CHILD_VAR` set, to its end.
 fn run_self(b: &saman::Blocking, name: &str, child_var: &str) -> draugr::Output {
-    let env = child_env(std::env::vars_os(), &[(child_var, OsStr::new("1"))]);
+    let env = child_env(stig::vars(), &[(child_var, OsStr::new("1"))]);
     let spec = draugr::Spec {
         program: std::env::current_exe().unwrap(),
         args: ["--exact", name, "--nocapture", "--test-threads", "1"]
@@ -969,7 +969,7 @@ fn fault_plugin(b: &saman::Blocking, root: &Path) -> Installed {
 #[test]
 fn a_handled_signal_on_any_thread_leaves_the_host_running() {
     saman::entry(|b| {
-        if std::env::var_os("BROKKR_SIGNAL_CHILD").is_some() {
+        if stig::var_os("BROKKR_SIGNAL_CHILD").is_some() {
             signal_child();
         }
         let out = run_self(

@@ -22,13 +22,13 @@ const FRAME_MS: f64 = 16.6;
 const WORST_STALL_MS: f64 = 16.0;
 
 fn adapter() -> String {
-    std::env::var("DRGNX_TEST_ADAPTER").expect("DRGNX_TEST_ADAPTER names the adapter")
+    stig::var("DRGNX_TEST_ADAPTER").expect("DRGNX_TEST_ADAPTER names the adapter")
 }
 
 fn load_on(b: &saman::Blocking, device: Device, tuning: Tuning) -> LocalEmbedder {
     let spec = &MODELS[0];
     let dir =
-        PathBuf::from(std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS")).join(spec.id);
+        PathBuf::from(stig::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS")).join(spec.id);
     LocalEmbedder::load_tuned(b, spec, &dir, &device, tuning).unwrap()
 }
 
@@ -250,7 +250,7 @@ fn query_times(model: &mut LocalEmbedder, name: &str) {
 #[test]
 #[ignore = "started by stall_probe"]
 fn probe_client() {
-    let Ok(seconds) = std::env::var("HRAFN_PROBE_S") else {
+    let Some(seconds) = stig::var("HRAFN_PROBE_S") else {
         return;
     };
     let seconds: u64 = seconds.parse().unwrap();

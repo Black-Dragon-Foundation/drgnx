@@ -109,8 +109,8 @@ fn history_open_overhead_within_10ms_every_rep() {
         metrics.insert("overhead_max_s".to_string(), worst);
         let report = vag::Report {
             name: "history_open_overhead".into(),
-            commit: std::env::var("DRGNX_COMMIT").unwrap_or_else(|_| "unknown".into()),
-            machine: std::env::var("DRGNX_MACHINE").unwrap_or_else(|_| "unknown".into()),
+            commit: stig::var("DRGNX_COMMIT").unwrap_or_else(|| "unknown".into()),
+            machine: stig::var("DRGNX_MACHINE").unwrap_or_else(|| "unknown".into()),
             metrics,
         };
         report

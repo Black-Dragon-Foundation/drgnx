@@ -16,6 +16,7 @@ saman.workspace = true  # a theme file's read takes the blocking token
 
 # the generator reads themes/tokens.eld (build.rs), as sattr's does the WIT
 [build-dependencies]
+stig.workspace = true
 villa.workspace = true
 annall.workspace = true
 eitri = { path = "../../hub/eitri", version = "0.1.0" }

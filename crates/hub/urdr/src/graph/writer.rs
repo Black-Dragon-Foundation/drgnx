@@ -2540,7 +2540,7 @@ mod crash {
     #[test]
     fn kill_between_commit_and_answer() {
         saman::entry(|b| {
-            if let Some(dir) = std::env::var_os(CHILD) {
+            if let Some(dir) = stig::var_os(CHILD) {
                 // the child: one keyed write; the after-COMMIT hook kills this process before any answer is sent
                 saman::block_on_current(async {
                     let hooks = Hooks {

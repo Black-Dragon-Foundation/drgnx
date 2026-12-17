@@ -35,7 +35,7 @@ impl Notifier {
     /// From `NOTIFY_SOCKET`, `WATCHDOG_USEC` and `WATCHDOG_PID` as the process has them. A watchdog meant for another pid
     /// (`WATCHDOG_PID` set and not ours) is none.
     pub fn from_env() -> Notifier {
-        let var = |k: &str| std::env::var(k).ok();
+        let var = |k: &str| stig::var(k);
         Notifier::from_vars(
             var("NOTIFY_SOCKET").as_deref(),
             var("WATCHDOG_USEC").as_deref(),

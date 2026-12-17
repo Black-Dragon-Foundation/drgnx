@@ -1104,7 +1104,7 @@ fn agy_gets_an_always_on_rule_file() {
         let (plan, applied) = styled(b, &p, &["read"], d.path());
         let applied = applied.expect("applied");
         assert_eq!((applied.via, applied.acp.clone()), (StyleVia::File, None));
-        let home = PathBuf::from(std::env::var_os(stig::HOME_VAR).expect("a home"));
+        let home = PathBuf::from(stig::var_os(stig::HOME_VAR).expect("a home"));
         let rule = file_of(&plan, &home.join(AGY_STYLE_RULE)).expect("the rule file");
         assert!(rule.starts_with("---\ntrigger: always_on\n---\n"), "{rule}");
         assert!(rule.contains(&style().text));

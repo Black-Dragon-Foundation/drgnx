@@ -1033,7 +1033,7 @@ mod tests {
                 "{}",
                 a.root.display()
             );
-            let real = std::env::var_os(stig::HOME_VAR).map(PathBuf::from);
+            let real = stig::var_os(stig::HOME_VAR).map(PathBuf::from);
             for f in [&a, &b] {
                 if let Some(h) = &real
                     && !h.starts_with("/tmp")

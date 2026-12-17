@@ -333,7 +333,7 @@ mod tests {
     #[ignore = "podman-host"]
     fn an_imported_image_runs_px() {
         saman::entry(|b| {
-            let dir = std::env::var_os("DRGNX_TEST_PX_DIR")
+            let dir = stig::var_os("DRGNX_TEST_PX_DIR")
                 .map(PathBuf::from)
                 .expect("DRGNX_TEST_PX_DIR: the folder of drgnx-px-<arch>-linux-musl");
             let arch = if cfg!(target_arch = "aarch64") {
@@ -345,7 +345,7 @@ mod tests {
             let tar = image_tar(&px);
             let env: Vec<(OsString, OsString)> = ["PATH", stig::HOME_VAR, stig::SYSTEM_RUNTIME_VAR]
                 .iter()
-                .filter_map(|k| std::env::var_os(k).map(|v| (OsString::from(k), v)))
+                .filter_map(|k| stig::var_os(k).map(|v| (OsString::from(k), v)))
                 .collect();
             let r =
                 ensure_image(b, Path::new("podman"), &env, &tar, Duration::from_secs(120)).unwrap();

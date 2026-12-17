@@ -244,9 +244,7 @@ fn up_secs() -> u64 {
         .elapsed()
         .as_secs();
     #[cfg(feature = "test-hooks")]
-    if let Some(n) = std::env::var("DRGNX_TEST_BACKUP_SETTLE_SECS")
-        .ok()
-        .and_then(|n| n.parse::<u64>().ok())
+    if let Some(n) = stig::var("DRGNX_TEST_BACKUP_SETTLE_SECS").and_then(|n| n.parse::<u64>().ok())
     {
         return if up >= n { up.max(SETTLE) } else { 0 };
     }

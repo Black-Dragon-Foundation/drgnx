@@ -284,7 +284,7 @@ struct Package {
 }
 
 fn cargo() -> Command {
-    Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+    Command::new(stig::var("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 
 /// The packages of the workspace at ROOT (`cargo metadata --no-deps`).
@@ -957,7 +957,7 @@ fn formats(b: &saman::Blocking, root: &Path, pkgs: &[Package], file: &Path) -> v
         .filter(|p| file.starts_with(&p.dir))
         .max_by_key(|p| p.dir.components().count())
         .map_or("2024", |p| p.edition.as_str());
-    let out = Command::new(std::env::var("RUSTFMT").unwrap_or_else(|_| "rustfmt".into()))
+    let out = Command::new(stig::var("RUSTFMT").unwrap_or_else(|| "rustfmt".into()))
         .args(["--edition", edition, "--emit", "stdout"])
         .arg(file)
         .current_dir(root)

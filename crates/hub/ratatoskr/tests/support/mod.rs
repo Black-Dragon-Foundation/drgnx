@@ -168,7 +168,7 @@ impl Client {
     /// hand are no install.
     pub fn import_builtin(&mut self, id: u64) {
         let volume =
-            std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume");
+            stig::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume");
         let spec = hrafn_embed::default_model();
         self.send(
             json!({"id": id, "method": "search/model-import", "params": {

@@ -36,11 +36,11 @@ fn main() {
 fn serve(b: &saman::Blocking) -> villa::Result<glugg::run::Exit> {
     use glugg::{pty, worker};
 
-    let level = match std::env::var("DRGNX_TERM_LOG").as_deref() {
-        Ok("error") => tracing::Level::ERROR,
-        Ok("warn") => tracing::Level::WARN,
-        Ok("debug") => tracing::Level::DEBUG,
-        Ok("trace") => tracing::Level::TRACE,
+    let level = match stig::var("DRGNX_TERM_LOG").as_deref() {
+        Some("error") => tracing::Level::ERROR,
+        Some("warn") => tracing::Level::WARN,
+        Some("debug") => tracing::Level::DEBUG,
+        Some("trace") => tracing::Level::TRACE,
         _ => tracing::Level::INFO,
     };
     // the hub keeps a worker's stderr in a log of its own: the events go there, not to the state log
@@ -93,7 +93,11 @@ fn serve(b: &saman::Blocking) -> villa::Result<glugg::run::Exit> {
         .ok_or_else(|| villa::Error::invalid("There is no program after --."))?;
     let listener = glugg::run::listen(b, std::path::Path::new(&socket))
         .map_err(|e| villa::Error::from(e).with_detail(socket.clone()))?;
-    let env: Vec<(String, String)> = std::env::vars().collect();
+    // `std::env::vars` panics on a non-UTF-8 pair; this keeps the pairs that are text
+    let env: Vec<(String, String)> = stig::vars()
+        .into_iter()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect();
     let size = pty::winsize(opts.cols, opts.rows, opts.cell_px);
     let pty = pty::Pty::spawn(b, program, rest, &dir, &env, size)
         .map_err(|e| villa::Error::from(e).with_detail(program.clone()))?;

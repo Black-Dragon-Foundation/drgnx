@@ -108,7 +108,7 @@ fn records_org_scale(b: &saman::Blocking, args: &[String]) -> villa::Result<Exit
     }
     let tree = PathBuf::from("target/records_org_scale");
     let json = PathBuf::from("target/records_org_scale.json");
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let cargo = stig::var("CARGO").unwrap_or_else(|| "cargo".to_string());
     let run = Command::new(cargo)
         .args([
             "run",
@@ -171,11 +171,8 @@ fn cpus_allowed(b: &saman::Blocking) -> String {
 }
 
 pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
-    on_island(
-        std::env::var("DRGNX_PERF_ISLAND").ok().as_deref(),
-        &cpus_allowed(b),
-    )
-    .map_err(villa::Error::refused)?;
+    on_island(stig::var("DRGNX_PERF_ISLAND").as_deref(), &cpus_allowed(b))
+        .map_err(villa::Error::refused)?;
     if args.first().map(String::as_str) == Some("records_org_scale") {
         return records_org_scale(b, &args[1..]);
     }

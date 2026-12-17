@@ -54,8 +54,8 @@ mod view_query;
 /// A new parser set of the grammars of the tests' lock (`DRGNX_PACK_LOCK`, `DRGNX_PACK_GRAMMARS`: the libraries
 /// `test/packs/hub-grammars.sh` built).
 pub(crate) fn new_set(b: &saman::Blocking) -> hrafn::chunk::ParserSet {
-    let lock = std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK");
-    let grammars = std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS");
+    let lock = stig::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK");
+    let grammars = stig::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS");
     hrafn::chunk::ParserSet::of_grammars(
         skald::registry::Grammars::load_lock(
             b,

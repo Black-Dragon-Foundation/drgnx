@@ -286,13 +286,13 @@ fn excludes_file(
 
 /// The global config files git would read: `$GIT_CONFIG_GLOBAL`, else the XDG one and then `~/.gitconfig`.
 fn global_config_files() -> Vec<PathBuf> {
-    if let Some(p) = std::env::var_os("GIT_CONFIG_GLOBAL") {
+    if let Some(p) = stig::var_os("GIT_CONFIG_GLOBAL") {
         return vec![p.into()];
     }
-    let home = std::env::var_os(stig::HOME_VAR)
+    let home = stig::var_os(stig::HOME_VAR)
         .filter(|h| !h.is_empty())
         .map(PathBuf::from);
-    let xdg = std::env::var_os(stig::Xdg::Config.var())
+    let xdg = stig::var_os(stig::Xdg::Config.var())
         .filter(|x| !x.is_empty())
         .map(PathBuf::from)
         .or_else(|| home.as_ref().map(|h| h.join(".config")));

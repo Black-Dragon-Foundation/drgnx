@@ -1,9 +1,7 @@
 //! Nothing a job planted runs when sync touches its slot: every git command sleipnir's sync runs is hardened. A fake
-//! `git` first on `PATH` records each command's arguments and `GIT_*` environment, then runs the real git. The test
-//! process carries hostile `GIT_*` variables (a config that would start an fsmonitor program, another git dir) that
-//! must never reach git.
-//!
-//! This file holds one test: it sets the process environment, so it runs alone in its own binary.
+//! `git` first on `PATH` records each command's arguments and `GIT_*` environment, then runs the real git. The sync runs
+//! in a child of the test's binary that carries hostile `GIT_*` variables (a config that would start an fsmonitor
+//! program, another git dir): they must never reach git.
 
 #![cfg(feature = "sync")]
 
@@ -14,6 +12,9 @@ mod git {
 
     use sleipnir::sync::capture::{self, Entry};
     use sleipnir::sync::slot::{self, Blobs, Overlay, SlotFamily};
+
+    /// Set only in the child: the folder of the tree the parent made.
+    const ROOT: &str = "SLEIPNIR_TEST_SYNC_ROOT";
 
     struct DirBlobs(PathBuf);
 
@@ -58,10 +59,15 @@ mod git {
     // [D] pure (real git behind a recording fake; no clock, no other process waited on)
     #[test]
     fn every_command_is_hardened() {
+        // the child: the tree is the parent's, the environment is the hostile one
+        if let Some(root) = stig::var_os(ROOT) {
+            saman::entry(|b2| hostile(b2, Path::new(&root))).unwrap();
+            return;
+        }
         saman::entry(|b2| {
             let t = tempfile::tempdir().unwrap();
             let t = t.path();
-            let path = std::env::var_os("PATH").unwrap();
+            let path = stig::var_os("PATH").unwrap();
             let git = std::env::split_paths(&path)
                 .map(|d| d.join("git"))
                 .find(|g| eitri::fs::is_file(b2, g))
@@ -127,21 +133,42 @@ mod git {
             );
             let mut search = vec![bin.clone()];
             search.extend(std::env::split_paths(&path));
-            // SAFETY: this binary's only test, before any thread of ours runs
-            unsafe {
-                std::env::set_var("PATH", std::env::join_paths(search).unwrap());
-                std::env::set_var(stig::HOME_VAR, t.join("home"));
-                std::env::set_var("GIT_DIR", t.join("not-ours"));
-                std::env::set_var("GIT_WORK_TREE", t.join("not-ours"));
-                std::env::set_var("GIT_CONFIG_COUNT", "1");
-                std::env::set_var("GIT_CONFIG_KEY_0", "core.fsmonitor");
-                std::env::set_var("GIT_CONFIG_VALUE_0", &monitor);
-                std::env::set_var(
-                    "GIT_CONFIG_PARAMETERS",
-                    format!("'core.fsmonitor'='{}'", monitor.display()),
-                );
-            }
+            // the hostile environment is a child's: the sync runs in a child of this binary that carries it (a process
+            // never changes its own environment)
+            let search = std::env::join_paths(search).unwrap();
+            let not_ours = t.join("not-ours");
+            let home = t.join("home");
+            let params =
+                std::ffi::OsString::from(format!("'core.fsmonitor'='{}'", monitor.display()));
+            let run = raun::proc::rerun_test(
+                "git::every_command_is_hardened",
+                false,
+                &[
+                    ("PATH", search.as_os_str()),
+                    (stig::HOME_VAR, home.as_os_str()),
+                    ("GIT_DIR", not_ours.as_os_str()),
+                    ("GIT_WORK_TREE", not_ours.as_os_str()),
+                    ("GIT_CONFIG_COUNT", OsStr::new("1")),
+                    ("GIT_CONFIG_KEY_0", OsStr::new("core.fsmonitor")),
+                    ("GIT_CONFIG_VALUE_0", monitor.as_os_str()),
+                    ("GIT_CONFIG_PARAMETERS", params.as_os_str()),
+                    (ROOT, t.as_os_str()),
+                ],
+            )
+            .unwrap();
+            assert!(
+                run.status.success(),
+                "the sync in the hostile environment failed:\n{}",
+                run.output
+            );
+        })
+        .unwrap();
+    }
 
+    /// The sync in the child: the tree the parent made is under ROOT, and the environment is the hostile one.
+    fn hostile(b2: &saman::Blocking, t: &Path) {
+        {
+            let (repo, log, marker) = (t.join("repo"), t.join("git.log"), t.join("marker"));
             let i = capture::capture(b2, &repo, &[PathBuf::from("cache")]).unwrap();
             let blobs = t.join("blobs");
             eitri::fs::create_dir(b2, &blobs).unwrap();
@@ -242,7 +269,6 @@ mod git {
                 !eitri::fs::present(b2, &marker),
                 "an inherited config started a program"
             );
-        })
-        .unwrap();
+        }
     }
 }

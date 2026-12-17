@@ -21,7 +21,7 @@ pub use tool::{ArgsError, BoxFuture, Tool, ToolResult, Typed, typed};
 /// can stop it between two writes instead of timing it. The server calls it as `mcp-call`, when a `tools/call`
 /// arrives and before the tool runs.
 pub fn die_at(point: &str) {
-    if cfg!(feature = "test-hooks") && std::env::var("DRGNX_TEST_DIE_AT").as_deref() == Ok(point) {
+    if cfg!(feature = "test-hooks") && stig::var("DRGNX_TEST_DIE_AT").as_deref() == Some(point) {
         std::process::exit(9);
     }
 }

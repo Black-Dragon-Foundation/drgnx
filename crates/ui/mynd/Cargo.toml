@@ -38,6 +38,7 @@ saman.workspace = true
 straumr = { path = "../../hub/straumr", version = "0.1.0" }
 
 [dev-dependencies]
+stig.workspace = true
 raun.workspace = true
 proptest.workspace = true
 stund = { workspace = true, features = ["test-hooks"] }

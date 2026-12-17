@@ -1662,6 +1662,7 @@ dependencies = [
  "norn",
  "rustix",
  "saman",
+ "stig",
  "stofn",
  "stund",
  "tokio",
@@ -2969,6 +2970,7 @@ dependencies = [
  "saman",
  "serde",
  "serde_json",
+ "stig",
  "stund",
  "tracing",
  "tracing-subscriber",
@@ -3197,6 +3199,7 @@ dependencies = [
  "eitri",
  "libc",
  "saman",
+ "stig",
  "stund",
 ]
 
@@ -4189,6 +4192,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "stig",
  "stund",
  "tokio",
  "tokio-util",
@@ -4270,6 +4274,7 @@ dependencies = [
  "eitri",
  "kvardi",
  "saman",
+ "stig",
  "villa",
 ]
 
@@ -7150,6 +7155,7 @@ dependencies = [
  "saman",
  "serde",
  "serde_json",
+ "stig",
  "straumr",
  "stund",
  "tokio",

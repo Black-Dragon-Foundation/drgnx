@@ -15,7 +15,7 @@ pub const SYS: &str = "/sys";
 /// paused tier 2 in five tests, 2026-11-24).
 pub fn root() -> std::path::PathBuf {
     #[cfg(feature = "test-hooks")]
-    if let Some(r) = std::env::var_os("DRGNX_TEST_POWER_ROOT") {
+    if let Some(r) = stig::var_os("DRGNX_TEST_POWER_ROOT") {
         return std::path::PathBuf::from(r);
     }
     std::path::PathBuf::from(SYS)

@@ -4,7 +4,6 @@
 //! cache (a non-empty Zig 0.17 cache can crash the build, and an empty one proves the build used only the pinned
 //! packages). Zig is a build tool only and must be 0.17.x.
 use sha2::{Digest, Sha256};
-use std::env;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -18,18 +17,18 @@ fn build(b: &saman::Blocking) -> villa::Result<()> {
     for v in ["GHOSTTY_VT_LIB", "GHOSTTY_VT_TARBALLS", "ZIG"] {
         annall::cli_out(&format!("cargo:rerun-if-env-changed={v}"))?;
     }
-    if env::var_os("CARGO_FEATURE_GHOSTTY").is_none() {
+    if stig::var_os("CARGO_FEATURE_GHOSTTY").is_none() {
         return Ok(());
     }
     let pin = Pin::read(
         b,
-        &PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("pin.toml"),
+        &PathBuf::from(stig::var("CARGO_MANIFEST_DIR").unwrap()).join("pin.toml"),
     );
     annall::cli_out(&format!(
         "cargo:rustc-env=GHOSTTY_VT_PIN_VERSION={}",
         pin.version
     ))?;
-    if let Some(lib) = env::var_os("GHOSTTY_VT_LIB") {
+    if let Some(lib) = stig::var_os("GHOSTTY_VT_LIB") {
         let lib = PathBuf::from(lib);
         let dir = if eitri::fs::is_file(b, &lib) {
             lib.parent().unwrap().to_path_buf()
@@ -44,10 +43,12 @@ fn build(b: &saman::Blocking) -> villa::Result<()> {
         link(&dir)?;
         return Ok(());
     }
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let tarballs = env::var_os("GHOSTTY_VT_TARBALLS")
+    let out = PathBuf::from(stig::var("OUT_DIR").unwrap());
+    let tarballs = stig::var_os("GHOSTTY_VT_TARBALLS")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("tarballs"));
+        .unwrap_or_else(|| {
+            PathBuf::from(stig::var("CARGO_MANIFEST_DIR").unwrap()).join("tarballs")
+        });
     let prefix = out.join("prefix");
     let stamp = out.join("built-for");
     let want = format!(
@@ -98,7 +99,7 @@ fn build(b: &saman::Blocking) -> villa::Result<()> {
     }
     let tree = src.join(format!("libghostty-vt-{}", pin.version));
     let deps = src.join(format!("libghostty-vt-{}-deps", pin.version));
-    let zig = env::var("ZIG").unwrap_or_else(|_| "zig".into());
+    let zig = stig::var("ZIG").unwrap_or_else(|| "zig".into());
     let version = draugr::run(
         b,
         spec(&zig, &out, &[], vec!["version".into()]),
@@ -131,7 +132,7 @@ fn build(b: &saman::Blocking) -> villa::Result<()> {
         "-Dcpu=baseline".into(),
         format!("-Dtarget={}", zig_target()).into(),
     ];
-    if env::var_os("CARGO_FEATURE_NO_SIMD").is_some() {
+    if stig::var_os("CARGO_FEATURE_NO_SIMD").is_some() {
         args.push("-Dsimd=false".into());
     }
     let cmd = spec(
@@ -214,7 +215,7 @@ fn hex(b: &[u8]) -> String {
 
 /// Zig's name of the target Cargo builds for (`-Dtarget`).
 fn zig_target() -> String {
-    let get = |k: &str| env::var(k).unwrap_or_default();
+    let get = |k: &str| stig::var(k).unwrap_or_default();
     let arch = get("CARGO_CFG_TARGET_ARCH");
     let (os, abi) = match (
         get("CARGO_CFG_TARGET_OS").as_str(),

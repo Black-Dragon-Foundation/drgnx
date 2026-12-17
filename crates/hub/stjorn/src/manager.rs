@@ -53,10 +53,7 @@ changed; end your turn when you wait.";
 
 fn debounce() -> Duration {
     #[cfg(feature = "test-hooks")]
-    if let Some(ms) = std::env::var("DRGNX_TEST_DIGEST_DEBOUNCE_MS")
-        .ok()
-        .and_then(|n| n.parse().ok())
-    {
+    if let Some(ms) = stig::var("DRGNX_TEST_DIGEST_DEBOUNCE_MS").and_then(|n| n.parse().ok()) {
         return Duration::from_millis(ms);
     }
     DEBOUNCE

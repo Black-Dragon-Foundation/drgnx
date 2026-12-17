@@ -747,8 +747,7 @@ fn open_source<'a>(
 /// never does.
 fn eval_weights() -> (f32, f32) {
     let read = |name: &str, default: f32| {
-        std::env::var(name)
-            .ok()
+        stig::var(name)
             .and_then(|v| v.trim().parse::<f32>().ok())
             .unwrap_or(default)
     };

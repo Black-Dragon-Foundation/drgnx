@@ -36,14 +36,14 @@ const ROOT: &str = "slhelp";
 const PREFIX: &str = "slhelp-run-";
 
 fn sleipnir_bin() -> PathBuf {
-    std::env::var_os("SLEIPNIR_TEST_BIN")
+    stig::var_os("SLEIPNIR_TEST_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_sleipnir")))
 }
 
 /// drgnx-key beside the sleipnir under test (`fleet.sh host` copies both).
 fn drgnx_key_bin() -> PathBuf {
-    match std::env::var_os("SLEIPNIR_TEST_BIN") {
+    match stig::var_os("SLEIPNIR_TEST_BIN") {
         Some(s) => PathBuf::from(s).with_file_name("drgnx-key"),
         None => PathBuf::from(env!("CARGO_BIN_EXE_drgnx-key")),
     }
@@ -427,11 +427,11 @@ mod relay_keys {
 
     /// The relay's image, imported from the static binary once.
     fn px_image(b: &saman::Blocking) -> String {
-        let dir = std::env::var_os("DRGNX_TEST_PX_DIR")
+        let dir = stig::var_os("DRGNX_TEST_PX_DIR")
             .map(PathBuf::from)
             .expect("DRGNX_TEST_PX_DIR: the folder of drgnx-px-<arch>-linux-musl");
         let px = eitri::fs::read(b, ferja::image::binary_for(&dir, "amd64")).unwrap();
-        let env: Vec<_> = std::env::vars_os().collect();
+        let env: Vec<_> = stig::vars();
         ferja::image::ensure_image(
             b,
             Path::new("podman"),
@@ -752,7 +752,7 @@ mod relay_keys {
     fn the_job_can_neither_take_the_name_nor_ask_the_proxy() {
         saman::entry(|b| {
         let (a, _h, value) = keyed(b, "rk5", &["TOKEN"]);
-        let dir = std::env::var_os("DRGNX_TEST_PX_DIR")
+        let dir = stig::var_os("DRGNX_TEST_PX_DIR")
             .map(PathBuf::from)
             .unwrap();
         let px_copy = a.dir.join("px-copy");

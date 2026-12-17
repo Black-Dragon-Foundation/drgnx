@@ -64,7 +64,7 @@ pub const HUB_LOG: &str = "info,ratatoskr::agents::session=debug,ratatoskr::stag
 
 impl Root {
     pub(crate) fn new(b: &saman::Blocking) -> Result<Arc<Root>, String> {
-        let roots = std::env::var_os("DRGNX_CONFORMANCE_ROOTS").map(PathBuf::from);
+        let roots = stig::var_os("DRGNX_CONFORMANCE_ROOTS").map(PathBuf::from);
         let (parent, prefix) = match &roots {
             Some(r) => (
                 r.parent().unwrap_or(Path::new("/")),
@@ -106,7 +106,7 @@ impl Root {
         b: &saman::Blocking,
         extra: Vec<(String, String)>,
     ) -> BTreeMap<String, String> {
-        self.base_env_from(b, extra, |k| std::env::var(k).ok())
+        self.base_env_from(b, extra, stig::var)
     }
 
     /// [`Root::base_env`] with the caller's environment read through GET: the stand-in machine's files written, then
@@ -162,8 +162,7 @@ impl Root {
         // a failure) names the stage a session stopped at
         vars.insert(
             "DRGNX_RATATOSKR_LOG".into(),
-            std::env::var("DRGNX_RATATOSKR_LOG")
-                .ok()
+            stig::var("DRGNX_RATATOSKR_LOG")
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| HUB_LOG.into()),
         );
@@ -228,7 +227,7 @@ pub fn root_vars(b: &saman::Blocking, root: &Root) -> BTreeMap<&'static str, Str
         b,
         root,
         &Env {
-            vars: root.env_vars(vec![], |k| std::env::var(k).ok()),
+            vars: root.env_vars(vec![], stig::var),
             uid: unsafe { libc::geteuid() },
         },
     )
@@ -906,7 +905,7 @@ impl Conn {
             c.args(["--reuid", "65534", "--regid", "65534", "--clear-groups"]);
             c
         } else {
-            let mut c = Command::new(std::env::var("SUDO").unwrap_or_else(|_| "sudo".into()));
+            let mut c = Command::new(stig::var("SUDO").unwrap_or_else(|| "sudo".into()));
             c.args(["-n", "-u", "nobody"]);
             c
         };
@@ -1707,8 +1706,7 @@ mod tests {
         saman::entry(|b| {
             let root = Root::new(b).unwrap();
             let env = root.base_env(b, vec![]);
-            let want = std::env::var("DRGNX_RATATOSKR_LOG")
-                .ok()
+            let want = stig::var("DRGNX_RATATOSKR_LOG")
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| HUB_LOG.into());
             assert_eq!(env.get("DRGNX_RATATOSKR_LOG"), Some(&want));

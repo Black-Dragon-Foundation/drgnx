@@ -24,6 +24,7 @@ skra = { path = "../../core/skra", version = "0.1.0" }
 skjal = { path = "../../ui/skjal", version = "0.1.0" }
 
 [build-dependencies]
+stig.workspace = true
 villa.workspace = true
 annall.workspace = true
 mal-gen.workspace = true

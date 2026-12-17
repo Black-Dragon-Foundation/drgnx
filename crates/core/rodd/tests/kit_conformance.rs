@@ -78,7 +78,7 @@ fn kit_conformance() {
     saman::entry(|b| {
         let got = expansions(b);
         let path = fixture("expected.json");
-        if std::env::var_os("DRGNX_KIT_BLESS").is_some() {
+        if stig::var_os("DRGNX_KIT_BLESS").is_some() {
             let mut text = String::from("[\n");
             let items = got.as_array().unwrap();
             for (i, item) in items.iter().enumerate() {

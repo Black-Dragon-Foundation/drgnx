@@ -23,6 +23,7 @@ default = ["ghostty"]
 ghostty = ["ghostty-vt-sys/ghostty"]
 
 [dependencies]
+stig.workspace = true
 ghostty-vt-sys = { path = "../ghostty-vt-sys", version = "0.1.0", default-features = false }
 rodd = { path = "../../core/rodd", version = "0.1.0" }
 villa.workspace = true

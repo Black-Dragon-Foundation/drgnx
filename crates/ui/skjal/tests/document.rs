@@ -357,11 +357,11 @@ fn the_language_is_detected_and_saved_as_a_document_setting() {
 /// package for another platform (an Android-only crate) is no part of it, and `cargo metadata --offline` needs no copy of
 /// it in the cargo home.
 fn host_triple(b: &saman::Blocking) -> String {
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let rustc = stig::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let spec = draugr::spawn::Spec {
         program: rustc.into(),
         args: vec!["-vV".into()],
-        env: std::env::vars_os().collect(),
+        env: stig::vars(),
         cwd: None,
         stdin_null: true,
         pass_fds: Vec::new(),
@@ -380,7 +380,7 @@ fn host_triple(b: &saman::Blocking) -> String {
 
 /// The packages `skjal` depends on (normal dependencies, transitively) on the host platform, from `cargo metadata`.
 fn closure(b: &saman::Blocking) -> Vec<String> {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let cargo = stig::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let host = host_triple(b);
     let spec = draugr::spawn::Spec {
@@ -399,7 +399,7 @@ fn closure(b: &saman::Blocking) -> Vec<String> {
         .map(Into::into)
         .chain([manifest.into_os_string()])
         .collect(),
-        env: std::env::vars_os().collect(),
+        env: stig::vars(),
         cwd: None,
         stdin_null: true,
         pass_fds: Vec::new(),

@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 /// `ssh -F <harness config> r1 SCRIPT`'s stdout; panics when it fails.
 fn on_r1(b: &saman::Blocking, script: &str) -> String {
-    let config = format!("{}/.ssh/config", std::env::var(stig::HOME_VAR).unwrap());
+    let config = format!("{}/.ssh/config", stig::var(stig::HOME_VAR).unwrap());
     let out = ratatoskr::proc::Command::new("ssh")
         .args(["-F", &config, "-o", "BatchMode=yes", "r1"])
         .arg(script)
@@ -105,14 +105,14 @@ const RAN: &str = "the real path ran on r1";
 fn a_check_runs_on_a_real_runner_through_the_cli() {
     saman::entry(|b| {
     let share =
-        std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
+        stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     let mut root = Root::new(b);
     // the fleet's hub and r1 are containers on one kernel (one boot id): the hub stands for another machine, or it
     // refuses r1 as its own
     root.extra
         .push(("DRGNX_TEST_HUB_BOOT_ID".into(), "the-real-path-hub".into()));
     // the hub reaches r1 over the harness's ssh: its key and config (absolute paths) under the hub's HOME
-    let harness_ssh = PathBuf::from(std::env::var(stig::HOME_VAR).unwrap()).join(".ssh");
+    let harness_ssh = PathBuf::from(stig::var(stig::HOME_VAR).unwrap()).join(".ssh");
     let ssh = root.dir.path().join("h/.ssh");
     eitri::fs::create_dir_all(b, &ssh).unwrap();
     for f in ["config", "id_ed25519", "id_ed25519-cert.pub", "known_hosts"] {

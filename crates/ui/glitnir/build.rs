@@ -2,7 +2,7 @@
 
 fn main() -> villa::Result<()> {
     annall::cli_out("cargo::rerun-if-changed=build.rs")?;
-    if std::env::var_os("CARGO_FEATURE_PIXMAN_ORACLE").is_some() {
+    if stig::var_os("CARGO_FEATURE_PIXMAN_ORACLE").is_some() {
         annall::cli_out("cargo::rustc-link-lib=pixman-1")?;
     }
     Ok(())

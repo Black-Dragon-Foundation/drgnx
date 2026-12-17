@@ -52,8 +52,8 @@ impl Limits {
     /// The limits from the environment (the two variables above).
     pub fn from_env() -> Limits {
         Limits::from_vars(
-            std::env::var(BOUND_VAR).ok().as_deref(),
-            std::env::var(EVERY_VAR).ok().as_deref(),
+            stig::var(BOUND_VAR).as_deref(),
+            stig::var(EVERY_VAR).as_deref(),
         )
     }
 }

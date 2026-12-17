@@ -1494,7 +1494,7 @@ fn login_grants_base(
             // refreshes its token in place), at this place of the session's own home
             LoginUse::User => g.binds.push(user_login_bind(
                 b,
-                std::env::var_os(stig::HOME_VAR).as_deref(),
+                stig::var_os(stig::HOME_VAR).as_deref(),
                 p,
             )?),
         }

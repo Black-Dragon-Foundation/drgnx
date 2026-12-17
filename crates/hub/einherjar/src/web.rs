@@ -146,9 +146,7 @@ pub async fn start_web(
     front: &dyn Host,
 ) -> io::Result<WebProxy> {
     #[cfg(feature = "test-hooks")]
-    let redirect = std::env::var("DRGNX_TEST_WEB_REDIRECT")
-        .ok()
-        .and_then(|v| v.parse().ok());
+    let redirect = stig::var("DRGNX_TEST_WEB_REDIRECT").and_then(|v| v.parse().ok());
     #[cfg(not(feature = "test-hooks"))]
     let redirect = None;
     start(sid, dir, ctx, who, Hub::of(front), redirect).await

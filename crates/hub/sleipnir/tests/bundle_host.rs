@@ -16,8 +16,8 @@ use std::time::Duration;
 const LIMIT: Duration = Duration::from_secs(300);
 
 fn need(var: &str) -> String {
-    std::env::var(var)
-        .unwrap_or_else(|_| panic!("{var} is not set: this row runs only beside a built bundle"))
+    stig::var(var)
+        .unwrap_or_else(|| panic!("{var} is not set: this row runs only beside a built bundle"))
 }
 
 /// [D] Each of the bundle's binaries is static (the relay sidecar `drgnx-px` among them), and `drgnx-key` runs in a

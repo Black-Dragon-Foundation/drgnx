@@ -45,7 +45,7 @@ impl Recorder {
             .join(format!("{profile}.json"));
         // NH_RECORDER_BIN measures another build (the release binary) with the same tests
         let bin =
-            std::env::var_os("NH_RECORDER_BIN").unwrap_or(env!("CARGO_BIN_EXE_nh-recorder").into());
+            stig::var_os("NH_RECORDER_BIN").unwrap_or(env!("CARGO_BIN_EXE_nh-recorder").into());
         let control = dir.join("control");
         let mut args: Vec<&std::ffi::OsStr> = vec![
             "--socket".as_ref(),

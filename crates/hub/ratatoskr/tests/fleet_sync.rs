@@ -41,7 +41,7 @@ const QUIET_MACHINE: &str = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "i
 "disk_free_gb": 100, "disk_total_gb": 200, "mem_available_mib": 8192}"#;
 
 fn ssh_config() -> String {
-    format!("{}/.ssh/config", std::env::var(stig::HOME_VAR).unwrap())
+    format!("{}/.ssh/config", stig::var(stig::HOME_VAR).unwrap())
 }
 
 /// SCRIPT's stdout on RUNNER; panics when it fails.
@@ -62,7 +62,7 @@ fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
 /// A fresh runner root at ~/NAME on RUNNER: the shared `sleipnir` as bundle `test`, and the quiet machine.
 fn root(b: &saman::Blocking, runner: &str, name: &str) -> String {
     let share =
-        std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
+        stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     assert!(
         eitri::fs::present(b, PathBuf::from(&share).join("sleipnir")),
         "fleet.sh test puts sleipnir in the share"
@@ -236,7 +236,7 @@ fn serve_one(b: &saman::Blocking, mut s: TcpStream, root: &Path) {
     let mut cgi = Command::new("git");
     cgi.arg("http-backend")
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("PATH", stig::var_os("PATH").unwrap())
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_PROJECT_ROOT", root)

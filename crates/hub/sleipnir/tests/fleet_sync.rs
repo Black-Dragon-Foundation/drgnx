@@ -25,7 +25,7 @@ mod sync {
     const BIN: &str = "/fleet/share/sleipnir";
 
     fn ssh(cmd: &str) -> draugr::Spec {
-        let home = std::env::var(stig::HOME_VAR).unwrap();
+        let home = stig::var(stig::HOME_VAR).unwrap();
         let config = format!("{home}/.ssh/config");
         support::spec(
             "ssh",

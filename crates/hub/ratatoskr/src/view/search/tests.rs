@@ -644,7 +644,7 @@ fn the_model_stream_is_the_fixture_sja_loads() {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/grep-append.json"
     );
-    if std::env::var_os("UPDATE_SJA_FIXTURES").is_some() {
+    if stig::var_os("UPDATE_SJA_FIXTURES").is_some() {
         eitri::fs::write(
             path,
             format!("{}\n", serde_json::to_string_pretty(&now).unwrap()),

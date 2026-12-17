@@ -29,7 +29,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 const WAIT: u64 = 120;
 
 fn host() -> String {
-    std::env::var("DRGNX_TEST_MAC_RUNNER").expect("DRGNX_TEST_MAC_RUNNER: the macOS lane sets it")
+    stig::var("DRGNX_TEST_MAC_RUNNER").expect("DRGNX_TEST_MAC_RUNNER: the macOS lane sets it")
 }
 
 /// SCRIPT's stdout as the runner account; panics when it fails.
@@ -137,8 +137,8 @@ struct Hub {
 
 impl Hub {
     fn new(b: &saman::Blocking, dir: &Path) -> Hub {
-        let bundle = std::env::var("DRGNX_TEST_MAC_BUNDLE")
-            .expect("DRGNX_TEST_MAC_BUNDLE: the lane sets it");
+        let bundle =
+            stig::var("DRGNX_TEST_MAC_BUNDLE").expect("DRGNX_TEST_MAC_BUNDLE: the lane sets it");
         let bundles = dir.join("bundles");
         eitri::fs::create_dir_all(b, bundles.join(MAC_BUNDLE)).unwrap();
         eitri::fs::copy(b, &bundle, bundles.join(MAC_BUNDLE).join("sleipnir")).unwrap();

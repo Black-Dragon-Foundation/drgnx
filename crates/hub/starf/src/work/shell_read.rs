@@ -1179,7 +1179,7 @@ pub fn resolve(
     roots: &[PathBuf],
     glob_cap: usize,
 ) -> Resolved {
-    let home = std::env::var_os(stig::HOME_VAR).map(PathBuf::from);
+    let home = stig::var_os(stig::HOME_VAR).map(PathBuf::from);
     resolve_with_home(b, p, cwd, roots, glob_cap, home.as_deref())
 }
 

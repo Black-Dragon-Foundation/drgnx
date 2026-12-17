@@ -30,7 +30,7 @@ const NOT_RUN: u8 = 127;
 const MAX_KEY: usize = 64 << 10;
 
 fn socket() -> OsString {
-    std::env::var_os("DRGNX_KEY_SOCK").unwrap_or_else(|| SOCKET.into())
+    stig::var_os("DRGNX_KEY_SOCK").unwrap_or_else(|| SOCKET.into())
 }
 
 /// Connects to SOCK: `@NAME` is an abstract name (Linux), anything else a path.
@@ -116,7 +116,7 @@ fn exec(b: &saman::Blocking, args: &[String]) -> ExitCode {
     if cmd.is_empty() {
         return usage();
     }
-    let mut env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let mut env: Vec<(OsString, OsString)> = stig::vars();
     for p in pairs {
         let Some((name, var)) = p.split_once('=') else {
             return usage();

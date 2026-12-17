@@ -1231,7 +1231,7 @@ mod tests {
         saman::block_on_current(async {
             const NAME: &str =
                 "spawn::tests::a_failed_exec_is_reported_when_a_held_number_was_closed";
-            if std::env::var_os("DRAUGR_TEST_ALONE").is_none() {
+            if stig::var_os("DRAUGR_TEST_ALONE").is_none() {
                 let out = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", NAME, "--test-threads", "1", "--nocapture"])
                     .env("DRAUGR_TEST_ALONE", "1")
@@ -1730,7 +1730,7 @@ mod tests {
 
     #[test]
     fn exec_replaces_the_process_with_the_program() {
-        if std::env::var_os("DRAUGR_EXEC_CHILD").is_some() {
+        if stig::var_os("DRAUGR_EXEC_CHILD").is_some() {
             let mut spec = sh("exit 7", true);
             spec.env = crate::env::build(&["PATH"], &[], &[]);
             let e = exec(&spec);

@@ -138,7 +138,15 @@ conformance = "crates/std/annall/tests/conformance.rs"
 [[standard]]
 id = "paths"
 owner = "stig"
-clippy = ["std::env::home_dir"]
+clippy = [
+  "std::env::home_dir",
+  "std::env::var",
+  "std::env::var_os",
+  "std::env::vars",
+  "std::env::vars_os",
+  "std::env::set_var",
+  "std::env::remove_var",
+]
 scan = ["no-env-home"]
 conformance = "crates/std/stig/tests/conformance.rs"
 

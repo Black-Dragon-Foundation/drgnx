@@ -54,19 +54,19 @@ fn make(
     let uid = unsafe { libc::geteuid() };
     let runtime = runtime_dir(
         b,
-        std::env::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from),
+        stig::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from),
         Path::new(&format!("/tmp/drgnx-{uid}")),
     )?;
     let folder = spec::private_folder(b, &runtime.join("drgnx-notebooks"))?;
     // connection files of kernels that are gone: this hub has none running yet
     spec::sweep(b, &folder, &[]);
-    let home = std::env::var_os(stig::HOME_VAR)
+    let home = stig::var_os(stig::HOME_VAR)
         .map(PathBuf::from)
         .unwrap_or_default();
     let dirs = spec::standard_dirs(
         &home,
-        std::env::var("JUPYTER_PATH").ok().as_deref(),
-        std::env::var(stig::SYSTEM_DATA_DIRS_VAR).ok().as_deref(),
+        stig::var("JUPYTER_PATH").as_deref(),
+        stig::var(stig::SYSTEM_DATA_DIRS_VAR).as_deref(),
     );
     Ok(Notebooks::new(editors, folder, dirs, Timeouts::default()))
 }

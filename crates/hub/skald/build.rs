@@ -4,7 +4,7 @@ fn main() -> villa::Result<()> {
     for key in ["TARGET", "HOST"] {
         annall::cli_out(&format!(
             "cargo:rustc-env=SKALD_{key}={}",
-            std::env::var(key).expect("cargo sets it")
+            stig::var(key).expect("cargo sets it")
         ))?;
     }
     Ok(())

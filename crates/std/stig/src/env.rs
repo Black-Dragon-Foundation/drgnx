@@ -30,18 +30,18 @@ impl Xdg {
 
 /// The variable NAME of this process's environment, read now (no cache). None when it is not set or its value is not
 /// UTF-8 (`var_os` has the raw value). The one reader of the process environment for every crate but stig.
-pub fn var(_name: &str) -> Option<String> {
-    None
+pub fn var(name: &str) -> Option<String> {
+    std::env::var(name).ok()
 }
 
 /// The variable NAME of this process's environment as the system holds it, read now. None when it is not set.
-pub fn var_os(_name: &str) -> Option<std::ffi::OsString> {
-    None
+pub fn var_os(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name)
 }
 
 /// Every variable of this process's environment as the system holds it, read now.
 pub fn vars() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    Vec::new()
+    std::env::vars_os().collect()
 }
 
 /// The environment a path rule sees (only the variables the rule reads matter) and the uid it runs as.

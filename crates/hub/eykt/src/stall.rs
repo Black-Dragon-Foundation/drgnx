@@ -148,7 +148,7 @@ pub fn kernel(b: &saman::Blocking, tid: i64) -> String {
 /// hubs' logs go with their folders (conformance roots, perf sessions) keeps its stalls there.
 fn also_to(b: &saman::Blocking, line: &str) {
     use std::io::Write;
-    let Some(path) = std::env::var_os("DRGNX_RATATOSKR_STALL_FILE") else {
+    let Some(path) = stig::var_os("DRGNX_RATATOSKR_STALL_FILE") else {
         return;
     };
     let at = crate::clock::wall_secs();
@@ -213,7 +213,7 @@ impl Watchdog {
 /// checking thread, with THRESHOLD.  Each stall is logged once, when it is found, and its end with how long it lasted.
 pub fn start(threshold: Duration, workers: usize) -> Watchdog {
     // the frames wake a thread once with a signal: only where a stall file was asked for (a test, a conformance row)
-    let frames = std::env::var_os("DRGNX_RATATOSKR_STALL_FILE").is_some();
+    let frames = stig::var_os("DRGNX_RATATOSKR_STALL_FILE").is_some();
     start_to(threshold, workers, None, frames)
 }
 

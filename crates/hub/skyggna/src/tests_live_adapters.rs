@@ -199,7 +199,8 @@ fn launcher(id: &str, found: &Found, dir: &Path, env: &[(String, String)]) -> Ar
     let tcp = adapter.start.as_ref().is_some_and(|s| s.stdio.is_none());
     let port = tcp.then(|| adapters::free_port().unwrap());
     let (how, argv) = adapters::command(adapter, found, &where_, port).unwrap();
-    let mut vars: Vec<(OsString, OsString)> = std::env::vars_os()
+    let mut vars: Vec<(OsString, OsString)> = stig::vars()
+        .into_iter()
         .filter(|(k, _)| !env.iter().any(|(e, _)| k == e.as_str()))
         .collect();
     vars.extend(env.iter().map(|(k, v)| (k.into(), v.into())));
@@ -215,7 +216,7 @@ fn launcher(id: &str, found: &Found, dir: &Path, env: &[(String, String)]) -> Ar
 fn on_path(b: &saman::Blocking, id: &str) -> Found {
     let table = Table::builtin();
     let env = adapters::Env {
-        path: std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect(),
+        path: std::env::split_paths(&stig::var_os("PATH").unwrap_or_default()).collect(),
         tools: PathBuf::new(),
     };
     adapters::find(b, table.by_id(id).unwrap(), &env)
@@ -224,16 +225,16 @@ fn on_path(b: &saman::Blocking, id: &str) -> Found {
 
 fn python() -> Found {
     Found::Python(
-        std::env::var("DRGNX_DEBUG_LIVE_PYTHON")
-            .unwrap_or_else(|_| "python3".into())
+        stig::var("DRGNX_DEBUG_LIVE_PYTHON")
+            .unwrap_or_else(|| "python3".into())
             .into(),
     )
 }
 
 fn js_debug() -> Found {
     Found::Program(
-        std::env::var("DRGNX_DEBUG_LIVE_JS_DEBUG")
-            .unwrap_or_else(|_| "/opt/js-debug/src/dapDebugServer.js".into())
+        stig::var("DRGNX_DEBUG_LIVE_JS_DEBUG")
+            .unwrap_or_else(|| "/opt/js-debug/src/dapDebugServer.js".into())
             .into(),
     )
 }
@@ -1229,8 +1230,8 @@ fn lldb_dap_probe_cost() {
 
 fn codelldb() -> Found {
     Found::Program(
-        std::env::var("DRGNX_DEBUG_LIVE_CODELLDB")
-            .unwrap_or_else(|_| "/opt/codelldb/extension/adapter/codelldb".into())
+        stig::var("DRGNX_DEBUG_LIVE_CODELLDB")
+            .unwrap_or_else(|| "/opt/codelldb/extension/adapter/codelldb".into())
             .into(),
     )
 }
@@ -1941,7 +1942,7 @@ async fn parts_on(adapter: &adapters::Adapter, tools: &Path) -> Vec<adapters::Pa
 /// already are at their pinned versions. `DRGNX_DEBUG_LIVE_JAVA_TOOLS` names a folder that is kept between runs (the
 /// `lp-java-live.sh` script keys it by the pins); without it they are downloaded into this run's own.
 async fn java_tools(b: &saman::Blocking) -> PathBuf {
-    let tools = std::env::var_os("DRGNX_DEBUG_LIVE_JAVA_TOOLS")
+    let tools = stig::var_os("DRGNX_DEBUG_LIVE_JAVA_TOOLS")
         .map(PathBuf::from)
         .unwrap_or_else(|| live_dir(b, "java-tools"));
     let table = Table::builtin();
@@ -1954,7 +1955,7 @@ async fn java_tools(b: &saman::Blocking) -> PathBuf {
         let plan =
             super::install::plan(a.install.as_ref().unwrap(), &super::install::platform_key())
                 .unwrap();
-        let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        let env: Vec<(OsString, OsString)> = stig::vars();
         let said = super::install::install(&plan, &tools, &super::install::Source::Https, &env)
             .await
             .unwrap_or_else(|e| panic!("the Java adapter's install: {e}"));
@@ -1982,7 +1983,7 @@ fn java_breaks_steps_and_inspects_through_jdtls() {
         dir.clone(),
         Some(file.clone()),
         dir.join(".sessions"),
-        std::env::vars_os().collect(),
+        stig::vars(),
     );
     launcher.within = super::lsp_command::Within {
         init: Duration::from_secs(120),
@@ -2112,7 +2113,7 @@ const CSHARP_PROJECT: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
 /// netcoredbg in TOOLS, installed through the production installer (the pack's pinned, hashed download) unless it already is
 /// at its pinned version. `DRGNX_DEBUG_LIVE_CSHARP_TOOLS` names a folder that is kept between runs (`lp-cs-live.sh`).
 async fn csharp_tools(b: &saman::Blocking) -> PathBuf {
-    let tools = std::env::var_os("DRGNX_DEBUG_LIVE_CSHARP_TOOLS")
+    let tools = stig::var_os("DRGNX_DEBUG_LIVE_CSHARP_TOOLS")
         .map(PathBuf::from)
         .unwrap_or_else(|| live_dir(b, "csharp-tools"));
     let table = Table::builtin();
@@ -2125,7 +2126,7 @@ async fn csharp_tools(b: &saman::Blocking) -> PathBuf {
         let plan =
             super::install::plan(a.install.as_ref().unwrap(), &super::install::platform_key())
                 .unwrap();
-        let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        let env: Vec<(OsString, OsString)> = stig::vars();
         let said = super::install::install(&plan, &tools, &super::install::Source::Https, &env)
             .await
             .unwrap_or_else(|e| panic!("the C# adapter's install: {e}"));
@@ -2161,7 +2162,7 @@ fn csharp_breaks_steps_and_inspects_through_netcoredbg() {
     let (_, argv) = adapters::command(adapter, &found, &where_, None).unwrap();
     let launcher = Arc::new(Spawned {
         argv,
-        env: std::env::vars_os().collect(),
+        env: stig::vars(),
         cwd: dir.clone(),
         port: None,
     });

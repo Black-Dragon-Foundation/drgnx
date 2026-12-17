@@ -28,7 +28,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 const WAIT: u64 = 180;
 
 fn ssh_config() -> String {
-    format!("{}/.ssh/config", std::env::var(stig::HOME_VAR).unwrap())
+    format!("{}/.ssh/config", stig::var(stig::HOME_VAR).unwrap())
 }
 
 /// SCRIPT's stdout on RUNNER; panics when it fails.
@@ -79,7 +79,7 @@ struct Hub {
 /// (a `test-hooks` build) for this machine's architecture. HUB_BOOT is the boot id the hub says is its machine's.
 fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
     let share =
-        std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
+        stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     let dir = tempfile::tempdir().unwrap();
     let bundles: PathBuf = dir.path().join("bundles").join(std::env::consts::ARCH);
     eitri::fs::create_dir_all(b, &bundles).unwrap();

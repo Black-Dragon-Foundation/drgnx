@@ -30,6 +30,12 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 /// Every read waits at most this long: it only bounds a failure.
 const READ_BOUND: Duration = Duration::from_secs(90);
 
+/// Set only in the child of a row that needs `SSH_AUTH_SOCK` in its environment (the agent's socket path).
+const AGENT_CHILD: &str = "DRGNX_TEST_LINK_AGENT_CHILD";
+
+/// Set only in the child of a row that needs a fake `ssh` first on `PATH` (the fake's folder).
+const FAKE_SSH_CHILD: &str = "DRGNX_TEST_LINK_FAKE_SSH_CHILD";
+
 /// The harness's own home, from the password database: what ssh expands `~` to.
 fn passwd_home() -> PathBuf {
     // SAFETY: the rows run one at a time; the entry is copied out before anything else reads the database
@@ -48,7 +54,7 @@ struct Harness {
 
 impl Harness {
     fn new(b: &saman::Blocking, extra: &str) -> Harness {
-        let home = PathBuf::from(std::env::var(stig::HOME_VAR).unwrap());
+        let home = PathBuf::from(stig::var(stig::HOME_VAR).unwrap());
         assert!(
             eitri::fs::present(b, Path::new("/run/.containerenv"))
                 && home.to_string_lossy().contains("/fleet/"),
@@ -151,10 +157,30 @@ mod ssh_config {
     #[test]
     #[ignore = "fleet"]
     fn no_ssh_auth_sock_on_a_runner_that_allows_forwarding() {
+        // the hub's own environment has the agent (the user's, in the real world): this process's never changes, so the
+        // row runs in a child of this binary that has `SSH_AUTH_SOCK` named by the parent
+        let Some(sock) = stig::var_os(AGENT_CHILD).map(PathBuf::from) else {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("agent.sock");
+            let run = raun::proc::rerun_test_inheriting(
+                "ssh_config::no_ssh_auth_sock_on_a_runner_that_allows_forwarding",
+                true,
+                &[
+                    ("SSH_AUTH_SOCK", sock.as_os_str()),
+                    (AGENT_CHILD, sock.as_os_str()),
+                ],
+            )
+            .unwrap();
+            assert!(
+                run.status.success(),
+                "the row failed in its child:\n{}",
+                run.output
+            );
+            return;
+        };
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let h = Harness::new(b, "Host r1\n  ForwardAgent yes\n");
-                let sock = h.runtime().join("agent.sock");
                 let mut agent = Command::new("ssh-agent")
                     .arg("-D")
                     .arg("-a")
@@ -179,8 +205,6 @@ mod ssh_config {
                 );
 
                 // the hub's master, with the same agent in its environment, forwards nothing
-                // SAFETY: the fleet rows run with --test-threads=1, and nothing else reads the environment meanwhile
-                unsafe { std::env::set_var("SSH_AUTH_SOCK", &sock) };
                 let t = OpensshTransport::for_fleet_row(h.runtime());
                 let r = runner(
                     &["sh", "-c", "echo sock=${SSH_AUTH_SOCK:-}"],
@@ -197,7 +221,6 @@ mod ssh_config {
                 drop(rx);
                 drop(ch);
                 t.stop("r1").await;
-                unsafe { std::env::remove_var("SSH_AUTH_SOCK") };
                 agent.kill().unwrap();
                 agent.wait().unwrap();
                 h.end(b);
@@ -453,23 +476,39 @@ exec sleep 600
     #[test]
     #[ignore = "fleet"]
     fn an_ssh_login_prompt_reads_as_needs_login() {
+        // the fake `ssh` is first on `PATH`: this process's never changes, so the row runs in a child of this binary
+        // whose `PATH` starts with the fake's folder (named by the parent)
+        let Some(fake) = stig::var_os(FAKE_SSH_CHILD).map(PathBuf::from) else {
+            let fake = tempfile::tempdir().unwrap();
+            let bin = fake.path().join("bin");
+            let mut path = std::ffi::OsString::from(&bin);
+            path.push(":");
+            path.push(stig::var_os("PATH").unwrap_or_default());
+            let run = raun::proc::rerun_test_inheriting(
+                "transport::an_ssh_login_prompt_reads_as_needs_login",
+                true,
+                &[
+                    ("PATH", path.as_os_str()),
+                    (FAKE_SSH_CHILD, fake.path().as_os_str()),
+                ],
+            )
+            .unwrap();
+            assert!(
+                run.status.success(),
+                "the row failed in its child:\n{}",
+                run.output
+            );
+            return;
+        };
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let h = Harness::new(b, "");
-                let fake = tempfile::tempdir().unwrap();
-                let bin = fake.path().join("bin");
+                let bin = fake.join("bin");
                 eitri::fs::create_dir_all_async(&bin).await.unwrap();
-                hlaup::write(b, &bin.join("ssh"), waiting_ssh(fake.path())).unwrap();
-                let old = std::env::var_os("PATH").unwrap_or_default();
-                let mut path = std::ffi::OsString::from(&bin);
-                path.push(":");
-                path.push(&old);
-                // SAFETY: the fleet rows run with --test-threads=1, and nothing else reads the environment meanwhile
-                unsafe { std::env::set_var("PATH", &path) };
+                hlaup::write(b, &bin.join("ssh"), waiting_ssh(&fake)).unwrap();
                 let t = OpensshTransport::for_fleet_row(h.runtime());
                 let r = runner(&["cat"], &["cat"], &["cat"]);
                 let opened = stund::real::timeout(Duration::from_secs(60), t.open(&r)).await;
-                unsafe { std::env::set_var("PATH", &old) };
                 let want = LinkError::NeedsLogin(Login::Interactive {
                     url: Some("https://login.example.invalid/a/0123abcd".into()),
                 });
@@ -478,11 +517,11 @@ exec sleep 600
                     Ok(Ok(_)) => panic!("opened past a login prompt"),
                     Err(_) => panic!("the dial waits for a login instead of ending as needs login"),
                 }
-                let runs = eitri::fs::read_to_string_async(fake.path().join("runs"))
+                let runs = eitri::fs::read_to_string_async(fake.join("runs"))
                     .await
                     .unwrap();
                 assert_eq!(runs.lines().count(), 1, "ssh started once: {runs:?}");
-                if let Ok(pid) = eitri::fs::read_to_string_async(fake.path().join("pid")).await {
+                if let Ok(pid) = eitri::fs::read_to_string_async(fake.join("pid")).await {
                     Command::new("kill")
                         .arg(pid.trim())
                         .stdin(Stdio::null())

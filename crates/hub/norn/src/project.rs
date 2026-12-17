@@ -129,7 +129,7 @@ pub(crate) type GitAnswer = villa::Result<Option<String>>;
 /// `test-hooks` feature, the hub's seam `DRGNX_TEST_GIT=<program>` runs PROGRAM instead (a git that hangs).
 pub(crate) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> GitAnswer {
     #[cfg(feature = "test-hooks")]
-    if let Some(program) = std::env::var_os("DRGNX_TEST_GIT") {
+    if let Some(program) = stig::var_os("DRGNX_TEST_GIT") {
         return git_at(b, Path::new(&program), dir, args, GIT_TIMEOUT);
     }
     let program = draugr::git::git_program(b).map_err(|e| {
@@ -230,7 +230,7 @@ fn first_line(text: &str) -> Option<&str> {
 
 /// `$HOME` as a truename.
 fn home_dir(b: &saman::Blocking) -> Option<PathBuf> {
-    std::env::var_os(stig::HOME_VAR)
+    stig::var_os(stig::HOME_VAR)
         .filter(|h| !h.is_empty())
         .and_then(|h| eitri::fs::canonicalize(b, h).ok())
 }

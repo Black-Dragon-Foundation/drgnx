@@ -324,9 +324,8 @@ pub fn test_parsers(b: &saman::Blocking) -> Arc<hrafn::chunk::Parsers> {
 }
 
 fn test_parser_set(b: &saman::Blocking) -> hrafn::chunk::ParserSet {
-    let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
-    let grammars =
-        PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
+    let lock = PathBuf::from(stig::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
+    let grammars = PathBuf::from(stig::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
     hrafn::chunk::ParserSet::of_grammars(
         skald::registry::Grammars::load_lock(b, &lock, &grammars).expect("the tests' grammars"),
     )

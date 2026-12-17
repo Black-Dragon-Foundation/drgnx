@@ -178,7 +178,7 @@ impl Command {
         let mut vars: BTreeMap<OsString, OsString> = if self.clear {
             BTreeMap::new()
         } else {
-            std::env::vars_os().collect()
+            stig::vars().into_iter().collect()
         };
         for (k, v) in &self.env {
             match v {
@@ -378,7 +378,7 @@ mod tests {
     #[test]
     fn status_helper_runs_a_child_with_status() {
         saman::entry(|b| {
-            if std::env::var_os(STATUS_HELPER).is_none() {
+            if stig::var_os(STATUS_HELPER).is_none() {
                 return;
             }
             let st = Command::new("sh")
@@ -430,7 +430,7 @@ mod tests {
                     .unwrap();
                 String::from_utf8(out.stdout).unwrap()
             };
-            let ours = std::env::var("PATH").unwrap();
+            let ours = stig::var("PATH").unwrap();
             assert_eq!(
                 sh(Command::new("sh").env("PROC_TEST", "yes")),
                 format!("{ours}|yes")
@@ -449,7 +449,7 @@ mod tests {
                     .unwrap();
                 String::from_utf8(out.stdout).unwrap()
             };
-            if let Ok(ours) = std::env::var(stig::HOME_VAR) {
+            if let Some(ours) = stig::var(stig::HOME_VAR) {
                 assert_eq!(home(&mut Command::new("/bin/sh")), ours);
             }
             assert_eq!(home(Command::new("/bin/sh").env_clear()), "unset");

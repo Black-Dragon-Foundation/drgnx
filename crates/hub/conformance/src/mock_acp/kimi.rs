@@ -62,7 +62,7 @@ pub fn mode_update(mode: &str) -> Value {
 
 /// The tool names of `$KIMI_CODE_HOME/config.toml`'s ask rules (`tool = "NAME"` lines).
 fn asked(b: &saman::Blocking) -> Vec<String> {
-    let Some(text) = std::env::var_os("KIMI_CODE_HOME").and_then(|h| {
+    let Some(text) = stig::var_os("KIMI_CODE_HOME").and_then(|h| {
         eitri::fs::read_to_string(b, std::path::Path::new(&h).join("config.toml")).ok()
     }) else {
         return Vec::new();
@@ -77,7 +77,7 @@ fn asked(b: &saman::Blocking) -> Vec<String> {
 /// Whether `$KIMI_CODE_HOME/config.toml` has a deny rule for tool NAME (a `[[permission.rules]]` with `decision =
 /// "deny"`): the tool is refused without asking.
 pub fn denied(b: &saman::Blocking, name: &str) -> bool {
-    let Some(text) = std::env::var_os("KIMI_CODE_HOME").and_then(|h| {
+    let Some(text) = stig::var_os("KIMI_CODE_HOME").and_then(|h| {
         eitri::fs::read_to_string(b, std::path::Path::new(&h).join("config.toml")).ok()
     }) else {
         return false;
@@ -90,7 +90,7 @@ pub fn denied(b: &saman::Blocking, name: &str) -> bool {
 /// What `session/new` logs for Kimi Code: whether argv has a flag that does not ask, and whether its config is
 /// there.
 pub fn note(b: &saman::Blocking, argv: &[String]) -> Value {
-    let config = std::env::var_os("KIMI_CODE_HOME")
+    let config = stig::var_os("KIMI_CODE_HOME")
         .is_some_and(|h| eitri::fs::is_file(b, std::path::Path::new(&h).join("config.toml")));
     json!({"yolo": argv.iter().any(|a| NO_ASK.contains(&a.as_str())), "config": config})
 }

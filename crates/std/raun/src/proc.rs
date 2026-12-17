@@ -3,7 +3,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::time::Duration;
 
@@ -24,11 +24,25 @@ impl TestChild {
         args: &[&OsStr],
         env: &[(&str, &OsStr)],
     ) -> villa::Result<TestChild> {
+        Self::start_with_env(
+            program,
+            args,
+            draugr::env::build(&["PATH", "LANG"], &["RUST_"], env),
+        )
+    }
+
+    /// [`TestChild::start`] with exactly the environment ENV (a lane that needs the whole environment of its harness
+    /// passes this process's own, [`stig::vars`], with its changes).
+    pub fn start_with_env(
+        program: &Path,
+        args: &[&OsStr],
+        env: Vec<(OsString, OsString)>,
+    ) -> villa::Result<TestChild> {
         let exec = saman::Executor::new(1)?;
         let spec = draugr::Spec {
             program: program.to_path_buf(),
             args: args.iter().map(|a| OsString::from(*a)).collect(),
-            env: draugr::env::build(&["PATH", "LANG"], &["RUST_"], env),
+            env,
             cwd: None,
             stdin_null: true,
             pass_fds: vec![],
@@ -101,6 +115,54 @@ impl TestChild {
             }
         });
     }
+}
+
+/// How a test that ran again in a child of its own binary ended ([`rerun_test`]).
+#[derive(Debug)]
+pub struct Rerun {
+    pub status: std::process::ExitStatus,
+    /// What the child wrote to stdout: the harness's report, with the panic text of a failed test.
+    pub output: String,
+}
+
+/// Run the test TEST (its full name, as the harness lists it) of this test binary again, as a child whose environment
+/// is the one [`TestChild::start`] gives plus ENV, and wait for it. A process never changes its own environment, so a
+/// test that needs a variable (or the lack of one) for the code it calls runs its body in such a child and asserts on
+/// [`Rerun::status`]. IGNORED adds `--ignored` for a test that has `#[ignore]`.
+pub fn rerun_test(test: &str, ignored: bool, env: &[(&str, &OsStr)]) -> villa::Result<Rerun> {
+    rerun_with(
+        test,
+        ignored,
+        draugr::env::build(&["PATH", "LANG"], &["RUST_"], env),
+    )
+}
+
+/// [`rerun_test`] for a lane whose harness sets the environment (a fleet's rows): the child has this process's whole
+/// environment, with ENV set over it.
+pub fn rerun_test_inheriting(
+    test: &str,
+    ignored: bool,
+    env: &[(&str, &OsStr)],
+) -> villa::Result<Rerun> {
+    let mut vars = stig::vars();
+    for (name, value) in env {
+        vars.retain(|(k, _)| k != name);
+        vars.push((OsString::from(name), OsString::from(value)));
+    }
+    rerun_with(test, ignored, vars)
+}
+
+fn rerun_with(test: &str, ignored: bool, env: Vec<(OsString, OsString)>) -> villa::Result<Rerun> {
+    let exe = std::env::current_exe()?;
+    let mut args: Vec<&OsStr> = vec![OsStr::new("--exact"), OsStr::new(test)];
+    if ignored {
+        args.push(OsStr::new("--ignored"));
+    }
+    let mut child = TestChild::start_with_env(&exe, &args, env)?;
+    let mut output = String::new();
+    child.take_stdout()?.read_to_string(&mut output)?;
+    let status = child.wait()?;
+    Ok(Rerun { status, output })
 }
 
 impl Drop for TestChild {

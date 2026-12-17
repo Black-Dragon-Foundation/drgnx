@@ -384,7 +384,7 @@ mod rows {
                 let path = format!(
                     "{}:{}",
                     self.bin.display(),
-                    std::env::var("PATH").unwrap_or_default()
+                    stig::var("PATH").unwrap_or_default()
                 );
                 let (control, home) = (r.remote.control.clone(), self.home.clone());
                 let mut child = saman::blocking::FS
@@ -736,7 +736,7 @@ mod rows {
         saman::entry(|b| {
             saman::block_on_current(async move {
                 use tokio::io::AsyncReadExt;
-                let host = std::env::var("DRGNX_TEST_SSHD_HOST")
+                let host = stig::var("DRGNX_TEST_SSHD_HOST")
                     .expect("DRGNX_TEST_SSHD_HOST: the lane sets it");
                 let dir = tempfile::tempdir().unwrap();
                 let run = dir.path().join("run");

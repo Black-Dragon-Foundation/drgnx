@@ -68,7 +68,7 @@ fn utf8_buf(s: &str) -> [u8; 16] {
 pub fn locale_from_env() -> OsString {
     ["LC_ALL", "LC_CTYPE", "LANG"]
         .iter()
-        .filter_map(std::env::var_os)
+        .filter_map(|name| stig::var_os(name))
         .find(|v| !v.is_empty())
         .unwrap_or_else(|| "C".into())
 }

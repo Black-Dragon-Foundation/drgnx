@@ -536,7 +536,7 @@ pub fn terminal_text(bytes: &[u8], cap: usize) -> (String, u64, bool) {
 /// test-hooks builds only), so its pictures show the mockup's elapsed times; a release build never does.
 pub fn first_seen_ms(id: &str, now_ms: u64) -> u64 {
     #[cfg(feature = "test-hooks")]
-    if let Ok(spec) = std::env::var("RATATOSKR_BG_STARTED_AGO")
+    if let Some(spec) = stig::var("RATATOSKR_BG_STARTED_AGO")
         && let Some(ms) = backdated(&spec, id, now_ms)
     {
         return ms;

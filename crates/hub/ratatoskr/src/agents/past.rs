@@ -37,7 +37,7 @@ async fn ready(f: &Front) -> Result<bool, Error> {
         let v = &cur.loaded.values;
         if v.agents_history {
             Some(
-                Roots::of(&dirs.home, |n| std::env::var(n).ok())
+                Roots::of(&dirs.home, stig::var)
                     .only(&v.agents_history_providers)
                     .within(v.agents_history_days),
             )

@@ -809,7 +809,7 @@ fn chain_golden_matches_vegvisir() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../test/fixtures/work-space/model-thirty.json");
     let text = serde_json::to_string_pretty(&golden).expect("json") + "\n";
-    if std::env::var_os("UPDATE_VEGVISIR_GOLDEN").is_some() {
+    if stig::var_os("UPDATE_VEGVISIR_GOLDEN").is_some() {
         eitri::fs::write(&path, &text).expect("write the golden");
     }
     let have = eitri::fs::read_to_string(&path)

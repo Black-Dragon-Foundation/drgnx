@@ -1980,7 +1980,7 @@ fn unsandboxed_for_tests(_hooks: &Hooks) -> bool {
         return true;
     }
     cfg!(any(test, feature = "test-hooks", feature = "test-support"))
-        && std::env::var_os("DRGNX_TEST_PLAIN_JOBS").is_some()
+        && stig::var_os("DRGNX_TEST_PLAIN_JOBS").is_some()
 }
 
 /// The rows of the whole log at PATH (`vordr::rows`), read a line at a time; none when it cannot be read.

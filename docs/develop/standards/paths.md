@@ -31,7 +31,20 @@ let log_dir = stig::state().join("log");
   unless the user set it (`driver_cache_from` decides, over any environment). It is `unsafe`: it changes the process's
   environment, which only a single-threaded process may do.
 
-**Enforced by:** clippy's `disallowed-methods` on `std::env::home_dir`, and the scan rule `no-env-home` (a string
+**The process environment.** No code but `stig` calls `std::env::var`, `var_os`, `vars`, `vars_os`, `set_var` or
+`remove_var`.
+
+- To read one variable: `stig::var(name)` (text; None when it is not set or not UTF-8) or `stig::var_os(name)` (the
+  value as the system holds it). `stig::vars()` lists them all. Each call reads the process environment now: there is
+  no cache. Code that already has an `Env` (or a profile) uses `Env::get`, and `Env::process()` makes one from the
+  process.
+- To find a program: `Env::find_program(b, name)`, over that environment's own `PATH` (an empty entry is `.`).
+- A process never changes its own environment. A test sets the environment of the child that it starts (the `env` of the
+  `Spec`), or uses `raun`'s sandbox. Only `stig::own_driver_cache` sets a variable, once, before any thread starts.
+- A build script reads cargo's variables with `stig::var` too (`stig` is a build-dependency).
+- `env!` and `option_env!` read the compile-time environment and stay as they are.
+
+**Enforced by:** clippy's `disallowed-methods` on `std::env::home_dir` and the six `std::env` functions above, and the scan rule `no-env-home` (a string
 literal `"HOME"` or `"XDG_…"`). Owner: `stig`. Conformance: `crates/std/stig/tests/conformance.rs`.
 
 **Why.** A dev build or a test that resolved the user's real folders has overwritten real work before. One resolver,

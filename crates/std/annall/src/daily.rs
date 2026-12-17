@@ -217,8 +217,8 @@ pub fn init_named(b: &saman::Blocking, dir: &Path, name: &str) -> io::Result<Gua
     drop(tally.dropped.set(file.error_counter()));
     let file = Queue(file, tally.clone());
     *saman::lock(&CURRENT) = Some(tally);
-    let targets = targets(&std::env::var("DRGNX_RATATOSKR_LOG").unwrap_or_default())?;
-    let journal = std::env::var_os("JOURNAL_STREAM").is_some();
+    let targets = targets(&stig::var("DRGNX_RATATOSKR_LOG").unwrap_or_default())?;
+    let journal = stig::var_os("JOURNAL_STREAM").is_some();
     let (stderr, stderr_flush) = to_stderr(crate::raw_err(), journal, STDERR_LINES);
     tracing_subscriber::registry()
         .with(

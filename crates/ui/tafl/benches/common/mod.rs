@@ -107,8 +107,8 @@ impl Bench {
             .unwrap_or_else(|| format!("target/vag/{}.json", self.name));
         let report = vag::Report {
             name: self.name.to_string(),
-            commit: std::env::var("DRGNX_COMMIT").unwrap_or_else(|_| "unknown".into()),
-            machine: std::env::var("DRGNX_MACHINE").unwrap_or_else(|_| "unknown".into()),
+            commit: stig::var("DRGNX_COMMIT").unwrap_or_else(|| "unknown".into()),
+            machine: stig::var("DRGNX_MACHINE").unwrap_or_else(|| "unknown".into()),
             metrics: self.metrics,
         };
         let mut said = Vec::new();

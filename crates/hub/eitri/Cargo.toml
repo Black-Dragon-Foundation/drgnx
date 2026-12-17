@@ -28,6 +28,8 @@ inotify.workspace = true
 notify.workspace = true
 
 [dev-dependencies]
+# the one reader of the process environment (`stig` depends on eitri: a dev-dependency may close that cycle)
+stig.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 stund.workspace = true

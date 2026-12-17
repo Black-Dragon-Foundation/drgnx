@@ -541,7 +541,7 @@ fn chown(b: &saman::Blocking, path: &str, (uid, gid): (u32, u32)) -> R {
         return std::os::unix::fs::chown(path, Some(uid), Some(gid))
             .map_err(|e| format!("chown {path}: {e}"));
     }
-    let sudo = std::env::var("SUDO").unwrap_or_else(|_| "sudo".into());
+    let sudo = stig::var("SUDO").unwrap_or_else(|| "sudo".into());
     let ok = Command::new(&sudo)
         .args(["-n", "chown", &format!("{uid}:{gid}"), path])
         .status(b)

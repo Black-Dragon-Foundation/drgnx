@@ -56,8 +56,7 @@ fn aws() -> Aws {
 
 /// The fleet's mock, `http://HOST:PORT/`.
 fn endpoint() -> String {
-    std::env::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS")
-        .expect("fleet.sh test passes the mock's endpoint")
+    stig::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS").expect("fleet.sh test passes the mock's endpoint")
 }
 
 /// One request to the fleet's mock; its whole answer.
@@ -364,15 +363,34 @@ mod ca {
     #[test]
     #[ignore = "fleet"]
     fn a_cloud_machine_is_reached_by_certificate_only() {
+        // the user's agent is named by `SSH_AUTH_SOCK` in the environment, which the ssh the transport starts inherits:
+        // this process's never changes, so the row runs in a child of this binary that has it (the parent picks the path)
+        const USERS_CHILD: &str = "DRGNX_TEST_CLOUD_USERS_AGENT_CHILD";
+        let Some(users) = stig::var_os(USERS_CHILD).map(std::path::PathBuf::from) else {
+            let dir = tempfile::tempdir().unwrap();
+            let users = dir.path().join("users-agent.sock");
+            let run = raun::proc::rerun_test_inheriting(
+                "ca::a_cloud_machine_is_reached_by_certificate_only",
+                true,
+                &[
+                    ("SSH_AUTH_SOCK", users.as_os_str()),
+                    (USERS_CHILD, users.as_os_str()),
+                ],
+            )
+            .unwrap();
+            assert!(
+                run.status.success(),
+                "the row failed in its child:\n{}",
+                run.output
+            );
+            return;
+        };
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let m = start(b, "c1").await;
                 // the user's agent: a listener that records any connection
-                let users = m.runtime.path().join("users-agent.sock");
                 let fake = eitri::socket::listen_unix_async(&users).await.unwrap();
                 fake.set_nonblocking(true).unwrap();
-                // SAFETY: the rows run one at a time (--test-threads=1); the ssh the transport starts inherits it
-                unsafe { std::env::set_var("SSH_AUTH_SOCK", &users) };
                 let t = OpensshTransport::for_fleet_row(m.runtime.path());
                 let ch = t
                     .open(&m.cfg)
@@ -418,7 +436,6 @@ mod ca {
                 assert!(matches!(t.open(&other).await, Err(LinkError::Refused(_))));
                 t.stop("c1-other").await;
 
-                unsafe { std::env::remove_var("SSH_AUTH_SOCK") };
                 match fake.accept() {
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                     other => panic!("the user's agent was asked: {other:?}"),

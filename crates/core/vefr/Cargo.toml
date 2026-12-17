@@ -19,6 +19,7 @@ memmap2.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+stig.workspace = true
 raun.workspace = true
 proptest.workspace = true
 annall.workspace = true

@@ -751,7 +751,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/minimap-push.json"
         );
-        if std::env::var_os("UPDATE_SJA_FIXTURES").is_some() {
+        if stig::var_os("UPDATE_SJA_FIXTURES").is_some() {
             eitri::fs::write(path, serde_json::to_string_pretty(&now).unwrap() + "\n").unwrap();
         }
         let held: Option<Value> = eitri::fs::read_to_string(path)

@@ -32,8 +32,8 @@ fn main() -> ExitCode {
         .unwrap_or_else(|| "target/vag/plan_calibrate.json".into());
     let report = vag::Report {
         name: "plan_calibrate".into(),
-        commit: std::env::var("DRGNX_COMMIT").unwrap_or_else(|_| "unknown".into()),
-        machine: std::env::var("DRGNX_MACHINE").unwrap_or_else(|_| "unknown".into()),
+        commit: stig::var("DRGNX_COMMIT").unwrap_or_else(|| "unknown".into()),
+        machine: stig::var("DRGNX_MACHINE").unwrap_or_else(|| "unknown".into()),
         metrics: [
             ("calibrate_ms_worst".to_string(), worst),
             ("calibrate_ms_mean".to_string(), mean),

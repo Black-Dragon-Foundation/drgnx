@@ -10,7 +10,6 @@ use std::ffi::CString;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
 use std::time::Duration;
 use stund::Instant;
 
@@ -24,7 +23,7 @@ struct Recorder {
 impl Recorder {
     fn start(_b: &saman::Blocking, profile: &str) -> Recorder {
         // `NH_RECORDER`, else the workspace's own debug build (target/debug/nh-recorder)
-        let bin = std::env::var_os("NH_RECORDER")
+        let bin = stig::var_os("NH_RECORDER")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/debug/nh-recorder")
@@ -115,7 +114,6 @@ fn wait_event(shell: &mut WaylandShell, kind: Kind) -> Record {
 
 /// A shell on a fresh recorder with one window that has its first configure, the keyboard focus and the pointer.
 fn setup(b: &saman::Blocking, profile: &str) -> (Recorder, WaylandShell, u64) {
-    theme_dir(b);
     let rec = Recorder::start(b, profile);
     let mut shell = rec.open(b);
     let id = shell
@@ -147,40 +145,64 @@ fn xcursor_image(size: u32) -> Vec<u8> {
     b
 }
 
-/// A theme `nhtest` with `left_ptr` and `xterm` at 24 and 48 pixels, and `XCURSOR_PATH` pointing at it.  Set once,
-/// before any test starts a thread of its own.
-fn theme_dir(b: &saman::Blocking) {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let root =
-            std::env::temp_dir().join(format!("nhshell-cursor-theme-{}", std::process::id()));
-        let cursors = root.join("nhtest/cursors");
-        eitri::fs::create_dir_all(b, &cursors).unwrap();
-        let images = [xcursor_image(24), xcursor_image(48)];
-        let mut file = b"Xcur".to_vec();
-        for v in [16u32, 0x10000, 2] {
+/// The environment variable that is set only in the child that runs a theme test ([`in_theme_child`]).
+const THEME_CHILD: &str = "NH_SKEL_CURSOR_THEME_CHILD";
+
+/// A theme test runs its body in a child of this test binary, whose environment names the theme folder in
+/// `XCURSOR_PATH`: the Xcursor loader reads that variable from the environment of its own process, and a process never
+/// changes its own. In the child this is true (the body goes on); in the parent it starts the child, waits for it, fails
+/// with the child's output when it failed, and is false (the test is done).
+fn in_theme_child(b: &saman::Blocking, test: &str) -> bool {
+    if stig::var_os(THEME_CHILD).is_some() {
+        return true;
+    }
+    let root = theme_dir(b);
+    let name = format!("cursor::{test}");
+    let recorder = stig::var_os("NH_RECORDER");
+    let mut env: Vec<(&str, &std::ffi::OsStr)> = vec![
+        ("XCURSOR_PATH", root.as_os_str()),
+        (THEME_CHILD, std::ffi::OsStr::new("1")),
+    ];
+    if let Some(r) = &recorder {
+        env.push(("NH_RECORDER", r));
+    }
+    let run = raun::proc::rerun_test(&name, false, &env).expect("run the test in its child");
+    assert!(
+        run.status.success(),
+        "the theme test failed in its child:\n{}",
+        run.output
+    );
+    false
+}
+
+/// A theme `nhtest` with `left_ptr` and `xterm` at 24 and 48 pixels, in a folder of its own: the folder.
+fn theme_dir(b: &saman::Blocking) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("nhshell-cursor-theme-{}", std::process::id()));
+    let cursors = root.join("nhtest/cursors");
+    eitri::fs::create_dir_all(b, &cursors).unwrap();
+    let images = [xcursor_image(24), xcursor_image(48)];
+    let mut file = b"Xcur".to_vec();
+    for v in [16u32, 0x10000, 2] {
+        file.extend(v.to_le_bytes());
+    }
+    let first = 16 + 2 * 12;
+    let mut pos = first;
+    for (size, image) in [24u32, 48].iter().zip(&images) {
+        for v in [0xfffd_0002u32, *size, pos as u32] {
             file.extend(v.to_le_bytes());
         }
-        let first = 16 + 2 * 12;
-        let mut pos = first;
-        for (size, image) in [24u32, 48].iter().zip(&images) {
-            for v in [0xfffd_0002u32, *size, pos as u32] {
-                file.extend(v.to_le_bytes());
-            }
-            pos += image.len();
-        }
-        for (size, image) in [24u32, 48].iter().zip(&images) {
-            // the chunk header carries the nominal size as its subtype
-            let mut chunk = image.clone();
-            chunk[8..12].copy_from_slice(&size.to_le_bytes());
-            file.extend(chunk);
-        }
-        for name in ["left_ptr", "xterm"] {
-            eitri::replace_file(b, &cursors.join(name), &file).unwrap();
-        }
-        // SAFETY: `Once` runs this before any test touches the environment or starts a thread.
-        unsafe { std::env::set_var("XCURSOR_PATH", &root) };
-    });
+        pos += image.len();
+    }
+    for (size, image) in [24u32, 48].iter().zip(&images) {
+        // the chunk header carries the nominal size as its subtype
+        let mut chunk = image.clone();
+        chunk[8..12].copy_from_slice(&size.to_le_bytes());
+        file.extend(chunk);
+    }
+    for name in ["left_ptr", "xterm"] {
+        eitri::replace_file(b, &cursors.join(name), &file).unwrap();
+    }
+    root
 }
 
 /// The (buffer height, buffer scale) of every commit on a cursor surface, oldest first.
@@ -223,6 +245,9 @@ mod cursor {
     #[test]
     fn theme_fallback_without_cursor_shape() {
         saman::entry(|b| {
+            if !in_theme_child(b, "theme_fallback_without_cursor_shape") {
+                return;
+            }
             let (rec, mut shell, id) = setup(b, "no-cursor-shape");
             assert_eq!(shell.caps().cursor_shape, 0);
             shell.set_cursor_theme("nhtest", 24).unwrap();

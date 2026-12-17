@@ -508,7 +508,8 @@ fn detached<const N: usize>(exe: &Path, args: [&str; N]) -> draugr::Spec {
         program: exe.to_path_buf(),
         args: args.iter().map(OsString::from).collect(),
         // the update's pid is for the `ensure` it runs, not for the hub that `ensure` starts
-        env: std::env::vars_os()
+        env: stig::vars()
+            .into_iter()
             .filter(|(k, _)| k != UPDATE_PID_VAR)
             .collect(),
         cwd: None,

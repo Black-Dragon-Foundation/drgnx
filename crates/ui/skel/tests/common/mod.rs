@@ -16,9 +16,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use stund::Instant;
 
-/// `open` reads `NIDHOGG_SHELL_FORCE_CSD`; a test that sets it holds this lock, and every open takes it.
-pub static ENV: saman::Serial = saman::Serial::new();
-
 pub struct Recorder {
     child: raun::proc::TestChild,
     pub dir: PathBuf,
@@ -45,7 +42,7 @@ impl Recorder {
         refresh_mhz: u32,
     ) -> Recorder {
         // `NH_RECORDER`, else the workspace's own debug build (target/debug/nh-recorder)
-        let bin = std::env::var_os("NH_RECORDER")
+        let bin = stig::var_os("NH_RECORDER")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/debug/nh-recorder")
@@ -93,14 +90,15 @@ impl Recorder {
         CString::new(self.dir.join("wl").as_os_str().as_bytes()).unwrap()
     }
 
+    /// The shell on this recorder, with the compositor's decorations (`force_csd` off, whatever the environment says).
     pub fn open(&self, b: &saman::Blocking) -> WaylandShell {
-        let _env = ENV.enter(b);
-        self.open_locked(b)
+        self.open_forcing_csd(b, false)
     }
 
-    /// `open` for a test that holds `ENV` already.
-    pub fn open_locked(&self, b: &saman::Blocking) -> WaylandShell {
-        WaylandShell::open(b, Some(&self.display())).expect("open the shell on the recorder")
+    /// The same with client-side decorations forced or not (what `NIDHOGG_SHELL_FORCE_CSD` says to `WaylandShell::open`).
+    pub fn open_forcing_csd(&self, b: &saman::Blocking, force_csd: bool) -> WaylandShell {
+        WaylandShell::open_with(b, Some(&self.display()), force_csd)
+            .expect("open the shell on the recorder")
     }
 
     /// One control command; the reply line.
