@@ -375,7 +375,7 @@ mod tests {
             local_only: false,
             writes: vec![],
             derived: Default::default(),
-            artifacts: vec![],
+            artifacts: Default::default(),
         }
     }
 
