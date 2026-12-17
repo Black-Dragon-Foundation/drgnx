@@ -298,6 +298,9 @@ async fn run_child(
 }
 
 #[cfg(test)]
+mod install_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
