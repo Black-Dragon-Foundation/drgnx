@@ -3,7 +3,7 @@
 //! The engine's rows serve a llama.cpp release archive from the same host; `no_download_on_an_idle_path` runs the real
 //! hub with the built-in model of the model volume (`DRGNX_TEST_MODELS`).
 
-use crate::support::{self, FAILED_AFTER};
+use crate::support::{self, FAILED_AFTER, SETTLED_AFTER, wait_with_hub};
 use bifrost::Uri;
 use hrafn_embed::cache::{self, ModelState, model_dir};
 use hrafn_embed::{Arch, EngineAsset, ModelFile, ModelSpec, download_bytes};
@@ -670,13 +670,16 @@ fn no_download_on_an_idle_path() {
         let mut id = 1;
         c.send(json!({"id": id, "method": "search/index", "params": {"root": proj}}));
         assert_eq!(c.answer(id).0["result"]["started"], true);
-        let s = skuld::wait_until(
+        let s = wait_with_hub(
+            &hub,
+            b,
             "every chunk has its vector and tier 2 has settled",
-            FAILED_AFTER.as_secs() * 10,
-            || {
+            SETTLED_AFTER,
+            |last| {
                 id += 1;
                 c.send(json!({"id": id, "method": "search/status", "params": {"root": proj}}));
                 let s = c.answer(id).0["result"].clone();
+                *last = s.to_string();
                 (s["lag"]["chunks_behind"] == 0
                     && s["lag"]["chunks_total"].as_u64() > Some(0)
                     && (s["tier2"] == "idle" || s["tier2"] == "failed"))
@@ -771,11 +774,9 @@ fn an_install_end_reopens_the_open_projects() {
         );
         assert_eq!(c.answer(id).0["result"]["started"], true);
         let models = model_dir(&root.dir.path().join("h/xk/drgnx/models"), tiny);
-        skuld::wait_until(
-            "the model is installed",
-            FAILED_AFTER.as_secs() * 10,
-            || (cache::state(b, tiny, &models) == ModelState::Ready).then_some(()),
-        );
+        wait_with_hub(&hub, b, "the model is installed", SETTLED_AFTER, |_| {
+            (cache::state(b, tiny, &models) == ModelState::Ready).then_some(())
+        });
         // the install row's end comes after the files are in place, and the reopen after the row: the order is forced
         // here, so no sample of the open flag is taken before the reopen has begun (a root read as open then is the
         // old project, not a reopened one)
@@ -784,16 +785,20 @@ fn an_install_end_reopens_the_open_projects() {
             c.send(json!({"id": *id, "method": "__test_projects_ended"}));
             c.answer(*id).0["result"]["ended"].as_u64().unwrap_or(0)
         };
-        skuld::wait_until(
+        wait_with_hub(
+            &hub,
+            b,
             "the reopen ended the old project",
-            FAILED_AFTER.as_secs() * 10,
-            || (ended(&mut c, &mut id) >= 1).then_some(()),
+            SETTLED_AFTER,
+            |_| (ended(&mut c, &mut id) >= 1).then_some(()),
         );
         let mut streak = 0;
-        skuld::wait_until(
+        wait_with_hub(
+            &hub,
+            b,
             "the project stays open after the install",
-            FAILED_AFTER.as_secs() * 10,
-            || {
+            SETTLED_AFTER,
+            |_| {
                 streak = if open(&mut c, &mut id) { streak + 1 } else { 0 };
                 (streak >= 30).then_some(())
             },

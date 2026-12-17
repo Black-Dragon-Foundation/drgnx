@@ -327,6 +327,14 @@ passes descriptors at fixed numbers, forks sandboxes from one pinned thread, and
 **Passed descriptors.** `spawn::Spec` has `pass_fds: Vec<PassFd>`, each `PassFd { fd: Arc<OwnedFd>, target }`. The
 child gets exactly 0–2 and the targets, in this order:
 
+On Linux a start is `posix_spawn` called by draugr (`native.rs`), with no fork of the hub and no code of ours in the
+child. Steps 1 and 3 become file actions: the targets are checked and every source (the pass-fds and the stdio sources)
+is copied close-on-exec to a number above the highest target; the child gets `adddup2(copy, target)` for each (the `dup2`
+clears close-on-exec on the target, in the child only) and then `addclosefrom_np(highest target + 1)`, so nothing else
+reaches the program, also a descriptor the hub inherited without close-on-exec. The parent never holds a descriptor
+without close-on-exec. A failed exec is the error of `posix_spawn`, so there is no report socket and no filler (step 2).
+Steps 2 and 3 below are the forking start (`Opts::deny_syscall`, `spawn_std`, other systems).
+
 1. The targets are checked: each 3 or more, each once (else `InvalidInput`). In the parent, every source is copied
    with `fcntl(F_DUPFD_CLOEXEC, highest target + 1)`, so no `dup2` in the child overwrites a source it still needs.
 2. Every free number from 3 to the highest target is held with a close-on-exec copy until the child is started.
@@ -351,7 +359,10 @@ end it waits on for EOF. Never keep a clone of a `Spec` that has `pass_fds`.
 that forked them exits. A spawn from a tokio blocking-pool thread would kill the sandbox when that thread retires.
 `spawn_pinned` hands the spec to one thread, `draugr-spawner`, which is started on first use and lives as long as
 the process. That thread enters the caller's runtime and spawns. If the caller stopped waiting, the thread kills the
-child's group. Every sandboxed spawn goes through it; other spawns keep `spawn`.
+child's group. Every sandboxed spawn goes through it; other spawns keep `spawn`. A spawn with `Opts::nice` goes to the
+kept spawner thread of that niceness (`draugr-nice<N>`, which sets its own niceness first): on Linux a child has the
+niceness of the thread that creates it, so there is no instant at which it runs at the hub's. The wait on a spawner
+thread's queue has a deadline (`START_DEADLINE`) like every wait of a start.
 
 **`new_session`.** A `Spec` with `new_session` starts its child with `setsid()` before exec instead of a process
 group of its own (std's `setpgid` runs before `pre_exec`, and a group leader cannot `setsid`). Gleipnir's reduced

@@ -825,16 +825,24 @@ impl Inner {
         if let Some(podman) = self.hooks.podman.clone() {
             let shell = self.hooks.shell_env.clone();
             let px_dir = self.hooks.px_dir.clone();
-            crate::clock::blocking(move |b| {
-                let current = px_dir.and_then(|d| net::px_image_ref(b, &d));
-                container::remove_leftovers(
-                    b,
-                    &shell,
-                    &podman,
-                    &container::owner_tag(b),
-                    &running,
-                    current.as_deref(),
-                )
+            // a task of the hub's own: a blocking step whose handle is dropped at once is cancelled when it has not
+            // begun, so the sweep would run on some starts and not on others
+            self.tasks.spawn("exec:leftovers", async move {
+                annall::done(
+                    crate::clock::blocking(move |b| {
+                        let current = px_dir.and_then(|d| net::px_image_ref(b, &d));
+                        container::remove_leftovers(
+                            b,
+                            &shell,
+                            &podman,
+                            &container::owner_tag(b),
+                            &running,
+                            current.as_deref(),
+                        )
+                    })
+                    .await,
+                    "crate::clock::blocking",
+                );
             });
         }
     }
