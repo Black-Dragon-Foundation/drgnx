@@ -579,10 +579,12 @@ pub async fn open_async(path: impl AsRef<Path>) -> io::Result<std::fs::File> {
 pub mod disk {
     use std::hash::{Hash, Hasher};
     use std::path::Path;
-    use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
     /// The held path's hash (never 0), or 0 when none is held.
     static HELD: AtomicU64 = AtomicU64::new(0);
+    /// How many more calls on the held path go on before one is held ([`slow_after`]).
+    static PASS: AtomicU32 = AtomicU32::new(0);
     /// 0: held, nobody waiting; 1: a call is waiting; 2: released.
     static STATE: AtomicU8 = AtomicU8::new(0);
     /// The hash of the thread that waits on the held path (0: none yet).
@@ -605,15 +607,27 @@ pub mod disk {
 
     /// Hold PATH: calls on it wait until [`Slow::release`].
     pub fn slow(path: &Path) -> Slow {
+        slow_after(path, 0)
+    }
+
+    /// Hold PATH from its call number CALLS + 1 on: the first CALLS calls on it go on (a test holds the `remove_file`
+    /// that comes after a `metadata`).
+    pub fn slow_after(path: &Path, calls: u32) -> Slow {
         STATE.store(0, Ordering::SeqCst);
         WAITER.store(0, Ordering::SeqCst);
+        PASS.store(calls, Ordering::SeqCst);
         HELD.store(key(path), Ordering::SeqCst);
         Slow(())
     }
 
     pub(super) fn gate(path: &Path) {
         let held = HELD.load(Ordering::SeqCst);
-        if held != 0 && held == key(path) {
+        if held != 0
+            && held == key(path)
+            && PASS
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_err()
+        {
             WAITER.store(thread_key(std::thread::current().id()), Ordering::SeqCst);
             STATE.fetch_max(1, Ordering::SeqCst);
             while STATE.load(Ordering::SeqCst) != 2 {

@@ -246,8 +246,13 @@ fn remove_files(
     };
     for f in store_files(state, id) {
         if let Ok(m) = eitri::fs::metadata(b2, &f) {
-            eitri::fs::remove_file(b2, &f)
-                .map_err(|e| villa::Error::io(format!("{}: {e}", f.display())))?;
+            // SQLite removes `-wal` and `-shm` itself when the last connection of a dropped store closes, which can
+            // come between the size read and the removal: a file that is gone already is freed, not an error
+            match eitri::fs::remove_file(b2, &f) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(villa::Error::io(format!("{}: {e}", f.display()))),
+            }
             gone.bytes += m.len();
         }
     }
@@ -280,6 +285,50 @@ pub fn store_files(state: &Path, id: &str) -> Vec<PathBuf> {
         out.push(db.with_extension(ext));
     }
     out
+}
+
+#[cfg(test)]
+mod remove_tests {
+    //! test-pattern: handshake (C): the delete is held on one store file (`eitri::fs::disk`) while the test removes that
+    //! file, as SQLite does when the last connection of a dropped store closes.
+    use super::*;
+
+    /// A store file that goes away while the delete runs (SQLite removes `-shm` and `-wal` when the last connection of
+    /// a dropped store closes) is gone, not an error.
+    #[test]
+    fn a_store_file_that_goes_away_during_the_delete_is_gone_not_an_error() {
+        saman::entry(|b2| {
+            let state = tempfile::tempdir().unwrap();
+            let files = store_files(state.path(), "p1");
+            eitri::fs::create_dir_all(b2, files[0].parent().unwrap()).unwrap();
+            for f in &files {
+                eitri::fs::write(b2, f, b"x").unwrap();
+            }
+            let shm = files[2].clone();
+            let moved = state.path().join("closed-by-sqlite");
+            // the delete reads the file's size first; its removal is the call that is held
+            let slow = eitri::fs::disk::slow_after(&shm, 1);
+            let closer = saman::spawn_thread("muninn-store-closer", move |b| {
+                slow.reached();
+                eitri::fs::rename(b, &shm, &moved).unwrap();
+                slow.release();
+            })
+            .unwrap();
+            let gone = remove_files(b2, state.path(), "p1", None);
+            saman::join(b2, closer).unwrap();
+            assert!(gone.is_ok(), "a file that went away is an error: {gone:?}");
+            assert!(
+                files.iter().all(|f| !eitri::fs::present(b2, f)),
+                "a store file is left"
+            );
+            assert_eq!(
+                gone.unwrap().bytes,
+                3,
+                "every file that was there counts as freed"
+            );
+        })
+        .unwrap();
+    }
 }
 
 #[cfg(test)]

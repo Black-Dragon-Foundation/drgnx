@@ -60,7 +60,8 @@ subtle.workspace = true  # the vector server's token, compared in constant time
 inventory.workspace = true  # the commit history's `Schema` in urdr's registry
 
 [dev-dependencies]
-eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
+eitri = { path = "../eitri", version = "0.1.0", features = ["test-support"] }  # `fs::disk`: a delete held on one store file
+eykt ={ path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
 tokio = { workspace = true, features = ["test-util"] }
 stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }  # `Manual`: a reading that goes stale on a clock a test moves
 saman ={ workspace = true, features = ["test-util"] }
