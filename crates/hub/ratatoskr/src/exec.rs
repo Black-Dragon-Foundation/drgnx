@@ -423,6 +423,7 @@ async fn placement(
         sizing,
         worktree: None,
         tag: None,
+        try_first: None,
     })
 }
 
