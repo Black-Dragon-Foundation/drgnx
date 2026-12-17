@@ -650,6 +650,14 @@ pub fn sleepers() -> usize {
     virt::current().map_or(0, |v| v.sleepers())
 }
 
+/// F runs once on the virtual clock, after the next advance woke a task and before it waits for it (unit tests).
+#[cfg(all(any(test, feature = "test-support"), feature = "test-hooks"))]
+pub fn after_next_wake(f: impl FnOnce() + Send + 'static) {
+    if let Some(v) = virt::current() {
+        *v.after_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
+    }
+}
+
 #[cfg(feature = "test-hooks")]
 mod virt {
     use super::{Advanced, BUSY_AFTER, Elapsed, Origin};
@@ -907,6 +915,9 @@ mod virt {
         state: Mutex<State>,
         /// A task polled, registered, ended or dropped a sleeper.
         changed: Notify,
+        /// What a test runs once, between the wake of a task and the settle that waits for it (the order that a loaded
+        /// host gives by itself: the woken task runs first).
+        after_wake: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     /// The running advance's claim on `advancing`: ended with it, or with its future when it is dropped, so the next
@@ -942,6 +953,7 @@ mod virt {
                     workers: HashMap::new(),
                 }),
                 changed: Notify::new(),
+                after_wake: Mutex::new(None),
             }
         }
 
@@ -1005,11 +1017,17 @@ mod virt {
             let mut out = Advanced::default();
             let mut busy = BTreeSet::new();
             let mut origins = BTreeSet::new();
-            self.settle(None, &mut busy).await;
+            self.settle(None, crate::stall::machine_held(), &mut busy)
+                .await;
             // the target is read each round: an advance that came meanwhile has moved it
-            while let Some(task) = {
+            while let Some((task, held_before)) = {
                 let target = self.state().target;
-                self.fire_next(target)
+                // the machine's hold is read before the wake: a woken task may run, and the watchdog may add to it,
+                // before the settle starts, and that time is the settle's to count
+                let fired = self.fire_next(target);
+                self.after_wake();
+                let held_before = crate::stall::machine_held();
+                fired.map(|t| (t, held_before))
             } {
                 out.woken += 1;
                 match &task {
@@ -1018,7 +1036,7 @@ mod virt {
                     }
                     None => out.unnamed += 1,
                 }
-                self.settle(task, &mut busy).await;
+                self.settle(task, held_before, &mut busy).await;
             }
             let now = {
                 let mut st = self.state();
@@ -1029,6 +1047,18 @@ mod virt {
             out.busy = busy.into_iter().collect();
             out.origins = origins.into_iter().collect();
             out
+        }
+
+        /// The hook of a test, once ([`Virtual::after_wake`]).
+        fn after_wake(&self) {
+            let hook = self
+                .after_wake
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(f) = hook {
+                f();
+            }
         }
 
         /// The first sleeper due by TARGET woken, the clock at its deadline: Some(its task), or None when none is due.
@@ -1059,9 +1089,16 @@ mod virt {
         /// The limit is the hub's own time: what the stall watchdog found the machine holding the hub meanwhile
         /// ([`crate::stall::machine_held`]) is added to it, so a task that waits on a page of the disk is not named busy
         /// for the machine's slowness. A task that runs for [`BUSY_AFTER`] with no such hold is named as before.
-        async fn settle(&self, woken: Option<Arc<Task>>, busy: &mut BTreeSet<String>) {
+        /// HELD_SEEN is the hold as the caller read it before it woke the task: a hold that came between that read and
+        /// this settle's first look (the woken task ran first) is counted too.
+        async fn settle(
+            &self,
+            woken: Option<Arc<Task>>,
+            held_seen: Duration,
+            busy: &mut BTreeSet<String>,
+        ) {
             let mut give_up = real_instant() + BUSY_AFTER;
-            let mut held_seen = crate::stall::machine_held();
+            let mut held_seen = held_seen;
             // the tasks last seen running: named if the limit passes while a deferred wake hides them
             let mut last: Vec<Arc<Task>> = woken.iter().cloned().collect();
             let mut polls = HashMap::new();

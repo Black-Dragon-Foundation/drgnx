@@ -369,8 +369,10 @@ the polls held past the threshold and the evidence of the late time, and says on
 - `Late`: the machine's. A worker waited on a run queue for half the lateness (`schedstat`), or the container was
   throttled (`cpu.stat`), or the CPU pressure is 20 or more or the disk pressure 10 or more (`some avg10`, from the hub's
   own cgroup first and `/proc/pressure` only when its file is missing: in a container the host's file is the host's), or
-  every held worker sleeps in the kernel (`D`) while the disk pressure is over its bound. The evidence is on the stall
-  line; there is no `stalled:` line.
+  every held worker sleeps in the kernel (`D`) while the disk pressure is over its bound. A held worker in a futex
+  wait counts as one of them when another held worker sleeps in the disk's wait: it waits for a lock whose holder waits
+  for the disk. Two futex waits, or a futex wait beside a worker that runs, or a quiet disk, stay `Held`. The evidence
+  is on the stall line; there is no `stalled:` line.
 - `Unexplained`: late with no held poll, no machine cause and no worker on the CPU. A test fails on it; the hub warns and
   logs the evidence.
 - `Quiet`.

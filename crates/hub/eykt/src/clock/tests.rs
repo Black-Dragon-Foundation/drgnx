@@ -191,6 +191,26 @@ fn a_task_held_by_the_machine_is_not_named_busy_for_its_time() {
     });
 }
 
+/// The same, in the order that a loaded host gives: the woken task runs and the watchdog adds the hold before the settle
+/// reads its start value (the gate cand17 failed so, 5.014 s). The test makes that order: the hold comes between the wake
+/// and the settle, by the clock's hook. The hold counts: it is read before the wake.
+#[test]
+fn a_hold_that_comes_between_the_wake_and_the_settle_is_counted() {
+    on_virtual(async {
+        spawn("held", async move {
+            sleep(ms(10)).await;
+            let began = stund::real::instant();
+            while began.elapsed() < Duration::from_secs(6) {
+                tokio::task::yield_now().await;
+            }
+        });
+        super::after_next_wake(|| crate::stall::add_machine_held(3000));
+        let a = advance(ms(10)).await;
+        assert_eq!(a.woken, 1);
+        assert!(a.busy.is_empty(), "{a:?}");
+    });
+}
+
 /// A wait named by an instant ends when an advance passed that instant, wherever in the wait's making the advance came: a
 /// time left, read before the advance and turned into a deadline after it, ends one advance late and never.
 #[test]

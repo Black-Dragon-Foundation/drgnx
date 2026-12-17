@@ -350,6 +350,56 @@ fn a_held_worker_in_a_disk_wait_is_the_disks_only_while_the_disk_is_loaded() {
     ));
 }
 
+/// The stall of the gate cand17 (`agents_hook::the_hook_command_guards_a_repositorys_worktree`): two workers in `conn`,
+/// one asleep in the disk's wait (`folio_wait_bit_common`, in no known call) and one in a futex wait (the lock that the
+/// first holds), the disk's pressure 23.9. The futex waiter waits for a lock whose holder waits for the disk: the machine's.
+#[test]
+fn a_futex_waiter_beside_a_worker_in_the_disks_wait_is_the_disks_while_the_disk_is_loaded() {
+    let p = [
+        poll(
+            "conn",
+            561,
+            Some(("D (disk sleep)", "folio_wait_bit_common")),
+        ),
+        poll("conn", 373, Some(("S (sleeping)", "futex_do_wait"))),
+    ];
+    let loaded = read(vec![], Some(0), Some((18.9, 23.9)));
+    let v = judged(628, &p, loaded);
+    assert!(
+        matches!(&v, Verdict::Late(l) if l.contains("held by the disk")),
+        "{v:?}"
+    );
+}
+
+/// A futex wait with no worker in the disk's wait beside it, or beside a worker that runs, or with the disk quiet, is a
+/// lock the hub's own code holds: a stall.
+#[test]
+fn a_futex_wait_stays_a_hold_unless_a_held_worker_waits_for_the_loaded_disk() {
+    let d = poll(
+        "conn",
+        561,
+        Some(("D (disk sleep)", "folio_wait_bit_common")),
+    );
+    let futex = poll("conn", 373, Some(("S (sleeping)", "futex_do_wait")));
+    let runs = poll("conn", 400, Some(("R (running)", "0")));
+    let loaded = || read(vec![], Some(0), Some((1.0, 23.9)));
+    // two futex waits: the lock's holder is no held worker that waits for the disk
+    assert!(matches!(
+        judged(628, &[futex.clone(), futex.clone()], loaded()),
+        Verdict::Held(_)
+    ));
+    // a worker that runs holds the lock
+    assert!(matches!(
+        judged(628, &[d.clone(), runs], loaded()),
+        Verdict::Held(_)
+    ));
+    // the disk is quiet: the sleep is the hub's call
+    assert!(matches!(
+        judged(628, &[d, futex], read(vec![], Some(0), Some((1.0, 1.0)))),
+        Verdict::Held(_)
+    ));
+}
+
 /// Late with nothing held, no machine cause and no worker on the CPU: nothing explains it.
 #[test]
 fn a_lateness_nothing_explains_is_unexplained_and_fails_a_test() {
