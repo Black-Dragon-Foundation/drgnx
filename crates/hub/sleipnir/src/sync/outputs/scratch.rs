@@ -40,6 +40,15 @@ pub(super) fn marked(b: &saman::Blocking, dir: &Path) -> bool {
     eitri::fs::present(b, dir.join(MARK))
 }
 
+/// The numbered folders of partition PART that a job may take: every folder but a scratch one. The one place that says a
+/// scratch folder is never lent or counted (`select` and `busy` both read it).
+pub(super) fn lendable(b: &saman::Blocking, part: &Path) -> Vec<PathBuf> {
+    subdirs(b, part)
+        .into_iter()
+        .filter(|d| number(d).is_some() && !marked(b, d))
+        .collect()
+}
+
 /// The mark of a new scratch folder DIR.
 pub(super) fn mark(b: &saman::Blocking, dir: &Path) -> Result<(), BorrowError> {
     eitri::fs::write_atomic(b, &dir.join(MARK), "scratch")

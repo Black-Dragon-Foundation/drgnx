@@ -1,6 +1,7 @@
 //! test-pattern: sandbox (D) with a property (P): a pool in a temp folder (`saman::entry`); the way to make the view is the
 //! test's (`Pool::way`), the copy is by bytes (`plain_seed`), and a crash is a lease that is dropped with no release.
 
+use super::scratch::MARK;
 use super::tests::{done, key, pool, source, staged, target};
 use super::{Borrow, BorrowError, Lease, LeaseKind, Pool, PoolSlot, Role};
 use crate::sync::guard::restart;
@@ -217,14 +218,17 @@ fn a_scratch_folder_is_never_lent_to_another_job() {
         let (mut p, k, lower) = producer(b, root.path(), Method::Copy);
         let l = follower(b, &mut p, &k).unwrap();
         assert!(l.layer.is_none());
+        // the job's process ends with no release: its folder is free (no lock) but still marked
+        let scratch_dir = l.dir.clone();
+        drop(l);
+        assert!(eitri::fs::present(b, scratch_dir.join(MARK)));
         let again = staged(b, &mut p, &k, "w", "suite");
-        assert_ne!(again.dir, l.dir, "the scratch folder is not lent");
+        assert_ne!(again.dir, scratch_dir, "the scratch folder is not lent");
         assert_ne!(
             again.dir, lower,
             "and the producer's folder stays the producer's"
         );
         done(b, &mut p, again, "w");
-        p.release_scratch(b, l).unwrap();
     })
     .unwrap();
 }

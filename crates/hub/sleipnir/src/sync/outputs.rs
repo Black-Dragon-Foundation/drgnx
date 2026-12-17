@@ -426,12 +426,11 @@ impl Pool {
         let mut facts: Vec<Folder> = vec![];
         // the folders the stage holds in this partition, free or held by a job
         let mut own = 0u32;
-        for dir in subdirs(b, &part) {
+        used.extend(subdirs(b, &part).iter().filter_map(|d| number(d)));
+        for dir in scratch::lendable(b, &part) {
             let Some(n) = number(&dir) else { continue };
-            used.insert(n);
             // a merge that did not end: the folder is trashed, never lent
-            // a scratch folder is a job's view, never lent
-            if layer::merging(b, &dir) || scratch::marked(b, &dir) {
+            if layer::merging(b, &dir) {
                 continue;
             }
             let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
@@ -567,11 +566,8 @@ impl Pool {
         if flock(&gate, FlockOperation::LockExclusive).is_err() {
             return false;
         }
-        let folders = subdirs(b, &part)
-            .into_iter()
-            .filter(|d| number(d).is_some() && !scratch::marked(b, d));
         let (mut n, mut own) = (0u32, 0u32);
-        for dir in folders {
+        for dir in scratch::lendable(b, &part) {
             n += 1;
             let claimed_by = read_meta(b, &dir).stage;
             let mine = !stage.is_empty() && claimed_by == stage;
