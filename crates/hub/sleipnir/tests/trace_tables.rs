@@ -106,7 +106,11 @@ fn the_tables_of_a_real_cargo_build_name_existing_dep_files() {
                 eitri::fs::present(b, Path::new(&r[2])),
                 "{r:?}: the dep file is not there"
             );
-            assert!(r[2].ends_with(&format!("-{}.d", r[0])), "{r:?}");
+            // the hash is in the file's name, or (a build script in the folder layout) in its own folder's name
+            assert!(
+                r[2].ends_with(&format!("-{}.d", r[0])) || r[2].contains(&format!("/{}/out/", r[0])),
+                "{r:?}"
+            );
         }
         // the hash of each rustc's `-C extra-filename` is a row (B5 c: `-C metadata` is not what names the files)
         let verbose = eitri::read_string(b, &dir.join("verbose.txt"), 8 << 20).unwrap();
