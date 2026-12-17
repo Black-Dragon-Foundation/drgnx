@@ -203,3 +203,5 @@ pub struct TraceSpec {
 
 mod fixed;
 pub use fixed::{FixedPart, fixed_part};
+mod manifest;
+pub use manifest::{compare, dir_digest, entries, holds, read_files, warning_line};

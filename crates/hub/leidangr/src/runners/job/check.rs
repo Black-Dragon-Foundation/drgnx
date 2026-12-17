@@ -171,8 +171,14 @@ pub(super) fn end_checks(
     Ok(())
 }
 
-/// A check as `jobs/check-state` shows it: its record, its state, and how each stage's job ended (by job id).
-pub type CheckView = (CheckRec, CheckState, BTreeMap<String, Option<JobEnd>>);
+/// A check as `jobs/check-state` shows it: its record, its state, how each stage's job ended (by job id), and the warning
+/// lines of each stage's recording (by job id: where the declared key misses reads, recorded keys).
+pub type CheckView = (
+    CheckRec,
+    CheckState,
+    BTreeMap<String, Option<JobEnd>>,
+    BTreeMap<String, Vec<String>>,
+);
 
 /// The checks that ended and were not told yet, on C, oldest first: what a start reads.
 pub(super) fn untold_in(c: &urdr::Connection) -> villa::Result<Vec<CheckEnded>> {
@@ -404,7 +410,18 @@ impl Store {
                 .iter()
                 .map(|s| (s.job.clone(), job_end_in(c, &s.job)))
                 .collect();
-            Some((rec, state, ends))
+            let warnings = rec
+                .stages
+                .iter()
+                .map(|s| {
+                    (
+                        s.job.clone(),
+                        super::recorded::warnings_in(c, &s.job, &s.stage),
+                    )
+                })
+                .filter(|(_, w)| !w.is_empty())
+                .collect();
+            Some((rec, state, ends, warnings))
         })
     }
 

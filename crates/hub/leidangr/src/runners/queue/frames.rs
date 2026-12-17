@@ -1905,6 +1905,7 @@ impl Queue {
             .as_ref()
             .map(|u| u.ok_exits.clone())
             .unwrap_or_default();
+        let listed_units = listed.units.clone();
         let run = super::unitcache::Run {
             keys: pack.stage_id.unit_keys(&listed.units, &files),
             units: listed.units,
@@ -1914,8 +1915,8 @@ impl Queue {
         };
         let rows = super::unitcache::rows_of(result);
         let passed = verdict == forseti::Verdict::Pass;
-        jb::Evidence {
-            units: super::unitcache::recordable(&run, &rows, passed, &ok_exits)
+        let units: Vec<jb::UnitResult> =
+            super::unitcache::recordable(&run, &rows, passed, &ok_exits)
                 .into_iter()
                 .map(|(unit, key, tests)| jb::UnitResult {
                     unit,
@@ -1923,10 +1924,29 @@ impl Queue {
                     passed: true,
                     tests,
                 })
-                .collect(),
+                .collect();
+        // the recording the runner put in its result (recorded keys): its manifests and comparisons
+        let recorded = result
+            .get("recorded")
+            .and_then(|v| serde_json::from_value::<forseti::recorded::Recorded>(v.clone()).ok())
+            .map(|rec| {
+                let names: Vec<String> = units.iter().map(|u| u.unit.clone()).collect();
+                jb::recorded::of(
+                    &rec,
+                    &pack.stage_id,
+                    &listed_units,
+                    &files,
+                    &names,
+                    st.manifests_per_key(),
+                )
+            })
+            .unwrap_or_default();
+        jb::Evidence {
+            units,
             failure: None,
             cache: None,
             evict: None,
+            recorded,
         }
     }
 

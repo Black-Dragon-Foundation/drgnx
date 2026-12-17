@@ -167,6 +167,67 @@ pub async fn why(f: &Front, _: &Caller, p: ById) -> Result<Why, Error> {
     })
 }
 
+/// `jobs/compare`: what job ID's recorded units read against their declared keys.
+pub async fn compare(
+    f: &Front,
+    _: &Caller,
+    p: runstav::methods::runners::CompareParams,
+) -> Result<runstav::methods::runners::Compare, Error> {
+    use leidangr::runners::job::recorded::{STAGE_ROW, StageStats};
+    use runstav::methods::runners::{Compare, UnitCompare};
+    let q = crate::exec::queue(f)?;
+    let rows = q
+        .compare_rows(p.id.0.as_str())
+        .await
+        .map_err(owner_error)?
+        .ok_or_else(|| {
+            error(
+                ErrorCode::InvalidParams,
+                format!("no job {}", p.id.0.as_str()),
+            )
+        })?;
+    let mut stage = String::new();
+    let mut out = Compare {
+        outcome: None,
+        units: vec![],
+        counts: Default::default(),
+        answer_ns: vec![],
+    };
+    for (unit, body) in rows {
+        if unit == STAGE_ROW {
+            if let Ok(s) = serde_json::from_str::<StageStats>(&body) {
+                stage = s.stage;
+                out.outcome = Some(s.outcome);
+                out.counts = s.counts;
+                out.answer_ns = s.answer_ns;
+            }
+            continue;
+        }
+        if p.unit.as_ref().is_some_and(|u| u.0 != unit) {
+            continue;
+        }
+        let Ok(c) = serde_json::from_str::<forseti::recorded::Comparison>(&body) else {
+            continue;
+        };
+        out.units.push(UnitCompare {
+            warning: forseti::recorded::warning_line(&stage, &unit, &c),
+            unit,
+            unread: c.unread,
+            aborted: c.aborted,
+            losses: c
+                .losses
+                .iter()
+                .map(|l| match &l.path {
+                    Some(path) => format!("{:?} {path}", l.reason),
+                    None => format!("{:?}", l.reason),
+                })
+                .collect(),
+            outside: c.outside.into_iter().take(256).collect(),
+        });
+    }
+    Ok(out)
+}
+
 /// `jobs/tests`: how far job ID's tests are, as its runner last told.
 pub async fn tests(f: &Front, _: &Caller, p: TestsParams) -> Result<TestsAnswer, Error> {
     let q = crate::exec::queue(f)?;

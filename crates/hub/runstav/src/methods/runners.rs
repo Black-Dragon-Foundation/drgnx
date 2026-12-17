@@ -1086,6 +1086,10 @@ pub struct StageState {
     /// no one, or it ended. `jobs check --wait` ends when every unfinished stage has one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs_user: Vec<NeedsUser>,
+    /// Where the declared key of its pass records misses files that its recorded units read (recorded keys, compare
+    /// mode): one line for each unit, as `jobs check` prints it. Empty: nothing was recorded, or the key misses nothing.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// One thing a waiting stage needs from the user.
@@ -1588,6 +1592,54 @@ pub struct TestCounts {
 pub struct TestsSubscribe {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub ids: Vec<Bounded<String, 64>>,
+}
+
+/// `jobs/compare`'s params: the job, and one unit of it (none: every unit).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompareParams {
+    pub id: Bounded<String, 64>,
+    #[serde(default)]
+    pub unit: Option<Bounded<String, 256>>,
+}
+
+/// One unit's comparison of what it read against its declared key.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct UnitCompare {
+    pub unit: String,
+    /// The line `jobs check` prints; none when the declared key misses nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    /// The files it read that the declared key does not cover (sorted; the first 256).
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub outside: Vec<String>,
+    /// How many files the declared key covers that it never read.
+    pub unread: u64,
+    /// What the recorder lost for it, as `REASON` or `REASON PATH`.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub losses: Vec<String>,
+    /// The calls the recorder could not answer in time.
+    pub aborted: u64,
+}
+
+/// `jobs/compare`'s answer.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct Compare {
+    /// How the stage's recording ended, in words; none: the job made no recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub units: Vec<UnitCompare>,
+    /// The calls the recorder answered, by kind.
+    #[serde(default)]
+    pub counts: std::collections::BTreeMap<String, u64>,
+    /// The histogram of its answer times: `(upper bound in ns, count)`.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub answer_ns: Vec<(u64, u64)>,
 }
 
 /// `jobs/tests`' params: the job to read.
@@ -2297,6 +2349,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Paged { default: JOBS_STATUS_DEFAULT_LIMIT, max: JOBS_STATUS_MAX_LIMIT },
             classes: [User, Agent], writes: false,
             doc: "the live jobs with what each waits for (a page of jobs and of waiters at a time: limit, cursor; next and remaining in the answer), and each machine's free memory, pressure, reservations, island holder and disk classes (whole on each page, at most 256 machines)",
+        ),
+        method!(
+            "jobs/compare", JobsCompare(CompareParams) -> Compare,
+            size: Small,
+            classes: [User, Agent], writes: false,
+            doc: "what a job's recorded units read against the declared keys of their pass records (compare mode of recorded keys): for each unit the files it read that the key misses, the declared files it never read and what the recorder lost; then the recorder's calls by kind and its answer-time histogram; not_found for a job the hub does not know",
         ),
         method!(
             "jobs/why", JobsWhy(super::exec::ById) -> Why,

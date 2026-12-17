@@ -6721,6 +6721,17 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   `JobSpec.derived.trace` (the facts it names and its preset's `[trace]` tables, `forseti::recorded::TraceSpec`) and
   `derived.listing_digest`. The stage's `run` words that name tree files are in every unit key (`unitcache::key_cfg`,
   `extra_files`). `forseti::recorded::fixed_part` is the hash of what a stage adds to a recorded key besides files.
+- **Recordings** (recorded keys, compare mode; `runners::job::recorded`, `passes::record`). A traced stage's result holds
+  `recorded` (`forseti::recorded::Recorded`). The end of its job writes, in the one transaction that writes its passes:
+  `job_unit_manifest(stage, unit, fixed, job, at, body)` (the entries of a unit that passed with a complete, trusted
+  recording; the newest `jobs.manifests-per-key` of one `(stage, unit, fixed)` stay, the older rows go in the same
+  transaction), `job_unit_compare(job, stage, unit, body)` (the comparison of each passed unit with its declared key;
+  the row of the empty unit is the stage's own: outcome, calls by kind, answer-time histogram) and
+  `job_compile_verdict(hash, digest, verdict, job, at)` (the audit of each compile unit that ran; a unit whose compile did
+  not run takes the stored trusted verdict at its `(hash, digest)`). The declared pass is written in every case. The tables
+  go with their job. `jobs/check-state` gives each stage row `warnings` (`forseti::recorded::warning_line`), and
+  `jobs/compare` the rows of a job. The fixed part leaves out the lock files and the stage's env words: its entry hash
+  holds the env, and a manifest holds each lock file the unit read.
 - **The graph** (`check::graph`, pure): `expand` turns the words (`STAGE`, `STAGE=ROWS`, a pipeline) into stages, each
   after its `needs`, once each; every stage becomes a `Planned` job with its argv (`{rows}` kept as one item only when
   rows are selected, through the stage's dialect), its toolchain's identity, the artifacts it uses (key and build spec)

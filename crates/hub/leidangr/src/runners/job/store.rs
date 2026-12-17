@@ -185,7 +185,7 @@ fn shown(epoch: u64, rev: u64) -> u64 {
 }
 
 /// The tables that hold rows of one job (by `job`), which go with it.
-const JOB_TABLES: [&str; 7] = [
+const JOB_TABLES: [&str; 10] = [
     "job_event",
     "job_input",
     "job_units",
@@ -193,6 +193,9 @@ const JOB_TABLES: [&str; 7] = [
     "job_listing",
     "job_tests",
     "job_unit_pass",
+    "job_unit_manifest",
+    "job_unit_compare",
+    "job_compile_verdict",
 ];
 
 /// When the clock next changes something in a job in phase P: a ready job's deadline passes (the clock acts when `now >

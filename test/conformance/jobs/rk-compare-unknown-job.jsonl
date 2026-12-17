@@ -1,0 +1,5 @@
+{"scenario": "jobs/rk-compare-unknown-job", "requires": ["v1"], "doc": "jobs/compare of a job the hub does not know is refused with invalid-params, as jobs/check-state is for a check it never opened."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/compare", "params": {"id": "nope"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params"}}, "within_ms": 5000}

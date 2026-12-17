@@ -217,6 +217,13 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             }
             values.jobs_quiet_minutes = n;
         }
+        "jobs.manifests-per-key" => {
+            let n: u64 = de(v)?;
+            if n == 0 {
+                return Err(refused("", "manifests, at least 1"));
+            }
+            values.jobs_manifests_per_key = n;
+        }
         "jobs.checks-shown" => {
             let n: u64 = de(v)?;
             if !(1..=200).contains(&n) {
@@ -454,6 +461,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "jobs.wait-limit" => json!(values.jobs_wait_limit),
         "jobs.quiet-minutes" => json!(values.jobs_quiet_minutes),
         "jobs.checks-shown" => json!(values.jobs_checks_shown),
+        "jobs.manifests-per-key" => json!(values.jobs_manifests_per_key),
         "jobs.sizing" => values.jobs_sizing.clone(),
         "recordings.root" => json!(values.recordings_root),
         "records.adopt" => json!(values.records_adopt),
