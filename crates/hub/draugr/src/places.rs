@@ -34,10 +34,7 @@ fn find_program(b: &saman::Blocking, program: &str) -> Option<PathBuf> {
     if program.contains('/') {
         return Some(PathBuf::from(program));
     }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(program))
-        .find(|candidate| eitri::fs::is_file(b, candidate))
+    stig::Env::process().find_program(b, program)
 }
 
 /// Run PROBE with a limit of two seconds: its stdout, or None when the program is missing, fails or is too slow.

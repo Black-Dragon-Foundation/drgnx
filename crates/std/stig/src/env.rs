@@ -105,7 +105,18 @@ impl Env {
     /// The folders of this environment's `PATH`, in order: an empty entry is the current folder (`.`), as a shell reads
     /// it. None when `PATH` is not set.
     pub fn path_dirs(&self) -> Option<Vec<std::path::PathBuf>> {
-        None
+        let path = self.get("PATH")?;
+        Some(
+            std::env::split_paths(path)
+                .map(|d| {
+                    if d.as_os_str().is_empty() {
+                        std::path::PathBuf::from(".")
+                    } else {
+                        d
+                    }
+                })
+                .collect(),
+        )
     }
 
     /// The first file NAME in the folders of this environment's `PATH` that has an execute bit, as the path to run (the
@@ -113,8 +124,15 @@ impl Env {
     /// folder has it. The check is eitri's (stig already depends on it for `os-release`): a file that is not a plain file
     /// (a folder, a missing link) is skipped, and so is one with no execute bit; whether this user may run it is the
     /// start's own answer (`EACCES`).
-    pub fn find_program(&self, _b: &saman::Blocking, _name: &str) -> Option<std::path::PathBuf> {
-        None
+    pub fn find_program(&self, b: &saman::Blocking, name: &str) -> Option<std::path::PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        self.path_dirs()?
+            .into_iter()
+            .map(|d| d.join(name))
+            .find(|p| {
+                eitri::fs::metadata(b, p)
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
     }
 
     /// Whether DIR is one of the folders of this environment's `PATH`.

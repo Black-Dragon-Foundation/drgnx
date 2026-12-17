@@ -512,7 +512,11 @@ mod spawn_linux {
 
     /// The program to run: a name with a slash as it is; a bare name found in the child's own `PATH` (the parent's
     /// when the child has none), as `execvp` in the child would.
-    fn resolve(program: &Path, env: &[(OsString, OsString)]) -> io::Result<CString> {
+    fn resolve(
+        b: &saman::Blocking,
+        program: &Path,
+        env: &[(OsString, OsString)],
+    ) -> io::Result<CString> {
         let name = program.as_os_str().as_bytes();
         if name.contains(&b'/') {
             return cstring(name);
@@ -520,29 +524,25 @@ mod spawn_linux {
         let own = env
             .iter()
             .find(|(k, _)| k.as_os_str() == "PATH")
-            .map(|(_, v)| v.clone());
-        let path = own.or_else(|| std::env::var_os("PATH")).unwrap_or_default();
-        for dir in path.as_bytes().split(|&c| c == b':') {
-            let mut full = if dir.is_empty() {
-                b".".to_vec()
-            } else {
-                dir.to_vec()
-            };
-            full.push(b'/');
-            full.extend_from_slice(name);
-            let full = cstring(&full)?;
-            // SAFETY: access(2) on a NUL-ended path.
-            if unsafe { libc::access(full.as_ptr(), libc::X_OK) } == 0 {
-                return Ok(full);
-            }
+            .map(|(_, v)| v.to_string_lossy().into_owned());
+        let lookup = match own {
+            Some(path) => stig::Env::new(&[("PATH", path.as_str())], 0),
+            None => stig::Env::process(),
+        };
+        let found = std::str::from_utf8(name)
+            .ok()
+            .and_then(|n| lookup.find_program(b, n));
+        match found {
+            Some(full) => cstring(full.as_os_str().as_bytes()),
+            None => Err(io::Error::from_raw_os_error(libc::ENOENT)),
         }
-        Err(io::Error::from_raw_os_error(libc::ENOENT))
     }
 
     /// Start SPEC's program with OPTS by `posix_spawn`: the parent holds no descriptor without close-on-exec, and no
     /// code of ours runs in the child. AFTER_MOVE runs once the descriptors are held and before the start (a test
     /// reads the parent's descriptors there).
     pub(crate) fn start(
+        b: &saman::Blocking,
         spec: &Spec,
         opts: &Opts,
         after_move: impl FnOnce(&mut Moved),
@@ -607,7 +607,7 @@ mod spawn_linux {
         }
         let attr = Attr::new(spec.new_session, !opts.inherit_group)?;
 
-        let program = resolve(&spec.program, &spec.env)?;
+        let program = resolve(b, &spec.program, &spec.env)?;
         let mut args = vec![cstring(spec.program.as_os_str().as_bytes())?];
         for a in &spec.args {
             args.push(cstring(a.as_bytes())?);
