@@ -82,7 +82,8 @@ fn consumer(id: &str, c: char, kind: &str, on: Machine) -> Submit {
         key: k.clone(),
         route: None,
         build: Some(Box::new(build_spec(&k, kind))),
-    }];
+    }]
+    .into();
     s
 }
 
@@ -526,7 +527,10 @@ fn a_fetch_with_one_grant_builds_once_and_is_copied() {
             q.set_features_on_owner("r2", vec!["podman".into()]);
             let with_kvm = |mut s: Submit, role| {
                 s.spec.role = role;
-                if let Some(b) = s.spec.artifacts[0].build.as_mut() {
+                if let Some(b) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+                    .build
+                    .as_mut()
+                {
                     b.features = vec!["kvm".into()];
                 }
                 s
@@ -897,7 +901,9 @@ fn an_input_no_machine_may_make_names_the_consent() {
             let (q, _rx) = test_queue(b2, dir.path(), None, false);
             local_runner(&q, &["podman"]);
             let mut s = consumer("x1", 'i', "image", Machine::Auto);
-            if let Some(b) = s.spec.artifacts[0].build.as_mut()
+            if let Some(b) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+                .build
+                .as_mut()
                 && let Some(ab) = b.derived.build.as_mut()
             {
                 ab.steps = vec![];
@@ -910,7 +916,7 @@ fn an_input_no_machine_may_make_names_the_consent() {
                     allow: vec![],
                 });
             }
-            s.spec.artifacts[0].use_ = "toolchain".into();
+            std::sync::Arc::make_mut(&mut s.spec.artifacts)[0].use_ = "toolchain".into();
             q.submit_on_owner(s, 100);
             q.tick(100);
             // no machine is transient: it ends at once, as any job no machine can take, and its end names the consent
@@ -957,7 +963,7 @@ fn a_build_that_needs_the_sandbox_is_made_only_where_it_is_granted() {
             let (q, _rx) = test_queue(b2, dir.path(), None, false);
             local_runner(&q, &["podman"]);
             let mut s = consumer("x1", 's', "command", Machine::Auto);
-            if let Some(b) = s.spec.artifacts[0].build.as_mut() {
+            if let Some(b) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0].build.as_mut() {
                 b.features = vec!["sandbox".into()];
             }
             q.submit_on_owner(s, 100);
@@ -1014,7 +1020,7 @@ fn base_consumer(id: &str, on: Machine, bases: Vec<forseti::ArtifactUse>) -> Sub
     let mut s = stage_job(id, Priority::P3, 64);
     s.place.machine = on;
     s.spec.project = ProjectId::from(P);
-    s.spec.artifacts = bases;
+    s.spec.artifacts = bases.into();
     s
 }
 
@@ -1087,7 +1093,10 @@ fn a_job_waiting_on_a_build_held_for_an_allow_names_the_allow_command() {
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             up(&q, "r1");
             let mut s = consumer("x1", 'n', "fetch", Machine::Runner("r1".into()));
-            if let Some(build) = s.spec.artifacts[0].build.as_mut() {
+            if let Some(build) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+                .build
+                .as_mut()
+            {
                 build.derived.hosts = vec!["crates.io:443".into()];
                 build.derived.net_hash = "a".repeat(64);
                 build.derived.net_base = Some("b".repeat(64));
@@ -1120,7 +1129,10 @@ fn a_job_held_for_a_build_that_needs_an_allow_needs_the_user_too() {
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             up(&q, "r1");
             let mut s = consumer("x1", 'n', "fetch", Machine::Runner("r1".into()));
-            if let Some(build) = s.spec.artifacts[0].build.as_mut() {
+            if let Some(build) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+                .build
+                .as_mut()
+            {
                 build.derived.hosts = vec!["crates.io:443".into()];
             }
             let v = variant_of(&s, "fetch");
@@ -1153,7 +1165,10 @@ fn a_job_held_for_a_build_that_needs_an_allow_needs_the_user_too() {
 
 /// S with its input's build marked heavy: a light runner (this machine's) never starts it.
 fn heavy_build(mut s: Submit) -> Submit {
-    if let Some(b) = s.spec.artifacts[0].build.as_mut() {
+    if let Some(b) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+        .build
+        .as_mut()
+    {
         b.weight = forseti::Weight::Heavy;
     }
     s
@@ -1161,7 +1176,10 @@ fn heavy_build(mut s: Submit) -> Submit {
 
 /// S with its input's build needing MIB of memory to start.
 fn build_needs(mut s: Submit, mib: u64) -> Submit {
-    if let Some(b) = s.spec.artifacts[0].build.as_mut() {
+    if let Some(b) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+        .build
+        .as_mut()
+    {
         b.mem_mib = forseti::Range {
             min: mib,
             max: mib * 2,
