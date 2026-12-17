@@ -109,11 +109,9 @@ pub fn record_main(
     let (sock, features, cmd) = (sock.to_path_buf(), *features, cmd.to_vec());
     let worker = saman::spawn_thread("njosn-shim", move |b| {
         let code = run_shim(b, &sock, nonce, &features, &cmd);
-        if tx.send(code).is_ok() {
-            if saman::recv(b, &hold_rx).is_err() {
-                // the main thread dropped the sender: the process is ending
-                tracing::debug!("the shim's main thread ended");
-            }
+        // the main thread drops the sender when the process is ending
+        if tx.send(code).is_ok() && saman::recv(b, &hold_rx).is_err() {
+            tracing::debug!("the shim's main thread ended");
         }
     });
     let code = match worker {
