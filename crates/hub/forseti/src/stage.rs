@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use crate::cachekey::Feed;
 use crate::model::Role;
 use crate::passkey::{self, Extras, StageKey, TreeFile, UnitDef};
+use crate::recorded::Fact;
 
 /// What a stage's unit keys read besides its identity: the files its `inputs` and `key-ignore` pick, and the extras the
 /// project file adds.
@@ -48,9 +49,19 @@ pub struct StageId {
     /// The target architecture (`x86_64`, `aarch64`).
     pub arch: String,
     pub key: KeyCfg,
+    /// The facts a traced stage names (recorded keys): `Some` makes the stage's records manifests of what each unit read,
+    /// under [`StageId::fixed_part`]; none: the declared keys.
+    #[serde(default)]
+    pub recorded: Option<Vec<Fact>>,
 }
 
 impl StageId {
+    /// The fixed part of every manifest key of this stage for the machine facts FACTS (only the facts the stage names
+    /// count); none for a stage that is not traced.
+    pub fn fixed_part(&self, _facts: &BTreeMap<String, String>) -> Option<String> {
+        None
+    }
+
     /// The identity as 64 hex digits: what two jobs of one stage at one tree join on, with the tree.
     pub fn digest(&self) -> String {
         let mut f = Feed(Sha256::new());
@@ -202,6 +213,7 @@ mod tests {
             env_stamp: "stamp".into(),
             arch: "x86_64".into(),
             key: KeyCfg::default(),
+            recorded: None,
         }
     }
 
@@ -428,4 +440,6 @@ mod tests {
             .join_key("t1")
         );
     }
+
+    mod rk;
 }

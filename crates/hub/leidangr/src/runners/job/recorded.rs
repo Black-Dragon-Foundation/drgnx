@@ -3,7 +3,7 @@
 //! verdicts of the compile units. Pure: the one writer is [`super::passes::record`], in the transaction that ends the job.
 //! The declared pass record is written in every case; no manifest skips a unit in phase 1.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use forseti::passkey::{TreeFile, UnitDef};
 use forseti::recorded::{
@@ -131,7 +131,6 @@ pub fn of(
         let mut reads: Vec<Read> = rec.stage_wide.clone();
         reads.extend(ur.reads.iter().cloned());
         let mut needs = vec![];
-        let mut env_deps: BTreeSet<(String, Option<String>)> = BTreeSet::new();
         for h in &ur.compile {
             let Some(c) = rec.compile.get(h) else {
                 losses.push(Loss {
@@ -152,7 +151,6 @@ pub fn of(
                 path: p.clone(),
                 kind: ReadKind::Content,
             }));
-            env_deps.extend(c.env.iter().cloned());
         }
         losses.sort();
         losses.dedup();
@@ -175,16 +173,12 @@ pub fn of(
             },
         ));
         if complete {
-            let env_deps: Vec<(String, Option<String>)> = env_deps.into_iter().collect();
             let fixed = recorded::fixed_part(&FixedPart {
                 entry_hash: &id.entry_hash,
                 platform: &platform,
                 arch: &id.arch,
                 toolchain_key: &id.toolchain,
                 artifact_keys: &artifact_keys,
-                env: &[],
-                locks: &[],
-                env_deps: &env_deps,
                 facts: &rec.facts,
             });
             out.manifests.push(UnitManifest {

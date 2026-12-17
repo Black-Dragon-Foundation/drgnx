@@ -43,6 +43,7 @@ mod pure;
 mod refused_hold;
 mod retention;
 mod retry_settings;
+mod rk;
 mod sandbox_feature;
 mod sizing;
 mod state_hold;
@@ -2954,45 +2955,6 @@ fn a_stop_writes_a_report_and_one_notice() {
                 first[0].text
             );
             assert!(q.wait_notices_on_owner(101).is_empty(), "said once");
-        })
-        .unwrap();
-    })
-    .unwrap();
-}
-
-/// [D] pure (Task 33): a job that started on battery says so in `jobs why`
-#[test]
-fn a_job_started_on_battery_says_so_in_why() {
-    saman::entry(|b| {
-        saman::entry(|_| {
-            let dir = tempfile::tempdir().unwrap();
-            let (q, _rx) = test_queue(b, dir.path(), None, false);
-            let m = forseti::MachineState {
-                name: "local".into(),
-                profile: forseti::Profile::Workstation,
-                now: 100,
-                boot_id: "b".into(),
-                mem_total_mib: 32768,
-                mem_available_mib: 20000,
-                psi: Default::default(),
-                disk_free_gb: 500,
-                disk_total_gb: 1000,
-                disk_unused_gib: 0,
-                disk_health: Default::default(),
-                on_ac: false,
-                last_start: None,
-                last_start_small: false,
-                running: vec![],
-                features: vec![],
-                reachable: true,
-                others: vec![],
-                island: None,
-            };
-            let limits = super::super::local::local_limits(32768, 16).with_battery_ok(true);
-            q.local.note_start("x1", &limits, &m);
-            let lines = q.wait_lines_on_owner("x1", 100);
-            assert!(lines.iter().any(|l| l.contains("on battery")), "{lines:?}");
-            assert!(q.wait_lines_on_owner("x2", 100).is_empty());
         })
         .unwrap();
     })

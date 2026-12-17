@@ -671,6 +671,9 @@ struct Remote {
     probed: bool,
     /// The host's interfaces from its last probe (`runner net`); replaced by each probe that has facts.
     net: Vec<sleipnir::proto::net::NetFact>,
+    /// The key facts of its last probe (recorded keys): replaced whole by each probe-result; none: unknown (no facts, or
+    /// none read). The probe-result handler is the one writer.
+    key_facts: Option<BTreeMap<String, String>>,
     /// The opt-in container features the user allowed there, as (project, feature) (`runners/feature`).
     enabled: BTreeSet<(Feature, ProjectId)>,
     /// `runner upgrade` drains it first: offered no job meanwhile ([`Queue::upgrade_drain`]).
@@ -2165,6 +2168,7 @@ impl Queue {
                 features: vec![],
                 probed: false,
                 net: vec![],
+                key_facts: None,
                 enabled: BTreeSet::new(),
                 upgrade: None,
                 gap_until: 0,
@@ -2707,18 +2711,6 @@ impl Queue {
             .map(|r| r.r.arch.clone())
             .find(|a| !a.is_empty())
             .unwrap_or_else(|| LOCAL_ARCH.to_string())
-    }
-
-    /// [`Self::target_arch_on_owner`] with the fleet's architecture FLEET read before (a plan reads it once, then asks
-    /// for every stage with no wait).
-    pub fn target_arch_with(declared: Option<&str>, host: bool, fleet: &str) -> String {
-        if let Some(a) = declared.filter(|a| !a.is_empty()) {
-            return a.to_string();
-        }
-        if host {
-            return LOCAL_ARCH.to_string();
-        }
-        fleet.to_string()
     }
 
     /// The machines that are the user's own: this one, and the runners of trust `mine`.

@@ -152,5 +152,4 @@ unit-edges = ["sh", "-c", 'cat "${CARGO_TARGET_DIR:-target}/drgnx-trace/unit-edg
 compile-from-argv = '-C metadata=([0-9a-f]+)'
 build-script-from-exe = '/build/[^/]+-([0-9a-f]{16})/build-script-'
 rerun-if-changed = '^cargo::?rerun-if-changed=(.*)$'
-rerun-if-env-changed = '^cargo::?rerun-if-env-changed=(.*)$'
 build-step = 'cargo nextest archive'

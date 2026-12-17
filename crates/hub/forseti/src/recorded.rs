@@ -43,6 +43,8 @@ pub enum LossReason {
     Overflow,
     /// The recorder process ended.
     RecorderGone,
+    /// A key fact of the machine differs between the lookup before the job and the end of the job.
+    FactsChanged,
 }
 
 /// One loss: the reason and, when known, the path.
@@ -136,7 +138,6 @@ pub enum Verdict {
 pub struct CompileUnit {
     pub lines: Vec<String>,
     pub verdict: Verdict,
-    pub env: Vec<(String, Option<String>)>,
 }
 
 /// The recording of one traced stage: the one value that the runner puts in `result.json`.
@@ -161,6 +162,18 @@ pub struct Comparison {
     pub unread: u64,
     pub losses: Vec<Loss>,
     pub aborted: u64,
+}
+
+/// What a recording says of one passed unit, kept for `jobs reads`: why it has no record, or that it has one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitReport {
+    /// Why the unit has no record; empty with `recorded`.
+    pub losses: Vec<Loss>,
+    /// How many entries its manifest holds (0 without a record).
+    pub entries: u64,
+    pub aborted: u64,
+    /// Whether a manifest was stored.
+    pub recorded: bool,
 }
 
 /// A machine fact that enters the fixed part of a unit's key.
@@ -188,8 +201,6 @@ pub struct TraceTables {
     pub build_script_from_exe: String,
     /// A regex over build-output lines.
     pub rerun_if_changed: String,
-    /// A regex over build-output lines; `# env-dep:NAME[=VALUE]` in dep files.
-    pub rerun_if_env_changed: String,
     /// A regex over a process's argv joined by a space.
     pub build_step: String,
 }

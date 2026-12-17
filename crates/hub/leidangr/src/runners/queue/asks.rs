@@ -34,6 +34,31 @@ pub(super) async fn reclaim_answer(
 pub type ManifestsRead = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
 
 impl Queue {
+    /// [`Self::target_arch_on_owner`] with the fleet's architecture FLEET read before (a plan reads it once, then asks
+    /// for every stage with no wait).
+    pub fn target_arch_with(declared: Option<&str>, host: bool, fleet: &str) -> String {
+        if let Some(a) = declared.filter(|a| !a.is_empty()) {
+            return a.to_string();
+        }
+        if host {
+            return LOCAL_ARCH.to_string();
+        }
+        fleet.to_string()
+    }
+
+    /// The distinct key facts (recorded keys) of the user's own runners of architecture ARCH that have read them, in
+    /// order. No runner's facts are known: none. A shared runner's facts never count.
+    pub(super) fn key_facts_of(_st: &Core, _arch: &str) -> Vec<BTreeMap<String, String>> {
+        vec![]
+    }
+
+    /// [`Self::key_facts_of`] as an ask, for the callers that are not on the owner.
+    pub async fn key_facts(&self, arch: &str) -> villa::Result<Vec<BTreeMap<String, String>>> {
+        let arch = arch.to_string();
+        self.ask_owner(move |_, _, st| Self::key_facts_of(st, &arch))
+            .await
+    }
+
     /// `jobs.manifests-per-key` from now on, as READ says at each end of a recorded job (never kept).
     pub fn read_manifests_per_key(&self, read: ManifestsRead) {
         self.setup_tell(move |_, _, st| st.manifests_per_key = Some(read));

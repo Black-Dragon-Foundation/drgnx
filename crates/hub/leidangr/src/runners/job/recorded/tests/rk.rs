@@ -74,7 +74,6 @@ fn recording(reads: &[&str], compile: &[(&str, Verdict)]) -> Recorded {
                     CompileUnit {
                         lines: vec!["dep.rs".into()],
                         verdict: v.clone(),
-                        env: vec![],
                     },
                 )
             })
