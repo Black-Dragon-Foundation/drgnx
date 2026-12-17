@@ -11,7 +11,9 @@ runner's recorder ([sleipnir.md](sleipnir.md)).
 `program(arch, CallSet)` builds the classic-BPF program and `install(&InstallOptions)` installs it on the calling thread
 after `no_new_privs`, with `SECCOMP_FILTER_FLAG_NEW_LISTENER`. It returns the listener fd, close-on-exec.
 
-- `CallSet::Opens` is gleipnir's set: the open calls, the process calls and the nesting call.
+- `CallSet::Opens` is gleipnir's set: the open calls, the process calls without `exit` and `exit_group`, and the
+  nesting call. A listener that is gone answers every notified call with `ENOSYS`; a task whose exit is notified then
+  dies by a signal, so a hand-off that fails could not end with its exit code.
 - `CallSet::Reads` is the recorder's set: every group of the table below, and `io_uring_setup`, which gets `ENOSYS`
   (a ring reads files with no call that a filter sees).
 - Classic BPF sees only the register arguments. A call that needs a pointer's contents is read by the listener.

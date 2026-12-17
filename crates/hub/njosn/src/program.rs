@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use crate::event::CallKind;
-use crate::table::{Cond, IO_URING_SETUP, PR_SET_CHILD_SUBREAPER, ROWS};
+use crate::table::{Cond, IO_URING_SETUP, PR_SET_CHILD_SUBREAPER, ROWS, Row};
 
 /// An architecture the filter is built for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -174,10 +174,17 @@ impl Asm {
     }
 }
 
-fn wanted(kind: CallKind, calls: CallSet) -> bool {
+fn wanted(row: &Row, calls: CallSet) -> bool {
     match calls {
         CallSet::Reads => true,
-        CallSet::Opens => matches!(kind, CallKind::Open | CallKind::Process | CallKind::Nesting),
+        // `exit` and `exit_group` stay out of it: with the listener gone, a notified call gets `ENOSYS`, and a task
+        // that cannot end dies by a signal (a hand-off that fails must still end with its exit code)
+        CallSet::Opens => {
+            matches!(
+                row.kind,
+                CallKind::Open | CallKind::Process | CallKind::Nesting
+            ) && !matches!(row.name, "exit" | "exit_group")
+        }
     }
 }
 
@@ -193,7 +200,7 @@ pub fn program(arch: Arch, calls: CallSet) -> Vec<SockFilter> {
         a.jset(X32_BIT, Label::Notify); // the x32 ABI: native arch, bit 30 of the number
     }
     let mut blocks = Vec::new();
-    for row in ROWS.iter().filter(|r| wanted(r.kind, calls)) {
+    for row in ROWS.iter().filter(|r| wanted(r, calls)) {
         let Some(nr) = row.nr(arch) else { continue };
         if row.cond == Cond::Always {
             a.jeq(nr, Label::Notify);
@@ -374,9 +381,9 @@ mod tests {
                     let Some(nr) = row.nr(arch) else { continue };
                     let got = run(&p, arch.audit(), nr, [0; 6]);
                     let named = matches!(row.cond, Cond::Always);
-                    if wanted(row.kind, calls) && named {
+                    if wanted(row, calls) && named {
                         assert_eq!(got, Act::Notify, "{} {arch:?} {calls:?}", row.name);
-                    } else if !wanted(row.kind, calls) {
+                    } else if !wanted(row, calls) {
                         assert_eq!(got, Act::Allow, "{} {arch:?} {calls:?}", row.name);
                     }
                 }
@@ -410,7 +417,19 @@ mod tests {
                 assert_eq!(run(&p, arch.audit(), nr, [0; 6]), Act::Allow, "{name}");
             }
             assert_eq!(act(arch, CallSet::Opens, "openat", [0; 6]), Act::Notify);
-            assert_eq!(act(arch, CallSet::Opens, "exit_group", [0; 6]), Act::Notify);
+            // a call whose ENOSYS (a listener that is gone) would kill the process is never in this set
+            for name in ["exit", "exit_group"] {
+                assert_eq!(
+                    act(arch, CallSet::Opens, name, [0; 6]),
+                    Act::Allow,
+                    "{name}"
+                );
+                assert_eq!(
+                    act(arch, CallSet::Reads, name, [0; 6]),
+                    Act::Notify,
+                    "{name}"
+                );
+            }
         }
     }
 
