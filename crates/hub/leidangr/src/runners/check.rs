@@ -1939,9 +1939,8 @@ run = ["true"]
         .unwrap();
     }
 
-    /// [D] (the switch proof run of 2026-12-13: the grammars' load check runs in the parse worker's sandbox, which a
-    /// runner's container refuses unless the job asked for the `sandbox` feature) the repository's `hub-grammars` artifact
-    /// asks for it, and no other artifact or stage of the pack does: unmasking the container is for sandbox work only
+    /// [D] (proof run 2026-12-13: a runner's container refuses the parse worker's sandbox unless the job asked for the
+    /// `sandbox` feature) only `hub-grammars` and the `fsmatrix` stage (with `fs-matrix`) of the pack ask for it
     #[test]
     fn only_the_hub_grammars_artifact_of_the_repos_own_pack_asks_for_the_sandbox() {
         saman::entry(|b| {
@@ -1951,11 +1950,12 @@ run = ["true"]
                 .unwrap();
             for e in f.pack.artifacts.iter().chain(f.pack.stages.iter()) {
                 let asked = strs(&f.pack.resolve(&e.name).unwrap(), "features");
-                if e.name == "hub-grammars" {
-                    assert_eq!(asked, ["sandbox"], "hub-grammars");
-                } else {
-                    assert!(asked.is_empty(), "`{}` asks for {asked:?}", e.name);
-                }
+                let want: &[&str] = match e.name.as_str() {
+                    "hub-grammars" => &["sandbox"],
+                    "fsmatrix" => &["sandbox", "fs-matrix"],
+                    _ => &[],
+                };
+                assert_eq!(asked, want, "`{}`", e.name);
             }
         })
         .unwrap();

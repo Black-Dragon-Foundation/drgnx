@@ -780,6 +780,11 @@ impl Store {
         self.jobs.clone()
     }
 
+    /// The live map and the ended map as they are now, to look up a job of any phase after the owner has gone on.
+    pub fn both(&self) -> (Arc<BTreeMap<String, Entry>>, Arc<Mutex<EndedMap>>) {
+        (self.jobs.clone(), self.ended.clone())
+    }
+
     /// Every job, ended or not, as the store holds it (an `Arc`, no body copied), by id.
     pub fn all_arcs(&self) -> Vec<Arc<Job>> {
         let mut all: Vec<Arc<Job>> = self.jobs.values().map(|e| e.job.clone()).collect();

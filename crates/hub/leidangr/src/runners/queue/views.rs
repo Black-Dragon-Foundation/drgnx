@@ -201,9 +201,12 @@ impl Queue {
         check: &str,
     ) -> (
         jb::Later<Option<jb::check::CheckView>>,
-        Arc<BTreeMap<String, jb::store::Entry>>,
+        (
+            Arc<BTreeMap<String, jb::store::Entry>>,
+            Arc<std::sync::Mutex<jb::store::EndedMap>>,
+        ),
     ) {
-        (st.store.check_later(check), st.store.snapshot())
+        (st.store.check_later(check), st.store.both())
     }
 
     /// `jobs/check-state`, second step (any thread): where CHECK stands, from what the writer read (FOUND) and the jobs as
@@ -212,12 +215,20 @@ impl Queue {
         &self,
         b: &saman::Blocking,
         st: &Core,
-        jobs: &BTreeMap<String, jb::store::Entry>,
+        jobs: &(
+            Arc<BTreeMap<String, jb::store::Entry>>,
+            Arc<std::sync::Mutex<jb::store::EndedMap>>,
+        ),
         check: &str,
         found: Option<jb::check::CheckView>,
     ) -> Option<runstav::methods::runners::CheckState> {
         use runstav::methods::runners::{CheckState, StageState, Verdict};
-        let job = |id: &str| jobs.get(id).map(|e| (*e.job).clone());
+        let job = |id: &str| {
+            jobs.0
+                .get(id)
+                .map(|e| (*e.job).clone())
+                .or_else(|| saman::lock(&jobs.1).get(id).map(|(_, e)| (*e.job).clone()))
+        };
         let live = |id: &str| job(id).filter(|j| j.phase.ended().is_none());
         // the stage's word: a red that was its time box running out says so
         let state_of = |v: Verdict, why: Option<&forseti::Verdict>| match (v, why) {
