@@ -350,7 +350,7 @@ pub struct Pins {
 }
 
 /// Which rule of the guard's order for the output pool's folders chose one: the folder holds nothing, no stage borrowed
-/// it, or it is not its stage's newest. The newest folder of each stage is kept to the stop floor.
+/// it, or it is a stage's folder (the newest of each stage is kept to the stop floor, then goes too).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FolderRule {
@@ -365,7 +365,9 @@ impl FolderRule {
         match self {
             FolderRule::Empty => "it holds nothing",
             FolderRule::NoStage => "no stage borrowed it",
-            FolderRule::NotNewest => "it is not its stage's newest",
+            FolderRule::NotNewest => {
+                "it is a stage's folder (an older one first, the newest at the stop floor)"
+            }
         }
     }
 }

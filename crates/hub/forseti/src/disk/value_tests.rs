@@ -164,3 +164,13 @@ fn a_report_carries_each_items_value_cost_and_uses() {
     assert!(close(u.per_gb, 600.0) && u.prior, "{u:?}");
     assert_eq!(u.cost_s, None);
 }
+
+// cache audit A4: the guard also takes a stage's newest folder at the stop floor, so its word never says "not the newest"
+#[test]
+fn the_not_newest_rule_does_not_claim_the_folder_is_not_the_newest() {
+    assert!(
+        !super::FolderRule::NotNewest
+            .text()
+            .contains("not its stage's newest")
+    );
+}

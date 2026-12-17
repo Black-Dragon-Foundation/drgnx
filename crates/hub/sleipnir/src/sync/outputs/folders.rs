@@ -160,3 +160,43 @@ pub fn removal_class(
         FolderRule::NotNewest
     })
 }
+
+/// The entries under DIR that a prune takes: those whose name carries a unit key (KEY, or a bare 16-hex folder name of
+/// cargo's per-unit layout, `build/<package>/<hash>/`) that USED does not name. A folder with no key of its own is searched
+/// down to two levels (the package folders of that layout). SEEN counts the entries that carried a unit key, used or not:
+/// zero in a folder that has files means the rule does not fit the tool's layout.
+pub(super) fn unused_units(
+    b: &saman::Blocking,
+    dir: &Path,
+    (key, used): (&regex::Regex, &BTreeSet<&str>),
+    depth: u8,
+    seen: &mut usize,
+) -> Vec<PathBuf> {
+    let mut out = vec![];
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let name = name.to_str().unwrap_or_default();
+        let bare = name.len() == 16 && name.bytes().all(|c| c.is_ascii_hexdigit());
+        let unit = if bare {
+            Some(format!("-{name}"))
+        } else {
+            key.find_iter(name).last().map(|m| m.as_str().to_string())
+        };
+        match unit {
+            Some(u) => {
+                *seen += 1;
+                if !used.contains(u.as_str()) {
+                    out.push(e.path());
+                }
+            }
+            None if depth > 0 && e.file_type().is_ok_and(|t| t.is_dir()) => {
+                out.extend(unused_units(b, &e.path(), (key, used), depth - 1, seen));
+            }
+            None => {}
+        }
+    }
+    out
+}
