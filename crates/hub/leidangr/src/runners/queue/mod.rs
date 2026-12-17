@@ -277,6 +277,9 @@ pub struct Placement {
     pub worktree: Option<String>,
     #[serde(default)]
     pub tag: Option<String>,
+    /// The runner the next attempt tries first (a frozen job's move): no pin, no word of the user's.
+    #[serde(default)]
+    pub try_first: Option<frozen::TryFirst>,
 }
 
 /// The argv item that stands for the selector of the rows an attempt runs: the whole item is replaced by the dialect's
@@ -355,6 +358,7 @@ impl Default for Placement {
             sizing: None,
             worktree: None,
             tag: None,
+            try_first: None,
         }
     }
 }
@@ -530,8 +534,7 @@ pub enum Outcome {
     /// The job store froze (FROZEN) or let go on (not) the job's unit here for other programs' memory load: the job layer
     /// carries it out on the unit's cgroup (the store is the one truth; the freezer follows it).
     Freeze { id: String, frozen: bool },
-    /// The job store stopped the job's unit here (a stop, a frozen attempt's time box, a restart that finds a stopping unit
-    /// alive): the job layer kills its process group. The store's [`jb::Effect::Kill`] was carried out as nothing before.
+    /// The store's [`jb::Effect::Kill`]: the job layer kills the process group of the job's unit here.
     Kill { id: String },
     /// A late attempt's result, kept as that attempt's, never applied.
     Late {

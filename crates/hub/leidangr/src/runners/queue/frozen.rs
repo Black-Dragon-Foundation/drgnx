@@ -5,6 +5,15 @@
 use super::*;
 use crate::runners::job::phase::FrozenWhy;
 
+/// A runner that the attempt after attempt AFTER tries first ([`Placement::try_first`]): a preference, never a pin. It
+/// holds only while the job's attempt is still AFTER, so the placing of the next attempt ends it with no write, and a
+/// runner that can't take the job (down, refused, full) leaves the job free to go where it may (audit finding 6).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TryFirst {
+    pub runner: String,
+    pub after: u32,
+}
+
 impl Queue {
     /// What this machine's ladder decided at one look (LOOKED): the jobs to stop go to T's evictions, the jobs it proposes
     /// to freeze are frozen by the store's writer, and the jobs frozen here go on when its reading is calm.
@@ -215,7 +224,13 @@ impl Queue {
             {
                 continue;
             }
-            if let Err(e) = st.store.edit(&id, |j| j.place.machine = target) {
+            // the runner is the next attempt's first try, never the job's pin (audit finding 6)
+            let attempt = q.attempt;
+            let first = TryFirst {
+                runner: to.clone(),
+                after: attempt,
+            };
+            if let Err(e) = st.store.edit(&id, |j| j.place.try_first = Some(first)) {
                 tracing::warn!("runners: {id}: not moved off {from}: {}", e.message());
                 continue;
             }
