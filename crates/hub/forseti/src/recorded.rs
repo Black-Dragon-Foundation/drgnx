@@ -1,0 +1,202 @@
+//! The recording vocabulary of recorded keys (phase 1): what a traced stage read, what the recorder lost, and the
+//! manifest entries the hub stores. Types only here; the runner's reducer (`sleipnir`) and the hub's functions (entries,
+//! `holds`, fixed part, comparison) add their logic in later commits. One vocabulary serves the runner and the hub, so
+//! `njosn` depends on this crate.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// Why a recording is not complete. Rule 0: if the recorder cannot see, resolve or attribute a read, the unit (or the
+/// stage) is incomplete with one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum LossReason {
+    /// A call through a foreign ABI (`int 0x80`, x32).
+    ForeignAbi,
+    /// A task in a mount view that the recorder cannot resolve.
+    ForeignView,
+    /// A path that could not be read or resolved (not UTF-8, too long, a symlink loop).
+    UnreadPath,
+    /// A task whose pid is not visible to the recorder.
+    PidInvisible,
+    /// The job changed the tree (a new symlink, a rename or `rmdir` of a listed directory, a mount).
+    TreeChanged,
+    /// A read under `.git`.
+    GitDir,
+    /// A read of an output the job did not write and the stage does not name.
+    StaleOutput,
+    /// A read of a path outside every known mount.
+    Escape,
+    /// Data that passes from one unit to another.
+    CrossUnit,
+    /// A connection outside loopback and `AF_UNIX`.
+    Network,
+    /// A compile unit whose reads are not all in its listed lines.
+    UnauditedCompile,
+    /// A second listener that the recorder refused.
+    ListenerRefused,
+    /// The recorder's writer failed.
+    Writer,
+    /// The recording was stopped before the end.
+    Stopped,
+    /// A queue was full.
+    Overflow,
+    /// The recorder process ended.
+    RecorderGone,
+}
+
+/// One loss: the reason and, when known, the path.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Loss {
+    pub reason: LossReason,
+    pub path: Option<String>,
+}
+
+/// Why a stage was not traced at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum NoTraceReason {
+    /// The runner could not hand the listener over.
+    NoHandoff,
+    /// The runner has no access to the facility.
+    NoAccess,
+    /// The job has network or keys.
+    NetOrKeys,
+    /// The listing of the runner differs from the hub's listing.
+    ListingMismatch,
+    /// The listing has no modes (the old format).
+    OldListing,
+}
+
+/// The outcome of one stage's recording.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outcome {
+    Complete,
+    Incomplete(Vec<Loss>),
+    Untraced(NoTraceReason),
+}
+
+/// One manifest entry: what a unit read and the identity of it in the listing.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Entry {
+    File {
+        path: String,
+        mode: u32,
+        blob: String,
+    },
+    Dir {
+        path: String,
+        digest: String,
+    },
+    Absent {
+        path: String,
+    },
+    IsDir {
+        path: String,
+    },
+}
+
+/// How a path was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ReadKind {
+    Content,
+    Stat,
+    List,
+    /// An open as a base, or a stat of a directory (recorded keys Q1).
+    Exists,
+}
+
+/// One read of a tree path.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Read {
+    /// Relative to the tree.
+    pub path: String,
+    pub kind: ReadKind,
+}
+
+/// What one unit read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitReads {
+    pub reads: Vec<Read>,
+    /// The hashes of the compile units in the unit's closure.
+    pub compile: Vec<String>,
+    pub losses: Vec<Loss>,
+    pub aborted: u64,
+}
+
+/// The audit verdict of a compile unit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Verdict {
+    Trusted,
+    Untrusted { path: String },
+    NotRun,
+}
+
+/// One compile unit of the build step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompileUnit {
+    pub lines: Vec<String>,
+    pub verdict: Verdict,
+    pub env: Vec<(String, Option<String>)>,
+}
+
+/// The recording of one traced stage: the one value that the runner puts in `result.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recorded {
+    pub outcome: Outcome,
+    pub stage_wide: Vec<Read>,
+    pub units: BTreeMap<String, UnitReads>,
+    pub compile: BTreeMap<String, CompileUnit>,
+    pub facts: BTreeMap<String, String>,
+    pub counts: BTreeMap<String, u64>,
+    pub aborted: u64,
+    /// (upper bound in ns, count).
+    pub answer_ns: Vec<(u64, u64)>,
+}
+
+/// The comparison of one unit's reads against its declared key.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Comparison {
+    /// Read files that the declared key does not cover.
+    pub outside: Vec<String>,
+    pub unread: u64,
+    pub losses: Vec<Loss>,
+    pub aborted: u64,
+}
+
+/// A machine fact that enters the fixed part of a unit's key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fact {
+    Kernel,
+    Cpu,
+    Memory,
+    Gpu,
+}
+
+/// The preset's `[trace]` table: the commands and patterns that map a recording to units.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceTables {
+    /// A command in the container after the build step; lines `EXE\tUNIT`.
+    pub exec_units: Vec<String>,
+    /// A command; lines `HASH\tPACKAGE_DIR\tDEPFILE|-\tBUILD_OUTPUT|-`.
+    pub compile_units: Vec<String>,
+    /// A command; lines `UNIT\tCOMPILE_HASH` (a wider closure is safe).
+    pub unit_edges: Vec<String>,
+    /// A regex; group 1 is the hash.
+    pub compile_from_argv: String,
+    /// A regex over an exe path; group 1 is the hash.
+    pub build_script_from_exe: String,
+    /// A regex over build-output lines.
+    pub rerun_if_changed: String,
+    /// A regex over build-output lines; `# env-dep:NAME[=VALUE]` in dep files.
+    pub rerun_if_env_changed: String,
+    /// A regex over a process's argv joined by a space.
+    pub build_step: String,
+}
+
+/// A traced stage's settings: the facts it names and the tables of its preset.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceSpec {
+    pub facts: Vec<Fact>,
+    pub tables: TraceTables,
+}
