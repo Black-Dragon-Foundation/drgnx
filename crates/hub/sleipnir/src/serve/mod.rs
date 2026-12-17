@@ -435,6 +435,8 @@ struct CheckedOut {
     held: Option<slot::Held>,
     git_ro: Option<slot::GitRo>,
     tree: Vec<(String, String)>,
+    /// Why the job is not recorded: its slot does not hold the tree the hub keyed ([`crate::sync::listing`]).
+    no_trace: Option<forseti::recorded::NoTraceReason>,
 }
 
 impl Live {

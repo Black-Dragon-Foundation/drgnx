@@ -762,6 +762,15 @@ dir, 375 tests of the proof run of 2026-12-13): the git dir is mounted read-only
 any folder of the source. Its mountpoint is made in the attempt's own layer (the overlay, or the private copy), so a
 `git = "ro"` job without one is refused.
 
+### The listing check (`sync::listing`)
+
+A traced job (recorded keys) carries `derived.listing_digest`, the digest of the hub's frozen listing. After the
+checkout, `serve::work::checkout` computes the digest of the slot's files (`slot::tree_files`: `git ls-files -s`, with
+the git modes) and compares the two (`listing::check`). A mismatch is `NoTraceReason::ListingMismatch`, kept in
+`Meta::no_trace` and in `job.json` (`JobExec::no_trace`): the recorder makes no recording, and the job still runs. A
+runner of another trust than `mine` never gets the overlay's protected paths, so its slot differs and its job is not
+recorded. A slot of the old hub has no digest and no check.
+
 ### The jobserver and IO as budgets (`linux::jobserver`, `linux::io`)
 
 A job's parallelism is sized twice: once at its start (`{jobs}` is the largest `n` whose need at `n` units fits the

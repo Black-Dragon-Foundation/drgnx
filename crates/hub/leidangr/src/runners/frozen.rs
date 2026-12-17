@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use forseti::passkey::{self, TreeFile};
 use sha2::{Digest, Sha256 as Sha};
 use sleipnir::artifact::image::TreeFiles;
 use sleipnir::proto::ManifestEntry;
@@ -26,7 +27,11 @@ pub struct FrozenFiles {
     frozen: Frozen,
     changed: BTreeMap<String, Change>,
     paths: BTreeSet<String>,
-    /// `(path, git blob id)` of every file, the overlay's laid over the commit's.
+    /// Every file with its git mode and blob id: the commit's, the overlay's laid over them, then the declared extras.
+    /// It equals what a runner's slot holds after it syncs these inputs (the recorded keys' listing proof).
+    files: Vec<TreeFile>,
+    /// `(path, git blob id)` of `files`, in the same order: the view that artifact globs read. Built with `files`,
+    /// from the same rows, and never changed.
     listing: Vec<(String, String)>,
 }
 
@@ -38,19 +43,25 @@ impl FrozenFiles {
     /// FROZEN's tree: its commit's listing read from git, the overlay's files read from the store.
     pub fn new(b: &saman::Blocking, frozen: &Frozen) -> villa::Result<FrozenFiles> {
         let top = frozen.worktree.clone();
-        let committed = sync::tree_listing(b, &top, &frozen.tree)?;
+        let committed = sync::tree_files(b, &top, &frozen.tree)?;
+        // the overlay, then the extras over it: the order a runner lays them over the commit
         let mut changed = BTreeMap::new();
-        for e in &frozen.manifest {
+        let mut modes = BTreeMap::new();
+        for e in frozen.manifest.iter().chain(&frozen.extras) {
             match e {
-                ManifestEntry::File { path, sha256, .. } => {
+                ManifestEntry::File {
+                    path, sha256, mode, ..
+                } => {
                     changed.insert(path_of(path), Change::Put(sha256.0));
+                    modes.insert(path_of(path), passkey::git_mode(*mode));
                 }
                 ManifestEntry::Deleted { path } => {
                     changed.insert(path_of(path), Change::Deleted);
                 }
             }
         }
-        let mut by_path: BTreeMap<String, String> = committed.into_iter().collect();
+        let mut by_path: BTreeMap<String, TreeFile> =
+            committed.into_iter().map(|t| (t.path.clone(), t)).collect();
         for (path, change) in &changed {
             match change {
                 Change::Deleted => {
@@ -59,17 +70,30 @@ impl FrozenFiles {
                 Change::Put(sha) => {
                     let bytes = eitri::fs::read(b, sync::blob_path(frozen, sha))
                         .map_err(|e| villa::Error::io(format!("{path}: {e}")))?;
-                    by_path.insert(path.clone(), sleipnir::sync::returned::blob_id(&bytes));
+                    let mode = modes.get(path).copied();
+                    by_path.insert(
+                        path.clone(),
+                        TreeFile {
+                            path: path.clone(),
+                            mode,
+                            blob: sleipnir::sync::returned::blob_id(&bytes),
+                        },
+                    );
                 }
             }
         }
+        let files: Vec<TreeFile> = by_path.into_values().collect();
         Ok(FrozenFiles {
             top,
             commit: frozen.commit.clone(),
             frozen: frozen.clone(),
             changed,
-            paths: by_path.keys().cloned().collect(),
-            listing: by_path.into_iter().collect(),
+            paths: files.iter().map(|t| t.path.clone()).collect(),
+            listing: files
+                .iter()
+                .map(|t| (t.path.clone(), t.blob.clone()))
+                .collect(),
+            files,
         })
     }
 
@@ -99,6 +123,11 @@ impl FrozenFiles {
     /// `(path, git blob id)` of the tree's files: what an artifact's `inputs` globs are matched on.
     pub fn listing(&self) -> &[(String, String)] {
         &self.listing
+    }
+
+    /// The tree's files with their modes: what the unit keys and the recorded manifests read.
+    pub fn files(&self) -> &[TreeFile] {
+        &self.files
     }
 
     fn bytes(&self, b: &saman::Blocking, path: &str) -> Option<Vec<u8>> {
@@ -163,6 +192,8 @@ impl TreeFiles for FrozenFiles {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    mod rk;
 
     fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
         let out = crate::proc::Command::new("git")

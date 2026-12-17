@@ -403,7 +403,7 @@ impl Queue {
         &self,
         id: &forseti::stage::StageId,
         tree_key: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         now: u64,
         max_age: Option<u64>,
     ) -> villa::Result<Option<Vec<String>>> {
@@ -419,7 +419,7 @@ impl Queue {
         &self,
         id: &forseti::stage::StageId,
         tree_key: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         fresh: bool,
         timing: bool,
     ) -> villa::Result<Option<(String, u64)>> {

@@ -496,6 +496,7 @@ mod tests {
             unit_from_argv: None,
             helper: None,
             cache_stats: None,
+            no_trace: None,
         }
     }
 

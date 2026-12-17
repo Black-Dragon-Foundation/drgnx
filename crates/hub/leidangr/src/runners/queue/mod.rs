@@ -2658,7 +2658,7 @@ impl Queue {
         st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         now: u64,
         max_age: Option<u64>,
     ) -> jb::Later<Option<Vec<String>>> {
@@ -2671,7 +2671,7 @@ impl Queue {
         st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
     ) -> jb::Later<Option<(String, u64)>> {
         st.store.reuse_later(id, tree_key, files)
     }
@@ -2684,7 +2684,7 @@ impl Queue {
         st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         fresh: bool,
         timing: bool,
     ) -> jb::Later<Option<(String, u64)>> {

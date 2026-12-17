@@ -606,6 +606,7 @@ impl Platform for LinuxPlatform {
                 ..HelperSpec::default()
             }),
             cache_stats,
+            no_trace: meta.no_trace,
         }
         .write(b, dir)
         .map_err(|e| villa::Error::unavailable(format!("job.json: {e}")))?;

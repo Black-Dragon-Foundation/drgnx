@@ -301,7 +301,7 @@ pub struct Store {
     waiting_on: BTreeMap<String, BTreeSet<String>>,
     health: BTreeMap<String, Health>,
     /// The frozen file listings, plans and inputs of the live jobs.
-    pub(super) units: HashMap<String, Arc<Vec<(String, String)>>>,
+    pub(super) units: HashMap<String, Arc<Vec<forseti::passkey::TreeFile>>>,
     pub(super) plans: HashMap<String, Listed>,
     pub(super) frozen: HashMap<String, Arc<Frozen>>,
     /// The checks the file holds, and the ends not told yet.
@@ -905,7 +905,7 @@ impl Store {
 
     /// Job ID's frozen file listing (`(path, git blob id)`), when it is a unit-keyed stage's: what its units' keys are
     /// computed from ([`super::super::unitcache::UnitCache::files`]).
-    pub fn unit_files(&self, id: &str) -> Option<Arc<Vec<(String, String)>>> {
+    pub fn unit_files(&self, id: &str) -> Option<Arc<Vec<forseti::passkey::TreeFile>>> {
         self.units.get(id).cloned()
     }
 

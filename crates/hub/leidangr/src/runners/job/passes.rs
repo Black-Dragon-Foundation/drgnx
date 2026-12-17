@@ -152,7 +152,7 @@ impl Store {
         &mut self,
         id: &StageId,
         tree: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         now: u64,
         max_age: Option<u64>,
     ) -> super::store::Later<Option<Vec<String>>> {
@@ -165,7 +165,7 @@ impl Store {
         &mut self,
         id: &StageId,
         tree: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
     ) -> super::store::Later<Option<(String, u64)>> {
         let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
         self.later(move |c| reuse_in(c, &id, &tree, &files))
@@ -210,7 +210,7 @@ impl Store {
         &self,
         id: &StageId,
         tree: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         now: u64,
         max_age: Option<u64>,
     ) -> Option<Vec<String>> {
@@ -223,7 +223,7 @@ impl Store {
         &self,
         id: &StageId,
         tree: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
     ) -> Option<(String, u64)> {
         let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
         self.read_sync(move |c| reuse_in(c, &id, &tree, &files))
@@ -264,7 +264,7 @@ fn keys_at(
     c: &urdr::Connection,
     id: &StageId,
     tree: &str,
-    files: &[(String, String)],
+    files: &[forseti::passkey::TreeFile],
     gate: bool,
 ) -> Option<std::collections::BTreeMap<String, String>> {
     let units = if id.needs_listing() {
@@ -284,7 +284,7 @@ pub(super) fn green_in(
     c: &urdr::Connection,
     id: &StageId,
     tree: &str,
-    files: &[(String, String)],
+    files: &[forseti::passkey::TreeFile],
     now: u64,
     max_age: Option<u64>,
 ) -> Option<Vec<String>> {
@@ -306,7 +306,7 @@ pub(super) fn reuse_in(
     c: &urdr::Connection,
     id: &StageId,
     tree: &str,
-    files: &[(String, String)],
+    files: &[forseti::passkey::TreeFile],
 ) -> Option<(String, u64)> {
     let keys = keys_at(c, id, tree, files, false)?;
     let stage = id.digest();
@@ -354,10 +354,11 @@ mod tests {
         }
     }
 
-    fn files(a: &str, b: &str) -> Vec<(String, String)> {
+    fn files(a: &str, b: &str) -> Vec<forseti::passkey::TreeFile> {
+        use forseti::passkey::TreeFile;
         vec![
-            ("crates/a/lib.rs".into(), a.into()),
-            ("crates/b/lib.rs".into(), b.into()),
+            TreeFile::new("crates/a/lib.rs", 0o100644, a),
+            TreeFile::new("crates/b/lib.rs", 0o100644, b),
         ]
     }
 
@@ -372,7 +373,7 @@ mod tests {
         j: &str,
         id: &StageId,
         tree: &str,
-        f: &[(String, String)],
+        f: &[forseti::passkey::TreeFile],
         (verdict, a, b): (Verdict, bool, bool),
         now: u64,
     ) {

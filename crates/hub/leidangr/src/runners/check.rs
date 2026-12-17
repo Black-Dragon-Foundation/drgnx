@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 
 use forseti::caches::CacheSpec;
+use forseti::passkey::TreeFile;
 use forseti::{
     ArtifactBuild, ArtifactKey, ArtifactUse, Canon, Derived, Expect, Kind, Role, Weight,
 };
@@ -74,6 +75,8 @@ pub struct TreeFacts<'a> {
     pub tree_key: &'a str,
     /// `(path, git blob id)` of the tree's files.
     pub listing: &'a [(String, String)],
+    /// The same files with their modes (`listing`'s rows, in the same order): what the unit keys read.
+    pub files: &'a [TreeFile],
     /// A gate's: `(path, blob id)` of the base commit's files (what a fetch's `config` reads); none for an author.
     pub base_listing: Option<&'a [(String, String)]>,
     /// Seconds since the epoch at the freeze: the period of a `refresh` (one number for every job of the check).
@@ -838,7 +841,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
                 &template,
                 w.select.is_some(),
                 cx.facts.tree_key,
-                std::sync::Arc::new(cx.facts.listing.to_vec()),
+                std::sync::Arc::new(cx.facts.files.to_vec()),
             )
             .map(|mut u| {
                 u.max_age = match (u.max_age, gate_age) {
@@ -983,6 +986,15 @@ mod tests {
     mod dirty_log;
     mod scope;
     mod scratch;
+
+    /// The rows of LISTING as files of mode `100644`.
+    fn files_of(listing: &[(String, String)]) -> Vec<TreeFile> {
+        listing
+            .iter()
+            .map(|(p, b)| TreeFile::new(p.clone(), 0o100644, b.clone()))
+            .collect()
+    }
+
     const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const E: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
@@ -1101,6 +1113,7 @@ full = ["after", "unit", "perf"]
         let facts = TreeFacts {
             tree_key: "tree-1",
             listing: &listing,
+            files: &files_of(&listing),
             base_listing: None,
             now: 0,
             overlay: &[],
@@ -1148,6 +1161,7 @@ full = ["after", "unit", "perf"]
         let facts = TreeFacts {
             tree_key: "tree-1",
             listing: &listing,
+            files: &files_of(&listing),
             base_listing: None,
             now: 0,
             overlay: &[],
@@ -1243,6 +1257,7 @@ run = ["true"]
         let facts = TreeFacts {
             tree_key: "tree-1",
             listing: &listing,
+            files: &files_of(&listing),
             base_listing: None,
             now: 0,
             overlay: &[],
@@ -1929,6 +1944,7 @@ run = ["true"]
                 let facts = TreeFacts {
                     tree_key: tree,
                     listing: &listing,
+                    files: &files_of(&listing),
                     base_listing: None,
                     now: 0,
                     overlay: &[],

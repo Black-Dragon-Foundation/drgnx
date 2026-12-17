@@ -6710,6 +6710,13 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   artifact inputs and the key listing are read from the freeze (`runners::frozen::FrozenFiles`: the commit's files with
   the overlay's laid over them, the overlay's bytes from the blob store), so an edit made after the submit reaches
   neither the graph nor the job a runner syncs (`an_edit_after_submit_never_reaches_the_job`).
+- **The listing** (`FrozenFiles::files`, `forseti::passkey::TreeFile`): each file with its path, its git mode and its blob
+  id. It holds the commit's files, the overlay's laid over them, then the declared extras: the files a runner's slot holds
+  after it syncs the same inputs (`the_listing_equals_the_slot_with_extras_and_overlay` proves it with real git). The mode
+  is in no declared key (`declared_keys_ignore_the_mode`); a recording's manifest (recorded keys) holds it.
+  `FrozenFiles::listing` is the `(path, blob id)` view of the same rows, for artifact globs. A stored listing of the old
+  format (`[path, blob]` rows) decodes with no mode: no manifest is made from it. `JobSpec.derived.listing_digest` is the
+  digest of the listing (`passkey::listing_digest`) that a traced stage's runner compares with its slot's.
 - **The graph** (`check::graph`, pure): `expand` turns the words (`STAGE`, `STAGE=ROWS`, a pipeline) into stages, each
   after its `needs`, once each; every stage becomes a `Planned` job with its argv (`{rows}` kept as one item only when
   rows are selected, through the stage's dialect), its toolchain's identity, the artifacts it uses (key and build spec)

@@ -87,6 +87,9 @@ pub struct JobExec {
     /// the reader of its text: job-exec reads it once the job has ended ([`super::cachestats`]).
     #[serde(default)]
     pub cache_stats: Option<super::cachestats::StatsFile>,
+    /// Why the job is not recorded (recorded keys): its slot does not hold the tree the hub keyed. The recorder reads it.
+    #[serde(default)]
+    pub no_trace: Option<forseti::recorded::NoTraceReason>,
 }
 
 /// What the job helper serves the job: `sleipnir job-helper` in the job's own service, ended with job-exec.
@@ -997,6 +1000,7 @@ mod tests {
             unit_from_argv: None,
             helper: None,
             cache_stats: None,
+            no_trace: None,
         }
     }
 

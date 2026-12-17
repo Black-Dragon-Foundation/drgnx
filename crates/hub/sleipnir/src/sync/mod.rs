@@ -28,6 +28,7 @@ pub mod cred;
 pub mod fs;
 pub mod git;
 pub mod guard;
+pub mod listing;
 pub mod mirror;
 pub(crate) mod mtimes;
 pub mod outputs;

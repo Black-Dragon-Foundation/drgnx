@@ -10,13 +10,13 @@
 //!
 //! A unit's key is `StageId::unit_key`; the whole tree's is the unit [`PROJECT`](crate::passkey::PROJECT).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 
 use crate::cachekey::Feed;
 use crate::model::Role;
-use crate::passkey::{self, Extras, StageKey, UnitDef};
+use crate::passkey::{self, Extras, StageKey, TreeFile, UnitDef};
 
 /// What a stage's unit keys read besides its identity: the files its `inputs` and `key-ignore` pick, and the extras the
 /// project file adds.
@@ -122,12 +122,8 @@ impl StageId {
         }
     }
 
-    /// The key of every unit of UNITS at the tree FILES (`(path, git blob id)`). The unit `.` is the whole tree.
-    pub fn unit_keys(
-        &self,
-        units: &[UnitDef],
-        files: &[(String, String)],
-    ) -> BTreeMap<String, String> {
+    /// The key of every unit of UNITS at the tree FILES (path, mode, git blob id). The unit `.` is the whole tree.
+    pub fn unit_keys(&self, units: &[UnitDef], files: &[TreeFile]) -> BTreeMap<String, String> {
         let platform = self.platform();
         passkey::unit_keys(&self.stage_key(&platform), units, files, &self.key.extras)
     }
@@ -140,11 +136,7 @@ impl StageId {
 
     /// The keys `jobs green` asks for: a stage with `key-paths` its one whole-tree key (the unit `.`), any other the
     /// keys of UNITS.
-    pub fn gate_keys(
-        &self,
-        units: &[UnitDef],
-        files: &[(String, String)],
-    ) -> BTreeMap<String, String> {
+    pub fn gate_keys(&self, units: &[UnitDef], files: &[TreeFile]) -> BTreeMap<String, String> {
         if self.key.extras.key_paths.is_empty() {
             let platform = self.platform();
             passkey::unit_keys(&self.stage_key(&platform), units, files, &self.key.extras)
@@ -156,12 +148,7 @@ impl StageId {
     }
 
     /// The key of UNIT among UNITS at FILES: the one function; the whole tree is `unit_key(".", …)`.
-    pub fn unit_key(
-        &self,
-        unit: &str,
-        units: &[UnitDef],
-        files: &[(String, String)],
-    ) -> Option<String> {
+    pub fn unit_key(&self, unit: &str, units: &[UnitDef], files: &[TreeFile]) -> Option<String> {
         let platform = self.platform();
         let key = self.stage_key(&platform);
         if unit == passkey::PROJECT {
@@ -173,6 +160,25 @@ impl StageId {
             return passkey::unit_keys(&key, &[], files, &extras).remove(passkey::PROJECT);
         }
         passkey::unit_keys(&key, units, files, &self.key.extras).remove(unit)
+    }
+
+    /// The paths that [`StageId::unit_key`] feeds for UNIT: the files its declared key covers.
+    pub fn declared_paths(
+        &self,
+        unit: &str,
+        units: &[UnitDef],
+        files: &[TreeFile],
+    ) -> BTreeSet<String> {
+        let platform = self.platform();
+        let key = self.stage_key(&platform);
+        if unit == passkey::PROJECT {
+            let extras = Extras {
+                key_paths: vec![],
+                ..self.key.extras.clone()
+            };
+            return passkey::declared_paths(&key, &[], files, &extras, unit);
+        }
+        passkey::declared_paths(&key, units, files, &self.key.extras, unit)
     }
 }
 
@@ -199,10 +205,10 @@ mod tests {
         }
     }
 
-    fn tree() -> Vec<(String, String)> {
+    fn tree() -> Vec<TreeFile> {
         vec![
-            ("src/a.rs".into(), "b1".into()),
-            ("crates/x/lib.rs".into(), "b2".into()),
+            TreeFile::new("src/a.rs", 0o100644, "b1"),
+            TreeFile::new("crates/x/lib.rs", 0o100644, "b2"),
         ]
     }
 
@@ -221,7 +227,7 @@ mod tests {
         let units = [unit("x", "crates/x"), unit("y", "crates/y")];
         let with_pack = |blob: &str| {
             let mut t = tree();
-            t.push((crate::passkey::PACK_FILE.to_string(), blob.to_string()));
+            t.push(TreeFile::new(crate::passkey::PACK_FILE, 0o100644, blob));
             t
         };
         let base = id().unit_keys(&units, &with_pack("j1"));
@@ -352,7 +358,7 @@ mod tests {
         assert_eq!(whole.len(), 64);
         assert_eq!(s.unit_keys(&[], &tree()).get("."), Some(&whole));
         let mut moved = tree();
-        moved[0].1 = "b9".into();
+        moved[0].blob = "b9".into();
         assert_ne!(s.unit_key(".", &[], &moved), Some(whole));
         let units = [unit("x", "crates/x"), unit("y", "crates/y")];
         assert!(s.unit_key("x", &units, &tree()).is_some());
