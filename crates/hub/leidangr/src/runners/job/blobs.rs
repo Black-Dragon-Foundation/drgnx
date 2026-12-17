@@ -4,7 +4,9 @@
 //! and a restart reads each list once. The reference form is the file's own: a [`Job`] in memory is whole.
 
 use super::phase::Job;
+use super::store::{db, decode};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 /// Where the big lists are in a job's JSON (every one is `artifacts` of a build spec set).
@@ -21,31 +23,92 @@ pub const MIN: usize = 2048;
 pub const KEY: &str = "$blob";
 
 /// The rows `job_blob` takes for job body V: its big lists, each as (digest, JSON), replaced in V by references.
-pub fn split(_v: &mut Value) -> Vec<(String, String)> {
-    vec![]
+pub fn split(v: &mut Value) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = vec![];
+    for path in PATHS {
+        let Some(slot) = at_mut(v, path) else {
+            continue;
+        };
+        // a reference already (or no list): nothing to move
+        if !slot.is_array() {
+            continue;
+        }
+        let text = slot.to_string();
+        if text.len() < MIN {
+            continue;
+        }
+        let digest: String = Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        *slot = serde_json::json!({ KEY: digest });
+        if !rows.iter().any(|r| r.0 == digest) {
+            rows.push((digest, text));
+        }
+    }
+    rows
+}
+
+/// The value at PATH in V, when every step of it is there.
+fn at_mut<'a>(v: &'a mut Value, path: &[&str]) -> Option<&'a mut Value> {
+    path.iter().try_fold(v, |c, k| c.get_mut(*k))
 }
 
 /// V with each reference made whole again: FETCH gives the list of a digest.
 pub fn join(
-    _v: &mut Value,
-    _fetch: &mut dyn FnMut(&str) -> villa::Result<Value>,
+    v: &mut Value,
+    fetch: &mut dyn FnMut(&str) -> villa::Result<Value>,
 ) -> villa::Result<()> {
+    for path in PATHS {
+        let Some(slot) = at_mut(v, path) else {
+            continue;
+        };
+        let Some(digest) = slot.get(KEY).and_then(Value::as_str).map(String::from) else {
+            continue;
+        };
+        *slot = fetch(&digest)?;
+    }
     Ok(())
 }
 
 /// Job J as the row of `job` keeps it, with the blob rows it needs.
 pub fn encode_job(j: &Job) -> villa::Result<(String, Vec<(String, String)>)> {
-    Ok((super::store::encode(j)?, vec![]))
+    let mut v = serde_json::to_value(j).map_err(db)?;
+    let rows = split(&mut v);
+    Ok((v.to_string(), rows))
 }
 
 /// The job that BODY is, its references read from C (CACHE: the lists read so far, one parse per digest).
 pub fn decode_job(
-    _c: &urdr::Connection,
+    c: &urdr::Connection,
     body: &str,
-    _cache: &mut HashMap<String, Value>,
+    cache: &mut HashMap<String, Value>,
 ) -> villa::Result<Job> {
-    super::store::decode(body)
+    let mut v: Value = decode(body)?;
+    join(&mut v, &mut |digest| {
+        if let Some(list) = cache.get(digest) {
+            return Ok(list.clone());
+        }
+        let text: String = c
+            .query_row(
+                "select body from job_blob where digest = ?1",
+                [digest],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        let list: Value = decode(&text)?;
+        cache.insert(digest.to_string(), list.clone());
+        Ok(list)
+    })?;
+    serde_json::from_value(v).map_err(db)
 }
+
+/// The statement that keeps a list by its digest: a list there is the same list.
+pub const KEEP: &str = "insert or ignore into job_blob(digest, body) values (?1, ?2)";
+
+/// The lists no job refers to any more are deleted (a job's row names its lists by digest).
+pub const SWEEP: &str = "delete from job_blob where not exists \
+    (select 1 from job where instr(job.body, job_blob.digest) > 0)";
 
 /// The schema step to 5: every `job` row is written in the new form.
 pub fn migrate(_b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
@@ -53,7 +116,28 @@ pub fn migrate(_b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result
 }
 
 /// [`migrate`] on a connection.
-pub fn rewrite(_c: &urdr::Connection) -> urdr::Result<()> {
+pub fn rewrite(c: &urdr::Connection) -> urdr::Result<()> {
+    let ids: Vec<String> = c
+        .prepare("select id from job")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for id in ids {
+        let body: String =
+            c.query_row("select body from job where id = ?1", [&id], |r| r.get(0))?;
+        let mut v: Value = serde_json::from_str(&body)
+            .map_err(|e| urdr::Error::Refused(format!("job {id}: {e}")))?;
+        let rows = split(&mut v);
+        if rows.is_empty() {
+            continue;
+        }
+        for (digest, text) in rows {
+            c.execute(KEEP, (digest, text))?;
+        }
+        c.execute(
+            "update job set body = ?2 where id = ?1",
+            (&id, v.to_string()),
+        )?;
+    }
     Ok(())
 }
 
@@ -199,6 +283,37 @@ mod tests {
             drop(s);
             let again = reload(b, dir.path());
             assert_eq!(again.jobs(), jobs, "the same jobs in the same states");
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs file: a list that no job names any more is swept; one a job still names stays
+    #[test]
+    fn a_sweep_drops_the_lists_no_job_names() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            s.enter(with_list("xa", 40), None, &ctx(100)).unwrap();
+            s.enter(with_list("xb", 41), None, &ctx(100)).unwrap();
+            s.seal();
+            s.flush(b);
+            assert_eq!(rows(&s, "select count(*) from job_blob"), 2);
+            let sweep_after = |id: &'static str| {
+                super::super::store::row_op(move |tx| {
+                    tx.execute("delete from job where id = ?1", [id])
+                        .map_err(db)?;
+                    tx.execute(SWEEP, []).map_err(db)?;
+                    Ok(())
+                })
+            };
+            s.write_rows(sweep_after("xa")).unwrap();
+            s.seal();
+            s.flush(b);
+            assert_eq!(
+                rows(&s, "select count(*) from job_blob"),
+                1,
+                "xb's list stays"
+            );
         })
         .unwrap();
     }

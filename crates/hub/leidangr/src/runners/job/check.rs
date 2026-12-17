@@ -38,7 +38,7 @@ fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
     let body: String = c
         .query_row("select body from job where id = ?1", [id], |r| r.get(0))
         .ok()?;
-    let job: Job = decode(&body).ok()?;
+    let job: Job = super::blobs::decode_job(c, &body, &mut Default::default()).ok()?;
     let end = job.phase.ended()?;
     let events: Vec<(u64, super::phase::Phase)> = {
         let mut st = c

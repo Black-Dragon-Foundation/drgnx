@@ -50,6 +50,8 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
     let version = super::publish::version_of(c);
     // the jobs, each with its rev
     let mut jobs = BTreeMap::new();
+    // each list a job's row names, read once
+    let mut lists = HashMap::new();
     {
         let mut st = c
             .prepare("select body, rev, due_at from job order by id")
@@ -65,7 +67,7 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
             .map_err(db)?;
         for r in rows {
             let (body, rev, due) = r.map_err(db)?;
-            let job: Job = decode(&body)?;
+            let job: Job = super::blobs::decode_job(c, &body, &mut lists)?;
             jobs.insert(
                 job.id.clone(),
                 Entry {

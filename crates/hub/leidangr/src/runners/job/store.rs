@@ -195,7 +195,7 @@ pub(super) enum Due {
 /// [`super::render::kind`]).
 fn put_op(j: &Job, was: Option<&Phase>, at: u64, due: Due, rev: u64) -> villa::Result<RowOp> {
     use super::render::{kind, phase};
-    let body = encode(j)?;
+    let (body, lists) = super::blobs::encode_job(j)?;
     let id = j.id.clone();
     let word = j.phase.word().to_string();
     let ended = j.phase.ended().map(|e| e.at as i64);
@@ -206,6 +206,9 @@ fn put_op(j: &Job, was: Option<&Phase>, at: u64, due: Due, rev: u64) -> villa::R
         None
     };
     Ok(row_op(move |tx| {
+        for (digest, text) in &lists {
+            tx.execute(super::blobs::KEEP, (digest, text)).map_err(db)?;
+        }
         match due {
             Due::Set(d) => tx.execute(
                 "insert into job(id, phase, ended_at, due_at, rev, body) values (?1, ?2, ?3, ?4, ?5, ?6) \
@@ -1441,6 +1444,7 @@ impl Store {
                 [cutoff as i64],
             )
             .map_err(db)?;
+            tx.execute(super::blobs::SWEEP, []).map_err(db)?;
             Ok(())
         }));
         if !gone.is_empty() {
