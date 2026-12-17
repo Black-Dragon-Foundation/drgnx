@@ -280,11 +280,8 @@ struct Out {
     stderr: String,
 }
 
-/// The version of a bundle that holds a `sleipnir` alone (a test's hub bundle, a Mac's): [`bundle::version`] of the one file.
 #[cfg(test)]
-pub(super) fn bundle_version(sleipnir: &[u8]) -> String {
-    bundle::version(&[("sleipnir", sleipnir)])
-}
+use bundle::{FILLER, test_version as bundle_version};
 
 /// The folder under the hub's bundles RECORD's runner takes: its architecture, or the Mac bundle.
 fn bundle_dir_of(rec: &Record) -> String {
@@ -2367,10 +2364,14 @@ mod tests {
         }
     }
 
-    /// The hub's x86_64 bundle under BUNDLES, its `sleipnir` holding BYTES.
+    /// The hub's x86_64 bundle under BUNDLES, its `sleipnir` holding BYTES: a whole bundle (the other files hold
+    /// [`FILLER`]), as a copy refuses a bundle that lacks one.
     fn hub_bundle(b: &saman::Blocking, bundles: &std::path::Path, bytes: &[u8]) {
         eitri::fs::create_dir_all(b, bundles.join("x86_64")).unwrap();
         eitri::replace_file(b, &bundles.join("x86_64/sleipnir"), bytes).unwrap();
+        for (name, filler) in FILLER {
+            eitri::replace_file(b, &bundles.join("x86_64").join(name), filler).unwrap();
+        }
     }
 
     /// The program each `serve` the rig started ran from (its argv's first word), in order.
@@ -2511,7 +2512,7 @@ mod tests {
                     .expect("the check was refused during the copy");
                 assert_eq!(
                     row.state.text(),
-                    "copying the bundle (1 of 3, 0 MB of 4 MB)"
+                    "copying the bundle (1 of 4, 0 MB of 4 MB)"
                 );
                 // the first file is in: the second is on its way, and the list says the same
                 gate.add_permits(1);
@@ -2522,7 +2523,7 @@ mod tests {
                     .expect("the check was refused during the copy");
                 assert_eq!(
                     row.state.text(),
-                    "copying the bundle (2 of 3, 2 MB of 4 MB)"
+                    "copying the bundle (2 of 4, 2 MB of 4 MB)"
                 );
                 assert_eq!(
                     state(&r.reg).await,
@@ -2543,6 +2544,7 @@ mod tests {
                     bundle::version(&[
                         ("sleipnir", &vec![7u8; 2_000_000]),
                         ("drgnx-key", &vec![1u8; 1_000_000]),
+                        ("drgnx-njosn", b"njosn"),
                         ("drgnx-px-x86_64-linux-musl", &vec![1u8; 1_000_000]),
                     ]),
                     "the start's copy was recorded (the version holds every file)"

@@ -25,6 +25,13 @@ fn bundle(b2: &saman::Blocking, dir: &Path, body: &str) -> (PathBuf, PathBuf) {
     );
     crate::blocking(b2, move |b| eitri::fs::write(b, &at, text)).unwrap();
     eitri::fs::set_permissions(b2, &sleipnir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // the other files of the bundle's list: an install refuses a bundle that lacks one
+    for name in crate::runners::bundle::files(std::env::consts::ARCH, false)
+        .iter()
+        .skip(1)
+    {
+        eitri::replace_file(b2, &arch.join(name), b"x").unwrap();
+    }
     (dir.join("bundles"), marker)
 }
 

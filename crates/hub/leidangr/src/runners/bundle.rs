@@ -32,6 +32,22 @@ pub(super) fn version(files: &[(&str, &[u8])]) -> String {
     d.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
+/// The other files of a test's hub bundle (`registry`'s `hub_bundle`) and what they hold.
+#[cfg(test)]
+pub(super) const FILLER: [(&str, &[u8]); 3] = [
+    ("drgnx-key", b"key"),
+    ("drgnx-njosn", b"njosn"),
+    ("drgnx-px-x86_64-linux-musl", b"px"),
+];
+
+/// The version of a test's hub bundle with the `sleipnir` SLEIPNIR: [`version`] of its files.
+#[cfg(test)]
+pub(super) fn test_version(sleipnir: &[u8]) -> String {
+    let mut files = vec![("sleipnir", sleipnir)];
+    files.extend(FILLER);
+    version(&files)
+}
+
 /// The files of a bundle that the hub holds, each with its content, in list order.
 pub(super) type Loaded = Vec<(String, Vec<u8>)>;
 
@@ -55,8 +71,9 @@ pub(super) async fn load(
 ) -> Result<Loaded, String> {
     let mut out = vec![("sleipnir".to_string(), sleipnir)];
     for name in files(arch, mac).into_iter().skip(1) {
-        if let Ok(bytes) = tokio::fs::read(dir.join(&name)).await {
-            out.push((name, bytes));
+        match tokio::fs::read(dir.join(&name)).await {
+            Ok(bytes) => out.push((name, bytes)),
+            Err(e) => return Err(unreadable(dir, &name, &e)),
         }
     }
     Ok(out)
@@ -71,11 +88,20 @@ pub(super) fn load_blocking(
 ) -> Result<Loaded, String> {
     let mut out = vec![("sleipnir".to_string(), sleipnir)];
     for name in files(arch, false).into_iter().skip(1) {
-        if let Ok(bytes) = eitri::fs::read(b, dir.join(&name)) {
-            out.push((name, bytes));
+        match eitri::fs::read(b, dir.join(&name)) {
+            Ok(bytes) => out.push((name, bytes)),
+            Err(e) => return Err(unreadable(dir, &name, &e)),
         }
     }
     Ok(out)
+}
+
+/// Why the bundle in DIR is not copied: its file NAME of the list cannot be read.
+fn unreadable(dir: &std::path::Path, name: &str, e: &dyn std::fmt::Display) -> String {
+    format!(
+        "the runner bundle in {} lacks `{name}` ({e}): build it again with `bin/drgnx build runner-bundle`",
+        dir.display()
+    )
 }
 
 #[cfg(test)]
