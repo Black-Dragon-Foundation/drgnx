@@ -287,7 +287,7 @@ pub struct Handle {
 impl Store {
     /// Open the file (migrating a read-write one) on the caller, then move the connection to its own thread.
     pub fn spawn(b: &saman::Blocking, spec: StoreSpec) -> Result<(Store, Handle)> {
-        Store::spawn_with(b, spec, Limits::DEFAULT)
+        Store::spawn_with(b, spec, Limits::standard())
     }
 
     /// [`Store::spawn`] judging its pressure by LIMITS (a test's small numbers).
@@ -307,7 +307,7 @@ impl Store {
         spec: StoreSpec,
         disks: &Disks,
     ) -> Result<(Store, Handle)> {
-        Store::spawn_in(b, spec, Limits::DEFAULT, None, Some(disks))
+        Store::spawn_in(b, spec, Limits::standard(), None, Some(disks))
     }
 
     /// [`Store::spawn_with`] with BEFORE, which the sync thread runs ahead of each checkpoint (a test holds the thread).
