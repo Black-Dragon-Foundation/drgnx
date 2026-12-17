@@ -233,6 +233,7 @@ impl Queue {
             Ok(fx) => self.carry(b, st, fx, None, now, &mut out),
             Err(e) => tracing::warn!("runners: the job store's restart: {}", e.message()),
         }
+        self.rebuild_on(st, now);
         // the artifact copies' restart story follows their jobs' (spec §12)
         self.copies_restart(b, st, now);
         let jobs: BTreeSet<String> = st
@@ -248,6 +249,40 @@ impl Queue {
         }
         st.ask_place();
         out
+    }
+
+    /// The jobs on runners as backfill and the machine lines count them, read again from the store after a restart (F16): an
+    /// attempt a runner still holds is adopted at its hello, and its room is what its placing kept on the job
+    /// ([`jb::Room`]). One already counted stays as it is.
+    fn rebuild_on(&self, st: &mut Core, now: u64) {
+        for j in st.store.live_all_arcs() {
+            let Some(name) = j.phase.runner().map(String::from) else {
+                continue;
+            };
+            if st.on.contains_key(&j.id) {
+                continue;
+            }
+            let room = j.room.unwrap_or(jb::Room {
+                reserve_mib: j.spec.mem_mib.min,
+                cores: j.spec.cores.min,
+                expected_s: forseti::history::DEFAULT_MINUTES * 60.0,
+                since: now,
+                priority: j.own,
+            });
+            st.on.insert(
+                j.id.clone(),
+                OnMachine {
+                    machine: name,
+                    since: room.since,
+                    expected_s: room.expected_s,
+                    need_mib: room.reserve_mib,
+                    cores: room.cores,
+                    priority: room.priority,
+                    restartable: j.spec.restartable,
+                    warm: false,
+                },
+            );
+        }
     }
 
     /// A job that runs here since before a hub restart (its unit adopted): it counts against this machine's room until

@@ -338,3 +338,38 @@ fn a_listing_of_the_live_jobs_copies_no_ended_body() {
     })
     .unwrap();
 }
+
+// [D] pure (F16): a job that a runner holds is counted on its machine line after the queue reads the store again (a hub
+// update or a rebuild): its room is what its placing kept, so `running` and `reserved` stay true and the queue never
+// places a second job into room that the first one holds
+#[test]
+fn a_job_on_a_runner_still_counts_on_its_machine_after_a_restart() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), true);
+            q.submit_on_owner(job("x1", Priority::P3, 2048), 101);
+            assert_eq!(placed(&q, 102).as_deref(), Some("r1"), "placed on r1");
+            let line = |q: &TestQueue| {
+                q.machine_block_on_owner(103)
+                    .into_iter()
+                    .find(|l| l.name == "r1")
+                    .expect("the line of r1")
+            };
+            let before = line(&q);
+            assert_eq!(before.running, 1, "the job is placed on r1");
+            assert!(before.reserved_mib > 0, "and holds room there");
+            // the queue's memory of what is on each machine is lost, as in a new hub process
+            q.core(|st| st.on.clear());
+            assert_eq!(line(&q).running, 0, "no memory: no job counted");
+            q.restart_on_owner(["x1".to_string()].into(), 104);
+            let after = line(&q);
+            assert_eq!(
+                (after.running, after.reserved_mib),
+                (1, before.reserved_mib),
+                "the restart counts the job again, with the room it holds"
+            );
+        })
+    })
+    .unwrap();
+}
