@@ -127,6 +127,30 @@ fn open_ro(p: &str) -> i32 {
     if fd < 0 { -errno() } else { fd }
 }
 
+/// `open(2)` of a C string that exists already: no allocation, for a child that was forked in this process.
+fn open_c(c: &CString) -> i32 {
+    // SAFETY: a valid C string.
+    let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd < 0 { -errno() } else { fd }
+}
+
+/// `fork` as a bare `clone(SIGCHLD)`. `libc::fork` holds the allocator's locks while the kernel waits for the answer to
+/// the notified `clone`, and the answering threads of these tests are in this same process and allocate: a deadlock.
+/// (In the runner the listener is another process.) A child of this makes no allocation.
+fn raw_fork() -> i32 {
+    // SAFETY: a clone with only SIGCHLD is a fork; the callers' children make plain calls and `_exit`.
+    unsafe {
+        libc::syscall(
+            libc::SYS_clone,
+            libc::SIGCHLD as u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+        ) as i32
+    }
+}
+
 fn close(fd: i32) {
     // SAFETY: an fd this test opened.
     assert_eq!(unsafe { libc::close(fd) }, 0);
@@ -134,8 +158,7 @@ fn close(fd: i32) {
 
 /// Fork; the child runs `child` and `_exit`s with its code. The parent waits and gives the exit code.
 fn fork_wait(child: impl FnOnce() -> i32) -> i32 {
-    // SAFETY: the child only makes plain calls and `_exit`s; the parent waits for it.
-    let pid = unsafe { libc::fork() };
+    let pid = raw_fork();
     assert!(pid >= 0, "fork: {}", errno());
     if pid == 0 {
         let code = child();
@@ -235,9 +258,9 @@ fn r03_an_int_0x80_open_gives_foreign_abi() {
 #[test]
 fn r00_the_shim_with_the_reads_set_reaches_execve() {
     let (seen, code) = run(CallSet::Reads, |_b| {
+        let prog = cstr("/bin/true");
+        let args = [prog.as_ptr(), std::ptr::null()];
         fork_wait(|| {
-            let prog = cstr("/bin/true");
-            let args = [prog.as_ptr(), std::ptr::null()];
             // SAFETY: valid C strings and a null-terminated argv.
             unsafe { libc::execv(prog.as_ptr(), args.as_ptr()) };
             100 + errno()
@@ -378,14 +401,13 @@ fn r13_an_orphan_gets_the_nearest_known_ancestor() {
             unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) },
             0
         );
-        // SAFETY: fork; the child makes plain calls only.
-        let c = unsafe { libc::fork() };
+        let orphan = cstr("/tmp/njosn-orphan");
+        let c = raw_fork();
         assert!(c >= 0);
         if c == 0 {
-            // SAFETY: as above.
-            let g = unsafe { libc::fork() };
+            let g = raw_fork();
             if g == 0 {
-                open_ro("/tmp/njosn-orphan");
+                open_c(&orphan);
                 // SAFETY: `_exit` never returns.
                 unsafe { libc::_exit(0) };
             }
@@ -470,12 +492,13 @@ fn r14_a_signal_storm_with_sa_restart_loses_no_read() {
 #[test]
 fn r08_unshare_m_gives_foreign_view() {
     let (seen, code) = run(CallSet::Reads, |_b| {
+        let status = cstr("/proc/self/status");
         fork_wait(|| {
             // SAFETY: a plain call.
             if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) } != 0 {
                 return 100 + errno().min(100);
             }
-            open_ro("/proc/self/status");
+            open_c(&status);
             0
         })
     });
@@ -602,6 +625,9 @@ fn r06_a_nested_install_gets_its_subtree_and_the_outer_keeps_it() {
     let (outer, inner) = saman::entry(|b| {
         let (fd_tx, fd_rx) = mpsc::channel();
         let (inner_tx, inner_rx) = mpsc::channel();
+        // the inner task goes on only when its supervisor listens: the outer sends nothing before the inner's hello, and
+        // ends its streams when every task is gone (the hand-off of a real inner supervisor waits the same way)
+        let (go_tx, go_rx) = mpsc::channel::<()>();
         drop(
             saman::spawn_thread("njosn-test-work", move |b| {
                 let fd = njosn::install(&install_opts(CallSet::Reads)).expect("outer install");
@@ -611,9 +637,10 @@ fn r06_a_nested_install_gets_its_subtree_and_the_outer_keeps_it() {
                     open_ro("/y");
                 })
                 .unwrap();
-                let a = saman::spawn_thread("njosn-test-a", move |_b| {
+                let a = saman::spawn_thread("njosn-test-a", move |b| {
                     let fd = njosn::install(&install_opts(CallSet::Opens)).expect("inner install");
                     inner_tx.send(fd).unwrap();
+                    saman::recv(b, &go_rx).expect("the inner supervisor listens");
                     open_ro("/x");
                 })
                 .unwrap();
@@ -626,7 +653,16 @@ fn r06_a_nested_install_gets_its_subtree_and_the_outer_keeps_it() {
         let (mut collector, events) = collect(rx);
         let outer = Listener::start(outer_fd, Options::default(), tx).unwrap();
         let inner_fd = saman::recv(b, &inner_rx).unwrap();
-        let inner = listen_until_end(b, inner_fd);
+        let (itx, irx) = mpsc::sync_channel(4096);
+        let (mut icollector, ievents) = collect(irx);
+        let inner_listener = Listener::start(inner_fd, Options::default(), itx).unwrap();
+        go_tx.send(()).unwrap();
+        let inner_ended = inner_listener.join();
+        assert_ne!(icollector.wait_blocking(), saman::tree::End::Panicked);
+        let inner = Seen {
+            events: std::mem::take(&mut *saman::lock(&ievents)),
+            ended: inner_ended,
+        };
         let ended = outer.join();
         assert_ne!(collector.wait_blocking(), saman::tree::End::Panicked);
         let outer = Seen {

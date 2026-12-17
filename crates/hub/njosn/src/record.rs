@@ -91,7 +91,40 @@ fn say(text: &str) {
 /// The shim: connect to the helper's socket SOCK, install the filter, hand its fd over and become CMD. Without a helper
 /// (no socket, or the install refused) CMD runs untraced and the helper's recording ends `Untraced`; a filter that the
 /// helper did not take ends the shim with [`NOT_TAKEN`], because every notified call would block for ever.
+///
+/// The filter is installed on a worker thread, never on the main thread: `exit_group` is a notified call, so a process
+/// whose filter nobody serves cannot even end (the call would fail, and the C library goes on to crash). The main thread
+/// stays free of the filter and ends the process with the worker's answer; when the worker execs, the new program
+/// replaces the whole process, and the filter stays with it.
 pub fn record_main(
+    b: &saman::Blocking,
+    sock: &Path,
+    nonce: u64,
+    features: &Features,
+    cmd: &[OsString],
+) -> i32 {
+    let (tx, rx) = std::sync::mpsc::channel();
+    // the worker waits here after its answer, until the process ends: a thread that ended would run the notified `exit`
+    let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+    let (sock, features, cmd) = (sock.to_path_buf(), *features, cmd.to_vec());
+    let worker = saman::spawn_thread("njosn-shim", move |b| {
+        let code = run_shim(b, &sock, nonce, &features, &cmd);
+        if tx.send(code).is_ok() {
+            drop(saman::recv(b, &hold_rx));
+        }
+    });
+    let code = match worker {
+        Ok(_handle) => saman::recv(b, &rx).unwrap_or(NOT_RUN),
+        Err(e) => {
+            say(&format!("drgnx-njosn: no thread for the filter: {e}\n"));
+            NOT_RUN
+        }
+    };
+    drop(hold_tx);
+    code
+}
+
+fn run_shim(
     b: &saman::Blocking,
     sock: &Path,
     nonce: u64,

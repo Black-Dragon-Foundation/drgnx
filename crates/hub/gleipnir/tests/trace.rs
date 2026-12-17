@@ -247,10 +247,12 @@ mod trace {
         .unwrap();
     }
 
-    /// A command that already runs under a listener (the whole tree is traced) cannot install a second one: the
-    /// wrapper reports `busy` to the supervisor and runs the command, which the first listener still sees.
+    /// A command that already runs under a listener (the whole tree is traced) installs a second one through njosn's
+    /// nesting (docs/develop/njosn.md, "Nesting"): the outer listener answers the install with a stream, the wrapper hands
+    /// it to the supervisor as a listener, and the first listener still sees the command. (Before njosn the kernel's
+    /// `EBUSY` made this `busy`; the one-level limit is njosn's `r07`.)
     #[test]
-    fn a_second_listener_is_ebusy_and_reported() {
+    fn a_second_listener_nests_through_the_first() {
         saman::entry(|b| {
             let s = Sup::new(b);
             let a = s.file(b, "a", "one\n");
@@ -267,7 +269,7 @@ mod trace {
             assert_eq!((outer.hello.scope, outer.handed), (Scope::Tree, "listener"));
             let second = s.trace(&mut child, ListenOptions::default());
             assert_eq!(second.hello.command, "cat a");
-            assert_eq!(second.handed, "busy");
+            assert_eq!(second.handed, "listener");
             let out = run(child);
             assert!(
                 text(&out.stdout).ends_with("one\n"),
@@ -276,6 +278,7 @@ mod trace {
             );
             let seen = outer.finish();
             assert!(seen.reads.contains(&a), "{seen:?}");
+            assert!(second.finish().reads.contains(&a));
         })
         .unwrap();
     }

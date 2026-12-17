@@ -573,7 +573,10 @@ impl Shared {
         }
         let a = n.data.args;
         let mut losses = Vec::new();
-        let got = self.extract(b, row, &a, task, &mut losses);
+        let mut got = self.extract(b, row, &a, task, &mut losses);
+        // a connect to the loopback is data between two tasks: who listens is found while the call waits, because the
+        // listener may close its socket as soon as the connect goes on
+        got.owner = loopback_of(row, &got).map(|addr| crate::procnet::loopback_owner(b, tid, addr));
         if !self.valid(n.id) {
             // the call was cancelled (a signal and a restart): what was read is not the call's
             self.counts.aborted.fetch_add(1, Ordering::Relaxed);
@@ -658,13 +661,6 @@ impl Shared {
         }
         if got.items.is_empty() {
             let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-            // a connect to the loopback is data between two tasks: who listens is known only now
-            let loopback = match (&got.addr, row.kind, row.name) {
-                (Some(SockAddr::Inet(a)), CallKind::Socket, "connect") if a.ip().is_loopback() => {
-                    Some(*a)
-                }
-                _ => None,
-            };
             let call = Call {
                 seq,
                 task,
@@ -677,8 +673,7 @@ impl Shared {
                 addr: got.addr.clone(),
             };
             self.emit(Some(task.tgid), Event::Call(call));
-            if let Some(a) = loopback {
-                let owner = crate::procnet::loopback_owner(b, task.tid, a);
+            if let Some(owner) = got.owner {
                 self.emit(Some(task.tgid), Event::Owner { call: seq, owner });
             }
         }
@@ -719,6 +714,16 @@ struct Got {
     flags: u64,
     addr: Option<SockAddr>,
     argv: Option<Vec<OsString>>,
+    /// A connect to the loopback: the task that listens there (none: nobody found), looked up while the call waited.
+    owner: Option<Option<TaskId>>,
+}
+
+/// The loopback address that a `connect` goes to.
+fn loopback_of(row: &Row, got: &Got) -> Option<std::net::SocketAddr> {
+    match (&got.addr, row.kind, row.name) {
+        (Some(SockAddr::Inet(a)), CallKind::Socket, "connect") if a.ip().is_loopback() => Some(*a),
+        _ => None,
+    }
 }
 
 /// `AT_FDCWD`.
