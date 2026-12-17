@@ -720,3 +720,29 @@ fn r16_a_gleipnir_style_hand_off_is_unchanged_under_an_outer_recorder() {
     assert!(inner.call_at("/handoff").is_some(), "{:?}", inner.events);
     assert!(outer.call_at("/handoff").is_some());
 }
+
+/// A `connect` to the loopback comes with the task that listens there, found while the call waits.
+#[test]
+fn r23_a_loopback_connect_names_the_task_that_listens() {
+    let (seen, (addr, me)) = run(CallSet::Reads, |b| {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let c = eitri::socket::connect_tcp(b, addr).unwrap();
+        std::hint::black_box((&l, &c));
+        (addr, std::process::id())
+    });
+    let call = seen
+        .calls()
+        .into_iter()
+        .find(|c| c.kind == CallKind::Socket && c.addr == Some(SockAddr::Inet(addr)))
+        .expect("the connect");
+    let owner = seen
+        .events
+        .iter()
+        .find_map(|e| match e {
+            Event::Owner { call: s, owner } if *s == call.seq => Some(*owner),
+            _ => None,
+        })
+        .expect("an owner event");
+    assert_eq!(owner.map(|o| o.tgid), Some(me));
+}

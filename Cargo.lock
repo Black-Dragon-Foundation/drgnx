@@ -5024,6 +5024,7 @@ dependencies = [
 name = "njosn"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "draugr",
  "eitri",
  "forseti",
@@ -7384,6 +7385,7 @@ dependencies = [
  "hlaup",
  "libc",
  "libloading",
+ "njosn",
  "proptest",
  "quick-xml 0.42.0",
  "regex",

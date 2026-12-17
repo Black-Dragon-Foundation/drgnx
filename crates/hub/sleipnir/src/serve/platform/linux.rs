@@ -533,6 +533,7 @@ impl Platform for LinuxPlatform {
                 },
                 git_ro: req.git_ro.clone(),
                 jobserver: req.jobserver.clone(),
+                trace: None,
                 uses: match &plan {
                     super::artifacts::Plan::Run(r) => r.uses.clone(),
                     _ => vec![],
@@ -722,6 +723,7 @@ impl Platform for LinuxPlatform {
                         caches: r.caches.clone(),
                         git_ro: req.git_ro.clone(),
                         jobserver: req.jobserver.clone(),
+                        trace: None,
                         uses: r.uses.clone(),
                         out: r.out.clone(),
                         env: r.env.clone(),

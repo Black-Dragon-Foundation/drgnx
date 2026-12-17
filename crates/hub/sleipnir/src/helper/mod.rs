@@ -20,6 +20,8 @@ pub use crate::linux::disk;
 pub mod keys;
 #[cfg(feature = "runner")]
 pub mod net;
+pub mod record;
+pub mod reduce;
 
 use crate::linux::jobexec::JobExec;
 use std::io::{self, Read, Write};

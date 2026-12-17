@@ -181,6 +181,10 @@ fn hide(ev: &Event) -> Event {
             argv: argv.clone(),
         },
         Event::Gone { task } => Event::Gone { task: z(task) },
+        Event::Owner { call, owner } => Event::Owner {
+            call: *call,
+            owner: owner.as_ref().map(z),
+        },
         Event::Loss { task, loss } => Event::Loss {
             task: task.as_ref().map(z),
             loss: loss.clone(),

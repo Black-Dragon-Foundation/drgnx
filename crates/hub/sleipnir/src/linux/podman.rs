@@ -57,6 +57,7 @@ pub const WORK: &str = "/work";
 pub use forseti::outputs::OUTPUTS_INSIDE;
 
 mod conf;
+pub mod trace;
 pub use conf::{allowed_for, fs_matrix, kvm_projects};
 /// Where `drgnx-key` appears.
 pub const KEY_HELPER: &str = "/run/drgnx/key";
@@ -184,6 +185,9 @@ pub struct RunnerMounts {
     /// The machine's jobserver fifo, for a job that takes part: bind-mounted at [`JOBSERVER_INSIDE`], with `MAKEFLAGS`
     /// naming it.
     pub jobserver: Option<PathBuf>,
+    /// A traced job (recorded keys): the shim and the helper's socket are mounted read-only, and the command runs
+    /// behind the shim ([`trace`]). None: the job runs as it is.
+    pub trace: Option<trace::TraceMounts>,
     /// The artifacts the job uses, each read-only at its own path under [`ART_INSIDE`].
     pub uses: Vec<UseMount>,
     /// An artifact build's `.part` folder: `rw,Z` at [`OUT_INSIDE`].
@@ -1300,6 +1304,7 @@ mod tests {
     mod argv;
     use argv::{TAG, caps, on_runner, rcaps, req, strs, with_runner};
     mod fs_layers;
+    mod rk;
     mod run_limit;
     mod store_mounts;
 }

@@ -16,7 +16,7 @@ sync = ["dep:forseti", "dep:serde_json", "dep:sha2", "dep:sha1", "dep:tar", "dep
 # the probe, the reservation files and the executor: blocking, std, rustix and serde only, no tokio; the probe's
 # facts are the protocol's. It needs `sync`: the disk guard's stop floor reads the runner's register, and a job's git dir
 # (`gitro`) is made by `sync` and mounted by the podman argv here
-linux = ["proto", "sync", "dep:forseti", "dep:serde_json", "dep:rustix", "dep:libc", "dep:regex", "dep:quick-xml", "dep:libloading", "std-owners"]  # (libloading: not on musl, see below)
+linux = ["proto", "sync", "dep:forseti", "dep:serde_json", "dep:rustix", "dep:libc", "dep:regex", "dep:quick-xml", "dep:libloading", "dep:njosn", "std-owners"]  # (libloading: not on musl, see below)
 # the standards' owner crates (errors, files, processes, time, threads, output, paths): every blocking module reaches
 # them; the wire protocol and the key line stay pure
 std-owners = ["dep:villa", "dep:eitri", "dep:draugr", "dep:stund", "dep:saman", "dep:annall", "dep:stig", "dep:tracing"]
@@ -43,6 +43,7 @@ similar = { workspace = true, optional = true }  # a returned patch's hunks (the
 secrecy = { workspace = true, features = ["serde"], optional = true }
 zeroize = { workspace = true, optional = true }
 gleipnir = { path = "../gleipnir", version = "0.1.0", optional = true }
+njosn = { path = "../njosn", version = "0.1.0", optional = true }  # the recorder's reader, shim and probe
 ferja = { path = "../ferja", version = "0.1.0", optional = true }  # the job helper's relay sidecar
 hlaup = { path = "../hlaup", version = "0.1.0", optional = true }  # a job's own drgnx-key copy, never busy (ETXTBSY)
 bifrost = { path = "../bifrost", version = "0.1.0", optional = true }  # the files download's HTTP client (its `Upstream`)

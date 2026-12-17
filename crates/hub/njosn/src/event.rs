@@ -119,6 +119,13 @@ pub enum Event {
     Gone {
         task: TaskId,
     },
+    /// The task that owns the loopback socket which call `call` (a `connect`) went to, found in the answering thread
+    /// while the call waits (the tables are gone after the job); none: not found. The reducer reads data that passes
+    /// between units from it.
+    Owner {
+        call: u64,
+        owner: Option<TaskId>,
+    },
     Loss {
         task: Option<TaskId>,
         loss: Loss,

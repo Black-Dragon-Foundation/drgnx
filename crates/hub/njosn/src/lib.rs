@@ -18,11 +18,14 @@ mod install;
 #[cfg(target_os = "linux")]
 mod listen;
 mod mounts;
+pub mod probe;
 #[cfg(target_os = "linux")]
 mod procnet;
 mod program;
 #[cfg(target_os = "linux")]
 mod read;
+#[cfg(target_os = "linux")]
+pub mod record;
 #[cfg(target_os = "linux")]
 mod resolve;
 mod table;

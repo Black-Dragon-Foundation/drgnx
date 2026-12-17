@@ -65,6 +65,7 @@ fn runner_req(argv: &[&str]) -> ContainerReq {
             }],
             git_ro: None,
             jobserver: None,
+            trace: None,
             uses: vec![],
             out: None,
             env: vec![],

@@ -639,8 +639,16 @@ impl Shared {
             self.emit(Some(task.tgid), Event::Call(call));
         }
         if got.items.is_empty() {
+            let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+            // a connect to the loopback is data between two tasks: who listens is known only now
+            let loopback = match (&got.addr, row.kind, row.name) {
+                (Some(SockAddr::Inet(a)), CallKind::Socket, "connect") if a.ip().is_loopback() => {
+                    Some(*a)
+                }
+                _ => None,
+            };
             let call = Call {
-                seq: self.seq.fetch_add(1, Ordering::Relaxed),
+                seq,
                 task,
                 kind: row.kind,
                 nr,
@@ -651,6 +659,10 @@ impl Shared {
                 addr: got.addr.clone(),
             };
             self.emit(Some(task.tgid), Event::Call(call));
+            if let Some(a) = loopback {
+                let owner = crate::procnet::loopback_owner(b, task.tid, a);
+                self.emit(Some(task.tgid), Event::Owner { call: seq, owner });
+            }
         }
         match row.name {
             "fork" | "vfork" | "clone" | "clone3" => self.tasks.note_fork(task),
