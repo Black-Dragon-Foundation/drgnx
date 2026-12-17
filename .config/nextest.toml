@@ -4,11 +4,13 @@
 # waits must bound its own wait (docs/develop/testing.md). A binary that truly needs longer takes an override below,
 # with its name and why (one does now, below). The `ci` profile says it again, so no profile runs without an end.
 [profile.default]
+# `sleipnir`'s `fs_matrix` needs the matrix mounts of a machine with the `fs-matrix` feature: only the `fsmatrix` stage
+# (`cargo test`, which fails the test by name when the matrix is missing) runs it, never a nextest stage: the `ci`
+# profile says it again, and the old script's check runs this profile
+default-filter = "not binary(=fs_matrix)"
 slow-timeout = { period = "60s", terminate-after = 5, grace-period = "10s" }
 
 [profile.ci]
-# `sleipnir`'s `fs_matrix` needs the matrix mounts of a machine with the `fs-matrix` feature: only the `fsmatrix` stage
-# (`cargo test`, which fails the test by name when the matrix is missing) runs it, never this stage
 default-filter = "not binary(=fs_matrix)"
 slow-timeout = { period = "60s", terminate-after = 5, grace-period = "10s" }
 

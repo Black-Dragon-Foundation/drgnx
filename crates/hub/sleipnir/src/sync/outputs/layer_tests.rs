@@ -205,18 +205,19 @@ fn a_layer_of_a_job_that_did_not_end_well_is_dropped() {
     .unwrap();
 }
 
-// [D] A merge that fails (the folder cannot be written) trashes the folder whole: it is neither lent nor kept.
+// [D] A merge that fails (the folder's `data` is not a folder any more, so no entry can move into it) trashes the folder
+// whole: it is neither lent nor kept. The failure does not depend on a file mode, so it fails for root too (the old
+// container's tests run as root, which ignores a mode).
 #[test]
 fn a_merge_that_fails_trashes_the_folder() {
     saman::entry(|b| {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let (mut p, _) = layered(b, root.path());
         let (l, ty) = at(b, &mut p, &[("a.rs", "2")]);
         put(b, &l.layer.clone().unwrap().upper, "new", "x");
         let f = folder_of(&p, &l);
-        eitri::fs::set_permissions(b, f.join("data"), std::fs::Permissions::from_mode(0o500))
-            .unwrap();
+        eitri::fs::remove_dir_all(b, f.join("data")).unwrap();
+        eitri::replace_file(b, &f.join("data"), AsRef::<[u8]>::as_ref(&"a file")).unwrap();
         let id = l.id.clone();
         let end = p.release_layer(b, l, ("w", &ty), (true, None)).unwrap();
         assert_eq!(
@@ -270,31 +271,46 @@ fn a_folder_marked_merging_is_never_lent_and_is_trashed_at_start() {
 #[test]
 fn the_merge_follows_whiteouts_and_opaque_directories_of_a_real_overlay() {
     saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let t = d.path();
-        for n in ["lower", "upper", "work", "merged"] {
-            eitri::fs::create_dir_all(b, t.join(n)).unwrap();
+        // The kernel refuses an upper folder on a file system that is itself an overlay (the old check container's `/tmp`
+        // is one). The folders go where the mount works: the temp folder, else the folder of the test binary (the target
+        // folder, a volume). No place that works: the test fails and names each place with the kernel's answer.
+        let mut places: Vec<std::path::PathBuf> = vec![std::env::temp_dir()];
+        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+            places.push(dir);
         }
-        put(b, &t.join("lower"), "kept", "k");
-        put(b, &t.join("lower"), "gone", "g");
-        put(b, &t.join("lower"), "old/a", "a");
-        put(b, &t.join("lower"), "keep/b", "b");
         let script = "mount -t overlay overlay -o \"lowerdir=$1/lower,upperdir=$1/upper,workdir=$1/work,userxattr\" \"$1/merged\" \
              && rm \"$1/merged/gone\" && rm -r \"$1/merged/old\" && mkdir \"$1/merged/old\" && echo n > \"$1/merged/old/new\" \
              && echo c > \"$1/merged/keep/c\" && echo f > \"$1/merged/fresh\"";
-        let out = crate::tool::limited(
-            b,
-            Path::new("unshare"),
-            &["-Urm", "sh", "-c", script, "sh", t.to_str().unwrap()],
-            &[],
-            std::time::Duration::from_secs(60),
-        )
-        .expect("unshare runs: the overlay tests need a user namespace");
-        assert!(
-            out.status.success(),
-            "an overlay mounts in a user namespace here: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let mut refused = vec![];
+        let mut found = None;
+        for place in &places {
+            let d = tempfile::tempdir_in(place).unwrap();
+            let t = d.path();
+            for n in ["lower", "upper", "work", "merged"] {
+                eitri::fs::create_dir_all(b, t.join(n)).unwrap();
+            }
+            put(b, &t.join("lower"), "kept", "k");
+            put(b, &t.join("lower"), "gone", "g");
+            put(b, &t.join("lower"), "old/a", "a");
+            put(b, &t.join("lower"), "keep/b", "b");
+            let out = crate::tool::limited(
+                b,
+                Path::new("unshare"),
+                &["-Urm", "sh", "-c", script, "sh", t.to_str().unwrap()],
+                &[],
+                std::time::Duration::from_secs(60),
+            )
+            .expect("unshare runs: the overlay tests need a user namespace");
+            if out.status.success() {
+                found = Some(d);
+                break;
+            }
+            refused.push(format!("{}: {}", place.display(), String::from_utf8_lossy(&out.stderr)));
+        }
+        let Some(d) = found else {
+            panic!("an overlay mounts in a user namespace on none of these file systems: {refused:?}");
+        };
+        let t = d.path();
         crate::sync::share::open_work(b, &t.join("work/work"));
         let moved = layer::merge_into(b, &t.join("lower"), &t.join("upper")).unwrap();
         assert!(moved >= 4, "{moved}");

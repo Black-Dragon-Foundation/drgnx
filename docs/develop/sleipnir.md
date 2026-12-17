@@ -1099,7 +1099,11 @@ attempt ends. A running probe's `mem-peak` file (written by job-exec) sets its r
   (`tooling/fs-matrix-setup.sh`) run the same life of a folder: a file system that clones clones, ext4 starts a layer and
   merges it. The folder with the mounts is the runner's own word: `fs-matrix = "PATH"` under `[features]` of its
   `runner.conf`. The runner then offers the `fs-matrix` feature (a job that asks is placed only on a runner that offers it), and the job gets the folder read-write at `/fs-matrix` with
-  `DRGNX_TEST_FS_MATRIX` naming it. A test that does not find its mount fails and names it.
+  `DRGNX_TEST_FS_MATRIX` naming it. A test that does not find its mount fails and names it. No `nextest` profile runs
+  this binary (`default-filter` in `default` and `ci`): a plain `cargo test` or the `fsmatrix` stage runs it.
+  The unit tests of the merge never depend on a file mode (root ignores it). The test of a real overlay mounts it in
+  the temp folder, else in the folder of the test binary, because the kernel refuses an upper folder on an overlay
+  (the old check container's `/tmp`).
 - **The attempt's fact.** `lend` writes what it did to the attempt's folder (`lend.json`, `outputs::Lend`) and logs it;
   `finish` returns it in the result as `lend`, the hub keeps it on the attempt (`Attempt::lend`, in its row), and `jobs why`
   prints one line for each attempt that named it (`attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source)`, or `target o4 (warm; a new folder, a copy of o2)`):
