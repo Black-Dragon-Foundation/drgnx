@@ -45,20 +45,21 @@ pub(super) fn version_of(loaded: &Loaded) -> String {
 }
 
 /// The files of the list that DIR holds, read; SLEIPNIR (read by the caller, who refuses a bundle without it) is the first.
-/// A file of the list that DIR lacks is left out: an older bundle has fewer.
+/// A file of the list that cannot be read is an error that names the file and the folder: a bundle is whole or it is
+/// not copied.
 pub(super) async fn load(
     dir: &std::path::Path,
     arch: &str,
     mac: bool,
     sleipnir: Vec<u8>,
-) -> Loaded {
+) -> Result<Loaded, String> {
     let mut out = vec![("sleipnir".to_string(), sleipnir)];
     for name in files(arch, mac).into_iter().skip(1) {
         if let Ok(bytes) = tokio::fs::read(dir.join(&name)).await {
             out.push((name, bytes));
         }
     }
-    out
+    Ok(out)
 }
 
 /// [`load`] on a blocking thread (the local runner's install).
@@ -67,19 +68,52 @@ pub(super) fn load_blocking(
     dir: &std::path::Path,
     arch: &str,
     sleipnir: Vec<u8>,
-) -> Loaded {
+) -> Result<Loaded, String> {
     let mut out = vec![("sleipnir".to_string(), sleipnir)];
     for name in files(arch, false).into_iter().skip(1) {
         if let Ok(bytes) = eitri::fs::read(b, dir.join(&name)) {
             out.push((name, bytes));
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // [D] (audit A8): a bundle folder that lacks a file of the list is an error that names the file and the folder, for
+    // each file, in the blocking load and the async one; a whole folder loads every file in list order
+    #[test]
+    fn a_bundle_folder_that_lacks_a_listed_file_is_an_error_naming_the_file_and_the_folder() {
+        saman::entry(|b| {
+            let arch = "x86_64";
+            for missing in ["drgnx-key", "drgnx-njosn", "drgnx-px-x86_64-linux-musl"] {
+                let dir = tempfile::tempdir().unwrap();
+                for name in files(arch, false).iter().skip(1) {
+                    if name != missing {
+                        eitri::replace_file(b, &dir.path().join(name), b"x").unwrap();
+                    }
+                }
+                let want = |e: &str| {
+                    assert!(e.contains(missing), "{e}");
+                    assert!(e.contains(&dir.path().display().to_string()), "{e}");
+                };
+                want(&load_blocking(b, dir.path(), arch, b"s".to_vec()).unwrap_err());
+                let at = dir.path().to_path_buf();
+                let e = saman::block_on_current(async move {
+                    load(&at, arch, false, b"s".to_vec()).await.unwrap_err()
+                });
+                want(&e);
+                // the file is there: the load is whole
+                eitri::replace_file(b, &dir.path().join(missing), b"x").unwrap();
+                let whole = load_blocking(b, dir.path(), arch, b"s".to_vec()).unwrap();
+                let names: Vec<&str> = whole.iter().map(|(n, _)| n.as_str()).collect();
+                assert_eq!(names, files(arch, false));
+            }
+        })
+        .unwrap();
+    }
 
     // [D] pure: the bundle script's list (`for b in sleipnir drgnx-key drgnx-njosn drgnx-px; do`, with `drgnx-px` named
     // `drgnx-px-<arch>-linux-musl` on disk) and the hub's list name the same files in the same order; a Mac bundle is

@@ -62,7 +62,8 @@ fn install(b2: &saman::Blocking, spec: &Spec) -> villa::Result<Option<PathBuf>> 
         ))
     })?;
     // the files of the one list (`runners::bundle`); the folder's name is the version that all of them give
-    let loaded = bundle::load_blocking(b2, &from, arch, sleipnir);
+    let loaded =
+        bundle::load_blocking(b2, &from, arch, sleipnir).map_err(villa::Error::unavailable)?;
     let dir = spec.root.join("bin").join(bundle::version_of(&loaded));
     eitri::fs::create_dir_all(b2, &dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())).with_source(e))?;
@@ -338,6 +339,32 @@ mod tests {
                 make(b"one"),
                 make(b"two"),
                 "the folder is named by every file"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] (audit A8): the install refuses a bundle folder that lacks a file of the list, names the file, and makes no folder
+    #[test]
+    fn the_local_install_refuses_a_bundle_that_lacks_a_listed_file() {
+        saman::entry(|b| {
+            let arch = std::env::consts::ARCH;
+            let dir = tempfile::tempdir().unwrap();
+            let from = dir.path().join("bundles").join(arch);
+            eitri::fs::create_dir_all(b, &from).unwrap();
+            for name in ["sleipnir", "drgnx-key", "drgnx-njosn"] {
+                eitri::replace_file(b, &from.join(name), b"x").unwrap();
+            }
+            let spec = Spec {
+                root: dir.path().join("root"),
+                bundles: Some(dir.path().join("bundles")),
+                platform: None,
+            };
+            let e = install(b, &spec).unwrap_err().to_string();
+            assert!(e.contains(&format!("drgnx-px-{arch}-linux-musl")), "{e}");
+            assert!(
+                !eitri::fs::present(b, dir.path().join("root/bin")),
+                "a folder was made"
             );
         })
         .unwrap();

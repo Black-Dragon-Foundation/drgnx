@@ -873,7 +873,9 @@ impl Registry {
         let sleipnir = self.hub_sleipnir(bundle_dir, arch).await?;
         // the files of the one list (`runners::bundle`; a Mac's is `sleipnir` alone: it takes no keyed jobs and no
         // containers), and the version they all give
-        let loaded = bundle::load(&dir, arch, mac, sleipnir).await;
+        let loaded = bundle::load(&dir, arch, mac, sleipnir)
+            .await
+            .map_err(refused)?;
         let bundle = bundle::version_of(&loaded);
         // a Mac's root is the runner account's own, 0700, and its checksum tool is `shasum`
         let (sum, made) = if mac {
@@ -993,7 +995,8 @@ impl Registry {
             dir == MAC_BUNDLE,
             sleipnir,
         )
-        .await;
+        .await
+        .map_err(failed)?;
         if bundle::version_of(&loaded) == rec.bundle {
             return Ok(None);
         }
