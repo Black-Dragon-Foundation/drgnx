@@ -200,3 +200,6 @@ pub struct TraceSpec {
     pub facts: Vec<Fact>,
     pub tables: TraceTables,
 }
+
+mod fixed;
+pub use fixed::{FixedPart, fixed_part};

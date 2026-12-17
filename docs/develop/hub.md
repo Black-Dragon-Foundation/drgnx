@@ -6717,6 +6717,10 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   `FrozenFiles::listing` is the `(path, blob id)` view of the same rows, for artifact globs. A stored listing of the old
   format (`[path, blob]` rows) decodes with no mode: no manifest is made from it. `JobSpec.derived.listing_digest` is the
   digest of the listing (`passkey::listing_digest`) that a traced stage's runner compares with its slot's.
+- **Traced stages** (`check::packjob::trace_spec`): a stage with `trace = true` (and no `timing` lane) gets
+  `JobSpec.derived.trace` (the facts it names and its preset's `[trace]` tables, `forseti::recorded::TraceSpec`) and
+  `derived.listing_digest`. The stage's `run` words that name tree files are in every unit key (`unitcache::key_cfg`,
+  `extra_files`). `forseti::recorded::fixed_part` is the hash of what a stage adds to a recorded key besides files.
 - **The graph** (`check::graph`, pure): `expand` turns the words (`STAGE`, `STAGE=ROWS`, a pipeline) into stages, each
   after its `needs`, once each; every stage becomes a `Planned` job with its argv (`{rows}` kept as one item only when
   rows are selected, through the stage's dialect), its toolchain's identity, the artifacts it uses (key and build spec)

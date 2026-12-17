@@ -271,6 +271,34 @@ A stage reaches its output folders through its preset (the `cargo` preset sets `
 its line. If a runner still meets a placeholder that is not set for the job, the job ends `infra: pack`, which never
 counts against the runner.
 
+## Recorded keys: `trace` and `facts` (format 2)
+
+A pack of format 2 (`jobs = 2`) may set two keys on a stage. They are in phase 1 of recorded keys: the declared keys of
+a pass record stay in force, and nothing is skipped because of a recording.
+
+- `trace = true`: the runner records the files each unit of the stage reads, and the hub keeps a manifest with the pass
+  record. `jobs check` and `jobs compare` then show where the declared key and the reads differ. The stage's preset needs
+  a `[trace]` table (the `cargo` preset has one), and the stage is not on the `timing` lane: the recorder's cost is in
+  the numbers it would measure. An artifact may set `trace` too.
+- `facts = ["kernel", "gpu"]`: machine facts that are inputs of the stage's results and are no files. The facts are
+  `kernel`, `cpu`, `memory` and `gpu`. A stage names only the facts its tests depend on; a fact it does not name is a risk
+  that it accepts.
+
+A preset's `[trace]` table says how a recording maps to the preset's units: three commands that print the tables
+`EXE<TAB>UNIT`, `HASH<TAB>PACKAGE_DIR<TAB>DEPFILE<TAB>BUILD_OUTPUT` and `UNIT<TAB>COMPILE_HASH` (the stage's script writes
+them, because the container ends with its command), and five patterns: `compile-from-argv`, `build-script-from-exe`,
+`rerun-if-changed`, `rerun-if-env-changed` and `build-step`.
+
+Two risks that a recorded key accepts, by design: the wall time (the recorder adds a cost to each call it watches; the
+cost gate of the plan measures it) and the hardware facts that a stage does not name. The assumption is that a unit with
+the same read contents and the same fixed part reads the same paths and gives the same result.
+
+A tree file that a stage's `run` names (a script, a config) is part of the key of every unit of that stage, whatever
+the stage's `inputs` say. The rule is generic: any argv word that is the path of a file in the tree counts; words that
+name no file (`bash`, `--`, `{rows}`) add nothing.
+
+A pack of format 1 that sets `trace` or `facts` is refused with "`trace` needs `jobs = 2`".
+
 ## Pass records
 
 A stage that sets `split = "units"` has one **pass record** per unit (a crate, a workspace package, a Go package, a

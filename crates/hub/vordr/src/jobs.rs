@@ -73,6 +73,8 @@ const TOP: &[&str] = &[
     "tools",
 ];
 const STAGE_ONLY: &[&str] = &[
+    "trace",
+    "facts",
     "host",
     "split",
     "preset",
@@ -96,6 +98,7 @@ const STAGE_ONLY: &[&str] = &[
     "progress",
 ];
 const ARTIFACT_ONLY: &[&str] = &[
+    "trace",
     "kind",
     "keep",
     "retain",
@@ -1298,6 +1301,7 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
     };
     pack.check_refs(&mut cx);
     pack.check_jobs_flags(&mut cx);
+    pack.check_trace(&mut cx);
     if cx.errs.is_empty() {
         pack.add_after_needs();
         Ok(pack)
@@ -1317,6 +1321,19 @@ fn leaves<'a>(v: &'a Canon, out: &mut Vec<&'a str>) {
         Canon::Str(s) => out.push(s),
         Canon::List(l) => l.iter().for_each(|x| leaves(x, out)),
         _ => {}
+    }
+}
+
+/// The refusal for a key that a format older than MIN does not have: the pack names its own format first.
+fn needs_version(key: &str, min: i64) -> String {
+    format!("`{key}` needs `jobs = {min}`")
+}
+
+/// The string at KEY of a resolved entry.
+fn str_of_canon<'a>(c: &'a Canon, key: &str) -> Option<&'a str> {
+    match c.get(key) {
+        Some(Canon::Str(s)) => Some(s),
+        _ => None,
     }
 }
 
@@ -1392,6 +1409,63 @@ impl JobPack {
                         e.name
                     ),
                 });
+            }
+        }
+    }
+
+    /// The rules of the keys `trace` and `facts` (recorded keys): they need format 2; the facts are known words; a
+    /// timing stage is never traced; a traced stage has a preset with a `[trace]` table (a project preset is not read
+    /// here: the caller sets those after the load).
+    fn check_trace(&self, cx: &mut Cx) {
+        for (e, is_stage) in self
+            .stages
+            .iter()
+            .map(|e| (e, true))
+            .chain(self.artifacts.iter().map(|e| (e, false)))
+        {
+            let Ok(merged) = self.merged(&e.name) else {
+                continue;
+            };
+            let traced = matches!(merged.get("trace"), Some(Canon::Bool(true)));
+            let mut bad = |msg: String| {
+                cx.errs.push(LintError {
+                    file: cx.file.to_string(),
+                    line: e.line,
+                    msg,
+                })
+            };
+            for key in ["trace", "facts"] {
+                if merged.get(key).is_some() && self.version < 2 {
+                    bad(needs_version(key, 2));
+                }
+            }
+            let mut words = vec![];
+            if let Some(f) = merged.get("facts") {
+                leaves(f, &mut words);
+            }
+            for w in words {
+                if forseti::recorded::Fact::from_word(w).is_none() {
+                    bad(format!(
+                        "no fact \"{w}\" (the facts are {})",
+                        forseti::recorded::Fact::WORDS.join(", ")
+                    ));
+                }
+            }
+            if !traced {
+                continue;
+            }
+            if str_of_canon(&merged, "lane") == Some("timing") {
+                bad("a timing stage is never traced: the recorder's cost is in its numbers".into());
+            }
+            let table = e
+                .preset
+                .as_deref()
+                .and_then(|n| crate::preset::builtin(n).map(|p| p.trace.is_some()));
+            if is_stage && (e.preset.is_none() || table == Some(false)) {
+                bad(format!(
+                    "`{}` is traced: its preset needs a `[trace]` table (the `cargo` preset has one)",
+                    e.name
+                ));
             }
         }
     }

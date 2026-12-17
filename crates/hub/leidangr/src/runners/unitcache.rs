@@ -209,13 +209,31 @@ pub fn key_cfg(canon: &Canon, inputs: &[String], key_ignore: &[String], lists: b
             deps: pairs(canon.get("key-extra-deps")),
             whole_tree: canon.get("key-whole-tree").map(strs).unwrap_or_default(),
             global_dirs: canon.get("key-global-dirs").map(strs).unwrap_or_default(),
-            files: canon.get("key-extra-files").map(strs).unwrap_or_default(),
+            files: extra_files(canon),
             key_paths: match canon.get("key-paths") {
                 Some(Canon::Plist(kv)) => kv.iter().map(|(u, v)| (u.clone(), strs(v))).collect(),
                 _ => vec![],
             },
         },
     }
+}
+
+/// The files that are in every unit's key whatever the stage's `inputs` say: its `key-extra-files`, and each argv word of
+/// its `run` (a word that names a tree file is a script or a config the stage runs, so an edit of it moves every unit; a
+/// word that names no tree file matches nothing). The rule is generic: no word is known to be a script.
+fn extra_files(canon: &Canon) -> Vec<String> {
+    fn words(c: &Canon, out: &mut Vec<String>) {
+        match c {
+            Canon::Str(s) => out.push(s.clone()),
+            Canon::List(l) => l.iter().for_each(|x| words(x, out)),
+            _ => {}
+        }
+    }
+    let mut files = canon.get("key-extra-files").map(strs).unwrap_or_default();
+    if let Some(run) = canon.get("run") {
+        words(run, &mut files);
+    }
+    files
 }
 
 /// The hash of a stage's resolved CANON (its tools, `env`, command and dialect are in it).
@@ -421,6 +439,8 @@ pub fn rows_of(result: &serde_json::Value) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod rk;
 
     const METADATA: &str = "hub-core crates/hub/core\n\
         hub-wire crates/hub/wire hub-core\n\

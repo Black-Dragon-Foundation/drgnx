@@ -31,7 +31,8 @@ use super::queue::{ROWS, Suite, blank_spec};
 mod packjob;
 pub use packjob::{PackJob, apply};
 use packjob::{
-    caches_of, cores_range, int_pair, keep_of, pairs_of, seconds, steps_of, str_of, strs, wall_min,
+    caches_of, cores_range, int_pair, keep_of, pairs_of, seconds, steps_of, str_of, strs,
+    trace_spec, wall_min,
 };
 
 /// One stage word of a check: a stage or pipeline, and the rows `STAGE=A,B` selects (through the stage's dialect).
@@ -770,6 +771,11 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             .map(|d| d.split_once(':').map_or(d, |(n, _)| n).to_string()),
         ..Derived::default()
     };
+    // a traced stage: the recorder's settings, and the digest of the listing that its runner checks its slot against
+    derived.trace = trace_spec(&canon, preset.as_ref(), timing);
+    if derived.trace.is_some() {
+        derived.listing_digest = Some(forseti::passkey::listing_digest(cx.facts.files));
+    }
     let mut env = pairs_of(&canon, "env");
     if let Some(t) = &tc {
         for (k, v) in &t.env {
