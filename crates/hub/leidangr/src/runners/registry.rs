@@ -2537,8 +2537,12 @@ mod tests {
                 }
                 assert_eq!(
                     stored(&r).await.bundle,
-                    bundle_version(&vec![7u8; 2_000_000]),
-                    "the start's copy was recorded"
+                    bundle::version(&[
+                        ("sleipnir", &vec![7u8; 2_000_000]),
+                        ("drgnx-key", &vec![1u8; 1_000_000]),
+                        ("drgnx-px-x86_64-linux-musl", &vec![1u8; 1_000_000]),
+                    ]),
+                    "the start's copy was recorded (the version holds every file)"
                 );
                 assert!(
                     !state(&r.reg).await.starts_with("copying"),
