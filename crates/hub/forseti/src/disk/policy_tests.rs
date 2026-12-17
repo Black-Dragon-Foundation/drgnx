@@ -382,3 +382,15 @@ fn the_blob_store_never_goes_by_age_or_budget() {
         );
     }
 }
+
+/// [D] pure (audit C8, 2026-12-17: a `disk-policy` frame and a stored policy of an older hub lacked `share_copy_cap`, and
+/// every job of the new runner was refused): a policy that lacks a field a later build added reads with its default.
+#[test]
+fn a_policy_of_an_older_hub_reads_with_the_default_share_copy_cap() {
+    let (p, _) = resolve(475 * GB, Profile::Dedicated, &raw(), OwnerCaps::default());
+    let mut doc = serde_json::to_value(&p).unwrap();
+    let gone = doc.as_object_mut().unwrap().remove("share_copy_cap");
+    assert!(gone.is_some(), "the policy has the field to remove");
+    let old: DiskPolicy = serde_json::from_value(doc).expect("an older policy reads");
+    assert_eq!(old.share_copy_cap, crate::share::COPY_CAP_BYTES);
+}

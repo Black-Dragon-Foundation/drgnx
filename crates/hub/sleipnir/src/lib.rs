@@ -36,6 +36,8 @@ pub mod proto;
 #[cfg(any(feature = "linux", feature = "sync"))]
 #[cfg(all(feature = "runner", any(target_os = "linux", target_os = "macos")))]
 pub mod serve;
+#[cfg(all(test, any(feature = "linux", feature = "sync")))]
+mod shape;
 #[cfg(feature = "sync")]
 pub mod sync;
 #[cfg(any(feature = "linux", feature = "sync"))]

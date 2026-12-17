@@ -42,6 +42,9 @@ pub fn toolchain_of_id(id: &str) -> Option<String> {
     Some(hex.to_string())
 }
 
+/// How recently a folder was used ([`Register::use_order`]): a higher value is newer.
+type UseOrder = (u64, u64);
+
 /// The pool folders of IDS (register ids) that the disk plan keeps until the stop floor: the newest folder of each stage
 /// in each partition. A stage borrows its own folder again ([`Pick::Stage`]), so that folder is the warm one; the guard
 /// takes the others first and never the one a queued job of the stage would borrow.
@@ -57,7 +60,7 @@ pub fn best_per_stage<'a>(
     ids: impl IntoIterator<Item = &'a str>,
     live: &BTreeSet<String>,
 ) -> BTreeSet<String> {
-    let mut best: BTreeMap<(PathBuf, String), (u64, &'a str)> = BTreeMap::new();
+    let mut best: BTreeMap<(PathBuf, String), (UseOrder, &'a str)> = BTreeMap::new();
     for id in ids {
         let Some(rel) = id.strip_prefix(ID_PREFIX) else {
             continue;
@@ -74,7 +77,7 @@ pub fn best_per_stage<'a>(
             dir.parent().map(Path::to_path_buf).unwrap_or_default(),
             meta.stage,
         );
-        let used = reg.used_seq(id);
+        let used = reg.use_order(id);
         let slot = best.entry(key).or_insert((used, id));
         if used > slot.0 {
             *slot = (used, id);
@@ -91,7 +94,7 @@ pub fn newest_toolchains<'a>(
     reg: &Register,
     ids: impl IntoIterator<Item = &'a str>,
 ) -> BTreeSet<String> {
-    let mut newest: BTreeMap<String, (u64, BTreeSet<String>)> = BTreeMap::new();
+    let mut newest: BTreeMap<String, (UseOrder, BTreeSet<String>)> = BTreeMap::new();
     for id in ids {
         let Some(rel) = id.strip_prefix(ID_PREFIX) else {
             continue;
@@ -103,7 +106,7 @@ pub fn newest_toolchains<'a>(
         else {
             continue;
         };
-        let at = reg.used_seq(id);
+        let at = reg.use_order(id);
         let slot = newest
             .entry(format!("{project}/{trust}/{role}/{output}"))
             .or_insert_with(|| (at, BTreeSet::new()));
