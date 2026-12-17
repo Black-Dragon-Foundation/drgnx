@@ -188,6 +188,10 @@ pub struct TraceTables {
     pub compile_from_argv: String,
     /// A regex over an exe path; group 1 is the hash.
     pub build_script_from_exe: String,
+    /// A regex over an exe path: only a program that it matches counts as a compile (a rustc). Empty: any program (an old
+    /// preset). A caching wrapper (`sccache`) has the compile's argv but runs no compile on a hit, so it must not count.
+    #[serde(default)]
+    pub compile_exe: String,
     /// A regex over build-output lines.
     pub rerun_if_changed: String,
     /// A regex over a process's argv joined by a space.
@@ -202,6 +206,6 @@ pub struct TraceSpec {
 }
 
 mod fixed;
-pub use fixed::{FixedPart, fixed_part};
+pub use fixed::{FixedPart, fixed_part, tables_hash};
 mod manifest;
 pub use manifest::{TreeIndex, dir_digest, entries};

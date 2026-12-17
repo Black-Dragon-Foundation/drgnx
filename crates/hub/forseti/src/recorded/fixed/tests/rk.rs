@@ -24,6 +24,8 @@ fn hash(o: &Own, tweak: impl Fn(&mut FixedPart<'_>)) -> String {
         toolchain_key: "t",
         artifact_keys: &o.artifacts,
         facts: &o.facts,
+        recorder: "r1",
+        trace_tables: "p1",
     };
     tweak(&mut f);
     fixed_part(&f)
@@ -43,6 +45,9 @@ fn the_fixed_part_changes_with_each_input() {
     check(hash(&o, |f| f.platform = "linux-arm64"), "platform");
     check(hash(&o, |f| f.arch = "aarch64"), "arch");
     check(hash(&o, |f| f.toolchain_key = "t2"), "toolchain_key");
+    // F4: a fix of the recorder (its call table, its reducer) or of the preset's patterns misses every old manifest
+    check(hash(&o, |f| f.recorder = "r2"), "recorder");
+    check(hash(&o, |f| f.trace_tables = "p2"), "trace_tables");
     let vary = |edit: &dyn Fn(&mut Own)| {
         let mut v = own();
         edit(&mut v);

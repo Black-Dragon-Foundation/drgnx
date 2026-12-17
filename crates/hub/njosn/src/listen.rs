@@ -281,6 +281,11 @@ impl Listener {
         }
     }
 
+    /// Waits at most WITHIN for the kernel's notice (`POLLHUP`) that no traced task is left; whether none is. (STUB)
+    pub fn wait_gone(&self, _within: std::time::Duration) -> bool {
+        false
+    }
+
     /// Notifications so far.
     pub fn notifications(&self) -> u64 {
         match &self.inner {

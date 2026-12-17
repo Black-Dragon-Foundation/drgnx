@@ -50,12 +50,29 @@ fn the_fixed_part_takes_only_the_named_facts() {
     assert_eq!(id().fixed_part(&base), None);
 }
 
-// [D] pure: a fact that the machine did not say differs from one that it said empty
+// [D] pure (R6): a named fact that the machine did not say gives no fixed part (so no record and no hit): an arm64 host
+// with no `cpu` fact must not share one key with every other such host. One that it said empty is a value.
 #[test]
-fn a_missing_named_fact_differs_from_an_empty_one() {
+fn a_missing_named_fact_gives_no_fixed_part() {
     let stage = traced(&[Fact::Kernel]);
-    let missing = stage.fixed_part(&facts(&[]));
-    let empty = stage.fixed_part(&facts(&[("kernel", "")]));
-    assert!(missing.is_some() && empty.is_some());
-    assert_ne!(missing, empty);
+    assert_eq!(stage.fixed_part(&facts(&[])), None);
+    assert!(stage.fixed_part(&facts(&[("kernel", "")])).is_some());
+}
+
+// [D] pure (F4): the runner's recorder version is in the fixed part without the stage naming it; so are the preset's
+// trace patterns. A fix of either makes every old manifest a miss.
+#[test]
+fn a_new_recorder_version_misses_every_old_manifest() {
+    let stage = traced(&[Fact::Kernel]);
+    let part = |r: &str| stage.fixed_part(&facts(&[("kernel", "6.1"), ("recorder", r)]));
+    assert_ne!(part("r1"), part("r2"));
+    assert_eq!(part("r1"), part("r1"));
+    let other = StageId {
+        recorder_tables: "patterns-2".into(),
+        ..traced(&[Fact::Kernel])
+    };
+    assert_ne!(
+        stage.fixed_part(&facts(&[("kernel", "6.1")])),
+        other.fixed_part(&facts(&[("kernel", "6.1")]))
+    );
 }

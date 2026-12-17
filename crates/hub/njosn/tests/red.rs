@@ -799,6 +799,48 @@ fn r07b_an_unmarked_install_beside_a_subscription_is_a_typed_loss() {
     );
 }
 
+/// R4: the end of a job waits, on the kernel's own notice, for the last traced task to go (a daemon such as the sccache
+/// server goes with its container a moment after the command): `wait_gone` is false while a task lives and true when the
+/// last one is gone.
+#[test]
+fn r23_wait_gone_waits_for_the_last_task() {
+    saman::entry(|b| {
+        let (fd_tx, fd_rx) = mpsc::channel();
+        let (up_tx, up_rx) = mpsc::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        drop(
+            saman::spawn_thread("njosn-test-work", move |b| {
+                let fd = njosn::install(&install_opts(CallSet::Reads)).expect("install");
+                fd_tx.send(fd).expect("the fd");
+                let held = saman::spawn_thread("njosn-test-held", move |b| {
+                    up_tx.send(()).expect("up");
+                    saman::recv(b, &go_rx).expect("the go");
+                })
+                .unwrap();
+                saman::join(b, held).unwrap();
+            })
+            .unwrap(),
+        );
+        let fd = saman::recv(b, &fd_rx).expect("the work thread installed the filter");
+        let (tx, rx) = mpsc::sync_channel(4096);
+        let (mut collector, _events) = collect(rx);
+        let listener = Listener::start(fd, Options::default(), tx).expect("start");
+        saman::recv(b, &up_rx).expect("a task is held");
+        assert!(
+            !listener.wait_gone(std::time::Duration::from_millis(100)),
+            "a task is alive"
+        );
+        go_tx.send(()).expect("the go");
+        assert!(
+            listener.wait_gone(std::time::Duration::from_secs(20)),
+            "the last task went"
+        );
+        listener.join();
+        assert_ne!(collector.wait_blocking(), saman::tree::End::Panicked);
+    })
+    .unwrap();
+}
+
 /// gleipnir's hand-off order under an outer recorder: install, send the fd, listen on the received fd. The events are
 /// those of no outer, and a second install is `EBUSY`. (The full proof is gleipnir's own `tests/trace.rs` in a traced
 /// run.)

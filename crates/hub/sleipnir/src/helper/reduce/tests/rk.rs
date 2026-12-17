@@ -97,6 +97,8 @@ fn nr_of(name: &str) -> u32 {
         "connect" => libc::SYS_connect,
         "bind" => libc::SYS_bind,
         "unlinkat" => libc::SYS_unlinkat,
+        "utimensat" => libc::SYS_utimensat,
+        "mkdirat" => libc::SYS_mkdirat,
         other => panic!("no number for {other}"),
     }) as u32
 }
@@ -258,15 +260,15 @@ fn an_edit_of_nextest_toml_misses_for_every_unit() {
     );
 }
 
-/// A stat that a build tool makes of a file that a compile unit lists is covered by that unit's key: it leaves the
-/// stage-wide set. A stat of a file that no unit lists stays.
+/// F1 (audit 2026-12-18): a build tool's read is never dropped because some compile unit's lines list the file. A read of
+/// a file that a unit lists, by cargo or by the stage's script, is a stage input: an edit of it misses for every unit.
 #[test]
-fn a_fingerprint_stat_listed_by_a_dep_file_leaves_the_stage_wide_set() {
+fn a_build_tool_read_of_a_file_that_a_compile_lists_stays_stage_wide() {
     let mut t = tables();
     t.compile_units.insert(
         "aaaaaaaaaaaaaaaa".into(),
         CompileSpec {
-            lines: vec!["src/lib.rs".into()],
+            lines: vec!["src/lib.rs".into(), "test/jobs/nextest.sh".into()],
         },
     );
     let ev = vec![
@@ -279,6 +281,7 @@ fn a_fingerprint_stat_listed_by_a_dep_file_leaves_the_stage_wide_set() {
             0,
             vec![step("/work/src/lib.rs", true, false)],
         ),
+        read_file(1, "/work/test/jobs/nextest.sh"),
         call(
             1,
             CallKind::Stat,
@@ -288,13 +291,205 @@ fn a_fingerprint_stat_listed_by_a_dep_file_leaves_the_stage_wide_set() {
         ),
     ];
     let r = reduce(ev.into_iter(), &t);
+    let mut got: Vec<_> = r.stage_wide.iter().map(|r| r.path.as_str()).collect();
+    got.sort();
     assert_eq!(
-        r.stage_wide,
-        vec![Read {
-            path: "src/other.rs".into(),
-            kind: ReadKind::Stat
-        }]
+        got,
+        vec!["src/lib.rs", "src/other.rs", "test/jobs/nextest.sh"]
     );
+}
+
+/// B2: the run step executes copies of the test binaries in the archive's extract folder; the table names the build
+/// step's paths. The file name (it holds the unit's hash) maps the copy to its unit, if exactly one entry has it.
+#[test]
+fn the_run_step_binary_maps_to_its_unit() {
+    let ev = vec![
+        born(1, None),
+        exec(1, "/usr/bin/cargo", &["cargo"]),
+        born(5, Some(1)),
+        exec(
+            5,
+            "/outputs/target/drgnx-trace/x/target/debug/deps/a-111",
+            &["a-111"],
+        ),
+        read_file(5, "/work/data.txt"),
+    ];
+    let r = reduce(ev.into_iter(), &tables());
+    assert_eq!(
+        reads(&r.units, "a"),
+        vec![("data.txt".to_string(), ReadKind::Content)]
+    );
+    assert!(r.stage_wide.is_empty(), "{:?}", r.stage_wide);
+    // two entries with one file name: the name does not say which, so no unit is named
+    let mut t = tables();
+    t.exec_units
+        .insert("/elsewhere/deps/a-111".into(), "other".into());
+    let ev = vec![
+        born(1, None),
+        exec(
+            1,
+            "/outputs/target/drgnx-trace/x/target/debug/deps/a-111",
+            &["a-111"],
+        ),
+        read_file(1, "/work/data.txt"),
+    ];
+    let r = reduce(ev.into_iter(), &t);
+    assert!(r.units.is_empty(), "{:?}", r.units.keys());
+    assert_eq!(r.stage_wide.len(), 1);
+}
+
+/// B4: cargo (no unit) reads the fingerprints and artifacts of a borrowed target that it did not make: no loss. A task of
+/// a unit that reads an old file of the target that the stage does not name still gets `StaleOutput`; one that the stage
+/// names (an artifact of the build step's messages, fresh or built) does not.
+#[test]
+fn a_fresh_unit_of_a_borrowed_target_is_not_stale() {
+    let mut t = tables();
+    t.outputs_named
+        .insert("/outputs/target/debug/deps/libfoo-0123456789abcdef.rlib".into());
+    let mut ev = two_units();
+    ev.push(read_file(
+        1,
+        "/outputs/target/debug/.fingerprint/foo/lib-foo",
+    ));
+    ev.push(read_file(
+        10,
+        "/outputs/target/debug/deps/libfoo-0123456789abcdef.rlib",
+    ));
+    let r = reduce(ev.into_iter(), &t);
+    assert_eq!(r.outcome, Outcome::Complete);
+    assert!(r.units["a"].losses.is_empty(), "{:?}", r.units["a"].losses);
+}
+
+/// F2/R1: a file that a task opens for reading and writing is a content read when it existed, a creating open an
+/// existence read; the write does not hide it.
+#[test]
+fn a_read_write_open_of_a_tracked_file_is_a_content_read() {
+    const O_RDWR: u64 = 2;
+    let mut ev = two_units();
+    ev.truncate(4);
+    ev.push(call(
+        10,
+        CallKind::Open,
+        "openat",
+        O_RDWR,
+        vec![step("/work/db.sqlite", true, false)],
+    ));
+    // a creating open of a file that is not there: its absence is an input
+    ev.push(call(
+        10,
+        CallKind::Open,
+        "openat",
+        O_WRITE,
+        vec![step("/work/new.txt", false, false)],
+    ));
+    let r = reduce(ev.into_iter(), &tables());
+    let mut got = reads(&r.units, "a");
+    got.sort();
+    assert_eq!(
+        got,
+        vec![
+            ("db.sqlite".to_string(), ReadKind::Content),
+            ("new.txt".to_string(), ReadKind::Stat),
+        ]
+    );
+}
+
+/// F2: a `utimensat` (or chmod, truncate) of a tracked file, then a read of it: the file keeps its entry.
+#[test]
+fn a_touch_then_read_keeps_the_file_entry() {
+    let mut ev = two_units();
+    ev.truncate(4);
+    ev.push(call(
+        10,
+        CallKind::Change,
+        "utimensat",
+        0,
+        vec![step("/work/f", true, false)],
+    ));
+    ev.push(read_file(10, "/work/f"));
+    let r = reduce(ev.into_iter(), &tables());
+    assert_eq!(
+        reads(&r.units, "a"),
+        vec![("f".to_string(), ReadKind::Stat)]
+    );
+}
+
+/// F2: a change call is an existence read of its path: `mkdir` of a folder that exists, then a listing of it.
+#[test]
+fn a_change_call_is_an_existence_read() {
+    let mut ev = two_units();
+    ev.truncate(4);
+    ev.push(call(
+        10,
+        CallKind::Change,
+        "mkdirat",
+        0,
+        vec![step("/work/d", true, true)],
+    ));
+    ev.push(call(
+        10,
+        CallKind::List,
+        "getdents64",
+        0,
+        vec![step("/work/d", true, true)],
+    ));
+    let r = reduce(ev.into_iter(), &tables());
+    assert_eq!(
+        reads(&r.units, "a"),
+        vec![("d".to_string(), ReadKind::Exists)]
+    );
+}
+
+/// F2: a path that the stage (no unit) wrote and a unit reads is data between units, not a dropped read.
+#[test]
+fn a_stage_written_path_read_by_a_unit_is_a_cross_unit_loss() {
+    let mut ev = two_units();
+    ev.push(write_file(1, "/work/generated.txt"));
+    ev.push(read_file(10, "/work/generated.txt"));
+    let r = reduce(ev.into_iter(), &tables());
+    assert_eq!(reasons(&r.units["a"].losses), vec![LossReason::CrossUnit]);
+    // a build output (the target folder) that the stage made is no such data: the unit's own binaries are there
+    let mut ev = two_units();
+    ev.push(write_file(1, "/outputs/target/debug/helper"));
+    ev.push(read_file(10, "/outputs/target/debug/helper"));
+    let r = reduce(ev.into_iter(), &tables());
+    assert!(r.units["a"].losses.is_empty());
+}
+
+/// F3: an sccache client has a rustc's argv but runs no compile on a hit: it is not a run; the rustc that its server
+/// starts is.
+#[test]
+fn an_sccache_client_is_not_an_audited_compile() {
+    let mut t = tables();
+    t.trace.compile_exe = "(^|/)rustc$".into();
+    t.compile_units.insert(
+        "aaaaaaaaaaaaaaaa".into(),
+        CompileSpec {
+            lines: vec!["src/lib.rs".into()],
+        },
+    );
+    let argv = [
+        "rustc",
+        "--crate-name",
+        "x",
+        "-C",
+        "extra-filename=-aaaaaaaaaaaaaaaa",
+    ];
+    t.trace.compile_from_argv = "extra-filename=-([0-9a-f]{16})".into();
+    let ev = vec![
+        born(1, None),
+        exec(1, "/usr/bin/sccache", &argv),
+        read_file(1, "/work/src/lib.rs"),
+    ];
+    let r = reduce(ev.into_iter(), &t);
+    assert_eq!(r.compile["aaaaaaaaaaaaaaaa"].verdict, Verdict::NotRun);
+    let ev = vec![
+        born(1, None),
+        exec(1, "/usr/local/bin/rustc", &argv),
+        read_file(1, "/work/src/lib.rs"),
+    ];
+    let r = reduce(ev.into_iter(), &t);
+    assert_eq!(r.compile["aaaaaaaaaaaaaaaa"].verdict, Verdict::Trusted);
 }
 
 /// Review focus 1: a program of the archive's extract folder maps to its unit.

@@ -373,6 +373,46 @@ fn a_not_run_compile_takes_the_stored_verdict() {
     .unwrap();
 }
 
+// [D] pure (a file, F3): a trusted verdict never replaces an untrusted one at the same (hash, digest): one run that read a
+// file the compile does not list is enough to keep its dependants unrecorded, whatever a later job saw
+#[test]
+fn a_trusted_verdict_never_replaces_an_untrusted_one_at_one_key() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(b, dir.path());
+        let id = traced(Role::Author);
+        let verdict = |v: Audit| RecordedEvidence {
+            keep: 4,
+            verdicts: vec![("h1".into(), "d1".into(), v)],
+            ..RecordedEvidence::default()
+        };
+        end_with(
+            &mut s,
+            "xj0",
+            &id,
+            200,
+            verdict(Audit::Untrusted {
+                path: "secret.txt".into(),
+            }),
+        );
+        end_with(&mut s, "xj1", &id, 210, verdict(Audit::Trusted));
+        let waiting = RecordedEvidence {
+            keep: 4,
+            manifests: vec![manifest(
+                "a",
+                "f1",
+                "a1",
+                vec![("h1".to_string(), "d1".to_string())],
+            )],
+            reports: vec![report("a")],
+            ..RecordedEvidence::default()
+        };
+        end_with(&mut s, "xj2", &id, 220, waiting);
+        assert_eq!(count(&s, "job_unit_manifest"), 0);
+    })
+    .unwrap();
+}
+
 // [D] pure (a file): the same end applied twice leaves one row: the second is refused, and a row is replaced, not added
 #[test]
 fn a_restart_between_end_and_record_keeps_one_row() {

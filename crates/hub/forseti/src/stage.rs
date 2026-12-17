@@ -53,6 +53,10 @@ pub struct StageId {
     /// under [`StageId::fixed_part`]; none: the declared keys.
     #[serde(default)]
     pub recorded: Option<Vec<Fact>>,
+    /// A hash of the preset's `[trace]` patterns (a traced stage): in the fixed part, so a fix of a pattern misses every
+    /// old manifest.
+    #[serde(default)]
+    pub recorder_tables: String,
 }
 
 impl StageId {
@@ -60,6 +64,7 @@ impl StageId {
     /// count); none for a stage that is not traced.
     pub fn fixed_part(&self, facts: &BTreeMap<String, String>) -> Option<String> {
         let named = self.recorded.as_ref()?;
+        let all = facts;
         // only the named facts; one the machine did not say is absent, which differs from one it said empty
         let facts: BTreeMap<String, String> = named
             .iter()
@@ -82,6 +87,8 @@ impl StageId {
             toolchain_key: &self.toolchain,
             artifact_keys: &artifact_keys,
             facts: &facts,
+            recorder: all.get("recorder").map_or("", String::as_str),
+            trace_tables: &self.recorder_tables,
         }))
     }
 
@@ -188,6 +195,7 @@ mod tests {
             arch: "x86_64".into(),
             key: KeyCfg::default(),
             recorded: None,
+            recorder_tables: String::new(),
         }
     }
 

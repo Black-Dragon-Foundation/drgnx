@@ -165,6 +165,7 @@ const TRACE: &[&str] = &[
     "unit-edges",
     "compile-from-argv",
     "build-script-from-exe",
+    "compile-exe",
     "rerun-if-changed",
     "build-step",
 ];
@@ -422,6 +423,12 @@ fn trace_decl(cx: &mut Cx, item: &Item) -> Option<forseti::recorded::TraceTables
         unit_edges,
         compile_from_argv: pat("compile-from-argv"),
         build_script_from_exe: pat("build-script-from-exe"),
+        // optional: a preset without it counts any program that matches the argv pattern
+        compile_exe: t
+            .get("compile-exe")
+            .and_then(|i| i.as_str())
+            .map(String::from)
+            .unwrap_or_default(),
         rerun_if_changed: pat("rerun-if-changed"),
         build_step: pat("build-step"),
     };

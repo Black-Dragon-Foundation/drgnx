@@ -49,6 +49,19 @@ pub fn cpu_model(cpuinfo: &str) -> Option<String> {
         .map(|(_, m)| m.trim().to_string())
 }
 
+/// The key under which the recorder's version travels with the facts (STUB: empty).
+pub const RECORDER_KEY: &str = "recorder";
+
+/// The recorder's version (STUB).
+pub fn recorder_version() -> String {
+    String::new()
+}
+
+/// Every fact of this host, and the recorder's version (STUB: without it).
+pub fn host(b: &saman::Blocking) -> BTreeMap<String, String> {
+    collect(b, &[Fact::Kernel, Fact::Cpu, Fact::Memory, Fact::Gpu])
+}
+
 /// The facts that WANT names, by their pack words (`kernel`, `cpu`, `memory`, `gpu`).
 pub fn collect(b: &saman::Blocking, want: &[Fact]) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
@@ -120,5 +133,30 @@ mod tests {
     fn the_cpu_model_is_the_first_model_name() {
         let t = "processor\t: 0\nmodel name\t: Some CPU @ 3.00GHz\nmodel name\t: other\n";
         assert_eq!(cpu_model(t).as_deref(), Some("Some CPU @ 3.00GHz"));
+    }
+
+    /// F4: the host's facts carry the recorder's version, a hash of what decides what a recording means.
+    #[test]
+    fn the_hosts_facts_carry_the_recorder_version() {
+        saman::entry(|b| {
+            let facts = host(b);
+            let v = facts.get(RECORDER_KEY).expect("the recorder's version");
+            assert_eq!(v.len(), 64, "{v}");
+            assert!(v.bytes().all(|c| c.is_ascii_hexdigit()));
+            assert_eq!(*v, recorder_version());
+        })
+        .unwrap();
+    }
+
+    /// R6: an arm64 `/proc/cpuinfo` has no `model name`; the implementer, part and revision of the first core name the
+    /// model, and two different cores are two different facts.
+    #[test]
+    fn an_arm64_cpuinfo_names_its_cpu_by_implementer_and_part() {
+        let a = "processor\t: 0\nBogoMIPS\t: 50.00\nFeatures\t: fp asimd\nCPU implementer\t: 0x41\nCPU architecture: 8\nCPU variant\t: 0x3\nCPU part\t: 0xd0c\nCPU revision\t: 1\n\nprocessor\t: 1\nCPU implementer\t: 0x41\nCPU part\t: 0xd0c\n";
+        let b = a.replace("0xd0c", "0xd40");
+        let (ma, mb) = (cpu_model(a), cpu_model(&b));
+        assert!(ma.is_some(), "no model for an arm64 cpuinfo");
+        assert_ne!(ma, mb);
+        assert_eq!(cpu_model("processor\t: 0\nBogoMIPS\t: 1\n"), None);
     }
 }

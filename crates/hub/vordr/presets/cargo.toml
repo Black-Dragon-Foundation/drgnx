@@ -149,7 +149,11 @@ line = "https://static.crates.io/crates/{name}/{name}-{version}.crate {checksum}
 exec-units = ["sh", "-c", 'cat "${CARGO_TARGET_DIR:-target}/drgnx-trace/exec-units.tsv"']
 compile-units = ["sh", "-c", 'cat "${CARGO_TARGET_DIR:-target}/drgnx-trace/compile-units.tsv"']
 unit-edges = ["sh", "-c", 'cat "${CARGO_TARGET_DIR:-target}/drgnx-trace/unit-edges.tsv"']
-compile-from-argv = '-C metadata=([0-9a-f]+)'
+# the hash is the `-C extra-filename=-HASH` that cargo gives each rustc: the same hash that names the unit's files and
+# its tables rows (`-C metadata` can differ from it)
+compile-from-argv = '-C extra-filename=-([0-9a-f]{16})'
+# only a rustc is a compile: `sccache` has the same argv and runs no compile on a hit
+compile-exe = '(^|/)rustc$'
 build-script-from-exe = '/build/[^/]+-([0-9a-f]{16})/build-script-'
 rerun-if-changed = '^cargo::?rerun-if-changed=(.*)$'
 build-step = 'cargo nextest archive'

@@ -561,6 +561,7 @@ impl Platform for LinuxPlatform {
                 trace: tspec.clone(),
                 tables_dir: None,
                 maps: vec![],
+                lowers: vec![],
             };
             if rs.untraced.is_none() {
                 rs.untraced = podman::trace::untraced_reason(&creq, njosn::probe::kernel().access);
@@ -598,6 +599,13 @@ impl Platform for LinuxPlatform {
                             o.layer.as_ref().map_or(o.host.clone(), |l| l.upper.clone()),
                         )
                     })
+                    .collect();
+                // a layer's lower folder holds what cargo found fresh: its `.d` files are read there
+                rs.lowers = r
+                    .outputs
+                    .iter()
+                    .filter(|o| o.layer.is_some())
+                    .map(|o| (PathBuf::from(&o.inside), o.host.clone()))
                     .collect();
             }
             record = Some(rs);
