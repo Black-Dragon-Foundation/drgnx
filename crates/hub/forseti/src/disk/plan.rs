@@ -5,8 +5,10 @@
 //!
 //! 1. below the stop floor `S`: everything not active or user-pinned, lowest value first, no `min-age`; a queued job's
 //!    pin goes after every unpinned item, and `never` items last of all;
-//! 2. over the owner's quota: everything not active or pinned, lowest value first (a queued job's pin and a user's pin
-//!    stay: placement spec §7.2); a quota that these together cannot meet takes nothing and is reported ([`Shortfall`]);
+//! 2. over the owner's quota: the free items, the cheap to make again first (a running job's item, a queued job's pin,
+//!    a user's pin, a stage's newest pool folder and an item within its `min-age` stay: placement spec §7.2); in a
+//!    class the role most over its budget first ([`super::roles`]); a quota that the free items cannot meet is reported
+//!    ([`Shortfall`]) after they went;
 //! 3. below `F_low`: the classes over their share first, then every kind in its style's order, until `F_high`, never
 //!    under the reserve; `never` items are skipped;
 //! 4. a kind over its hard `max`: that kind, in its style's order, until under;
@@ -432,6 +434,35 @@ fn merge<'c, 'a>(list: Vec<&'c Cand<'a>>) -> Vec<&'c Cand<'a>> {
     out
 }
 
+/// How far over its budget the role of a pool folder is, in bytes (0 for an item that is no pool folder, negative when the
+/// role is under its budget): the QUOTA is split by what the roles' newest folders hold ([`super::roles::role_budgets`]),
+/// and the bytes of each role are those of its pool folders.
+fn role_overage<'a>(
+    cands: &'a [Cand],
+    quota: u64,
+    pins: &'a PlanPins,
+) -> impl Fn(&Cand) -> i128 + 'a {
+    let mut demand: BTreeMap<Role, u64> = BTreeMap::new();
+    let mut used: BTreeMap<Role, u64> = BTreeMap::new();
+    for c in cands {
+        let Some(role) = pins.roles.get(c.id()) else {
+            continue;
+        };
+        *used.entry(*role).or_default() += c.e.item.bytes;
+        let held = demand.entry(*role).or_default();
+        if pins.newest.contains(c.id()) {
+            *held += c.e.item.bytes;
+        }
+    }
+    let budget = super::roles::role_budgets(quota, &demand);
+    move |c| {
+        pins.roles.get(c.id()).map_or(0, |r| {
+            i128::from(used.get(r).copied().unwrap_or(0))
+                - i128::from(budget.get(r).copied().unwrap_or(0))
+        })
+    }
+}
+
 /// One pass's state while the steps run.
 struct Run<'p> {
     p: &'p DiskPolicy,
@@ -602,27 +633,17 @@ impl<'p> Run<'p> {
         }
     }
 
-    /// Step 2: over the owner's quota: everything not active or pinned, `never` last. A queued job's pin goes only at
-    /// step 1, a user's pin never. A quota that all of these together cannot meet takes nothing (a [`Shortfall`] says
-    /// so): what a pass removes for a quota it cannot meet is lost for nothing, and the next job needs it.
+    /// Step 2: over the owner's quota: the free items go, `never` last: not active, not pinned, not queued, not the newest
+    /// folder of a stage, not used within the `min-age`. What holds an item stays, and a quota that the free items cannot
+    /// meet is told ([`Shortfall`]): the working set is bigger than the quota. The free items go all the same, the ones
+    /// that are cheap to make again first, and in a class the role that is most over its budget first ([`super::roles`]).
     ///
     /// The quota counts what a removal frees ([`super::freed`]): a clone family frees its shared bytes only when its last
     /// member goes. So the step takes a family whole or not at all: a family with one member that may not go (a pin, a
     /// running job, a size not read yet) stays whole, and the [`Shortfall`] names that member and its family.
     fn step2(&mut self, cands: &[Cand], quota: u64, items: &[Entry], pins: &PlanPins) {
         let free_to_go = |c: &&Cand| !c.young && !c.user && !c.queued && self.open(c);
-        // A pool folder that only a keep reason holds (the newest of its stage, a queued job's pin, its `min-age`) is
-        // not held for ever: over the quota it goes too, the least recently used first, and only a running job's folder
-        // and a user's pin stay. These come before the rest: they are what keeps the pool over the quota.
-        let keep_only = |c: &&Cand| {
-            c.kind() == ItemKind::Output && (c.young || c.queued) && !c.user && self.open(c)
-        };
-        let may: BTreeSet<&str> = cands
-            .iter()
-            .filter(free_to_go)
-            .chain(cands.iter().filter(keep_only))
-            .map(|c| c.id())
-            .collect();
+        let may: BTreeSet<&str> = cands.iter().filter(free_to_go).map(|c| c.id()).collect();
         // a family stays whole when one of its members may not go
         let whole = |id: &str| {
             self.freeing
@@ -635,25 +656,10 @@ impl<'p> Run<'p> {
             .filter(free_to_go)
             .filter(|c| whole(c.id()))
             .collect();
-        let mut kept: Vec<&Cand> = cands
-            .iter()
-            .filter(keep_only)
-            .filter(|c| whole(c.id()))
-            .collect();
-        kept.sort_by_key(|c| {
-            (
-                std::cmp::Reverse(c.dead),
-                c.e.item.last_used,
-                c.id().to_string(),
-            )
-        });
-        let plain_bytes = self.freeing.freed_of(list.iter().map(|c| c.id()));
-        let removable = self
-            .freeing
-            .freed_of(list.iter().chain(&kept).map(|c| c.id()));
+        let removable = self.freeing.freed_of(list.iter().map(|c| c.id()));
         let over = self.ours.saturating_sub(quota);
         if over > removable {
-            let go: BTreeSet<&str> = list.iter().chain(&kept).map(|c| c.id()).collect();
+            let go: BTreeSet<&str> = list.iter().map(|c| c.id()).collect();
             let holder = items
                 .iter()
                 .filter(|e| e.item.kind != ItemKind::Unknown)
@@ -679,33 +685,26 @@ impl<'p> Run<'p> {
                             .freed_of(self.freeing.family_of(&e.item.id).iter()),
                         by,
                         family: e.item.family.clone(),
-                        role: None,
+                        role: pins.roles.get(&at.item.id).copied(),
                     }
                 });
             self.short = Some(Shortfall {
                 over: over - removable,
                 holder,
             });
-            return;
         }
-        // what is cheap to make again goes first: an image artifact and the build caches only when nothing cheaper is left
+        // what is cheap to make again goes first: an image artifact and the build caches only when nothing cheaper is left;
+        // in a class, the role that is most over its budget gives first
+        let over_budget = role_overage(cands, quota, pins);
         list.sort_by(|a, b| {
             a.never()
                 .cmp(&b.never())
                 .then_with(|| b.dead.cmp(&a.dead))
                 .then_with(|| rebuild_class(a).cmp(&rebuild_class(b)))
+                .then_with(|| over_budget(b).cmp(&over_budget(a)))
                 .then_with(|| by_value(a, b))
         });
-        // the items that may go freely meet the quota alone: the held pool folders stay; else they go first
-        let by_id: BTreeMap<&str, &Cand> = list.iter().chain(&kept).map(|c| (c.id(), *c)).collect();
-        if over > plain_bytes {
-            for c in kept {
-                if self.ours <= quota || self.full() {
-                    return;
-                }
-                self.take_family(c, &by_id, 2, &Why::Quota, "disk.quota");
-            }
-        }
+        let by_id: BTreeMap<&str, &Cand> = list.iter().map(|c| (c.id(), *c)).collect();
         for c in list {
             if self.ours <= quota || self.full() {
                 return;

@@ -10,6 +10,16 @@ use crate::model::Role;
 
 /// The budget of each role in DEMANDS (bytes), the QUOTA split in the ratio of the demands. A role with no demand has no
 /// budget (0): its first run builds cold. No demand at all: no budget.
-pub fn role_budgets(_quota: u64, _demands: &BTreeMap<Role, u64>) -> BTreeMap<Role, u64> {
-    BTreeMap::new()
+pub fn role_budgets(quota: u64, demands: &BTreeMap<Role, u64>) -> BTreeMap<Role, u64> {
+    let sum: u128 = demands.values().map(|d| u128::from(*d)).sum();
+    if sum == 0 {
+        return BTreeMap::new();
+    }
+    demands
+        .iter()
+        .map(|(role, d)| {
+            let share = u128::from(quota) * u128::from(*d) / sum;
+            (*role, u64::try_from(share).unwrap_or(u64::MAX))
+        })
+        .collect()
 }
