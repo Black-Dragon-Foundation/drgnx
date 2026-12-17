@@ -479,28 +479,39 @@ fn r14_a_signal_storm_with_sa_restart_loses_no_read() {
         // One signal for each open, sent while the task waits for the listener's answer: the notification is cancelled
         // and the call restarts (`SA_RESTART`), so each open takes exactly one restart. A signal storm that never rests
         // makes the time of an open follow the load (an open ends only in a gap longer than the listener's answer), so
-        // the test would not end in seconds. The sender takes its turn from a channel (an event), and for one open it
-        // either sees the task in the `openat` call and signals once, or sees the open end.
-        let (go_tx, go_rx) = mpsc::channel::<usize>();
-        let (armed_tx, armed_rx) = mpsc::channel::<()>();
+        // the test would not end in seconds. The task never sleeps between the start flag and its open except inside
+        // the notified call, so a sleeping task is a task that waits for the answer: the sender signals it once, then
+        // waits for the open to end (a flag that the task sets). The loops are bounded by the open that the listener
+        // answers, never by a clock.
+        let started = Arc::new(AtomicUsize::new(0));
         let done = Arc::new(AtomicUsize::new(0));
         let sent = Arc::new(AtomicUsize::new(0));
-        let (seen_done, count) = (done.clone(), sent.clone());
-        let syscall_file = format!("/proc/{tgid}/task/{tid}/syscall");
-        let in_open = libc::SYS_openat.to_string();
+        let last = Arc::new(Mutex::new(String::new()));
+        let (seen_started, seen_done, count, note) =
+            (started.clone(), done.clone(), sent.clone(), last.clone());
+        let stat_file = format!("/proc/{tgid}/task/{tid}/stat");
         let sender = saman::spawn_thread("njosn-test-signals", move |b| {
-            while let Ok(i) = saman::recv(b, &go_rx) {
-                // the task opens only after this: the sender is already looking when the call starts to wait
-                if armed_tx.send(()).is_err() {
-                    break;
+            for i in 0..1000 {
+                while seen_started.load(Ordering::Acquire) <= i {
+                    std::thread::yield_now();
                 }
                 while seen_done.load(Ordering::Acquire) <= i {
-                    let waiting = eitri::read_string(b, Path::new(&syscall_file), 256)
-                        .is_ok_and(|s| s.split_whitespace().next() == Some(in_open.as_str()));
-                    if waiting {
+                    let state = eitri::read_string(b, Path::new(&stat_file), 4096);
+                    let asleep = match &state {
+                        Ok(s) => s
+                            .rfind(')')
+                            .and_then(|p| s[p + 1..].split_whitespace().next())
+                            .is_some_and(|c| c == "S" || c == "D"),
+                        Err(_) => false,
+                    };
+                    *saman::lock(&note) = format!("{state:?}");
+                    if asleep {
                         // SAFETY: a signal to the work thread.
                         unsafe { libc::syscall(libc::SYS_tgkill, tgid, tid, libc::SIGUSR1) };
                         count.fetch_add(1, Ordering::Release);
+                        while seen_done.load(Ordering::Acquire) <= i {
+                            std::thread::yield_now();
+                        }
                         break;
                     }
                     std::thread::yield_now();
@@ -509,15 +520,18 @@ fn r14_a_signal_storm_with_sa_restart_loses_no_read() {
         })
         .unwrap();
         for i in 0..1000 {
-            go_tx.send(i).expect("the sender");
-            saman::recv(b, &armed_rx).expect("the sender is armed");
+            started.store(i + 1, Ordering::Release);
             open_ro(&format!("/tmp/njosn-storm-{i}"));
             done.store(i + 1, Ordering::Release);
         }
-        drop(go_tx);
         assert!(saman::join(b, sender).is_ok());
-        // the stimulus happened: a task that waits in `openat` was signalled, in most of the opens
-        assert!(sent.load(Ordering::Acquire) >= 100, "{:?}", sent);
+        // the stimulus happened: a task that waited for the answer was signalled, in most of the opens
+        let n = sent.load(Ordering::Acquire);
+        assert!(
+            n >= 100,
+            "{n} signals; the last read of the task's state: {:?}",
+            saman::lock(&last)
+        );
     });
     let distinct: std::collections::BTreeSet<_> = seen
         .calls()
