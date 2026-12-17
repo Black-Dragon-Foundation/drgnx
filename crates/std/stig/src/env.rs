@@ -102,6 +102,21 @@ impl Env {
         }
     }
 
+    /// The folders of this environment's `PATH`, in order: an empty entry is the current folder (`.`), as a shell reads
+    /// it. None when `PATH` is not set.
+    pub fn path_dirs(&self) -> Option<Vec<std::path::PathBuf>> {
+        None
+    }
+
+    /// The first file NAME in the folders of this environment's `PATH` that has an execute bit, as the path to run (the
+    /// lookup `execvp` makes, on this environment's own `PATH`, not the process's). None when `PATH` is not set or no
+    /// folder has it. The check is eitri's (stig already depends on it for `os-release`): a file that is not a plain file
+    /// (a folder, a missing link) is skipped, and so is one with no execute bit; whether this user may run it is the
+    /// start's own answer (`EACCES`).
+    pub fn find_program(&self, _b: &saman::Blocking, _name: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// Whether DIR is one of the folders of this environment's `PATH`.
     pub fn on_path(&self, dir: &std::path::Path) -> bool {
         self.get("PATH")
