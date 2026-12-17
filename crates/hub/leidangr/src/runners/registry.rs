@@ -2989,6 +2989,7 @@ mod tests {
         .unwrap();
     }
 
+    mod bundle_files;
     mod finish_add;
     mod hostkey;
     mod reserve_moves;

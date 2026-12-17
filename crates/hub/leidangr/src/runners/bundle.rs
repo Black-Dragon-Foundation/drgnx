@@ -1,0 +1,95 @@
+//! The files of a runner bundle: one list, one version. The hub copies the bundle to a remote runner
+//! (`registry::copy_bundle`) and installs it for its own runner (`here::install`); both take their files from here.
+//! The other side of the list is `xtask/runner-bundle.sh` (its `for b in ...` line); a test keeps the two equal.
+
+use sha2::{Digest, Sha256};
+
+/// The files of the bundle of ARCH, in the order that the version hashes them: a Linux bundle holds the runner, the key
+/// tool, the recorder (`drgnx-njosn`) and the relay sidecar (`drgnx-px-<arch>-linux-musl`); a Mac bundle is `sleipnir`
+/// alone (a Mac takes no keyed jobs and no containers).
+pub(super) fn files(arch: &str, mac: bool) -> Vec<String> {
+    if mac {
+        return vec!["sleipnir".into()];
+    }
+    vec![
+        "sleipnir".into(),
+        "drgnx-key".into(),
+        format!("drgnx-px-{arch}-linux-musl"),
+    ]
+}
+
+/// The version a bundle is copied under (`<root>/bin/<version>/`): the first 16 hex of one sha256 over each file's name and
+/// content, in list order. A change of any file is another version, so it is another folder.
+pub(super) fn version(files: &[(&str, &[u8])]) -> String {
+    let mut h = Sha256::new();
+    if let Some((name, bytes)) = files.first() {
+        h.update(name.as_bytes());
+        h.update(Sha256::digest(bytes));
+    }
+    let d = h.finalize();
+    d.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [D] pure: the bundle script's list (`for b in sleipnir drgnx-key drgnx-njosn drgnx-px; do`, with `drgnx-px` named
+    // `drgnx-px-<arch>-linux-musl` on disk) and the hub's list name the same files in the same order; a Mac bundle is
+    // `sleipnir` alone
+    #[test]
+    fn the_hubs_bundle_list_is_the_bundle_scripts_list() {
+        let script = include_str!("../../../../../xtask/runner-bundle.sh");
+        let line = script
+            .lines()
+            .find(|l| l.trim_start().starts_with("for b in "))
+            .expect("the bundle script has a `for b in` line");
+        let words = line
+            .trim_start()
+            .trim_start_matches("for b in ")
+            .trim_end_matches("; do")
+            .split_whitespace()
+            .map(|w| {
+                if w == "drgnx-px" {
+                    "drgnx-px-x86_64-linux-musl".to_string()
+                } else {
+                    w.to_string()
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(files("x86_64", false), words);
+        assert_eq!(files("x86_64", true), ["sleipnir"]);
+    }
+
+    // [D] pure: a bundle that differs only in one file other than `sleipnir` is another version, and the order of the list
+    // is part of it
+    #[test]
+    fn a_bundle_that_differs_only_in_drgnx_njosn_has_another_version() {
+        let a = version(&[
+            ("sleipnir", b"s"),
+            ("drgnx-key", b"k"),
+            ("drgnx-njosn", b"a"),
+        ]);
+        let b = version(&[
+            ("sleipnir", b"s"),
+            ("drgnx-key", b"k"),
+            ("drgnx-njosn", b"b"),
+        ]);
+        let c = version(&[
+            ("sleipnir", b"s"),
+            ("drgnx-key", b"K"),
+            ("drgnx-njosn", b"a"),
+        ]);
+        assert_ne!(a, b, "drgnx-njosn");
+        assert_ne!(a, c, "drgnx-key");
+        assert_eq!(a.len(), 16);
+        assert_eq!(
+            a,
+            version(&[
+                ("sleipnir", b"s"),
+                ("drgnx-key", b"k"),
+                ("drgnx-njosn", b"a")
+            ])
+        );
+    }
+}

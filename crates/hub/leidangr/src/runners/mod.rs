@@ -22,6 +22,8 @@ use std::time::Duration;
 pub mod allow;
 pub mod artifact;
 pub mod attempts;
+#[cfg(all(unix, not(target_os = "android")))]
+mod bundle;
 pub mod check;
 pub mod check_priority;
 pub mod checks;

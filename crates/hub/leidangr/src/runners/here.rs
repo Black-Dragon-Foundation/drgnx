@@ -313,6 +313,46 @@ mod tests {
         );
     }
 
+    // [D] (the runner of 2026-12-18 had no `drgnx-njosn`): the install puts every file of the bundle's list in the folder
+    // that its version names, `drgnx-njosn` too, and another `drgnx-njosn` is another folder
+    #[test]
+    fn the_local_install_has_drgnx_njosn_and_a_folder_for_each_version() {
+        saman::entry(|b| {
+            let arch = std::env::consts::ARCH;
+            let make = |njosn: &[u8]| {
+                let dir = tempfile::tempdir().unwrap();
+                let from = dir.path().join("bundles").join(arch);
+                eitri::fs::create_dir_all(b, &from).unwrap();
+                let px = format!("drgnx-px-{arch}-linux-musl");
+                for (name, bytes) in [
+                    ("sleipnir", &b"s"[..]),
+                    ("drgnx-key", b"k"),
+                    ("drgnx-njosn", njosn),
+                    (px.as_str(), b"p"),
+                ] {
+                    eitri::replace_file(b, &from.join(name), bytes).unwrap();
+                }
+                let spec = Spec {
+                    root: dir.path().join("root"),
+                    bundles: Some(dir.path().join("bundles")),
+                    platform: None,
+                };
+                let sleipnir = install(b, &spec).unwrap().unwrap();
+                let folder = sleipnir.parent().unwrap().to_path_buf();
+                for name in ["sleipnir", "drgnx-key", "drgnx-njosn", px.as_str()] {
+                    assert!(eitri::fs::present(b, folder.join(name)), "{name}");
+                }
+                folder.file_name().unwrap().to_string_lossy().into_owned()
+            };
+            assert_ne!(
+                make(b"one"),
+                make(b"two"),
+                "the folder is named by every file"
+            );
+        })
+        .unwrap();
+    }
+
     // the local runner's reserve for the user is the machine `local`'s `jobs.sizing` keys, and a changed value changes
     // what it serves with
     #[test]
