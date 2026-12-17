@@ -143,3 +143,90 @@ fn a_trace_table_needs_every_key() {
         "{e:?}"
     );
 }
+
+// ---- recorded keys, phase 2: the declared-key settings that a recording replaces are gone -----------------------------
+
+/// The one refusal that a pack with the key KEY on its stage gets, as its message.
+fn gone(key: &str, value: &str) -> Vec<String> {
+    lint(
+        &with_stage("jobs = 1", &format!("{key} = {value}")),
+        "jobs.toml",
+    )
+    .into_iter()
+    .map(|e| e.msg)
+    .collect()
+}
+
+const TRACED_WHY: &str = "set `trace = true` on the stage; its keys are then the files that each unit read (recorded keys)";
+
+// [D] pure: `key-paths` is refused with its replacement, not as an unknown key
+#[test]
+fn key_paths_is_refused_with_its_replacement() {
+    assert_eq!(
+        gone("key-paths", "[[\"u\", [\"docs/\"]]]"),
+        [format!("`key-paths` is gone: {TRACED_WHY}")]
+    );
+}
+
+// [D] pure: `key-whole-tree` is refused with its replacement
+#[test]
+fn key_whole_tree_is_refused_with_its_replacement() {
+    assert_eq!(
+        gone("key-whole-tree", "[\"x\"]"),
+        [format!("`key-whole-tree` is gone: {TRACED_WHY}")]
+    );
+}
+
+// [D] pure: `record-max-age` is refused and names `[gate] max-age`
+#[test]
+fn record_max_age_is_refused_with_its_replacement() {
+    assert_eq!(
+        gone("record-max-age", "\"24h\""),
+        [
+            "`record-max-age` is gone: a pass record has no age limit; for a gate stage whose inputs are not files, use `[gate] max-age`"
+        ]
+    );
+}
+
+// [D] pure: the declared-key settings are refused on a traced stage and stay allowed on an untraced one; an artifact's
+// `inputs` stay
+#[test]
+fn key_ignore_on_a_traced_stage_is_refused_and_allowed_on_an_untraced_one() {
+    let traced = "preset = \"cargo\"\ntrace = true\n";
+    for (key, value) in [
+        ("key-ignore", "[\"**/*.md\"]"),
+        ("inputs", "[\"x\"]"),
+        ("key-extra-deps", "[[\"a\", \"b\"]]"),
+        ("key-extra-files", "[\"f\"]"),
+        ("key-global-dirs", "[\"d\"]"),
+    ] {
+        let msg = format!(
+            "`{key}` has no use on a traced stage: its keys are the files that each unit read"
+        );
+        let on = lint(
+            &with_stage("jobs = 2", &format!("{traced}{key} = {value}")),
+            "jobs.toml",
+        );
+        assert!(on.iter().any(|e| e.msg == msg), "{key} traced: {on:?}");
+        let off = lint(
+            &with_stage("jobs = 2", &format!("{key} = {value}")),
+            "jobs.toml",
+        );
+        assert!(off.iter().all(|e| e.msg != msg), "{key} untraced: {off:?}");
+    }
+}
+
+// [D] pure: a `[gate] max-age` that names a traced stage is refused; one that names an untraced stage stays
+#[test]
+fn a_gate_max_age_of_a_traced_stage_is_refused() {
+    let text = |traced: &str| {
+        format!(
+            "jobs = 2\nproject = \"p\"\n\n[[stage]]\nname = \"s\"\nhost = true\nrun = [\"true\"]\npreset = \"cargo\"\n{traced}\n[gate]\nstages = [\"s\"]\nmax-age = {{ s = \"24h\" }}\n"
+        )
+    };
+    let on = lint(&text("trace = true"), "jobs.toml");
+    let msg = "`max-age` of `s`: a traced stage's record holds until a file that it read changes; remove it";
+    assert!(on.iter().any(|e| e.msg == msg), "{on:?}");
+    let off = lint(&text(""), "jobs.toml");
+    assert!(off.iter().all(|e| e.msg != msg), "{off:?}");
+}
