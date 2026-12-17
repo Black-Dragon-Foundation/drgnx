@@ -84,13 +84,10 @@ const STAGE_ONLY: &[&str] = &[
     "split-select",
     "scope-from",
     "scope-features",
-    "record-max-age",
     "units",
     "key-extra-deps",
-    "key-whole-tree",
     "key-global-dirs",
     "key-extra-files",
-    "key-paths",
     "wall-min",
     "tools",
     "deps",
@@ -121,6 +118,31 @@ const GATE: &[&str] = &["stages", "max-age"];
 /// `parser`, `os` and `expect` have values that stay allowed; those are checked in place.)
 const RESERVED: &[&str] = &["matrix", "matrices", "sync", "sparse", "shards", "bisect"];
 const LATER: &str = "is not built yet (after launch)";
+/// Keys that a recording replaces (recorded keys): a pack that sets one is refused, with the message that names the
+/// replacement.
+const GONE: &[(&str, &str)] = &[
+    (
+        "key-paths",
+        "`key-paths` is gone: set `trace = true` on the stage; its keys are then the files that each unit read (recorded keys)",
+    ),
+    (
+        "key-whole-tree",
+        "`key-whole-tree` is gone: set `trace = true` on the stage; its keys are then the files that each unit read (recorded keys)",
+    ),
+    (
+        "record-max-age",
+        "`record-max-age` is gone: a pass record has no age limit; for a gate stage whose inputs are not files, use `[gate] max-age`",
+    ),
+];
+/// The keys of a declared key that mean nothing on a traced stage: its keys are the files that each unit read. (An
+/// artifact's `inputs` stay.)
+const DECLARED_KEYS: &[&str] = &[
+    "key-ignore",
+    "inputs",
+    "key-extra-deps",
+    "key-extra-files",
+    "key-global-dirs",
+];
 
 /// One refusal: where, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -329,7 +351,9 @@ impl Cx<'_> {
                 continue;
             }
             let span = t.get_key_value(k).and_then(|(key, _)| key.span());
-            if RESERVED.contains(&k) {
+            if let Some((_, msg)) = GONE.iter().find(|(g, _)| *g == k) {
+                self.err(span, (*msg).to_string());
+            } else if RESERVED.contains(&k) {
                 self.err(span, format!("`{k}` {LATER}"));
             } else {
                 self.err(span, format!("unknown key `{k}` in {what}"));
@@ -1466,6 +1490,24 @@ impl JobPack {
                     "`{}` is traced: its preset needs a `[trace]` table (the `cargo` preset has one)",
                     e.name
                 ));
+            }
+            // the keys of a traced stage are what each unit read: a declared key has no use there
+            if is_stage {
+                for key in DECLARED_KEYS {
+                    if merged.get(key).is_some() {
+                        bad(format!(
+                            "`{key}` has no use on a traced stage: its keys are the files that each unit read"
+                        ));
+                    }
+                }
+                if let Some(g) = &self.gate
+                    && g.max_age.iter().any(|(s, _)| *s == e.name)
+                {
+                    bad(format!(
+                        "`max-age` of `{}`: a traced stage's record holds until a file that it read changes; remove it",
+                        e.name
+                    ));
+                }
             }
         }
     }

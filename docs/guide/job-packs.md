@@ -316,27 +316,28 @@ run is limited to some units, and how a result row names its unit).
   the stage's `inputs` do not name, and files matching `key-ignore`, never enter it. A changed or untracked file counts
   by its content. The pack file (`.drgnx/jobs.toml`) is in no key unless the stage's `inputs` name it: the stage's own
   resolved entry is in the key, so an edit of another stage's entry moves no key. A unit whose tests read the pack file
-  by path needs `key-whole-tree`, else a pass record hides a red that only the edit of the file causes.
-- Extras for what a lister cannot see: `key-extra-deps` (`[unit, uses]` pairs), `key-whole-tree` (units that depend on
-  every file), `key-global-dirs` (folders that are global even under a unit) and `key-extra-files`.
+  by path has a record that holds the read only on a traced stage (`trace = true`, below): set `trace = true` for it.
+- Extras for what a lister cannot see: `key-extra-deps` (`[unit, uses]` pairs), `key-global-dirs` (folders that are
+  global even under a unit) and `key-extra-files`.
+- Three settings that a recording replaces are gone, and `pack lint` refuses each with the same words as here:
+  `key-paths` and `key-whole-tree` ("set `trace = true` on the stage; its keys are then the files that each unit read")
+  and `record-max-age` ("a pass record has no age limit; for a gate stage whose inputs are not files, use `[gate]
+  max-age`"). On a traced stage `key-ignore`, `inputs`, `key-extra-deps`, `key-extra-files` and `key-global-dirs` have no
+  use, and `pack lint` refuses them ("its keys are the files that each unit read"); an artifact's `inputs` stay. A
+  `[gate] max-age` that names a traced stage is refused too: a traced stage's record holds until a file that it read
+  changes.
 - Only units without a record run. A stage whose preset has no selection `dialect`, or that sets `split-select = "all"`
   (cargo's clippy and build: feature unification), runs whole and records every unit that had none when it passes.
   The preset's `pass-exits` count as a pass, and a red run still records the units whose tests all passed.
 - Records are written only when the job ran to its end, a pass or a red (never after a timeout, an out-of-memory kill, a
   crash, an eviction or an infra stop), and only from rows your own runners gave: a job whose result holds a row from
-  a shared or cloud runner (its first attempt, lost before the rest reran on yours) records nothing. A
-  stage's `record-max-age` (`deny = 24h`) makes older records count as missing. Records unused for 14 days are dropped
+  a shared or cloud runner (its first attempt, lost before the rest reran on yours) records nothing. A gate's
+  `max-age` (`deny = 24h`) makes older records of that stage count as missing. Records unused for 14 days are dropped
   daily; `ratatoskr jobs records prune` does it now.
 - `--fresh` ignores the records and still writes them. A stage filtered with `STAGE=ROW` is never skipped and never
   recorded.
-- `key-paths` makes a unit's key narrower than its folder's closure. It maps a unit to the path prefixes it claims
-  (`key-paths = { records = ["test/conformance/records"] }`): a unit's key then covers its own folder, what it claims and
-  every file nobody claims, and not what another unit claims. An edit to a claimed file reruns only its unit; an edit to
-  an unclaimed file reruns every unit. drgnx's `conformance` stage is split this way, one unit per group folder of
-  `test/conformance`, so a scenario edit reruns one group. A stage with no `key-paths` keys as before. A stage with
-  `key-paths` also keeps one whole-tree record (unit `.`, keyed on every input, claimed or not), written by a green run
-  that recorded every unit; `jobs green` asks for that record and never for a unit's. A gate check that finds it
-  missing runs every unit.
+- drgnx's `conformance` stage is split by unit, one unit per group folder of `test/conformance`: an edit to one
+  group's scenarios reruns that group, and an edit outside every group folder reruns every group.
 - The `[gate]` (`stages`, `max-age`) is what `ratatoskr jobs green` asks the records about ([jobs](jobs.md)).
 
 ## Your own overlay

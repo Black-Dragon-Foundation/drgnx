@@ -103,10 +103,9 @@ in `forseti::passkey` (pure: keys, plans, which units a run may record) and `rat
   any row of the merged result names a machine that is not `mine` (an earlier attempt on a shared runner).
 - The key's platform text is `toolchain|env stamp|artifact keys`, and `UnitCache::with_arch` adds the runner's
   architecture where the hub keys a runner's listing (`units_listed`); `jobs green` keys for the hub's own
-  architecture. A gate's `UnitCache.max_age` is the smaller of the stage's `record-max-age` and the gate's `max-age`, so
-  a gate's check never skips on a record green would refuse.
-- `UnitCache::whole_key` (a stage with `key-paths` only) keys the stage as one unit over every input; `recordable`
-  adds the record `.` at that key when a passing run recorded every unit, and `gate_keys` is what green asks for.
+  architecture. A gate's `UnitCache.max_age` is the gate's `max-age` of the stage, so a gate's check never skips on a
+  record green would refuse. `jobs green` and a check key every unit with the same function (`StageId::unit_keys`); the
+  settings `key-paths`, `key-whole-tree` and `record-max-age` are gone (`vordr` refuses them with the replacement: `docs/guide/job-packs.md`).
 - `ratatoskr jobs green` (`runners::green`) asks the records about the project file's `[gate]`; the gate is read from the
   base commit like a gate's pack.
 

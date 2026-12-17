@@ -41,28 +41,16 @@ pub struct UnitDef {
     pub deps: Vec<String>,
 }
 
-/// The project file's extras for a stage's keys (the shell's `RC_EXTRA_DEPS`, `RC_WHOLE_TREE`, `RC_GLOBAL_DIRS` and
+/// The project file's extras for a stage's declared keys (the shell's `RC_EXTRA_DEPS`, `RC_GLOBAL_DIRS` and
 /// `RC_EXTRA_FILES`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Extras {
     /// `(unit, dependency)`: an edge the unit lister does not know.
     pub deps: Vec<(String, String)>,
-    /// Units whose key covers the whole tree.
-    pub whole_tree: Vec<String>,
     /// Directories whose files are global even under a unit's directory.
     pub global_dirs: Vec<String>,
     /// Files that are global whether or not the stage's `inputs` match them.
     pub files: Vec<String>,
-    /// `(unit, path prefixes)`: the files a unit *claims* (the stage's `key-paths`). With any claim, a unit's key covers
-    /// its own folder, the files it claims and every file no unit claims, and none that another unit claims. Empty: the
-    /// closure keys above.
-    pub key_paths: Vec<(String, Vec<String>)>,
-}
-
-/// Whether PATH is PREFIX or below it.
-fn under(path: &str, prefix: &str) -> bool {
-    let p = prefix.trim_end_matches('/');
-    path == p || path.starts_with(&format!("{p}/"))
 }
 
 /// What a stage contributes to every one of its keys.
@@ -176,7 +164,7 @@ fn parts<'a>(
 ) -> BTreeMap<String, Vec<Part<'a>>> {
     // The pack file is in no key unless the stage names it in its `inputs`: the stage's own resolved entry is in
     // `entry_hash`, and an edit of another stage's entry must not move this stage's keys (cache audit, A3). A unit whose
-    // tests read the file by path is keyed by the whole tree in the pack (`key-whole-tree`), as `xtask` is.
+    // tests read the file by path is a traced stage's unit (its recording holds the read).
     let pack_wanted = stage.inputs.iter().any(|i| i == PACK_FILE);
     let read: Vec<&TreeFile> = files
         .iter()
@@ -192,42 +180,6 @@ fn parts<'a>(
             .filter(|t| wanted(&t.path) || is_extra(&t.path))
             .collect();
         return BTreeMap::from([(PROJECT.to_string(), vec![Part::Files(mine)])]);
-    }
-    // `key-paths`: a unit's key is its folder, what it claims and what nobody claims
-    if !extras.key_paths.is_empty() {
-        let claims = |p: &str, name: &str| {
-            let dir = units
-                .iter()
-                .find(|u| u.name == name)
-                .map(|u| u.dir.as_str());
-            dir.is_some_and(|d| under(p, d))
-                || extras
-                    .key_paths
-                    .iter()
-                    .any(|(u, ps)| u == name && ps.iter().any(|x| under(p, x)))
-        };
-        let nobody = |p: &str| !units.iter().any(|u| claims(p, &u.name));
-        let mut out = BTreeMap::new();
-        for u in units {
-            let free = read
-                .iter()
-                .copied()
-                .filter(|t| is_extra(&t.path) || (wanted(&t.path) && nobody(&t.path)))
-                .collect();
-            let mut list = vec![Part::Files(free)];
-            for m in closure(units, extras, &u.name) {
-                let mine = read
-                    .iter()
-                    .copied()
-                    .filter(|t| wanted(&t.path) && claims(&t.path, &m))
-                    .collect();
-                list.push(Part::Name(m));
-                list.push(Part::Files(mine));
-            }
-            list.push(Part::Name(u.name.clone()));
-            out.insert(u.name.clone(), list);
-        }
-        return out;
     }
     let owned = |p: &str, u: &UnitDef| p.starts_with(&format!("{}/", u.dir));
     let in_global_dir = |p: &str| {
@@ -247,24 +199,17 @@ fn parts<'a>(
     let mut out = BTreeMap::new();
     for u in units {
         let mut list = vec![Part::Files(global.clone())];
-        if extras.whole_tree.contains(&u.name) {
-            list.push(Part::Name("whole-tree".to_string()));
-            let all = read.iter().copied().filter(|t| wanted(&t.path)).collect();
-            list.push(Part::Files(all));
-        } else {
-            let members = closure(units, extras, &u.name);
-            for m in &members {
-                list.push(Part::Name(m.clone()));
-                let Some(mu) = units.iter().find(|x| &x.name == m) else {
-                    continue;
-                };
-                let mine = read
-                    .iter()
-                    .copied()
-                    .filter(|t| wanted(&t.path) && owned(&t.path, mu) && !in_global_dir(&t.path))
-                    .collect();
-                list.push(Part::Files(mine));
-            }
+        for m in &closure(units, extras, &u.name) {
+            list.push(Part::Name(m.clone()));
+            let Some(mu) = units.iter().find(|x| &x.name == m) else {
+                continue;
+            };
+            let mine = read
+                .iter()
+                .copied()
+                .filter(|t| wanted(&t.path) && owned(&t.path, mu) && !in_global_dir(&t.path))
+                .collect();
+            list.push(Part::Files(mine));
         }
         list.push(Part::Name(u.name.clone()));
         out.insert(u.name.clone(), list);
@@ -353,7 +298,7 @@ pub struct PlanIn<'a> {
     pub fresh: bool,
     /// The stage was filtered (`STAGE=SELECT`): never skipped, never recorded.
     pub filtered: bool,
-    /// `record-max-age`, seconds: an older record counts as missing.
+    /// `[gate] max-age`, seconds: an older record counts as missing.
     pub max_age: Option<u64>,
     pub now: u64,
     /// The preset has a selector dialect.
@@ -553,19 +498,14 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    // [D] pure: an edit of the pack file moves no key (A3): not a unit's, not the key of a stage with one unit, not a
-    // whole-tree unit's. The stage's own entry is in `entry_hash`.
+    // [D] pure: an edit of the pack file moves no key (A3): not a unit's, not the key of a stage with one unit. The
+    // stage's own entry is in `entry_hash`.
     #[test]
     fn an_edit_of_the_pack_file_moves_no_key() {
         let was = with(&tree(), PACK_FILE, "j1");
         let now = with(&tree(), PACK_FILE, "j2");
-        let whole = Extras {
-            whole_tree: strs(&["a"]),
-            ..Extras::default()
-        };
-        for extras in [Extras::default(), whole] {
-            assert_eq!(keys(&was, &extras), keys(&now, &extras), "{extras:?}");
-        }
+        let extras = Extras::default();
+        assert_eq!(keys(&was, &extras), keys(&now, &extras), "{extras:?}");
         // a stage with no units, with no `inputs` and with a glob that matches the file
         for inputs in [vec![], strs(&["**"])] {
             assert_eq!(
@@ -683,9 +623,9 @@ mod tests {
         assert_eq!(keys(&shuffled, &Extras::default()), k);
     }
 
-    // [D] pure: an extra edge, a whole-tree unit, a global directory and an extra file each widen a key
+    // [D] pure: an extra edge, a global directory and an extra file each widen a key
     #[test]
-    fn extra_edges_and_whole_tree_units_widen_the_key() {
+    fn extra_edges_global_dirs_and_extra_files_widen_the_key() {
         let base = keys(&tree(), &Extras::default());
         // c uses a through an edge the lister does not know
         let edge = Extras {
@@ -695,13 +635,6 @@ mod tests {
         let t = with(&tree(), "crates/a/src/lib.rs", "a2");
         assert_ne!(keys(&t, &edge)["c"], keys(&tree(), &edge)["c"]);
         assert_eq!(keys(&t, &Extras::default())["c"], base["c"]);
-        // a whole-tree unit moves with any file
-        let whole = Extras {
-            whole_tree: strs(&["c"]),
-            ..Extras::default()
-        };
-        let t = with(&tree(), "crates/b/src/lib.rs", "b2");
-        assert_ne!(keys(&t, &whole)["c"], keys(&tree(), &whole)["c"]);
         // a global directory under a unit's directory moves every key
         let dirs = Extras {
             global_dirs: strs(&["crates/a/src"]),
@@ -837,9 +770,9 @@ mod tests {
         }
     }
 
-    // [D] pure: a record older than `record-max-age` is missing
+    // [D] pure: a record older than the gate's `max-age` is missing
     #[test]
-    fn record_max_age_makes_an_old_record_missing() {
+    fn a_gate_max_age_makes_an_old_record_missing() {
         assert!(fresh_enough(100, 150, Some(60)));
         assert!(!fresh_enough(100, 161, Some(60)));
         assert!(fresh_enough(0, u64::MAX / 2, None));
@@ -1048,7 +981,7 @@ mod tests {
         assert_eq!(PRUNE_DAYS, 14);
     }
 
-    // `key-paths` (Task 40): groups of cases, each in its own folder; `records` claims one source folder.
+    // groups of cases, each in its own folder
     fn groups() -> Vec<UnitDef> {
         ["records", "system", "basics"]
             .iter()
@@ -1074,57 +1007,13 @@ mod tests {
         .collect()
     }
 
-    fn claimed() -> Extras {
-        Extras {
-            key_paths: vec![(
-                "records".into(),
-                strs(&["crates/hub/leidangr/src/records.rs"]),
-            )],
-            ..Extras::default()
-        }
-    }
-
     fn group_keys(files: &[TreeFile], extras: &Extras) -> BTreeMap<String, String> {
         unit_keys(&stage(&[], &[]), &groups(), files, extras)
     }
 
-    // [D] pure: a file only `records` claims reruns `records` alone
+    // [D] pure: the closure keys (a file outside every folder moves every key; a case file moves only its folder's unit)
     #[test]
-    fn a_change_claimed_by_one_unit_reruns_only_it() {
-        let base = group_keys(&group_tree(), &claimed());
-        let t = with(&group_tree(), "crates/hub/leidangr/src/records.rs", "rec2");
-        let k = group_keys(&t, &claimed());
-        assert_ne!(k["records"], base["records"]);
-        assert_eq!(k["system"], base["system"]);
-        assert_eq!(k["basics"], base["basics"]);
-    }
-
-    // [D] pure: a file no unit claims reruns every unit
-    #[test]
-    fn an_unclaimed_change_reruns_every_unit() {
-        let base = group_keys(&group_tree(), &claimed());
-        let t = with(&group_tree(), "crates/hub/ratatoskr/src/hub.rs", "hub2");
-        let k = group_keys(&t, &claimed());
-        assert!(base.keys().all(|u| k[u] != base[u]));
-        let t = with(&group_tree(), "Cargo.lock", "l2");
-        let k = group_keys(&t, &claimed());
-        assert!(base.keys().all(|u| k[u] != base[u]));
-    }
-
-    // [D] pure: a case file belongs to its folder's unit and to nobody else's key
-    #[test]
-    fn a_unit_folder_edit_keys_only_that_unit() {
-        let base = group_keys(&group_tree(), &claimed());
-        let t = with(&group_tree(), "test/conformance/system/a.jsonl", "sa2");
-        let k = group_keys(&t, &claimed());
-        assert_ne!(k["system"], base["system"]);
-        assert_eq!(k["records"], base["records"]);
-        assert_eq!(k["basics"], base["basics"]);
-    }
-
-    // [D] pure: no `key-paths`: the closure keys, as before (a file outside every folder moves every key)
-    #[test]
-    fn a_stage_without_key_paths_keys_by_closure() {
+    fn a_stage_keys_by_closure() {
         let none = Extras::default();
         let base = group_keys(&group_tree(), &none);
         let t = with(&group_tree(), "crates/hub/leidangr/src/records.rs", "rec2");
@@ -1139,13 +1028,13 @@ mod tests {
     // [D] pure: the same tree twice finds a record for every unit: nothing runs
     #[test]
     fn the_same_tree_twice_runs_no_unit() {
-        let keys = group_keys(&group_tree(), &claimed());
+        let keys = group_keys(&group_tree(), &Extras::default());
         let have: BTreeMap<(String, String), u64> = keys
             .iter()
             .map(|(u, k)| ((u.clone(), k.clone()), 10))
             .collect();
         let look = |u: &str, k: &str| have.get(&(u.to_string(), k.to_string())).copied();
-        let again = group_keys(&group_tree(), &claimed());
+        let again = group_keys(&group_tree(), &Extras::default());
         let p = plan(&PlanIn {
             keys: Some(&again),
             fresh: false,

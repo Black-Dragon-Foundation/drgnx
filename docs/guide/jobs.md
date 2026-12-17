@@ -283,11 +283,7 @@ with a missing record (a cached check), the stages missing whole too, and return
 check to its end (its summary in `.claude/tmp/check/TAG/`), asks again and exits with that answer: 0 when the run made
 the tree green. `--wait` needs a worktree. Green reads the same overlay as a check does (the `runners.jobs-overlay` setting), so it asks for the keys the
 check wrote; a gate's check keeps its records to the gate's `max-age` as well, so a stage green finds too old runs again
-instead of being skipped on the record green will not take. A stage with `key-paths` (conformance's groups) is asked for
-its whole-tree record, which a green full run writes along with every unit's; an edit to one group's scenarios leaves
-the stage's units to rerun but the whole-tree record is then missing until a full run. A gate check (and so `--run`)
-of such a stage whose whole-tree record is missing, or older than the stage's `max-age`, runs every unit and writes the record, so `--run` makes what green
-asks for and never loops on `MISSING`. A record is of one architecture:
+instead of being skipped on the record green will not take. A record is of one architecture:
 green asks for this machine's, and a record a runner of another architecture wrote does not count.
 
 ## Recorded keys: what a traced stage caches

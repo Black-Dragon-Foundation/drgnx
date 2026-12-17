@@ -816,7 +816,6 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         .flatten()
         .and_then(|g| g.into_iter().find(|(s, _)| *s == w.stage));
     let gate_age = gate_entry.as_ref().and_then(|(_, a)| *a);
-    let in_gate = gate_entry.is_some();
     let job = PackJob {
         stage: w.stage.clone(),
         check: cx.req.check.to_string(),
@@ -857,9 +856,6 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),
                 };
-                // a gate stage with `key-paths` is asked for its whole-tree record: a run that finds it missing runs
-                // every unit, so `jobs green --run` makes what green asks for
-                u.whole_if_missing = in_gate;
                 u
             })
         },
@@ -1878,9 +1874,6 @@ run = ["true"]
             assert_eq!(g[0].job.units.as_ref().unwrap().max_age, Some(86400));
             let a = plan_with(b, &f, Role::Author, false, "s", &["lint"]).unwrap();
             assert_eq!(a[0].job.units.as_ref().unwrap().max_age, None);
-            // a gate stage's run makes the whole-tree record green asks for; an author's never does
-            assert!(g[0].job.units.as_ref().unwrap().whole_if_missing);
-            assert!(!a[0].job.units.as_ref().unwrap().whole_if_missing);
         })
         .unwrap();
     }

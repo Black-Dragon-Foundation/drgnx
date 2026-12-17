@@ -989,8 +989,8 @@ mod pool_rows {
         .unwrap()
     }
 
-    /// A stage job like [`recorded`] whose stage has `key-paths` (one claimed folder per unit, `g1` and `g2`) and a
-    /// selector dialect: SCRIPT gets the names of the units that run as its arguments.
+    /// A stage job like [`recorded`] whose stage lists two units (one folder each, `g1` and `g2`) and has a selector
+    /// dialect: SCRIPT gets the names of the units that run as its arguments.
     fn grouped(b: &saman::Blocking, id: &str, script: &str, frozen: Frozen, img: &str) -> Submit {
         use ratatoskr::runners::check::PackJob;
         use ratatoskr::runners::frozen::FrozenFiles;
@@ -1006,13 +1006,6 @@ mod pool_rows {
                 stage: "conformance".into(),
                 key: forseti::stage::KeyCfg {
                     lists: true,
-                    extras: forseti::passkey::Extras {
-                        key_paths: vec![
-                            ("g1".into(), vec!["g1/".into()]),
-                            ("g2".into(), vec!["g2/".into()]),
-                        ],
-                        ..Default::default()
-                    },
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1032,7 +1025,7 @@ mod pool_rows {
         s
     }
 
-    /// [C] (Task 40) a stage with `key-paths` and a dialect: a scenario edit under one group's folder reruns that group
+    /// [C] (Task 40) a stage with units and a dialect: a scenario edit under one group's folder reruns that group
     /// only. The first check runs the stage and records both groups, the second (same tree) runs nothing (its script
     /// would fail), and after an edit under `g2/` the stage runs with the one argument `g2`.
     #[test]
