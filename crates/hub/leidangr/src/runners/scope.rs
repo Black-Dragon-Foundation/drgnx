@@ -34,6 +34,16 @@ pub fn of(canon: &Canon, words: &[Word], role: Role) -> Option<Vec<String>> {
     }
 }
 
+/// The pool share SHARE of a check with SCOPE: a scoped build unifies features its own way, so its pool folder is its own
+/// (the stages of one scope share it, and a scratch artifact that views the share of such a stage takes its salt too). The one
+/// place that salts a share.
+pub fn share(share: &str, scope: &Option<Vec<String>>) -> String {
+    match scope {
+        Some(p) if !share.is_empty() => format!("{share}-{}", salt(p)),
+        _ => share.to_string(),
+    }
+}
+
 /// The note for a stage with a `scope-from` whose check has a filter but no scope.
 pub fn note(canon: &Canon, words: &[Word], role: Role) -> Option<String> {
     let Some(Canon::Str(from)) = canon.get("scope-from") else {

@@ -230,7 +230,8 @@ folder of another share. Any number of jobs may copy one folder at once. drgnx's
 folder. It runs over a view of the newest folder of its share, and the view is dropped at its end, whatever the verdict; the
 folder it viewed stays as it was. Use it for a stage that runs what another stage of the share built (its features and flags
 must be that stage's). `after = ["STAGE"]` on an artifact: the artifact is built after those stages, and each stage that uses
-the artifact needs them too. `after` is for artifacts only; `outputs-mode` and `after` never change an artifact's key.
+the artifact needs them too. `after` is for artifacts only; `outputs-mode` and `after` never change an artifact's key. In a scoped check the artifact views the folder of its share
+that the scope of the stage keeping that share uses.
 
 **Build scope.** `scope-from = "STAGE"` on a stage makes `{scope}` in its `run` the packages that the selector of STAGE
 names (`-p A -p B`), or `--workspace` when it names none or the check is a gate; `scope-features = { PKG = ["PKG/feature"] }`

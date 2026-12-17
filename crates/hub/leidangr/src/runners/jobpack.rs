@@ -336,6 +336,7 @@ pub fn view_of(
     e: &jobs::Entry,
     d: &mut forseti::Derived,
     build: forseti::ArtifactBuild,
+    (words, role): (&[super::check::Word], Role),
 ) -> villa::Result<forseti::ArtifactBuild> {
     if e.outputs_mode != forseti::OutputsMode::Scratch {
         return Ok(build);
@@ -345,11 +346,16 @@ pub fn view_of(
     let producer = found.pack.stages.iter().find(|s| {
         s.outputs_share == e.outputs_share && s.outputs_mode == forseti::OutputsMode::Keep
     });
-    if let Some(p) = producer.filter(|p| p.preset.is_some()) {
+    if let Some(p) = producer {
         let canon = found.pack.resolve(&p.name)?;
-        d.outputs = vordr::preset::resolve(&found.pack, p, canon)?
-            .preset
-            .outputs;
+        // the producer's scope is the artifact's: the share is salted by the one function that salts the producer's
+        d.outputs_share =
+            super::scope::share(&e.outputs_share, &super::scope::of(&canon, words, role));
+        if p.preset.is_some() {
+            d.outputs = vordr::preset::resolve(&found.pack, p, canon)?
+                .preset
+                .outputs;
+        }
     }
     Ok(build)
 }

@@ -52,7 +52,9 @@ folder. Each runs over a view of the newest folder of the share (a layer, or a c
 dropped at the job's end. A follower must have the features and flags of `build` (`--features`, `--locked`, a profile, a
 target): else the folder holds units built for other features. The pack's test in `crates/hub/vordr/tests` checks it.
 The artifact `conformance-bin` is built the same way (`outputs-mode = "scratch"`, `after = ["build"]`), and the shards
-set `outputs-pool = false`: no compiler runs in them.
+set `outputs-pool = false`: no compiler runs in them. In a scoped check (`nextest=package(x)`) the share of `build` carries
+the salt of the scope (`scope::share`, the one function that salts a share), and a scratch artifact takes the salt of the
+scope of the stage that keeps its share, so it views the scoped folder and not an empty one.
 
 A view carries the seed's manifest and the mtimes of its sources, and a borrow gives each source equal to the manifest those
 mtimes back (docs/develop/sleipnir.md, "Stale mtimes"): a view at an unchanged tree compiles no workspace crate, whichever

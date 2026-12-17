@@ -640,7 +640,13 @@ fn artifact(
     } else {
         Weight::Heavy
     };
-    spec.derived.build = Some(jobpack::view_of(cx.found, &e, &mut spec.derived, build)?);
+    spec.derived.build = Some(jobpack::view_of(
+        cx.found,
+        &e,
+        &mut spec.derived,
+        build,
+        (cx.words, cx.req.role),
+    )?);
     (
         spec.derived.hosts,
         spec.derived.net_hash,
@@ -937,13 +943,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             .map(|p| p.outputs.clone())
             .unwrap_or_default(),
         unpooled: !e.outputs_pool,
-        // a scoped build unifies features its own way: its pool folder is its own (the stages of one scope share it)
-        outputs_share: match &scope {
-            Some(p) if !e.outputs_share.is_empty() => {
-                format!("{}-{}", e.outputs_share, super::scope::salt(p))
-            }
-            _ => e.outputs_share.clone(),
-        },
+        outputs_share: super::scope::share(&e.outputs_share, &scope),
         outputs_mode: e.outputs_mode,
         report,
         toolchain: tc.as_ref().map(|t| t.identity.clone()),
