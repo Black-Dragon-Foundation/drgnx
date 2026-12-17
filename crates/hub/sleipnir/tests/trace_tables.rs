@@ -94,7 +94,10 @@ fn the_tables_of_a_real_cargo_build_name_existing_dep_files() {
         for r in &rows {
             assert_eq!(r.len(), 4, "{r:?}");
             assert_ne!(r[2], "-", "no dep file for {r:?}");
-            assert!(Path::new(&r[2]).is_file(), "{r:?}: the dep file is not there");
+            assert!(
+                eitri::fs::present(b, Path::new(&r[2])),
+                "{r:?}: the dep file is not there"
+            );
             assert!(r[2].ends_with(&format!("-{}.d", r[0])), "{r:?}");
         }
         // the hash of each rustc's `-C extra-filename` is a row (B5 c: `-C metadata` is not what names the files)
@@ -116,7 +119,8 @@ fn the_tables_of_a_real_cargo_build_name_existing_dep_files() {
             .parent()
             .unwrap()
             .join(format!("debug/build/fix-{}/build-script-build", script_row[0]));
-        assert!(running.exists(), "the build script's program is not at {}", running.display());
+        assert!(
+            eitri::fs::present(b, &running), "the build script's program is not at {}", running.display());
         let out = eitri::read_string(b, Path::new(&script_row[3]), 1 << 20).unwrap();
         assert!(out.contains("rerun-if-changed=data.txt"), "{out}");
         // the lines of the integration test's `.d` are relative to the workspace root, and the `include_str!` path has
@@ -140,7 +144,7 @@ fn the_tables_of_a_real_cargo_build_name_existing_dep_files() {
         for l in execs.lines() {
             let (exe, unit) = l.split_once('\t').unwrap();
             assert_eq!(unit, "fix");
-            assert!(Path::new(exe).is_file(), "{exe}");
+            assert!(eitri::fs::present(b, Path::new(exe)), "{exe}");
             assert!(outputs.lines().any(|o| o == exe), "{exe} is not in the outputs table");
         }
         let edges = eitri::read_string(b, &dir.join("unit-edges.tsv"), 1 << 20).unwrap();
