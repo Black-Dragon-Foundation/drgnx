@@ -287,6 +287,9 @@ deps = true
 units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines", dialect = "args:--filterset=package(={name})", name = "the suite name before ::" }
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+# the xtask tests walk the sources of the hub crates (`hub_line_limit`, `hub_cap_walker`, `product_names`), which are outside
+# the unit's closure: its key covers the whole tree, else a pass record hides a red in a crate it never listed
+key-whole-tree = ["xtask"]
 needs = ["build"]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
@@ -343,6 +346,8 @@ uses = [{ artifact = "deny-data", use = "ro" }]
 run = ["sh", "-c", 'cp -R --no-preserve=mode "$0/advisory-dbs" "$CARGO_HOME/advisory-dbs" && exec cargo deny --locked --offline check', "{art:deny-data}"]
 parser = "exit"
 class = "light"
+# `cargo deny` writes no build output: it takes no pool folder (a folder it borrowed was one more to keep and to clone)
+outputs-pool = false
 
 [[stage]]
 name = "xtask"

@@ -1157,3 +1157,20 @@ fn an_artifact_that_runs_cargo_is_not_held_to_few_cores() {
     }
     assert!(seen > 0, "conformance-bin runs cargo");
 }
+
+/// [D] pure (cache audit, A1): the xtask tests read the sources of the hub crates, which are outside the unit's closure, so
+/// the unit's key must cover the whole tree: a pass record of an old tree never hides a red in a crate the key does not list
+#[test]
+fn the_xtask_unit_of_the_nextest_stage_is_keyed_by_the_whole_tree() {
+    let p = pack();
+    let key = format!("{:?}", p.resolve("nextest").unwrap().get("key-whole-tree"));
+    assert!(key.contains("xtask"), "key-whole-tree is {key}");
+}
+
+/// [D] pure (cache audit, A4): `cargo deny` writes no build output, so the stage takes no pool folder
+#[test]
+fn the_deny_stage_takes_no_pool_folder() {
+    let p = pack();
+    let r = format!("{:?}", p.resolve("deny").unwrap().get("outputs-pool"));
+    assert!(r.contains("false"), "outputs-pool is {r}");
+}

@@ -774,23 +774,21 @@ impl Pool {
         }
         let key = regex::Regex::new(&rule.key)
             .map_err(|e| villa::Error::invalid(format!("a prune key: {e}")))?;
-        let mut freed = 0;
+        let (mut freed, mut seen) = (0, 0);
         for d in &rule.dirs {
-            let Ok(rd) = eitri::fs::read_dir(b, l.path.join(d)) else {
-                continue;
-            };
-            for e in rd.flatten() {
-                let name = e.file_name();
-                let unit = name
-                    .to_str()
-                    .and_then(|n| key.find_iter(n).last())
-                    .map(|m| m.as_str().to_string());
-                if unit.is_some_and(|u| !used.contains(u.as_str())) {
-                    let path = e.path();
-                    freed += blocks_bytes(b, &path);
-                    self.remove_rel(b, &path)?;
-                }
+            for path in folders::unused_units(b, &l.path.join(d), (&key, &used), 2, &mut seen) {
+                freed += blocks_bytes(b, &path);
+                self.remove_rel(b, &path)?;
             }
+        }
+        // a list that names units, and not one entry of the rule's folders that carries a unit key: the rule does not fit
+        // the tool's layout, and prune has never removed anything (cache audit A2)
+        if seen == 0 && blocks_bytes(b, &l.path) > 0 {
+            tracing::warn!(
+                "the output pool: prune found no unit key under {:?} of {}: its rule does not fit the tool's layout",
+                rule.dirs,
+                l.path.display()
+            );
         }
         Ok(freed)
     }
@@ -2733,6 +2731,47 @@ mod tests {
             assert!(!at("used-units"), "the list is spent");
             assert!(freed >= 16384, "the bytes of both removed entries: {freed}");
             assert!(freed < 4 * 16384, "no more than they: {freed}");
+        })
+        .unwrap();
+    }
+
+    // [D] (cache audit A2: cargo 1.100's per-unit layout, `debug/build/<package>/<hash>/`, has no `-hash` in any folder
+    // name, so the rule never matched and prune never removed a unit) a unit folder named by its bare hash under a package
+    // folder goes when the list does not name it, and a used one stays with its package folder
+    #[test]
+    fn a_pass_removes_the_unused_units_of_the_per_unit_build_layout() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 1);
+            let (src, tree) = source(b, &[("a.rs", "1")]);
+            let mut rule = pruning();
+            rule.prune.as_mut().unwrap().dirs = vec!["debug/build".into()];
+            let l = p
+                .borrow(
+                    b,
+                    &key(Role::Author, None),
+                    &decl("target", true, rule),
+                    src.path(),
+                    "w1",
+                    &tree,
+                )
+                .unwrap();
+            let big = "x".repeat(8192);
+            write(b, &l.path, "debug/build/pkg/aaaaaaaaaaaaaaaa/out/o", &big);
+            write(b, &l.path, "debug/build/pkg/bbbbbbbbbbbbbbbb/out/o", "f");
+            write(b, &l.path, "used-units", "-bbbbbbbbbbbbbbbb\n");
+            let freed = p.prune_unused(b, &l).unwrap();
+            let at = |rel: &str| eitri::fs::present(b, l.path.join(rel));
+            assert!(
+                !at("debug/build/pkg/aaaaaaaaaaaaaaaa"),
+                "an unused unit goes"
+            );
+            assert!(
+                at("debug/build/pkg/bbbbbbbbbbbbbbbb/out/o"),
+                "a used one stays"
+            );
+            assert!(freed >= 8192, "its bytes are counted: {freed}");
+            drop(src);
         })
         .unwrap();
     }

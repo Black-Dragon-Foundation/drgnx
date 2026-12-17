@@ -1979,7 +1979,7 @@ run = ["true"]
             &bin.join("cargo"),
             "#!/bin/sh\n\
              echo \"$*\" > \"$FAKE_SEEN\"; printf '       Fresh a v1\\n    Dirty b v1: the file `b.rs` has changed\\n     Running `rustc b`\\n    Checking b v1\\n' >&2\n\
-             echo '{\"reason\":\"compiler-artifact\",\"filenames\":[\"/t/debug/deps/liba-0123456789abcdef.rlib\"],\"fresh\":true}'\n\
+             echo '{\"reason\":\"compiler-artifact\",\"filenames\":[\"/t/debug/deps/liba-0123456789abcdef.rlib\",\"/t/debug/build/c/1111111111111111/out/x\"],\"fresh\":true}'\n\
              echo '{\"reason\":\"build-script-executed\",\"out_dir\":\"/t/debug/build/b-fedcba9876543210/out\"}'\n\
              echo '{\"reason\":\"compiler-message\",\"message\":{}}'\n\
              exit \"$FAKE_EXIT\"\n",
@@ -2042,16 +2042,14 @@ run = ["true"]
                 seen,
                 "build -v -p x --message-format json-render-diagnostics -- -D warnings"
             );
-            assert_eq!(used, ["-0123456789abcdef", "-fedcba9876543210"]);
+            assert_eq!(used.len(), 3, "a name, a layout of units, a run: {used:?}");
+            assert!(used.contains(&"-1111111111111111".to_string()), "{used:?}");
             let (_, seen, _, _) = used_report_run(b, &["check", "--workspace"], "0");
             assert_eq!(
                 seen,
                 "check -v --workspace --message-format json-render-diagnostics"
             );
-            // cargo's failure is the stage's
-            let (code, _, _, _) = used_report_run(b, &["build"], "3");
-            assert_eq!(code, Some(3));
-            // a subcommand that is not a build runs as it is, and lists nothing
+            assert_eq!(used_report_run(b, &["build"], "3").0, Some(3));
             let (code, seen, used, _) = used_report_run(b, &["test", "-p", "x"], "0");
             assert_eq!(code, Some(0));
             assert_eq!(seen, "test -p x");
