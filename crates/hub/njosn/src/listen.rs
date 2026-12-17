@@ -263,6 +263,24 @@ impl Listener {
         }
     }
 
+    /// Whether a task that the filter covers is still alive: the kernel sets `POLLHUP` on the listener fd when none is left.
+    /// A forwarded stream cannot tell, so it says yes.
+    pub fn tasks_alive(&self) -> bool {
+        match &self.inner {
+            Inner::Kernel { shared, .. } => {
+                let mut p = libc::pollfd {
+                    fd: shared.fd.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one valid pollfd; a zero timeout does not wait.
+                let r = unsafe { libc::poll(&mut p, 1, 0) };
+                r < 0 || p.revents & libc::POLLHUP == 0
+            }
+            Inner::Forwarded(_) => true,
+        }
+    }
+
     /// Notifications so far.
     pub fn notifications(&self) -> u64 {
         match &self.inner {

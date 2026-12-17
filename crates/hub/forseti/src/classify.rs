@@ -11,6 +11,9 @@ pub mod infra {
     pub const DISK: &str = "disk";
     pub const KEY_NOT_DELIVERED: &str = "key not delivered";
     pub const SETUP: &str = "setup";
+    /// The recorder of a traced job (its helper) ended before the job did: the recording is gone, so the run is not a fair
+    /// sample for a recorded key. The runner's fault, never the job's.
+    pub const RECORDER: &str = "recorder";
     pub const KILLED: &str = "killed";
     /// Only with a `systemd-oomd` line that names the kill ([`oomd_line_matches`](super::oomd_line_matches)).
     pub const OOMD_KILLED: &str = "oomd/killed";

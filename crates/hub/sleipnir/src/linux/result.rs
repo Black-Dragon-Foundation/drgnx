@@ -91,6 +91,10 @@ pub struct ResultJson {
     /// stats, the stats command gave nothing, or the cache did not work for the job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<super::cachestats::CacheStats>,
+    /// What a traced stage read (recorded keys): the helper's recording, reduced; none: the stage was not traced, or the
+    /// recorder ended before the job (the verdict is then `infra: recorder`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded: Option<forseti::recorded::Recorded>,
     /// Something outside the job slowed it (paused, throttled); its time is not a fair sample.
     pub disturbed: bool,
     /// The attempt's log.
@@ -158,6 +162,7 @@ mod tests {
                 mem_overshoot_mib: None,
                 peaks: vec![],
                 cache: None,
+                recorded: None,
                 disturbed: false,
                 log: "/r/jobs/a.1/a.1.log".into(),
             };

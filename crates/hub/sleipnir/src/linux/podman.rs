@@ -922,6 +922,18 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                 a.push("-e".into());
                 a.push(format!("MAKEFLAGS=--jobserver-auth=fifo:{JOBSERVER_INSIDE}").into());
             }
+            if let Some(t) = &m.trace {
+                if req.keys.is_some() || req.net {
+                    return Err(refuse_job(
+                        "a traced job has no keys and no network (its reads would reach outside the container's files)",
+                    ));
+                }
+                // read-only: the shim is run, and `connect` on a socket needs no write on its file system
+                a.push("-v".into());
+                a.push(format!("{}:{}:ro,z", mount_source(&t.shim)?, trace::SHIM_INSIDE).into());
+                a.push("-v".into());
+                a.push(format!("{}:{}:ro,z", mount_source(&t.sock)?, trace::SOCK_INSIDE).into());
+            }
             for c in &m.caches {
                 let inside = &c.inside;
                 if !inside.starts_with('/')
@@ -1096,7 +1108,15 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
     a.push(image.into());
     // the entrypoint is drgnx-key itself
     a.extend(keyed.into_iter().skip(1));
-    a.extend(req.argv.iter().map(OsString::from));
+    match req.runner.as_ref().and_then(|m| m.trace.as_ref()) {
+        // the stage's command runs behind the shim, which installs the filter and then becomes it
+        Some(t) => a.extend(
+            trace::traced_argv(t.nonce, &req.argv)
+                .into_iter()
+                .map(OsString::from),
+        ),
+        None => a.extend(req.argv.iter().map(OsString::from)),
+    }
     Ok(a)
 }
 

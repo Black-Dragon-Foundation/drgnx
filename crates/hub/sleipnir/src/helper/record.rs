@@ -1,7 +1,7 @@
 //! The attempt's recording (docs/develop/sleipnir.md, "The recorder"): one state type, and `transition`, its one writer,
 //! which runs on the helper's control thread. Every event that can change the recording is a [`RecEvent`].
 
-use forseti::recorded::{Loss, Outcome};
+use forseti::recorded::{Loss, LossReason, NoTraceReason, Outcome};
 
 /// What the recording covers now: the build step, or the rest of the stage (the tests).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,8 +48,48 @@ pub fn waiting(nonce: u64) -> Recording {
 }
 
 /// The one writer of a [`Recording`].
-pub fn transition(r: Recording, _e: RecEvent) -> Recording {
-    r
+pub fn transition(r: Recording, e: RecEvent) -> Recording {
+    let ended = |outcome| Recording::Ended { outcome };
+    let lose = |mut losses: Vec<Loss>, reason| {
+        losses.push(Loss { reason, path: None });
+        ended(Outcome::Incomplete(losses))
+    };
+    match (r, e) {
+        // an end is final
+        (r @ Recording::Ended { .. }, _) => r,
+        // nobody came: the stage ran untraced
+        (Recording::Waiting { .. }, RecEvent::NoHandoff | RecEvent::Stop) => {
+            ended(Outcome::Untraced(NoTraceReason::NoHandoff))
+        }
+        (Recording::Waiting { .. }, RecEvent::HelperGone) => lose(vec![], LossReason::RecorderGone),
+        (Recording::Waiting { .. }, RecEvent::FdTaken) => Recording::Recording {
+            scope: Scope::Run,
+            losses: vec![],
+        },
+        (r @ Recording::Waiting { .. }, _) => r,
+        (Recording::Recording { losses, .. }, RecEvent::ListenerHup) => {
+            ended(if losses.is_empty() {
+                Outcome::Complete
+            } else {
+                Outcome::Incomplete(losses)
+            })
+        }
+        (Recording::Recording { losses, .. }, RecEvent::Stop) => lose(losses, LossReason::Stopped),
+        (Recording::Recording { losses, .. }, RecEvent::WriterError) => {
+            lose(losses, LossReason::Writer)
+        }
+        (Recording::Recording { losses, .. }, RecEvent::HelperGone) => {
+            lose(losses, LossReason::RecorderGone)
+        }
+        (Recording::Recording { scope: _, losses }, RecEvent::ScopeChanged(scope)) => {
+            Recording::Recording { scope, losses }
+        }
+        (Recording::Recording { scope, mut losses }, RecEvent::Loss(l)) => {
+            losses.push(l);
+            Recording::Recording { scope, losses }
+        }
+        (r @ Recording::Recording { .. }, RecEvent::FdTaken | RecEvent::NoHandoff) => r,
+    }
 }
 
 /// The outcome, once ended.

@@ -601,6 +601,7 @@ impl Ctx {
             mem_overshoot_mib: None,
             peaks: vec![],
             cache: None,
+            recorded: None,
             disturbed: false,
             log: dir.join(LOG).display().to_string(),
         };

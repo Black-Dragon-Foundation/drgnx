@@ -91,7 +91,20 @@ outer listener forwards: it notifies `seccomp(SECCOMP_SET_MODE_FILTER, NEW_LISTE
 ## Loopback owners
 
 `loopback_owner(b, tid, addr)` finds the task that listens on a loopback address, from `/proc/<tid>/net/{tcp,tcp6,udp,
-udp6}` and the descriptors of the tasks. The reducer uses it to see data that passes between units.
+udp6}` and the descriptors of the tasks. After a loopback `connect` the listener finds the owner at once (the net tables
+are gone after the job) and emits `Event::Owner { call, owner }`. The reducer uses it to see data that passes between units.
+
+## The shim and the probe
+
+`record::record_main` is the shim (`drgnx-njosn record [--sock PATH] [--nonce N] -- CMD`). It connects to the helper's
+socket, installs the filter (`CallSet::Reads`, the features of `probe::kernel`), and sends `Hello { nonce, fd }` with a
+raw `write` (std's socket write is a `send`, which the filter notifies). It reads one line; after `ready` it execs CMD.
+If the connect fails or the kernel refuses the filter, CMD runs untraced. If the helper does not take the fd, the shim
+exits with 125. An exec failure is 127.
+
+`probe::kernel()` tests the features with real calls on its own process (`pidfd_getfd`, `SECCOMP_GET_NOTIF_SIZES`) and
+reads the kernel release for the ones that have no test; `Features::access` means that the notification sizes answer.
+`Listener::tasks_alive` tells, by `POLLHUP` on the listener fd, whether a traced task is left.
 
 ## Tests
 

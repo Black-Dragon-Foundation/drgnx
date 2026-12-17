@@ -17,17 +17,29 @@
 //! job-exec holds that pipe, so the helper goes with job-exec, and with the job's unit.
 
 pub use crate::linux::disk;
+pub mod facts;
 pub mod keys;
 #[cfg(feature = "runner")]
 pub mod net;
 pub mod record;
+pub mod recorder;
 pub mod reduce;
+pub mod tables;
 
 use crate::linux::jobexec::JobExec;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// The first word of the line that carries a traced job's recording, on the helper's stdout at its end.
+pub const RECORDED: &str = "recorded";
+
+/// What a traced stage's helper holds until the job ends.
+enum Recording {
+    Live(recorder::Recorder),
+    Untraced(forseti::recorded::NoTraceReason),
+}
 
 /// The helper's pid, written once it is ready.
 pub const PID: &str = "helper.pid";
@@ -175,6 +187,17 @@ fn serve(b: &saman::Blocking, a: &Args) -> Result<(), String> {
     if !h.root.as_os_str().is_empty() {
         disk::watch(b, h.root.clone(), a.dir.clone(), h.container.clone());
     }
+    // a traced stage's recorder listens before the job starts, so that the shim finds its socket
+    let recording = match &h.record {
+        None => None,
+        Some(r) => Some(match r.untraced {
+            Some(why) => Recording::Untraced(why),
+            None => Recording::Live(
+                recorder::Recorder::start(b, &a.dir, r.clone())
+                    .map_err(|e| format!("the recorder: {e}"))?,
+            ),
+        }),
+    };
     let pid = std::process::id();
     eitri::replace_file(
         b,
@@ -188,6 +211,21 @@ fn serve(b: &saman::Blocking, a: &Args) -> Result<(), String> {
         &mut io::stdin().lock().take(u64::MAX),
         &mut io::sink(),
     ));
+    // the recording ends with the job: its one line goes to job-exec, which puts it into `result.json`
+    if let Some(r) = recording {
+        let rec = match r {
+            Recording::Live(r) => r.finish(b),
+            Recording::Untraced(why) => recorder::empty(forseti::recorded::Outcome::Untraced(why)),
+        };
+        match serde_json::to_string(&rec) {
+            Ok(json) => {
+                if let Err(e) = annall::cli_out(&format!("{RECORDED} {json}")) {
+                    say(b, &a.dir, &format!("the recorded line: {e}"));
+                }
+            }
+            Err(e) => say(b, &a.dir, &format!("the recording: {e}")),
+        }
+    }
     // the end: the job's container, then its sidecar; the keys are zeroed now, whatever thread still holds the store
     #[cfg(feature = "runner")]
     if let Some(r) = relay {

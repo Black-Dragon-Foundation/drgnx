@@ -76,6 +76,18 @@ name = "drgnx-key"
 path = "src/bin/drgnx-key.rs"
 required-features = ["std-owners"]
 
+# what a traced job runs in front of its command: the njosn shim (docs/develop/njosn.md); no tokio, so its static build
+# starts in any image
+[[bin]]
+name = "drgnx-njosn"
+path = "src/bin/drgnx-njosn.rs"
+required-features = ["linux"]
+
+# the recorder with real processes: the shim against a stand-in helper and against the real recorder
+[[test]]
+name = "rk"
+required-features = ["linux"]
+
 # `drgnx-key` run on its own against a stand-in helper
 [[test]]
 name = "key_bin"
