@@ -301,7 +301,8 @@ mod remove_tests {
             }
             let shm = files[2].clone();
             let moved = state.path().join("closed-by-sqlite");
-            let slow = eitri::fs::disk::slow(&shm);
+            // the delete reads the file's size first; its removal is the call that is held
+            let slow = eitri::fs::disk::slow_after(&shm, 1);
             let closer = saman::spawn_thread("muninn-store-closer", move |b| {
                 slow.reached();
                 eitri::fs::rename(b, &shm, &moved).unwrap();
