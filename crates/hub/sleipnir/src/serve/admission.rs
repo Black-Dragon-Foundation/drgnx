@@ -83,6 +83,10 @@ fn refuse(r: JobRef, why: impl Into<String>, reason: Option<forseti::WaitReason>
     })
 }
 
+/// The helpers a Linux runner bundle holds next to `sleipnir` (the list of the hub's `runners::bundle`, which a test of
+/// the hub keeps equal to the bundle script's): the key helper and the file-read recorder's shim.
+const BUNDLE_HELPERS: [&str; 2] = ["drgnx-key", "drgnx-njosn"];
+
 /// The job and input key of attempt L when it reads a slot of family FAMILY, none when it does not. A started attempt
 /// reads the instance it leased; an admitted one that has not started reads none yet, but it will lease one at its
 /// input key once its inputs are synced, so it counts as well.
@@ -103,6 +107,24 @@ fn slot_reader(l: &Live, family: &str) -> Option<(String, String)> {
 }
 
 impl Ctx {
+    /// Why this runner's bundle cannot run the health canary's proof, in words naming the file, or none. Only a Linux
+    /// runner that runs from a bundle (its binary is `sleipnir`, next to the helpers) is held to the list: a Mac bundle is
+    /// `sleipnir` alone, and a binary of another name (a test's) is no bundle.
+    fn bundle_lacks(&self, b: &saman::Blocking) -> Option<String> {
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        let exe = self.cfg.exe_path().ok()?;
+        if exe.file_name()? != "sleipnir" {
+            return None;
+        }
+        let dir = exe.parent()?;
+        BUNDLE_HELPERS
+            .iter()
+            .find(|h| !eitri::fs::present(b, dir.join(h)))
+            .map(|h| format!("the runner bundle in {} lacks `{h}`", dir.display()))
+    }
+
     /// The work of offer O, in the order the checks have always run: the slot family's holders, the same offer again,
     /// the output pool, the ladder's stop, the disk, then the admission under the machine's lock.
     fn offer(&self, b: &saman::Blocking, o: OfferIn) -> OfferOut {
@@ -134,6 +156,13 @@ impl Ctx {
                 });
             }
             let why = "this runner already holds that job's attempt from another placement";
+            return refuse(o.r, why, None);
+        }
+        // the health canary proves the bundle: a bundle that lacks a helper of the list fails the check now, by the
+        // file's name, and not at the first keyed or traced job (audit A9)
+        if o.spec.kind == forseti::Kind::Canary
+            && let Some(why) = self.bundle_lacks(b)
+        {
             return refuse(o.r, why, None);
         }
         if let Some(output) = self.outputs_busy(b, &o.spec) {

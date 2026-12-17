@@ -282,6 +282,10 @@ pub struct Facts {
     /// Why the runner turned the last canary down, in words ("on battery"): the canary never ran, so it has no verdict.
     /// A later canary that ends clears it.
     pub turned_down: Option<String>,
+    /// The text the runner gave when it refused the canary with no typed reason (a register it cannot read, a bundle that
+    /// lacks a helper): the canary never ran, and the runner's own words say why. It is a failure of the runner, never a
+    /// wait.
+    pub refused: Option<String>,
     /// The runner's clock against the hub's, from its last `pong`.
     pub skew: Option<Skew>,
 }
@@ -289,7 +293,7 @@ pub struct Facts {
 impl Facts {
     /// Every answer is in.
     pub fn complete(&self) -> bool {
-        self.probed && self.canary.is_some() && self.skew.is_some()
+        self.probed && (self.canary.is_some() || self.refused.is_some()) && self.skew.is_some()
     }
 
     /// The probe answered and the runner turned the canary down for its own state (on battery): the check waits for
@@ -333,9 +337,10 @@ pub fn judge(f: &Facts) -> Judged {
         // the runner answered that it turned the canary down for its own state (on battery): the canary never ran, so it
         // tells nothing of the runner's health. That is no failure and never a bench (proof run ipf5), and it names its
         // reason; a canary with no word at all is no fact too
-        None => match &f.turned_down {
-            Some(why) => unknown.push(format!("the canary `true` was turned down: {why}")),
-            None => unknown.push("the canary `true` didn't finish".into()),
+        None => match (&f.refused, &f.turned_down) {
+            (Some(text), _) => failed.push(format!("the canary `true` was refused: {text}")),
+            (None, Some(why)) => unknown.push(format!("the canary `true` was turned down: {why}")),
+            (None, None) => unknown.push("the canary `true` didn't finish".into()),
         },
         Some(Verdict::Pass) => {}
         Some(v) => failed.push(format!("the canary `true` ended {v}")),
@@ -479,6 +484,7 @@ mod tests {
             disk_total_gb: 200,
             canary: Some(Verdict::Pass),
             turned_down: None,
+            refused: None,
             skew: Some(Skew {
                 ms: 1_000,
                 within_ms: 0,

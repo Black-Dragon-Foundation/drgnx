@@ -261,6 +261,7 @@ impl Queue {
         job: &str,
         verdict: Option<forseti::Verdict>,
         why: Option<WaitReason>,
+        text: &str,
     ) {
         for r in st.runners.values_mut() {
             let on_battery = r.ready.as_ref().map(|n| n.on_battery);
@@ -271,6 +272,7 @@ impl Queue {
                     Some(v) => {
                         c.facts.canary = Some(v);
                         c.facts.turned_down = None;
+                        c.facts.refused = None;
                     }
                     None => {
                         c.canary = None;
@@ -280,6 +282,11 @@ impl Queue {
                                 "runners: a health check's canary was turned down: {words}; the next waits for the battery to change"
                             );
                             c.facts.turned_down = Some(words);
+                        } else {
+                            // no typed reason: the runner's own words are the failure (a bundle that lacks a helper, a
+                            // register it cannot read), and the hub log has them
+                            tracing::warn!("runners: a health check's canary was refused: {text}");
+                            c.facts.refused = Some(text.to_string());
                         }
                         c.refused = Some(Refused { on_battery });
                     }
@@ -875,7 +882,7 @@ impl Queue {
                     // a check's canary refused (the runner busy): offered again
                     st.attempts.forget(&job);
                     st.refresh_routes(&job);
-                    Self::canary_ended(st, &job, None, reason);
+                    Self::canary_ended(st, &job, None, reason, &why);
                 }
                 return;
             }
@@ -2512,7 +2519,7 @@ impl Queue {
                         .unwrap_or_else(|| forseti::Verdict::Infra("no verdict".into()));
                     if is_canary(&job) {
                         self.canary_event(b2, st, &job, jb::Event::verdict(verdict.clone()), now);
-                        Self::canary_ended(st, &job, Some(verdict), None);
+                        Self::canary_ended(st, &job, Some(verdict), None, "");
                         continue;
                     }
                     if let Some(r) = &runner {
@@ -2644,7 +2651,7 @@ impl Queue {
                     let lost =
                         forseti::Verdict::Infra(forseti::classify::infra::RUNNER_LOST.into());
                     self.canary_event(b2, st, &job, jb::Event::LinkLost { grace_until: None }, now);
-                    Self::canary_ended(st, &job, Some(lost), None);
+                    Self::canary_ended(st, &job, Some(lost), None, "");
                 }
                 Effect::Lost { job } => {
                     let ev = match st.job(&job).map(|j| j.phase) {
