@@ -714,7 +714,7 @@ owner = "leidangr"
 class = "source"
 db = "jobs.db"
 tables = [
-    "job", "job_event", "job_input", "job_units", "job_check", "job_tests", "job_listing",
+    "job", "job_event", "job_input", "job_units", "job_check", "job_tests", "job_listing", "job_blob",
     "job_unit_pass", "attempt", "runner_health", "runner_allow",
     "local_feature", "local_switch", "disk_fs", "disk_items", "disk_evictions", "graph_event",
     "rq_rows", "rq_history",

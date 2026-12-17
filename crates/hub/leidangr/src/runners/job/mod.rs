@@ -2,6 +2,7 @@
 //! truth. [`phase`] is its state with the reason as data, [`transition`] the one rule that changes it, [`store`] the one
 //! writer that keeps each change in one transaction, [`render`] its words.
 
+pub mod blobs;
 pub mod check;
 pub mod checks_list;
 pub mod due;
