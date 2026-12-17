@@ -192,6 +192,10 @@ pub struct TraceTables {
     /// preset). A caching wrapper (`sccache`) has the compile's argv but runs no compile on a hit, so it must not count.
     #[serde(default)]
     pub compile_exe: String,
+    /// Folders at the top of the file system that the preset's tool looks into for its config, in every parent of the
+    /// tree. A stat of an absent file there is no escape: the folder is read as a mount of the class `Artifact`.
+    #[serde(default)]
+    pub probe_roots: Vec<String>,
     /// A regex over build-output lines.
     pub rerun_if_changed: String,
     /// A regex over a process's argv joined by a space.

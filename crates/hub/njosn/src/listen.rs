@@ -1000,10 +1000,12 @@ impl Shared {
             self.cont(n.id);
             return;
         };
-        if self.addfd_send(n.id, &inner) {
-            self.subs.add(sub);
-        } else {
+        // The task is a member BEFORE its install is answered: the answer wakes it, and its next call (a second install)
+        // must find the membership, whatever the order of the two threads.
+        self.subs.add(sub.clone());
+        if !self.addfd_send(n.id, &inner) {
             // the task went, or the kernel refused: nothing was installed; the sub's thread ends with the listener
+            self.subs.remove(&sub);
             self.counts.aborted.fetch_add(1, Ordering::Relaxed);
         }
     }

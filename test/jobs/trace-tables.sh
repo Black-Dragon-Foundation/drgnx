@@ -25,8 +25,13 @@ rc=0
 
 # the unit hash of a compiler-artifact message: the hash that ends the name of one of its files (`libfoo-HASH.rlib`,
 # `foo-HASH`), whatever folder layout this cargo uses (cargo 1.9x puts them under `build/PKG/HASH/out`); `hf` is that file
-hash='def hf: [.filenames[]? | select(test("-[0-9a-f]{16}(\\.[a-z]+)?$"))][0];
-      def uh: hf | capture("-(?<h>[0-9a-f]{16})(\\.[a-z]+)?$").h;'
+# A newer cargo names a build script `build/PKG/HASH/out/build_script_build`: the hash is then the folder's, and the folder
+# is the unit's own.
+hash='def named: [.filenames[]? | select(test("-[0-9a-f]{16}(\\.[a-z]+)?$"))][0];
+      def foldered: [.filenames[]? | select(test("/[0-9a-f]{16}/out/[^/]+$"))][0];
+      def hf: named // foldered;
+      def uh: (named | if . == null then null else capture("-(?<h>[0-9a-f]{16})(\\.[a-z]+)?$").h end)
+              // (foldered | capture("/(?<h>[0-9a-f]{16})/out/[^/]+$").h);'
 names='(.packages | map({key: .id, value: .name}) | from_entries)'
 dirs='(.workspace_root as $w | .packages | map({key: .id, value: (.manifest_path | sub("/Cargo.toml$"; "") | if . == $w then "." elif startswith($w + "/") then ltrimstr($w + "/") else . end)}) | from_entries)'
 
@@ -47,7 +52,10 @@ jq -rs --slurpfile m "$meta" "$hash"'
 # the unit's `.d` is the one `*-HASH.d` in that folder (the exact hash, never a glob over other units)
 : > "$trace/compile-units.tsv"
 while IFS=$'\t' read -r h pkg dir out; do
-  dep=$(find "$dir" -maxdepth 1 -name "*-$h.d" 2>/dev/null | sort | head -n 1 || true)
+  case "$dir" in
+    */"$h"/out) dep=$(find "$dir" -maxdepth 1 -name '*.d' 2>/dev/null | sort | head -n 1 || true) ;;  # the unit's own folder
+    *) dep=$(find "$dir" -maxdepth 1 -name "*-$h.d" 2>/dev/null | sort | head -n 1 || true) ;;
+  esac
   printf '%s\t%s\t%s\t%s\n' "$h" "$pkg" "${dep:--}" "$out" >> "$trace/compile-units.tsv"
 done < "$trace/compile-dirs.tsv"
 rm -f "$trace/compile-dirs.tsv"

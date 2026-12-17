@@ -10,6 +10,7 @@ fn mounts() -> TraceMounts {
         shim: "/r/bin/0.1.0/drgnx-njosn".into(),
         sock: "/r/jobs/x1a.1/njosn.sock".into(),
         nonce: 7,
+        probe_roots: vec!["/.cargo".into()],
     }
 }
 

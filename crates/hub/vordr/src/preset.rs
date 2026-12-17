@@ -166,6 +166,7 @@ const TRACE: &[&str] = &[
     "compile-from-argv",
     "build-script-from-exe",
     "compile-exe",
+    "probe-roots",
     "rerun-if-changed",
     "build-step",
 ];
@@ -428,6 +429,10 @@ fn trace_decl(cx: &mut Cx, item: &Item) -> Option<forseti::recorded::TraceTables
             .get("compile-exe")
             .and_then(|i| i.as_str())
             .map(String::from)
+            .unwrap_or_default(),
+        probe_roots: t
+            .get("probe-roots")
+            .map(|i| strings(cx, i, "probe-roots"))
             .unwrap_or_default(),
         rerun_if_changed: pat("rerun-if-changed"),
         build_step: pat("build-step"),

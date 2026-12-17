@@ -573,6 +573,7 @@ impl Platform for LinuxPlatform {
                         shim,
                         sock: dir.join(crate::helper::recorder::SOCK),
                         nonce: rs.nonce,
+                        probe_roots: tspec.tables.probe_roots.clone(),
                     });
                 }
                 let trial = podman::argv(&creq, &caps, &ra).map_err(podman::Refusal::into_error)?;

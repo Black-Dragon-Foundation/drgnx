@@ -135,6 +135,11 @@ impl Subs {
         saman::lock(&self.list).push(s);
     }
 
+    /// Takes S out again (its install did not happen).
+    pub(crate) fn remove(&self, s: &Arc<Sub>) {
+        saman::lock(&self.list).retain(|x| !Arc::ptr_eq(x, s));
+    }
+
     /// The listener ends: each stream that is still open ends (`complete`: the listener ended because every task is gone).
     pub(crate) fn end_all(&self, complete: bool) {
         let subs: Vec<Arc<Sub>> = std::mem::take(&mut *saman::lock(&self.list));
