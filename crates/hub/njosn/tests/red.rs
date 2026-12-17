@@ -777,14 +777,18 @@ fn r16_a_gleipnir_style_hand_off_is_unchanged_under_an_outer_recorder() {
     let (outer, inner) = saman::entry(|b| {
         let (fd_tx, fd_rx) = mpsc::channel();
         let (inner_tx, inner_rx) = mpsc::channel();
+        // the task goes on only when its supervisor listens: the outer ends its streams when every task is gone, and a
+        // task that ends before the supervisor's hello makes that hello fail (as in r06)
+        let (go_tx, go_rx) = mpsc::channel::<()>();
         drop(
             saman::spawn_thread("njosn-test-work", move |b| {
                 let fd = njosn::install(&install_opts(CallSet::Reads)).expect("outer install");
                 fd_tx.send(fd).unwrap();
-                let a = saman::spawn_thread("njosn-test-a", move |_b| {
+                let a = saman::spawn_thread("njosn-test-a", move |b| {
                     let fd = njosn::install(&install_opts(CallSet::Opens))
                         .expect("the hand-off install");
                     inner_tx.send(fd).unwrap();
+                    saman::recv(b, &go_rx).expect("the inner supervisor listens");
                     assert_eq!(
                         njosn::install(&install_opts(CallSet::Opens))
                             .err()
@@ -802,7 +806,17 @@ fn r16_a_gleipnir_style_hand_off_is_unchanged_under_an_outer_recorder() {
         let (tx, rx) = mpsc::sync_channel(4096);
         let (mut collector, events) = collect(rx);
         let outer = Listener::start(outer_fd, Options::default(), tx).unwrap();
-        let inner = listen_until_end(b, saman::recv(b, &inner_rx).unwrap());
+        let inner_fd = saman::recv(b, &inner_rx).unwrap();
+        let (itx, irx) = mpsc::sync_channel(4096);
+        let (mut icollector, ievents) = collect(irx);
+        let inner_listener = Listener::start(inner_fd, Options::default(), itx).unwrap();
+        go_tx.send(()).unwrap();
+        let inner_ended = inner_listener.join();
+        assert_ne!(icollector.wait_blocking(), saman::tree::End::Panicked);
+        let inner = Seen {
+            events: std::mem::take(&mut *saman::lock(&ievents)),
+            ended: inner_ended,
+        };
         let ended = outer.join();
         assert_ne!(collector.wait_blocking(), saman::tree::End::Panicked);
         (
