@@ -143,6 +143,15 @@ impl Queue {
         .await
     }
 
+    /// The jobs for a listing, in ONE owner message (F H1): each as the store holds it (an `Arc`: no body is copied, the owner
+    /// reads no file and asks nothing back), and for each job that has not ended its queue row and its live facts, which
+    /// only the owner has. LIVE_ONLY: just the jobs that have not ended, a canary left out. A caller builds its rows from
+    /// this off the owner thread; a message per job made the owner copy and answer the whole history for each status.
+    pub async fn listed(&self, live_only: bool, now: u64) -> villa::Result<JobList> {
+        self.ask_owner(move |_, q, st| q.listed_in(st, live_only, now))
+            .await
+    }
+
     /// Job ID's live facts at NOW for its row and `jobs/why`: its test counts and its quiet mark.
     pub async fn live_row(&self, id: &str, now: u64) -> villa::Result<super::live::LiveRow> {
         let id = id.to_string();

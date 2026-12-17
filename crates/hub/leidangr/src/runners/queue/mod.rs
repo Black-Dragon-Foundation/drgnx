@@ -1230,6 +1230,12 @@ pub type QuietRead = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
 /// `jobs.quiet-minutes`).
 pub const QUIET_MINUTES: u64 = 10;
 
+/// The jobs of a listing and, for each that has not ended, its row and live facts ([`Queue::listed`]).
+pub struct JobList {
+    pub jobs: Vec<Arc<jb::Job>>,
+    pub rows: HashMap<String, (Option<Row>, LiveRow)>,
+}
+
 /// The reader of the job store's `retention.*` and `jobs.ended-days` bounds as the settings say now
 /// ([`Queue::read_retention`]).
 pub type RetentionRead = std::sync::Arc<dyn Fn() -> jb::retention::Bounds + Send + Sync>;

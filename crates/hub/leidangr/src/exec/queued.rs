@@ -121,17 +121,25 @@ impl Inner {
     /// Job ID's row: what it is, where it is, its priority and why it waits, all from the job store, and its end once the
     /// job layer recorded it ([`Inner::end`]). Until then it runs, or is queued while the store holds it unplaced.
     pub(super) async fn row(&self, id: &str) -> Option<ExecRow> {
-        self.row_of(self.queue.job(id).await.ok()??).await
+        self.row_of(Arc::new(self.queue.job(id).await.ok()??), None)
+            .await
     }
 
     /// The row of job J as the store holds it ([`Inner::row`]).
-    async fn row_of(&self, j: crate::runners::job::Job) -> Option<ExecRow> {
+    ///
+    /// FACTS: the job's queue row and live facts, read with the listing's one owner message ([`queue::Queue::listed`]); none
+    /// for a single row, which asks for them.
+    async fn row_of(
+        &self,
+        j: Arc<crate::runners::job::Job>,
+        facts: Option<(Option<queue::Row>, queue::LiveRow)>,
+    ) -> Option<ExecRow> {
         use crate::runners::job::Kind;
         let id = j.id.clone();
         // a job with a start request is a command or a stage; one with none is an artifact's build (an input job), which
         // the hub makes for a stage and the store alone describes
         let input = j.kind == Kind::Build && matches!(j.pending, serde_json::Value::Null);
-        let m = match serde_json::from_value::<Pending>(j.pending.clone()) {
+        let m = match <Pending as serde::Deserialize>::deserialize(&j.pending) {
             Ok(p) => meta_of(&j, &p),
             Err(_) if input => input_meta_of(&j),
             Err(_) => return None,
@@ -154,15 +162,21 @@ impl Inner {
             None
         };
         let job = Some(j);
-        let q = self.queue.row(&id).await.ok().flatten();
-        // what a running job shows of itself: its tests, and since when it has been quiet
-        let live = if matches!(status, ExecStatus::Running) {
-            self.queue
-                .live_row(&id, now() as u64)
-                .await
-                .unwrap_or_default()
-        } else {
-            Default::default()
+        let (q, live) = match facts {
+            Some(f) => f,
+            None => {
+                let q = self.queue.row(&id).await.ok().flatten();
+                // what a running job shows of itself: its tests, and since when it has been quiet
+                let live = if matches!(status, ExecStatus::Running) {
+                    self.queue
+                        .live_row(&id, now() as u64)
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    Default::default()
+                };
+                (q, live)
+            }
         };
         let kind = if input {
             runstav::methods::exec::ExecKind::Input
@@ -196,7 +210,7 @@ impl Inner {
             placed_why: q.as_ref().and_then(|q| q.placed_why.clone()),
             end_reason: store_end.as_ref().map(crate::runners::job::end_reason),
             artifact,
-            unreachable: job.as_ref().and_then(unreachable_of),
+            unreachable: job.as_ref().and_then(|j| unreachable_of(j)),
             tests: live.tests,
             quiet_since: live.quiet_since,
             cache: store_end.as_ref().and_then(crate::runners::job::cache_hits),
@@ -211,18 +225,26 @@ impl Inner {
     ) -> Result<Vec<ExecRow>, Error> {
         // the store's phase is the only truth of a job's status: a job it ended is no running row, whether or not its record
         // (the summary) is written ([`Inner::finish_unrecorded`] writes the ones a restart left)
-        let jobs = self.queue.jobs(running).await.map_err(|e| {
-            error(
-                ErrorCode::Internal,
-                format!("the job store could not be read: {e}"),
-            )
-        })?;
+        // one owner message: the jobs as the store holds them (shared, never copied) and each live job's row; every row is
+        // built here, off the owner thread, with no message back per job
+        let listed = self
+            .queue
+            .listed(running, now() as u64)
+            .await
+            .map_err(|e| {
+                error(
+                    ErrorCode::Internal,
+                    format!("the job store could not be read: {e}"),
+                )
+            })?;
         // newest first by when the job entered the store, then by its id (a start's ms and counter), never by the start of
         // its process: a queued job has none, and a whole-second submit time must not sort it behind the job ahead of it
         let mut all: Vec<(u64, ExecRow)> = vec![];
-        for j in jobs {
+        let mut rows_of = listed.rows;
+        for j in listed.jobs {
             let submitted = j.submitted;
-            if let Some(r) = self.row_of(j).await {
+            let facts = rows_of.remove(&j.id);
+            if let Some(r) = self.row_of(j, facts).await {
                 all.push((submitted, r));
             }
         }
