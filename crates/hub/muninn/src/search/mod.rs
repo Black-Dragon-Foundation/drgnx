@@ -818,11 +818,13 @@ async fn engine_systemd() -> Option<PathBuf> {
     eitri::fs::is_dir_async(runtime.join("systemd"))
         .await
         .then_some(())?;
-    saman::spawn_blocking("engine-systemd", |b| {
-        stig::Env::process().find_program(b, "systemd-run")
-    })
-    .await
-    .ok()?
+    for d in stig::Env::process().path_dirs()? {
+        let program = d.join("systemd-run");
+        if eitri::fs::is_file_async(&program).await {
+            return Some(program);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
