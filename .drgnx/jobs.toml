@@ -679,7 +679,9 @@ uses = [{ artifact = "workflows-tools", use = "ro" }]
 stages = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows", "xtask"]
 max-age = { deny = "24h" }
 
-# `conformance` is the three shards together (a word for `jobs check`; a row filter names one shard: `conformance-2=GROUP/*`)
+# `conformance` is the three shards together (a word for `jobs check`; `conformance=GLOB` gives the glob to every shard, the
+# ones that own no row of it end 0 with "no row matches", and the check fails when no shard had one; `conformance-2=GLOB`
+# names one shard). The shards' parser `domr` reads the runner's summary line as their row count.
 [pipelines]
 quick = ["fmt", "clippy", "build"]
 conformance = ["conformance-1", "conformance-2", "conformance-3"]

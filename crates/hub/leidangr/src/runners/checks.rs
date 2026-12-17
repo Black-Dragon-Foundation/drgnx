@@ -166,12 +166,45 @@ pub(crate) fn all_ended(
         .collect()
 }
 
+/// A selector that no stage matched a row of fails the check: the stages that were given the same selector (`conformance=GLOB`
+/// gives it to every shard, and the shards that own no row of it end 0 with a count of 0) passed with `ran` 0 in all. The
+/// first stage of that group then fails, with a row that names the selector (`no row matches GLOB`), so the gate never
+/// takes a selection that ran nothing for a pass. A stage with no count (a reused pass, a parser with no rows) leaves its
+/// group alone.
+fn no_row_matches(stages: &mut [StageEnded]) {
+    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, s) in stages.iter().enumerate() {
+        if let Some(f) = s.filter.as_deref().filter(|f| !f.is_empty()) {
+            groups.entry(f.to_string()).or_default().push(i);
+        }
+    }
+    for (glob, at) in groups {
+        let counted = at
+            .iter()
+            .all(|i| stages[*i].verdict == Verdict::Pass && stages[*i].tests.is_some());
+        let ran: u32 = at
+            .iter()
+            .filter_map(|i| stages[*i].tests)
+            .map(|t| t.0)
+            .sum();
+        if counted && ran == 0 {
+            let first = &mut stages[at[0]];
+            first.verdict = Verdict::Fail;
+            first.rows.push(TestRow {
+                name: format!("no row matches {glob}"),
+                verdict: runstav::methods::runners::TestVerdict::Fail,
+            });
+        }
+    }
+}
+
 pub(crate) fn finish(rec: &CheckRec, ends: &BTreeMap<String, JobEnd>) -> CheckEnded {
-    let stages: Vec<StageEnded> = rec
+    let mut stages: Vec<StageEnded> = rec
         .stages
         .iter()
         .filter_map(|s| ends.get(&s.job).map(|e| stage_row(s, e)))
         .collect();
+    no_row_matches(&mut stages);
     let verdicts: Vec<Verdict> = stages.iter().map(|s| s.verdict).collect();
     CheckEnded {
         check: rec.check.clone(),
@@ -408,5 +441,66 @@ mod tests {
             })
         };
         assert_eq!(why("x", &view).len(), 2);
+    }
+
+    /// The stage rows of a check whose stages were given FILTER, each with its `ran` count (none: a stage with no count).
+    fn stages_given(filter: &str, ran: &[Option<u32>]) -> Vec<StageEnded> {
+        ran.iter()
+            .enumerate()
+            .map(|(i, r)| StageEnded {
+                job: format!("j{i}"),
+                stage: format!("conformance-{}", i + 1),
+                verdict: Verdict::Pass,
+                tests: r.map(|n| (n, 0)),
+                machine: "desktop".into(),
+                started: 0,
+                ended: 0,
+                log: None,
+                rows: vec![],
+                command: None,
+                filter: Some(filter.into()),
+                test_set: None,
+            })
+            .collect()
+    }
+
+    /// [D] pure (F14): `conformance=GLOB` gives the glob to every shard; the shards with no row of it end 0 with a count of
+    /// 0, and the check passes when one shard had a row, and fails with `no row matches GLOB` when none had.
+    #[test]
+    fn a_selector_that_no_stage_matched_fails_the_check_and_one_that_one_matched_passes() {
+        let mut some = stages_given("runners/jobs-*", &[Some(0), Some(2), Some(0)]);
+        no_row_matches(&mut some);
+        assert!(some.iter().all(|s| s.verdict == Verdict::Pass), "{some:?}");
+        assert!(some.iter().all(|s| s.rows.is_empty()));
+        let mut none = stages_given("runners/jobs-*", &[Some(0), Some(0), Some(0)]);
+        no_row_matches(&mut none);
+        assert_eq!(none[0].verdict, Verdict::Fail);
+        assert_eq!(none[0].rows[0].name, "no row matches runners/jobs-*");
+        assert!(none[1..].iter().all(|s| s.verdict == Verdict::Pass));
+        assert_eq!(
+            worst(&none.iter().map(|s| s.verdict).collect::<Vec<_>>()),
+            Verdict::Fail
+        );
+        // one stage with its own selector that ran nothing fails the same way
+        let mut one = stages_given("nope/*", &[Some(0)]);
+        no_row_matches(&mut one);
+        assert_eq!(one[0].verdict, Verdict::Fail);
+    }
+
+    /// [D] pure: a stage with no count (a reused pass, a parser with no rows), a failed stage and a stage with no
+    /// selector leave their group alone: the rule reads counts, never guesses.
+    #[test]
+    fn a_stage_without_a_count_or_a_selector_is_never_failed_for_no_row() {
+        let mut unknown = stages_given("g/*", &[Some(0), None]);
+        no_row_matches(&mut unknown);
+        assert!(unknown.iter().all(|s| s.verdict == Verdict::Pass));
+        let mut red = stages_given("g/*", &[Some(0), Some(0)]);
+        red[1].verdict = Verdict::Fail;
+        no_row_matches(&mut red);
+        assert!(red[0].rows.is_empty(), "the red stage's own failure stands");
+        let mut plain = stages_given("g/*", &[Some(0)]);
+        plain[0].filter = None;
+        no_row_matches(&mut plain);
+        assert_eq!(plain[0].verdict, Verdict::Pass);
     }
 }

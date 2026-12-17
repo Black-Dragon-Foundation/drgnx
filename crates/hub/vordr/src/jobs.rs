@@ -28,7 +28,7 @@ pub use forseti::artifact::FIELDS;
 
 /// The row parsers a stage may name (`sleipnir::linux::parse::PARSERS`; a hub row keeps the two equal). `regex` takes
 /// its pattern after a `:`.
-pub const PARSERS: [&str; 4] = ["exit", "regex", "tap", "junit"];
+pub const PARSERS: [&str; 5] = ["exit", "regex", "tap", "junit", "domr"];
 
 /// The test-output readers a stage's `progress` may name (`sleipnir::linux::testrun::READERS`; a hub row keeps the two
 /// equal).

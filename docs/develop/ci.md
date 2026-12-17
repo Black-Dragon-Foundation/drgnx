@@ -51,7 +51,7 @@ a copy is a shared read, so any number of stages copy the folder of `build` at t
 
 The conformance rows run in three shards, `conformance-1` to `conformance-3`: a group folder of `test/conformance` belongs to
 the shard `cksum(name) mod 3` names, so each shard has its own groups and its own pass records. The pipeline `conformance`
-runs the three, and the gate needs each one. A row filter names one shard: `conformance-2=GROUP/*`. A shard compiles nothing and runs
+runs the three, and the gate needs each one. A row filter on the pipeline, `conformance=GLOB`, goes to every shard: a shard that owns no row of it ends 0 with the note `no row matches`, its parser `domr` counts the rows from the runner's summary line, and the check fails with `no row matches GLOB` when the sum over the shards is 0 (a run with no filter that finds no row at all still fails). `conformance-2=GLOB` names one shard. A shard compiles nothing and runs
 no cargo (proof run ipf6: three shards compiled the hub at once): it runs `domr` from the artifact `conformance-bin`, one build
 for the tree that holds the workspace's binaries and the plugin fixtures, used read-only, so a shard asks for the memory of a
 hub and its cases (the pack test `the_conformance_shards_run_no_cargo_and_start_from_the_one_artifact`).
