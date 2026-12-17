@@ -349,7 +349,7 @@ fn job(id: &str, script: &str, keys: &[&str], image: &str) -> Submit {
         local_only: false,
         writes: vec![],
         derived: Default::default(),
-        artifacts: vec![],
+        artifacts: Default::default(),
         os: Default::default(),
     };
     Submit {

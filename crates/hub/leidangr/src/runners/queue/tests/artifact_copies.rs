@@ -864,7 +864,7 @@ fn no_text_says_different_machines() {
             second.name = "lib".into();
             second.key = forseti::ArtifactKey(key('b'));
             second.build = Some(Box::new(build_spec(&second.key, "command")));
-            s.spec.artifacts.push(second);
+            std::sync::Arc::make_mut(&mut s.spec.artifacts).push(second);
             let v = variant_of(&s, "command");
             for (c, on) in [('a', "r1"), ('b', "r2")] {
                 ensure(&q, row(c, v, "command"));

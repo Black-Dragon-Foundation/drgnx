@@ -378,7 +378,7 @@ pub(super) fn prepare(
         spec,
         job_dir: dir,
     };
-    for u in &spec.artifacts {
+    for u in spec.artifacts.iter() {
         use_of(b2, &using, u, &mut image, &mut uses, &mut ctx.arts)?;
     }
     // the caches, by role

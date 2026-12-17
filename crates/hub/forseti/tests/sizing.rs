@@ -734,7 +734,7 @@ fn forseti_spec() -> forseti::JobSpec {
         local_only: false,
         writes: vec![],
         derived: Default::default(),
-        artifacts: vec![],
+        artifacts: Default::default(),
     }
 }
 

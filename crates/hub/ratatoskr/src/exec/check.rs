@@ -926,7 +926,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
 /// base commit's (a gate).
 async fn keep_fetches_of(
     frozen: sync::Frozen,
-    uses: Vec<Vec<forseti::ArtifactUse>>,
+    uses: Vec<std::sync::Arc<Vec<forseti::ArtifactUse>>>,
     (top, at): (std::path::PathBuf, String),
     listing: std::sync::Arc<[(String, String)]>,
     base_listing: Option<Vec<(String, String)>>,
@@ -1017,7 +1017,7 @@ mod keep_tests {
             };
             let kept = keep_fetches_of(
                 frozen,
-                vec![vec![fetch_use(&key, keep)]],
+                vec![vec![fetch_use(&key, keep)].into()],
                 ("/w".into(), "a".repeat(40)),
                 listing.into(),
                 None,

@@ -528,7 +528,7 @@ impl Drill {
             local_only: false,
             writes: vec![],
             derived: Default::default(),
-            artifacts: vec![],
+            artifacts: Default::default(),
             os: Default::default(),
         };
         Submit {
@@ -2061,7 +2061,7 @@ mod artifact_rows {
                 &[],
             );
             s.spec.derived.expand = true;
-            s.spec.artifacts = vec![uses("gen", "command", "ro", &k, build)];
+            s.spec.artifacts = vec![uses("gen", "command", "ro", &k, build)].into();
             let (result, log) = run(b, &mut d, s).await;
             passed(&result, &log);
             assert!(log.lines().any(|l| l == "hello"), "{log}");
@@ -2145,9 +2145,9 @@ mod artifact_rows {
                 uses("ci", "image", "image", &k, spec)
             };
             let mut c1 = on_tree(&d, "xi1", "cat /marker", frozen.clone());
-            c1.spec.artifacts = vec![art(&d)];
+            c1.spec.artifacts = vec![art(&d)].into();
             let mut c2 = on_tree(&d, "xi2", "cat /marker; true", frozen.clone());
-            c2.spec.artifacts = vec![art(&d)];
+            c2.spec.artifacts = vec![art(&d)].into();
             d.submit(c1);
             d.submit(c2);
             for id in ["xi1", "xi2"] {
@@ -2198,7 +2198,7 @@ mod artifact_rows {
                 spec.tree = frozen.0.worktree.clone();
                 let id = format!("xr{n}");
                 let mut c = on_tree(&d, &id, &format!("cat /marker; echo run{n}"), frozen);
-                c.spec.artifacts = vec![uses("ci", "image", "image", &k, spec)];
+                c.spec.artifacts = vec![uses("ci", "image", "image", &k, spec)].into();
                 let (r, log) = run(b, &mut d, c).await;
                 passed(&r, &log);
                 seen.push(
@@ -2246,7 +2246,7 @@ mod artifact_rows {
                 let mut spec = d.job("xbuild", "true", &[]).spec;
                 spec.derived.build = Some(image_build(&k, Some(&digest)));
                 let mut c = d.job("xal1", "true", &[]);
-                c.spec.artifacts = vec![uses("ci", "image", "image", &k, spec)];
+                c.spec.artifacts = vec![uses("ci", "image", "image", &k, spec)].into();
                 let project = c.spec.project.clone();
                 d.submit(c);
                 // the consumer is held on r1, the one runner, and its image is made there

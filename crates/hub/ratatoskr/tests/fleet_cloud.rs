@@ -578,7 +578,7 @@ mod cloud {
             local_only: false,
             writes: vec![],
             derived: Default::default(),
-            artifacts: vec![],
+            artifacts: Default::default(),
             os: Default::default(),
         };
         Submit {

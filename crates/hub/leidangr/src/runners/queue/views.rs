@@ -576,7 +576,7 @@ impl Queue {
                 for c in &spec.derived.caches {
                     f.uses.push((j.id.clone(), Kind::Cache, c.name.clone()));
                 }
-                for a in &spec.artifacts {
+                for a in spec.artifacts.iter() {
                     f.uses.push((j.id.clone(), Kind::Artifact, a.name.clone()));
                 }
                 for o in j.place.pack.iter().flat_map(|p| p.outputs.iter()) {
