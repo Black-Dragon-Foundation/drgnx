@@ -389,9 +389,15 @@ impl Run {
                             ..
                         }
                     ) {
-                        assert_eq!(
-                            self.store.get(id).map(|j| j.phase),
-                            Some(was.phase),
+                        // only the wait's start moves: the clock asks for the kill again (audit finding 5)
+                        assert!(
+                            matches!(
+                                self.store.get(id).map(|j| j.phase),
+                                Some(Phase::Stopping {
+                                    site: Site::Local,
+                                    ..
+                                })
+                            ),
                             "invariant 10: {id} stopping here holds its room until its exit, whatever the clock"
                         );
                     }

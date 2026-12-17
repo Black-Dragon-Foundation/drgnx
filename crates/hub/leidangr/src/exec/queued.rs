@@ -863,6 +863,15 @@ impl Inner {
                     self.freeze_unit(b, &id, frozen);
                     continue;
                 }
+                // the store stopped the unit here (a stop, a frozen time box, a restart that found it stopping): its process
+                // group goes, the one place that kills a job's process; its exit ends the job
+                Outcome::Kill { id } => {
+                    let me = self.clone();
+                    self.tasks.spawn("exec:kill", async move {
+                        me.kill_unit(&id).await;
+                    });
+                    continue;
+                }
                 Outcome::Late { id, attempt, .. } => {
                     tracing::info!(
                         "job {id}: attempt {attempt} finished late; its result is kept, not applied"

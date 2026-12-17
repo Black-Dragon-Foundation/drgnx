@@ -38,6 +38,8 @@ pub use writer::{RowOp, WriterCall, WriterEnd, WriterState};
 #[cfg(test)]
 mod frozen_tests;
 #[cfg(test)]
+mod kill_tests;
+#[cfg(test)]
 mod pause_tests;
 #[cfg(test)]
 mod props;

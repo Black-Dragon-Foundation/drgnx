@@ -166,8 +166,8 @@ const JOB_TABLES: [&str; 7] = [
 ];
 
 /// When the clock next changes something in a job in phase P: a ready job's deadline passes (the clock acts when `now >
-/// deadline`), a detached job's grace ends, a frozen one's time box ends, a stop on a runner has waited its time (`STOP_WAIT_S`). One stopping here
-/// is never due: it ends at its process's exit.
+/// deadline`), a detached job's grace ends, a frozen one's time box ends, a stop has waited its time (`STOP_WAIT_S`: on a runner the job ends, here its
+/// kill is asked again, and the job ends at its process's exit).
 pub(super) fn due_of(p: &Phase, stop_wait_s: u64) -> Option<i64> {
     match p {
         Phase::Ready {
@@ -176,11 +176,8 @@ pub(super) fn due_of(p: &Phase, stop_wait_s: u64) -> Option<i64> {
         Phase::Detached { grace_until, .. } => Some(*grace_until as i64),
         // a frozen attempt's time box counts through the freeze: the clock ends it at its deadline (`now >= deadline`)
         Phase::Frozen { deadline, .. } => Some(*deadline as i64),
-        Phase::Stopping {
-            site: super::phase::Site::Runner(_),
-            since,
-            ..
-        } => Some((*since + stop_wait_s) as i64),
+        // a stop on a runner ends at its wait's end; one here asks for its kill again then (its end is its process's exit)
+        Phase::Stopping { since, .. } => Some((*since + stop_wait_s) as i64),
         _ => None,
     }
 }

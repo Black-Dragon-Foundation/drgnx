@@ -530,6 +530,9 @@ pub enum Outcome {
     /// The job store froze (FROZEN) or let go on (not) the job's unit here for other programs' memory load: the job layer
     /// carries it out on the unit's cgroup (the store is the one truth; the freezer follows it).
     Freeze { id: String, frozen: bool },
+    /// The job store stopped the job's unit here (a stop, a frozen attempt's time box, a restart that finds a stopping unit
+    /// alive): the job layer kills its process group. The store's [`jb::Effect::Kill`] was carried out as nothing before.
+    Kill { id: String },
     /// A late attempt's result, kept as that attempt's, never applied.
     Late {
         id: String,

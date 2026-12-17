@@ -17,7 +17,7 @@ impl Queue {
     /// Carries out what the store's transitions caused (FX): an end goes to the artifact index and the checks, the
     /// maps of its attempts go, and the job layer hears it (OUT), unless its caller tells it itself (TOLD: a job here
     /// ends only at its exit, which the job layer tells); a cancel goes to the attempt's runner; a forgotten attempt
-    /// leaves every map keyed by it. A unit here is stopped by the job layer, which asked for the stop.
+    /// leaves every map keyed by it. A unit here is stopped by the job layer: the kill effect reaches it as an outcome.
     pub(super) fn carry(
         &self,
         b: &saman::Blocking,
@@ -89,7 +89,8 @@ impl Queue {
                 self.apply(b, st, effects, now, out);
                 Self::put_attempts(st, id);
             }
-            jb::Effect::Kill => {}
+            // the unit's process is the job layer's: it kills it, whoever asked (a told stop is still a kill to carry out)
+            jb::Effect::Kill => out.push(Outcome::Kill { id: id.to_string() }),
             // the freezer follows the store: the job's unit here (the job layer freezes and thaws it), a `thaw` frame to a
             // runner (a runner froze its attempt before it said so, and never thaws it by itself)
             jb::Effect::Freeze { .. } => out.push(Outcome::Freeze {

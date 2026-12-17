@@ -1002,8 +1002,26 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 How::WaitedPast { limit_s, machines },
             ))
         }
-        // a stop on a runner ends after its wait however the runner answers; one here ends at its process's exit
-        // (its verdict), which holds its room until then
+        // a stop here ends at its process's exit (its verdict), which holds its room until then; the job that is still
+        // there when the wait ends gets its kill asked again, and waits again
+        (
+            Phase::Stopping {
+                stop,
+                attempt,
+                since,
+                site: Site::Local,
+            },
+            Event::Clock,
+        ) if now >= since + ctx.stop_wait_s => Ok((
+            Phase::Stopping {
+                stop: stop.clone(),
+                site: Site::Local,
+                attempt: *attempt,
+                since: now,
+            },
+            vec![Effect::Kill],
+        )),
+        // a stop on a runner ends after its wait however the runner answers
         (
             Phase::Stopping {
                 stop,
@@ -1120,6 +1138,13 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             },
             Event::HubRestarted { alive: false },
         ) => Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone()))),
+        // its unit lives: the stop goes on, and its kill is asked again (the hub that asked first may not have run it)
+        (
+            Phase::Stopping {
+                site: Site::Local, ..
+            },
+            Event::HubRestarted { alive: true },
+        ) => Ok((job.phase.clone(), vec![Effect::Kill])),
         // a user's server never queues: one that never started is gone with the hub that was to start it
         (
             Phase::Starting {

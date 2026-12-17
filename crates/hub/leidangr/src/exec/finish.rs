@@ -493,13 +493,27 @@ impl Inner {
         annall::done(self.events.send(JobEvent::Done(done)), "events send");
     }
 
-    pub(super) async fn stop(self: Arc<Self>, id: &str) -> Result<ExecRow, Error> {
+    /// The process group of job ID's unit here goes (the store's stop of it, `Outcome::Kill` of the queue): the one
+    /// place that kills a job's process. A process that is not the job's (its pid is another start) is left alone, and so
+    /// is a job with no process (it ends at its launch).
+    pub(super) async fn kill_unit(&self, id: &str) {
         let Some(meta) = self.meta(id).await else {
+            return;
+        };
+        if let (Some(p), Some(t)) = (meta.pid, meta.start_time)
+            && unit::same_process_async(p, t).await
+        {
+            draugr::kill_group(p, Duration::from_secs(2), &draugr::RealSignaller).await;
+        }
+    }
+
+    pub(super) async fn stop(self: Arc<Self>, id: &str) -> Result<ExecRow, Error> {
+        if self.meta(id).await.is_none() {
             // a job the queue made itself (an artifact's build) has no folder until it starts: queued, it ends
             // cancelled, and the stages that wait on it end at the next tick, naming it
             let stopped = self.queue.stop(id, "you", now() as u64).await;
             return queue_stop_answer(id, stopped);
-        };
+        }
         if self.end(id).await.is_none() {
             // subscribed before the first look, so an end after it is an event this receiver holds
             let mut events = self.events.subscribe();
@@ -530,13 +544,8 @@ impl Inner {
                     );
                     return self.row(id).await.ok_or_else(|| no_job(id));
                 }
-                _ => {
-                    if let (Some(p), Some(t)) = (meta.pid, meta.start_time)
-                        && unit::same_process_async(p, t).await
-                    {
-                        draugr::kill_group(p, Duration::from_secs(2), &draugr::RealSignaller).await;
-                    }
-                }
+                // here: the store's stop is a kill effect, which the queue gives the job layer ([`Inner::kill_unit`])
+                _ => {}
             }
             // the watcher records the end, then says so: wait for that, at most 5 s on the hub's clock
             let ended = crate::clock::timeout(STOP_WAIT, async {
