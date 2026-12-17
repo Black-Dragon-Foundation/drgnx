@@ -1521,7 +1521,7 @@ mod tests {
                     b,
                     &[(k.clone(), target())],
                     src2.path(),
-                    ("w", "tool", ""),
+                    ("w", "tool", "objects"),
                     &tree2,
                 )
                 .unwrap()
