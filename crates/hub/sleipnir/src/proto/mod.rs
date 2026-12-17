@@ -29,6 +29,9 @@ pub use testprogress::{RunningTest, TestProgress};
 pub const PROTO_VERSION: u32 = 9;
 
 #[cfg(test)]
+mod shape;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use forseti::{

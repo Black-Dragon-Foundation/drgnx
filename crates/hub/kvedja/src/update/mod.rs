@@ -263,6 +263,10 @@ pub trait Host {
     /// `runner upgrade NAME`: the drain, the copy and the canary.
     fn upgrade_runner(&self, b: &saman::Blocking, layout: &Layout, name: &str)
     -> villa::Result<()>;
+    /// The verdict of runner NAME's health check after its upgrade: Ok once the canary passed, the error says why not
+    /// (the check failed, or it did not end in time).
+    fn canary_verdict(&self, b: &saman::Blocking, layout: &Layout, name: &str)
+    -> villa::Result<()>;
     /// Can the user be asked (a terminal, and no `--json`)?
     fn terminal(&self) -> bool;
     /// The user's yes or no.

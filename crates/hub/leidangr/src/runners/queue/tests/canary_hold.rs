@@ -238,6 +238,57 @@ fn a_canary_turned_down_on_battery_gives_the_check_its_reason() {
     .unwrap();
 }
 
+// [D] pure (audit A1, 2026-12-18): a canary the runner refuses with text and no typed reason (a register that does not
+// parse, a bundle that lacks a helper) puts that text in the check's result: a failure that names it, not "didn't finish"
+#[test]
+fn a_canary_refused_with_text_shows_that_text_in_the_check() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready_battery(&q, "r1", false, 100);
+            q.check_now_on_owner("r1");
+            q.tick(100);
+            let id = canary_of(&q, "r1").expect("the check offered a canary");
+            let job = id.clone();
+            let r = q
+                .core(move |st| {
+                    st.attempts.current(&job).map(|(attempt, a)| JobRef {
+                        job: job.clone(),
+                        attempt,
+                        nonce: a.nonce,
+                    })
+                })
+                .expect("the canary has an attempt");
+            frame(
+                &q,
+                "r1",
+                Frame::Refuse {
+                    r,
+                    why: "the runner bundle lacks `drgnx-njosn`".into(),
+                    reason: None,
+                },
+                100,
+            );
+            let judged = q.core(|st| {
+                let c = st.runners["r1"].check.as_ref().expect("the check runs");
+                health::judge(&c.facts)
+            });
+            let health::Judged::Fail(text) = judged else {
+                panic!("a canary refused with text is a failure: {judged:?}");
+            };
+            assert!(
+                text.contains("the runner bundle lacks `drgnx-njosn`"),
+                "{text}"
+            );
+            assert!(!text.contains("didn't finish"), "{text}");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: the runner's battery changing is what the refusal waits for: the next canary is offered at the next
 // tick after the 2 s gap, not after the hold
 #[test]

@@ -429,6 +429,10 @@ impl Host for RealHost<'_> {
         }
     }
 
+    fn canary_verdict(&self, _: &saman::Blocking, _: &Layout, _: &str) -> villa::Result<()> {
+        Ok(())
+    }
+
     fn terminal(&self) -> bool {
         !self.json && std::io::IsTerminal::is_terminal(&std::io::stdin())
     }

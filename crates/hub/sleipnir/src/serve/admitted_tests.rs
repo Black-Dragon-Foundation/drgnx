@@ -338,3 +338,79 @@ fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
     })
     .unwrap();
 }
+
+/// [D] (audit A9, 2026-12-18) the hub's health canary uses the bundle's helpers: a `serve` that runs from a bundle (its
+/// binary is named `sleipnir`) that lacks `drgnx-key` or `drgnx-njosn` refuses the canary, naming the file, so that the
+/// health check fails with the file's name and not later, at the first keyed or traced job; with both there, it admits.
+#[test]
+fn a_canary_is_refused_naming_a_bundle_helper_that_is_missing() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let bundle = d.path().join("bundle");
+        eitri::fs::create_dir_all(b, &bundle).unwrap();
+        eitri::replace_file(b, &bundle.join("sleipnir"), b"s").unwrap();
+        eitri::replace_file(b, &bundle.join("drgnx-key"), b"k").unwrap();
+        let cfg = crate::serve::Config {
+            root: d.path().join("root"),
+            prefix: "t".into(),
+            hub_id: "hubA".into(),
+            profile: forseti::Profile::Dedicated,
+            name: "fake".into(),
+            watchdog: None,
+            allow: Default::default(),
+            reserve_mib: None,
+            reserve_threads: None,
+            io_pct: None,
+            island: None,
+            features: vec![],
+            exe: Some(bundle.join("sleipnir")),
+            scheduler: None,
+            light: false,
+        };
+        let fake = super::platform::fake::Fake::new(d.path().join("run"));
+        *saman::lock(&fake.avail_mib) = 20_000;
+        let out = Out::default();
+        let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.handle(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        );
+        out.take();
+        let canary = |s: &mut Serve<Out>, job: &str| {
+            let mut spec = tests_spec();
+            spec.kind = forseti::Kind::Canary;
+            s.handle(
+                b,
+                Frame::Offer {
+                    r: JobRef {
+                        job: job.into(),
+                        attempt: 1,
+                        nonce: Nonce([1; 16]),
+                    },
+                    spec: Box::new(spec),
+                    priority: forseti::Priority::P1,
+                    expected: None,
+                    input_key: String::new(),
+                    grant_hint: None,
+                    sizing: None,
+                },
+            );
+            out.take()
+        };
+        let first = canary(&mut s, "c1");
+        let Some(Frame::Refuse { why, .. }) = first.first() else {
+            panic!("a canary against a bundle without drgnx-njosn: {first:?}");
+        };
+        assert!(why.contains("drgnx-njosn"), "{why}");
+        eitri::replace_file(b, &bundle.join("drgnx-njosn"), b"n").unwrap();
+        let second = canary(&mut s, "c2");
+        assert!(
+            matches!(second.first(), Some(Frame::Admit { .. })),
+            "{second:?}"
+        );
+    })
+    .unwrap();
+}

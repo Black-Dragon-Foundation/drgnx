@@ -178,6 +178,8 @@ struct Fake {
     says_commit: RefCell<Option<String>>,
     runners: Vec<String>,
     failing_runner: Option<String>,
+    /// The runner whose canary ends with a failure (its bundle copied, its health check not passed), with the reason.
+    failing_canary: Option<(String, String)>,
     terminal: Cell<bool>,
     interrupt_at: Cell<Option<Step>>,
     /// The commit of the build the last plan was asked of.
@@ -208,6 +210,7 @@ impl Fake {
             says_commit: RefCell::new(None),
             runners: vec![],
             failing_runner: None,
+            failing_canary: None,
             terminal: Cell::new(false),
             interrupt_at: Cell::new(None),
             staged: RefCell::new(String::new()),
@@ -413,6 +416,14 @@ impl Host for Fake {
             return Err(villa::Error::not_found("no link"));
         }
         Ok(())
+    }
+
+    fn canary_verdict(&self, _b: &saman::Blocking, _: &Layout, name: &str) -> villa::Result<()> {
+        self.note(format!("canary {name}"));
+        match &self.failing_canary {
+            Some((n, why)) if n == name => Err(villa::Error::invalid(why.clone())),
+            _ => Ok(()),
+        }
     }
 
     fn terminal(&self) -> bool {
@@ -1588,6 +1599,64 @@ fn runners_later_leaves_them_to_their_next_link() {
     .unwrap();
 }
 
+/// [D] pure (audit A4, 2026-12-18): "canary passed" is said only after the runner's verdict is known; a canary that
+/// failed is a warning that names the reason and the command to run again, and the runner is not said to pass.
+#[test]
+fn an_update_waits_for_each_runners_canary_and_says_its_verdict() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let mut fake = Fake::new(d.path());
+        fake.runners = vec!["a".into(), "b".into()];
+        fake.failing_canary = Some((
+            "a".into(),
+            "the canary `true` was refused: no drgnx-njosn".into(),
+        ));
+        let b = build(b2, d.path(), "c1");
+        let end = fake.update(b2, &fake.from(&b));
+        assert_eq!(end, UpdateEnd::Done { warnings: 1 }, "{}", fake.said());
+        let calls = fake.called();
+        let at = |s: &str| calls.iter().position(|c| c == s).unwrap_or(usize::MAX);
+        assert!(at("upgrade a") < at("canary a"), "{calls:?}");
+        let said = fake.said();
+        assert!(
+            said.contains("runner a:")
+                && said.contains("no drgnx-njosn")
+                && said.contains("ratatoskr runner upgrade a"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("runner a: bundle copied, canary passed"),
+            "{said}"
+        );
+        assert!(
+            said.contains("runner b: bundle copied, canary passed"),
+            "{said}"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] pure (audit A5): `--runners later` says what it left undone, by runner name and with the command.
+#[test]
+fn runners_later_says_which_runners_it_left_and_the_command() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let mut fake = Fake::new(d.path());
+        fake.runners = vec!["a".into(), "b".into()];
+        let b = build(b2, d.path(), "c1");
+        let mut args = fake.from(&b);
+        args.runners = RunnersMode::Later;
+        fake.update(b2, &args);
+        let said = fake.said();
+        assert!(
+            said.contains("runners not upgraded: a, b")
+                && said.contains("ratatoskr runner upgrade NAME"),
+            "{said}"
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn an_offline_runner_is_named_and_gets_no_job_until_upgraded() {
     saman::entry(|b2| {
@@ -1602,7 +1671,7 @@ fn an_offline_runner_is_named_and_gets_no_job_until_upgraded() {
         assert!(
             said.contains("runner desk: FAILED")
                 && said.contains("takes no jobs")
-                && said.contains("drgnx runner upgrade desk"),
+                && said.contains("ratatoskr runner upgrade desk"),
             "{said}"
         );
         assert!(said.contains("runner mac: bundle copied"), "{said}");
