@@ -1,0 +1,859 @@
+//! test-pattern: real tasks (C), no subprocess harness. A test thread installs njosn's filter on itself, so every task it
+//! then makes (a thread, a forked child, an exec) is under the listener that the test starts on the returned fd. The
+//! test thread runs the calls; its result and the events come back after the last task is gone (`POLLHUP`), so no test
+//! waits on time. Run in the nextest container: seccomp user notification needs a real kernel. A container that refuses
+//! user namespaces fails `r08` with that errno (no skip).
+//!
+//! The tests name the plan's `r00` to `r22` (docs/plans/drgnx/2026-12-17-recorded-keys-phase1.md, Tasks 3 to 6); `r02`
+//! (a reused tid) cannot be forced in a container and has no test here.
+#![cfg(target_os = "linux")]
+
+use std::ffi::CString;
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+
+use forseti::recorded::LossReason;
+use njosn::{Call, CallKind, CallSet, Ended, Event, InstallOptions, Listener, Options, SockAddr};
+
+fn install_opts(calls: CallSet) -> InstallOptions {
+    InstallOptions {
+        calls,
+        wait_killable: false,
+        restart_before_recv: false,
+    }
+}
+
+/// The events of one listener, and how it ended.
+struct Seen {
+    events: Vec<Event>,
+    ended: Ended,
+}
+
+impl Seen {
+    fn calls(&self) -> Vec<&Call> {
+        self.events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Call(c) => Some(c),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn call_at(&self, path: &str) -> Option<&Call> {
+        self.calls()
+            .into_iter()
+            .find(|c| c.path.as_deref() == Some(Path::new(path)))
+    }
+
+    fn losses(&self, reason: LossReason) -> usize {
+        self.events
+            .iter()
+            .filter(|e| matches!(e, Event::Loss { loss, .. } if loss.reason == reason))
+            .count()
+    }
+}
+
+/// Collect a listener's events on a thread of their own (the sink is bounded).
+fn collect(rx: mpsc::Receiver<Event>) -> (saman::owner::ThreadEnd, Arc<Mutex<Vec<Event>>>) {
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let into = out.clone();
+    let t = saman::owner::ThreadEnd::start(
+        "njosn-test-collect",
+        || (),
+        move |b| {
+            while let Ok(e) = saman::recv(b, &rx) {
+                saman::lock(&into).push(e);
+            }
+        },
+    )
+    .unwrap();
+    (t, out)
+}
+
+/// Start `fd`'s listener and collect until it ends.
+fn listen_until_end(_b: &saman::Blocking, fd: OwnedFd) -> Seen {
+    let (tx, rx) = mpsc::sync_channel(4096);
+    let (mut collector, events) = collect(rx);
+    let listener = Listener::start(fd, Options::default(), tx).expect("start");
+    let ended = listener.join();
+    assert_ne!(collector.wait_blocking(), saman::tree::End::Panicked);
+    Seen {
+        events: std::mem::take(&mut *saman::lock(&events)),
+        ended,
+    }
+}
+
+/// Install the filter on a thread, run `work` on it, and listen until every task it made is gone.
+fn run<R: Send + 'static>(
+    calls: CallSet,
+    work: impl FnOnce(&saman::Blocking) -> R + Send + 'static,
+) -> (Seen, R) {
+    saman::entry(|b| {
+        let (fd_tx, fd_rx) = mpsc::channel();
+        let (res_tx, res_rx) = mpsc::channel();
+        drop(
+            saman::spawn_thread("njosn-test-work", move |b| {
+                let fd = njosn::install(&install_opts(calls)).expect("install");
+                fd_tx.send(fd).expect("the fd");
+                res_tx.send(work(b)).expect("the result");
+            })
+            .unwrap(),
+        );
+        let fd = saman::recv(b, &fd_rx).expect("the work thread installed the filter");
+        let seen = listen_until_end(b, fd);
+        let r = saman::recv(b, &res_rx).expect("the work thread ended with a result");
+        (seen, r)
+    })
+    .unwrap()
+}
+
+fn cstr(p: &str) -> CString {
+    CString::new(p).unwrap()
+}
+
+fn errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+/// `open(2)` of `p`: the fd, or the negated errno.
+fn open_ro(p: &str) -> i32 {
+    let c = cstr(p);
+    // SAFETY: a valid C string.
+    let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd < 0 { -errno() } else { fd }
+}
+
+/// `open(2)` of a C string that exists already: no allocation, for a child that was forked in this process.
+fn open_c(c: &CString) -> i32 {
+    // SAFETY: a valid C string.
+    let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd < 0 { -errno() } else { fd }
+}
+
+/// `fork` as a bare `clone(SIGCHLD)`. `libc::fork` holds the allocator's locks while the kernel waits for the answer to
+/// the notified `clone`, and the answering threads of these tests are in this same process and allocate: a deadlock.
+/// (In the runner the listener is another process.) A child of this makes no allocation.
+fn raw_fork() -> i32 {
+    // SAFETY: a clone with only SIGCHLD is a fork; the callers' children make plain calls and `_exit`.
+    unsafe {
+        libc::syscall(
+            libc::SYS_clone,
+            libc::SIGCHLD as u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+        ) as i32
+    }
+}
+
+fn close(fd: i32) {
+    // SAFETY: an fd this test opened.
+    assert_eq!(unsafe { libc::close(fd) }, 0);
+}
+
+/// Fork; the child runs `child` and `_exit`s with its code. The parent waits and gives the exit code.
+fn fork_wait(child: impl FnOnce() -> i32) -> i32 {
+    let pid = raw_fork();
+    assert!(pid >= 0, "fork: {}", errno());
+    if pid == 0 {
+        let code = child();
+        // SAFETY: `_exit` never returns.
+        unsafe { libc::_exit(code) };
+    }
+    let mut status = 0;
+    // SAFETY: our own child.
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    assert!(libc::WIFEXITED(status), "the child did not exit: {status}");
+    libc::WEXITSTATUS(status)
+}
+
+fn tree() -> (tempfile::TempDir, PathBuf) {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let root = eitri::fs::canonicalize(b, t.path()).unwrap();
+        eitri::replace_file(b, &root.join("target.txt"), b"x").unwrap();
+        eitri::fs::symlink(b, "target.txt", root.join("link")).unwrap();
+        eitri::fs::symlink(b, "loop2", root.join("loop1")).unwrap();
+        eitri::fs::symlink(b, "loop1", root.join("loop2")).unwrap();
+        (t, root)
+    })
+    .unwrap()
+}
+
+/// F1: a path is read from the memory of the task that made the call, after an `exec` too. The parent's memory holds
+/// `/A`; the spawned child runs `cat /B`.
+#[test]
+fn r01_a_posix_spawn_childs_path_after_exec_comes_from_its_own_memory() {
+    let (seen, pid) = run(CallSet::Opens, |_b| {
+        let a = cstr("/A");
+        assert!(open_ro(a.to_str().unwrap()) < 0);
+        let prog = cstr("/bin/cat");
+        let args = [
+            prog.as_ptr(),
+            cstr("/B").into_raw().cast_const(),
+            std::ptr::null(),
+        ];
+        let mut pid = 0;
+        // SAFETY: valid C strings and a null-terminated argv; the environment is ours.
+        let rc = unsafe {
+            libc::posix_spawn(
+                &mut pid,
+                prog.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                args.as_ptr().cast(),
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(rc, 0);
+        let mut status = 0;
+        // SAFETY: our own child.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        pid as u32
+    });
+    let at_b: Vec<_> = seen
+        .calls()
+        .into_iter()
+        .filter(|c| c.path.as_deref() == Some(Path::new("/B")))
+        .collect();
+    assert!(!at_b.is_empty(), "{:?}", seen.events);
+    assert!(at_b.iter().all(|c| c.task.tgid == pid), "{at_b:?}");
+    let at_a = seen.call_at("/A").expect("the parent's own open");
+    assert_ne!(at_a.task.tgid, pid);
+}
+
+/// F3: an `int 0x80` call and an x32 call are reported, not allowed unseen.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn r03_an_int_0x80_open_gives_foreign_abi() {
+    let (seen, ()) = run(CallSet::Opens, |_b| {
+        let p = cstr("/dev/null");
+        let ret: i64;
+        // SAFETY: the i386 `open` (5) with a valid path. `rbx` is reserved by the compiler: swapped in and out.
+        unsafe {
+            std::arch::asm!(
+                "xchg {tmp:r}, rbx",
+                "int 0x80",
+                "xchg {tmp:r}, rbx",
+                tmp = inout(reg) p.as_ptr() as u64 => _,
+                inout("rax") 5i64 => ret,
+                in("rcx") 0u64,
+                in("rdx") 0u64,
+            );
+        }
+        // an answer from the kernel (a file number or an error): either way the call was seen
+        std::hint::black_box(ret);
+        // SAFETY: the x32 number (bit 30) of `open`; the kernel refuses it or runs it.
+        unsafe { libc::syscall(0x4000_0000 | 2, p.as_ptr(), 0, 0) };
+    });
+    assert_eq!(seen.losses(LossReason::ForeignAbi), 2, "{:?}", seen.events);
+}
+
+/// The shim with the reads set reaches `execve`: the `Exec` is confirmed from `/proc/<tid>/exe`.
+#[test]
+fn r00_the_shim_with_the_reads_set_reaches_execve() {
+    let (seen, code) = run(CallSet::Reads, |_b| {
+        let prog = cstr("/bin/true");
+        let args = [prog.as_ptr(), std::ptr::null()];
+        fork_wait(|| {
+            // SAFETY: valid C strings and a null-terminated argv.
+            unsafe { libc::execv(prog.as_ptr(), args.as_ptr()) };
+            100 + errno()
+        })
+    });
+    assert_eq!(code, 0);
+    assert!(
+        seen.events
+            .iter()
+            .any(|e| matches!(e, Event::Exec { exe, .. } if exe.ends_with("true"))),
+        "{:?}",
+        seen.events
+    );
+    assert!(
+        seen.call_at("/bin/true")
+            .is_some_and(|c| c.kind == CallKind::Exec)
+    );
+}
+
+/// One call of each group of the table is notified, with its kind.
+#[test]
+fn r04_each_row_of_the_coverage_table_is_notified() {
+    let (seen, ()) = run(CallSet::Reads, |_b| {
+        open_ro("/dev/null");
+        let mut st: libc::stat = unsafe_zeroed();
+        let dev = cstr("/dev/null");
+        // SAFETY: valid pointers.
+        unsafe { libc::stat(dev.as_ptr(), &mut st) };
+        let dir = open_ro("/tmp");
+        assert!(dir >= 0);
+        let mut buf = [0u8; 512];
+        // SAFETY: a buffer of the length given.
+        unsafe { libc::syscall(libc::SYS_getdents64, dir, buf.as_mut_ptr(), buf.len()) };
+        close(dir);
+        let prog = cstr("/nonexistent/njosn-exec");
+        let args = [prog.as_ptr(), std::ptr::null()];
+        // SAFETY: valid C strings; the exec fails.
+        unsafe { libc::execv(prog.as_ptr(), args.as_ptr()) };
+        let d = cstr("/nonexistent/njosn-dir");
+        // SAFETY: a valid C string; the call fails.
+        unsafe { libc::mkdir(d.as_ptr(), 0o700) };
+        connect_unix("/nonexistent/njosn.sock");
+        let m = cstr("/nonexistent/njosn-mount");
+        let none = cstr("none");
+        let tmpfs = cstr("tmpfs");
+        // SAFETY: valid C strings; the call fails.
+        unsafe {
+            libc::mount(
+                none.as_ptr(),
+                m.as_ptr(),
+                tmpfs.as_ptr(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(fork_wait(|| 0), 0);
+    });
+    let kinds = |k: CallKind| seen.calls().into_iter().filter(|c| c.kind == k).count();
+    assert!(
+        seen.call_at("/dev/null")
+            .is_some_and(|c| c.kind == CallKind::Open)
+    );
+    assert!(kinds(CallKind::Stat) >= 1, "stat: {:?}", seen.events);
+    assert!(
+        seen.calls()
+            .iter()
+            .any(|c| c.kind == CallKind::List && c.path.as_deref() == Some(Path::new("/tmp"))),
+        "list: {:?}",
+        seen.events
+    );
+    assert!(
+        seen.call_at("/nonexistent/njosn-exec")
+            .is_some_and(|c| c.kind == CallKind::Exec)
+    );
+    assert!(
+        seen.call_at("/nonexistent/njosn-dir")
+            .is_some_and(|c| c.kind == CallKind::Change)
+    );
+    assert!(
+        seen.calls()
+            .iter()
+            .any(|c| matches!(&c.addr, Some(SockAddr::Unix(p)) if p.ends_with("njosn.sock"))),
+        "socket: {:?}",
+        seen.events
+    );
+    assert!(
+        seen.call_at("/nonexistent/njosn-mount")
+            .is_some_and(|c| c.kind == CallKind::View)
+    );
+    assert!(kinds(CallKind::Process) >= 1, "process: {:?}", seen.events);
+}
+
+fn unsafe_zeroed<T>() -> T {
+    // SAFETY: only used for plain C structs, for which all-zero is a valid value.
+    unsafe { std::mem::zeroed() }
+}
+
+fn connect_unix(path: &str) -> i32 {
+    // SAFETY: a plain socket call.
+    let s = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    assert!(s >= 0);
+    let mut a: libc::sockaddr_un = unsafe_zeroed();
+    a.sun_family = libc::AF_UNIX as u16;
+    for (i, b) in path.bytes().enumerate() {
+        a.sun_path[i] = b as _;
+    }
+    // SAFETY: a sockaddr_un of the length given.
+    let r = unsafe {
+        libc::connect(
+            s,
+            (&a as *const libc::sockaddr_un).cast(),
+            std::mem::size_of::<libc::sockaddr_un>() as u32,
+        )
+    };
+    close(s);
+    r
+}
+
+/// `io_uring_setup` gets `ENOSYS` from the filter and gives no event (no read goes by a ring).
+#[test]
+fn r05_io_uring_setup_gives_enosys() {
+    let (seen, (ret, err)) = run(CallSet::Reads, |_b| {
+        // SAFETY: `io_uring_setup(0, NULL)`: the filter answers before the kernel looks at the arguments.
+        let r = unsafe { libc::syscall(425, 0, std::ptr::null::<u8>()) };
+        (r, errno())
+    });
+    assert_eq!((ret, err), (-1, libc::ENOSYS));
+    assert!(seen.calls().iter().all(|c| c.nr != 425));
+}
+
+/// A grandchild whose parent exited has the nearest known ancestor as its parent.
+#[test]
+fn r13_an_orphan_gets_the_nearest_known_ancestor() {
+    let (seen, (child, grandchild)) = run(CallSet::Reads, |_b| {
+        let mut ends = [0i32; 2];
+        // SAFETY: a two-int buffer.
+        assert_eq!(
+            unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) },
+            0
+        );
+        // the grandchild makes its first call only after its parent has exited: its parent is learned from the parent's
+        // fork, never from `/proc` (where the grandchild already belongs to the reaper)
+        let mut go = [0i32; 2];
+        // SAFETY: a two-int buffer.
+        assert_eq!(unsafe { libc::pipe2(go.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        let orphan = cstr("/tmp/njosn-orphan");
+        let c = raw_fork();
+        assert!(c >= 0);
+        if c == 0 {
+            let g = raw_fork();
+            if g == 0 {
+                let mut one = [0u8; 1];
+                // SAFETY: a buffer of the length given; the parent writes one byte when this task's parent is gone.
+                unsafe { libc::read(go[0], one.as_mut_ptr().cast(), 1) };
+                open_c(&orphan);
+                // SAFETY: `_exit` never returns.
+                unsafe { libc::_exit(0) };
+            }
+            let bytes = g.to_ne_bytes();
+            // SAFETY: a buffer of the length given.
+            unsafe { libc::write(ends[1], bytes.as_ptr().cast(), 4) };
+            // SAFETY: `_exit` never returns.
+            unsafe { libc::_exit(0) };
+        }
+        close(ends[1]);
+        let mut bytes = [0u8; 4];
+        // SAFETY: a buffer of the length given.
+        assert_eq!(
+            unsafe { libc::read(ends[0], bytes.as_mut_ptr().cast(), 4) },
+            4
+        );
+        // the child exits (its `exit_group` is a notified call), then the grandchild may make its call
+        let mut status = 0;
+        // SAFETY: our own child.
+        unsafe { libc::waitpid(c, &mut status, 0) };
+        // SAFETY: one byte of a buffer, to the grandchild's pipe.
+        assert_eq!(unsafe { libc::write(go[1], [1u8].as_ptr().cast(), 1) }, 1);
+        close(go[1]);
+        // the pipe ends when the grandchild has exited: its write end is the last
+        let mut rest = [0u8; 1];
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { libc::read(ends[0], rest.as_mut_ptr().cast(), 1) },
+            0
+        );
+        close(go[0]);
+        (c as u32, i32::from_ne_bytes(bytes) as u32)
+    });
+    let born = seen
+        .events
+        .iter()
+        .find_map(|e| match e {
+            Event::Born { task, parent } if task.tgid == grandchild => Some(parent),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no Born for the grandchild: {:?}", seen.events));
+    assert_eq!(born.map(|p| p.tgid), Some(child), "{:?}", seen.events);
+}
+
+/// 1,000 `SIGUSR1` with `SA_RESTART` during 1,000 opens: every open is read once.
+#[test]
+fn r14_a_signal_storm_with_sa_restart_loses_no_read() {
+    extern "C" fn handler(_: i32) {}
+    let (seen, ()) = run(CallSet::Opens, |b| {
+        let mut act: libc::sigaction = unsafe_zeroed();
+        act.sa_sigaction = handler as extern "C" fn(i32) as usize;
+        act.sa_flags = libc::SA_RESTART;
+        // SAFETY: a handler that does nothing.
+        assert_eq!(
+            unsafe { libc::sigaction(libc::SIGUSR1, &act, std::ptr::null_mut()) },
+            0
+        );
+        // SAFETY: the calling thread's own id.
+        let tid = unsafe { libc::gettid() };
+        let tgid = std::process::id() as i32;
+        // One signal for each open, sent while the task waits for the listener's answer: the notification is cancelled
+        // and the call restarts (`SA_RESTART`), so each open takes exactly one restart. A signal storm that never rests
+        // makes the time of an open follow the load (an open ends only in a gap longer than the listener's answer), so
+        // the test would not end in seconds. The task never sleeps between the start flag and its open except inside
+        // the notified call, so a sleeping task is a task that waits for the answer: the sender signals it once, then
+        // waits for the open to end (a flag that the task sets). The loops are bounded by the open that the listener
+        // answers, never by a clock.
+        let started = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(AtomicUsize::new(0));
+        let sent = Arc::new(AtomicUsize::new(0));
+        let last = Arc::new(Mutex::new(String::new()));
+        let (seen_started, seen_done, count, note) =
+            (started.clone(), done.clone(), sent.clone(), last.clone());
+        let stat_file = format!("/proc/{tgid}/task/{tid}/stat");
+        let sender = saman::spawn_thread("njosn-test-signals", move |b| {
+            for i in 0..1000 {
+                while seen_started.load(Ordering::Acquire) <= i {
+                    std::thread::yield_now();
+                }
+                while seen_done.load(Ordering::Acquire) <= i {
+                    let state = eitri::read_string(b, Path::new(&stat_file), 4096);
+                    let asleep = match &state {
+                        Ok(s) => s
+                            .rfind(')')
+                            .and_then(|p| s[p + 1..].split_whitespace().next())
+                            .is_some_and(|c| c == "S" || c == "D"),
+                        Err(_) => false,
+                    };
+                    *saman::lock(&note) = format!("{state:?}");
+                    if asleep {
+                        // SAFETY: a signal to the work thread.
+                        unsafe { libc::syscall(libc::SYS_tgkill, tgid, tid, libc::SIGUSR1) };
+                        count.fetch_add(1, Ordering::Release);
+                        while seen_done.load(Ordering::Acquire) <= i {
+                            std::thread::yield_now();
+                        }
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
+            }
+        })
+        .unwrap();
+        for i in 0..1000 {
+            started.store(i + 1, Ordering::Release);
+            open_ro(&format!("/tmp/njosn-storm-{i}"));
+            done.store(i + 1, Ordering::Release);
+        }
+        assert!(saman::join(b, sender).is_ok());
+        // the stimulus happened: a task that waited for the answer was signalled, in most of the opens
+        let n = sent.load(Ordering::Acquire);
+        assert!(
+            n >= 100,
+            "{n} signals; the last read of the task's state: {:?}",
+            saman::lock(&last)
+        );
+    });
+    let distinct: std::collections::BTreeSet<_> = seen
+        .calls()
+        .into_iter()
+        .filter_map(|c| c.path.as_ref())
+        .filter(|p| p.to_string_lossy().starts_with("/tmp/njosn-storm-"))
+        .collect();
+    assert_eq!(distinct.len(), 1000, "{:?}", seen.ended);
+}
+
+/// A task that unshares its mount view is a view the recorder cannot resolve.
+#[test]
+fn r08_unshare_m_gives_foreign_view() {
+    let (seen, code) = run(CallSet::Reads, |_b| {
+        let status = cstr("/proc/self/status");
+        fork_wait(|| {
+            // SAFETY: a plain call.
+            if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) } != 0 {
+                return 100 + errno().min(100);
+            }
+            open_c(&status);
+            0
+        })
+    });
+    assert_eq!(
+        code,
+        0,
+        "unshare(CLONE_NEWUSER | CLONE_NEWNS) refused with errno {}",
+        code - 100
+    );
+    assert!(
+        seen.losses(LossReason::ForeignView) >= 1,
+        "{:?}",
+        seen.events
+    );
+}
+
+/// A link on the way is an entry of its own, then the target.
+#[test]
+fn r09_a_symlink_in_tmp_to_a_tracked_file_gives_two_entries() {
+    let (_t, root) = tree();
+    let link = root.join("link");
+    let at = link.to_string_lossy().into_owned();
+    let (seen, ()) = run(CallSet::Opens, move |_b| {
+        let fd = open_ro(&at);
+        assert!(fd >= 0);
+        close(fd);
+    });
+    let c = seen.call_at(link.to_str().unwrap()).expect("the open");
+    let r: Vec<_> = c
+        .resolved
+        .iter()
+        .map(|x| (x.path.clone(), x.link, x.exists))
+        .collect();
+    assert_eq!(
+        r,
+        vec![
+            (link.clone(), true, true),
+            (root.join("target.txt"), false, true)
+        ]
+    );
+}
+
+/// A new symlink is a `Change` of a new path.
+#[test]
+fn r10_a_symlink_made_under_the_tree_gives_tree_changed() {
+    let (_t, root) = tree();
+    let new = root.join("made");
+    let at = cstr(new.to_str().unwrap());
+    let (seen, ()) = run(CallSet::Reads, move |_b| {
+        let t = cstr("target.txt");
+        // SAFETY: valid C strings.
+        assert_eq!(unsafe { libc::symlink(t.as_ptr(), at.as_ptr()) }, 0);
+    });
+    let c = seen
+        .call_at(new.to_str().unwrap())
+        .expect("the symlink call");
+    assert_eq!((c.kind, c.flags), (CallKind::Change, 1), "{c:?}");
+}
+
+/// A relative path is read with its base: the working directory of the task.
+#[test]
+fn r15_a_container_tasks_cwd_reads_as_the_inside_path() {
+    let (_t, root) = tree();
+    let dir = cstr(root.to_str().unwrap());
+    let (seen, ()) = run(CallSet::Opens, move |_b| {
+        // SAFETY: a valid C string.
+        assert_eq!(unsafe { libc::chdir(dir.as_ptr()) }, 0);
+        assert!(open_ro("target.txt") >= 0);
+    });
+    let c = seen.call_at("target.txt").expect("the open");
+    assert_eq!(c.base.as_deref(), Some(root.as_path()));
+    assert_eq!(
+        c.resolved.last().map(|r| r.path.clone()),
+        Some(root.join("target.txt"))
+    );
+}
+
+/// A link loop and a path that is too long: the call goes on (the kernel's own errno), and the loss is typed.
+#[test]
+fn r22_a_symlink_loop_gives_unread_path_and_continues() {
+    let (_t, root) = tree();
+    let looped = root.join("loop1").to_string_lossy().into_owned();
+    let (seen, (e1, e2)) = run(CallSet::Opens, move |_b| {
+        let a = open_ro(&looped);
+        let b = open_ro(&"a".repeat(5000));
+        (-a, -b)
+    });
+    assert_eq!((e1, e2), (libc::ELOOP, libc::ENAMETOOLONG));
+    assert!(
+        seen.losses(LossReason::UnreadPath) >= 2,
+        "{:?}",
+        seen.events
+    );
+    // the loop itself is the cause of one of them: the loss names its path
+    assert!(
+        seen.events.iter().any(|e| matches!(e, Event::Loss { loss, .. }
+            if loss.reason == LossReason::UnreadPath && loss.path.as_deref() == Some(root.join("loop1").to_str().unwrap()))),
+        "{:?}",
+        seen.events
+    );
+}
+
+/// `prctl(PR_SET_NO_NEW_PRIVS)` and a plain, unmarked filter that asks for a listener: the errno, or 0 and an fd.
+fn raw_listener_install() -> i32 {
+    // SAFETY: plain calls; the program is one `RET_ALLOW`.
+    unsafe {
+        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        let prog = [libc::sock_filter {
+            code: 0x06,
+            jt: 0,
+            jf: 0,
+            k: 0x7fff_0000,
+        }];
+        let fprog = libc::sock_fprog {
+            len: 1,
+            filter: prog.as_ptr().cast_mut(),
+        };
+        let r = libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
+            &fprog as *const libc::sock_fprog,
+        );
+        if r < 0 { errno() } else { 0 }
+    }
+}
+
+/// A nested install gets its subtree; the outer keeps all of it.
+#[test]
+fn r06_a_nested_install_gets_its_subtree_and_the_outer_keeps_it() {
+    let (outer, inner) = saman::entry(|b| {
+        let (fd_tx, fd_rx) = mpsc::channel();
+        let (inner_tx, inner_rx) = mpsc::channel();
+        // the inner task goes on only when its supervisor listens: the outer sends nothing before the inner's hello, and
+        // ends its streams when every task is gone (the hand-off of a real inner supervisor waits the same way)
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        drop(
+            saman::spawn_thread("njosn-test-work", move |b| {
+                let fd = njosn::install(&install_opts(CallSet::Reads)).expect("outer install");
+                fd_tx.send(fd).unwrap();
+                // a sibling that is outside the inner subtree
+                let sibling = saman::spawn_thread("njosn-test-b", |_b| {
+                    open_ro("/y");
+                })
+                .unwrap();
+                let a = saman::spawn_thread("njosn-test-a", move |b| {
+                    let fd = njosn::install(&install_opts(CallSet::Opens)).expect("inner install");
+                    inner_tx.send(fd).unwrap();
+                    saman::recv(b, &go_rx).expect("the inner supervisor listens");
+                    open_ro("/x");
+                })
+                .unwrap();
+                assert!(saman::join(b, sibling).is_ok() && saman::join(b, a).is_ok());
+            })
+            .unwrap(),
+        );
+        let outer_fd = saman::recv(b, &fd_rx).unwrap();
+        let (tx, rx) = mpsc::sync_channel(4096);
+        let (mut collector, events) = collect(rx);
+        let outer = Listener::start(outer_fd, Options::default(), tx).unwrap();
+        let inner_fd = saman::recv(b, &inner_rx).unwrap();
+        let (itx, irx) = mpsc::sync_channel(4096);
+        let (mut icollector, ievents) = collect(irx);
+        let inner_listener = Listener::start(inner_fd, Options::default(), itx).unwrap();
+        go_tx.send(()).unwrap();
+        let inner_ended = inner_listener.join();
+        assert_ne!(icollector.wait_blocking(), saman::tree::End::Panicked);
+        let inner = Seen {
+            events: std::mem::take(&mut *saman::lock(&ievents)),
+            ended: inner_ended,
+        };
+        let ended = outer.join();
+        assert_ne!(collector.wait_blocking(), saman::tree::End::Panicked);
+        let outer = Seen {
+            events: std::mem::take(&mut *saman::lock(&events)),
+            ended,
+        };
+        (outer, inner)
+    })
+    .unwrap();
+    assert!(inner.call_at("/x").is_some(), "{:?}", inner.events);
+    assert!(inner.call_at("/y").is_none(), "{:?}", inner.events);
+    assert!(
+        outer.call_at("/x").is_some() && outer.call_at("/y").is_some(),
+        "{:?}",
+        outer.events
+    );
+    assert_eq!(inner.ended.error, None);
+}
+
+/// A second install under a subscription, and an unmarked program, get `EBUSY`; the unmarked one is a typed loss.
+#[test]
+fn r07_a_second_install_in_a_subscription_and_an_unmarked_program_get_ebusy() {
+    let (seen, (second, unmarked)) = run(CallSet::Reads, |b| {
+        let a = saman::spawn_thread("njosn-test-a", |_b| {
+            let first = njosn::install(&install_opts(CallSet::Opens)).expect("the nested install");
+            let second = njosn::install(&install_opts(CallSet::Opens))
+                .err()
+                .and_then(|e| e.raw_os_error());
+            drop(first);
+            second
+        })
+        .unwrap();
+        let t2 = saman::spawn_thread("njosn-test-b", |_b| raw_listener_install()).unwrap();
+        (saman::join(b, a).unwrap(), saman::join(b, t2).unwrap())
+    });
+    assert_eq!(second, Some(libc::EBUSY));
+    assert_eq!(unmarked, libc::EBUSY);
+    assert_eq!(
+        seen.losses(LossReason::ListenerRefused),
+        1,
+        "{:?}",
+        seen.events
+    );
+}
+
+/// gleipnir's hand-off order under an outer recorder: install, send the fd, listen on the received fd. The events are
+/// those of no outer, and a second install is `EBUSY`. (The full proof is gleipnir's own `tests/trace.rs` in a traced
+/// run.)
+#[test]
+fn r16_a_gleipnir_style_hand_off_is_unchanged_under_an_outer_recorder() {
+    let (outer, inner) = saman::entry(|b| {
+        let (fd_tx, fd_rx) = mpsc::channel();
+        let (inner_tx, inner_rx) = mpsc::channel();
+        // the task goes on only when its supervisor listens: the outer ends its streams when every task is gone, and a
+        // task that ends before the supervisor's hello makes that hello fail (as in r06)
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        drop(
+            saman::spawn_thread("njosn-test-work", move |b| {
+                let fd = njosn::install(&install_opts(CallSet::Reads)).expect("outer install");
+                fd_tx.send(fd).unwrap();
+                let a = saman::spawn_thread("njosn-test-a", move |b| {
+                    let fd = njosn::install(&install_opts(CallSet::Opens))
+                        .expect("the hand-off install");
+                    inner_tx.send(fd).unwrap();
+                    saman::recv(b, &go_rx).expect("the inner supervisor listens");
+                    assert_eq!(
+                        njosn::install(&install_opts(CallSet::Opens))
+                            .err()
+                            .and_then(|e| e.raw_os_error()),
+                        Some(libc::EBUSY)
+                    );
+                    open_ro("/handoff");
+                })
+                .unwrap();
+                assert!(saman::join(b, a).is_ok());
+            })
+            .unwrap(),
+        );
+        let outer_fd = saman::recv(b, &fd_rx).unwrap();
+        let (tx, rx) = mpsc::sync_channel(4096);
+        let (mut collector, events) = collect(rx);
+        let outer = Listener::start(outer_fd, Options::default(), tx).unwrap();
+        let inner_fd = saman::recv(b, &inner_rx).unwrap();
+        let (itx, irx) = mpsc::sync_channel(4096);
+        let (mut icollector, ievents) = collect(irx);
+        let inner_listener = Listener::start(inner_fd, Options::default(), itx).unwrap();
+        go_tx.send(()).unwrap();
+        let inner_ended = inner_listener.join();
+        assert_ne!(icollector.wait_blocking(), saman::tree::End::Panicked);
+        let inner = Seen {
+            events: std::mem::take(&mut *saman::lock(&ievents)),
+            ended: inner_ended,
+        };
+        let ended = outer.join();
+        assert_ne!(collector.wait_blocking(), saman::tree::End::Panicked);
+        (
+            Seen {
+                events: std::mem::take(&mut *saman::lock(&events)),
+                ended,
+            },
+            inner,
+        )
+    })
+    .unwrap();
+    assert!(inner.call_at("/handoff").is_some(), "{:?}", inner.events);
+    assert!(outer.call_at("/handoff").is_some());
+}
+
+/// A `connect` to the loopback comes with the task that listens there, found while the call waits.
+#[test]
+fn r23_a_loopback_connect_names_the_task_that_listens() {
+    let (seen, (addr, me)) = run(CallSet::Reads, |b| {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let c = eitri::socket::connect_tcp(b, addr).unwrap();
+        std::hint::black_box((&l, &c));
+        (addr, std::process::id())
+    });
+    let call = seen
+        .calls()
+        .into_iter()
+        .find(|c| c.kind == CallKind::Socket && c.addr == Some(SockAddr::Inet(addr)))
+        .expect("the connect");
+    let owner = seen
+        .events
+        .iter()
+        .find_map(|e| match e {
+            Event::Owner { call: s, owner } if *s == call.seq => Some(*owner),
+            _ => None,
+        })
+        .expect("an owner event");
+    assert_eq!(owner.map(|o| o.tgid), Some(me));
+}

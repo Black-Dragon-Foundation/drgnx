@@ -355,6 +355,8 @@ pub struct Hooks {
     /// `jobs.quiet-minutes` as the settings say now, read at each look at a running job's quiet mark; none: the default
     /// (10).
     pub quiet_minutes: Option<queue::QuietRead>,
+    /// `jobs.manifests-per-key` as the settings say now, read at the end of a recorded job; none: the default (4).
+    pub manifests_per_key: Option<queue::asks::ManifestsRead>,
     /// The job store's retention bounds (`retention.*`, `jobs.ended-days`) as the settings say now, read at each run;
     /// none: the start values.
     pub retention: Option<queue::RetentionRead>,
@@ -475,6 +477,7 @@ impl Default for Hooks {
             history: None,
             wait_limit: None,
             quiet_minutes: None,
+            manifests_per_key: None,
             retention: None,
             sizing: None,
             log_watch: None,
@@ -1121,6 +1124,9 @@ impl Runner {
             }
             if let Some(read) = hooks.quiet_minutes.clone() {
                 queue.read_quiet_minutes(read);
+            }
+            if let Some(read) = hooks.manifests_per_key.clone() {
+                queue.read_manifests_per_key(read);
             }
             if let Some(read) = hooks.retention.clone() {
                 queue.read_retention(read);

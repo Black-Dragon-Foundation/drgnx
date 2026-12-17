@@ -11,6 +11,7 @@ pub mod passes;
 pub mod phase;
 pub mod publish;
 pub mod reason;
+pub mod recorded;
 pub mod render;
 pub mod retention;
 pub mod store;

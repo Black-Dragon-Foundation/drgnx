@@ -428,7 +428,7 @@ impl Queue {
         &self,
         id: &forseti::stage::StageId,
         tree_key: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         fresh: bool,
         timing: bool,
     ) -> Option<(String, u64)> {

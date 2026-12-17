@@ -192,6 +192,10 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front) -> Result<&'a Runner, Error> {
         hooks.quiet_minutes = Some(Arc::new(move || {
             settings.current().loaded.values.jobs_quiet_minutes
         }));
+        let settings = f.settings.clone();
+        hooks.manifests_per_key = Some(Arc::new(move || {
+            settings.current().loaded.values.jobs_manifests_per_key
+        }));
         // read at each run of the store's retention, so a change applies at the next run
         let settings = f.settings.clone();
         hooks.retention = Some(Arc::new(move || {

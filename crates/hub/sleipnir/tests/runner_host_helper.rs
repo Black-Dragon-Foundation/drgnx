@@ -118,6 +118,7 @@ fn spec(id: &str, dir: &Path, argv: Vec<String>, helper: HelperSpec) -> JobExec 
         overlay: None,
         report: None,
         keyed: !helper.keys.is_empty(),
+        no_trace: None,
         parser: Parser::Exit,
         expect: forseti::Expect::default(),
         grant: forseti::Grant {
@@ -541,6 +542,7 @@ mod relay_keys {
                 caches: vec![],
                 git_ro: None,
                 jobserver: None,
+                trace: None,
                 uses: vec![],
                 out: None,
                 env: vec![],

@@ -49,7 +49,9 @@ tests point it at fixture trees; `Probe::system(name, scheduler, slice_root, fol
 ### The runner contract
 
 `contract(probe, podman) -> Result<Facts, Vec<Missing>>` is what `drgnx runner add` and every `hello` check. A host
-that lacks any item is refused with the whole list, each with its fix:
+that lacks any item is refused with the whole list, each with its fix. `Facts.key_facts` holds the runner's key facts
+(`kernel`, `cpu`, `memory`, `gpu`) in the text of a recording (`helper::facts::collect`, one function for the probe and
+the recorder), so the hub can build the fixed part of a traced stage's key before a job runs. A Mac runner sends none.
 
 | Item | Fix shown |
 |---|---|
@@ -464,6 +466,29 @@ with it. Nothing outlives the job, so no daemon is left behind, and `serve` may 
 Its socket appears at once (bound under a temporary name, then renamed); then it writes `helper.pid` and prints
 `ready <pid>`. Its own messages go to `D/helper.log`, never a key's value.
 
+### The recorder and the reducer (`helper::record`, `recorder`, `reduce`, `tables`, `facts`)
+
+A traced container stage (`HelperSpec.record`) has a recorder in its helper (recorded keys). The runner decides that a stage
+is traced in `serve::platform::linux`: the stage has a `trace` spec, no `no_trace` reason, no network and no keys, the
+kernel answers `SECCOMP_GET_NOTIF_SIZES` (`njosn::probe::kernel`), and the job's own podman arguments hold
+`--cap-drop=all`, `--security-opt=no-new-privileges` and `--read-only` and add nothing (`podman::trace::access_args_ok`).
+Else the stage runs as before and the recorder says why it recorded nothing (`Outcome::Untraced(reason)`).
+
+- The runner mounts the shim `drgnx-njosn` and the helper's socket `njosn.sock` read-only into the container, and the
+  command runs behind the shim: `drgnx-njosn record --nonce N -- CMD`. The shim installs the filter, sends its listener fd
+  number with the nonce, and the helper takes the fd with `pidfd_getfd` (a peer with another nonce is refused). The helper
+  starts its answering threads before it answers `ready`, so no call waits for a listener that is not there. A shim that
+  is not served exits with 125 and the command does not run; with no helper at all the command runs untraced.
+- The state of a recording is one type (`Recording`: waiting, recording, ended) with one writer (`transition`, called by
+  `Shared::apply`). Every end has a reason; a recording is `Complete` only when no loss was seen. A helper that ends before
+  the job gives `infra: recorder`, and the result has no recording.
+- The events go as JSON lines to `reads.jsonl`. A write error keeps the queue drained and ends the recording
+  `Incomplete([Writer])`.
+- At the end the reducer reads the file and the stage's tables (`drgnx-trace/` in the first output folder) and gives one
+  `Recorded` in `result.json`: reads by unit, the stage-wide reads, the compile audit, the facts and the counts. A read the
+  recorder could not see, resolve or attribute is a typed loss, never a silent gap. `docs/develop/njosn.md` has the
+  filter and the events.
+
 ## Keys
 
 A key reaches a job without touching disk (design 6.6):
@@ -761,6 +786,15 @@ variable that names a repository (they reach every child: a test's `git init` in
 dir, 375 tests of the proof run of 2026-12-13): the git dir is mounted read-only at `/work/.git`, where git finds it from
 any folder of the source. Its mountpoint is made in the attempt's own layer (the overlay, or the private copy), so a
 `git = "ro"` job without one is refused.
+
+### The listing check (`sync::listing`)
+
+A traced job (recorded keys) carries `derived.listing_digest`, the digest of the hub's frozen listing. After the
+checkout, `serve::work::checkout` computes the digest of the slot's files (`slot::tree_files`: `git ls-files -s`, with
+the git modes) and compares the two (`listing::check`). A mismatch is `NoTraceReason::ListingMismatch`, kept in
+`Meta::no_trace` and in `job.json` (`JobExec::no_trace`): the recorder makes no recording, and the job still runs. A
+runner of another trust than `mine` never gets the overlay's protected paths, so its slot differs and its job is not
+recorded. A slot of the old hub has no digest and no check.
 
 ### The jobserver and IO as budgets (`linux::jobserver`, `linux::io`)
 
@@ -1304,7 +1338,7 @@ does not parse.
 | `hello` / `hello-ok` | hub → runner / back | the version, the hub id; the bundle version, the runner id, the boot id, linger, the attempts in the runner's folder (`{r, state, log_offset}`, state `running`, `finished` or `lost`), what the contract finds missing (re-probed at every hello) |
 | `named` | hub → runner | after each `hello-ok`: the attempts the hub holds on this runner, whole references (the nonce included). A launched attempt of the runner that the list does not name is held for its grace (its time box, at least 60 s: the record's phase `Held { until }`) and then reaped (its unit stopped, its record closed as `HubDropped`); one the list names is taken back from a hold. A list never touches an attempt that has not launched. The hub sends no `done` or `cancel` for an attempt it does not hold: it may only have lost its record. A hold is in the attempt's record (`attempt.json`, below), so a restart of `serve` keeps it with its deadline |
 | `logged` | hub → runner | `{r, upto}`: the hub's copy of the attempt's log now ends at `upto` (the runner's offsets). The ack of the log's flow control: the runner sends an attempt's log only while the bytes sent past the last ack are under 4 MiB (`outbox::CREDIT_WINDOW`), and an `attach` (at the length of the hub's own copy) sets sent and acked to that length, so a restarted hub or `serve` starts with a whole window. The outbox queues events in order and keeps only the newest `ready`, and one `ping` stamped when it is written (`outbox::Slots`) |
-| `probe` / `probe-result` | hub → runner / back | the facts (`linux::probe::Facts`), what is missing, why container caps don't hold (`check_limits`), the features, the memory available now |
+| `probe` / `probe-result` | hub → runner / back | the facts (`linux::probe::Facts`; `key_facts` are the machine facts a traced stage may name, empty where none are read), what is missing, why container caps don't hold (`check_limits`), the features, the memory available now |
 | `ready` | runner → hub | free CPU, PSI, running attempts, slots and images present, `on_battery`, the memory available; what a job may take is the `room` frame |
 | `offer` / `admit` / `refuse` | hub → runner / back | the job spec, its priority, the frozen input key, the grant hint and expected time; the grant; why not (text, and `forseti`'s `WaitReason`) |
 | `rules` | hub → runner | the hub's live switches for a light runner (the hub's own machine, `Config.light`): `battery_ok`, `heavy_until` (the laptop-only mode's end) and `max_job_mib`; sent after `hello-ok` and at every change, from the next admission on. Any other runner ignores it |

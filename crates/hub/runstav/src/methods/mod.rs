@@ -517,6 +517,7 @@ params! {
     JobsChecks(runners::ChecksParams),
     JobsStatus(runners::JobsStatusParams),
     JobsWhy(exec::ById),
+    JobsReads(runners::ReadsParams),
     JobsTests(runners::TestsParams),
     JobsTestsSubscribe(runners::TestsSubscribe),
     JobsTestsUnsubscribe(runners::TestsSubscribe),

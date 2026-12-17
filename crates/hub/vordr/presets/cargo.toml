@@ -140,3 +140,16 @@ source = "source"
 registry = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "checksum"
 line = "https://static.crates.io/crates/{name}/{name}-{version}.crate {checksum} crates/{name}-{version}.crate"
+
+# How a recording maps to compile units (recorded keys). A traced stage's own script (`test/jobs/nextest.sh` in drgnx)
+# keeps cargo's JSON messages of its build step and writes three tables under `$CARGO_TARGET_DIR/drgnx-trace/`; the
+# commands below only print them, because the container ends with the stage's own command. The patterns read what a
+# rustc and a build script leave: the unit hash of a compile, a build script's `rerun-if-*` lines.
+[trace]
+exec-units = ["sh", "-c", 'cat "${CARGO_TARGET_DIR:-target}/drgnx-trace/exec-units.tsv"']
+compile-units = ["sh", "-c", 'cat "${CARGO_TARGET_DIR:-target}/drgnx-trace/compile-units.tsv"']
+unit-edges = ["sh", "-c", 'cat "${CARGO_TARGET_DIR:-target}/drgnx-trace/unit-edges.tsv"']
+compile-from-argv = '-C metadata=([0-9a-f]+)'
+build-script-from-exe = '/build/[^/]+-([0-9a-f]{16})/build-script-'
+rerun-if-changed = '^cargo::?rerun-if-changed=(.*)$'
+build-step = 'cargo nextest archive'

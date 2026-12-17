@@ -287,24 +287,16 @@ deps = true
 units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines", dialect = "args:--filterset=package(={name})", name = "the suite name before ::" }
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-# the xtask tests walk the sources of the hub crates (`hub_line_limit`, `hub_cap_walker`, `product_names`), which are outside
-# the unit's closure: its key covers the whole tree, else a pass record hides a red in a crate it never listed
-# and no key holds this file (an edit of another stage must not move every key), so the units whose tests read it by path
-# (`vordr`, `leidangr`: an `include_str!` of it; a test of vordr finds every such unit) are keyed by the whole tree too
-key-whole-tree = ["xtask", "vordr", "leidangr"]
 needs = ["build"]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
   { artifact = "test-models", use = "ro" },
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
-# a job's own variable never starts with DRGNX_ (the runner refuses it): the test variables are exported by the script
-run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; exec "$@"',
-  "{art:hub-grammars}", "{art:test-models}",
-  "cargo", "nextest", "run", "--profile", "ci", "--locked", "--no-fail-fast", "--retries", "0", "--workspace", "--test-threads", "16", "--build-jobs", "{jobs}",
-  "--features", "ratatoskr/test-hooks,ferja/test-hooks", "{rows}",
-]
+# the program is a script (test/jobs/nextest.sh): the build step makes an archive with the cargo flags before `--` (they
+# stay in the stage's words: a scratch follower has the flags of its producer), the run step runs it; `{rows}` reaches
+# the run step only
+run = ["bash", "test/jobs/nextest.sh", "{art:hub-grammars}", "{art:test-models}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 parser = "junit"
 progress = "nextest"
 # a row a report listed keeps its binary; a test no report has seen (`nextest=PATH`) has no class, so its selector is the
@@ -419,8 +411,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
 
 
 # The conformance rows, one unit per group folder of test/conformance: an edit to one group's scenarios reruns that
-# group only (any `key-paths` entry switches the stage to per-folder keys; each unit's own folder is claimed by
-# the unit itself); a change to code or to a file no group claims reruns every group.
+# group only; a change to code or to a file outside every group folder reruns every group.
 #
 # Three shards (the pipeline `conformance` runs them together; the gate needs each): the stage has the same entry three times,
 # and only its name and the share of groups differ (a test of the pack checks it). A group belongs to the shard `cksum(name) mod
@@ -436,7 +427,6 @@ deps = false
 units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] && continue; [ $(( $(printf %s "$g" | cksum | cut -d" " -f1) % 3 )) = 0 ] && echo "$g test/conformance/$g"; done; true'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-key-paths = { records = ["test/conformance/records"] }
 parser = "exit"
 needs = ["build"]
 run = [
@@ -469,7 +459,6 @@ deps = false
 units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] && continue; [ $(( $(printf %s "$g" | cksum | cut -d" " -f1) % 3 )) = 1 ] && echo "$g test/conformance/$g"; done; true'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-key-paths = { records = ["test/conformance/records"] }
 parser = "exit"
 needs = ["build"]
 run = [
@@ -497,7 +486,6 @@ deps = false
 units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] && continue; [ $(( $(printf %s "$g" | cksum | cut -d" " -f1) % 3 )) = 2 ] && echo "$g test/conformance/$g"; done; true'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-key-paths = { records = ["test/conformance/records"] }
 parser = "exit"
 needs = ["build"]
 run = [

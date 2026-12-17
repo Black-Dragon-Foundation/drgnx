@@ -65,6 +65,9 @@ pub struct Meta {
     /// beside the cap the raises changed, so a `serve` that starts again knows what the tokens add to it.
     #[serde(default)]
     pub pool_base_mib: Option<u64>,
+    /// Why the attempt is not recorded (recorded keys): its slot does not hold the tree the hub keyed. Set by the checkout.
+    #[serde(default)]
+    pub no_trace: Option<forseti::recorded::NoTraceReason>,
 }
 
 impl Meta {

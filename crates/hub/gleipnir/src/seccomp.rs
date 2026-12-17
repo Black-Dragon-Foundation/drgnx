@@ -10,30 +10,17 @@
 use crate::landlock::Tier;
 use std::fmt;
 
-/// An architecture the filter is compiled for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Arch {
-    X86_64,
-    Aarch64,
-}
+// The architecture, the instruction and the native architecture are njosn's: the one seccomp reader owns them, and the
+// listener's filter and this deny-list are built from the same types.
+pub use njosn::{Arch, SockFilter, native};
 
-impl Arch {
-    /// The `AUDIT_ARCH_*` value the kernel puts in `seccomp_data.arch` for a native call.
-    pub const fn audit(self) -> u32 {
-        match self {
-            Self::X86_64 => 0xC000_003E, // EM_X86_64 | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE
-            Self::Aarch64 => 0xC000_00B7, // EM_AARCH64 | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE
-        }
-    }
-
-    /// The number of the call `name` on this architecture, for the calls the policy names (and `getpid`).
-    pub fn syscall_nr(self, name: &str) -> Option<u32> {
-        let (_, x86_64, aarch64) = SYSCALLS.iter().find(|(n, _, _)| *n == name)?;
-        Some(match self {
-            Self::X86_64 => *x86_64,
-            Self::Aarch64 => *aarch64,
-        })
-    }
+/// The number of the call `name` on `arch`, for the calls the policy names (and `getpid`).
+pub fn syscall_nr(arch: Arch, name: &str) -> Option<u32> {
+    let (_, x86_64, aarch64) = SYSCALLS.iter().find(|(n, _, _)| *n == name)?;
+    Some(match arch {
+        Arch::X86_64 => *x86_64,
+        Arch::Aarch64 => *aarch64,
+    })
 }
 
 /// `(name, x86_64, aarch64)`. Checked against seccompiler 0.5.0's generated tables (kernel 6.12), and the native
@@ -90,18 +77,6 @@ const RET_ERRNO: u32 = 0x0005_0000;
 #[cfg(target_os = "linux")]
 const RET_KILL_PROCESS: u32 = 0x8000_0000;
 
-/// The architecture this process runs as, if gleipnir has a seccomp filter for it.
-pub fn native() -> Option<Arch> {
-    // seccomp is a Linux layer. Android: no backend; apps get no user namespaces; fails closed (None).
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        Some(Arch::X86_64)
-    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-        Some(Arch::Aarch64)
-    } else {
-        None
-    }
-}
-
 /// A condition on one argument. Each compares the argument's **low 32 bits** only (a seccomp "Dword"): the kernel
 /// reads `ioctl`'s request and `socket`'s domain, type and protocol as 32-bit ints, so `TIOCSTI | 1 << 32` is TIOCSTI
 /// to the kernel and must be TIOCSTI to the filter too; `clone`'s `CLONE_NEW*` bits all sit in the low half, and
@@ -125,15 +100,6 @@ pub struct DenyRule {
     pub syscall: &'static str,
     pub errno: i32,
     pub args: Vec<ArgMatch>,
-}
-
-/// One classic-BPF instruction, a plain copy of the kernel's `struct sock_filter`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SockFilter {
-    pub code: u16,
-    pub jt: u8,
-    pub jf: u8,
-    pub k: u32,
 }
 
 /// Why a filter could not be compiled or installed. Each one means the sandbox does not start (fail closed).
@@ -512,12 +478,10 @@ fn compile_rules(arch: Arch, rules: Vec<DenyRule>) -> Result<Vec<SockFilter>, Se
     // holds. An unconditional entry wins over conditional ones for the same call (never narrows a denial).
     let mut eperm: BTreeMap<i64, Option<Vec<Vec<ArgMatch>>>> = BTreeMap::new();
     for rule in rules {
-        let nr = arch
-            .syscall_nr(rule.syscall)
-            .ok_or(SeccompError::UnknownSyscall {
-                syscall: rule.syscall,
-                arch,
-            })?;
+        let nr = syscall_nr(arch, rule.syscall).ok_or(SeccompError::UnknownSyscall {
+            syscall: rule.syscall,
+            arch,
+        })?;
         match (rule.errno, rule.args.is_empty()) {
             (EPERM, true) => {
                 eperm.insert(i64::from(nr), None);
@@ -686,8 +650,7 @@ mod tests {
     const ARCHES: [Arch; 2] = [Arch::X86_64, Arch::Aarch64];
 
     fn nr(arch: Arch, name: &str) -> u32 {
-        arch.syscall_nr(name)
-            .unwrap_or_else(|| panic!("no {arch:?} number for {name}"))
+        syscall_nr(arch, name).unwrap_or_else(|| panic!("no {arch:?} number for {name}"))
     }
 
     #[test]
@@ -915,10 +878,14 @@ mod tests {
             ("getpid", libc::SYS_getpid),
         ];
         for (name, want) in libc_nrs {
-            assert_eq!(native.syscall_nr(name).map(i64::from), Some(want), "{name}");
+            assert_eq!(
+                syscall_nr(native, name).map(i64::from),
+                Some(want),
+                "{name}"
+            );
         }
         // libc 0.2.191 has no SYS_open_tree_attr for x86_64 or aarch64: the kernel's own tables say 467 for both.
-        assert_eq!(native.syscall_nr("open_tree_attr"), Some(467));
+        assert_eq!(syscall_nr(native, "open_tree_attr"), Some(467));
         assert_eq!(
             SYSCALLS.len(),
             libc_nrs.len() + 1,
@@ -926,7 +893,7 @@ mod tests {
         );
         for rule in rules_for(Tier::Reduced).into_iter().chain(browser_rules()) {
             assert!(
-                Arch::Aarch64.syscall_nr(rule.syscall).is_some(),
+                syscall_nr(Arch::Aarch64, rule.syscall).is_some(),
                 "{}",
                 rule.syscall
             );

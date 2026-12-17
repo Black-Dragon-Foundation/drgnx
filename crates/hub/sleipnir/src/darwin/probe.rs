@@ -140,6 +140,8 @@ pub fn facts(raw: &Raw, others_present: Vec<String>) -> Facts {
             reflink: true,
             overlay: false,
         },
+        // a Mac runner never traces
+        key_facts: Default::default(),
     }
 }
 

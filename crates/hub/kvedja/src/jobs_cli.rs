@@ -2,6 +2,7 @@
 //! client of the running hub, `ensure`d first: every subcommand is one or a few hub calls, so the rules are the hub's.
 //!
 //! - `jobs [--once]`: the live jobs and each machine (free memory, pressure, reservations, the island's holder, the disk).
+//! - `jobs reads J [--unit U]`: what a traced job's recording gave for each unit: a record, or why it has none.
 //! - `jobs why J`, `jobs log J [-f]`, `jobs stop J`, `jobs history JOB` (also `jobs --history JOB`).
 //! - `jobs peaks [JOB] [--top N] [--over 3G]`: the biggest processes by memory peak, by command and unit.
 //! - `jobs check WORKTREE [tag=NAME] STAGE… [--wait|--detach] [--out DIR] [--fresh] [--role gate]`: a check; with
@@ -62,6 +63,11 @@ pub enum Sub {
     },
     Why {
         id: String,
+    },
+    /// `reads JOB [--unit U]`: what a traced job's recording gave for each unit: a record, or why it has none.
+    Reads {
+        id: String,
+        unit: Option<String>,
     },
     /// `checks [--limit N]`: the open checks and the last ended ones, each with how its stages stand.
     Checks {
@@ -239,7 +245,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     // options that take a value
     const VALUED: &[&str] = &[
         "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "top",
-        "over", "tag", "wall", "name", "limit", "priority", "cursor",
+        "over", "tag", "wall", "name", "limit", "priority", "cursor", "unit",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -297,6 +303,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
             } else {
                 allowed(&["once"])?;
                 Sub::Status { once: has("once") }
+            }
+        }
+        Some("reads") => {
+            allowed(&["unit"])?;
+            Sub::Reads {
+                id: one("a job id", &rest)?,
+                unit: val("unit"),
             }
         }
         Some("why") => {
@@ -677,6 +690,13 @@ impl JobsCommand {
                 json!({"limit": runstav::methods::runners::JOBS_STATUS_MAX_LIMIT}),
             ),
             Sub::Why { id } => ("jobs/why", json!({"id": id})),
+            Sub::Reads { id, unit } => (
+                "jobs/reads",
+                match unit {
+                    Some(u) => json!({"id": id, "unit": u}),
+                    None => json!({"id": id}),
+                },
+            ),
             Sub::Checks { limit } => (
                 "jobs/checks",
                 limit.map_or_else(|| json!({}), |l| json!({"limit": l})),
@@ -1138,6 +1158,36 @@ pub fn render_checks(c: &runstav::methods::runners::Checks) -> String {
 }
 
 /// `jobs why J`'s lines.
+/// `jobs reads`' text: for each unit that it has a record (with its entry count) or the losses that kept it from one,
+/// and the aborted calls; then the recorder's calls by kind and the histogram of its answer times.
+pub fn render_reads(c: &runstav::methods::runners::Reads) -> String {
+    let mut out = String::new();
+    match &c.outcome {
+        Some(o) => out.push_str(&format!("recording: {o}\n")),
+        None => out.push_str("no recording\n"),
+    }
+    for u in &c.units {
+        if u.recorded {
+            out.push_str(&format!("{}: recorded, {} entries\n", u.unit, u.entries));
+        } else {
+            out.push_str(&format!("{}: not recorded, it runs again\n", u.unit));
+        }
+        for l in &u.losses {
+            out.push_str(&format!("  lost: {l}\n"));
+        }
+        if u.aborted > 0 {
+            out.push_str(&format!("  aborted calls: {}\n", u.aborted));
+        }
+    }
+    for (kind, n) in &c.counts {
+        out.push_str(&format!("calls {kind}: {n}\n"));
+    }
+    for (bound, n) in &c.answer_ns {
+        out.push_str(&format!("answers up to {bound} ns: {n}\n"));
+    }
+    out
+}
+
 pub fn render_why(w: &Why) -> String {
     let mut out = String::new();
     // a job that ended says how: its reason, then the last lines of its log
@@ -1532,6 +1582,7 @@ fn green_wait(
         let g: GreenAnswer = decode(hub.call("jobs/green", params.clone())?)?;
         Ok(Green {
             missing: g.missing.into_iter().map(|m| (m.stage, m.unit)).collect(),
+            no_facts: g.no_facts,
         })
     };
     let first = ask(hub)?;
@@ -1648,6 +1699,13 @@ fn follow_check(
             if !said.contains(&line) {
                 say(&line);
                 said.push(line);
+            }
+            // the units of a traced stage that have no record, and why (`jobs reads`)
+            for w in &st.warnings {
+                if !said.contains(w) {
+                    say(w);
+                    said.push(w.clone());
+                }
             }
         }
         write_ended_logs(b, &s, out, &mut logs_written)?;
@@ -1899,6 +1957,13 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             }
             Err(e) => fail("the hub", e),
         },
+        Sub::Reads { .. } => match decode::<runstav::methods::runners::Reads>(answer) {
+            Ok(c) => {
+                annall::out_text(&render_reads(&c));
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
         Sub::Why { id } => match decode::<Why>(answer) {
             Ok(w) => {
                 annall::out_text(&render_why(&w));
@@ -2006,6 +2071,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             Ok(g) => {
                 let green = Green {
                     missing: g.missing.into_iter().map(|m| (m.stage, m.unit)).collect(),
+                    no_facts: g.no_facts,
                 };
                 annall::out_text(&green::lines(&green));
                 green::exit_code(&Ok(green))

@@ -7,6 +7,7 @@ mixed up with `ratatoskr job`, which runs plan jobs (an agent working through a 
 ```
 ratatoskr jobs                      # live jobs and machines, refreshed; --once prints one frame
 ratatoskr jobs why J                # what job J waits for, and what that waits for
+ratatoskr jobs reads J [--unit U]   # why each unit of J has a record or has none (recorded keys)
 ratatoskr jobs log J [-f]           # J's log (-f: follow it until it ends)
 ratatoskr jobs stop J               # J stopped; one still queued (an artifact's build too) never starts
 ratatoskr jobs --history STAGE      # how long STAGE ran on each machine, its p95 and its highest peak memory
@@ -282,12 +283,36 @@ with a missing record (a cached check), the stages missing whole too, and return
 check to its end (its summary in `.claude/tmp/check/TAG/`), asks again and exits with that answer: 0 when the run made
 the tree green. `--wait` needs a worktree. Green reads the same overlay as a check does (the `runners.jobs-overlay` setting), so it asks for the keys the
 check wrote; a gate's check keeps its records to the gate's `max-age` as well, so a stage green finds too old runs again
-instead of being skipped on the record green will not take. A stage with `key-paths` (conformance's groups) is asked for
-its whole-tree record, which a green full run writes along with every unit's; an edit to one group's scenarios leaves
-the stage's units to rerun but the whole-tree record is then missing until a full run. A gate check (and so `--run`)
-of such a stage whose whole-tree record is missing, or older than the stage's `max-age`, runs every unit and writes the record, so `--run` makes what green
-asks for and never loops on `MISSING`. A record is of one architecture:
+instead of being skipped on the record green will not take. A record is of one architecture:
 green asks for this machine's, and a record a runner of another architecture wrote does not count.
+
+## Recorded keys: what a traced stage caches
+
+A stage with `trace = true` (job packs, "Recorded keys") has its reads recorded: the runner notes each file that each
+unit of the stage reads, and the hub keeps the manifest of a unit's reads. For such a stage the manifest is the unit's
+pass record, and nothing else is: it has no declared key. Before a job, the hub asks the runner for the units of the
+stage. It leaves out each unit that has a manifest whose files all hold in the job's tree (the same content, the same
+mode, the same directory lists, a path that was absent still absent) and that was taken on a machine with the same
+fixed part: the stage's entry, the platform, the architecture, the toolchain, the artifacts it uses and the values of the
+machine facts that the stage names (`facts`). A unit with no such manifest runs again.
+
+A unit gets a manifest only when everything about its recording is known. A unit whose recording lost something has no
+manifest and runs again in the next job: a read the recorder could not follow, a compile whose reads its listing does not
+hold, data that passed from one unit to another, or machine facts that changed during the job. A listing of the runner
+that differs from the hub's makes the stage untraced: it runs whole, with no recording. A runner whose machine facts
+the hub does not know yet gets no lookup, so every unit runs, and the job records the facts that it measured.
+
+`jobs check` prints, under the stage's line, one line when units have no record:
+
+```
+warning: nextest: 3 units not recorded, they run again (cross-unit 2, escape 1): ratatoskr jobs reads J
+```
+
+`ratatoskr jobs reads J [--unit U]` lists them: for each unit that it has a record (with its entries) or the losses
+with their paths, and the calls the recorder could not answer in time; then the recorder's calls by kind and the
+histogram of its answer times. `jobs green` takes the manifests of a traced stage under the facts of any of your own
+runners of the architecture; with no runner's facts known it prints `NOTE stage: no runner's facts are known` and the
+stage's units are missing. `jobs.manifests-per-key` (default 4) is how many manifests one unit keeps for one fixed part.
 
 ## Output
 

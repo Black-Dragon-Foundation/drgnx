@@ -1,6 +1,6 @@
 //! Per-unit pass records: the key of a (stage, unit), which units still need to run, and which units a finished run
 //! may record (the result cache's equal for any toolchain; `docs/develop/testing.md`, "Pass records for job packs"). Pure: the tree's
-//! files come as `(path, blob id)` pairs, the store as a closure, time as a parameter.
+//! files come as [`TreeFile`]s (path, mode, blob id), the store as a closure, time as a parameter.
 //!
 //! A **unit** is what the stage's preset lists (a crate, a workspace package, a Go package, a Gradle module), or the
 //! whole project when it lists none ([`PROJECT`]). The key of a unit covers the stage, the platform, the resolved
@@ -41,28 +41,16 @@ pub struct UnitDef {
     pub deps: Vec<String>,
 }
 
-/// The project file's extras for a stage's keys (the shell's `RC_EXTRA_DEPS`, `RC_WHOLE_TREE`, `RC_GLOBAL_DIRS` and
+/// The project file's extras for a stage's declared keys (the shell's `RC_EXTRA_DEPS`, `RC_GLOBAL_DIRS` and
 /// `RC_EXTRA_FILES`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Extras {
     /// `(unit, dependency)`: an edge the unit lister does not know.
     pub deps: Vec<(String, String)>,
-    /// Units whose key covers the whole tree.
-    pub whole_tree: Vec<String>,
     /// Directories whose files are global even under a unit's directory.
     pub global_dirs: Vec<String>,
     /// Files that are global whether or not the stage's `inputs` match them.
     pub files: Vec<String>,
-    /// `(unit, path prefixes)`: the files a unit *claims* (the stage's `key-paths`). With any claim, a unit's key covers
-    /// its own folder, the files it claims and every file no unit claims, and none that another unit claims. Empty: the
-    /// closure keys above.
-    pub key_paths: Vec<(String, Vec<String>)>,
-}
-
-/// Whether PATH is PREFIX or below it.
-fn under(path: &str, prefix: &str) -> bool {
-    let p = prefix.trim_end_matches('/');
-    path == p || path.starts_with(&format!("{p}/"))
 }
 
 /// What a stage contributes to every one of its keys.
@@ -81,90 +69,117 @@ pub struct StageKey<'a> {
     pub key_ignore: &'a [String],
 }
 
-/// The key (a hex SHA-256) of every unit of a stage. A stage with no units, or one, is keyed on its inputs alone and
-/// has the one unit [`PROJECT`]. FILES is the frozen tree's listing, dirty and untracked files by their frozen
-/// content.
-pub fn unit_keys(
+/// One file of the frozen tree: its path, its git mode and its git blob id. A listing that a hub of the previous format
+/// stored holds `[path, blob]` pairs: those decode with no mode ([`TreeFile::mode`] is `None`), and no manifest is made
+/// from them. The mode is never in a declared key: only the manifest of a recording holds it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+#[serde(from = "TreeFileWire")]
+pub struct TreeFile {
+    pub path: String,
+    /// The git mode (`0o100644`, `0o100755`, `0o120000`); none: the listing is of the old format.
+    pub mode: Option<u32>,
+    pub blob: String,
+}
+
+/// What a stored listing row looks like: the old pair, or the triple with the mode.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum TreeFileWire {
+    Pair(String, String),
+    Triple(String, Option<u32>, String),
+}
+
+impl From<TreeFileWire> for TreeFile {
+    fn from(w: TreeFileWire) -> TreeFile {
+        match w {
+            TreeFileWire::Pair(path, blob) => TreeFile {
+                path,
+                mode: None,
+                blob,
+            },
+            TreeFileWire::Triple(path, mode, blob) => TreeFile { path, mode, blob },
+        }
+    }
+}
+
+/// A row is the triple `[path, mode, blob]`: a listing has thousands of rows, so no field names.
+impl serde::Serialize for TreeFile {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&(&self.path, self.mode, &self.blob), s)
+    }
+}
+
+impl TreeFile {
+    /// A file of the tree with its mode.
+    pub fn new(path: impl Into<String>, mode: u32, blob: impl Into<String>) -> TreeFile {
+        TreeFile {
+            path: path.into(),
+            mode: Some(mode),
+            blob: blob.into(),
+        }
+    }
+}
+
+/// The git mode of a file whose unix mode is ST_MODE: `0o120000` for a link, `0o100755` when the owner may execute,
+/// else `0o100644`.
+pub fn git_mode(st_mode: u32) -> u32 {
+    if st_mode & 0o170000 == 0o120000 {
+        0o120000
+    } else if st_mode & 0o100 != 0 {
+        0o100755
+    } else {
+        0o100644
+    }
+}
+
+/// The digest of a listing (a hex SHA-256 over its files sorted by path, with each mode and blob): what the hub sends
+/// with a job and a runner recomputes from its slot, so that a recording is made only when both hold the same tree.
+pub fn listing_digest(files: &[TreeFile]) -> String {
+    let mut list: Vec<&TreeFile> = files.iter().collect();
+    list.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut f = Feed(Sha256::new());
+    f.str("listing-v1");
+    f.0.update((list.len() as u64).to_le_bytes());
+    for t in list {
+        f.str(&t.path);
+        f.0.update(t.mode.unwrap_or(0).to_le_bytes());
+        f.str(&t.blob);
+    }
+    f.0.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A piece of what a unit's key feeds, after the stage's head: a name, or a set of files.
+enum Part<'a> {
+    Name(String),
+    Files(Vec<&'a TreeFile>),
+}
+
+/// What each unit's key feeds after the head, in order. The one place that decides which files a key covers:
+/// [`unit_keys`] hashes it.
+fn parts<'a>(
     stage: &StageKey,
     units: &[UnitDef],
-    files: &[(String, String)],
+    files: &'a [TreeFile],
     extras: &Extras,
-) -> BTreeMap<String, String> {
+) -> BTreeMap<String, Vec<Part<'a>>> {
     // The pack file is in no key unless the stage names it in its `inputs`: the stage's own resolved entry is in
     // `entry_hash`, and an edit of another stage's entry must not move this stage's keys (cache audit, A3). A unit whose
-    // tests read the file by path is keyed by the whole tree in the pack (`key-whole-tree`), as `xtask` is.
+    // tests read the file by path is a traced stage's unit (its recording holds the read).
     let pack_wanted = stage.inputs.iter().any(|i| i == PACK_FILE);
-    let read: Vec<&(String, String)> = files
+    let read: Vec<&TreeFile> = files
         .iter()
-        .filter(|(p, _)| !stage.key_ignore.iter().any(|g| glob_match(g, p)))
-        .filter(|(p, _)| pack_wanted || p != PACK_FILE)
+        .filter(|t| !stage.key_ignore.iter().any(|g| glob_match(g, &t.path)))
+        .filter(|t| pack_wanted || t.path != PACK_FILE)
         .collect();
     let wanted = |p: &str| stage.inputs.is_empty() || inputs_match(stage.inputs, p);
-    let head = |f: &mut Feed| {
-        f.str(SCHEMA);
-        f.str(stage.stage);
-        f.str(stage.options);
-        f.str(stage.platform);
-        f.str(stage.entry_hash);
-    };
-    let feed_files = |f: &mut Feed, mut list: Vec<&(String, String)>| {
-        list.sort();
-        f.0.update((list.len() as u64).to_le_bytes());
-        for (p, b) in list {
-            f.str(p);
-            f.str(b);
-        }
-    };
-    let finish = |f: Feed| f.0.finalize().iter().map(|b| format!("{b:02x}")).collect();
     let is_extra = |p: &str| extras.files.iter().any(|e| e == p);
     if units.len() <= 1 {
-        let mut f = Feed(Sha256::new());
-        head(&mut f);
         let mine = read
             .iter()
             .copied()
-            .filter(|(p, _)| wanted(p) || is_extra(p))
+            .filter(|t| wanted(&t.path) || is_extra(&t.path))
             .collect();
-        feed_files(&mut f, mine);
-        return BTreeMap::from([(PROJECT.to_string(), finish(f))]);
-    }
-    // `key-paths`: a unit's key is its folder, what it claims and what nobody claims
-    if !extras.key_paths.is_empty() {
-        let claims = |p: &str, name: &str| {
-            let dir = units
-                .iter()
-                .find(|u| u.name == name)
-                .map(|u| u.dir.as_str());
-            dir.is_some_and(|d| under(p, d))
-                || extras
-                    .key_paths
-                    .iter()
-                    .any(|(u, ps)| u == name && ps.iter().any(|x| under(p, x)))
-        };
-        let nobody = |p: &str| !units.iter().any(|u| claims(p, &u.name));
-        let mut out = BTreeMap::new();
-        for u in units {
-            let mut f = Feed(Sha256::new());
-            head(&mut f);
-            let free = read
-                .iter()
-                .copied()
-                .filter(|(p, _)| is_extra(p) || (wanted(p) && nobody(p)))
-                .collect();
-            feed_files(&mut f, free);
-            for m in closure(units, extras, &u.name) {
-                f.str(&m);
-                let mine = read
-                    .iter()
-                    .copied()
-                    .filter(|(p, _)| wanted(p) && claims(p, &m))
-                    .collect();
-                feed_files(&mut f, mine);
-            }
-            f.str(&u.name);
-            out.insert(u.name.clone(), finish(f));
-        }
-        return out;
+        return BTreeMap::from([(PROJECT.to_string(), vec![Part::Files(mine)])]);
     }
     let owned = |p: &str, u: &UnitDef| p.starts_with(&format!("{}/", u.dir));
     let in_global_dir = |p: &str| {
@@ -173,41 +188,72 @@ pub fn unit_keys(
             .iter()
             .any(|d| p == d || p.starts_with(&format!("{d}/")))
     };
-    let global: Vec<&(String, String)> = read
+    let global: Vec<&TreeFile> = read
         .iter()
         .copied()
-        .filter(|(p, _)| {
+        .filter(|t| {
+            let p = t.path.as_str();
             is_extra(p) || (wanted(p) && (in_global_dir(p) || !units.iter().any(|u| owned(p, u))))
         })
         .collect();
     let mut out = BTreeMap::new();
     for u in units {
-        let mut f = Feed(Sha256::new());
-        head(&mut f);
-        feed_files(&mut f, global.clone());
-        if extras.whole_tree.contains(&u.name) {
-            f.str("whole-tree");
-            let all = read.iter().copied().filter(|(p, _)| wanted(p)).collect();
-            feed_files(&mut f, all);
-        } else {
-            let members = closure(units, extras, &u.name);
-            for m in &members {
-                f.str(m);
-                let Some(mu) = units.iter().find(|x| &x.name == m) else {
-                    continue;
-                };
-                let mine = read
-                    .iter()
-                    .copied()
-                    .filter(|(p, _)| wanted(p) && owned(p, mu) && !in_global_dir(p))
-                    .collect();
-                feed_files(&mut f, mine);
-            }
+        let mut list = vec![Part::Files(global.clone())];
+        for m in &closure(units, extras, &u.name) {
+            list.push(Part::Name(m.clone()));
+            let Some(mu) = units.iter().find(|x| &x.name == m) else {
+                continue;
+            };
+            let mine = read
+                .iter()
+                .copied()
+                .filter(|t| wanted(&t.path) && owned(&t.path, mu) && !in_global_dir(&t.path))
+                .collect();
+            list.push(Part::Files(mine));
         }
-        f.str(&u.name);
-        out.insert(u.name.clone(), finish(f));
+        list.push(Part::Name(u.name.clone()));
+        out.insert(u.name.clone(), list);
     }
     out
+}
+
+/// The key (a hex SHA-256) of every unit of a stage. A stage with no units, or one, is keyed on its inputs alone and
+/// has the one unit [`PROJECT`]. FILES is the frozen tree's listing, dirty and untracked files by their frozen
+/// content. The mode of a file is in no key.
+pub fn unit_keys(
+    stage: &StageKey,
+    units: &[UnitDef],
+    files: &[TreeFile],
+    extras: &Extras,
+) -> BTreeMap<String, String> {
+    parts(stage, units, files, extras)
+        .into_iter()
+        .map(|(unit, list)| {
+            let mut f = Feed(Sha256::new());
+            f.str(SCHEMA);
+            f.str(stage.stage);
+            f.str(stage.options);
+            f.str(stage.platform);
+            f.str(stage.entry_hash);
+            for part in list {
+                match part {
+                    Part::Name(n) => f.str(&n),
+                    Part::Files(mut list) => {
+                        list.sort_by(|a, b| (&a.path, &a.blob).cmp(&(&b.path, &b.blob)));
+                        f.0.update((list.len() as u64).to_le_bytes());
+                        for t in list {
+                            f.str(&t.path);
+                            f.str(&t.blob);
+                        }
+                    }
+                }
+            }
+            (
+                unit,
+                f.0.finalize().iter().map(|b| format!("{b:02x}")).collect(),
+            )
+        })
+        .collect()
 }
 
 /// A unit and everything its key covers beyond its own files: its dependencies, those of its dependencies, and the
@@ -252,7 +298,7 @@ pub struct PlanIn<'a> {
     pub fresh: bool,
     /// The stage was filtered (`STAGE=SELECT`): never skipped, never recorded.
     pub filtered: bool,
-    /// `record-max-age`, seconds: an older record counts as missing.
+    /// `[gate] max-age`, seconds: an older record counts as missing.
     pub max_age: Option<u64>,
     pub now: u64,
     /// The preset has a selector dialect.
@@ -392,6 +438,8 @@ mod tests {
     use super::*;
     use crate::row::{Row, RowVerdict};
 
+    mod rk;
+
     fn unit(name: &str, deps: &[&str]) -> UnitDef {
         UnitDef {
             name: name.into(),
@@ -405,7 +453,11 @@ mod tests {
         vec![unit("a", &[]), unit("b", &["a"]), unit("c", &[])]
     }
 
-    fn tree() -> Vec<(String, String)> {
+    fn file(path: &str, blob: &str) -> TreeFile {
+        TreeFile::new(path, 0o100644, blob)
+    }
+
+    fn tree() -> Vec<TreeFile> {
         [
             ("Cargo.lock", "l1"),
             ("README.md", "r1"),
@@ -417,14 +469,13 @@ mod tests {
             ("scripts/ci.sh", "s1"),
         ]
         .iter()
-        .map(|(p, b)| (p.to_string(), b.to_string()))
+        .map(|(p, b)| file(p, b))
         .collect()
     }
 
-    fn with(files: &[(String, String)], path: &str, blob: &str) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> =
-            files.iter().filter(|(p, _)| p != path).cloned().collect();
-        out.push((path.to_string(), blob.to_string()));
+    fn with(files: &[TreeFile], path: &str, blob: &str) -> Vec<TreeFile> {
+        let mut out: Vec<TreeFile> = files.iter().filter(|t| t.path != path).cloned().collect();
+        out.push(file(path, blob));
         out
     }
 
@@ -439,7 +490,7 @@ mod tests {
         }
     }
 
-    fn keys(files: &[(String, String)], extras: &Extras) -> BTreeMap<String, String> {
+    fn keys(files: &[TreeFile], extras: &Extras) -> BTreeMap<String, String> {
         unit_keys(&stage(&[], &[]), &units(), files, extras)
     }
 
@@ -447,19 +498,14 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    // [D] pure: an edit of the pack file moves no key (A3): not a unit's, not the key of a stage with one unit, not a
-    // whole-tree unit's. The stage's own entry is in `entry_hash`.
+    // [D] pure: an edit of the pack file moves no key (A3): not a unit's, not the key of a stage with one unit. The
+    // stage's own entry is in `entry_hash`.
     #[test]
     fn an_edit_of_the_pack_file_moves_no_key() {
         let was = with(&tree(), PACK_FILE, "j1");
         let now = with(&tree(), PACK_FILE, "j2");
-        let whole = Extras {
-            whole_tree: strs(&["a"]),
-            ..Extras::default()
-        };
-        for extras in [Extras::default(), whole] {
-            assert_eq!(keys(&was, &extras), keys(&now, &extras), "{extras:?}");
-        }
+        let extras = Extras::default();
+        assert_eq!(keys(&was, &extras), keys(&now, &extras), "{extras:?}");
         // a stage with no units, with no `inputs` and with a glob that matches the file
         for inputs in [vec![], strs(&["**"])] {
             assert_eq!(
@@ -566,7 +612,7 @@ mod tests {
     fn a_dirty_file_changes_its_units_key_and_its_dependents() {
         let base = keys(&tree(), &Extras::default());
         let mut t = tree();
-        t.push(("crates/a/src/new.rs".into(), "n1".into()));
+        t.push(file("crates/a/src/new.rs", "n1"));
         let k = keys(&t, &Extras::default());
         assert_ne!(k["a"], base["a"]);
         assert_ne!(k["b"], base["b"]);
@@ -577,9 +623,9 @@ mod tests {
         assert_eq!(keys(&shuffled, &Extras::default()), k);
     }
 
-    // [D] pure: an extra edge, a whole-tree unit, a global directory and an extra file each widen a key
+    // [D] pure: an extra edge, a global directory and an extra file each widen a key
     #[test]
-    fn extra_edges_and_whole_tree_units_widen_the_key() {
+    fn extra_edges_global_dirs_and_extra_files_widen_the_key() {
         let base = keys(&tree(), &Extras::default());
         // c uses a through an edge the lister does not know
         let edge = Extras {
@@ -589,13 +635,6 @@ mod tests {
         let t = with(&tree(), "crates/a/src/lib.rs", "a2");
         assert_ne!(keys(&t, &edge)["c"], keys(&tree(), &edge)["c"]);
         assert_eq!(keys(&t, &Extras::default())["c"], base["c"]);
-        // a whole-tree unit moves with any file
-        let whole = Extras {
-            whole_tree: strs(&["c"]),
-            ..Extras::default()
-        };
-        let t = with(&tree(), "crates/b/src/lib.rs", "b2");
-        assert_ne!(keys(&t, &whole)["c"], keys(&tree(), &whole)["c"]);
         // a global directory under a unit's directory moves every key
         let dirs = Extras {
             global_dirs: strs(&["crates/a/src"]),
@@ -619,10 +658,7 @@ mod tests {
     #[test]
     fn a_one_unit_stage_keys_on_its_inputs() {
         let inputs = strs(&["src/**"]);
-        let files = vec![
-            ("src/a.rs".to_string(), "1".to_string()),
-            ("notes.txt".to_string(), "2".to_string()),
-        ];
+        let files = vec![file("src/a.rs", "1"), file("notes.txt", "2")];
         let a = unit_keys(&stage(&inputs, &[]), &[], &files, &Extras::default());
         assert_eq!(a.keys().cloned().collect::<Vec<_>>(), strs(&[PROJECT]));
         let b = unit_keys(
@@ -734,9 +770,9 @@ mod tests {
         }
     }
 
-    // [D] pure: a record older than `record-max-age` is missing
+    // [D] pure: a record older than the gate's `max-age` is missing
     #[test]
-    fn record_max_age_makes_an_old_record_missing() {
+    fn a_gate_max_age_makes_an_old_record_missing() {
         assert!(fresh_enough(100, 150, Some(60)));
         assert!(!fresh_enough(100, 161, Some(60)));
         assert!(fresh_enough(0, u64::MAX / 2, None));
@@ -945,7 +981,7 @@ mod tests {
         assert_eq!(PRUNE_DAYS, 14);
     }
 
-    // `key-paths` (Task 40): groups of cases, each in its own folder; `records` claims one source folder.
+    // groups of cases, each in its own folder
     fn groups() -> Vec<UnitDef> {
         ["records", "system", "basics"]
             .iter()
@@ -957,7 +993,7 @@ mod tests {
             .collect()
     }
 
-    fn group_tree() -> Vec<(String, String)> {
+    fn group_tree() -> Vec<TreeFile> {
         [
             ("Cargo.lock", "l1"),
             ("test/conformance/records/a.jsonl", "ra"),
@@ -967,61 +1003,17 @@ mod tests {
             ("crates/hub/ratatoskr/src/hub.rs", "hub1"),
         ]
         .iter()
-        .map(|(p, b)| (p.to_string(), b.to_string()))
+        .map(|(p, b)| file(p, b))
         .collect()
     }
 
-    fn claimed() -> Extras {
-        Extras {
-            key_paths: vec![(
-                "records".into(),
-                strs(&["crates/hub/leidangr/src/records.rs"]),
-            )],
-            ..Extras::default()
-        }
-    }
-
-    fn group_keys(files: &[(String, String)], extras: &Extras) -> BTreeMap<String, String> {
+    fn group_keys(files: &[TreeFile], extras: &Extras) -> BTreeMap<String, String> {
         unit_keys(&stage(&[], &[]), &groups(), files, extras)
     }
 
-    // [D] pure: a file only `records` claims reruns `records` alone
+    // [D] pure: the closure keys (a file outside every folder moves every key; a case file moves only its folder's unit)
     #[test]
-    fn a_change_claimed_by_one_unit_reruns_only_it() {
-        let base = group_keys(&group_tree(), &claimed());
-        let t = with(&group_tree(), "crates/hub/leidangr/src/records.rs", "rec2");
-        let k = group_keys(&t, &claimed());
-        assert_ne!(k["records"], base["records"]);
-        assert_eq!(k["system"], base["system"]);
-        assert_eq!(k["basics"], base["basics"]);
-    }
-
-    // [D] pure: a file no unit claims reruns every unit
-    #[test]
-    fn an_unclaimed_change_reruns_every_unit() {
-        let base = group_keys(&group_tree(), &claimed());
-        let t = with(&group_tree(), "crates/hub/ratatoskr/src/hub.rs", "hub2");
-        let k = group_keys(&t, &claimed());
-        assert!(base.keys().all(|u| k[u] != base[u]));
-        let t = with(&group_tree(), "Cargo.lock", "l2");
-        let k = group_keys(&t, &claimed());
-        assert!(base.keys().all(|u| k[u] != base[u]));
-    }
-
-    // [D] pure: a case file belongs to its folder's unit and to nobody else's key
-    #[test]
-    fn a_unit_folder_edit_keys_only_that_unit() {
-        let base = group_keys(&group_tree(), &claimed());
-        let t = with(&group_tree(), "test/conformance/system/a.jsonl", "sa2");
-        let k = group_keys(&t, &claimed());
-        assert_ne!(k["system"], base["system"]);
-        assert_eq!(k["records"], base["records"]);
-        assert_eq!(k["basics"], base["basics"]);
-    }
-
-    // [D] pure: no `key-paths`: the closure keys, as before (a file outside every folder moves every key)
-    #[test]
-    fn a_stage_without_key_paths_keys_by_closure() {
+    fn a_stage_keys_by_closure() {
         let none = Extras::default();
         let base = group_keys(&group_tree(), &none);
         let t = with(&group_tree(), "crates/hub/leidangr/src/records.rs", "rec2");
@@ -1036,13 +1028,13 @@ mod tests {
     // [D] pure: the same tree twice finds a record for every unit: nothing runs
     #[test]
     fn the_same_tree_twice_runs_no_unit() {
-        let keys = group_keys(&group_tree(), &claimed());
+        let keys = group_keys(&group_tree(), &Extras::default());
         let have: BTreeMap<(String, String), u64> = keys
             .iter()
             .map(|(u, k)| ((u.clone(), k.clone()), 10))
             .collect();
         let look = |u: &str, k: &str| have.get(&(u.to_string(), k.to_string())).copied();
-        let again = group_keys(&group_tree(), &claimed());
+        let again = group_keys(&group_tree(), &Extras::default());
         let p = plan(&PlanIn {
             keys: Some(&again),
             fresh: false,

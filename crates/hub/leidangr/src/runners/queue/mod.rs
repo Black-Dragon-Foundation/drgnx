@@ -40,7 +40,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 mod allowed;
-mod asks;
+pub(crate) mod asks;
 mod core;
 mod failure;
 mod files;
@@ -671,6 +671,9 @@ struct Remote {
     probed: bool,
     /// The host's interfaces from its last probe (`runner net`); replaced by each probe that has facts.
     net: Vec<sleipnir::proto::net::NetFact>,
+    /// The key facts of its last probe (recorded keys): replaced whole by each probe-result; none: unknown (no facts, or
+    /// none read). The probe-result handler is the one writer.
+    key_facts: Option<BTreeMap<String, String>>,
     /// The opt-in container features the user allowed there, as (project, feature) (`runners/feature`).
     enabled: BTreeSet<(Feature, ProjectId)>,
     /// `runner upgrade` drains it first: offered no job meanwhile ([`Queue::upgrade_drain`]).
@@ -2165,6 +2168,7 @@ impl Queue {
                 features: vec![],
                 probed: false,
                 net: vec![],
+                key_facts: None,
                 enabled: BTreeSet::new(),
                 upgrade: None,
                 gap_until: 0,
@@ -2658,11 +2662,13 @@ impl Queue {
         st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         now: u64,
         max_age: Option<u64>,
     ) -> jb::Later<Option<Vec<String>>> {
-        st.store.green_later(id, tree_key, files, now, max_age)
+        let facts = Self::key_facts_of(st, &id.arch);
+        st.store
+            .green_later(id, tree_key, files, now, max_age, facts)
     }
 
     /// The job and time of the pass that answers stage ID at TREE_KEY whole ([`jb::Store::reuse_later`]).
@@ -2671,9 +2677,10 @@ impl Queue {
         st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
     ) -> jb::Later<Option<(String, u64)>> {
-        st.store.reuse_later(id, tree_key, files)
+        let facts = Self::key_facts_of(st, &id.arch);
+        st.store.reuse_later(id, tree_key, files, facts)
     }
 
     /// The pass that answers a check's job in place of a run: [`Queue::reuse`], unless the check asks for a fresh run
@@ -2684,7 +2691,7 @@ impl Queue {
         st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         fresh: bool,
         timing: bool,
     ) -> jb::Later<Option<(String, u64)>> {
@@ -2707,18 +2714,6 @@ impl Queue {
             .map(|r| r.r.arch.clone())
             .find(|a| !a.is_empty())
             .unwrap_or_else(|| LOCAL_ARCH.to_string())
-    }
-
-    /// [`Self::target_arch_on_owner`] with the fleet's architecture FLEET read before (a plan reads it once, then asks
-    /// for every stage with no wait).
-    pub fn target_arch_with(declared: Option<&str>, host: bool, fleet: &str) -> String {
-        if let Some(a) = declared.filter(|a| !a.is_empty()) {
-            return a.to_string();
-        }
-        if host {
-            return LOCAL_ARCH.to_string();
-        }
-        fleet.to_string()
     }
 
     /// The machines that are the user's own: this one, and the runners of trust `mine`.

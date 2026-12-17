@@ -360,6 +360,7 @@ pub async fn serve(
         Params::JobsChecks(p) => arm!(answer(runners::jobs::checks(f, c, p).await)),
         Params::JobsStatus(p) => arm!(answer(runners::jobs::status(f, c, p).await)),
         Params::JobsWhy(p) => arm!(answer(runners::jobs::why(f, c, p).await)),
+        Params::JobsReads(p) => arm!(answer(runners::jobs::reads(f, c, p).await)),
         Params::JobsTests(p) => arm!(answer(runners::jobs::tests(f, c, p).await)),
         Params::JobsTestsSubscribe(p) => {
             arm!(answer(runners::jobs::tests_subscribe(f, c, p).await))

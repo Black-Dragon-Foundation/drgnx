@@ -16,7 +16,8 @@ use sha2::{Digest, Sha256};
 
 use crate::cachekey::Feed;
 use crate::model::Role;
-use crate::passkey::{self, Extras, StageKey, UnitDef};
+use crate::passkey::{self, Extras, StageKey, TreeFile, UnitDef};
+use crate::recorded::Fact;
 
 /// What a stage's unit keys read besides its identity: the files its `inputs` and `key-ignore` pick, and the extras the
 /// project file adds.
@@ -48,9 +49,42 @@ pub struct StageId {
     /// The target architecture (`x86_64`, `aarch64`).
     pub arch: String,
     pub key: KeyCfg,
+    /// The facts a traced stage names (recorded keys): `Some` makes the stage's records manifests of what each unit read,
+    /// under [`StageId::fixed_part`]; none: the declared keys.
+    #[serde(default)]
+    pub recorded: Option<Vec<Fact>>,
 }
 
 impl StageId {
+    /// The fixed part of every manifest key of this stage for the machine facts FACTS (only the facts the stage names
+    /// count); none for a stage that is not traced.
+    pub fn fixed_part(&self, facts: &BTreeMap<String, String>) -> Option<String> {
+        let named = self.recorded.as_ref()?;
+        // only the named facts; one the machine did not say is absent, which differs from one it said empty
+        let facts: BTreeMap<String, String> = named
+            .iter()
+            .filter_map(|f| {
+                facts
+                    .get(f.word())
+                    .map(|v| (f.word().to_string(), v.clone()))
+            })
+            .collect();
+        let platform = self.platform();
+        let artifact_keys: Vec<(String, String)> = self
+            .artifacts
+            .iter()
+            .map(|k| ("artifact".to_string(), k.clone()))
+            .collect();
+        Some(crate::recorded::fixed_part(&crate::recorded::FixedPart {
+            entry_hash: &self.entry_hash,
+            platform: &platform,
+            arch: &self.arch,
+            toolchain_key: &self.toolchain,
+            artifact_keys: &artifact_keys,
+            facts: &facts,
+        }))
+    }
+
     /// The identity as 64 hex digits: what two jobs of one stage at one tree join on, with the tree.
     pub fn digest(&self) -> String {
         let mut f = Feed(Sha256::new());
@@ -67,17 +101,21 @@ impl StageId {
             }
         }
         let x = &self.key.extras;
-        for s in x.files.iter().chain(&x.whole_tree).chain(&x.global_dirs) {
+        for s in x.files.iter().chain(&x.global_dirs) {
             f.str(s);
         }
         for (a, b) in &x.deps {
             f.str(a);
             f.str(b);
         }
-        for (u, ps) in &x.key_paths {
-            f.str(u);
-            for p in ps {
-                f.str(p);
+        // a traced stage keeps manifests, not declared passes: its records never mix with an untraced stage's
+        if let Some(facts) = &self.recorded {
+            f.str("recorded");
+            let mut words: Vec<&str> = facts.iter().map(|x| x.word()).collect();
+            words.sort();
+            words.dedup();
+            for w in words {
+                f.str(w);
             }
         }
         hex(f)
@@ -122,57 +160,10 @@ impl StageId {
         }
     }
 
-    /// The key of every unit of UNITS at the tree FILES (`(path, git blob id)`). The unit `.` is the whole tree.
-    pub fn unit_keys(
-        &self,
-        units: &[UnitDef],
-        files: &[(String, String)],
-    ) -> BTreeMap<String, String> {
+    /// The key of every unit of UNITS at the tree FILES (path, mode, git blob id). The unit `.` is the whole tree.
+    pub fn unit_keys(&self, units: &[UnitDef], files: &[TreeFile]) -> BTreeMap<String, String> {
         let platform = self.platform();
         passkey::unit_keys(&self.stage_key(&platform), units, files, &self.key.extras)
-    }
-
-    /// Whether the keys of this stage need its unit list: it lists units, and none of them is keyed by claims (a stage
-    /// with `key-paths` is asked for its one whole-tree key).
-    pub fn needs_listing(&self) -> bool {
-        self.key.lists && self.key.extras.key_paths.is_empty()
-    }
-
-    /// The keys `jobs green` asks for: a stage with `key-paths` its one whole-tree key (the unit `.`), any other the
-    /// keys of UNITS.
-    pub fn gate_keys(
-        &self,
-        units: &[UnitDef],
-        files: &[(String, String)],
-    ) -> BTreeMap<String, String> {
-        if self.key.extras.key_paths.is_empty() {
-            let platform = self.platform();
-            passkey::unit_keys(&self.stage_key(&platform), units, files, &self.key.extras)
-        } else {
-            self.unit_key(passkey::PROJECT, &[], files)
-                .map(|k| BTreeMap::from([(passkey::PROJECT.to_string(), k)]))
-                .unwrap_or_default()
-        }
-    }
-
-    /// The key of UNIT among UNITS at FILES: the one function; the whole tree is `unit_key(".", …)`.
-    pub fn unit_key(
-        &self,
-        unit: &str,
-        units: &[UnitDef],
-        files: &[(String, String)],
-    ) -> Option<String> {
-        let platform = self.platform();
-        let key = self.stage_key(&platform);
-        if unit == passkey::PROJECT {
-            // the whole tree: every file the stage reads, whatever the units are
-            let extras = Extras {
-                key_paths: vec![],
-                ..self.key.extras.clone()
-            };
-            return passkey::unit_keys(&key, &[], files, &extras).remove(passkey::PROJECT);
-        }
-        passkey::unit_keys(&key, units, files, &self.key.extras).remove(unit)
     }
 }
 
@@ -196,13 +187,14 @@ mod tests {
             env_stamp: "stamp".into(),
             arch: "x86_64".into(),
             key: KeyCfg::default(),
+            recorded: None,
         }
     }
 
-    fn tree() -> Vec<(String, String)> {
+    fn tree() -> Vec<TreeFile> {
         vec![
-            ("src/a.rs".into(), "b1".into()),
-            ("crates/x/lib.rs".into(), "b2".into()),
+            TreeFile::new("src/a.rs", 0o100644, "b1"),
+            TreeFile::new("crates/x/lib.rs", 0o100644, "b2"),
         ]
     }
 
@@ -221,14 +213,14 @@ mod tests {
         let units = [unit("x", "crates/x"), unit("y", "crates/y")];
         let with_pack = |blob: &str| {
             let mut t = tree();
-            t.push((crate::passkey::PACK_FILE.to_string(), blob.to_string()));
+            t.push(TreeFile::new(crate::passkey::PACK_FILE, 0o100644, blob));
             t
         };
         let base = id().unit_keys(&units, &with_pack("j1"));
         assert_eq!(id().unit_keys(&units, &with_pack("j2")), base);
         assert_eq!(
-            id().unit_key(".", &units, &with_pack("j1")),
-            id().unit_key(".", &units, &with_pack("j2"))
+            id().unit_keys(&[], &with_pack("j1")),
+            id().unit_keys(&[], &with_pack("j2"))
         );
         let env = StageId {
             entry_hash: "e2".into(),
@@ -337,73 +329,28 @@ mod tests {
         assert_eq!(on_x86.arch(), "x86_64");
         assert_eq!(on_arm.arch(), "aarch64");
         assert_ne!(
-            on_x86.unit_key(".", &[], &tree()),
-            on_arm.unit_key(".", &[], &tree()),
+            on_x86.unit_keys(&[], &tree()),
+            on_arm.unit_keys(&[], &tree()),
             "a pass on one architecture is no pass on another"
         );
         assert!(on_x86.platform().contains("x86_64"));
     }
 
-    // [D] pure: one function; the whole tree is the unit `.`, and a key follows the tree
+    // [D] pure: a stage with no units has the whole tree as the unit `.`, a key follows the tree, and a listed stage has
+    // one key for each unit
     #[test]
-    fn one_unit_key_function_and_the_whole_tree_is_the_dot_unit() {
+    fn the_whole_tree_is_the_dot_unit_and_a_key_follows_the_tree() {
         let s = id();
-        let whole = s.unit_key(".", &[], &tree()).expect("the whole tree's key");
+        let keys = s.unit_keys(&[], &tree());
+        let whole = keys.get(".").expect("the whole tree's key");
         assert_eq!(whole.len(), 64);
-        assert_eq!(s.unit_keys(&[], &tree()).get("."), Some(&whole));
         let mut moved = tree();
-        moved[0].1 = "b9".into();
-        assert_ne!(s.unit_key(".", &[], &moved), Some(whole));
+        moved[0].blob = "b9".into();
+        assert_ne!(s.unit_keys(&[], &moved).get("."), Some(whole));
         let units = [unit("x", "crates/x"), unit("y", "crates/y")];
-        assert!(s.unit_key("x", &units, &tree()).is_some());
         assert_eq!(
-            s.unit_key("zz", &units, &tree()),
-            None,
-            "a unit the stage does not have"
-        );
-    }
-
-    // [D] pure: green asks the whole tree's one key of a stage with `key-paths`, the unit keys of any other
-    #[test]
-    fn green_asks_the_whole_key_of_a_claiming_stage_and_the_unit_keys_of_the_others() {
-        let plain = StageId {
-            key: KeyCfg {
-                lists: true,
-                ..KeyCfg::default()
-            },
-            ..id()
-        };
-        let units = [unit("x", "crates/x"), unit("y", "crates/y")];
-        assert!(plain.needs_listing());
-        assert_eq!(
-            plain.gate_keys(&units, &tree()).keys().collect::<Vec<_>>(),
+            s.unit_keys(&units, &tree()).keys().collect::<Vec<_>>(),
             vec!["x", "y"]
-        );
-        let claiming = StageId {
-            key: KeyCfg {
-                lists: true,
-                extras: Extras {
-                    key_paths: vec![("x".into(), vec!["docs/x/".into()])],
-                    ..Extras::default()
-                },
-                ..KeyCfg::default()
-            },
-            ..id()
-        };
-        assert!(
-            !claiming.needs_listing(),
-            "the whole tree's key needs no list"
-        );
-        let keys = claiming.gate_keys(&units, &tree());
-        assert_eq!(keys.keys().collect::<Vec<_>>(), vec!["."]);
-        assert_eq!(keys.get("."), claiming.unit_key(".", &[], &tree()).as_ref());
-        let flat = StageId {
-            key: KeyCfg::default(),
-            ..id()
-        };
-        assert!(
-            !flat.needs_listing(),
-            "a stage that lists nothing has the one unit"
         );
     }
 
@@ -422,4 +369,6 @@ mod tests {
             .join_key("t1")
         );
     }
+
+    mod rk;
 }

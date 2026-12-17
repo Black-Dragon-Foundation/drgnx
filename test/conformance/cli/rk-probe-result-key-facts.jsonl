@@ -1,0 +1,12 @@
+{"scenario": "cli/rk-probe-result-key-facts", "requires": ["v1", "test-hooks"], "doc": "[B] a `probe-result` whose facts carry `key_facts` (the machine facts a traced stage may name: kernel, cpu, memory, gpu) is taken, and so is one whose facts lack the field (an older runner): the runner is probed in both cases."}
+{"do": "root"}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "profile": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 6, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "send", "conn": "r1", "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "key_facts": {"kernel": "7.3.6", "cpu": "16", "memory": "62 GiB", "gpu": "none"}}, "missing": [], "features": [], "mem_available_mib": 4096}}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/net", "params": {"name": "r1"}}, "expect": {"id": 1, "result": {"runners": [{"name": "r1", "probed": true}]}}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100}, "missing": [], "features": [], "mem_available_mib": 4096}}
+{"do": "poll", "conn": "c", "json": {"id": 2, "method": "runners/net", "params": {"name": "r1"}}, "expect": {"id": 2, "result": {"runners": [{"name": "r1", "probed": true}]}}, "within_ms": 10000}

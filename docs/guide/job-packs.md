@@ -30,6 +30,23 @@ expect = { min-ran = 1 }
 check = ["unit"]
 ```
 
+## The format version
+
+`jobs = N` is the pack's format version. A hub reads the present format and the one before it (now 1 and 2). A new key
+that an older hub does not know raises the number. A pack of a newer format is refused with the number it needs and the
+way out: "the pack needs format 3: this hub reads formats 1 and 2; install a newer hub (`ratatoskr update`)". It is never
+refused as an unknown key.
+
+## Scripts
+
+A `run` or `steps` program that is longer than one line is a script in the tree, `test/jobs/<stage>.sh`, and the pack
+calls it: `run = ["bash", "test/jobs/nextest.sh", "{art:hub-grammars}", "--", "{rows}"]`. The script gets the words after
+its name as its arguments, so `{rows}` and the artifact paths reach it as they reach any program. A script is a normal
+file of the tree: a stage reads it, and (recorded keys) its content is in the key of every unit of the stage, because a
+tree file that a stage's `run` names is part of the stage's fixed key. In drgnx's own pack the `nextest` stage is one
+example: its script makes a nextest archive (the build step), then runs the archive (the run step), and writes the
+tables that a recorder reads.
+
 ## Rows and parsers
 
 A job's own `env` never names a variable that starts with `DRGNX_`: the runner refuses the job (`infra: pack`). A command
@@ -254,6 +271,39 @@ A stage reaches its output folders through its preset (the `cargo` preset sets `
 its line. If a runner still meets a placeholder that is not set for the job, the job ends `infra: pack`, which never
 counts against the runner.
 
+## Recorded keys: `trace` and `facts` (format 2)
+
+A pack of format 2 (`jobs = 2`) may set two keys on a stage.
+
+- `trace = true`: the runner records the files each unit of the stage reads, and the hub keeps a manifest for each unit
+  that passed. The manifest is the unit's pass record: the stage has no declared key (see [jobs](jobs.md), "Recorded
+  keys"). `jobs check` and `jobs reads` show which units have no record and why. The stage's preset needs
+  a `[trace]` table (the `cargo` preset has one), and the stage is not on the `timing` lane: the recorder's cost is in
+  the numbers it would measure. An artifact may set `trace` too.
+- `facts = ["kernel", "gpu"]`: machine facts that are inputs of the stage's results and are no files. The facts are
+  `kernel`, `cpu`, `memory` and `gpu`. A stage names only the facts its tests depend on; a fact it does not name is a risk
+  that it accepts.
+
+A preset's `[trace]` table says how a recording maps to the preset's units: three commands that print the tables
+`EXE<TAB>UNIT`, `HASH<TAB>PACKAGE_DIR<TAB>DEPFILE<TAB>BUILD_OUTPUT` and `UNIT<TAB>COMPILE_HASH` (the stage's script writes
+them, because the container ends with its command), and five patterns: `compile-from-argv`, `build-script-from-exe`,
+`rerun-if-changed` and `build-step`.
+
+Risks that a recorded key accepts, by design: the wall time (the recorder adds a cost to each call it watches), the
+hardware facts that a stage does not name, and the environment. A compile unit sees only the container's environment and
+the values that cargo sets from files it reads. The container's environment comes from the stage's `env` (it is in the
+stage's entry hash), the image (in the toolchain key) and the runner's own constant variables. So the fixed part and the
+files that a unit read decide it. The named risk: a change of a runner's own constant variable (for example
+`GIT_NO_LAZY_FETCH`) moves no key; the job's deadline variable changes with each job and must not change a result. The
+assumption is that a unit with the same read contents and the same fixed part reads the same paths and gives the same
+result.
+
+A tree file that a stage's `run` names (a script, a config) is part of the key of every unit of that stage, whatever
+the stage's `inputs` say. The rule is generic: any argv word that is the path of a file in the tree counts; words that
+name no file (`bash`, `--`, `{rows}`) add nothing.
+
+A pack of format 1 that sets `trace` or `facts` is refused with "`trace` needs `jobs = 2`".
+
 ## Pass records
 
 A stage that sets `split = "units"` has one **pass record** per unit (a crate, a workspace package, a Go package, a
@@ -266,27 +316,28 @@ run is limited to some units, and how a result row names its unit).
   the stage's `inputs` do not name, and files matching `key-ignore`, never enter it. A changed or untracked file counts
   by its content. The pack file (`.drgnx/jobs.toml`) is in no key unless the stage's `inputs` name it: the stage's own
   resolved entry is in the key, so an edit of another stage's entry moves no key. A unit whose tests read the pack file
-  by path needs `key-whole-tree`, else a pass record hides a red that only the edit of the file causes.
-- Extras for what a lister cannot see: `key-extra-deps` (`[unit, uses]` pairs), `key-whole-tree` (units that depend on
-  every file), `key-global-dirs` (folders that are global even under a unit) and `key-extra-files`.
+  by path has a record that holds the read only on a traced stage (`trace = true`, below): set `trace = true` for it.
+- Extras for what a lister cannot see: `key-extra-deps` (`[unit, uses]` pairs), `key-global-dirs` (folders that are
+  global even under a unit) and `key-extra-files`.
+- Three settings that a recording replaces are gone, and `pack lint` refuses each with the same words as here:
+  `key-paths` and `key-whole-tree` ("set `trace = true` on the stage; its keys are then the files that each unit read")
+  and `record-max-age` ("a pass record has no age limit; for a gate stage whose inputs are not files, use `[gate]
+  max-age`"). On a traced stage `key-ignore`, `inputs`, `key-extra-deps`, `key-extra-files` and `key-global-dirs` have no
+  use, and `pack lint` refuses them ("its keys are the files that each unit read"); an artifact's `inputs` stay. A
+  `[gate] max-age` that names a traced stage is refused too: a traced stage's record holds until a file that it read
+  changes.
 - Only units without a record run. A stage whose preset has no selection `dialect`, or that sets `split-select = "all"`
   (cargo's clippy and build: feature unification), runs whole and records every unit that had none when it passes.
   The preset's `pass-exits` count as a pass, and a red run still records the units whose tests all passed.
 - Records are written only when the job ran to its end, a pass or a red (never after a timeout, an out-of-memory kill, a
   crash, an eviction or an infra stop), and only from rows your own runners gave: a job whose result holds a row from
-  a shared or cloud runner (its first attempt, lost before the rest reran on yours) records nothing. A
-  stage's `record-max-age` (`deny = 24h`) makes older records count as missing. Records unused for 14 days are dropped
+  a shared or cloud runner (its first attempt, lost before the rest reran on yours) records nothing. A gate's
+  `max-age` (`deny = 24h`) makes older records of that stage count as missing. Records unused for 14 days are dropped
   daily; `ratatoskr jobs records prune` does it now.
 - `--fresh` ignores the records and still writes them. A stage filtered with `STAGE=ROW` is never skipped and never
   recorded.
-- `key-paths` makes a unit's key narrower than its folder's closure. It maps a unit to the path prefixes it claims
-  (`key-paths = { records = ["test/conformance/records"] }`): a unit's key then covers its own folder, what it claims and
-  every file nobody claims, and not what another unit claims. An edit to a claimed file reruns only its unit; an edit to
-  an unclaimed file reruns every unit. drgnx's `conformance` stage is split this way, one unit per group folder of
-  `test/conformance`, so a scenario edit reruns one group. A stage with no `key-paths` keys as before. A stage with
-  `key-paths` also keeps one whole-tree record (unit `.`, keyed on every input, claimed or not), written by a green run
-  that recorded every unit; `jobs green` asks for that record and never for a unit's. A gate check that finds it
-  missing runs every unit.
+- drgnx's `conformance` stage is split by unit, one unit per group folder of `test/conformance`: an edit to one
+  group's scenarios reruns that group, and an edit outside every group folder reruns every group.
 - The `[gate]` (`stages`, `max-age`) is what `ratatoskr jobs green` asks the records about ([jobs](jobs.md)).
 
 ## Your own overlay

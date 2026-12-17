@@ -87,6 +87,9 @@ pub struct JobExec {
     /// the reader of its text: job-exec reads it once the job has ended ([`super::cachestats`]).
     #[serde(default)]
     pub cache_stats: Option<super::cachestats::StatsFile>,
+    /// Why the job is not recorded (recorded keys): its slot does not hold the tree the hub keyed. The recorder reads it.
+    #[serde(default)]
+    pub no_trace: Option<forseti::recorded::NoTraceReason>,
 }
 
 /// What the job helper serves the job: `sleipnir job-helper` in the job's own service, ended with job-exec.
@@ -118,6 +121,30 @@ pub struct HelperSpec {
     pub proxy_v6_fd: Option<i32>,
     #[serde(default)]
     pub proxy_port: Option<u16>,
+    /// A traced stage's recording (recorded keys): the helper listens for the shim and sends the result at its end.
+    #[serde(default)]
+    pub record: Option<RecordSpec>,
+}
+
+/// What the helper needs to record a traced stage (docs/develop/sleipnir.md, "The recorder").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecordSpec {
+    /// The attempt's nonce: the shim sends it back, so only this attempt's container is taken.
+    pub nonce: u64,
+    /// Why the stage is not traced (no access, network or keys, a listing that differs): the helper then records nothing
+    /// and says so.
+    #[serde(default)]
+    pub untraced: Option<forseti::recorded::NoTraceReason>,
+    /// The job's mounts with their classes.
+    pub mounts: njosn::MountTable,
+    /// The stage's facts and tables (the preset's).
+    pub trace: forseti::recorded::TraceSpec,
+    /// Where the stage's script writes its tables, on the host (none: the stage has no output to write them in).
+    #[serde(default)]
+    pub tables_dir: Option<PathBuf>,
+    /// Container path prefix to host path prefix, for the files the tables name (a dep file).
+    #[serde(default)]
+    pub maps: Vec<(PathBuf, PathBuf)>,
 }
 
 /// The record of key requests that got no key in time (the helper writes it before `drgnx-key` exits 75).
@@ -370,6 +397,8 @@ struct Seen {
     killer: Option<String>,
     /// systemd-oomd's xattrs were on the job's cgroup after a SIGKILL ([`oomd_marked`]).
     oomd_marked: bool,
+    /// A traced job's helper ended without its recording.
+    recorder_gone: bool,
     oom: bool,
     timed_out: bool,
     /// A kill reason appeared while the command ran (the scheduler, the disk watch): the job is stopped whole.
@@ -395,6 +424,7 @@ const PEAK_STEP_BYTES: u64 = 64 * 1024 * 1024;
 /// The job helper, running: dropping its stdin ends it.
 struct Helper {
     child: draugr::StdChild,
+    stdout: Option<io::BufReader<std::process::ChildStdout>>,
 }
 
 impl Helper {
@@ -430,11 +460,11 @@ impl Helper {
         let mut child =
             draugr::spawn_direct(b, &spec, &opts).map_err(|e| format!("the job helper: {e}"))?;
         let mut line = String::new();
-        let read = child
-            .stdout
-            .take()
-            .map(io::BufReader::new)
-            .map(|mut r| io::BufRead::read_line(&mut r, &mut line));
+        // the pipe stays open: a traced job's recording comes on it at the end
+        let mut stdout = child.stdout.take().map(io::BufReader::new);
+        let read = stdout
+            .as_mut()
+            .map(|r| io::BufRead::read_line(r, &mut line));
         if !matches!(read, Some(Ok(_))) || !line.starts_with("ready ") {
             // the helper never came up: it is stopped and reaped, and if that fails there is nothing left to hold
             drop(child.kill());
@@ -444,16 +474,44 @@ impl Helper {
                 dir.join("helper.log").display()
             ));
         }
-        Ok(Helper { child })
+        Ok(Helper { child, stdout })
     }
 
-    /// Ends the helper: its stdin closes, it zeroes its keys and exits.
-    fn end(mut self) {
+    /// Ends the helper: its stdin closes, it zeroes its keys, sends a traced job's recording and exits. A helper that
+    /// had ended before its stdin closed died (killed, crashed): that is told, with whatever it had sent.
+    fn end(mut self) -> HelperEnd {
+        let early = matches!(self.child.try_wait(), Ok(Some(_)));
         drop(self.child.stdin.take());
-        if let Err(e) = self.child.wait() {
-            tracing::debug!(error = %e, "waiting for the job helper");
+        let mut recorded = None;
+        if let Some(out) = self.stdout.take() {
+            for line in io::BufRead::lines(out).map_while(Result::ok) {
+                if let Some(json) = line.strip_prefix(crate::helper::RECORDED)
+                    && let Ok(r) = serde_json::from_str(json.trim())
+                {
+                    recorded = Some(r);
+                }
+            }
+        }
+        let clean = match self.child.wait() {
+            Ok(st) => st.success(),
+            Err(e) => {
+                tracing::debug!(error = %e, "waiting for the job helper");
+                false
+            }
+        };
+        HelperEnd {
+            recorded,
+            died: early || !clean,
         }
     }
+}
+
+/// How the helper ended.
+struct HelperEnd {
+    /// The recording that a traced job's helper sent (`recorded <json>`).
+    recorded: Option<forseti::recorded::Recorded>,
+    /// It ended before its stdin closed, or with a failure status.
+    died: bool,
 }
 
 /// Runs SPEC from the attempt's folder DIR and writes `result.json` there; the result.
@@ -683,8 +741,16 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
             }
         }
     }
+    let mut recorded = None;
     if let Some(h) = helper {
-        h.end();
+        let ended = h.end();
+        // a traced job whose helper left no recording lost it: the run is not a fair sample
+        if spec.helper.as_ref().is_some_and(|h| h.record.is_some()) {
+            match ended.recorded {
+                Some(r) if !ended.died => recorded = Some(r),
+                _ => seen.recorder_gone = true,
+            }
+        }
     }
     let after = slice
         .as_ref()
@@ -715,6 +781,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     }
     let stop_slice = seen.oom || seen.timed_out || seen.stopped;
     let mut result = judge_run(b, dir, spec, &seen, &before, &after, t0.elapsed());
+    result.recorded = recorded;
     result.peaks = end_peaks(b, peaks);
     // the per-process peaks are a lower bound that a short spike between two looks cannot escape
     let biggest = result.peaks.iter().map(|p| p.peak_mib).max().unwrap_or(0);
@@ -887,6 +954,8 @@ fn judge_run(
             (Some(_), _) => Some(infra::SETUP.to_string()),
             (None, Some(r)) if r != EVICTED => Some(r),
             (None, None) if key_missed => Some(format!("infra: {}", infra::KEY_NOT_DELIVERED)),
+            // the recorder of a traced job ended before the job: its recording is gone
+            (None, None) if seen.recorder_gone => Some(format!("infra: {}", infra::RECORDER)),
             // frozen for another program's load until its time box ran out: the machine's end, never the job's `timeout`
             (None, None) if seen.timed_out && eitri::fs::present(b, dir.join(FROZEN_FOR_LOAD)) => {
                 Some(format!("infra: {}", infra::EXTERNAL_LOAD))
@@ -960,6 +1029,7 @@ fn judge_run(
         mem_overshoot_mib: None,
         peaks: vec![],
         cache: None,
+        recorded: None,
         disturbed,
         log: spec.log.display().to_string(),
     }
@@ -968,6 +1038,8 @@ fn judge_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod rk;
 
     fn spec(log: &Path) -> JobExec {
         JobExec {
@@ -997,6 +1069,7 @@ mod tests {
             unit_from_argv: None,
             helper: None,
             cache_stats: None,
+            no_trace: None,
         }
     }
 

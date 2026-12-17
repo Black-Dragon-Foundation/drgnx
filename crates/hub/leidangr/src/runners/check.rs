@@ -14,13 +14,12 @@
 
 use std::collections::BTreeMap;
 
-use forseti::caches::{CacheSpec, Sharing};
+use forseti::caches::CacheSpec;
+use forseti::passkey::TreeFile;
 use forseti::{
-    ArtifactBuild, ArtifactKey, ArtifactUse, Canon, Derived, Expect, JobSpec, Keep, Kind, Range,
-    Role, Weight,
+    ArtifactBuild, ArtifactKey, ArtifactUse, Canon, Derived, Expect, Kind, Role, Weight,
 };
 use runstav::methods::runners::Verdict;
-use serde::{Deserialize, Serialize};
 use sleipnir::artifact::image::{ImageEntry, TreeFiles};
 use sleipnir::proto::ManifestEntry;
 use vordr::jobs::{Class, Entry, ImageSrc, JobPack};
@@ -29,69 +28,18 @@ use super::images::{self, Registry, TagDigests};
 use super::jobpack::{self, Found};
 use super::queue::{ROWS, Suite, blank_spec};
 
+mod packjob;
+pub use packjob::{PackJob, apply};
+use packjob::{
+    caches_of, cores_range, int_pair, keep_of, pairs_of, seconds, steps_of, str_of, strs,
+    trace_spec, wall_min,
+};
+
 /// One stage word of a check: a stage or pipeline, and the rows `STAGE=A,B` selects (through the stage's dialect).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Word {
     pub stage: String,
     pub select: Option<String>,
-}
-
-/// What the hub keeps with a stage's job beyond what `exec/start` says: the fields its pack entry declares. It rides in
-/// the job's [`super::queue::Placement`], so a restart starts the same job.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PackJob {
-    pub stage: String,
-    /// The check this job belongs to.
-    pub check: String,
-    /// What makes two jobs one ([`identity`]); empty: never joined, never reused.
-    pub identity: String,
-    pub role: Role,
-    pub fresh: bool,
-    pub timing: bool,
-    /// `build`, `test`, `check` or `timing`.
-    pub kind: String,
-    pub derived: Derived,
-    pub artifacts: std::sync::Arc<Vec<ArtifactUse>>,
-    pub expect: Expect,
-    pub outputs: Vec<String>,
-    /// The stage's `writes` (globs): the job runs in a private copy of the tree, and its changes to the files these name
-    /// come back as a patch ([`super::returned`]).
-    #[serde(default)]
-    pub writes: Vec<String>,
-    /// The cores the pack asks for (memory is automatic: no maximum in the spec, [`forseti::ceiling::AUTO`]).
-    pub cores: Option<(u32, u32)>,
-    pub timeout_s: Option<u64>,
-    pub features: Vec<String>,
-    pub heavy: bool,
-    /// The rows a stage reports and how a selection of them is rendered; none: the stage has no rows to select.
-    pub suite: Option<Suite>,
-    /// The job's own environment (the stage's, then its toolchain's), placeholders unexpanded.
-    pub env: Vec<(String, String)>,
-    /// The folder the stage runs in, relative to the tree's top.
-    pub dir: Option<String>,
-    /// The stage keeps a pass record per unit ([`super::unitcache`]); none: it has no `units` listing.
-    pub units: Option<super::unitcache::UnitCache>,
-    /// The stage's `machine`: a runner's name, or `local`; none: anywhere allowed ([`PackJob::pinned`]).
-    #[serde(default)]
-    pub machine: Option<String>,
-    /// The stage's `priority` (`gate`, `author` or `background`; its own, else the project's `[defaults]`), as the pack
-    /// wrote it: what a check's request does not name ([`super::check_priority::resolve`]).
-    #[serde(default)]
-    pub priority: Option<String>,
-    /// The stage's one identity, built once here ([`forseti::stage::StageId`]): what a job of it joins, what a pass of
-    /// it is kept under, where it may be placed (its arch).
-    #[serde(default)]
-    pub stage_id: forseti::stage::StageId,
-    /// The frozen tree's key the job runs at: with the identity, where the job sits in the store's pass index.
-    #[serde(default)]
-    pub tree_key: String,
-}
-
-impl PackJob {
-    /// Where the stage's `machine` pins its job: the placement's machine.
-    pub fn pinned(&self) -> super::queue::Machine {
-        super::queue::Machine::parse(self.machine.as_deref())
-    }
 }
 
 /// One job of a check, before it has an id.
@@ -128,6 +76,8 @@ pub struct TreeFacts<'a> {
     pub tree_key: &'a str,
     /// `(path, git blob id)` of the tree's files.
     pub listing: &'a [(String, String)],
+    /// The same files with their modes (`listing`'s rows, in the same order): what the unit keys read.
+    pub files: &'a [TreeFile],
     /// A gate's: `(path, blob id)` of the base commit's files (what a fetch's `config` reads); none for an author.
     pub base_listing: Option<&'a [(String, String)]>,
     /// Seconds since the epoch at the freeze: the period of a `refresh` (one number for every job of the check).
@@ -260,153 +210,6 @@ pub fn expand(pack: &JobPack, words: &[Word]) -> villa::Result<Vec<Word>> {
         }
     }
     Ok(out)
-}
-
-fn strs(c: &Canon, key: &str) -> Vec<String> {
-    match c.get(key) {
-        Some(Canon::List(l)) => l
-            .iter()
-            .filter_map(|x| match x {
-                Canon::Str(s) => Some(s.clone()),
-                _ => None,
-            })
-            .collect(),
-        _ => vec![],
-    }
-}
-
-fn str_of(c: &Canon, key: &str) -> Option<String> {
-    match c.get(key) {
-        Some(Canon::Str(s)) => Some(s.clone()),
-        _ => None,
-    }
-}
-
-fn pairs_of(c: &Canon, key: &str) -> Vec<(String, String)> {
-    match c.get(key) {
-        Some(Canon::Plist(kv)) => kv
-            .iter()
-            .filter_map(|(k, v)| match v {
-                Canon::Str(s) => Some((k.clone(), s.clone())),
-                _ => None,
-            })
-            .collect(),
-        _ => vec![],
-    }
-}
-
-fn int_pair(c: &Canon, key: &str) -> Option<(u64, u64)> {
-    match c.get(key) {
-        Some(Canon::List(l)) => match l.as_slice() {
-            [Canon::Int(a), Canon::Int(b)] => {
-                Some((u64::try_from(*a).ok()?, u64::try_from(*b).ok()?))
-            }
-            [Canon::Int(a)] => {
-                let a = u64::try_from(*a).ok()?;
-                Some((a, a))
-            }
-            _ => None,
-        },
-        Some(Canon::Int(a)) => {
-            let a = u64::try_from(*a).ok()?;
-            Some((a, a))
-        }
-        _ => None,
-    }
-}
-
-/// A duration in seconds: an integer, or `90s`, `10m`, `2h`.
-fn seconds(c: &Canon, key: &str) -> Option<u64> {
-    match c.get(key)? {
-        Canon::Int(n) => u64::try_from(*n).ok(),
-        Canon::Str(s) => {
-            let (n, unit) = s.split_at(s.trim_end_matches(['s', 'm', 'h', 'd']).len());
-            let n: u64 = n.parse().ok()?;
-            Some(match unit {
-                "" | "s" => n,
-                "m" => n * 60,
-                "h" => n * 3600,
-                "d" => n * 86400,
-                _ => return None,
-            })
-        }
-        _ => None,
-    }
-}
-
-/// `wall-min`: the stage's wall-clock limit in minutes, as seconds.
-fn wall_min(c: &Canon) -> Option<u64> {
-    match c.get("wall-min")? {
-        Canon::Int(n) => u64::try_from(*n).ok().filter(|m| *m > 0).map(|m| m * 60),
-        _ => None,
-    }
-}
-
-fn steps_of(c: &Canon) -> Vec<Vec<String>> {
-    match c.get("steps") {
-        Some(Canon::List(l)) => l
-            .iter()
-            .filter_map(|s| match s {
-                Canon::List(w) => Some(
-                    w.iter()
-                        .filter_map(|x| match x {
-                            Canon::Str(s) => Some(s.clone()),
-                            _ => None,
-                        })
-                        .collect(),
-                ),
-                _ => None,
-            })
-            .collect(),
-        _ => vec![],
-    }
-}
-
-fn keep_of(c: &Canon) -> Option<Keep> {
-    let k = c.get("keep")?;
-    Some(Keep {
-        from: str_of(k, "from")?,
-        paths: strs(k, "paths"),
-    })
-}
-
-/// The caches the entry uses, resolved: where each appears in the container, and the variables pointing the tool at it.
-fn caches_of(c: &Canon) -> Vec<CacheSpec> {
-    let Some(Canon::List(l)) = c.get("caches") else {
-        return vec![];
-    };
-    l.iter()
-        .filter_map(|x| {
-            let name = str_of(x, "name")?;
-            let inside = format!("/cache/{name}");
-            let expand = |v: &str| v.replace(&format!("{{cache:{name}}}"), &inside);
-            Some(CacheSpec {
-                inside: inside.clone(),
-                kind: str_of(x, "kind"),
-                sharing: str_of(x, "sharing")
-                    .and_then(|s| Sharing::parse(&s))
-                    .unwrap_or_default(),
-                budget_gib: match x.get("budget-gib") {
-                    Some(Canon::Int(n)) => u64::try_from(*n).ok(),
-                    _ => None,
-                },
-                env: pairs_of(x, "env")
-                    .into_iter()
-                    .map(|(k, v)| (k, expand(&v)))
-                    .collect(),
-                readonly_env: vec![],
-                // a pack's cache names no size variable: the stage's preset gives it (`plan_stage`)
-                size_env: None,
-                stats: x.get("stats").and_then(|s| {
-                    Some(forseti::StatsSpec {
-                        command: strs(s, "command"),
-                        reader: str_of(s, "reader")?,
-                    })
-                }),
-                name,
-            })
-        })
-        .collect()
 }
 
 /// A toolchain, resolved for a stage or an artifact.
@@ -899,6 +702,11 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     let timing = str_of(&canon, "lane").as_deref() == Some("timing");
     let class = e.class;
     let toolchain = tc.as_ref().map(|t| t.identity.clone()).unwrap_or_default();
+    // the preset's build outputs (lent from the runner's pool, mounted where the tool writes them) and its report (read
+    // where the stage wrote it) go to the runner with the job
+    let (preset, caches, report) = preset_and_caches(found, &e, &canon)?;
+    // a traced stage: the recorder's settings; the facts it names are in the stage's identity
+    let trace = trace_spec(&canon, preset.as_ref(), timing);
     // the stage's one identity, built once: the canon is resolved (its tools, `env`, command and dialect are in the
     // entry hash), the role and the architecture are in it, so a join, a reuse and a unit key all read this
     let stage_id = forseti::stage::StageId {
@@ -925,6 +733,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             &e.key_ignore,
             canon.get("units").and_then(|u| u.get("command")).is_some(),
         ),
+        recorded: trace.as_ref().map(|t| t.facts.clone()),
     };
     // a timing run measures and a fresh one rebuilds: neither joins a job in flight nor reuses a pass
     let ident = if timing || cx.req.fresh {
@@ -932,9 +741,6 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     } else {
         stage_id.join_key(cx.facts.tree_key)
     };
-    // the preset's build outputs (lent from the runner's pool, mounted where the tool writes them) and its report (read
-    // where the stage wrote it) go to the runner with the job
-    let (preset, caches, report) = preset_and_caches(found, &e, &canon)?;
     // the stage's own `unit-mib`, else its preset's (a rustc of the `cargo` preset peaks near 2.5 GiB)
     let preset_unit_mib = preset.as_ref().and_then(|p| p.unit_mib);
     let mut derived = Derived {
@@ -968,6 +774,11 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             .map(|d| d.split_once(':').map_or(d, |(n, _)| n).to_string()),
         ..Derived::default()
     };
+    // a traced stage: the recorder's settings, and the digest of the listing that its runner checks its slot against
+    derived.trace = trace;
+    if derived.trace.is_some() {
+        derived.listing_digest = Some(forseti::passkey::listing_digest(cx.facts.files));
+    }
     let mut env = pairs_of(&canon, "env");
     if let Some(t) = &tc {
         for (k, v) in &t.env {
@@ -1005,7 +816,6 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         .flatten()
         .and_then(|g| g.into_iter().find(|(s, _)| *s == w.stage));
     let gate_age = gate_entry.as_ref().and_then(|(_, a)| *a);
-    let in_gate = gate_entry.is_some();
     let job = PackJob {
         stage: w.stage.clone(),
         check: cx.req.check.to_string(),
@@ -1039,16 +849,13 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
                 &template,
                 w.select.is_some(),
                 cx.facts.tree_key,
-                std::sync::Arc::new(cx.facts.listing.to_vec()),
+                std::sync::Arc::new(cx.facts.files.to_vec()),
             )
             .map(|mut u| {
                 u.max_age = match (u.max_age, gate_age) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),
                 };
-                // a gate stage with `key-paths` is asked for its whole-tree record: a run that finds it missing runs
-                // every unit, so `jobs green --run` makes what green asks for
-                u.whole_if_missing = in_gate;
                 u
             })
         },
@@ -1175,57 +982,6 @@ pub fn exit_code(v: Verdict) -> i32 {
     }
 }
 
-/// The cores a job asks for: the default range is 1 up to the cores the machine can give, so the grant's `cores` and
-/// `{jobs}` follow the machine (job-sizing design §5.3); a pack that names a range keeps it. A stage's job and the job that
-/// builds an artifact are sized by this one function (proof run ipf8: an artifact's build had the blank spec's one core).
-fn cores_range(pack: Option<(u32, u32)>) -> Range<u32> {
-    match pack {
-        Some((min, max)) => Range { min, max },
-        None => Range { min: 1, max: 1024 },
-    }
-}
-
-/// A pack's job as the scheduler runs it: JOB's fields over SPEC (the starter's request keeps its own limits).
-pub fn apply(job: &PackJob, spec: &mut JobSpec) {
-    spec.name = job.stage.clone();
-    // a stage's runs are one history, whatever the folder or the commit
-    spec.suite = Some(job.stage.clone());
-    spec.role = job.role;
-    spec.fresh = job.fresh;
-    spec.kind = match job.kind.as_str() {
-        "timing" => Kind::Timing,
-        "test" => Kind::Test,
-        _ => Kind::Check,
-    };
-    spec.expect = job.expect;
-    spec.outputs = job.outputs.clone();
-    spec.mem_mib.max = forseti::ceiling::AUTO;
-    spec.cores = cores_range(job.cores);
-    if let Some(t) = job.timeout_s {
-        spec.timeout_s = t;
-    }
-    spec.features.extend(job.features.iter().cloned());
-    if job.heavy {
-        spec.weight = Weight::Heavy;
-    }
-    spec.artifacts = job.artifacts.clone();
-    let (bucket, stall, silent) = (
-        spec.derived.tree_bucket,
-        spec.derived.stall_s,
-        spec.derived.silent_s,
-    );
-    spec.derived = job.derived.clone();
-    spec.derived.tree_bucket = bucket;
-    spec.derived.stall_s = job.derived.stall_s.or(stall);
-    spec.derived.silent_s = job.derived.silent_s.or(silent);
-    // a `locked` cache is held by one job at a time: its folder is the job's `state`
-    spec.state.extend(forseti::caches::locked_state(
-        &spec.project.0,
-        spec.role,
-        &job.derived.caches,
-    ));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1235,6 +991,15 @@ mod tests {
     mod dirty_log;
     mod scope;
     mod scratch;
+
+    /// The rows of LISTING as files of mode `100644`.
+    fn files_of(listing: &[(String, String)]) -> Vec<TreeFile> {
+        listing
+            .iter()
+            .map(|(p, b)| TreeFile::new(p.clone(), 0o100644, b.clone()))
+            .collect()
+    }
+
     const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const E: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
@@ -1353,6 +1118,7 @@ full = ["after", "unit", "perf"]
         let facts = TreeFacts {
             tree_key: "tree-1",
             listing: &listing,
+            files: &files_of(&listing),
             base_listing: None,
             now: 0,
             overlay: &[],
@@ -1400,6 +1166,7 @@ full = ["after", "unit", "perf"]
         let facts = TreeFacts {
             tree_key: "tree-1",
             listing: &listing,
+            files: &files_of(&listing),
             base_listing: None,
             now: 0,
             overlay: &[],
@@ -1495,6 +1262,7 @@ run = ["true"]
         let facts = TreeFacts {
             tree_key: "tree-1",
             listing: &listing,
+            files: &files_of(&listing),
             base_listing: None,
             now: 0,
             overlay: &[],
@@ -2106,9 +1874,6 @@ run = ["true"]
             assert_eq!(g[0].job.units.as_ref().unwrap().max_age, Some(86400));
             let a = plan_with(b, &f, Role::Author, false, "s", &["lint"]).unwrap();
             assert_eq!(a[0].job.units.as_ref().unwrap().max_age, None);
-            // a gate stage's run makes the whole-tree record green asks for; an author's never does
-            assert!(g[0].job.units.as_ref().unwrap().whole_if_missing);
-            assert!(!a[0].job.units.as_ref().unwrap().whole_if_missing);
         })
         .unwrap();
     }
@@ -2181,6 +1946,7 @@ run = ["true"]
                 let facts = TreeFacts {
                     tree_key: tree,
                     listing: &listing,
+                    files: &files_of(&listing),
                     base_listing: None,
                     now: 0,
                     overlay: &[],
@@ -2602,6 +2368,7 @@ run = ["true"]
                             .collect(),
                         git_ro: None,
                         jobserver: None,
+                        trace: None,
                         uses: vec![],
                         out: None,
                         env: vec![],
@@ -2640,9 +2407,13 @@ run = ["true"]
                     assert!(uses.contains(&a), "stage {n} does not use `{a}`: {uses:?}");
                 }
                 let run = runs(n);
+                // the nextest stage runs its script (`test/jobs/nextest.sh`), which reads the grammars' variables
+                let script = include_str!("../../../../../test/jobs/nextest.sh");
+                let reads = run.iter().any(|a| a.contains("test/packs/hub-grammars.sh"))
+                    || (run.iter().any(|a| a == "test/jobs/nextest.sh")
+                        && script.contains("test/packs/hub-grammars.sh"));
                 assert!(
-                    run.iter().any(|a| a.contains("test/packs/hub-grammars.sh"))
-                        && run.iter().any(|a| a == "{art:hub-grammars}"),
+                    reads && run.iter().any(|a| a == "{art:hub-grammars}"),
                     "stage {n} does not read the grammars' variables: {run:?}"
                 );
             }
@@ -2805,6 +2576,7 @@ run = ["true"]
                     .collect(),
                 git_ro: None,
                 jobserver: None,
+                trace: None,
                 uses: vec![],
                 out: None,
                 env: vars,

@@ -613,6 +613,18 @@ pub fn tree_listing(
     top: &Path,
     tree: &str,
 ) -> villa::Result<Vec<(String, String)>> {
+    Ok(tree_files(b2, top, tree)?
+        .into_iter()
+        .map(|t| (t.path, t.blob))
+        .collect())
+}
+
+/// The files of TREE with their git modes, from `git ls-tree -r` (a submodule is no file).
+pub fn tree_files(
+    b2: &saman::Blocking,
+    top: &Path,
+    tree: &str,
+) -> villa::Result<Vec<forseti::passkey::TreeFile>> {
     if !oid(tree) {
         return Err(villa::Error::invalid(format!(
             "{tree:?} is not an object id"
@@ -631,8 +643,12 @@ pub fn tree_listing(
             let rec = String::from_utf8_lossy(rec);
             let (meta, path) = rec.split_once('\t')?;
             let mut w = meta.split(' ');
-            let (_mode, kind, id) = (w.next()?, w.next()?, w.next()?);
-            (kind == "blob").then(|| (path.to_string(), id.to_string()))
+            let (mode, kind, id) = (w.next()?, w.next()?, w.next()?);
+            (kind == "blob").then(|| forseti::passkey::TreeFile {
+                path: path.to_string(),
+                mode: u32::from_str_radix(mode, 8).ok(),
+                blob: id.to_string(),
+            })
         })
         .collect())
 }

@@ -3278,6 +3278,7 @@ dependencies = [
  "insta",
  "landlock",
  "libc",
+ "njosn",
  "proptest",
  "rustix",
  "saman",
@@ -5027,6 +5028,28 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+]
+
+[[package]]
+name = "njosn"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "eitri",
+ "forseti",
+ "libc",
+ "proptest",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "skuld",
+ "stig",
+ "stund",
+ "tempfile",
+ "tracing",
+ "villa",
 ]
 
 [[package]]
@@ -7378,6 +7401,7 @@ dependencies = [
  "hlaup",
  "libc",
  "libloading",
+ "njosn",
  "proptest",
  "quick-xml 0.42.0",
  "raun",

@@ -157,6 +157,7 @@ pub(crate) async fn green(
         planned,
     } = ask_tree(f, worktree.as_str(), p.role, None).await?;
     let mut answers = vec![];
+    let mut no_facts = vec![];
     for (stage, max_age) in &gate {
         let pl = planned
             .iter()
@@ -168,15 +169,25 @@ pub(crate) async fn green(
             .green_missing(
                 &pl.job.stage_id,
                 &pl.job.tree_key,
-                files.listing(),
+                files.files(),
                 now,
                 *max_age,
             )
             .await
             .map_err(villa_err)?;
         answers.push((stage.clone(), missing));
+        // a traced stage is judged by manifests under the key facts of the user's runners: with none known, say so
+        if pl.job.stage_id.recorded.is_some()
+            && q.key_facts(&pl.job.stage_id.arch)
+                .await
+                .map_err(villa_err)?
+                .is_empty()
+        {
+            no_facts.push(stage.clone());
+        }
     }
-    let g = crate::runners::green::missing_of(answers);
+    let mut g = crate::runners::green::missing_of(answers);
+    g.no_facts = no_facts;
     let mut ran = vec![];
     if p.run && !g.missing.is_empty() {
         let names = crate::runners::green::run_stages(&g);
@@ -207,6 +218,7 @@ pub(crate) async fn green(
             .map(|(stage, unit)| GreenMissing { stage, unit })
             .collect(),
         ran,
+        no_facts: g.no_facts,
     })
 }
 
@@ -365,6 +377,7 @@ async fn ask_tree(
                 &TreeFacts {
                     tree_key: &tree_key,
                     listing: files.listing(),
+                    files: files.files(),
                     base_listing: base_listing.as_deref(),
                     now,
                     overlay: &frozen.pack_overlay,
@@ -417,7 +430,7 @@ pub(crate) async fn output(
         .reusable(
             &pl.job.stage_id,
             &pl.job.tree_key,
-            asked.files.listing(),
+            asked.files.files(),
             false,
             false,
         )
@@ -640,6 +653,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             let facts = TreeFacts {
                 tree_key: &format!("{}:{}", frozen.tree, tree_key),
                 listing: files.listing(),
+                files: files.files(),
                 base_listing: base_listing.as_deref(),
                 now: crate::clock::wall_secs() as u64,
                 overlay: &frozen.pack_overlay,
@@ -709,7 +723,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             .reusable(
                 &pl.job.stage_id,
                 &pl.job.tree_key,
-                files.listing(),
+                files.files(),
                 p.fresh,
                 pl.job.timing,
             )

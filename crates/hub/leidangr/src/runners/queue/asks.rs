@@ -30,7 +30,56 @@ pub(super) async fn reclaim_answer(
     }
 }
 
+/// The reader of `jobs.manifests-per-key` ([`Queue::read_manifests_per_key`]).
+pub type ManifestsRead = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
+
 impl Queue {
+    /// [`Self::target_arch_on_owner`] with the fleet's architecture FLEET read before (a plan reads it once, then asks
+    /// for every stage with no wait).
+    pub fn target_arch_with(declared: Option<&str>, host: bool, fleet: &str) -> String {
+        if let Some(a) = declared.filter(|a| !a.is_empty()) {
+            return a.to_string();
+        }
+        if host {
+            return LOCAL_ARCH.to_string();
+        }
+        fleet.to_string()
+    }
+
+    /// The distinct key facts (recorded keys) of the user's own runners of architecture ARCH that have read them, in
+    /// order. No runner's facts are known: none. A shared runner's facts never count.
+    pub(super) fn key_facts_of(st: &Core, arch: &str) -> Vec<BTreeMap<String, String>> {
+        let mut out: Vec<BTreeMap<String, String>> = Self::mine_names(st)
+            .iter()
+            .filter_map(|n| st.runners.get(n))
+            .filter(|r| r.r.arch == arch)
+            .filter_map(|r| r.key_facts.clone())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// One `probe` to RUNNER, to read its key facts again: a job of it ended with facts that differ from the facts of its
+    /// lookup. The mismatch is the event; the answer replaces the runner's key facts (the `probe-result` handler).
+    pub(super) fn reprobe(st: &Core, runner: &str) {
+        if let Some(r) = st.runners.get(runner) {
+            r.session.send(Frame::Probe);
+        }
+    }
+
+    /// [`Self::key_facts_of`] as an ask, for the callers that are not on the owner.
+    pub async fn key_facts(&self, arch: &str) -> villa::Result<Vec<BTreeMap<String, String>>> {
+        let arch = arch.to_string();
+        self.ask_owner(move |_, _, st| Self::key_facts_of(st, &arch))
+            .await
+    }
+
+    /// `jobs.manifests-per-key` from now on, as READ says at each end of a recorded job (never kept).
+    pub fn read_manifests_per_key(&self, read: ManifestsRead) {
+        self.setup_tell(move |_, _, st| st.manifests_per_key = Some(read));
+    }
+
     // checks and views
 
     /// `jobs/check-state`: where CHECK stands.
@@ -97,6 +146,19 @@ impl Queue {
             .await
             .map_err(|_| villa::Error::cancelled("the job store's writer ended"))?
             .map_err(|e| villa::Error::invalid(e.to_string()))
+    }
+
+    /// `jobs/reads`: the rows job ID's recording left, as `(unit, body)`; the stage's own row has the empty
+    /// unit ([`jb::recorded::STAGE_ROW`]). None: the store has no such job.
+    pub async fn reads_rows(&self, id: &str) -> villa::Result<Option<Vec<(String, String)>>> {
+        let job = id.to_string();
+        let later = self
+            .ask_owner(move |_, _, st| {
+                st.store
+                    .read_later(move |c| jb::recorded::reads_rows_in(c, &job))
+            })
+            .await?;
+        jb::answered(later).await
     }
 
     /// `jobs/why`: what job ID waits for, and what that waits for, to the end of the chain.
@@ -403,7 +465,7 @@ impl Queue {
         &self,
         id: &forseti::stage::StageId,
         tree_key: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         now: u64,
         max_age: Option<u64>,
     ) -> villa::Result<Option<Vec<String>>> {
@@ -419,7 +481,7 @@ impl Queue {
         &self,
         id: &forseti::stage::StageId,
         tree_key: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         fresh: bool,
         timing: bool,
     ) -> villa::Result<Option<(String, u64)>> {

@@ -533,6 +533,7 @@ impl Platform for LinuxPlatform {
                 },
                 git_ro: req.git_ro.clone(),
                 jobserver: req.jobserver.clone(),
+                trace: None,
                 uses: match &plan {
                     super::artifacts::Plan::Run(r) => r.uses.clone(),
                     _ => vec![],
@@ -547,6 +548,60 @@ impl Platform for LinuxPlatform {
                 },
             }),
         };
+        // a traced container stage runs behind the njosn shim (recorded keys). It is traced only when the runner can serve
+        // a listener and the job's own arguments hold the confinement the recorder relies on; else it runs as before and
+        // the helper says why it recorded nothing
+        let mut creq = creq;
+        let mut record = None;
+        if let (Some(tspec), super::artifacts::Plan::Run(r)) = (&meta.spec.derived.trace, &plan) {
+            let mut rs = crate::linux::jobexec::RecordSpec {
+                nonce: fresh_nonce(),
+                untraced: meta.no_trace,
+                mounts: njosn::MountTable::default(),
+                trace: tspec.clone(),
+                tables_dir: None,
+                maps: vec![],
+            };
+            if rs.untraced.is_none() {
+                rs.untraced = podman::trace::untraced_reason(&creq, njosn::probe::kernel().access);
+            }
+            if rs.untraced.is_none() {
+                let shim = own_copy("drgnx-njosn")?;
+                if let Some(m) = creq.runner.as_mut() {
+                    m.trace = Some(podman::trace::TraceMounts {
+                        shim,
+                        sock: dir.join(crate::helper::recorder::SOCK),
+                        nonce: rs.nonce,
+                    });
+                }
+                let trial = podman::argv(&creq, &caps, &ra).map_err(podman::Refusal::into_error)?;
+                if !podman::trace::access_args_ok(&trial) {
+                    if let Some(m) = creq.runner.as_mut() {
+                        m.trace = None;
+                    }
+                    rs.untraced = Some(forseti::recorded::NoTraceReason::NoAccess);
+                }
+            }
+            if rs.untraced.is_none() {
+                rs.mounts = podman::trace::mount_table(&creq);
+                // the stage's script writes its tables in the first output folder (a layer's upper, if it has one)
+                if let Some(first) = r.outputs.first() {
+                    let base = first.layer.as_ref().map_or(&first.host, |l| &l.upper);
+                    rs.tables_dir = Some(base.join(crate::helper::tables::DIR));
+                }
+                rs.maps = r
+                    .outputs
+                    .iter()
+                    .map(|o| {
+                        (
+                            PathBuf::from(&o.inside),
+                            o.layer.as_ref().map_or(o.host.clone(), |l| l.upper.clone()),
+                        )
+                    })
+                    .collect();
+            }
+            record = Some(rs);
+        }
         let container =
             podman::name_of(&ra.name_prefix, id).map_err(|r| villa::Error::invalid(r.message))?;
         let mut argv = vec!["podman".to_string()];
@@ -603,9 +658,11 @@ impl Platform for LinuxPlatform {
                 net: relay.as_ref().map(|r| r.0.clone()),
                 sidecar_argv: relay.map(|r| r.1).unwrap_or_default(),
                 container: (!is_host).then_some(container),
+                record,
                 ..HelperSpec::default()
             }),
             cache_stats,
+            no_trace: meta.no_trace,
         }
         .write(b, dir)
         .map_err(|e| villa::Error::unavailable(format!("job.json: {e}")))?;
@@ -721,6 +778,7 @@ impl Platform for LinuxPlatform {
                         caches: r.caches.clone(),
                         git_ro: req.git_ro.clone(),
                         jobserver: req.jobserver.clone(),
+                        trace: None,
                         uses: r.uses.clone(),
                         out: r.out.clone(),
                         env: r.env.clone(),
@@ -1086,6 +1144,15 @@ impl Platform for LinuxPlatform {
 }
 
 /// The processes in the cgroup DIR and the cgroups under it (DEPTH levels) whose program is named COMM (`PROC_ROOT/<pid>/comm`).
+/// An attempt's nonce: the shim sends it back, so only this attempt's container is taken. The hasher's keys are random per
+/// process and per instance, which is all a nonce needs here (it names an attempt, it guards nothing secret).
+fn fresh_nonce() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+}
+
 fn count_procs(b: &saman::Blocking, dir: &Path, proc_root: &Path, comm: &str, depth: u8) -> u32 {
     let mut n = 0;
     if let Ok(pids) = eitri::read_string(b, &dir.join("cgroup.procs"), eitri::SMALL_FILE) {

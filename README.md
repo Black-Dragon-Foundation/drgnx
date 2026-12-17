@@ -292,6 +292,7 @@ All crate names are Old Norse, in ASCII and lower case. This table lists the mai
 | `ratatoskr` | The hub: drgnx's agent runtime and the server of the hub protocol |
 | `runstav` | The hub protocol's contract: wire types, strict lines and HMAC proofs |
 | `gleipnir` | The sandbox: a spec and the bwrap, Landlock, seccomp and Seatbelt layers that enforce it |
+| `njosn` | The one seccomp reader: the listener, the call table, the task table, live path resolution and nesting |
 | `einherjar` | The agent sessions: each session's ACP connection, turns, steps, rewind and fork |
 | `hermod` | An ACP client: stamped updates, message ids and fork at a message |
 | `mimir` | A tools-only MCP server |

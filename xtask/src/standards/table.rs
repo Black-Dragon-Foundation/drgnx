@@ -54,6 +54,7 @@ pub const SCAN_RULES: &[&str] = &[
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
     "no-content-length-framing",
+    "no-listener-outside-owner",
 ];
 
 #[derive(Debug, Default, Deserialize)]

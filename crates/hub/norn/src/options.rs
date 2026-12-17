@@ -239,6 +239,7 @@ pub mod deny {
         "ai.roles",
         "jobs.checks-shown",
         "jobs.ended-days",
+        "jobs.manifests-per-key",
         "jobs.quiet-minutes",
         "jobs.wait-limit",
         "recordings.root",

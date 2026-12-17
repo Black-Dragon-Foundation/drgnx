@@ -456,6 +456,7 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
         mem_overshoot_mib: Some(seen.peak.saturating_sub(spec.grant.mem_cap_mib << 20) >> 20),
         peaks: vec![],
         cache: None,
+        recorded: None,
         disturbed,
         log: spec.log.display().to_string(),
     }
@@ -496,6 +497,7 @@ mod tests {
             unit_from_argv: None,
             helper: None,
             cache_stats: None,
+            no_trace: None,
         }
     }
 

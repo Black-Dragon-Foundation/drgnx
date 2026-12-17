@@ -6712,6 +6712,49 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   artifact inputs and the key listing are read from the freeze (`runners::frozen::FrozenFiles`: the commit's files with
   the overlay's laid over them, the overlay's bytes from the blob store), so an edit made after the submit reaches
   neither the graph nor the job a runner syncs (`an_edit_after_submit_never_reaches_the_job`).
+- **The listing** (`FrozenFiles::files`, `forseti::passkey::TreeFile`): each file with its path, its git mode and its blob
+  id. It holds the commit's files, the overlay's laid over them, then the declared extras: the files a runner's slot holds
+  after it syncs the same inputs (`the_listing_equals_the_slot_with_extras_and_overlay` proves it with real git). The mode
+  is in no declared key (`declared_keys_ignore_the_mode`); a recording's manifest (recorded keys) holds it.
+  `FrozenFiles::listing` is the `(path, blob id)` view of the same rows, for artifact globs. A stored listing of the old
+  format (`[path, blob]` rows) decodes with no mode: no manifest is made from it. `JobSpec.derived.listing_digest` is the
+  digest of the listing (`passkey::listing_digest`) that a traced stage's runner compares with its slot's.
+- **Traced stages** (`check::packjob::trace_spec`): a stage with `trace = true` (and no `timing` lane) gets
+  `JobSpec.derived.trace` (the facts it names and its preset's `[trace]` tables, `forseti::recorded::TraceSpec`) and
+  `derived.listing_digest`. The stage's `run` words that name tree files are in every unit key (`unitcache::key_cfg`,
+  `extra_files`). `StageId.recorded` (the facts the stage names; none: declared keys) is in `StageId::digest`, so a stage
+  that changes `trace` is another stage and the two kinds of record never mix. `StageId::fixed_part(facts)` is the one
+  hash of what a traced stage adds to a recorded key besides files: its entry hash, platform, architecture, toolchain,
+  artifact keys and the values of the facts it names (a fact the machine did not say differs from one it said empty). The
+  lookup before a job and the record after it both call it.
+- **The key facts of a runner** (`Remote.key_facts`, `Queue::key_facts_of`): the runner sends `Facts.key_facts`
+  (`kernel`, `cpu`, `memory`, `gpu`, in the text of the recording) in each `probe-result`. The `probe-result` handler is
+  the one writer: it replaces the value whole, and a probe with no facts, or with none read, makes it unknown (`None`).
+  `key_facts_of(arch)` gives each distinct value of the user's own (`mine`) runners of that architecture once, sorted;
+  a shared runner's facts never count.
+- **Recordings** (recorded keys; `runners::job::recorded`, `passes::record`). A traced stage's result holds
+  `recorded` (`forseti::recorded::Recorded`). The manifest is the pass record of a traced stage: no `job_unit_pass` row
+  is written for it, and a declared pass is never read for it. The end of its job writes, in the one transaction that
+  ends it: `job_unit_manifest(stage, unit, fixed, job, at, tests, body)` (the entries of a unit that passed with a
+  complete, trusted recording, taken at the facts of the lookup; the newest `jobs.manifests-per-key` of one
+  `(stage, unit, fixed)` stay, the older rows go in the same transaction),
+  `job_unit_reads(job, stage, unit, body)` (a `UnitReport` for each passed unit: recorded or its losses, its entry count,
+  its aborted calls; the row of the empty unit is the stage's own: outcome, calls by kind, answer-time histogram) and
+  `job_compile_verdict(hash, digest, verdict, job, at)` (the audit of each compile unit that ran; a unit whose compile did
+  not run takes the stored trusted verdict at its `(hash, digest)`). The tables go with their job.
+- **The lookup** (`queue::frames::units_listed`, `unitcache::answer_at`, `passes::manifest_hit_in`). When a runner lists
+  the units of a traced stage, the hub takes the key facts of that runner (`Remote.key_facts`) and the key of every unit
+  is `StageId::fixed_part(facts)`. A unit is left out of the command when a manifest of `(stage digest, unit, fixed)`
+  holds in the job's tree: the SQL reads at most `jobs.manifests-per-key` rows, newest first, and the tree is indexed
+  once for the answer (`TreeIndex`). With no key facts known there is no lookup (every unit runs); the plan keeps the
+  lookup's fixed part (`Listed.fixed`, in the job's store row, so a restart keeps it), and the end records only when the
+  facts the job measured give that same fixed part. If they differ (`LossReason::FactsChanged`), nothing is recorded and
+  the hub sends that runner one `probe` (`Queue::reprobe`); the mismatch is the event, no timer. `jobs/green` and reuse
+  take a traced stage's manifests under the facts of any of the user's own runners of the architecture
+  (`passes::green_in`, `reuse_in`); with none known, the stage's units are missing and `jobs/green` says so (`no_facts`).
+  `jobs/check-state` gives each stage row `warnings` (`recorded::no_record_line`), and `jobs/reads` the rows of a job.
+  The fixed part leaves out the lock files and the stage's env words: its entry hash holds the env, and a manifest holds
+  each lock file the unit read.
 - **The graph** (`check::graph`, pure): `expand` turns the words (`STAGE`, `STAGE=ROWS`, a pipeline) into stages, each
   after its `needs`, once each; every stage becomes a `Planned` job with its argv (`{rows}` kept as one item only when
   rows are selected, through the stage's dialect), its toolchain's identity, the artifacts it uses (key and build spec)

@@ -167,6 +167,64 @@ pub async fn why(f: &Front, _: &Caller, p: ById) -> Result<Why, Error> {
     })
 }
 
+/// `jobs/reads`: what job ID's recording gave for each passed unit: a record, or why it has none.
+pub async fn reads(
+    f: &Front,
+    _: &Caller,
+    p: runstav::methods::runners::ReadsParams,
+) -> Result<runstav::methods::runners::Reads, Error> {
+    use leidangr::runners::job::recorded::{STAGE_ROW, StageStats};
+    use runstav::methods::runners::{Reads, UnitReadsRow};
+    let q = crate::exec::queue(f)?;
+    let rows = q
+        .reads_rows(p.id.0.as_str())
+        .await
+        .map_err(owner_error)?
+        .ok_or_else(|| {
+            error(
+                ErrorCode::InvalidParams,
+                format!("no job {}", p.id.0.as_str()),
+            )
+        })?;
+    let mut out = Reads {
+        outcome: None,
+        units: vec![],
+        counts: vec![],
+        answer_ns: vec![],
+    };
+    for (unit, body) in rows {
+        if unit == STAGE_ROW {
+            if let Ok(s) = serde_json::from_str::<StageStats>(&body) {
+                out.outcome = Some(s.outcome);
+                out.counts = s.counts.into_iter().collect();
+                out.answer_ns = s.answer_ns;
+            }
+            continue;
+        }
+        if p.unit.as_ref().is_some_and(|u| u.0 != unit) {
+            continue;
+        }
+        let Ok(c) = serde_json::from_str::<forseti::recorded::UnitReport>(&body) else {
+            continue;
+        };
+        out.units.push(UnitReadsRow {
+            unit,
+            recorded: c.recorded,
+            entries: c.entries,
+            aborted: c.aborted,
+            losses: c
+                .losses
+                .iter()
+                .map(|l| match &l.path {
+                    Some(path) => format!("{:?} {path}", l.reason),
+                    None => format!("{:?}", l.reason),
+                })
+                .collect(),
+        });
+    }
+    Ok(out)
+}
+
 /// `jobs/tests`: how far job ID's tests are, as its runner last told.
 pub async fn tests(f: &Front, _: &Caller, p: TestsParams) -> Result<TestsAnswer, Error> {
     let q = crate::exec::queue(f)?;

@@ -16,6 +16,9 @@ use super::jobpack::Source;
 pub struct Green {
     /// `(stage, unit)`, in the gate's order.
     pub missing: Vec<(String, String)>,
+    /// The traced stages whose units cannot be judged, because no runner of the stage's architecture has told its key
+    /// facts yet: their units are missing, and `lines` says why.
+    pub no_facts: Vec<String>,
 }
 
 /// The stages the project file's `[gate]` names, in its order, each with its `max-age`.
@@ -57,18 +60,20 @@ pub fn missing_of(answers: Vec<(String, Option<Vec<String>>)>) -> Green {
                     .map(move |u| (stage.clone(), u))
             })
             .collect(),
+        no_facts: vec![],
     }
 }
 
 /// The `MISSING stage unit` lines, one each.
 pub fn lines(g: &Green) -> String {
-    g.missing
-        .iter()
-        .map(|(s, u)| match u.is_empty() {
-            true => format!("MISSING {s}\n"),
-            false => format!("MISSING {s} {u}\n"),
-        })
-        .collect()
+    let missing = g.missing.iter().map(|(s, u)| match u.is_empty() {
+        true => format!("MISSING {s}\n"),
+        false => format!("MISSING {s} {u}\n"),
+    });
+    let notes = g.no_facts.iter().map(|s| {
+        format!("NOTE {s}: no runner's facts are known, so its recorded units are missing\n")
+    });
+    missing.chain(notes).collect()
 }
 
 /// The stages with something missing, once each, in the gate's order: what `--run` submits.
@@ -151,9 +156,23 @@ mod tests {
                 ("nextest".into(), "b".into()),
                 ("deny".into(), ".".into()),
             ],
+            ..Green::default()
         };
         assert_eq!(run_stages(&g), ["nextest", "deny"]);
         assert!(run_stages(&Green::default()).is_empty());
+    }
+
+    // [D] pure: a traced stage whose runner facts are unknown is missing, and the line says why: the user must not read it
+    // as an old record
+    #[test]
+    fn a_traced_stage_with_no_runner_facts_says_so() {
+        let mut g = missing_of(vec![("nextest".into(), Some(vec!["a".into()]))]);
+        g.no_facts = vec!["nextest".into()];
+        assert_eq!(
+            lines(&g),
+            "MISSING nextest a\nNOTE nextest: no runner's facts are known, so its recorded units are missing\n"
+        );
+        assert_eq!(exit_code(&Ok(g)), 1);
     }
 
     // [D] pure: a stage the store has no unit list for at this tree (no gate run listed it, as on a new tree) is never

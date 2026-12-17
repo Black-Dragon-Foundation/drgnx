@@ -321,6 +321,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "How many minutes a running job may show no life (no CPU, no output, no test progress) before it is called quiet.",
     ),
     setting(
+        "jobs.manifests-per-key",
+        S,
+        "How many manifests of recorded reads the job store keeps for one unit and one fixed part of its key (at least 1).",
+    ),
+    setting(
         "jobs.checks-shown",
         S,
         "How many ended checks `jobs checks` and the jobs panel list besides the open ones (1 to 200).",
@@ -713,6 +718,8 @@ pub struct RuntimeValues {
     pub jobs_quiet_minutes: u64,
     /// `jobs.checks-shown`: how many ended checks the checks list shows besides the open ones (1 to 200).
     pub jobs_checks_shown: u64,
+    /// `jobs.manifests-per-key`: how many manifests one `(stage, unit, fixed part)` keeps (at least 1).
+    pub jobs_manifests_per_key: u64,
     /// `jobs.sizing`: the sizing table of the runners' jobs (job-sizing design §5.9) as the user (and a repository,
     /// which may only make the rules safer) wrote it; the queue decodes it (`forseti::SizingSettings::for_machine`).
     pub jobs_sizing: serde_json::Value,

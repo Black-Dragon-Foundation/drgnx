@@ -528,6 +528,7 @@ fn state(stages: &[(&str, &str, Option<&str>)]) -> CheckState {
                 log: None,
                 outputs: None,
                 needs_user: vec![],
+                warnings: vec![],
             })
             .collect(),
         ended: None,
@@ -1592,4 +1593,29 @@ fn a_job_is_moved_forced_and_a_project_sends_by_mode() {
         }
     })
     .unwrap();
+}
+
+/// [D] pure: `jobs reads J [--unit U]` asks `jobs/reads` for the job, and for one unit when it names one
+#[test]
+fn jobs_reads_parses_its_unit() {
+    saman::entry(|b| {
+        let cwd = Path::new("/w");
+        let m = |a: &[&str]| p(a).ok().and_then(|c| c.request(b, cwd));
+        assert_eq!(
+            m(&["reads", "j1", "--unit", "hrafn"]),
+            Some(("jobs/reads", json!({"id": "j1", "unit": "hrafn"})))
+        );
+        assert_eq!(
+            m(&["reads", "j1"]),
+            Some(("jobs/reads", json!({"id": "j1"})))
+        );
+        assert!(p(&["reads"]).is_err(), "a job id is needed");
+    })
+    .unwrap();
+}
+
+/// [D] pure: compare mode is gone: `jobs compare` is no subcommand
+#[test]
+fn jobs_compare_is_an_unknown_subcommand() {
+    assert!(p(&["compare", "j1"]).is_err());
 }

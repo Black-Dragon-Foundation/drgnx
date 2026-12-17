@@ -230,6 +230,9 @@ impl Queue {
             (Verdict::Infra, Some(w)) => format!("infra: {w}"),
             (Verdict::Infra, None) => "infra".to_string(),
         };
+        // the check is the store's: its end once every stage ended, else how each stage stands
+        let (rec, state, ends, warnings) = found?;
+        let warned = |job: &str| warnings.get(job).cloned().unwrap_or_default();
         let from_ended = |e: &runstav::methods::runners::CheckEnded| CheckState {
             check: e.check.clone(),
             done: true,
@@ -250,12 +253,13 @@ impl Queue {
                     log: s.log.clone().or_else(|| self.job_log(b, &s.job)),
                     outputs: self.job_outputs(b, &s.job),
                     needs_user: vec![],
+                    warnings: warned(&s.job),
                 })
                 .collect(),
             ended: Some(e.clone()),
         };
         // the check is the store's: its end once every stage ended, else how each stage stands
-        let (rec, state, ends) = found?;
+
         if let jb::check::CheckState::Ended(e) = &state {
             return Some(from_ended(e));
         }
@@ -274,6 +278,7 @@ impl Queue {
                         log: row.log,
                         outputs: self.job_outputs(b, &s.job),
                         needs_user: vec![],
+                        warnings: warned(&s.job),
                     };
                 }
                 let state = match live(&s.job) {
@@ -296,6 +301,7 @@ impl Queue {
                     log: None,
                     outputs: None,
                     needs_user: self.needs_user_in(st, &s.job),
+                    warnings: vec![],
                 }
             })
             .collect();

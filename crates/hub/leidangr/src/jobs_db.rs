@@ -9,8 +9,9 @@
 //!
 //! - the job store (`leidangr::runners::job`): `job` (one row per job: its phase's word, when it ended, and the whole job
 //!   as JSON: its only truth; a big list of artifact build specs is a reference `{"$blob": digest}` to its one row in
-//!   `job_blob`, `runners::job::blobs`), `job_event` (the phase history), `job_input`, `job_units`, `attempt`, `job_unit_pass` and
-//!   `job_listing` (views written in the transaction that ends a job), `job_tests`, `job_check`, `runner_health`,
+//!   `job_blob`, `runners::job::blobs`), `job_event` (the phase history), `job_input`, `job_units`, `attempt`, `job_unit_pass`,
+//!   `job_listing`, `job_unit_manifest`, `job_unit_reads` and `job_compile_verdict` (views written in the transaction that
+//!   ends a job), `job_tests`, `job_check`, `runner_health`,
 //!   `runner_allow`, `local_feature`, `local_switch`; `graph_event` (the resource graph's edges, pruned at 14 days);
 //! - the runner artifacts (`leidangr::runners::artifact`): `artifact` (one row per project, key and variant) and
 //!   `artifact_copy` (one row per copy on a machine, its state as one body);
@@ -49,6 +50,18 @@ const STEP_5: &str = JOB_BLOB;
 fn step_6(b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
     crate::runners::job::blobs::migrate(b, tx)
 }
+
+/// 6 to 7 (recorded keys): the manifest of each recorded unit pass (it is the pass record of a traced stage, with its test
+/// count), what each unit's recording read or lost (`job_unit_reads`), and the audit verdict of each compile unit. All
+/// three go with their job. The manifests of one `(stage, unit, fixed)` keep
+/// the newest `jobs.manifests-per-key`; the job store's one writer prunes them in the transaction that adds one.
+const STEP_7: &str = RECORDED;
+
+/// The tables of [`STEP_7`]: a fresh file has them from its start.
+const RECORDED: &str = "\
+create table job_unit_manifest(stage text not null, unit text not null, fixed text not null, job text not null, at integer not null, tests integer not null, body text not null, primary key(stage, unit, fixed, job)); \
+create table job_unit_reads(job text not null, stage text not null, unit text not null, body text not null, primary key(job, stage, unit)); \
+create table job_compile_verdict(hash text not null, digest text not null, verdict text not null, job text not null, at integer not null, primary key(hash, digest, job));";
 
 /// The `job_blob` table: a fresh file has it from its start, an older one from [`STEP_5`].
 const JOB_BLOB: &str = "create table job_blob(digest text primary key, body text not null);";
@@ -120,7 +133,7 @@ create table local_feature(project text primary key, body text not null);";
 /// The whole of jobs.db: the tables above, then the general outbox, version counters and kept commands.
 fn create() -> String {
     format!(
-        "{TABLES}\n{}\n{}\n{}\n{LOCAL_SWITCH}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{JOB_BLOB}",
+        "{TABLES}\n{}\n{}\n{}\n{LOCAL_SWITCH}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{JOB_BLOB}\n{RECORDED}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA
@@ -158,6 +171,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 6,
             up: urdr::schema::Up::Rust(step_6),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 7,
+            up: urdr::schema::Up::Sql(STEP_7),
             foreign_keys_off: false,
         },
     ],

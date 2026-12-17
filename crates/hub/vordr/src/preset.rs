@@ -91,6 +91,8 @@ pub struct Preset {
     pub used_report: Option<String>,
     /// The `[fetch]` table: how a stage with `deps` gets this ecosystem's packages offline (none: no `deps`).
     pub fetch: Option<FetchDecl>,
+    /// The `[trace]` table: how a recording maps to units (recorded keys). None: a stage of this preset is not traced.
+    pub trace: Option<forseti::recorded::TraceTables>,
 }
 
 /// A preset's `[fetch]` table (docs/guide/job-packs.md, "Presets"): the fetch artifact `deps-<preset>` and how a stage
@@ -155,6 +157,16 @@ const TOP: &[&str] = &[
     "jobserver",
     "used-report",
     "fetch",
+    "trace",
+];
+const TRACE: &[&str] = &[
+    "exec-units",
+    "compile-units",
+    "unit-edges",
+    "compile-from-argv",
+    "build-script-from-exe",
+    "rerun-if-changed",
+    "build-step",
 ];
 const FETCH: &[&str] = &[
     "shape",
@@ -250,6 +262,7 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
             .and_then(|i| i.as_str())
             .map(String::from),
         fetch: None,
+        trace: None,
     };
     if let Some(t) = root.get("outputs").and_then(|i| i.as_table_like()) {
         for (n, item) in t.iter() {
@@ -346,6 +359,9 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
     if let Some(f) = root.get("fetch") {
         p.fetch = fetch_decl(&mut cx, f);
     }
+    if let Some(t) = root.get("trace") {
+        p.trace = trace_decl(&mut cx, t);
+    }
     if cx.errs.is_empty() {
         Ok(p)
     } else {
@@ -371,6 +387,52 @@ fn argvs(cx: &mut Cx, item: &Item, key: &str) -> Vec<Vec<String>> {
             }
         })
         .collect()
+}
+
+/// A preset's `[trace]` table: three table commands and five patterns; every key is needed.
+fn trace_decl(cx: &mut Cx, item: &Item) -> Option<forseti::recorded::TraceTables> {
+    let Some(t) = item.as_table_like() else {
+        cx.err(item.span(), "`trace` is a table");
+        return None;
+    };
+    cx.keys(t, &[TRACE], "`[trace]`");
+    let mut missing = false;
+    let mut cmd = |cx: &mut Cx, k: &str| {
+        let v = t.get(k).map(|i| strings(cx, i, k)).unwrap_or_default();
+        missing |= v.is_empty();
+        v
+    };
+    let (exec_units, compile_units, unit_edges) = (
+        cmd(cx, "exec-units"),
+        cmd(cx, "compile-units"),
+        cmd(cx, "unit-edges"),
+    );
+    let mut pat = |k: &str| {
+        let v = t
+            .get(k)
+            .and_then(|i| i.as_str())
+            .map(String::from)
+            .unwrap_or_default();
+        missing |= v.is_empty();
+        v
+    };
+    let out = forseti::recorded::TraceTables {
+        exec_units,
+        compile_units,
+        unit_edges,
+        compile_from_argv: pat("compile-from-argv"),
+        build_script_from_exe: pat("build-script-from-exe"),
+        rerun_if_changed: pat("rerun-if-changed"),
+        build_step: pat("build-step"),
+    };
+    if missing {
+        cx.err(
+            item.span(),
+            "`[trace]` needs every key: exec-units, compile-units, unit-edges (commands) and compile-from-argv, build-script-from-exe, rerun-if-changed, build-step (patterns)",
+        );
+        return None;
+    }
+    Some(out)
 }
 
 fn fetch_decl(cx: &mut Cx, item: &Item) -> Option<FetchDecl> {

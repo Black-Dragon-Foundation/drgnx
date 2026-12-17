@@ -184,6 +184,10 @@ pub struct Facts {
     pub net: Vec<super::net::NetFact>,
     /// What the pool's file system can do for a second build folder: clone, overlay ([`forseti::share`]).
     pub share: forseti::share::ShareFacts,
+    /// The machine facts that a traced stage may name (recorded keys): `kernel`, `cpu`, `memory`, `gpu`, in the text the
+    /// recording uses. Empty: none read (a host that cannot trace, a Mac).
+    #[serde(default)]
+    pub key_facts: std::collections::BTreeMap<String, String>,
 }
 
 /// One thing the host lacks, and what the user runs there to fix it.

@@ -1086,6 +1086,10 @@ pub struct StageState {
     /// no one, or it ended. `jobs check --wait` ends when every unfinished stage has one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs_user: Vec<NeedsUser>,
+    /// Where the declared key of its pass records misses files that its recorded units read (recorded keys, compare
+    /// mode): one line for each unit, as `jobs check` prints it. Empty: nothing was recorded, or the key misses nothing.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// One thing a waiting stage needs from the user.
@@ -1590,6 +1594,50 @@ pub struct TestsSubscribe {
     pub ids: Vec<Bounded<String, 64>>,
 }
 
+/// `jobs/reads`' params: the job, and one unit of it (none: every unit).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadsParams {
+    pub id: Bounded<String, 64>,
+    #[serde(default)]
+    pub unit: Option<Bounded<String, 256>>,
+}
+
+/// What one passed unit's recording gave: a record, or why it has none.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct UnitReadsRow {
+    pub unit: String,
+    /// Whether the unit has a record (a manifest): it is then left out of the next job whose tree holds it.
+    pub recorded: bool,
+    /// How many entries its manifest holds (0 without a record).
+    pub entries: u64,
+    /// What the recorder lost for it, as `REASON` or `REASON PATH`.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub losses: Vec<String>,
+    /// The calls the recorder could not answer in time.
+    pub aborted: u64,
+}
+
+/// `jobs/reads`' answer.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct Reads {
+    /// How the stage's recording ended, in words; none: the job made no recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub units: Vec<UnitReadsRow>,
+    /// The calls the recorder answered, by kind, as `(kind, count)`, sorted by kind.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub counts: Vec<(String, u64)>,
+    /// The histogram of its answer times: `(upper bound in ns, count)`.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub answer_ns: Vec<(u64, u64)>,
+}
+
 /// `jobs/tests`' params: the job to read.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1819,6 +1867,9 @@ pub struct GreenAnswer {
     pub missing: Vec<GreenMissing>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub ran: Vec<String>,
+    /// The traced stages whose units are missing because no runner has told its key facts yet.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub no_facts: Vec<String>,
 }
 
 /// `jobs/output`'s params: the worktree, the stage, and whose pass answers (the author's own by default, as the check of
@@ -2297,6 +2348,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Paged { default: JOBS_STATUS_DEFAULT_LIMIT, max: JOBS_STATUS_MAX_LIMIT },
             classes: [User, Agent], writes: false,
             doc: "the live jobs with what each waits for (a page of jobs and of waiters at a time: limit, cursor; next and remaining in the answer), and each machine's free memory, pressure, reservations, island holder and disk classes (whole on each page, at most 256 machines)",
+        ),
+        method!(
+            "jobs/reads", JobsReads(ReadsParams) -> Reads,
+            size: Small,
+            classes: [User, Agent], writes: false,
+            doc: "what a job's recording gave for each passed unit of a traced stage: a record (a manifest, with its entry count) or why it has none (what the recorder lost, with the paths), and the calls it could not answer in time; then the recorder's calls by kind and its answer-time histogram; invalid-params for a job the hub does not know",
         ),
         method!(
             "jobs/why", JobsWhy(super::exec::ById) -> Why,
