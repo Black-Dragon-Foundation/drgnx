@@ -212,7 +212,7 @@ pub struct Cfg {
     pub hub_boot_id: String,
     /// The hub's `$XDG_RUNTIME_DIR`, where the generated ssh configs are (`ssh -G` reads one).
     pub runtime_dir: PathBuf,
-    /// The built bundles: `<arch>/sleipnir` (and `drgnx-key`, `drgnx-px-<arch>-linux-musl`), as `drgnx build runner-bundle` leaves them.
+    /// The built bundles: `<arch>/sleipnir` (and the other files of the list in `runners::bundle`), as `drgnx build runner-bundle` leaves them.
     pub bundles: PathBuf,
     /// Why those bundles are not this hub's own build (the install's manifest names another commit or runner protocol):
     /// no runner is given them, and the runner's row says it. None: the bundle is the hub's own, or a development build.

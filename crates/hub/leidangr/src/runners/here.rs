@@ -2,7 +2,7 @@
 //! runner (`docs/develop/hub.md`, "Runners: the queue"). A pack job (a check stage, an artifact build, a canary) placed
 //! here runs through it: units, rows, artifacts and the end are the runner path's, with no second implementation.
 //!
-//! - The hub's bundle (`sleipnir`, `drgnx-key`, the relay) is installed under `<root>/bin/<version>/`, so `bundle` and
+//! - The hub's bundle (the files of `runners::bundle`: all of them, or none) is installed under `<root>/bin/<version>/`, so `bundle` and
 //!   `job-exec` resolve as they do on a runner. The installed `sleipnir` is the process that runs.
 //! - `serve` is a process of its own (`sleipnir serve` with the flags of [`Config::to_args`]); its stdin and stdout are the
 //!   control channel of a [`Session`]. The hub holds no runner thread and no GPU-probe library. The bulk channels stay
