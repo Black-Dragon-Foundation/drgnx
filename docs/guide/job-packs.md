@@ -30,6 +30,13 @@ expect = { min-ran = 1 }
 check = ["unit"]
 ```
 
+## The format version
+
+`jobs = N` is the pack's format version. A hub reads the present format and the one before it (now 1 and 2). A new key
+that an older hub does not know raises the number. A pack of a newer format is refused with the number it needs and the
+way out: "the pack needs format 3: this hub reads formats 1 and 2; install a newer hub (`ratatoskr update`)". It is never
+refused as an unknown key.
+
 ## Rows and parsers
 
 A job's own `env` never names a variable that starts with `DRGNX_`: the runner refuses the job (`infra: pack`). A command

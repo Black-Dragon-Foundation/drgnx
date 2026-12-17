@@ -19,8 +19,13 @@ use toml_edit::{Document, Item, TableLike, Value};
 /// The pack's file in a tree.
 pub const FILE: &str = ".drgnx/jobs.toml";
 
-/// The schema version this reader knows.
-pub const VERSION: i64 = 1;
+/// The newest schema version this reader knows. Version 2 added the stage keys `trace` and `facts` and the preset's
+/// `[trace]` table (recorded keys).
+pub const VERSION: i64 = 2;
+
+/// The oldest schema version this reader still takes: the hub reads the present and the previous format, so a pack that
+/// was valid one release ago keeps working.
+pub const OLDEST: i64 = 1;
 
 /// Every field of a stage, an artifact, a toolchain or a cache (TOML names): `forseti::artifact::FIELDS`, the list the
 /// key's property row walks, so a field is added in one place.
@@ -1141,11 +1146,18 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
     let root = doc.as_table();
     cx.keys(root, &[TOP], "the pack");
     let version = root.get("jobs").and_then(|v| v.as_integer());
-    if version != Some(VERSION) {
-        cx.err(
+    match version {
+        Some(v) if (OLDEST..=VERSION).contains(&v) => {}
+        Some(v) if v > VERSION => cx.err(
+            root.get("jobs").and_then(|v| v.span()),
+            format!(
+                "the pack needs format {v}: this hub reads formats {OLDEST} and {VERSION}; install a newer hub (`ratatoskr update`)"
+            ),
+        ),
+        _ => cx.err(
             root.get("jobs").and_then(|v| v.span()),
             format!("`jobs = {VERSION}` (the schema version) is the pack's first line"),
-        );
+        ),
     }
     let project = root
         .get("project")
@@ -1720,6 +1732,8 @@ pub fn merge_overlay(repo: JobPack, overlay: JobPack) -> JobPack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod rk;
 
     const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
