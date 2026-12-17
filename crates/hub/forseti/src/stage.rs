@@ -101,12 +101,18 @@ impl StageId {
             }
         }
         let x = &self.key.extras;
-        for s in x.files.iter().chain(&x.global_dirs) {
+        for s in x.files.iter().chain(&x.whole_tree).chain(&x.global_dirs) {
             f.str(s);
         }
         for (a, b) in &x.deps {
             f.str(a);
             f.str(b);
+        }
+        for (u, ps) in &x.key_paths {
+            f.str(u);
+            for p in ps {
+                f.str(p);
+            }
         }
         // a traced stage keeps manifests, not declared passes: its records never mix with an untraced stage's
         if let Some(facts) = &self.recorded {
@@ -165,6 +171,40 @@ impl StageId {
         let platform = self.platform();
         passkey::unit_keys(&self.stage_key(&platform), units, files, &self.key.extras)
     }
+
+    /// Whether the keys of this stage need its unit list: it lists units, and none of them is keyed by claims (a stage
+    /// with `key-paths` is asked for its one whole-tree key).
+    pub fn needs_listing(&self) -> bool {
+        self.key.lists && self.key.extras.key_paths.is_empty()
+    }
+
+    /// The keys `jobs green` asks for: a stage with `key-paths` its one whole-tree key (the unit `.`), any other the
+    /// keys of UNITS.
+    pub fn gate_keys(&self, units: &[UnitDef], files: &[TreeFile]) -> BTreeMap<String, String> {
+        if self.key.extras.key_paths.is_empty() {
+            let platform = self.platform();
+            passkey::unit_keys(&self.stage_key(&platform), units, files, &self.key.extras)
+        } else {
+            self.unit_key(passkey::PROJECT, &[], files)
+                .map(|k| BTreeMap::from([(passkey::PROJECT.to_string(), k)]))
+                .unwrap_or_default()
+        }
+    }
+
+    /// The key of UNIT among UNITS at FILES: the one function; the whole tree is `unit_key(".", …)`.
+    pub fn unit_key(&self, unit: &str, units: &[UnitDef], files: &[TreeFile]) -> Option<String> {
+        let platform = self.platform();
+        let key = self.stage_key(&platform);
+        if unit == passkey::PROJECT {
+            // the whole tree: every file the stage reads, whatever the units are
+            let extras = Extras {
+                key_paths: vec![],
+                ..self.key.extras.clone()
+            };
+            return passkey::unit_keys(&key, &[], files, &extras).remove(passkey::PROJECT);
+        }
+        passkey::unit_keys(&key, units, files, &self.key.extras).remove(unit)
+    }
 }
 
 fn hex(f: Feed) -> String {
@@ -219,8 +259,8 @@ mod tests {
         let base = id().unit_keys(&units, &with_pack("j1"));
         assert_eq!(id().unit_keys(&units, &with_pack("j2")), base);
         assert_eq!(
-            id().unit_keys(&[], &with_pack("j1")),
-            id().unit_keys(&[], &with_pack("j2"))
+            id().unit_key(".", &units, &with_pack("j1")),
+            id().unit_key(".", &units, &with_pack("j2"))
         );
         let env = StageId {
             entry_hash: "e2".into(),
@@ -329,28 +369,73 @@ mod tests {
         assert_eq!(on_x86.arch(), "x86_64");
         assert_eq!(on_arm.arch(), "aarch64");
         assert_ne!(
-            on_x86.unit_keys(&[], &tree()),
-            on_arm.unit_keys(&[], &tree()),
+            on_x86.unit_key(".", &[], &tree()),
+            on_arm.unit_key(".", &[], &tree()),
             "a pass on one architecture is no pass on another"
         );
         assert!(on_x86.platform().contains("x86_64"));
     }
 
-    // [D] pure: a stage with no units has the whole tree as the unit `.`, a key follows the tree, and a listed stage has
-    // one key for each unit
+    // [D] pure: one function; the whole tree is the unit `.`, and a key follows the tree
     #[test]
-    fn the_whole_tree_is_the_dot_unit_and_a_key_follows_the_tree() {
+    fn one_unit_key_function_and_the_whole_tree_is_the_dot_unit() {
         let s = id();
-        let keys = s.unit_keys(&[], &tree());
-        let whole = keys.get(".").expect("the whole tree's key");
+        let whole = s.unit_key(".", &[], &tree()).expect("the whole tree's key");
         assert_eq!(whole.len(), 64);
+        assert_eq!(s.unit_keys(&[], &tree()).get("."), Some(&whole));
         let mut moved = tree();
         moved[0].blob = "b9".into();
-        assert_ne!(s.unit_keys(&[], &moved).get("."), Some(whole));
+        assert_ne!(s.unit_key(".", &[], &moved), Some(whole));
         let units = [unit("x", "crates/x"), unit("y", "crates/y")];
+        assert!(s.unit_key("x", &units, &tree()).is_some());
         assert_eq!(
-            s.unit_keys(&units, &tree()).keys().collect::<Vec<_>>(),
+            s.unit_key("zz", &units, &tree()),
+            None,
+            "a unit the stage does not have"
+        );
+    }
+
+    // [D] pure: green asks the whole tree's one key of a stage with `key-paths`, the unit keys of any other
+    #[test]
+    fn green_asks_the_whole_key_of_a_claiming_stage_and_the_unit_keys_of_the_others() {
+        let plain = StageId {
+            key: KeyCfg {
+                lists: true,
+                ..KeyCfg::default()
+            },
+            ..id()
+        };
+        let units = [unit("x", "crates/x"), unit("y", "crates/y")];
+        assert!(plain.needs_listing());
+        assert_eq!(
+            plain.gate_keys(&units, &tree()).keys().collect::<Vec<_>>(),
             vec!["x", "y"]
+        );
+        let claiming = StageId {
+            key: KeyCfg {
+                lists: true,
+                extras: Extras {
+                    key_paths: vec![("x".into(), vec!["docs/x/".into()])],
+                    ..Extras::default()
+                },
+                ..KeyCfg::default()
+            },
+            ..id()
+        };
+        assert!(
+            !claiming.needs_listing(),
+            "the whole tree's key needs no list"
+        );
+        let keys = claiming.gate_keys(&units, &tree());
+        assert_eq!(keys.keys().collect::<Vec<_>>(), vec!["."]);
+        assert_eq!(keys.get("."), claiming.unit_key(".", &[], &tree()).as_ref());
+        let flat = StageId {
+            key: KeyCfg::default(),
+            ..id()
+        };
+        assert!(
+            !flat.needs_listing(),
+            "a stage that lists nothing has the one unit"
         );
     }
 

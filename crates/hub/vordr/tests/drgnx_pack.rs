@@ -1161,6 +1161,88 @@ fn an_artifact_that_runs_cargo_is_not_held_to_few_cores() {
     assert!(seen > 0, "conformance-bin runs cargo");
 }
 
+/// [D] pure (cache audit, A1): the xtask tests read the sources of the hub crates, which are outside the unit's closure, so
+/// the unit's key must cover the whole tree: a pass record of an old tree never hides a red in a crate the key does not list
+#[test]
+fn the_xtask_unit_of_the_nextest_stage_is_keyed_by_the_whole_tree() {
+    let p = pack();
+    let key = format!("{:?}", p.resolve("nextest").unwrap().get("key-whole-tree"));
+    assert!(key.contains("xtask"), "key-whole-tree is {key}");
+}
+
+/// The packages whose sources read the repository's own pack file by path (an `include_str!` of it, outside the test
+/// fixtures), under DIR: the crate that holds the file is the unit whose tests read it.
+fn pack_readers(
+    b: &saman::Blocking,
+    dir: &std::path::Path,
+    package: Option<&str>,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return;
+    };
+    // the macro and the path are written in two parts: this file is not found by its own scan
+    let (mac, path) = (
+        concat!("include_", "str!("),
+        concat!("/.drgnx/", "jobs.toml\""),
+    );
+    let mut here = package.map(str::to_string);
+    if let Ok(text) = eitri::fs::read_to_string(b, dir.join("Cargo.toml"))
+        && let Ok(doc) = text.parse::<toml_edit::DocumentMut>()
+        && let Some(name) = doc
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .and_then(|n| n.as_str())
+    {
+        here = Some(name.to_string());
+    }
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if eitri::fs::is_dir(b, &p) {
+            if name != "target" {
+                pack_readers(b, &p, here.as_deref(), out);
+            }
+        } else if name.ends_with(".rs")
+            && let Ok(text) = eitri::fs::read_to_string(b, &p)
+            && text
+                .lines()
+                .any(|l| l.contains(mac) && l.contains(path) && !l.contains("fixtures"))
+            && let Some(pkg) = &here
+        {
+            out.insert(pkg.clone());
+        }
+    }
+}
+
+/// [D] pure (cache audit, A3): the pack file is in no unit's key, so a unit whose tests read the file by path would keep a
+/// pass record after an edit of it. Every such unit is keyed by the whole tree in the `nextest` stage. The scan finds the
+/// readers, so a new one fails here and not in a gate.
+#[test]
+fn every_unit_whose_tests_read_the_pack_file_is_keyed_by_the_whole_tree() {
+    let p = pack();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut readers = std::collections::BTreeSet::new();
+    saman::entry(|b| {
+        for top in ["crates", "app", "xtask"] {
+            pack_readers(b, &root.join(top), None, &mut readers);
+        }
+    })
+    .unwrap();
+    // the scan reads the sources: this crate and the planner's tests are readers
+    assert!(
+        readers.contains("vordr") && readers.contains("leidangr"),
+        "the scan found {readers:?}"
+    );
+    let key = format!("{:?}", p.resolve("nextest").unwrap().get("key-whole-tree"));
+    for r in &readers {
+        assert!(
+            key.contains(&format!("\"{r}\"")),
+            "{r} reads the pack file: it belongs in key-whole-tree of nextest ({key})"
+        );
+    }
+}
+
 /// [D] pure (cache audit, A4): `cargo deny` writes no build output, so the stage takes no pool folder
 #[test]
 fn the_deny_stage_takes_no_pool_folder() {

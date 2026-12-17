@@ -1869,6 +1869,7 @@ impl Queue {
             let plan = jb::passes::Listed {
                 units: run.units.clone(),
                 record: run.record.clone(),
+                whole: run.whole.clone(),
                 fixed: run.fixed.clone(),
             };
             if let Err(e) = st.store.put_plan(&r.job, &plan) {
@@ -1948,6 +1949,7 @@ impl Queue {
             units: listed.units,
             record: listed.record,
             cached: vec![],
+            whole: listed.whole,
             fixed: lookup.clone(),
         };
         let rows = super::unitcache::rows_of(result);

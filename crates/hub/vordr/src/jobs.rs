@@ -86,8 +86,10 @@ const STAGE_ONLY: &[&str] = &[
     "scope-features",
     "units",
     "key-extra-deps",
+    "key-whole-tree",
     "key-global-dirs",
     "key-extra-files",
+    "key-paths",
     "wall-min",
     "tools",
     "deps",
@@ -119,21 +121,11 @@ const GATE: &[&str] = &["stages", "max-age"];
 const RESERVED: &[&str] = &["matrix", "matrices", "sync", "sparse", "shards", "bisect"];
 const LATER: &str = "is not built yet (after launch)";
 /// Keys that a recording replaces (recorded keys): a pack that sets one is refused, with the message that names the
-/// replacement.
-const GONE: &[(&str, &str)] = &[
-    (
-        "key-paths",
-        "`key-paths` is gone: set `trace = true` on the stage; its keys are then the files that each unit read (recorded keys)",
-    ),
-    (
-        "key-whole-tree",
-        "`key-whole-tree` is gone: set `trace = true` on the stage; its keys are then the files that each unit read (recorded keys)",
-    ),
-    (
-        "record-max-age",
-        "`record-max-age` is gone: a pass record has no age limit; for a gate stage whose inputs are not files, use `[gate] max-age`",
-    ),
-];
+/// replacement. (`key-paths` and `key-whole-tree` stay for an untraced stage, until the first traced gate passes.)
+const GONE: &[(&str, &str)] = &[(
+    "record-max-age",
+    "`record-max-age` is gone: a pass record has no age limit; for a gate stage whose inputs are not files, use `[gate] max-age`",
+)];
 /// The keys of a declared key that mean nothing on a traced stage: its keys are the files that each unit read. (An
 /// artifact's `inputs` stay.)
 const DECLARED_KEYS: &[&str] = &[
@@ -142,6 +134,8 @@ const DECLARED_KEYS: &[&str] = &[
     "key-extra-deps",
     "key-extra-files",
     "key-global-dirs",
+    "key-paths",
+    "key-whole-tree",
 ];
 
 /// One refusal: where, and why.

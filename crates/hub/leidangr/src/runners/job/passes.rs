@@ -22,11 +22,12 @@ pub struct StageRef {
     pub tree: String,
 }
 
-/// What a stage's job listed and planned: its units and the ones its run records.
+/// What a stage's job listed and planned: its units, the ones its run records, and the whole-tree key it also records.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
     pub units: Vec<UnitDef>,
     pub record: Vec<String>,
+    pub whole: Option<String>,
     /// A traced stage: the fixed part of the lookup the hub made at `units` (the manifests were asked under it); none:
     /// no lookup was made (the runner's key facts were not known). The end records only at the same facts.
     #[serde(default)]
@@ -195,13 +196,14 @@ impl Store {
             &Listed {
                 units: units.to_vec(),
                 record: vec![],
+                whole: None,
                 fixed: None,
             },
         )
     }
 
     /// Keeps what job JOB listed and what its run will record: the units it runs (a pass of each that passes is its end's
-    /// evidence) and, for a traced stage, the fixed part of its lookup.
+    /// evidence) and the whole-tree key of a stage with `key-paths`.
     pub fn put_plan(&mut self, job_id: &str, plan: &Listed) -> villa::Result<()> {
         let job = job_id;
         let stage = self.get(job).and_then(|j| j.stage).unwrap_or(StageRef {
@@ -436,20 +438,25 @@ pub(super) fn unit_list_in(c: &urdr::Connection, stage: &str, tree: &str) -> Opt
     decode::<Listed>(&body).ok().map(|p| p.units)
 }
 
-/// The keys of every unit of stage ID at TREE (its files FILES): what a job of it is judged by. None: the stage lists
-/// units and no job of it at this tree has listed them.
+/// The keys of stage ID's units at TREE (its files FILES): what a job of it is judged by (`gate`: the keys `jobs green`
+/// asks, any other the keys of every unit). None: the stage lists units and no job of it at this tree has listed them.
 fn keys_at(
     c: &urdr::Connection,
     id: &StageId,
     tree: &str,
     files: &[forseti::passkey::TreeFile],
+    gate: bool,
 ) -> Option<std::collections::BTreeMap<String, String>> {
-    let units = if id.key.lists {
+    let units = if id.needs_listing() {
         unit_list_in(c, &id.digest(), tree)?
     } else {
         vec![]
     };
-    Some(id.unit_keys(&units, files))
+    Some(if gate {
+        id.gate_keys(&units, files)
+    } else {
+        id.unit_keys(&units, files)
+    })
 }
 
 /// Every row of a unit's manifests is looked at when no `jobs.manifests-per-key` is at hand: the writer's prune keeps few.
@@ -502,7 +509,7 @@ pub(super) fn green_in(
                 .collect(),
         );
     }
-    let keys = keys_at(c, id, tree, files)?;
+    let keys = keys_at(c, id, tree, files, true)?;
     let stage = id.digest();
     Some(
         keys.into_iter()
@@ -533,7 +540,7 @@ pub(super) fn reuse_in(
         }
         return latest;
     }
-    let keys = keys_at(c, id, tree, files)?;
+    let keys = keys_at(c, id, tree, files, false)?;
     let stage = id.digest();
     let mut latest: Option<(String, u64)> = None;
     for (unit, key) in &keys {

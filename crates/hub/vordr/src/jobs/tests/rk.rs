@@ -157,24 +157,15 @@ fn gone(key: &str, value: &str) -> Vec<String> {
     .collect()
 }
 
-const TRACED_WHY: &str = "set `trace = true` on the stage; its keys are then the files that each unit read (recorded keys)";
-
-// [D] pure: `key-paths` is refused with its replacement, not as an unknown key
+// [D] pure (the user, 2026-12-18, decision 1): `key-paths` and `key-whole-tree` are accepted on an untraced stage, until the
+// first traced gate passes; on a traced stage they are refused (the test below)
 #[test]
-fn key_paths_is_refused_with_its_replacement() {
+fn key_paths_and_key_whole_tree_load_on_an_untraced_stage() {
     assert_eq!(
-        gone("key-paths", "[[\"u\", [\"docs/\"]]]"),
-        [format!("`key-paths` is gone: {TRACED_WHY}")]
+        gone("key-paths", "{ records = [\"docs/\"] }"),
+        Vec::<String>::new()
     );
-}
-
-// [D] pure: `key-whole-tree` is refused with its replacement
-#[test]
-fn key_whole_tree_is_refused_with_its_replacement() {
-    assert_eq!(
-        gone("key-whole-tree", "[\"x\"]"),
-        [format!("`key-whole-tree` is gone: {TRACED_WHY}")]
-    );
+    assert_eq!(gone("key-whole-tree", "[\"x\"]"), Vec::<String>::new());
 }
 
 // [D] pure: `record-max-age` is refused and names `[gate] max-age`
@@ -199,6 +190,8 @@ fn key_ignore_on_a_traced_stage_is_refused_and_allowed_on_an_untraced_one() {
         ("key-extra-deps", "[[\"a\", \"b\"]]"),
         ("key-extra-files", "[\"f\"]"),
         ("key-global-dirs", "[\"d\"]"),
+        ("key-paths", "{ records = [\"docs/\"] }"),
+        ("key-whole-tree", "[\"x\"]"),
     ] {
         let msg = format!(
             "`{key}` has no use on a traced stage: its keys are the files that each unit read"
