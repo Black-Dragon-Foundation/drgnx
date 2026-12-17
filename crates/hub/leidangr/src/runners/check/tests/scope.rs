@@ -39,7 +39,8 @@ fn plan_scoped(role: Role, w: &[&str]) -> Vec<Planned> {
             .unwrap()
             .unwrap();
         out = plan_with(b, &f, role, false, "stamp-a", w).unwrap();
-    });
+    })
+    .unwrap();
     out
 }
 
