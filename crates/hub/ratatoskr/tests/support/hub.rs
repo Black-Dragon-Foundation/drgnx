@@ -60,6 +60,8 @@ impl Root {
             ("TMPDIR".into(), p("t")),
             ("RATATOSKR_SUPERVISOR".into(), "none".into()),
             ("DRGNX_TEST_POWER_ROOT".into(), p("q")),
+            // the build machine's disk speed never holds tier 2 of a test hub (`urdr::pressure::NEVER_MOVED_VAR`)
+            ("DRGNX_TEST_DISK_NEVER_MOVED".into(), "1".into()),
             // the hub's stall detector says here when it found a task that held a runtime thread (`Hub`'s end reads it)
             ("DRGNX_RATATOSKR_STALL_FILE".into(), p("stalls")),
         ];
@@ -108,6 +110,82 @@ pub struct Hub {
     pub(super) stalls_expected: bool,
     /// [`Hub::end`] ran: the drop has nothing left to do.
     done: bool,
+    /// Dropped with the hub: the end of the evidence thread's wait ([`HUNG_AFTER`]).
+    _alive: std::sync::mpsc::Sender<()>,
+}
+
+/// A test that still holds its hub after this long is hung: the hub's stall dump and logs go to stderr (nextest keeps
+/// a failed test's stderr, and kills a hung one at 300 s with none) and the test process ends. No test of the hub's
+/// binary needs 120 s.
+const HUNG_AFTER: Duration = Duration::from_secs(120);
+
+/// The most of one file that the evidence quotes.
+const QUOTE: usize = 60_000;
+
+fn quote(b: &saman::Blocking, path: &Path, tail_lines: Option<usize>) {
+    let text = eitri::fs::read_to_string(b, path).unwrap_or_default();
+    let shown: String = match tail_lines {
+        Some(n) => {
+            let lines: Vec<&str> = text.lines().collect();
+            lines[lines.len().saturating_sub(n)..].join("\n")
+        }
+        None => text.chars().take(QUOTE).collect(),
+    };
+    annall::err_line(&format!("---- {} ----\n{shown}", path.display()));
+}
+
+/// Every file under DIR, at most DEPTH folders down.
+fn files_under(b: &saman::Blocking, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = eitri::fs::read_dir(b, dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if eitri::fs::is_dir(b, &p) {
+            if depth > 0 {
+                files_under(b, &p, depth - 1, out);
+            }
+        } else {
+            out.push(p);
+        }
+    }
+}
+
+/// What a hung hub leaves: the stall file, each stack dump the hub wrote, the tail of its logs and stderr, and what each
+/// of its threads is doing (name and the kernel's wait).
+fn hung_evidence(b: &saman::Blocking, root: &Path, stderr: &Path, stalls: &Path, pid: u32) {
+    annall::err_line(&format!(
+        "the test hub (pid {pid}) is still held after {HUNG_AFTER:?}: the evidence follows"
+    ));
+    quote(b, stalls, None);
+    let mut files = Vec::new();
+    files_under(b, &root.join("s"), 6, &mut files);
+    for f in &files {
+        let name = f.file_name().map(|n| n.to_string_lossy().into_owned());
+        match name.as_deref() {
+            Some(n) if n.starts_with("stacks-") => quote(b, f, None),
+            Some(_) => quote(b, f, Some(80)),
+            None => {}
+        }
+    }
+    quote(b, stderr, Some(80));
+    let tasks = PathBuf::from(format!("/proc/{pid}/task"));
+    if let Ok(entries) = eitri::fs::read_dir(b, &tasks) {
+        for e in entries.flatten() {
+            let read = |f: &str| {
+                eitri::fs::read_to_string(b, e.path().join(f))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned()
+            };
+            annall::err_line(&format!(
+                "thread {} {} wchan={}",
+                e.file_name().to_string_lossy(),
+                read("comm"),
+                read("wchan")
+            ));
+        }
+    }
 }
 
 impl Hub {
@@ -144,6 +222,23 @@ impl Hub {
             annall::done(tx.send(child.wait().unwrap()), "tx send");
         })
         .unwrap();
+        let (alive, watched) = std::sync::mpsc::channel::<()>();
+        let (dir, err, stall) = (
+            root.dir.path().to_path_buf(),
+            stderr.clone(),
+            root.stall_file(),
+        );
+        saman::spawn_thread("hub-hung", move |b| {
+            // the wait ends with the hub's drop (the channel closes); only the deadline is a timeout, and it is the
+            // test's own bound for a hung hub: no event can say a test is stuck
+            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                saman::recv_timeout(b, &watched, HUNG_AFTER)
+            {
+                hung_evidence(b, &dir, &err, &stall, pid);
+                std::process::exit(101);
+            }
+        })
+        .unwrap();
         Hub {
             pid,
             ended,
@@ -152,6 +247,7 @@ impl Hub {
             stalls: root.stall_file(),
             stalls_expected: false,
             done: false,
+            _alive: alive,
         }
     }
 

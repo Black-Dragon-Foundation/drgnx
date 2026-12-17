@@ -20,6 +20,11 @@ use stund::Instant;
 /// producer goes on with its next job, and that job's own commit measures the disk. The state still changes by events only.
 pub const STALE: Duration = Duration::from_secs(60);
 
+/// Test-hooks: a hub that has this variable set to `1` judges every store by [`Limits::never_moved`], so a loaded build
+/// machine's disk never holds tier 2 of a test hub (the same cut as the power root and the machine tree).
+#[cfg(feature = "test-hooks")]
+pub const NEVER_MOVED_VAR: &str = "DRGNX_TEST_DISK_NEVER_MOVED";
+
 /// Why a store is not [`Pressure::Normal`]: a typed reason, with the number that made it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PressureWhy {
@@ -198,6 +203,25 @@ impl Limits {
         calm: 8,
         hold: Duration::from_secs(10),
     };
+
+    /// The limits a store opened by the hub judges by: [`Limits::DEFAULT`]; with `test-hooks`, the variable
+    /// [`NEVER_MOVED_VAR`] set to `1` says [`Limits::never_moved`] ([`Limits::judged_by`]).
+    pub fn standard() -> Limits {
+        #[cfg(feature = "test-hooks")]
+        return Limits::judged_by(stig::var(NEVER_MOVED_VAR).as_deref());
+        #[cfg(not(feature = "test-hooks"))]
+        Limits::DEFAULT
+    }
+
+    /// [`Limits::standard`] for the value SETTING of [`NEVER_MOVED_VAR`] (none: not set).
+    #[cfg(feature = "test-hooks")]
+    pub fn judged_by(setting: Option<&str>) -> Limits {
+        if setting == Some("1") {
+            Limits::never_moved()
+        } else {
+            Limits::DEFAULT
+        }
+    }
 
     /// Limits that no disk, however slow, reaches (a test's: the pressure stays `normal` whatever the machine's load).
     #[cfg(feature = "test-hooks")]
@@ -480,6 +504,22 @@ pub async fn calm(watch: &mut Watch) {
 mod tests {
     //! test-pattern: pure (no store, no clock, no process): the gauge fed by events at instants a test chooses.
     use super::*;
+
+    /// A test hub that says `1` takes the disk's speed out of its stores' pressure (a build machine's load held tier 2 of
+    /// the query tests for minutes, 2026-12-17); any other value, and no value, is the standard limits.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn the_test_hook_names_limits_that_no_disk_reaches() {
+        let never = Limits::judged_by(Some("1"));
+        assert!(never.commit_slow >= Duration::from_secs(3600), "{never:?}");
+        assert!(never.commit_stall >= Duration::from_secs(3600), "{never:?}");
+        assert_eq!(never.wal_hard, u64::MAX);
+        for other in [None, Some(""), Some("0")] {
+            let l = Limits::judged_by(other);
+            assert_eq!(l.commit_slow, Limits::DEFAULT.commit_slow, "{other:?}");
+            assert_eq!(l.hold, Limits::DEFAULT.hold, "{other:?}");
+        }
+    }
 
     /// `changed_any` waits for the first of several readings to move; a receiver that has none to wait for never ends it.
     #[test]

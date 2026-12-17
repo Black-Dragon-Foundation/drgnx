@@ -46,6 +46,9 @@ impl Inner {
         self.status.send_if_modified(|s| {
             let tier2 = self.tier2_state();
             let changed = s.tier2 != tier2;
+            if changed {
+                tracing::info!("search: tier 2 is now {tier2:?}");
+            }
             s.tier2 = tier2;
             changed
         });
