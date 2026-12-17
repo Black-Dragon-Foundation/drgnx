@@ -2938,6 +2938,7 @@ dependencies = [
  "eitri",
  "landlock",
  "libc",
+ "njosn",
  "rustix",
  "saman",
  "seccompiler",
@@ -4387,6 +4388,23 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+]
+
+[[package]]
+name = "njosn"
+version = "0.1.0"
+dependencies = [
+ "draugr",
+ "eitri",
+ "forseti",
+ "libc",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "stund",
+ "tracing",
+ "villa",
 ]
 
 [[package]]

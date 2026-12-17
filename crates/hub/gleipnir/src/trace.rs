@@ -10,27 +10,22 @@
 //!   does the traced side install the listener, and then it sends the fd (`SCM_RIGHTS`), or says `busy` when a
 //!   listener is already above it (one per thread, `EBUSY`). No supervisor, no answer within [`HANDOFF_DEADLINE`], or
 //!   EOF: the command runs untraced. The hand-off never refuses a command and never waits past the deadline.
-//! - [`listen`]: the answering thread. Per notification it does only the receive, the path read from
-//!   `/proc/<pid>/mem` (and, for a relative path, the link of the working directory or the dirfd) between two
-//!   `NOTIF_ID_VALID` checks, and the continue. What it read goes to a channel, so resolving and the rules run on the
-//!   caller's thread. It ends when every task the filter covers is gone (`POLLHUP`) or when asked ([`Listener::stop`]);
-//!   an `ENOENT` or `EINTR` from the receive goes back to `poll`, never round a busy loop (since Linux 6.6 the receive
-//!   fails at once with `ENOENT` when no task is left). No sync wake-up unless asked (spike S4: slower everywhere).
+//! - [`listen`]: njosn's answering threads (docs/develop/njosn.md) with an adapter that turns the opens among their
+//!   events into [`Open`]s. The listener is njosn's alone: it reads a path with `process_vm_readv` per call, never
+//!   from a cached `/proc/<pid>/mem` (F1), keeps tasks by `TaskId` (F2) and reports i386 and x32 calls (F3). It ends
+//!   when every task the filter covers is gone or when asked ([`Listener::stop`]). No sync wake-up unless asked.
 //! - [`wrapper_main`]: `gleipnir-trace CMD`, the per-step wrapper (Claude Code's `CLAUDE_CODE_SHELL_PREFIX`).
 //!
 //! A path read this way is an observation, not a check: a program can change it between the read and the kernel's
 //! open (seccomp_unotify(2)). Linux only; elsewhere [`install`], [`accept`] and [`listen`] say unsupported, and
 //! [`offer`] leaves the command untraced.
 
-use crate::seccomp::{Arch, SockFilter};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -141,7 +136,7 @@ pub struct ListenOptions {
     pub set_flags_errno: Option<i32>,
 }
 
-/// What the answering thread did, when it ended.
+/// What the answering threads did, when they ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Ended {
     pub notifications: u64,
@@ -153,90 +148,85 @@ pub struct Ended {
     pub error: Option<i32>,
 }
 
-#[derive(Default)]
-struct Counts {
-    notifications: AtomicU64,
-    answering_ns: AtomicU64,
-}
-
-/// A running answering thread. [`Listener::join`] waits for its end and gives what it counted; a drop without it only
-/// reports and asks the thread to end.
+/// A running listener: njosn's answering threads, and a thread that turns the opens among njosn's events into
+/// [`Open`]s. [`Listener::join`] waits for both and gives what was counted.
+#[cfg(target_os = "linux")]
 pub struct Listener {
-    reading: Arc<AtomicBool>,
-    counts: Arc<Counts>,
-    sync: bool,
-    thread: saman::owner::ThreadEnd,
-    /// What the thread counted, put there as it ends.
-    ended: Arc<std::sync::Mutex<Ended>>,
+    inner: njosn::Listener,
+    adapter: saman::owner::ThreadEnd,
 }
 
+/// No listener off Linux: none is ever made.
+#[cfg(not(target_os = "linux"))]
+pub struct Listener(std::convert::Infallible);
+
+#[cfg(target_os = "linux")]
 impl Listener {
     /// Whether the sync wake-up is on.
     pub fn sync(&self) -> bool {
-        self.sync
+        self.inner.sync()
     }
 
     /// Off: every later open is continued without reading its path (only the round trip is left: the over-budget
     /// answer, since a filter cannot be removed).
     pub fn set_reading(&self, on: bool) {
-        self.reading.store(on, Ordering::Relaxed);
+        self.inner.set_reading(on);
     }
 
     /// Notifications so far.
     pub fn notifications(&self) -> u64 {
-        self.counts.notifications.load(Ordering::Relaxed)
+        self.inner.notifications()
     }
 
     /// Time spent answering so far (receive to continue), in ns.
     pub fn answering_ns(&self) -> u64 {
-        self.counts.answering_ns.load(Ordering::Relaxed)
+        self.inner.answering_ns()
     }
 
-    /// Ask the thread to end now (it ends by itself once every traced task is gone).
+    /// Ask the threads to end now (they end by themselves once every traced task is gone).
     pub fn stop(&mut self) {
-        self.thread.ask();
+        self.inner.stop();
     }
 
-    /// Wait for the thread to end: when every traced task is gone, or after [`Listener::stop`].
+    /// Wait for the end: when every traced task is gone, or after [`Listener::stop`]. Every open has reached the
+    /// caller's channel when this returns.
     pub fn join(mut self) -> Ended {
-        if self.thread.wait_blocking() == saman::tree::End::Panicked {
-            tracing::debug!("the answering thread panicked");
+        let ended = self.inner.join();
+        if self.adapter.wait_blocking() == saman::tree::End::Panicked {
+            tracing::debug!("the open adapter panicked");
         }
-        std::mem::take(&mut *saman::lock(&self.ended))
+        Ended {
+            notifications: ended.notifications,
+            ignored: ended.ignored,
+            unread: ended.unread,
+            error: match ended.error {
+                Some(njosn::EndError::Errno(e)) => Some(e),
+                _ => None,
+            },
+        }
     }
 }
 
-/// The calls the listener sees on `arch`, with their numbers (aarch64 has no `open`).
-pub fn calls(arch: Arch) -> &'static [(Call, u32)] {
-    match arch {
-        Arch::X86_64 => &[(Call::Open, 2), (Call::Openat, 257), (Call::Openat2, 437)],
-        Arch::Aarch64 => &[(Call::Openat, 56), (Call::Openat2, 437)],
+#[cfg(not(target_os = "linux"))]
+impl Listener {
+    pub fn sync(&self) -> bool {
+        match self.0 {}
     }
-}
-
-const LD_W_ABS: u16 = 0x20;
-const JEQ_K: u16 = 0x15;
-const RET_K: u16 = 0x06;
-const RET_ALLOW: u32 = 0x7fff_0000;
-const RET_USER_NOTIF: u32 = 0x7fc0_0000;
-
-/// The listener's filter for `arch`: a native open call → `USER_NOTIF`; anything else (a foreign architecture too) →
-/// `ALLOW`. The deny-list is a filter of its own, and the kernel takes the highest-precedence answer of all.
-pub fn program(arch: Arch) -> Vec<SockFilter> {
-    let calls = calls(arch);
-    let n = calls.len() as u8;
-    let i = |code, jt, jf, k| SockFilter { code, jt, jf, k };
-    let mut p = vec![
-        i(LD_W_ABS, 0, 0, 4), // seccomp_data.arch
-        i(JEQ_K, 0, n + 1, arch.audit()),
-        i(LD_W_ABS, 0, 0, 0), // seccomp_data.nr
-    ];
-    for (j, (_, nr)) in calls.iter().enumerate() {
-        p.push(i(JEQ_K, n - j as u8, 0, *nr));
+    pub fn set_reading(&self, _on: bool) {
+        match self.0 {}
     }
-    p.push(i(RET_K, 0, 0, RET_ALLOW));
-    p.push(i(RET_K, 0, 0, RET_USER_NOTIF));
-    p
+    pub fn notifications(&self) -> u64 {
+        match self.0 {}
+    }
+    pub fn answering_ns(&self) -> u64 {
+        match self.0 {}
+    }
+    pub fn stop(&mut self) {
+        match self.0 {}
+    }
+    pub fn join(self) -> Ended {
+        match self.0 {}
+    }
 }
 
 /// Install the listener's filter on the calling thread (and so on everything it execs and starts from now on), after
@@ -367,98 +357,73 @@ pub fn wrapper_main(b: &saman::Blocking, args: Vec<OsString>) -> i32 {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use std::collections::HashMap;
-    use std::fs::File;
     use std::io::{Read, Write};
     use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, RawFd};
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::FileExt;
-
-    const SECCOMP_SET_MODE_FILTER: libc::c_ulong = 1;
-    const SECCOMP_FILTER_FLAG_NEW_LISTENER: libc::c_ulong = 1 << 3;
-    // _IOWR('!', 0, struct seccomp_notif), _IOWR('!', 1, struct seccomp_notif_resp), _IOW('!', 2, __u64),
-    // _IOW('!', 4, __u64): the generic ioctl encoding, the same on x86_64 and aarch64.
-    const IOCTL_RECV: libc::c_ulong = 0xc050_2100;
-    const IOCTL_SEND: libc::c_ulong = 0xc018_2101;
-    const IOCTL_ID_VALID: libc::c_ulong = 0x4008_2102;
-    const IOCTL_SET_FLAGS: libc::c_ulong = 0x4008_2104;
-    const FLAG_CONTINUE: u32 = 1;
-    const FD_SYNC_WAKE_UP: u64 = 1;
-    const PATH_MAX: usize = 4096;
-    /// Bounds of the answering thread's caches (open `/proc/<pid>/mem` files, tid → tgid).
-    const MEMS_MAX: usize = 256;
-    const TGIDS_MAX: usize = 4096;
-    /// The most of a task's `/proc/<tid>/status` that is read.
-    const STATUS_CAP: u64 = 1 << 16;
-
-    #[repr(C)]
-    #[derive(Default, Clone, Copy)]
-    struct SeccompData {
-        nr: i32,
-        arch: u32,
-        ip: u64,
-        args: [u64; 6],
-    }
-
-    #[repr(C)]
-    #[derive(Default, Clone, Copy)]
-    struct Notif {
-        id: u64,
-        pid: u32,
-        flags: u32,
-        data: SeccompData,
-    }
-
-    #[repr(C)]
-    struct Resp {
-        id: u64,
-        val: i64,
-        error: i32,
-        flags: u32,
-    }
-
-    fn errno() -> i32 {
-        io::Error::last_os_error().raw_os_error().unwrap_or(0)
-    }
 
     pub(super) fn install() -> io::Result<OwnedFd> {
-        let arch = crate::seccomp::native().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::Unsupported,
-                "no open filter for this architecture",
-            )
-        })?;
-        let prog: Vec<libc::sock_filter> = program(arch)
-            .iter()
-            .map(|i| libc::sock_filter {
-                code: i.code,
-                jt: i.jt,
-                jf: i.jf,
-                k: i.k,
-            })
-            .collect();
-        rustix::thread::set_no_new_privs(true).map_err(io::Error::from)?;
-        let fprog = libc::sock_fprog {
-            len: prog.len() as u16,
-            filter: prog.as_ptr() as *mut _,
-        };
-        // SAFETY: a valid program that outlives the call; no_new_privs is set.
-        let r = unsafe {
-            libc::syscall(
-                libc::SYS_seccomp,
-                SECCOMP_SET_MODE_FILTER,
-                SECCOMP_FILTER_FLAG_NEW_LISTENER,
-                &fprog as *const libc::sock_fprog,
-            )
-        };
-        if r < 0 {
-            return Err(io::Error::last_os_error());
+        njosn::install(&njosn::InstallOptions {
+            calls: njosn::CallSet::Opens,
+            wait_killable: false,
+            restart_before_recv: false,
+        })
+    }
+
+    /// The `Call` of an open call's number, `None` for any other call.
+    fn call_of(nr: u32) -> Option<Call> {
+        match njosn::call_name(nr)? {
+            "open" => Some(Call::Open),
+            "openat" => Some(Call::Openat),
+            "openat2" => Some(Call::Openat2),
+            _ => None,
         }
-        // SAFETY: the kernel just made this fd for us.
-        let fd = unsafe { OwnedFd::from_raw_fd(r as RawFd) };
-        // the kernel makes it close-on-exec; say so again, so no exec can carry it
-        rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC).map_err(io::Error::from)?;
-        Ok(fd)
+    }
+
+    pub(super) fn listen(
+        fd: OwnedFd,
+        opts: ListenOptions,
+        out: Sender<Open>,
+    ) -> io::Result<Listener> {
+        #[cfg(feature = "test-hooks")]
+        let forced = opts.set_flags_errno.is_some();
+        #[cfg(not(feature = "test-hooks"))]
+        let forced = false;
+        let (tx, rx) = std::sync::mpsc::sync_channel(1024);
+        let o = njosn::Options {
+            sync_wakeup: opts.sync_wakeup && !forced,
+            ignore_tgid: opts.ignore_tgid,
+            ..njosn::Options::default()
+        };
+        let inner = njosn::Listener::start(fd, o, tx)?;
+        let adapter = saman::owner::ThreadEnd::start(
+            WRAPPER_NAME,
+            // the adapter ends when njosn's sink closes, which its last answering thread does
+            || (),
+            move |b| {
+                while let Ok(e) = saman::recv(b, &rx) {
+                    let njosn::Event::Call(c) = e else { continue };
+                    if c.kind != njosn::CallKind::Open {
+                        continue;
+                    }
+                    let (Some(call), Some(path)) = (call_of(c.nr), c.path) else {
+                        continue;
+                    };
+                    let open = Open {
+                        pid: c.task.tid,
+                        call,
+                        path,
+                        base: c.base,
+                        flags: c.flags,
+                        at: stund::real::instant(),
+                    };
+                    if out.send(open).is_err() {
+                        // nobody reads: ending drops the queue, and njosn turns its reading off
+                        break;
+                    }
+                }
+            },
+        )
+        .map_err(io::Error::other)?;
+        Ok(Listener { inner, adapter })
     }
 
     /// One line (without its `\n`) of at most `max` bytes. Nothing after the line is sent before it is answered, so
@@ -664,358 +629,11 @@ mod linux {
             (_, t) => Handed::Failed(t.strip_prefix("failed: ").unwrap_or(t).to_owned()),
         })
     }
-
-    /// The errno the test hook makes the sync wake-up's ioctl fail with.
-    #[cfg(feature = "test-hooks")]
-    fn forced_errno(opts: &ListenOptions) -> Option<i32> {
-        opts.set_flags_errno
-    }
-
-    /// Without the feature the ioctl is never forced to fail.
-    #[cfg(not(feature = "test-hooks"))]
-    fn forced_errno(_opts: &ListenOptions) -> Option<i32> {
-        None
-    }
-
-    fn set_sync(fd: &OwnedFd, opts: &ListenOptions) -> Result<(), i32> {
-        if let Some(e) = forced_errno(opts) {
-            return Err(e);
-        }
-        // SAFETY: an ioctl on our listener fd with a by-value flag.
-        let r = unsafe { libc::ioctl(fd.as_raw_fd(), IOCTL_SET_FLAGS as _, FD_SYNC_WAKE_UP) };
-        if r < 0 { Err(errno()) } else { Ok(()) }
-    }
-
-    pub(super) fn listen(
-        fd: OwnedFd,
-        opts: ListenOptions,
-        out: Sender<Open>,
-    ) -> io::Result<Listener> {
-        let arch = crate::seccomp::native().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::Unsupported,
-                "no open filter for this architecture",
-            )
-        })?;
-        // ENOSYS (before 6.6) or anything else: the plain mode
-        let sync = opts.sync_wakeup && set_sync(&fd, &opts).is_ok();
-        let mut ends = [0 as RawFd; 2];
-        // SAFETY: a two-int buffer.
-        if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: two fresh fds we own.
-        let (stop_r, stop_w) =
-            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
-        let reading = Arc::new(AtomicBool::new(true));
-        let counts = Arc::new(Counts::default());
-        let a = Answerer {
-            fd,
-            stop: stop_r,
-            calls: calls(arch),
-            ignore: opts.ignore_tgid,
-            reading: reading.clone(),
-            counts: counts.clone(),
-            out,
-            mems: HashMap::new(),
-            tgids: HashMap::new(),
-        };
-        // the ask closes the stop pipe's write end: the one holder of it
-        let asker = Arc::new(std::sync::Mutex::new(Some(stop_w)));
-        let ended = Arc::new(std::sync::Mutex::new(Ended::default()));
-        let result = ended.clone();
-        let thread = saman::owner::ThreadEnd::start(
-            WRAPPER_NAME,
-            // closing the write end wakes the poll (POLLHUP on the read end)
-            move || drop(saman::lock(&asker).take()),
-            move |b| *saman::lock(&result) = a.run(b),
-        )
-        .map_err(io::Error::other)?;
-        Ok(Listener {
-            reading,
-            counts,
-            sync,
-            thread,
-            ended,
-        })
-    }
-
-    struct Answerer {
-        fd: OwnedFd,
-        stop: OwnedFd,
-        calls: &'static [(Call, u32)],
-        ignore: Option<u32>,
-        reading: Arc<AtomicBool>,
-        counts: Arc<Counts>,
-        out: Sender<Open>,
-        mems: HashMap<u32, File>,
-        tgids: HashMap<u32, u32>,
-    }
-
-    impl Answerer {
-        fn run(mut self, b: &saman::Blocking) -> Ended {
-            let mut ended = Ended::default();
-            loop {
-                let mut fds = [
-                    libc::pollfd {
-                        fd: self.fd.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    },
-                    libc::pollfd {
-                        fd: self.stop.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    },
-                ];
-                // SAFETY: two valid pollfds.
-                if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
-                    match errno() {
-                        libc::EINTR => continue,
-                        e => {
-                            ended.error = Some(e);
-                            break;
-                        }
-                    }
-                }
-                if fds[1].revents != 0 {
-                    break; // stop asked (the write end closed)
-                }
-                if fds[0].revents & libc::POLLIN == 0 {
-                    if fds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
-                        break; // every task the filter covered is gone
-                    }
-                    continue;
-                }
-                let mut n = Notif::default();
-                // SAFETY: a buffer of the kernel's struct seccomp_notif.
-                let r = unsafe {
-                    libc::ioctl(self.fd.as_raw_fd(), IOCTL_RECV as _, &mut n as *mut Notif)
-                };
-                if r < 0 {
-                    match errno() {
-                        // one cancelled notification, or (6.6+) no task left: back to poll, which says which
-                        libc::ENOENT | libc::EINTR => continue,
-                        e => {
-                            ended.error = Some(e);
-                            break;
-                        }
-                    }
-                }
-                self.one(b, &n, &mut ended);
-            }
-            ended
-        }
-
-        /// Read, check, continue; then hand what was read on.
-        fn one(&mut self, b: &saman::Blocking, n: &Notif, ended: &mut Ended) {
-            // real time, whatever clock a test installed: the round trip to the kernel is what this measures
-            let t0 = stund::real::instant();
-            ended.notifications += 1;
-            self.counts.notifications.fetch_add(1, Ordering::Relaxed);
-            let a = n.data.args;
-            let call = self
-                .calls
-                .iter()
-                .find(|(_, nr)| *nr as i32 == n.data.nr)
-                .map_or(Call::Openat, |(c, _)| *c);
-            let (ptr, dirfd) = match call {
-                Call::Open => (a[0], libc::AT_FDCWD),
-                Call::Openat | Call::Openat2 => (a[1], a[0] as i32),
-            };
-            let mut read = None;
-            if self.ignore.is_some() && self.tgid(b, n.pid) == self.ignore {
-                ended.ignored += 1;
-            } else if !self.reading.load(Ordering::Relaxed) {
-                ended.unread += 1;
-            } else if self.valid(n.id) {
-                let path = self.path(b, n.pid, ptr);
-                let flags = match call {
-                    Call::Open => a[1],
-                    Call::Openat => a[2],
-                    Call::Openat2 => self.u64_at(b, n.pid, a[2]).unwrap_or(0),
-                };
-                let base = match &path {
-                    Some(p) if p.first() != Some(&b'/') => base_of(b, n.pid, dirfd),
-                    _ => None,
-                };
-                if let Some(p) = path
-                    && self.valid(n.id)
-                {
-                    read = Some((p, base, flags));
-                }
-            }
-            self.continue_(n.id);
-            self.counts
-                .answering_ns
-                .fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            if let Some((p, base, flags)) = read {
-                let open = Open {
-                    pid: n.pid,
-                    call,
-                    path: PathBuf::from(std::ffi::OsStr::from_bytes(&p)),
-                    base,
-                    flags,
-                    at: t0,
-                };
-                if self.out.send(open).is_err() {
-                    // nobody keeps the opens any more: only the round trip from here on
-                    self.reading.store(false, Ordering::Relaxed);
-                }
-            }
-        }
-
-        fn valid(&self, id: u64) -> bool {
-            // SAFETY: an ioctl on our listener fd with a pointer to a u64.
-            unsafe { libc::ioctl(self.fd.as_raw_fd(), IOCTL_ID_VALID as _, &id as *const u64) == 0 }
-        }
-
-        fn continue_(&self, id: u64) {
-            let resp = Resp {
-                id,
-                val: 0,
-                error: 0,
-                flags: FLAG_CONTINUE,
-            };
-            // SAFETY: an ioctl on our listener fd with a struct seccomp_notif_resp. ENOENT (the task went) is fine.
-            unsafe { libc::ioctl(self.fd.as_raw_fd(), IOCTL_SEND as _, &resp as *const Resp) };
-        }
-
-        fn mem(&mut self, b: &saman::Blocking, pid: u32) -> Option<&File> {
-            if !self.mems.contains_key(&pid) {
-                if self.mems.len() >= MEMS_MAX {
-                    self.mems.clear();
-                }
-                let f = eitri::fs::open(b, format!("/proc/{pid}/mem")).ok()?;
-                self.mems.insert(pid, f);
-            }
-            self.mems.get(&pid)
-        }
-
-        /// The NUL-terminated string at `addr` in `pid`'s memory; a reused pid's stale file is opened again once.
-        fn path(&mut self, b: &saman::Blocking, pid: u32, addr: u64) -> Option<Vec<u8>> {
-            for _ in 0..2 {
-                if let Some(p) = self.mem(b, pid).and_then(|f| read_cstr(f, addr)) {
-                    return Some(p);
-                }
-                self.mems.remove(&pid);
-            }
-            None
-        }
-
-        fn u64_at(&mut self, b2: &saman::Blocking, pid: u32, addr: u64) -> Option<u64> {
-            let mut b = [0u8; 8];
-            self.mem(b2, pid)?.read_exact_at(&mut b, addr).ok()?;
-            Some(u64::from_ne_bytes(b))
-        }
-
-        /// The thread group of task `tid` (cached: a task's group never changes).
-        fn tgid(&mut self, b: &saman::Blocking, tid: u32) -> Option<u32> {
-            if let Some(g) = self.tgids.get(&tid) {
-                return Some(*g);
-            }
-            let s = eitri::read_string(b, Path::new(&format!("/proc/{tid}/status")), STATUS_CAP)
-                .ok()?;
-            let g = s
-                .lines()
-                .find_map(|l| l.strip_prefix("Tgid:"))
-                .and_then(|v| v.trim().parse().ok())?;
-            if self.tgids.len() >= TGIDS_MAX {
-                self.tgids.clear();
-            }
-            self.tgids.insert(tid, g);
-            Some(g)
-        }
-    }
-
-    /// What a relative path is relative to: the task's working directory, or the dirfd's target.
-    fn base_of(b: &saman::Blocking, pid: u32, dirfd: i32) -> Option<PathBuf> {
-        let link = if dirfd == libc::AT_FDCWD {
-            format!("/proc/{pid}/cwd")
-        } else {
-            format!("/proc/{pid}/fd/{dirfd}")
-        };
-        eitri::fs::read_link(b, link).ok()
-    }
-
-    fn read_cstr(mem: &File, mut addr: u64) -> Option<Vec<u8>> {
-        let mut out = Vec::with_capacity(128);
-        let mut buf = [0u8; 256];
-        while out.len() < PATH_MAX {
-            // never across a page: the next page may be unmapped
-            let room = (4096 - (addr % 4096)) as usize;
-            let want = room.min(buf.len()).min(PATH_MAX - out.len());
-            let n = mem.read_at(&mut buf[..want], addr).ok()?;
-            if n == 0 {
-                return None;
-            }
-            if let Some(z) = buf[..n].iter().position(|&b| b == 0) {
-                out.extend_from_slice(&buf[..z]);
-                return Some(out);
-            }
-            out.extend_from_slice(&buf[..n]);
-            addr += n as u64;
-        }
-        None
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        /// The structs are the kernel's sizes, which the ioctl numbers encode.
-        #[test]
-        fn structs_are_the_kernels_sizes() {
-            assert_eq!(std::mem::size_of::<Notif>(), 0x50);
-            assert_eq!(std::mem::size_of::<Resp>(), 0x18);
-            assert_eq!((IOCTL_RECV >> 16) & 0x3fff, 0x50);
-            assert_eq!((IOCTL_SEND >> 16) & 0x3fff, 0x18);
-        }
-
-        /// The native numbers are libc's.
-        #[test]
-        fn native_numbers_are_libcs() {
-            let arch = crate::seccomp::native().unwrap();
-            for (call, nr) in calls(arch) {
-                let want = match call {
-                    #[cfg(target_arch = "x86_64")]
-                    Call::Open => libc::SYS_open,
-                    #[cfg(not(target_arch = "x86_64"))]
-                    Call::Open => unreachable!("no open on this architecture"),
-                    Call::Openat => libc::SYS_openat,
-                    Call::Openat2 => libc::SYS_openat2,
-                };
-                assert_eq!(*nr as libc::c_long, want, "{call:?}");
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Pattern D. The filter: the architecture check jumps to ALLOW, each open call's jump lands on USER_NOTIF.
-    #[test]
-    fn the_program_notifies_open_calls_only() {
-        for arch in [Arch::X86_64, Arch::Aarch64] {
-            let p = program(arch);
-            let calls = calls(arch);
-            let allow = p.len() - 2;
-            let notif = p.len() - 1;
-            assert_eq!((p[allow].code, p[allow].k), (RET_K, RET_ALLOW));
-            assert_eq!((p[notif].code, p[notif].k), (RET_K, RET_USER_NOTIF));
-            assert_eq!(p[1].k, arch.audit());
-            assert_eq!(2 + p[1].jf as usize, allow, "a foreign arch is allowed");
-            for (j, (_, nr)) in calls.iter().enumerate() {
-                let at = 3 + j;
-                assert_eq!((p[at].code, p[at].k), (JEQ_K, *nr));
-                assert_eq!(at + 1 + p[at].jt as usize, notif);
-                assert_eq!(p[at].jf, 0);
-            }
-            assert_eq!(p.len(), 3 + calls.len() + 2);
-        }
-    }
 
     /// Pattern D. Read or write by the flags; a relative path joins its base.
     #[test]

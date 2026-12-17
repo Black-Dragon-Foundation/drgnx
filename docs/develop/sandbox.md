@@ -56,18 +56,16 @@ the deny-list to it as it would untraced.
   - **`tree`** (an agent CLI with no such prefix): the inner helper installs the filter on itself after seccomp and
     after the relay (which it must not cover), offers the program's argv, and then execs it, so everything the program
     starts is traced. A filter cannot be removed, so this is opt-in.
-- **The answering thread** (`trace::listen`): per notification it does only the receive, the path read from
-  `/proc/<pid>/mem` (and, for a relative path, the link of `/proc/<pid>/cwd` or of the dirfd, read while the task is
-  still blocked in the call) between two `SECCOMP_IOCTL_NOTIF_ID_VALID` checks, and the continue. What it read (`Open
-  {pid, call, path, base, flags, at}`) goes to a channel, so resolving, existence checks and the rules run on the
-  caller's thread (spike S4: bookkeeping on the answering thread doubled the per-open cost). `/proc/<pid>/mem` files
-  stay open per pid (at most 256), and in tree mode each task's thread group is cached (opens by the CLI's own thread
-  group are continued unread). `Listener::set_reading(false)` continues every later open without reading it: the
-  over-budget answer, since the filter stays. The thread waits in `poll` on the listener and a stop pipe: it ends when
-  every task the filter covers is gone (`POLLHUP`) or when asked; an `ENOENT` or `EINTR` from the receive goes back to
-  `poll` (since Linux 6.6 the receive fails at once with `ENOENT` when no task is left, and a loop that retried it spun
-  at 100 % CPU in the spike). The sync wake-up (`SECCOMP_USER_NOTIF_FD_SYNC_WAKE_UP`) is off unless asked; asked for,
-  a kernel without it (`ENOSYS`) gets the plain mode.
+- **The answering threads** (`trace::listen`) are njosn's ([njosn.md](njosn.md)): gleipnir keeps the hand-off, the two
+  scopes and the budget, and a small adapter turns the opens among njosn's events into `Open {pid, call, path, base,
+  flags, at}` for its channel. A path is read with `process_vm_readv` on the task's tid at each call, never from a
+  cached `/proc/<pid>/mem` (after `exec` a cached file reads the wrong memory), and a task is known by its `TaskId`
+  (tid, tgid, start time) with a pidfd, never by a tid-to-tgid cache (a tid is reused). A call through another ABI
+  (`int 0x80`, x32) is notified and reported as a typed loss, not allowed unseen. `Listener::set_reading(false)`
+  continues every later open without reading it: the over-budget answer, since the filter stays. The threads wait in
+  `poll` on the listener and a stop pipe: they end when every task the filter covers is gone (`POLLHUP`) or when asked;
+  an `ENOENT` or `EINTR` from the receive goes back to `poll`. The sync wake-up is off unless asked; asked for, a kernel
+  without it (`ENOSYS`) gets the plain mode.
 - **What it is not.** A path read this way is an observation, not a check: a program can change it between the read
   and the kernel's open (seccomp_unotify(2)), so it is labelled "seen open" and never used to decide. An open the
   kernel then refuses (Landlock) is still seen. A program can read through calls the filter does not watch (an fd a

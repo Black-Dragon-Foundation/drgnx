@@ -1,0 +1,100 @@
+# njosn: the one seccomp reader
+
+`njosn` (Old Norse *njósn*, "watching"; `crates/hub/njosn`) reads what a tree of tasks does through a seccomp user
+notification. It only records and never decides: every notified call is answered "continue", and the kernel then applies
+Landlock and the deny-list to it as it would untraced. It is the only crate that makes, serves or answers a listener
+([the standard](standards/seccomp-listener.md)). Two users: gleipnir's shell tracer ([sandbox.md](sandbox.md)) and the
+runner's recorder ([sleipnir.md](sleipnir.md)).
+
+## The filter
+
+`program(arch, CallSet)` builds the classic-BPF program and `install(&InstallOptions)` installs it on the calling thread
+after `no_new_privs`, with `SECCOMP_FILTER_FLAG_NEW_LISTENER`. It returns the listener fd, close-on-exec.
+
+- `CallSet::Opens` is gleipnir's set: the open calls, the process calls and the nesting call.
+- `CallSet::Reads` is the recorder's set: every group of the table below, and `io_uring_setup`, which gets `ENOSYS`
+  (a ring reads files with no call that a filter sees).
+- Classic BPF sees only the register arguments. A call that needs a pointer's contents is read by the listener.
+- A call of another architecture (`int 0x80`, a call with the x32 bit) is notified, never allowed unseen. The listener
+  answers "continue" and reports `Loss(ForeignAbi)`.
+- Each program holds two no-op compares, the marker `0x6e6a6f73` and the marker's version, so an outer listener knows
+  a njosn program (see "Nesting").
+
+## The call table
+
+One table (`table.rs`) gives each call its group, its number on x86_64 and aarch64, the arguments to read, and the
+condition when only some forms count (a `clone` that is not a thread, `newfstatat` with a path, `prctl` with
+`PR_SET_CHILD_SUBREAPER`).
+
+| Group | Calls |
+|---|---|
+| Open | `open`, `openat`, `openat2`, `creat`, `open_by_handle_at` |
+| Stat | `stat`, `lstat`, `newfstatat`, `statx`, `access`, `faccessat*`, `readlink*`, `getxattr` forms, `statfs`, `inotify_add_watch` |
+| List | `getdents`, `getdents64` |
+| Exec | `execve`, `execveat` |
+| Change | `mkdir*`, `mknod*`, `symlink*`, `link*`, `rename*`, `unlink*`, `rmdir`, `truncate`, `chmod*`, `chown*`, `utimensat`, `setxattr` forms |
+| Socket | `connect`, `bind`, `sendto`, `sendmsg` |
+| View | `mount`, `umount2`, `pivot_root`, `chroot`, `open_tree`, `fsopen`, `fspick`, `move_mount`, `mount_setattr`, `setns`, `unshare` |
+| Process | `fork`, `vfork`, `clone`, `clone3`, `exit`, `exit_group`, `prctl(PR_SET_CHILD_SUBREAPER)` |
+| Nesting | `seccomp` |
+
+## The listener
+
+`Listener::start(fd, Options, sink)` starts two answering threads on one fd (one at a time takes the receive). Per
+notification a thread does the receive, then between two `NOTIF_ID_VALID` checks the reads and the live resolution of
+the paths, then the answer, then the events. A call that goes away before the answer is counted as `aborted`.
+
+- **Reading.** A string, an `argv` or a socket address is read with `process_vm_readv` on the task's tid, one page at a
+  time, never across a page that may be unmapped, at most 4096 bytes for a path. No `/proc/<pid>/mem` file is cached
+  (a task that execs shares its memory object with its parent until the exec; a cached file reads the wrong memory).
+- **Tasks.** `tasks.rs` keeps one table of tasks, each by its `TaskId { tid, tgid, start }` and a pidfd. A tid that came
+  back has a new start time, so it is a new task. A first sight gives `Born` with the nearest known ancestor (never
+  `None` while one is known); `exit_group` scans `/proc/<tgid>/task/*/children`, so a task whose parent went has a
+  known ancestor. An `Exec` is confirmed at the next notification from `/proc/<tid>/exe`. `Gone` is given when a task
+  ends.
+- **Resolution** (`resolve.rs`). A path is resolved when it is read, in the task's own root (`/proc/<tid>/root`, so a
+  container task's paths are inside paths): each symbolic link on the way is one `Resolved { link: true }` entry, then
+  the end. A missing last component names the nearest existing parent's child. A loop (more than 40 links) or a path
+  longer than `PATH_MAX` is `Loss(UnreadPath)`, and the call goes on to the kernel's own `ELOOP` or `ENAMETOOLONG`.
+- **Views.** A task that unshared or entered another mount view (`unshare`, `setns`, `mount`, `pivot_root`) is watched:
+  at each later notification its mount namespace is compared with the first task's, and a difference gives
+  `Loss(ForeignView)` (its paths cannot be resolved in the recorder's view).
+- **The sink** is bounded; a full queue blocks the answering thread, so the answer has been sent already. A sink nobody
+  reads turns the reading off. `Ended` counts the notifications by kind, `aborted`, `losses`, `ignored`, `unread` and
+  the answer time in a histogram (bounds 1 µs, 2 µs, 4 µs … 1.05 s).
+- **Pids** are in the supervisor's pid namespace. A notification with pid 0 (a task the supervisor cannot see) gives
+  `Loss(PidInvisible)`.
+
+## Mount classes and the write log
+
+`MountTable` maps the inside paths of a recorded job to a class by the longest mount prefix: `Tree`, `GitDir`,
+`Output`, `Artifact`, `Scratch`, `Kernel`; a path under no mount is an escape. `WriteLog` keeps which unit (or the stage)
+made each path or abstract socket name, so a read by another unit is `Loss(CrossUnit)`. Both are plain data: the
+reducer in `sleipnir` uses them.
+
+## Nesting
+
+A task can have one listener above it. A recorder runs a program that has its own listener (gleipnir's tracer), so the
+outer listener forwards: it notifies `seccomp(SECCOMP_SET_MODE_FILTER, NEW_LISTENER, …)`.
+
+- If the program has the marker, the flags are only `NEW_LISTENER`, `WAIT_KILLABLE_RECV` and `RESTART_BEFORE_RECV`,
+  `no_new_privs` is set and the task is in no subscription, the outer answers with `ADDFD` and `SEND` of one end of a
+  socket pair. The inner `Listener::start` sees a socket fd and reads frames from it; no second kernel filter exists.
+- Any other call is continued, and the kernel gives `EBUSY`, as with any listener above the task. A program without the
+  marker also gives `Loss(ListenerRefused)`.
+- The frames are JSON lines: `Hello { calls }` (with `SCM_CREDENTIALS`), `Event`, `Overflow` once on a full queue,
+  `End { complete }`. A stream that ends before `End` gives `EndError::OuterGone`. The outer never waits for the inner:
+  each subscription has a bounded queue. A subscription gets the events of its subtree and its own set of calls.
+- One difference from a real nested listener: when the inner supervisor ends, its tasks get no `ENOSYS`, because the
+  outer filter stays.
+
+## Loopback owners
+
+`loopback_owner(b, tid, addr)` finds the task that listens on a loopback address, from `/proc/<tid>/net/{tcp,tcp6,udp,
+udp6}` and the descriptors of the tasks. The reducer uses it to see data that passes between units.
+
+## Tests
+
+`tests/red.rs` runs real tasks under the filter (the test thread installs it on itself, so each task it makes is
+covered). `tests/conformance.rs` is the owner's side of the standard; the scanner rule is tested in
+`xtask/tests/standards.rs`. The tests need a kernel with seccomp user notification; `r08` also needs user namespaces.

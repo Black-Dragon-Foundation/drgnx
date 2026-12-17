@@ -1,0 +1,29 @@
+[package]
+name = "njosn"
+description = "The one seccomp reader: the filter, the listener, the task table, live path resolution, mount classes, the write log, nesting by forwarding and the shim that the runner's recorder uses"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+forseti = { path = "../forseti", version = "0.1.0" }  # the recording vocabulary (`Loss`): one vocabulary for runner and hub
+serde.workspace = true
+serde_json.workspace = true
+villa.workspace = true
+saman.workspace = true
+tracing.workspace = true
+libc.workspace = true
+rustix.workspace = true
+eitri = { path = "../eitri", version = "0.1.0" }
+draugr = { path = "../draugr", version = "0.1.0" }  # the shim's `exec` of the command
+stund = { path = "../stund", version = "0.1.0" }  # the answer time is real time (`stund::real`)
+
+[dev-dependencies]
+skuld = { path = "../skuld", version = "0.1.0" }
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

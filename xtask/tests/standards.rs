@@ -1911,6 +1911,39 @@ fn a_flush_outside_the_files_owner_is_refused() {
     .unwrap();
 }
 
+/// The seccomp listener is njosn's alone: each name of one is a finding outside the owner.
+#[test]
+fn no_listener_outside_owner_refuses_each_pattern() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let hits = lines(
+            &out,
+            "crates/bad/src/listener.rs",
+            "[seccomp-listener/no-listener-outside-owner]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        // the flag, the answer, the ioctl, the continue flag, the add-fd flag, the number, and rustix's `pidfd_getfd`
+        assert_eq!(at, ["3", "4", "5", "6", "7", "8", "13"], "{out}");
+    })
+    .unwrap();
+}
+
+/// A filter that has no listener uses none of the names.
+#[test]
+fn a_filter_without_a_listener_stays_allowed() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        assert!(
+            !out.lines()
+                .any(|l| l.starts_with("crates/bad/src/listener_free.rs")),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
 /// A WAL checkpoint is the store owner's sync thread's, in its one file (`sync.rs` of the owner's crate): the text
 /// `wal_checkpoint` in the code of another file is a finding, in the owner's own crate too. A test may name it.
 #[test]

@@ -46,6 +46,7 @@ straumr = { clean = true, state = true }
 brokkr = { clean = true, state = true }
 sleipnir = { clean = true, state = true, state_later = ["no-poll"] }
 gleipnir = { clean = true, state = true }
+njosn = { clean = true, state = true }
 gleipnir-escape = { clean = true, state = true, state_later = ["no-poll"] }
 norn = { clean = true, state = true }
 glugg = { clean = true, state = true }
@@ -255,6 +256,16 @@ clippy = [
     "std::net::TcpStream::connect_timeout",
 ]
 conformance = "crates/hub/eitri/tests/sockets.rs"
+
+# The seccomp listener: the one reader of a seccomp user notification is njosn (docs/develop/njosn.md). Another crate
+# makes a filter with no listener (gleipnir's deny-list) or asks njosn; it never makes, serves or answers a listener. The
+# scanner's rule refuses the names of one: the flag that makes it, the answer that notifies it, its ioctls and answer
+# flags, rustix's `pidfd_getfd`, and `0x7fc00000` as a number.
+[[standard]]
+id = "seccomp-listener"
+owner = "njosn"
+scan = ["no-listener-outside-owner"]
+conformance = "crates/hub/njosn/tests/conformance.rs"
 
 # File watches: one OS watch instance per process (Linux allows 128 inotify instances per user, and a hub, an editor and
 # their tools share them). `eitri::watch` opens it on first use; every watcher is a subscriber of it, with its own channel.
