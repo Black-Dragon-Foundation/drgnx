@@ -21,8 +21,9 @@ use std::io::BufReader;
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// How long the row waits on a frame (a failure's bound, never what makes the row pass).
-const WAIT: Duration = Duration::from_secs(60);
+/// How long the row waits on a frame or a helper (a failure's bound, never what makes the row pass): serve answers its
+/// first frames in well under a second, so a wait this long is a hang, and it fails in seconds.
+const WAIT: Duration = Duration::from_secs(20);
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/runner-state/previous"
@@ -178,11 +179,19 @@ fn install_over_the_state_of_the_previous_release() {
         .expect("sleipnir serve starts");
         let mut to = FrameWriter::new(child.stdin.take().unwrap());
         let out = child.stdout.take().unwrap();
+        // each frame, or what ended the reading (the stream's end, or a frame that did not decode): the row says which
+        // (b1-5, 2026-12-18: "no disk report ... or serve ended" at 49 s could not say which)
         let (tx, rx) = mpsc::channel();
         saman::spawn_thread("install-row-reads", move |_b| {
             let mut r = FrameReader::new(BufReader::new(out));
-            while let Ok(Some(f)) = r.read() {
-                if tx.send(f).is_err() {
+            loop {
+                let item = match r.read() {
+                    Ok(Some(f)) => Ok(f),
+                    Ok(None) => Err("serve closed its output".to_owned()),
+                    Err(e) => Err(format!("a frame from serve did not decode: {e}")),
+                };
+                let end = item.is_err();
+                if tx.send(item).is_err() || end {
                     break;
                 }
             }
@@ -195,9 +204,10 @@ fn install_over_the_state_of_the_previous_release() {
                     .checked_sub(begun.elapsed())
                     .unwrap_or_else(|| panic!("no {what} within {} s", WAIT.as_secs()));
                 match saman::recv_timeout(b, &rx, left) {
-                    Ok(f) if pick(&f) => return f,
-                    Ok(_) => {}
-                    Err(_) => panic!("no {what} within {} s, or serve ended", WAIT.as_secs()),
+                    Ok(Ok(f)) if pick(&f) => return f,
+                    Ok(Ok(_)) => {}
+                    Ok(Err(why)) => panic!("no {what}: {why}"),
+                    Err(_) => panic!("no {what} within {} s", WAIT.as_secs()),
                 }
             }
         };
