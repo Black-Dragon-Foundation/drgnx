@@ -27,35 +27,73 @@ pub fn shares_free(b: &saman::Blocking, dir: &Path) -> bool {
 }
 
 /// The way to make a second folder from SEED_DATA (a folder on the pool's file system under DIR): [`forseti::share::choose`]
-/// over what DIR's file system does now. The overlay probe runs only where the clone failed, and the size of the folder
-/// is read only where neither works (the plain copy's cap, COPY_CAP bytes).
+/// over what DIR's file system does now. The overlay is asked first (the user's rule: overlay first, clone second, plain
+/// copy last), the clone only where the overlay failed, and the size of the folder is read only where neither works (the
+/// plain copy's cap, COPY_CAP bytes).
 pub fn way(
     b: &saman::Blocking,
     dir: &Path,
     seed_data: &Path,
     copy_cap: u64,
 ) -> forseti::share::Method {
-    use forseti::share::{Method, ShareFacts, choose};
-    let facts = in_probe_dir(b, dir, |tmp| {
-        let reflink = super::slot::can_clone(b, tmp);
-        ShareFacts {
-            reflink,
-            overlay: !reflink && can_overlay(b, tmp),
-        }
+    in_probe_dir(b, dir, |tmp| {
+        decide(
+            || can_overlay(b, tmp),
+            || super::slot::can_clone(b, tmp),
+            || super::register::blocks_bytes(b, seed_data),
+            copy_cap,
+        )
     })
-    .unwrap_or_default();
-    if facts.reflink || facts.overlay {
+    .unwrap_or_else(|| {
+        decide(
+            || false,
+            || false,
+            || super::register::blocks_bytes(b, seed_data),
+            copy_cap,
+        )
+    })
+}
+
+/// [`way`] over the three questions as closures, asked in the order of the rule and each only when the answer before it
+/// was no: OVERLAY, then CLONE, then the SEED_BYTES of the plain copy.
+fn decide(
+    overlay: impl FnOnce() -> bool,
+    clone: impl FnOnce() -> bool,
+    seed_bytes: impl FnOnce() -> u64,
+    copy_cap: u64,
+) -> forseti::share::Method {
+    use forseti::share::{Method, ShareFacts, choose};
+    if overlay() {
+        return choose(
+            ShareFacts {
+                reflink: false,
+                overlay: true,
+            },
+            0,
+            copy_cap,
+        );
+    }
+    let facts = ShareFacts {
+        reflink: clone(),
+        overlay: false,
+    };
+    if facts.reflink {
         return choose(facts, 0, copy_cap);
     }
     match choose(facts, 0, copy_cap) {
-        Method::Copy => choose(facts, super::register::blocks_bytes(b, seed_data), copy_cap),
+        Method::Copy => choose(facts, seed_bytes(), copy_cap),
         m => m,
     }
 }
 
+/// Names the probe folders apart: one per probe, so two probes of one runner (two borrows on two partitions, a borrow and
+/// the platform's probe) never remove each other's folder (audit C2).
+static NEXT_PROBE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// F run in a folder made under DIR for the probe, removed after; none when the folder cannot be made.
 fn in_probe_dir<T>(b: &saman::Blocking, dir: &Path, f: impl FnOnce(&Path) -> T) -> Option<T> {
-    let tmp = dir.join(format!(".share-probe-{}", std::process::id()));
+    let n = NEXT_PROBE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".share-probe-{}-{n}", std::process::id()));
     if let Err(e) = eitri::fs::remove_dir_all(b, &tmp)
         && e.kind() != std::io::ErrorKind::NotFound
     {
@@ -154,6 +192,61 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let facts = probe(b, d.path());
             assert_eq!(facts.reflink, super::super::slot::can_clone(b, d.path()));
+        })
+        .unwrap();
+    }
+
+    // [D] (audit C3, the user's rule "overlay first, reflink second, copy last") a file system that overlays and clones
+    // overlays, and the clone is not even tried; the probe does not hide it behind the clone (the test stub of
+    // `Pool::way` does not reach this code)
+    #[test]
+    fn a_file_system_that_overlays_and_clones_overlays() {
+        use forseti::share::Method;
+        let cloned = std::cell::Cell::new(false);
+        let m = decide(
+            || true,
+            || {
+                cloned.set(true);
+                true
+            },
+            || panic!("no size is read"),
+            2 << 30,
+        );
+        assert_eq!(m, Method::Overlay);
+        assert!(!cloned.get(), "the clone is asked only where no overlay is");
+        assert_eq!(
+            decide(|| false, || true, || panic!("no size"), 2 << 30),
+            Method::Reflink
+        );
+        assert_eq!(
+            decide(|| false, || false, || 1 << 20, 2 << 30),
+            Method::Copy,
+            "a small folder copies"
+        );
+    }
+
+    // [D] (audit C2) two probes in one folder do not remove each other's probe folder: one probe's folder is still there
+    // while another probe runs and ends
+    #[test]
+    fn two_probes_of_one_folder_use_two_folders() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let kept = in_probe_dir(b, d.path(), |outer| {
+                let inner_made = in_probe_dir(b, d.path(), |inner| inner.to_path_buf());
+                (
+                    outer.to_path_buf(),
+                    inner_made,
+                    eitri::fs::present(b, outer),
+                )
+            })
+            .unwrap();
+            let (outer, inner, outer_present) = kept;
+            assert!(inner.is_some());
+            assert_ne!(inner.as_deref(), Some(outer.as_path()), "one folder each");
+            assert!(
+                outer_present,
+                "the second probe left the first one's folder"
+            );
         })
         .unwrap();
     }
