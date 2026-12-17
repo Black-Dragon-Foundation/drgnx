@@ -2407,9 +2407,13 @@ run = ["true"]
                     assert!(uses.contains(&a), "stage {n} does not use `{a}`: {uses:?}");
                 }
                 let run = runs(n);
+                // the nextest stage runs its script (`test/jobs/nextest.sh`), which reads the grammars' variables
+                let script = include_str!("../../../../../test/jobs/nextest.sh");
+                let reads = run.iter().any(|a| a.contains("test/packs/hub-grammars.sh"))
+                    || (run.iter().any(|a| a == "test/jobs/nextest.sh")
+                        && script.contains("test/packs/hub-grammars.sh"));
                 assert!(
-                    run.iter().any(|a| a.contains("test/packs/hub-grammars.sh"))
-                        && run.iter().any(|a| a == "{art:hub-grammars}"),
+                    reads && run.iter().any(|a| a == "{art:hub-grammars}"),
                     "stage {n} does not read the grammars' variables: {run:?}"
                 );
             }
