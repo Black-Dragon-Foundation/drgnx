@@ -57,10 +57,7 @@ mod tests {
                 crashed: 0
             }
         );
-        assert_eq!(
-            c("1 passed, 0 skipped, 2 pending, 0 failed\n").ran,
-            1 + 0 + 0
-        );
+        assert_eq!(c("1 passed, 0 skipped, 2 pending, 0 failed\n").ran, 1);
         assert_eq!(
             c("0 passed, 0 skipped, 0 failed\ndomr: no row matches --only x/*\n").ran,
             0,
