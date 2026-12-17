@@ -65,7 +65,8 @@ fn a_restart_keeps_a_build_detached_and_its_pass_ends_it() {
             "{:?}",
             s.get("xb")
         );
-        s.apply("xb", Event::Reattached, &ctx(201)).unwrap();
+        s.apply("xb", Event::Reattached { frozen: None }, &ctx(201))
+            .unwrap();
         s.apply("xb", Event::verdict(Verdict::Pass), &ctx(202))
             .unwrap();
         assert!(matches!(

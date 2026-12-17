@@ -305,6 +305,7 @@ fn a_detached_job_row_says_its_runner_is_unreachable() {
         attempt: 1,
         grace_until: 900,
         since: 300,
+        kept: None,
     };
     assert_eq!(
         queued::unreachable_of(&j),

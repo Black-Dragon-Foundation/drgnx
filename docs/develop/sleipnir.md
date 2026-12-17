@@ -1220,6 +1220,8 @@ and stdout) carries every job's frames, its logs and its keys; the bulk channels
 the same format. `PROTO_VERSION` is checked at `hello`: a runner of another version answers with its own, and the
 hub copies its bundle before it sends work. Version 6: `pins` carries `user` (the user's pins, which the runner's plan
 keeps over the owner's quota; a queued job's need is `pinned` only) and the `probe-result`'s facts carry `net`.
+Version 9: the attempts a runner lists in `hello-ok` carry `frozen` (`FrozenInfo`: who paused it or the load numbers of the ladder's
+freeze, and the seconds of the time box left), read from the marks in the attempt's folder.
 
 **The host's network facts** (`proto::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
 has `net`: one `NetFact` per interface that is no loopback: its name, kind (`ethernet`, `wireguard`, `tun`, `bridge`,
@@ -1735,6 +1737,20 @@ cancel and a requeue pinned to it).
 The user's `jobs pause` of a running job is a `freeze` frame (hub to runner: `r`, `by`): the runner freezes the attempt as the
 ladder does and answers `froze` with `by` set and no load numbers; only the hub's `thaw` (`jobs resume`) lets it go. A runner
 that does not know `freeze` ignores it and the job stays `running` on the hub.
+
+**The restart story of a freeze (one rule).** Whether an attempt is frozen is the runner's fact: the marks `frozen-by-user` (with who) and
+`frozen-for-load` (with the ladder's numbers) in its folder stand while the cgroup is frozen and go when it is let go. The hub's
+`Phase::Frozen` is the mirror: set by `froze`, ended by `thaw`, `resume` or the time box. After any loss of the hub's knowledge,
+the runner's `hello-ok` list decides (`AttemptInfo::frozen`, `Event::Reattached { frozen }`); no frame tells it again.
+
+| Event | User pause (`jobs pause`) | Load freeze (the ladder) |
+|---|---|---|
+| Link lost (hub sees `Detached`) | the phase keeps its start and its time box's end (`Detached::kept`); the runner holds the freeze | the same |
+| Hub restart (a new link, a new hello) | the list says `frozen` with `by`: the job is `Frozen` again, its box as the hub kept it (or the runner's `box_left_s`) | the list says `frozen` with the numbers: the same |
+| Serve restart (the runner's process) | the freeze stands (`resume_all` skips it); the list says `frozen` | `resume_all` lets it go: the list says nothing, the job is `Running` |
+| Its time box ends | the clock ends it at the deadline (`due_of`) | the same, `infra: external-load` |
+| The ladder picks it as victim | never below the last level; at it, `evicted` ("evicted while paused by X") | evicted or requeued as a running attempt |
+| Calm memory | nothing: only `jobs resume` | the hub's thaw after the settle, on a `ready`; the runner reads the host on the beat while it holds the freeze (`wait.rs`) |
 
 After the ladder, `ready` grows the jobs near their caps and sets the CPU weights (live
 resizing, above).

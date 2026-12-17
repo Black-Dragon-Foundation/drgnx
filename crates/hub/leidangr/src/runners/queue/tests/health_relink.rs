@@ -126,6 +126,7 @@ fn a_hello_names_what_the_hub_holds_and_tells_nothing_of_the_rest() {
                     r: stale.clone(),
                     state: AttemptState::Finished,
                     log_offset: 0,
+                    frozen: None,
                 }],
                 101,
             );
@@ -159,6 +160,7 @@ fn the_named_frame_follows_the_hello_ok_and_lists_only_what_the_hub_holds() {
                     r: stale,
                     state: AttemptState::Running,
                     log_offset: 0,
+                    frozen: None,
                 }],
                 101,
             );
@@ -197,6 +199,7 @@ fn a_canary_listed_running_survives_a_second_hello() {
                     r,
                     state: AttemptState::Running,
                     log_offset: 0,
+                    frozen: None,
                 }],
                 101,
             );

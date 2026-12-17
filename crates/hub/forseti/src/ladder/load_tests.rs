@@ -13,6 +13,7 @@ fn lj(id: &str, reserve: u64, current: u64) -> LadderJob {
         grew_mib: 0,
         evictions: 0,
         paused: false,
+        user_paused: false,
     }
 }
 
@@ -212,4 +213,29 @@ fn a_frozen_job_moves_to_a_runner_with_room() {
         ]
     );
     assert_eq!(moves(&[f("a", 6000)], &[]), vec![]);
+}
+
+/// [D] pure (audit fault 1): a job the user paused is no victim below the last level (its memory is the user's to give back:
+/// `jobs resume`), whatever it holds above its reservation; at the last level (the kernel's OOM is near) it is one, as any job
+/// above its reservation, and the hub's end reason says whose pause it was.
+#[test]
+fn a_job_the_user_paused_is_a_victim_only_at_the_last_level() {
+    let mut a = lj("a", 6000, 9000);
+    a.paused = true;
+    a.user_paused = true;
+    let jobs = [a, lj("b", 4000, 1000)];
+    let calm = look(8000, 0.0, 30.0, &jobs);
+    assert!(calm.level < Level::Danger, "{calm:?}");
+    assert_ne!(
+        calm.act.as_ref().map(|(a, _)| a.clone()),
+        Some(Action::Evict(JobId("a".into()))),
+        "{calm:?}"
+    );
+    let last = look(8000, 1500.0, 30.0, &jobs);
+    assert_eq!(last.level, Level::Danger, "{last:?}");
+    assert_eq!(
+        last.act.as_ref().map(|(a, _)| a.clone()),
+        Some(Action::Evict(JobId("a".into()))),
+        "{last:?}"
+    );
 }

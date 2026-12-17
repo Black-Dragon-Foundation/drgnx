@@ -178,10 +178,10 @@ fn a_freeze_frame_freezes_the_attempt_for_the_user_until_the_hubs_thaw() {
 }
 
 /// [D] (F15 follow-up) A user's freeze outlives a restart of `serve`: the attempt is frozen still, so the new `serve` holds it
-/// frozen (the calm of the memory never lets it go), tells the hub again with a `froze` that names the user, and only the
+/// frozen (the calm of the memory never lets it go), lists it frozen in its hello (with who), and only the
 /// hub's `thaw` lets it go and removes the mark.
 #[test]
-fn a_restarted_serve_tells_the_hub_again_of_a_job_the_user_froze() {
+fn a_restarted_serve_lists_a_job_the_user_froze_as_frozen_in_its_hello() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
@@ -220,14 +220,23 @@ fn a_restarted_serve_tells_the_hub_again_of_a_job_the_user_froze() {
             up,
         );
         s.handle(b, Frame::Hello { version: PROTO_VERSION, hub_id: "hubA".into() });
-        let told: Vec<Frame> = out
-            .take()
-            .into_iter()
-            .filter(|f| matches!(f, Frame::Froze { .. }))
+        let frames = out.take();
+        // the hello's own list says the attempt is frozen and by whom, and no `froze` follows it: one source of the fact
+        let listed: Vec<_> = frames
+            .iter()
+            .filter_map(|f| match f {
+                Frame::HelloOk { attempts, .. } => Some(attempts.clone()),
+                _ => None,
+            })
+            .flatten()
             .collect();
         assert!(
-            matches!(told.as_slice(), [Frame::Froze { r, by: Some(by), .. }] if *r == jr() && by == "you"),
-            "{told:?}"
+            matches!(listed.as_slice(), [a] if a.r == jr() && a.frozen.as_ref().is_some_and(|z| z.by.as_deref() == Some("you") && z.box_left_s > 0)),
+            "{listed:?}"
+        );
+        assert!(
+            !frames.iter().any(|f| matches!(f, Frame::Froze { .. })),
+            "no second source: {frames:?}"
         );
         for _ in 0..10 {
             s.ready(b);

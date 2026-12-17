@@ -54,6 +54,7 @@ pub fn ladder_on(
             grew_mib: rj.current_mib.saturating_sub(rj.reserve_mib),
             evictions: 0,
             paused: false,
+            user_paused: false,
         })
         .collect();
     let psi3 = |v: f64| forseti::Psi3 {

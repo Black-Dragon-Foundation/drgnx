@@ -47,6 +47,8 @@ pub struct LadderJob {
     /// How often the ladder evicted it before.
     pub evictions: u32,
     pub paused: bool,
+    /// The user's `jobs pause` froze it (not the ladder): its memory is not the ladder's to take below the last level.
+    pub user_paused: bool,
 }
 
 /// What the ladder did last, and until when it waits.
@@ -440,7 +442,10 @@ pub fn step(state: &Ladder, i: &LadderIn) -> (Ladder, StepOut) {
     let above: Vec<LadderJob> = i
         .jobs
         .iter()
-        .filter(|j| j.job.current_mib > j.job.reserve_mib)
+        // a user's pause is no victim below the last level; at it (the kernel's OOM is near) it is, as any job above its reservation
+        .filter(|j| {
+            j.job.current_mib > j.job.reserve_mib && (!j.user_paused || level >= Level::Danger)
+        })
         .cloned()
         .collect();
     if above.is_empty() {
@@ -646,6 +651,7 @@ mod tests {
             grew_mib: 10,
             evictions: 0,
             paused: false,
+            user_paused: false,
         }];
         let mut m = machine(Profile::Dedicated);
         m.mem_available_mib = 1000;

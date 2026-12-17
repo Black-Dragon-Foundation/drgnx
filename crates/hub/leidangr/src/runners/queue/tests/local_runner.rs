@@ -189,6 +189,7 @@ fn a_restart_reattaches_a_running_stage_through_hello() {
                         r: r.clone(),
                         state: AttemptState::Running,
                         log_offset: 0,
+                        frozen: None,
                     }],
                     missing: vec![],
                 },

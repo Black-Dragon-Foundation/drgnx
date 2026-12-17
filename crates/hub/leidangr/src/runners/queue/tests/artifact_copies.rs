@@ -346,6 +346,7 @@ fn a_hub_restart_keeps_held_consumers_and_their_builds() {
                         r: rb.clone(),
                         state: AttemptState::Running,
                         log_offset: 0,
+                        frozen: None,
                     }],
                     missing: vec![],
                 },

@@ -119,6 +119,30 @@ pub struct AttemptInfo {
     /// How many bytes of its log the runner holds.
     #[serde(default)]
     pub log_offset: u64,
+    /// Set while the runner holds the attempt frozen (its cgroup freezer): the runner's own fact of it, read from the
+    /// marks in the attempt's folder. The hub's phase follows it (`Reattached`); nothing else tells the hub again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<FrozenInfo>,
+}
+
+/// Why and how a runner holds an attempt frozen ([`AttemptInfo::frozen`]): the numbers of [`Frame::Froze`], and what is
+/// left of its time box.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrozenInfo {
+    /// Who paused it (`jobs pause`); none: the ladder froze it for other programs' load.
+    #[serde(default)]
+    pub by: Option<String>,
+    #[serde(default)]
+    pub available_mib: u64,
+    #[serde(default)]
+    pub floor_mib: u64,
+    #[serde(default)]
+    pub ours_mib: u64,
+    #[serde(default)]
+    pub others_mib: u64,
+    /// Seconds of its time box left, as at the report.
+    #[serde(default)]
+    pub box_left_s: u64,
 }
 
 /// One artifact a runner holds, in its `inventory`: the project it was built for, its key, its variant (artifact

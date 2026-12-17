@@ -76,6 +76,30 @@ pub struct EvictRun {
     pub state: String,
 }
 
+/// The freeze a frozen phase keeps through a loss of its runner ([`Phase::Detached::kept`]).
+fn kept_freeze(p: &Phase) -> Option<super::phase::Kept> {
+    match p {
+        Phase::Frozen {
+            since,
+            deadline,
+            why,
+            ..
+        } => Some(super::phase::Kept {
+            since: *since,
+            deadline: *deadline,
+            why: why.clone(),
+        }),
+        _ => None,
+    }
+}
+
+/// What a runner reports of an attempt it holds frozen ([`Event::Reattached`]): why, and the seconds of its time box left.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reported {
+    pub why: FrozenWhy,
+    pub box_left_s: u64,
+}
+
 /// What happens to a job.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -128,8 +152,9 @@ pub enum Event {
     Resumed,
     /// Its runner can't be heard: GRACE_UNTIL when its attempt keeps running there, none when it ends with the link.
     LinkLost { grace_until: Option<u64> },
-    /// Its runner listed the detached attempt again.
-    Reattached,
+    /// Its runner listed the detached attempt again. FROZEN: the runner's own report of whether it holds the attempt frozen
+    /// (`hello-ok`'s list): the one source of that fact after a loss, so the phase follows it, never the hub's guess.
+    Reattached { frozen: Option<Reported> },
     /// The detached attempt's grace ended.
     GraceEnded,
     /// The user (or the hub) stops it.
@@ -318,8 +343,16 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         } else {
             format!("{n} times")
         };
+        // a user's pause is no shelter at the last level: it ends the same, and says whose pause it was
+        let paused = match &job.phase {
+            Phase::Frozen {
+                why: FrozenWhy::User { by },
+                ..
+            } => format!(" (evicted while paused by {by})"),
+            _ => String::new(),
+        };
         let detail = format!(
-            "evicted {times} by its runner's memory ladder (evict-max {}); {}",
+            "evicted {times} by its runner's memory ladder (evict-max {}); {}{paused}",
             run.max, run.state
         );
         end_with(
@@ -759,12 +792,15 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         (
             Phase::Running { .. }
             | Phase::Starting { .. }
+            | Phase::Frozen { .. }
             | Phase::Offered { .. }
             | Phase::Detached { .. },
             Event::Oom(run),
         ) => {
             let site = match &job.phase {
-                Phase::Running { site, .. } | Phase::Starting { site, .. } => site.clone(),
+                Phase::Running { site, .. }
+                | Phase::Starting { site, .. }
+                | Phase::Frozen { site, .. } => site.clone(),
                 Phase::Offered { runner, .. } | Phase::Detached { runner, .. } => {
                     Site::Runner(runner.clone())
                 }
@@ -795,6 +831,10 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 site: Site::Runner(_),
                 ..
             }
+            | Phase::Frozen {
+                site: Site::Runner(_),
+                ..
+            }
             | Phase::Offered { .. }
             | Phase::Detached { .. },
             Event::Evicted(run),
@@ -804,9 +844,10 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         {
             Ok(requeue(Requeue::Ladder))
         }
-        (Phase::Running { site, .. } | Phase::Starting { site, .. }, Event::Evicted(run)) => {
-            Ok(evicted_end(site.clone(), run))
-        }
+        (
+            Phase::Running { site, .. } | Phase::Starting { site, .. } | Phase::Frozen { site, .. },
+            Event::Evicted(run),
+        ) => Ok(evicted_end(site.clone(), run)),
         (Phase::Offered { runner, .. } | Phase::Detached { runner, .. }, Event::Evicted(run)) => {
             Ok(evicted_end(Site::Runner(runner.clone()), run))
         }
@@ -896,6 +937,8 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                     attempt: *attempt,
                     grace_until: *g,
                     since: now,
+                    // a frozen attempt keeps its start and its time box's end through the loss: the hub's deadline needs them
+                    kept: kept_freeze(&job.phase),
                 },
                 vec![],
             ),
@@ -910,15 +953,31 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             },
             Event::LinkLost { .. },
         ) => Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone()))),
+        // the runner's list decides: it holds the attempt frozen (the freeze goes on, its time box as before the loss, or as the
+        // runner says when the hub did not know it was frozen) or running
         (
             Phase::Detached {
-                runner, attempt, ..
+                runner,
+                attempt,
+                kept,
+                ..
             },
-            Event::Reattached,
+            Event::Reattached { frozen },
         ) => Ok((
-            Phase::Running {
-                site: Site::Runner(runner.clone()),
-                attempt: *attempt,
+            match frozen {
+                Some(r) => Phase::Frozen {
+                    site: Site::Runner(runner.clone()),
+                    attempt: *attempt,
+                    since: kept.as_ref().map_or(now, |k| k.since),
+                    deadline: kept
+                        .as_ref()
+                        .map_or(now.saturating_add(r.box_left_s), |k| k.deadline),
+                    why: r.why.clone(),
+                },
+                None => Phase::Running {
+                    site: Site::Runner(runner.clone()),
+                    attempt: *attempt,
+                },
             },
             vec![],
         )),
@@ -1015,6 +1074,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 attempt: *attempt,
                 grace_until: now + RESTART_GRACE_S,
                 since: now,
+                kept: kept_freeze(&job.phase),
             },
             vec![],
         )),

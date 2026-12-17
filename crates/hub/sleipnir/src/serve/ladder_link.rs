@@ -90,6 +90,7 @@ impl<W: Write + 'static> Serve<W> {
                 grew_mib: rj.current_mib.saturating_sub(rj.reserve_mib),
                 evictions: 0,
                 paused: self.paused.contains(&rj.id.0),
+                user_paused: self.by_user(b, &rj.id.0),
             })
             .collect();
         let (state, out) = forseti::ladder::step(
@@ -158,7 +159,8 @@ impl<W: Write + 'static> Serve<W> {
                             id.0
                         );
                         if let Some(l) = self.live.values().find(|l| l.meta.r.job == id.0) {
-                            note("frozen mark", jobexec::frozen_for_load(b, &l.dir));
+                            let numbers = [*available_mib, *floor_mib, *ours_mib, *others_mib];
+                            note("frozen mark", jobexec::frozen_for_load(b, &l.dir, numbers));
                         }
                         load = Some((*available_mib, *floor_mib, *ours_mib, *others_mib));
                     }

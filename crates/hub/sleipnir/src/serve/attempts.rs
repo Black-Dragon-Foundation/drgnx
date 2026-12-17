@@ -148,6 +148,8 @@ pub struct Found {
     pub log_len: u64,
     /// Seconds since its record was last written.
     pub age_s: u64,
+    /// The freeze the folder's marks say it is under ([`frozen_of`]).
+    pub frozen: Option<crate::proto::FrozenInfo>,
 }
 
 impl Found {
@@ -173,8 +175,36 @@ impl Found {
             r: self.meta.r.clone(),
             state: self.state,
             log_offset: self.log_len,
+            frozen: self.frozen.clone(),
         }
     }
+}
+
+/// The freeze the marks in DIR say the attempt is under: the user's (`jobs pause`, with who) or the ladder's for other
+/// programs' load (with its numbers). A mark is removed when the attempt goes on, so one that stands is a freeze that stands.
+/// The seconds of the time box left are what its record says from its start.
+pub fn frozen_of(b: &saman::Blocking, dir: &Path, meta: &Meta) -> Option<crate::proto::FrozenInfo> {
+    use crate::linux::jobexec;
+    let by = eitri::fs::read_to_string(b, dir.join(jobexec::FROZEN_BY_USER)).ok();
+    let load = jobexec::frozen_load_numbers(b, dir);
+    if by.is_none() && load.is_none() {
+        return None;
+    }
+    let now = super::now_s();
+    let started = meta.started().unwrap_or(now);
+    let [available_mib, floor_mib, ours_mib, others_mib] = load.unwrap_or_default();
+    Some(crate::proto::FrozenInfo {
+        by,
+        available_mib,
+        floor_mib,
+        ours_mib,
+        others_mib,
+        box_left_s: meta
+            .spec
+            .timeout_s
+            .saturating_sub(now.saturating_sub(started))
+            .max(1),
+    })
 }
 
 /// The state of the attempt in DIR with META: finished once its `result.json` is there, running while its unit is
@@ -267,7 +297,11 @@ fn scan_with(
                 .and_then(|t| now.duration_since(t).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
+            let frozen = (state == AttemptState::Running)
+                .then(|| frozen_of(b2, &dir, &meta))
+                .flatten();
             Some(Found {
+                frozen,
                 state,
                 log_len: eitri::fs::metadata(b2, dir.join(LOG))
                     .map(|m| m.len())

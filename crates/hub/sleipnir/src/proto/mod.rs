@@ -13,8 +13,8 @@ mod testprogress;
 
 pub use codec::{CodecError, FrameReader, FrameWriter, MAX_CHUNK, MAX_LINE};
 pub use frame::{
-    AttemptInfo, AttemptState, Facts, Frame, Held, JobRef, Key, KeyValue, ManifestEntry, Missing,
-    Nonce, Sha256, SlowCall,
+    AttemptInfo, AttemptState, Facts, Frame, FrozenInfo, Held, JobRef, Key, KeyValue,
+    ManifestEntry, Missing, Nonce, Sha256, SlowCall,
 };
 pub use testprogress::{RunningTest, TestProgress};
 
@@ -26,7 +26,7 @@ pub use testprogress::{RunningTest, TestProgress};
 /// and `foreign` (runner disk spec §6.2). 6: `pins` carries `user`, the user's pins apart from a queued job's (an old runner
 /// would take them as queued pins, which a quota takes); `probe-result`'s facts carry `net`, the host's interfaces
 /// (runner networking design §4.3). 7: the `room` frame (runners repair batch 3). 8: the `room` carries the disk (`disk`, `disk_waits`), and the `disk` report is the whole item set (`items`, no `gone`), each item with its exclusive and shared bytes, family and sizing (batch 4).
-pub const PROTO_VERSION: u32 = 8;
+pub const PROTO_VERSION: u32 = 9;
 
 #[cfg(test)]
 mod tests {
@@ -223,6 +223,11 @@ mod tests {
                     r: r(),
                     state: AttemptState::Running,
                     log_offset: 4096,
+                    frozen: Some(FrozenInfo {
+                        by: Some("ana".into()),
+                        box_left_s: 60,
+                        ..Default::default()
+                    }),
                 }],
                 missing: vec![Missing {
                     what: "linger".into(),

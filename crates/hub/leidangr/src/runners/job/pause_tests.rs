@@ -4,7 +4,7 @@
 
 use super::phase::{FrozenWhy, Held, Job, Phase, Site, Why};
 use super::testkit::*;
-use super::transition::{Effect, Event, transition};
+use super::transition::{Effect, Event, Reported, transition};
 
 fn runner() -> Site {
     Site::Runner("r1".into())
@@ -183,8 +183,8 @@ fn a_restart_keeps_a_paused_job_paused() {
     }
 }
 
-// [D] pure: a user-frozen attempt on a runner through a hub restart: the hub's attempt detaches, comes back running, and the
-// runner's `froze` (told again after its hello) makes it frozen for the user once more; a second `froze` changes nothing
+// [D] pure: a user-frozen attempt on a runner through a hub restart: the hub's attempt detaches, keeping its freeze's start and
+// its time box's end, and the runner's list at its hello (the one source of the fact) decides: frozen as before, or going on
 #[test]
 fn a_user_freeze_on_a_runner_comes_back_after_a_hub_restart() {
     let mut j = running_on(runner());
@@ -199,8 +199,39 @@ fn a_user_freeze_on_a_runner_comes_back_after_a_hub_restart() {
         j.phase = transition(j, &ev, &ctx(now)).unwrap().0;
     };
     step(&mut j, Event::HubRestarted { alive: true }, 500);
-    assert!(matches!(j.phase, Phase::Detached { .. }), "{:?}", j.phase);
-    step(&mut j, Event::Reattached, 510);
+    step(
+        &mut j,
+        Event::LinkLost {
+            grace_until: Some(800),
+        },
+        501,
+    );
+    assert!(
+        matches!(&j.phase, Phase::Detached { kept: Some(k), .. } if k.since == 200 && k.deadline == 900),
+        "{:?}",
+        j.phase
+    );
+    let listed = Event::Reattached {
+        frozen: Some(Reported {
+            why: user(),
+            box_left_s: 390,
+        }),
+    };
+    let mut back = j.clone();
+    step(&mut back, listed, 510);
+    assert_eq!(
+        back.phase,
+        Phase::Frozen {
+            site: runner(),
+            attempt: 1,
+            since: 200,
+            deadline: 900,
+            why: user()
+        },
+        "frozen as before: the time box is the one the hub kept"
+    );
+    // the runner lists it going on (its freeze is gone): running
+    step(&mut j, Event::Reattached { frozen: None }, 510);
     assert_eq!(
         j.phase,
         Phase::Running {
@@ -208,16 +239,37 @@ fn a_user_freeze_on_a_runner_comes_back_after_a_hub_restart() {
             attempt: 1
         }
     );
-    let froze = Event::Froze {
-        why: user(),
-        deadline: 900,
+}
+
+// [D] pure: a runner reports a frozen attempt the hub held as running (a hub that lost its record): it is frozen, and its time
+// box is what the runner says is left
+#[test]
+fn a_reported_freeze_the_hub_did_not_know_is_taken_with_the_runners_time_box() {
+    let mut j = running_on(runner());
+    j.phase = transition(
+        &j,
+        &Event::LinkLost {
+            grace_until: Some(800),
+        },
+        &ctx(500),
+    )
+    .unwrap()
+    .0;
+    let ev = Event::Reattached {
+        frozen: Some(Reported {
+            why: user(),
+            box_left_s: 120,
+        }),
     };
-    step(&mut j, froze.clone(), 511);
-    assert!(
-        matches!(&j.phase, Phase::Frozen { why, .. } if *why == user()),
-        "{:?}",
-        j.phase
+    let p = transition(&j, &ev, &ctx(510)).unwrap().0;
+    assert_eq!(
+        p,
+        Phase::Frozen {
+            site: runner(),
+            attempt: 1,
+            since: 510,
+            deadline: 630,
+            why: user()
+        }
     );
-    step(&mut j, froze, 512);
-    assert!(matches!(j.phase, Phase::Frozen { .. }));
 }

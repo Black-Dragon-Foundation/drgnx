@@ -7,6 +7,17 @@ use super::*;
 /// Runner RUNNER's `hello-ok` on a new link at NOW, saying that attempt R still runs there (its unit lives: the new
 /// `serve` found it in its folder).
 fn hello_running(q: &Queue, runner: &str, r: &JobRef, now: u64) {
+    hello_listing(q, runner, r, None, now);
+}
+
+/// [`hello_running`], the attempt listed FROZEN as the runner holds it.
+fn hello_listing(
+    q: &Queue,
+    runner: &str,
+    r: &JobRef,
+    frozen: Option<sleipnir::proto::FrozenInfo>,
+    now: u64,
+) {
     let f = Frame::HelloOk {
         version: PROTO_VERSION,
         bundle: String::new(),
@@ -18,6 +29,7 @@ fn hello_running(q: &Queue, runner: &str, r: &JobRef, now: u64) {
             r: r.clone(),
             state: sleipnir::proto::AttemptState::Running,
             log_offset: 0,
+            frozen,
         }],
         missing: vec![],
     };
@@ -151,6 +163,71 @@ fn a_build_that_ends_while_the_hub_restarts_is_ended_once_and_a_queued_job_stays
                 j.phase
             );
             assert_eq!(j.attempt, a.attempt, "no second attempt ran");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (audit fault 2): a user's pause of a running attempt on a runner survives the link's loss and the new link's hello:
+// the runner's list says it holds the attempt frozen, so the job is frozen again, with the time box it had; when the list says
+// the attempt goes on (the freeze is gone: a restarted serve let a load freeze go), it runs
+#[test]
+fn a_frozen_attempt_stays_frozen_through_a_lost_link_by_the_runners_list() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 100);
+            assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+            let a = current(&q, "x1");
+            admitted(&q, "r1", &a, 256, 101);
+            started(&q, "r1", &a, 101);
+            frame(
+                &q,
+                "r1",
+                Frame::Froze {
+                    r: a.clone(),
+                    available_mib: 0,
+                    floor_mib: 0,
+                    ours_mib: 0,
+                    others_mib: 0,
+                    box_left_s: 500,
+                    by: Some("ana".into()),
+                },
+                102,
+            );
+            let phase = |q: &Queue| q.job_on_owner("x1").map(|j| j.phase);
+            assert!(matches!(phase(&q), Some(jb::Phase::Frozen { .. })), "{:?}", phase(&q));
+            lost(&q, "r1", 103);
+            assert!(
+                matches!(phase(&q), Some(jb::Phase::Detached { kept: Some(_), .. })),
+                "{:?}",
+                phase(&q)
+            );
+            let by_ana = sleipnir::proto::FrozenInfo {
+                by: Some("ana".into()),
+                box_left_s: 400,
+                ..Default::default()
+            };
+            hello_listing(&q, "r1", &a, Some(by_ana), 105);
+            assert!(
+                matches!(
+                    phase(&q),
+                    Some(jb::Phase::Frozen { why: jb::phase::FrozenWhy::User { ref by }, deadline: 602, .. }) if by == "ana"
+                ),
+                "frozen again, its time box as before: {:?}",
+                phase(&q)
+            );
+            lost(&q, "r1", 106);
+            hello_running(&q, "r1", &a, 108);
+            assert!(
+                matches!(phase(&q), Some(jb::Phase::Running { .. })),
+                "the list says it goes on: {:?}",
+                phase(&q)
+            );
         })
     })
     .unwrap();

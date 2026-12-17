@@ -314,6 +314,15 @@ impl FrozenWhy {
     }
 }
 
+/// A freeze as the hub keeps it while the attempt's link is lost ([`Phase::Detached::kept`]): when it began, the end of its
+/// time box (which counts through the freeze and the loss) and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub since: u64,
+    pub deadline: u64,
+    pub why: FrozenWhy,
+}
+
 /// A job's phase: the only state a job has.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Phase {
@@ -350,6 +359,10 @@ pub enum Phase {
         /// When it could not be heard any more (seconds since the epoch; 0 in a row an older hub wrote).
         #[serde(default)]
         since: u64,
+        /// The freeze its attempt was under when the link was lost: only what the hub's deadline needs (its start and the end
+        /// of its time box). Whether it is frozen still is the runner's, told by its next hello ([`super::Event::Reattached`]).
+        #[serde(default)]
+        kept: Option<Kept>,
     },
     /// Frozen on SITE for WHY (the freezer holds its processes; the unit and its room stay) since SINCE. Its time box keeps
     /// running: at DEADLINE (seconds since the epoch, always set) it ends `infra: external-load`. It goes on when it

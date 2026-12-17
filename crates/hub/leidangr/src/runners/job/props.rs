@@ -263,7 +263,7 @@ impl Run {
                 let until = grace.then_some(self.now + 600);
                 self.apply(IDS[*i], Event::LinkLost { grace_until: until });
             }
-            Op::Reattach(i) => self.apply(IDS[*i], Event::Reattached),
+            Op::Reattach(i) => self.apply(IDS[*i], Event::Reattached { frozen: None }),
             Op::GraceEnd(i) => self.apply(IDS[*i], Event::GraceEnded),
             Op::Requeue(i) => self.apply(IDS[*i], Event::Requeued(Requeue::RunnerLost)),
             Op::Stop(i) => {

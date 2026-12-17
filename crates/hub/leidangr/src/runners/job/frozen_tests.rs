@@ -232,10 +232,10 @@ fn a_frozen_job_moves_by_a_requeue() {
     assert_eq!(fx, vec![Effect::Forget { attempt: 1 }]);
 }
 
-// [D] pure: the link to the runner goes while the attempt is frozen: the job is detached as a running one is; the
-// runner tells it again (a `froze` fact) when the link is back
+// [D] pure: the link to the runner goes while the attempt is frozen: the job is detached as a running one is, with its freeze's
+// start and its time box's end; the runner's list at the next hello decides whether it is frozen still (one source)
 #[test]
-fn a_frozen_job_whose_link_is_lost_is_detached_and_frozen_again_by_the_runners_word() {
+fn a_frozen_job_whose_link_is_lost_is_detached_and_frozen_again_by_the_runners_list() {
     let lost = transition(
         &frozen_on(runner(), 900),
         &Event::LinkLost {
@@ -245,21 +245,39 @@ fn a_frozen_job_whose_link_is_lost_is_detached_and_frozen_again_by_the_runners_w
     );
     assert!(lost.is_ok(), "{lost:?}");
     let (p, _) = lost.unwrap();
-    assert!(matches!(p, Phase::Detached { .. }), "{p:?}");
+    assert!(
+        matches!(&p, Phase::Detached { kept: Some(k), .. } if k.deadline == 900),
+        "{p:?}"
+    );
     let mut j = running_on(runner());
     j.phase = p;
-    let back = transition(&j, &Event::Reattached, &ctx(450)).unwrap().0;
+    let load = FrozenWhy::ExternalLoad {
+        available_mib: 100,
+        floor_mib: 500,
+        ours_mib: 50,
+        others_mib: 900,
+    };
+    let still = Event::Reattached {
+        frozen: Some(super::transition::Reported {
+            why: load.clone(),
+            box_left_s: 450,
+        }),
+    };
+    let back = transition(&j, &still, &ctx(450)).unwrap().0;
+    assert!(
+        matches!(&back, Phase::Frozen { deadline: 900, why, .. } if *why == load),
+        "{back:?}"
+    );
+    let gone = transition(&j, &Event::Reattached { frozen: None }, &ctx(450))
+        .unwrap()
+        .0;
     assert_eq!(
-        back,
+        gone,
         Phase::Running {
             site: runner(),
             attempt: 1
         }
     );
-    j.phase = back;
-    let again = transition(&j, &froze(900), &ctx(451));
-    assert!(again.is_ok(), "{again:?}");
-    assert!(matches!(again.unwrap().0, Phase::Frozen { .. }));
 }
 
 // [D] pure: the hub starts again with the frozen unit here alive: the job stays frozen and the freeze is asked again
@@ -306,4 +324,71 @@ fn the_reason_names_the_numbers_it_was_read_at() {
     for n in ["1500", "2048", "4000", "20000"] {
         assert!(t.contains(n), "{t}");
     }
+}
+
+fn evicted() -> Event {
+    Event::Evicted(super::transition::EvictRun {
+        max: 2,
+        state: "the machine had 900 MiB of memory available".into(),
+    })
+}
+
+// [D] pure (audit fault 1): the ladder may pick a frozen attempt as its victim: the job goes back to the queue (it may run
+// again) or ends `evicted` (it may not), as a running one does, and never stays `frozen` with no attempt
+#[test]
+fn a_frozen_attempt_the_ladder_evicts_goes_back_to_the_queue_or_ends_evicted() {
+    let mut j = frozen_on(runner(), 900);
+    j.spec.restartable = true;
+    let (p, fx) = transition(&j, &evicted(), &ctx(300)).unwrap();
+    assert!(matches!(p, Phase::Ready { .. }), "{p:?}");
+    assert!(fx.contains(&Effect::Forget { attempt: 1 }), "{fx:?}");
+    j.spec.restartable = false;
+    let (p, _) = transition(&j, &evicted(), &ctx(300)).unwrap();
+    assert!(
+        matches!(ended(&p), Some(e) if matches!(e.how, super::phase::How::Ran(_))),
+        "{p:?}"
+    );
+}
+
+// [D] pure: a user's pause is no shelter at the last level: the job it froze ends `evicted` and its reason says whose pause it was
+#[test]
+fn a_paused_attempt_evicted_at_the_last_level_says_who_paused_it() {
+    let mut j = frozen_on(runner(), 900);
+    j.spec.restartable = false;
+    j.phase = Phase::Frozen {
+        site: runner(),
+        attempt: 1,
+        since: 200,
+        deadline: 900,
+        why: FrozenWhy::User { by: "ana".into() },
+    };
+    let (p, _) = transition(&j, &evicted(), &ctx(300)).unwrap();
+    let text = format!("{:?}", ended(&p).unwrap());
+    assert!(text.contains("evicted while paused by ana"), "{text}");
+}
+
+// [D] pure (audit fault 1): a frozen attempt the runner reports `oom` ends or goes back larger, as a running one does
+#[test]
+fn a_frozen_attempt_that_ends_oom_is_handled_as_a_running_one() {
+    let mut j = frozen_on(runner(), 900);
+    j.spec.restartable = false;
+    let run = super::transition::OomRun {
+        grant: forseti::OomGrant {
+            cap_mib: 1000,
+            jobs: 1,
+        },
+        want_mib: 0,
+        ceiling_mib: 1000,
+        mode: forseti::RerunMode::Off,
+        max: 0,
+    };
+    let (p, _) = transition(&j, &Event::Oom(run), &ctx(300)).unwrap();
+    assert!(ended(&p).is_some(), "{p:?}");
+}
+
+// [D] pure (audit fault 3): the clock has a time for a frozen attempt: its time box's end, so its end arm runs in the store
+#[test]
+fn a_frozen_job_is_due_at_its_deadline() {
+    let j = frozen_on(runner(), 900);
+    assert_eq!(super::store::due_of(&j.phase, 60), Some(900));
 }

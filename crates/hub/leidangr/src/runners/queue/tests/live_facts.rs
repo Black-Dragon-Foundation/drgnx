@@ -236,6 +236,7 @@ fn quiet_needs_no_repair_after_a_restart() {
                     r,
                     state: AttemptState::Running,
                     log_offset: 0,
+                    frozen: None,
                 }],
                 missing: vec![],
             };

@@ -478,3 +478,31 @@ fn a_good_end_clears_the_failure_count() {
     })
     .unwrap();
 }
+
+/// [D] (audit fault 4) A runner that holds a load freeze reads the host on the beat: the calm that lets the hub thaw the job is
+/// no event (a pressure trigger fires when pressure rises, never when it falls), so without the beat the hub's look (a `ready`
+/// after the settle) never came. An idle runner waits for its ping; with a freeze held it waits no longer than `READY_EVERY`,
+/// and again for its ping once the hub's `thaw` let the job go.
+#[test]
+fn a_runner_holding_a_load_freeze_reads_the_host_on_the_beat_until_the_thaw() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let mut s = idle(b, d.path());
+        assert!(s.next_wait() > super::super::READY_EVERY, "idle: no beat");
+        s.load_frozen.push("j1".into());
+        assert!(
+            s.next_wait() <= super::super::READY_EVERY,
+            "a held load freeze beats: {:?}",
+            s.next_wait()
+        );
+        s.load_frozen.clear();
+        assert!(
+            s.next_wait() > super::super::READY_EVERY,
+            "no freeze, no beat"
+        );
+    })
+    .unwrap();
+}

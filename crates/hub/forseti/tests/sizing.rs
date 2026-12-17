@@ -571,6 +571,7 @@ fn lj(id: &str, p: Priority, started: u64, reserve: u64, current: u64, long: boo
         grew_mib: current / 2,
         evictions: 0,
         paused: false,
+        user_paused: false,
     }
 }
 

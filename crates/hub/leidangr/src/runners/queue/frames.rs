@@ -677,7 +677,7 @@ impl Queue {
         if let Some(job) = canary {
             self.dropped_canary(b, st, &job, now);
         }
-        self.sync_runner(b, st, runner, now, out);
+        self.sync_runner(b, st, runner, &BTreeMap::new(), now, out);
         let on: BTreeSet<String> = st
             .attempts
             .attempts()
@@ -700,6 +700,8 @@ impl Queue {
         out: &mut Vec<Outcome>,
     ) {
         self.watch.frame(runner, &f, now);
+        // the attempts a hello's list says the runner holds frozen: the one source of that fact after a loss
+        let mut reported: BTreeMap<String, jb::Reported> = BTreeMap::new();
         let ev = match f {
             Frame::HelloOk {
                 version,
@@ -754,6 +756,10 @@ impl Queue {
                 if runner == LOCAL {
                     self.send_rules(st);
                 }
+                reported = attempts
+                    .iter()
+                    .filter_map(|a| Some((a.r.job.clone(), reported_of(a.frozen.as_ref()?))))
+                    .collect();
                 AEvent::Hello {
                     runner: runner.into(),
                     listed: attempts.iter().map(Listed::from).collect(),
@@ -1020,7 +1026,7 @@ impl Queue {
                 );
                 self.apply(b, st, effects, now, out);
                 // the attempt runs: the store says so, so a restart reads `running`, never `offered`
-                self.sync_phase(b, st, &job, now, out);
+                self.sync_phase(b, st, &job, &BTreeMap::new(), now, out);
                 Self::put_attempts(st, &job);
                 return;
             }
@@ -1299,10 +1305,10 @@ impl Queue {
         self.apply(b, st, effects, now, out);
         // a hello reattaches the runner's attempts, a frame of one may be its admission
         if whole {
-            self.sync_runner(b, st, runner, now, out);
+            self.sync_runner(b, st, runner, &reported, now, out);
         }
         for j in &jobs {
-            self.sync_phase(b, st, j, now, out);
+            self.sync_phase(b, st, j, &BTreeMap::new(), now, out);
         }
         for j in jobs {
             Self::put_attempts(st, &j);
@@ -2334,6 +2340,7 @@ impl Queue {
         b: &saman::Blocking,
         st: &mut Core,
         id: &str,
+        reported: &BTreeMap<String, jb::Reported>,
         now: u64,
         out: &mut Vec<Outcome>,
     ) {
@@ -2352,16 +2359,25 @@ impl Queue {
                 jb::Event::Accepted
             }
             (
-                Phase::Offered { .. } | Phase::Starting { .. } | Phase::Running { .. },
+                Phase::Offered { .. }
+                | Phase::Starting { .. }
+                | Phase::Running { .. }
+                | Phase::Frozen {
+                    site: Site::Runner(_),
+                    ..
+                },
                 attempts::AttemptState::Detached { grace_until, .. },
             ) => jb::Event::LinkLost {
                 grace_until: Some(grace_until),
             },
-            (Phase::Detached { .. }, attempts::AttemptState::Running) => jb::Event::Reattached,
+            // the runner's own list says whether it holds the attempt frozen (a hello is the only time it says it)
+            (Phase::Detached { .. }, attempts::AttemptState::Running) => jb::Event::Reattached {
+                frozen: reported.get(id).cloned(),
+            },
             _ => return,
         };
         // the attempt starts, or comes back: its quiet clock begins at the hub's own time
-        if matches!(ev, jb::Event::Accepted | jb::Event::Reattached) {
+        if matches!(ev, jb::Event::Accepted | jb::Event::Reattached { .. }) {
             st.live.begin(id, now);
         }
         let fx = st.apply(id, ev, now);
@@ -2374,6 +2390,7 @@ impl Queue {
         b: &saman::Blocking,
         st: &mut Core,
         runner: &str,
+        reported: &BTreeMap<String, jb::Reported>,
         now: u64,
         out: &mut Vec<Outcome>,
     ) {
@@ -2385,7 +2402,7 @@ impl Queue {
             .map(|j| j.id.clone())
             .collect();
         for id in on {
-            self.sync_phase(b, st, &id, now, out);
+            self.sync_phase(b, st, &id, reported, now, out);
         }
     }
 
@@ -2682,4 +2699,20 @@ struct Ran {
 /// jobs when the hub knows that figure (MACHINE_MIB, [`Core::machine_mib`]).
 pub(super) fn ceiling_mib(job_max_mib: u64, machine_mib: Option<u64>) -> u64 {
     forseti::ceiling::hard(job_max_mib, machine_mib)
+}
+
+/// What a runner's list says of a frozen attempt, as the job store's event takes it ([`jb::Event::Reattached`]).
+fn reported_of(z: &sleipnir::proto::FrozenInfo) -> jb::Reported {
+    jb::Reported {
+        why: match &z.by {
+            Some(by) => jb::phase::FrozenWhy::User { by: by.clone() },
+            None => jb::phase::FrozenWhy::ExternalLoad {
+                available_mib: z.available_mib,
+                floor_mib: z.floor_mib,
+                ours_mib: z.ours_mib,
+                others_mib: z.others_mib,
+            },
+        },
+        box_left_s: z.box_left_s,
+    }
 }

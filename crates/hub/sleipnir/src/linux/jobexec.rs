@@ -161,9 +161,28 @@ pub fn kill_reason(b: &saman::Blocking, dir: &Path, reason: &str) -> io::Result<
 /// time box keeps running while it is frozen; if the box ends it, the verdict is `infra: external-load`, not `timeout`.
 pub const FROZEN_FOR_LOAD: &str = "frozen-for-load";
 
-/// Marks the attempt in DIR frozen for other programs' load ([`FROZEN_FOR_LOAD`]).
-pub fn frozen_for_load(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
-    write_atomic(b, dir, FROZEN_FOR_LOAD, b"")
+/// Marks the attempt in DIR frozen for other programs' load ([`FROZEN_FOR_LOAD`]); its content is the numbers the ladder read
+/// (available, floor, ours, others, MiB), so a hello after a restart reports them ([`frozen_load_numbers`]).
+pub fn frozen_for_load(b: &saman::Blocking, dir: &Path, numbers: [u64; 4]) -> io::Result<()> {
+    let [a, f, o, t] = numbers;
+    write_atomic(
+        b,
+        dir,
+        FROZEN_FOR_LOAD,
+        format!("{a} {f} {o} {t}").as_bytes(),
+    )
+}
+
+/// The numbers [`frozen_for_load`] wrote: none when the attempt is not marked; zeros when the mark has none (an older one).
+pub fn frozen_load_numbers(b: &saman::Blocking, dir: &Path) -> Option<[u64; 4]> {
+    let text = eitri::fs::read_to_string(b, dir.join(FROZEN_FOR_LOAD)).ok()?;
+    let mut n = text.split_whitespace().map(|w| w.parse().unwrap_or(0));
+    Some([
+        n.next().unwrap_or(0),
+        n.next().unwrap_or(0),
+        n.next().unwrap_or(0),
+        n.next().unwrap_or(0),
+    ])
 }
 
 /// The mark the runner leaves in the attempt's folder when the user's `jobs pause` froze it (its content: who paused it). A
@@ -1505,7 +1524,7 @@ mod tests {
                 judge_run(b, d.path(), &s, &boxed, &st, &st, Duration::from_secs(9))
             };
             assert_eq!(run(b).verdict, Verdict::Timeout);
-            frozen_for_load(b, d.path()).unwrap();
+            frozen_for_load(b, d.path(), [0; 4]).unwrap();
             let r = run(b);
             assert_eq!(
                 (r.verdict, r.infra.as_deref()),
