@@ -408,14 +408,7 @@ impl<'a> Reducer<'a> {
                 let mut lines = spec.lines.clone();
                 lines.sort();
                 lines.dedup();
-                (
-                    h.clone(),
-                    CompileUnit {
-                        lines,
-                        verdict,
-                        env: vec![],
-                    },
-                )
+                (h.clone(), CompileUnit { lines, verdict })
             })
             .collect();
         let units = self

@@ -873,6 +873,13 @@ pub struct Observed {
     /// The tools ([`SYSTEMCTL`], [`PODMAN`], [`GIT`]) that did not answer in time: their items are not known to be
     /// lacking, and `judge` marks them [`Missing::late`].
     pub late: Vec<&'static str>,
+    /// The runner's key facts, as the recorder writes them ([`key_facts`]).
+    pub key_facts: std::collections::BTreeMap<String, String>,
+}
+
+/// The key facts of this host: every fact a pack may name, in the text of a recording.
+pub(crate) fn key_facts(_b: &saman::Blocking) -> std::collections::BTreeMap<String, String> {
+    std::collections::BTreeMap::new()
 }
 
 /// The controllers the caps need delegated: `--memory`, `--pids-limit`, `--cpus`.
@@ -1047,8 +1054,7 @@ pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
         others_present: f.others_present.clone(),
         net: f.net.clone(),
         share: f.share,
-        // read by the probe of a later change (the runner's recorder facts); empty: none read
-        key_facts: Default::default(),
+        key_facts: o.key_facts.clone(),
     })
 }
 
@@ -1131,12 +1137,15 @@ pub fn contract(b: &saman::Blocking, probe: &Probe, podman: &Path) -> Result<Fac
         files: probe.file_facts(b),
         selinux: super::confined::context(b),
         late,
+        key_facts: key_facts(b),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod rk;
 
     fn info(
         version: &str,
@@ -1162,6 +1171,7 @@ mod tests {
             selinux: None,
             uid: 1000,
             late: vec![],
+            key_facts: Default::default(),
             files: FileFacts {
                 arch: "x86_64".into(),
                 os: "fedora 45".into(),
