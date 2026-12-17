@@ -134,7 +134,6 @@ fn a_refused_host_changes_nothing() {
             probe.missing = vec![Missing {
                 what: "git".into(),
                 fix: "install git".into(),
-                late: false,
             }];
             let e = r
                 .reg
