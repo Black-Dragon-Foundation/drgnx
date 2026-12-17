@@ -11,6 +11,7 @@
 //! it stops at a gate. The project's tier-1 and identity tests are pure (D): git runs to its exit, no clock.
 #![cfg(feature = "test-hooks")]
 
+use draugr::StdChild as Child;
 use ratatoskr::clock;
 use ratatoskr::proc::{Command, Io};
 use ratatoskr::search::DocEmbedder;
@@ -21,7 +22,7 @@ use ratatoskr::search::worker::{WorkerEmbedder, WorkerSpec};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ExitStatus};
+use std::process::{ChildStdin, ExitStatus};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;

@@ -153,7 +153,7 @@ pub fn run(b: &saman::Blocking, args: &[String]) -> i32 {
                         stderr: draugr::Redirect::Inherit,
                         ..draugr::Opts::default()
                     };
-                    draugr::spawn_std(b, &spec, &opts)
+                    draugr::spawn_direct(b, &spec, &opts)
                 })
                 .and_then(|mut c| c.wait());
             match ran {

@@ -319,24 +319,10 @@ async fn registered(
     }
 }
 
-/// [`spawn_with`] for a caller with no runtime and a `std::process::Child` (its pipes the std ones, nothing keeps its
-/// stderr), its group and descriptors as for [`spawn`]. **This start forks the calling process** (std's `Command` with
-/// a `pre_exec` closure: `std::process::Child` cannot be made from a pid, so the `posix_spawn` start of this crate
-/// cannot give one). Use it for a helper or a harness that is not a hub's path; a hub's own caller with no runtime uses
-/// [`spawn_direct`]. The start waits for the child to exec (and for the spawn lock), so the caller shows the
-/// [`saman::Blocking`] token.
-pub fn spawn_std(
-    _b: &saman::Blocking,
-    spec: &Spec,
-    opts: &Opts,
-) -> io::Result<std::process::Child> {
-    checks(spec, opts)?;
-    launch_by_fork(spec, opts, |_| {})
-}
-
 /// [`spawn_with`] for a caller with no runtime: the child is a [`StdChild`] (its pipes the std ones, nothing keeps
-/// its stderr), started like every other child of this crate, with no fork of this process. For a worker whose child
-/// is a shell on a pty. The start waits for the child to exec (and for the spawn lock), so the caller shows the
+/// its stderr), its group and descriptors as for [`spawn`], started like every other child of this crate, with no fork
+/// of this process (except for `Opts::deny_syscall`, a test harness's seccomp filter, and systems other than Linux).
+/// For a caller that blocks: a worker, a helper, a CLI. The start waits for the child to exec (and for the spawn lock), so the caller shows the
 /// [`saman::Blocking`] token. With a niceness it runs on the spawner thread of that niceness, and the wait for it ends
 /// at [`START_DEADLINE`].
 pub fn spawn_direct(b: &saman::Blocking, spec: &Spec, opts: &Opts) -> io::Result<StdChild> {
@@ -647,7 +633,7 @@ fn launch(spec: &Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> io::
 }
 
 /// The start that forks: std's `Command` with a `pre_exec` closure that sets up the child (session, signals,
-/// descriptors, niceness, terminal, seccomp filter). Only a test harness (`Opts::deny_syscall`), [`spawn_std`] and
+/// descriptors, niceness, terminal, seccomp filter). Only a test harness (`Opts::deny_syscall`) and
 /// systems with no `posix_spawn` start of ours (not Linux) come here: the fork of a hub stops its other threads.
 fn launch_by_fork(
     spec: &Spec,
@@ -1776,7 +1762,7 @@ mod tests {
                 o.stdin = Some(Arc::new(eitri::fs::open(b, "/dev/null").unwrap().into()));
             });
             let mut child =
-                spawn_std(b, &sh("echo std-child; ps -o pgid= -p $$", true), &o).unwrap();
+                spawn_direct(b, &sh("echo std-child; ps -o pgid= -p $$", true), &o).unwrap();
             assert!(child.wait().unwrap().success());
             let text = eitri::read_string(b, &dir.path().join("log"), 1 << 20).unwrap();
             assert!(text.contains("std-child"), "{text}");

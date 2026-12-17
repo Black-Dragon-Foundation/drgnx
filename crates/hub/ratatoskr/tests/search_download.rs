@@ -5,6 +5,7 @@
 
 use crate::support::{self, FAILED_AFTER, SETTLED_AFTER, wait_with_hub};
 use bifrost::Uri;
+use draugr::StdChild as Child;
 use hrafn_embed::cache::{self, ModelState, model_dir};
 use hrafn_embed::{Arch, EngineAsset, ModelFile, ModelSpec, download_bytes};
 use ratatoskr::proc::{Command, Io};
@@ -16,7 +17,6 @@ use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::Child;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tempfile::TempDir;

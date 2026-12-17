@@ -394,7 +394,7 @@ const PEAK_STEP_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The job helper, running: dropping its stdin ends it.
 struct Helper {
-    child: std::process::Child,
+    child: draugr::StdChild,
 }
 
 impl Helper {
@@ -428,7 +428,7 @@ impl Helper {
             ..draugr::Opts::default()
         };
         let mut child =
-            draugr::spawn_std(b, &spec, &opts).map_err(|e| format!("the job helper: {e}"))?;
+            draugr::spawn_direct(b, &spec, &opts).map_err(|e| format!("the job helper: {e}"))?;
         let mut line = String::new();
         let read = child
             .stdout
@@ -574,7 +574,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
             stderr: draugr::Redirect::Inherit,
             ..draugr::Opts::default()
         };
-        match draugr::spawn_std(b, &job, &opts) {
+        match draugr::spawn_direct(b, &job, &opts) {
             Err(e) => seen.setup = Some(format!("{}: {e}", spec.argv[0])),
             Ok(mut child) => {
                 // the loop waits for a word, not a tick: the command's end (a pidfd), a file made in the attempt's folder

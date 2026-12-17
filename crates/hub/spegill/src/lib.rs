@@ -344,7 +344,7 @@ fn replayer(
     b: &saman::Blocking,
     dir: &Path,
     env: &Env,
-) -> Result<(u16, PathBuf, PathBuf, std::process::Child), String> {
+) -> Result<(u16, PathBuf, PathBuf, draugr::StdChild), String> {
     let mock = var(env, "RATATOSKR_MOCK")
         .map(PathBuf::from)
         .or_else(|| {

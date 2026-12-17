@@ -180,7 +180,7 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         return records_org_scale(b, &args[1..]);
     }
     let args = parse(args)?;
-    let mut child: Option<std::process::Child> = None;
+    let mut child: Option<stofn::proc::Child> = None;
     let pid = match &args.target {
         Target::Pid(pid) => *pid,
         Target::Spawn(cmd) => {

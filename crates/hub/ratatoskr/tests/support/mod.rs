@@ -200,7 +200,7 @@ impl ExecHandshake {
     pub fn spawn(
         b: &saman::Blocking,
         cmd: &mut Command,
-    ) -> std::io::Result<(std::process::Child, ExecHandshake)> {
+    ) -> std::io::Result<(draugr::StdChild, ExecHandshake)> {
         let (reader, writer) = std::io::pipe()?;
         let child = cmd.spawn(b, Io::Inherit, Io::Inherit, Io::Inherit)?;
         drop(writer);

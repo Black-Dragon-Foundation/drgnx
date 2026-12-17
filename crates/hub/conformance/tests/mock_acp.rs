@@ -1,8 +1,9 @@
 //! `ratatoskr-mock acp`: one test per prompt word and personality, over its stdio.
 
+use draugr::StdChild as Child;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin};
+use std::process::ChildStdin;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 use stofn::proc::{Command, Io};

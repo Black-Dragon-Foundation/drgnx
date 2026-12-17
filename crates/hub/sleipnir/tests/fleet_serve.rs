@@ -13,12 +13,13 @@
 //! that must stay running parks on a FIFO in its container until the test writes to it.
 #![cfg(target_os = "linux")]
 
+use draugr::StdChild as Child;
 use forseti::{Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, Weight};
 use sleipnir::proto::{AttemptInfo, AttemptState, Frame, FrameReader, FrameWriter, JobRef, Nonce};
 use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin};
+use std::process::ChildStdin;
 
 mod support;
 use std::sync::mpsc::{self, Receiver};

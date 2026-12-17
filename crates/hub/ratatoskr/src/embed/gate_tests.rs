@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::gateway::Gate;
+use draugr::StdChild as Child;
 use hrafn_embed::fingerprint::{FingerprintRecord, Identity, Pooling};
 use norn::deny::DenyList;
 use norn::store::CoordDb;
@@ -10,7 +11,6 @@ use runstav::methods::gateway::ProviderConfig;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::Arc;
 use urdr::graph::search::{Embedder, vec_stale};
 

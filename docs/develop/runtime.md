@@ -333,7 +333,7 @@ is copied close-on-exec to a number above the highest target; the child gets `ad
 clears close-on-exec on the target, in the child only) and then `addclosefrom_np(highest target + 1)`, so nothing else
 reaches the program, also a descriptor the hub inherited without close-on-exec. The parent never holds a descriptor
 without close-on-exec. A failed exec is the error of `posix_spawn`, so there is no report socket and no filler (step 2).
-Steps 2 and 3 below are the forking start (`Opts::deny_syscall`, `spawn_std`, other systems).
+Steps 2 and 3 below are the forking start (`Opts::deny_syscall`, other systems).
 
 1. The targets are checked: each 3 or more, each once (else `InvalidInput`). In the parent, every source is copied
    with `fcntl(F_DUPFD_CLOEXEC, highest target + 1)`, so no `dup2` in the child overwrites a source it still needs.

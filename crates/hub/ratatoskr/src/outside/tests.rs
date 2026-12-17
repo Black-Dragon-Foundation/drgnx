@@ -73,7 +73,7 @@ struct World {
     /// The id of `root`'s project (a new plan names it).
     mine: String,
     /// The bridge processes the tests started (each a `sleep` in its folder): killed with the world.
-    kids: std::sync::Mutex<Vec<std::process::Child>>,
+    kids: std::sync::Mutex<Vec<draugr::StdChild>>,
 }
 
 impl Drop for World {
@@ -186,7 +186,7 @@ impl World {
         self.keep(kid)
     }
 
-    fn keep(&self, kid: std::process::Child) -> i32 {
+    fn keep(&self, kid: draugr::StdChild) -> i32 {
         let pid = kid.id() as i32;
         saman::lock(&self.kids).push(kid);
         pid

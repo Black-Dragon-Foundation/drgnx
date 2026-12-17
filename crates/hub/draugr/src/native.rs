@@ -175,7 +175,7 @@ impl Drop for Proc {
     }
 }
 
-/// A child for a caller that blocks (`spawn_std`): the shape of `std::process::Child` (its pipes are the std ones),
+/// A child for a caller that blocks (`spawn_direct`): the shape of `std::process::Child` (its pipes are the std ones),
 /// started like every other child of this crate, with no fork of the parent.
 pub struct StdChild {
     pub stdin: Option<std::process::ChildStdin>,
@@ -184,6 +184,15 @@ pub struct StdChild {
     pid: i32,
     proc: Proc,
     status: Option<ExitStatus>,
+}
+
+impl std::fmt::Debug for StdChild {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StdChild")
+            .field("pid", &self.pid)
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
 }
 
 impl StdChild {
@@ -222,6 +231,86 @@ impl StdChild {
         let status = self.proc.try_status()?;
         self.status = status;
         Ok(status)
+    }
+
+    /// What `std::process::Child::wait_with_output` does: the stdin is closed, stdout and stderr are read to their ends
+    /// (both at once, so a child that fills one pipe while the caller reads the other does not stop), then the wait.
+    pub fn wait_with_output(mut self) -> io::Result<std::process::Output> {
+        drop(self.stdin.take());
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut open: Vec<(OwnedFd, &mut Vec<u8>)> = Vec::new();
+        if let Some(fd) = self.stdout.take() {
+            open.push((OwnedFd::from(fd), &mut out));
+        }
+        if let Some(fd) = self.stderr.take() {
+            open.push((OwnedFd::from(fd), &mut err));
+        }
+        while !open.is_empty() {
+            let mut polls: Vec<libc::pollfd> = open
+                .iter()
+                .map(|(fd, _)| libc::pollfd {
+                    fd: std::os::fd::AsRawFd::as_raw_fd(fd),
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+                .collect();
+            // SAFETY: poll(2) over descriptors this function owns; a negative timeout waits for the pipe's own event
+            // (data or its end), which is the only wake this wait has.
+            let n = unsafe {
+                libc::poll(
+                    polls.as_mut_ptr(),
+                    libc::nfds_t::try_from(polls.len()).unwrap_or(2),
+                    -1,
+                )
+            };
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            let mut at = 0;
+            for p in &polls {
+                if p.revents == 0 {
+                    at += 1;
+                    continue;
+                }
+                let (fd, buf) = &mut open[at];
+                let mut chunk = [0u8; 8192];
+                // SAFETY: read(2) into a local buffer from a descriptor this function owns.
+                let got = unsafe {
+                    libc::read(
+                        std::os::fd::AsRawFd::as_raw_fd(fd),
+                        chunk.as_mut_ptr().cast(),
+                        chunk.len(),
+                    )
+                };
+                match got {
+                    0 => {
+                        open.remove(at);
+                    }
+                    n if n > 0 => {
+                        buf.extend_from_slice(&chunk[..usize::try_from(n).unwrap_or(0)]);
+                        at += 1;
+                    }
+                    _ => {
+                        let e = io::Error::last_os_error();
+                        if e.kind() != io::ErrorKind::Interrupted {
+                            return Err(e);
+                        }
+                        at += 1;
+                    }
+                }
+            }
+        }
+        let status = self.wait()?;
+        Ok(std::process::Output {
+            status,
+            stdout: out,
+            stderr: err,
+        })
     }
 
     /// SIGKILL to the child (not its group); nothing when it was waited for already.

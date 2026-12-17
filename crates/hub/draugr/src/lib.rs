@@ -35,6 +35,6 @@ pub use reap::{
 pub use run::{Output, run, run_async, run_with_input, run_with_input_async};
 pub use spawn::{
     Child, Opts, PassFd, Redirect, START_DEADLINE, Spec, StderrTail, exec, spawn, spawn_direct,
-    spawn_now, spawn_pinned, spawn_pinned_with, spawn_std, spawn_with,
+    spawn_now, spawn_pinned, spawn_pinned_with, spawn_with,
 };
 pub use starttime::{boot_id, start_time};

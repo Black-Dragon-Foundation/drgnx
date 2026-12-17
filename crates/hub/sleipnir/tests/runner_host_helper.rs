@@ -14,6 +14,7 @@
 //! Each row names its pattern.
 #![cfg(target_os = "linux")]
 
+use draugr::StdChild as Child;
 use sleipnir::helper::keys;
 use sleipnir::linux::jobexec::{HelperSpec, JobExec};
 use sleipnir::linux::parse::Parser;
@@ -25,7 +26,6 @@ use sleipnir::linux::{slices, unit};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 
 mod support;
 

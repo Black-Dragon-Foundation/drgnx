@@ -10,9 +10,9 @@
 //! its orders in the environment; outside a test that starts it, a child entry does nothing.
 #![cfg(target_os = "linux")]
 
+use draugr::StdChild as Child;
 use sleipnir::linux::reserve::{self, Reservation, Reservations};
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::time::Duration;
 
 mod support;

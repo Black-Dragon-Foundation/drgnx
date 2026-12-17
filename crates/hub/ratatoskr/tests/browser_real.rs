@@ -133,7 +133,7 @@ fn start_host(
     b: &saman::Blocking,
     kind: &Kind,
     rec: &Recording,
-) -> (std::process::Child, std::os::unix::net::UnixStream) {
+) -> (draugr::StdChild, std::os::unix::net::UnixStream) {
     let (broker_end, relay_a) = std::os::unix::net::UnixStream::pair().unwrap();
     let (relay_b, host_end) = std::os::unix::net::UnixStream::pair().unwrap();
     relay(
@@ -185,7 +185,7 @@ fn start_host(
         stderr: draugr::Redirect::Inherit,
         ..draugr::Opts::default()
     };
-    let child = draugr::spawn_std(b, &spec, &opts).expect("ratatoskr browser-host");
+    let child = draugr::spawn_direct(b, &spec, &opts).expect("ratatoskr browser-host");
     drop(spec);
     let mut line = String::new();
     ready_r.read_to_string(&mut line).unwrap();
@@ -216,7 +216,7 @@ async fn tcp_front(sock: PathBuf) -> u16 {
 }
 
 /// `ratatoskr-mock http-serve 0 TEXT`: the process and its port.
-fn http_serve(b: &saman::Blocking, text: &str) -> (std::process::Child, u16) {
+fn http_serve(b: &saman::Blocking, text: &str) -> (draugr::StdChild, u16) {
     let mut c = Command::new(mock())
         .args(["http-serve", "0", text])
         .spawn(b, Io::Null, Io::Pipe, Io::Inherit)

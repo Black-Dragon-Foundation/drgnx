@@ -1,6 +1,7 @@
 //! Hubs under test (a process in its own temporary root) and the connections to them.
 
 use crate::matcher::{self, Captures};
+use draugr::StdChild as Child;
 use hmac::{Hmac, KeyInit, Mac};
 use runstav::paths::{self, Env};
 use serde_json::Value;
@@ -10,7 +11,6 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;

@@ -341,7 +341,7 @@ impl Ca {
 /// is never asked anything. [`Agent::end`] stops the agent and removes its socket.
 pub struct Agent {
     sock: PathBuf,
-    child: std::process::Child,
+    child: draugr::StdChild,
     /// The agent's stdout, kept open: it would die of SIGPIPE writing to a closed one.
     _out: std::process::ChildStdout,
 }

@@ -3,7 +3,7 @@
 //!
 //! One owner, one writer: [`register`] adds a child at its spawn ([`crate::spawn`]'s async starts, which every sandboxed
 //! agent, job and worker goes through), and [`forget`] removes it when its [`crate::spawn::Child::wait`] saw it end.
-//! The std children of [`crate::spawn::spawn_std`] and [`crate::spawn::spawn_direct`] are not here: their callers wait
+//! The std children of [`crate::spawn::spawn_direct`] are not here: their callers wait
 //! on them themselves, and the terminal worker, which outlives the hub by design, is one of them.
 //!
 //! The table is a fixed set of atomic slots (a pid and its start time each), so no lock and no collection is

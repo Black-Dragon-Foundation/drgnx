@@ -136,7 +136,7 @@ impl Launcher for Tap {
 
 /// `runInTerminal` as a plain process (the terminal itself is the editor's, tested there).
 #[derive(Default)]
-struct Procs(Mutex<Vec<std::process::Child>>);
+struct Procs(Mutex<Vec<draugr::StdChild>>);
 
 impl Terminals for Procs {
     fn open(
@@ -703,7 +703,7 @@ async fn attach(
     id: &'static str,
     found: Found,
     dir: &Path,
-    mut prog: std::process::Child,
+    mut prog: draugr::StdChild,
     config: Value,
     Spot { file, line }: Spot<'_>,
 ) {
