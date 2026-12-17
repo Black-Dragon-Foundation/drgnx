@@ -15,7 +15,9 @@ jobserver = true
 # first on PATH adds `--message-format json-render-diagnostics` to `build`, `check` and `clippy` (before a `--`), and writes
 # the unit hash (`-` and 16 hex digits, as in `deps/libx-0123456789abcdef.rlib`) of every `compiler-artifact` and
 # `build-script-executed` line, fresh units too, to `used-units` in the target folder, which the output's `trim.prune` reads
-# when the job passes. The shim keeps cargo's exit code (`pipefail`), and its rendered diagnostics stay on stderr.
+# when the job passes. The shim keeps cargo's exit code (`pipefail`), and its rendered diagnostics stay on stderr. It runs
+# cargo with `-v` and drops the `Running` and `Fresh` lines from stderr, so the log keeps one `Dirty CRATE: reason` line for
+# each unit cargo rebuilt (the proof of why a run was cold; no cargo variable gave these lines in the job log).
 used-report = '''
 set -eu
 t=${CARGO_TARGET_DIR:-target}
@@ -46,7 +48,7 @@ while [ "$n" -gt 0 ]; do
   set -- "$@" "$a"
 done
 [ $dashed = 1 ] || set -- "$@" --message-format json-render-diagnostics
-"$REAL_CARGO" "$sub" "$@" | jq -r --arg re "$UNIT_RE" 'select(.reason == "compiler-artifact" or .reason == "build-script-executed") | ((.filenames // [])[], (.out_dir // empty)) | scan($re)' >> "$USED_UNITS"
+{ "$REAL_CARGO" "$sub" -v "$@" 2>&1 1>&3 | { grep --line-buffered -E -v '^ +(Running|Fresh) ' || true; } >&2; } 3>&1 | jq -r --arg re "$UNIT_RE" 'select(.reason == "compiler-artifact" or .reason == "build-script-executed") | ((.filenames // [])[], (.out_dir // empty)) | scan($re)' >> "$USED_UNITS"
 EOF
 chmod +x "$shim/cargo"
 PATH="$shim:$PATH" REAL_CARGO="$real" USED_UNITS="$t/used-units" UNIT_RE="-$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x" exec "$@"

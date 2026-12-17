@@ -1231,8 +1231,8 @@ mod tests {
     use crate::runners::jobpack::{self, Source};
     use sleipnir::artifact::image::MapTree;
     use std::collections::BTreeMap;
+    mod dirty_log;
     mod scope;
-
     const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const E: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
@@ -1968,7 +1968,7 @@ run = ["true"]
         b: &saman::Blocking,
         args: &[&str],
         exit: &str,
-    ) -> (Option<i32>, String, Vec<String>) {
+    ) -> (Option<i32>, String, Vec<String>, String) {
         let d = tempfile::tempdir().unwrap();
         let bin = d.path().join("bin");
         let target = d.path().join("target");
@@ -1978,7 +1978,7 @@ run = ["true"]
             b,
             &bin.join("cargo"),
             "#!/bin/sh\n\
-             echo \"$*\" > \"$FAKE_SEEN\"\n\
+             echo \"$*\" > \"$FAKE_SEEN\"; printf '       Fresh a v1\\n    Dirty b v1: the file `b.rs` has changed\\n     Running `rustc b`\\n    Checking b v1\\n' >&2\n\
              echo '{\"reason\":\"compiler-artifact\",\"filenames\":[\"/t/debug/deps/liba-0123456789abcdef.rlib\"],\"fresh\":true}'\n\
              echo '{\"reason\":\"build-script-executed\",\"out_dir\":\"/t/debug/build/b-fedcba9876543210/out\"}'\n\
              echo '{\"reason\":\"compiler-message\",\"message\":{}}'\n\
@@ -2024,7 +2024,8 @@ run = ["true"]
         let mut lines: Vec<String> = used.lines().map(String::from).collect();
         lines.sort();
         let seen = eitri::fs::read_to_string(b, &seen).unwrap_or_default();
-        (out.status.code(), seen.trim().to_string(), lines)
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        (out.status.code(), seen.trim().to_string(), lines, err)
     }
 
     /// [D] (the user, 2026-12-14: the report of the units a tool used is the preset's, not a project's) the cargo preset's
@@ -2034,25 +2035,24 @@ run = ["true"]
     #[test]
     fn the_cargo_presets_used_report_lists_every_unit_cargo_used_and_keeps_its_exit_code() {
         saman::entry(|b| {
-            let (code, seen, used) =
+            let (code, seen, used, _) =
                 used_report_run(b, &["build", "-p", "x", "--", "-D", "warnings"], "0");
             assert_eq!(code, Some(0));
             assert_eq!(
                 seen,
-                "build -p x --message-format json-render-diagnostics -- -D warnings"
+                "build -v -p x --message-format json-render-diagnostics -- -D warnings"
             );
             assert_eq!(used, ["-0123456789abcdef", "-fedcba9876543210"]);
-            // no `--`: the format goes last
-            let (_, seen, _) = used_report_run(b, &["check", "--workspace"], "0");
+            let (_, seen, _, _) = used_report_run(b, &["check", "--workspace"], "0");
             assert_eq!(
                 seen,
-                "check --workspace --message-format json-render-diagnostics"
+                "check -v --workspace --message-format json-render-diagnostics"
             );
             // cargo's failure is the stage's
-            let (code, _, _) = used_report_run(b, &["build"], "3");
+            let (code, _, _, _) = used_report_run(b, &["build"], "3");
             assert_eq!(code, Some(3));
             // a subcommand that is not a build runs as it is, and lists nothing
-            let (code, seen, used) = used_report_run(b, &["test", "-p", "x"], "0");
+            let (code, seen, used, _) = used_report_run(b, &["test", "-p", "x"], "0");
             assert_eq!(code, Some(0));
             assert_eq!(seen, "test -p x");
             assert!(used.is_empty(), "{used:?}");

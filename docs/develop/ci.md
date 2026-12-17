@@ -33,6 +33,12 @@ never gives a dependency debug information back. A backtrace through a dependenc
 into dependency code; set `debug = true` for the one package in a local, uncommitted `[profile.dev.package.NAME]` when you
 must. A change of this setting changes every dependency unit hash once (one cold build).
 
+### Why a run was cold
+
+The cargo preset runs `build`, `check` and `clippy` with `-v` and drops the `Running` and `Fresh` lines from stderr. The job
+log keeps one `Dirty CRATE vVERSION: reason` line for each unit that cargo rebuilt (the file that changed, or the flag or
+fingerprint that differed), so a cold run names its cause. A run with no `Dirty` line rebuilt nothing.
+
 ## The workspace is built once
 
 `build` is the one stage that compiles the workspace for the tests: a single `cargo build --workspace --all-targets` (the
