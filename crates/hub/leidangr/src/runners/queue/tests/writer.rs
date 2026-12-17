@@ -195,7 +195,18 @@ fn no_effect_runs_before_its_ack() {
             let a = current(&q, "xa");
             admitted(&q, "r1", &a, 100, 100);
             started(&q, "r1", &a, 100);
-            frames_heard(&q, "r1", &mut heard, 1, "offer").await;
+            // the `start` of the admission (after the `offer`) is an effect of a batch before the hold: it goes after that
+            // batch's ack, which is asynchronous (a marker ping is no job frame and passes the gate), so it is awaited
+            // before the hold
+            bounded("the start", async {
+                while let Some(line) = heard.next_line().await.unwrap() {
+                    if serde_json::from_str::<Value>(&line).is_ok_and(|f| f["t"] == "start") {
+                        return;
+                    }
+                }
+                panic!("the link to r1 ended");
+            })
+            .await;
             let hold = q.pause_writer(b2);
             let mut out = q.take_out().expect("the job layer's door");
             // a stop: a cancel frame, and the ask's answer
