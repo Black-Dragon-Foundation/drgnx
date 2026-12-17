@@ -286,8 +286,12 @@ A pack of format 2 (`jobs = 2`) may set two keys on a stage.
 
 A preset's `[trace]` table says how a recording maps to the preset's units: three commands that print the tables
 `EXE<TAB>UNIT`, `HASH<TAB>PACKAGE_DIR<TAB>DEPFILE<TAB>BUILD_OUTPUT` and `UNIT<TAB>COMPILE_HASH` (the stage's script writes
-them, because the container ends with its command), and five patterns: `compile-from-argv`, `build-script-from-exe`,
-`rerun-if-changed` and `build-step`.
+them, because the container ends with its command; the script also writes `compile-exes.tsv`, `EXE<TAB>HASH` of the
+programs that run a build script, and `outputs.tsv`, the artifacts that the build step names), and these patterns:
+`compile-from-argv`, `compile-exe`, `build-script-from-exe`, `rerun-if-changed` and `build-step`. The hash of a unit is
+the hash in its file names (`-C extra-filename`), the one that a compile's argv carries. `compile-exe` says which program
+is a compile: an `sccache` client has the compile's argv and runs no compile on a cache hit, so it is not one. A change
+of the recorder, or of a `[trace]` pattern, changes the fixed part of every key: old records are no longer found.
 
 Risks that a recorded key accepts, by design: the wall time (the recorder adds a cost to each call it watches), the
 hardware facts that a stage does not name, and the environment. A compile unit sees only the container's environment and
