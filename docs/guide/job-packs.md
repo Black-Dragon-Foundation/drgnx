@@ -37,6 +37,16 @@ that an older hub does not know raises the number. A pack of a newer format is r
 way out: "the pack needs format 3: this hub reads formats 1 and 2; install a newer hub (`ratatoskr update`)". It is never
 refused as an unknown key.
 
+## Scripts
+
+A `run` or `steps` program that is longer than one line is a script in the tree, `test/jobs/<stage>.sh`, and the pack
+calls it: `run = ["bash", "test/jobs/nextest.sh", "{art:hub-grammars}", "--", "{rows}"]`. The script gets the words after
+its name as its arguments, so `{rows}` and the artifact paths reach it as they reach any program. A script is a normal
+file of the tree: a stage reads it, and (recorded keys) its content is in the key of every unit of the stage, because a
+tree file that a stage's `run` names is part of the stage's fixed key. In drgnx's own pack the `nextest` stage is one
+example: its script makes a nextest archive (the build step), then runs the archive (the run step), and writes the
+tables that a recorder reads.
+
 ## Rows and parsers
 
 A job's own `env` never names a variable that starts with `DRGNX_`: the runner refuses the job (`infra: pack`). A command
