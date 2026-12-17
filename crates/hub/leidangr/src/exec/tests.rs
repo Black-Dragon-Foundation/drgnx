@@ -1114,6 +1114,7 @@ fn a_container_job_whose_caps_podman_cannot_enforce_is_refused() {
             format!(
                 "#!/bin/sh\nif [ \"$1\" = info ]; then echo '{{\"host\":{{\"cgroupVersion\":\"v2\",\
              \"cgroupManager\":\"cgroupfs\",\"cgroupControllers\":[\"cpu\",\"memory\",\"pids\"]}}}}'; exit 0; fi\n\
+             if [ \"$1\" = ps ] || [ \"$1\" = images ]; then echo '[]'; exit 0; fi\n\
              echo \"$1\" >> {}\n",
                 ran.display()
             ),
@@ -1126,7 +1127,8 @@ fn a_container_job_whose_caps_podman_cannot_enforce_is_refused() {
             },
         );
         // the order is forced: the machine's probe is in before the start (a launch before the probe has nothing to
-        // refuse by, so it ran podman whenever the probe came late on a loaded machine)
+        // refuse by, so it ran podman whenever the probe came late on a loaded machine). The hub's start sweep asks
+        // `ps` and `images` (it always runs, as a task of the hub's): the fake answers them and does not note them.
         r.queue().unwrap().probed(queue::LOCAL).await;
         // `start` decides nothing about the machine: the job is accepted and ends at its launch, naming the cause
         let id = r.start(container_spec(d.path())).await.unwrap();
@@ -1134,7 +1136,8 @@ fn a_container_job_whose_caps_podman_cannot_enforce_is_refused() {
         assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
         let end = end_text(&r, &id).await;
         assert!(end.contains("cgroupfs"), "{end}");
-        assert!(!eitri::fs::present_async(&ran).await, "podman was asked to pull or run");
+        let asked = eitri::fs::read_to_string_async(&ran).await.unwrap_or_default();
+        assert_eq!(asked, "", "podman was asked to pull or run: {asked:?}");
     })
 }).unwrap();
 }
@@ -1154,6 +1157,7 @@ fn a_launch_refused_in_the_start_itself_ends_the_job_the_same() {
             format!(
                 "#!/bin/sh\nif [ \"$1\" = info ]; then echo '{{\"host\":{{\"cgroupVersion\":\"v2\",\
                  \"cgroupManager\":\"cgroupfs\",\"cgroupControllers\":[\"cpu\",\"memory\",\"pids\"]}}}}'; exit 0; fi\n\
+                 if [ \"$1\" = ps ] || [ \"$1\" = images ]; then echo '[]'; exit 0; fi\n\
                  echo \"$1\" >> {}\n",
                 ran.display()
             ),
@@ -1172,7 +1176,8 @@ fn a_launch_refused_in_the_start_itself_ends_the_job_the_same() {
         assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
         let end = end_text(&r, &id).await;
         assert!(end.contains("cgroupfs"), "{end}");
-        assert!(!eitri::fs::present_async(&ran).await, "podman was asked to pull or run");
+        let asked = eitri::fs::read_to_string_async(&ran).await.unwrap_or_default();
+        assert_eq!(asked, "", "podman was asked to pull or run: {asked:?}");
     })
 }).unwrap();
 }
